@@ -343,3 +343,35 @@ fn carrying_into_a_later_level_keeps_its_retail_script() {
         "carrying the army must not drop the new level's script"
     );
 }
+
+#[test]
+fn the_shipped_high_score_table_reads_as_ten_rows() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let Some(path) = freedkii_level::hiscores_path(&dir) else {
+        eprintln!("skipping: the install ships no Settings/HiScores.dat");
+        return;
+    };
+    let bytes = std::fs::read(&path).expect("read HiScores.dat");
+    let rows = freedkii_core::hiscores::parse(&bytes);
+    assert_eq!(rows.len(), 10, "the shipped table holds ten rows");
+    assert!(
+        rows.windows(2).all(|pair| pair[0].score >= pair[1].score),
+        "rows run from the highest score down"
+    );
+    assert_eq!(rows[0].score, 1_000_000);
+    assert_eq!(rows[0].name, "Alex Peters");
+    assert_eq!(rows[0].level, "20");
+    // The lettered maps are recorded as `11c` and `6a`, not `11` and `6`.
+    let codes: Vec<&str> = rows.iter().map(|row| row.level.as_str()).collect();
+    assert!(codes.contains(&"11c"), "codes were {codes:?}");
+    assert!(codes.contains(&"6a"), "codes were {codes:?}");
+    // Ten fixed 76-byte records, so re-encoding the rows reproduces the file.
+    assert_eq!(
+        bytes.len(),
+        freedkii_core::hiscores::SLOTS * freedkii_core::hiscores::RECORD
+    );
+    assert_eq!(freedkii_core::hiscores::encode(&rows), bytes);
+}

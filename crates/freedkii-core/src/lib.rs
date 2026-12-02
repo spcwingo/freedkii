@@ -18,6 +18,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod hiscores;
 pub mod script;
 
 use std::collections::VecDeque;
@@ -1847,6 +1848,9 @@ fn guardian_name(level: u32) -> &'static str {
 pub struct World {
     /// Campaign level, 0-based.
     pub level: u32,
+    /// The retail map's own code — `20`, `11c`, `6a` — once the level was read
+    /// from `Data/editor/maps`, for the install's high-score table.
+    pub level_code: Option<String>,
     /// Whether this is a campaign game.
     pub campaign: bool,
     /// Difficulty setting.
@@ -2053,6 +2057,7 @@ impl World {
             | 1);
         let mut world = World {
             level,
+            level_code: None,
             campaign: true,
             difficulty,
             seed,
@@ -4569,6 +4574,7 @@ impl World {
         let grid = grid.ok_or("save has no map")?;
         let world = World {
             level,
+            level_code: None,
             campaign,
             difficulty,
             seed,

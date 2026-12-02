@@ -39,6 +39,7 @@ usage:
   --maps DIR is the install's Data/editor/maps directory. It is found
   automatically when the game data sits beside the binary or above it;
   with it, levels are the original .kld maps instead of generated ones.
+  freedkii hiscores [--maps DIR]            list the install's high-score table
   freedkii sound <out-dir>                  write every sound cue as a WAV
   freedkii inspect <data-dir>               summarise every DWFB archive
   freedkii wad list <archive>               list entries with sizes and kinds
@@ -107,6 +108,7 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("play") => play(&args[1..]),
         Some("gui") => gui(&args[1..]),
         Some("render") => render_command(&args[1..]),
+        Some("hiscores") => hiscores_command(&args[1..]),
         Some("sound") => sound_command(args.get(1).ok_or("sound needs an output directory")?),
         Some("inspect") => inspect(Path::new(
             args.get(1).ok_or("inspect needs a data directory")?,
@@ -344,6 +346,9 @@ fn run_interactive(world: &mut World, options: Options, maps: Option<&Path>) -> 
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let mut line = String::new();
+    // The level whose result is already in the install's table, so a won realm
+    // is offered once however many commands follow it.
+    let mut recorded: Option<u32> = None;
 
     loop {
         print!("\n> ");
@@ -360,6 +365,12 @@ fn run_interactive(world: &mut World, options: Options, maps: Option<&Path>) -> 
                 if let Some(outcome) = world.outcome {
                     println!("{}", outcome_line(outcome));
                     println!("{}", outcome_hint(world));
+                    if recorded != Some(world.level) {
+                        recorded = Some(world.level);
+                        if let Some(place) = record_score(world, maps) {
+                            println!("Place {place} in the install's high-score table.");
+                        }
+                    }
                 }
             }
             Err(message) => println!("! {message}"),
@@ -398,8 +409,66 @@ fn run_script(
         Some(outcome) => {
             println!("{}", outcome_line(outcome));
             println!("{}", outcome_hint(world));
+            if let Some(place) = record_score(world, maps) {
+                println!("Place {place} in the install's high-score table.");
+            }
         }
         None => println!("script finished without an outcome at tick {}", world.tick),
+    }
+    Ok(())
+}
+
+/// Offer a won realm to the install's own `Data/Settings/HiScores.dat`.
+///
+/// The name is the one the campaign's `Players.kld` gives the human Keeper,
+/// and the code is the map the realm was played on, so a row is written the way
+/// the original writes it. Returns the place the score took.
+fn record_score(world: &World, maps: Option<&Path>) -> Option<usize> {
+    if world.outcome != Some(Outcome::Victory) {
+        return None;
+    }
+    let dir = maps
+        .map(Path::to_path_buf)
+        .or_else(freedkii_level::autodetect)?;
+    let code = world
+        .level_code
+        .clone()
+        .unwrap_or_else(|| (world.level + 1).to_string());
+    freedkii_level::record_score(&dir, world.score, "Player", &code)
+}
+
+/// Print the install's high-score table.
+fn hiscores_command(args: &[String]) -> Result<(), String> {
+    let mut maps: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--maps" => {
+                maps = Some(PathBuf::from(args.get(i + 1).ok_or("--maps needs a path")?));
+                i += 2;
+            }
+            other => return Err(format!("unknown hiscores argument {other}")),
+        }
+    }
+    let dir = maps
+        .or_else(freedkii_level::autodetect)
+        .ok_or("no install found; pass --maps DIR")?;
+    let path = freedkii_level::hiscores_path(&dir)
+        .ok_or_else(|| format!("no Settings/HiScores.dat beside {}", dir.display()))?;
+    let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let rows = freedkii_core::hiscores::parse(&bytes);
+    println!("{}", path.display());
+    for (index, row) in rows.iter().enumerate() {
+        if row.name.is_empty() {
+            continue;
+        }
+        println!(
+            "{:>2}. {:>9}  {:<31} {}",
+            index + 1,
+            row.score,
+            row.name,
+            row.level
+        );
     }
     Ok(())
 }

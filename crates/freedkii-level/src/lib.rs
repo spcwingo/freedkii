@@ -620,6 +620,13 @@ pub struct LoadedLevel {
 }
 
 impl LoadedLevel {
+    /// The map's own code, as the original's high-score table writes it: its
+    /// file name without the `level` prefix, lower case — `level11C` is `11c`.
+    pub fn code(&self) -> Option<String> {
+        let stem = self.path.file_stem()?.to_str()?;
+        Some(freedkii_core::hiscores::level_code(stem))
+    }
+
     /// The starting state the level author wrote down.
     ///
     /// The human Keeper in the campaign is the player named `Player` (id 3).
@@ -797,8 +804,37 @@ impl LoadedLevel {
         if let Some(script) = self.script() {
             world.install_script(script);
         }
+        world.level_code = self.code();
         Ok(world)
     }
+}
+
+/// `Data/Settings/HiScores.dat`, given the install's `Data/editor/maps`.
+///
+/// Only a file that already exists is returned: every install ships one, and
+/// FreeDKII does not invent the directory or the file.
+pub fn hiscores_path(maps: &Path) -> Option<PathBuf> {
+    let data = maps.parent()?.parent()?;
+    read_named_file(&data.join("Settings"), "HiScores.dat").map(|(path, _)| path)
+}
+
+/// Offer a won realm to the install's high-score table and rewrite it.
+///
+/// Returns the place the score took, counting from one, or `None` when the
+/// table was not beaten or the install ships no table to write.
+pub fn record_score(maps: &Path, score: u32, name: &str, code: &str) -> Option<usize> {
+    let path = hiscores_path(maps)?;
+    let bytes = std::fs::read(&path).ok()?;
+    let mut rows = freedkii_core::hiscores::parse(&bytes);
+    let row = freedkii_core::hiscores::HighScore {
+        score,
+        name: name.to_string(),
+        level: code.to_string(),
+    };
+    let place = freedkii_core::hiscores::offer(&mut rows, row)? + 1;
+    let encoded = freedkii_core::hiscores::encode(&rows);
+    std::fs::write(&path, encoded).ok()?;
+    Some(place)
 }
 
 /// Find the map file for 0-based campaign level `level`.
@@ -1044,6 +1080,39 @@ mod tests {
         assert_eq!(tile_for(33), Tile::HeroGate);
         assert_eq!(tile_for(6), Tile::Gold);
         assert_eq!(tile_for(7), Tile::Gems);
+    }
+
+    #[test]
+    fn a_won_realm_enters_the_installs_table() {
+        let root = std::env::temp_dir().join(format!("freedkii-hiscores-{}", std::process::id()));
+        let maps = root.join("Data").join("editor").join("maps");
+        let settings = root.join("Data").join("Settings");
+        std::fs::create_dir_all(&maps).expect("create maps");
+        std::fs::create_dir_all(&settings).expect("create settings");
+        let full: Vec<freedkii_core::hiscores::HighScore> = (0..10)
+            .map(|index| freedkii_core::hiscores::HighScore {
+                score: (10 - index) * 10,
+                name: "Dev".to_string(),
+                level: "1".to_string(),
+            })
+            .collect();
+        let table = freedkii_core::hiscores::encode(&full);
+        std::fs::write(settings.join("HiScores.dat"), &table).expect("write table");
+
+        assert_eq!(record_score(&maps, 1_000, "Player", "11c"), Some(1));
+        let bytes = std::fs::read(settings.join("HiScores.dat")).expect("read table");
+        let rows = freedkii_core::hiscores::parse(&bytes);
+        assert_eq!(rows[0].name, "Player");
+        assert_eq!(rows[0].level, "11c");
+        assert_eq!(rows[1].score, 100);
+
+        // A score below the table's lowest changes nothing.
+        assert_eq!(record_score(&maps, 5, "Player", "2"), None);
+        assert_eq!(
+            std::fs::read(settings.join("HiScores.dat")).expect("read table"),
+            bytes
+        );
+        std::fs::remove_dir_all(&root).ok();
     }
 
     #[test]

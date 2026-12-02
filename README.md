@@ -389,6 +389,7 @@ approximate.
 | `.kld` `Variables` layer and `GlobalVariables.kwd` | **working** — every shipped scalar, pool, availability, research, sacrifice, stat and alliance record; mana ceiling and pay period now drive the game |
 | `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature attacked/killed/captured/dropped events, Keeper spell casts, GUI palette presses, objectives, speeches, hero parties, creature orders, room availability, portals, terrain, time limits, win/lose |
 | `Data/Text` string tables | **working** — `BFST` tables decoded through the shipped `MBToUni.dat` glyph map; level objectives and speech subtitles are the original English |
+| Install high-score table | **working** — `Data/Settings/HiScores.dat` is read and rewritten in the original ten 76-byte rows (score, UTF-16 name, map code), and a won realm is offered to it |
 | Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — the shipped `.sdt` waves decoded with FFmpeg, synthesised cues as fallback |
@@ -427,6 +428,9 @@ cargo run --release -- tables "/path/to/Dungeon Keeper 2/Data/editor"
 
 # Print the recovered creature fields from the shipped records
 cargo run --release -- tables "/path/to/Dungeon Keeper 2/Data/editor" --creatures
+
+# List the install's own high-score table
+cargo run --release -- hiscores
 ```
 
 Example:

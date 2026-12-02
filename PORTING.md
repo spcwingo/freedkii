@@ -534,6 +534,34 @@ terrain is not, because the tiles under the records include Impenetrable Rock,
 floor, gold, lava and a room. The grid is therefore left alone, the request is
 logged, and the action is listed as unhandled rather than guessed at.
 
+## Recovered: the install's high-score table
+
+The frontend keeps `Data/Settings/HiScores.dat`, and the retail file pins the
+whole layout: ten fixed records of 76 bytes, ordered from the highest score
+down, with the unused slots left zero.
+
+```
++00  score  u32, little endian
++04  name   UTF-16LE, 31 characters, NUL terminated
++42  level  UTF-16LE, 5 characters, NUL terminated
++4c  the next record
+```
+
+The level field is the map's own code, written lower case without the `level`
+prefix. The shipped rows hold `20`, `19`, `18`, `17`, `14`, `11c`, `8`, `6a`
+and `2`, which name `Level20`, `level19`, `level18`, `Level17`, `Level14`,
+`level11C`, `level8`, `Level6a` and `level2` in `Data/editor/maps`. So the
+original records the split missions as `11c` and `6a`, not `11` and `6` — which
+is why FreeDKII takes the code from the map file it actually loaded rather than
+from the level number.
+
+The shipped table round-trips byte for byte, which is the test that pins the
+layout. FreeDKII lists it with `freedkii hiscores`, and a won realm is offered
+to it: the row enters above the first lower score, equal scores keep the older
+row first, the table is cut back to ten rows and the file is rewritten whole.
+The name written is `Player`, the campaign's own name for the human Keeper in
+`Players.kld`; the original asks for one in the frontend instead.
+
 ## Open questions
 
 1. Meaning of the `0x4C` header word and of entry `group`/`hash`.
@@ -560,8 +588,12 @@ logged, and the action is listed as unhandled rather than guessed at.
    (`{E9612C01-31D0-11D2-B409-00A0C993F203}`). The `.sdt` banks themselves
    are decoded; the mapping from game events to individual entries is curated
    because the original event tables are not in the level files.
-6. `DKII.exe` import table and subsystem layout — not yet inspected. This is
-   the next RE task and the source of the real simulation constants.
+6. `DKII.exe` import table and subsystem layout — the import table is read (12
+   DLLs, 229 imports: DirectPlay through `weanetr.dll`, FMOD's `QMIXER` and
+   DirectSound, no Miles), and the executable now opens in Ghidra; the recipe
+   and what it has settled are in `docs/reversing-dkii-exe.md`. Conditions 62/69
+   and action 22 still need the condition switch itself, and the real simulation
+   constants are still unrecovered.
 7. Whether the original used Miles Sound System for `.sdt` playback; the
    install ships `SFMAN32.DLL`, `QMIXER.DLL` and `dplayerx.dll`.
 
