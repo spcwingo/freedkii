@@ -272,8 +272,8 @@ fn play(args: &[String]) -> Result<(), String> {
 
     let mut world = world_for(seed, level, difficulty, maps.as_deref())?;
     match script {
-        Some(path) => run_script(&mut world, &path, options),
-        None => run_interactive(&mut world, options),
+        Some(path) => run_script(&mut world, &path, options, maps.as_deref()),
+        None => run_interactive(&mut world, options, maps.as_deref()),
     }
 }
 
@@ -337,7 +337,7 @@ fn gui(args: &[String]) -> Result<(), String> {
     })
 }
 
-fn run_interactive(world: &mut World, options: Options) -> Result<(), String> {
+fn run_interactive(world: &mut World, options: Options, maps: Option<&Path>) -> Result<(), String> {
     println!("{}", options.draw(world));
     println!("Type 'help' for commands, 'quit' to leave.");
 
@@ -353,7 +353,7 @@ fn run_interactive(world: &mut World, options: Options) -> Result<(), String> {
             return Ok(());
         }
 
-        match execute(world, line.trim(), options) {
+        match execute(world, line.trim(), options, maps) {
             Ok(Action::Quit) => return Ok(()),
             Ok(Action::Handled) => {
                 println!("{}", options.draw(world));
@@ -367,7 +367,12 @@ fn run_interactive(world: &mut World, options: Options) -> Result<(), String> {
     }
 }
 
-fn run_script(world: &mut World, path: &Path, options: Options) -> Result<(), String> {
+fn run_script(
+    world: &mut World,
+    path: &Path,
+    options: Options,
+    maps: Option<&Path>,
+) -> Result<(), String> {
     let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
 
     for (number, raw) in text.lines().enumerate() {
@@ -375,7 +380,7 @@ fn run_script(world: &mut World, path: &Path, options: Options) -> Result<(), St
         if command.is_empty() || command.starts_with('#') {
             continue;
         }
-        match execute(world, command, options) {
+        match execute(world, command, options, maps) {
             Ok(Action::Quit) => break,
             Ok(Action::Handled) => {
                 if world.outcome.is_some() {
@@ -405,7 +410,12 @@ enum Action {
     Quit,
 }
 
-fn execute(world: &mut World, input: &str, options: Options) -> Result<Action, String> {
+fn execute(
+    world: &mut World,
+    input: &str,
+    options: Options,
+    maps: Option<&Path>,
+) -> Result<Action, String> {
     if input.is_empty() {
         return Ok(Action::Handled);
     }
@@ -530,7 +540,15 @@ fn execute(world: &mut World, input: &str, options: Options) -> Result<Action, S
         "load" => {
             let path = parts.get(1).ok_or("usage: load <file>")?;
             let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
-            *world = World::load_text(&text)?;
+            let mut loaded = World::load_text(&text)?;
+            // The save carries the script's flags and timers, not its nodes.
+            if let Some(script) = maps
+                .and_then(|dir| freedkii_level::load(dir, loaded.level).ok())
+                .and_then(|level| level.script())
+            {
+                loaded.reattach_script(script);
+            }
+            *world = loaded;
             println!("Loaded {path}.");
             Ok(Action::Handled)
         }
@@ -539,7 +557,20 @@ fn execute(world: &mut World, input: &str, options: Options) -> Result<Action, S
                 println!("The campaign is complete. Nothing left to conquer.");
                 return Ok(Action::Handled);
             }
-            let next = world.next_level()?;
+            if world.outcome != Some(Outcome::Victory) {
+                return Err("you must win this level first".to_string());
+            }
+            if world.level + 1 >= CAMPAIGN_LEVELS {
+                return Err("the campaign is complete".to_string());
+            }
+            let level = world.level + 1;
+            let retail = maps
+                .and_then(|dir| freedkii_level::load(dir, level).ok())
+                .and_then(|loaded| loaded.to_world(level, world.seed, world.difficulty).ok());
+            let next = match retail {
+                Some(next) => world.carry_into(next),
+                None => world.next_level()?,
+            };
             *world = next;
             println!(
                 "Descending to level {}: {}",
@@ -550,7 +581,10 @@ fn execute(world: &mut World, input: &str, options: Options) -> Result<Action, S
         }
         "restart" => {
             let (seed, level, difficulty) = (world.seed, world.level, world.difficulty);
-            *world = World::start_with(seed, level, difficulty);
+            *world = maps
+                .and_then(|dir| freedkii_level::load(dir, level).ok())
+                .and_then(|loaded| loaded.to_world(level, seed, difficulty).ok())
+                .unwrap_or_else(|| World::start_with(seed, level, difficulty));
             println!("Level {} restarted.", world.level + 1);
             Ok(Action::Handled)
         }

@@ -665,6 +665,66 @@ impl LoadedLevel {
         scenario
     }
 
+    /// The authored trigger script, when the level ships one. This is what a
+    /// restored save and a carried-over campaign level attach to their world.
+    pub fn script(&self) -> Option<freedkii_core::script::Script> {
+        let triggers = self.triggers.as_ref()?;
+        if triggers.nodes.is_empty() {
+            return None;
+        }
+        let mut script = freedkii_core::script::Script::new();
+        for node in triggers.nodes.values() {
+            script.add(freedkii_core::script::ScriptNode {
+                id: node.id,
+                next: node.next,
+                child: node.child,
+                repeats: node.repeats,
+                tag: node.tag,
+                kind: node.kind,
+                params: node.params,
+            });
+        }
+        script.finish();
+        if let Some(things) = &self.things {
+            for thing in &things.things {
+                match thing {
+                    Thing::ActionPoint { start, end, id, .. } => {
+                        script.action_points.insert(*id, (*start, *end));
+                    }
+                    Thing::HeroParty { id, members, .. } => {
+                        let party: Vec<freedkii_core::script::ScriptHero> = members
+                            .iter()
+                            .filter_map(|member| {
+                                let kind = hero_kind(member.creature_id)?;
+                                Some(freedkii_core::script::ScriptHero {
+                                    kind,
+                                    level: member.level.max(1) as u32,
+                                    health_percent: member.health.clamp(1, 100) as u32,
+                                    at: member.at,
+                                    boss: is_lord(member.creature_id),
+                                })
+                            })
+                            .collect();
+                        if !party.is_empty() {
+                            script.parties.insert(*id, party);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for id in 0..=255u8 {
+            script.creature_kinds[id as usize] = keeper_creature(id);
+        }
+        if let Some(strings) = &self.strings {
+            script.texts = strings.strings.clone();
+        }
+        if let Some(speeches) = &self.speeches {
+            script.speeches = speeches.strings.clone();
+        }
+        Some(script)
+    }
+
     /// Read, decode and turn this level into a world.
     pub fn to_world(&self, level: u32, seed: u64, difficulty: Difficulty) -> Result<World, String> {
         let (grid, heart, gate) = self.map.layout()?;
@@ -697,60 +757,8 @@ impl LoadedLevel {
                 .unwrap_or(5 * TICKS_PER_SECOND as u64);
             world.configure_imps(minimum, interval);
         }
-        if let Some(triggers) = &self.triggers {
-            if !triggers.nodes.is_empty() {
-                let mut script = freedkii_core::script::Script::new();
-                for node in triggers.nodes.values() {
-                    script.add(freedkii_core::script::ScriptNode {
-                        id: node.id,
-                        next: node.next,
-                        child: node.child,
-                        repeats: node.repeats,
-                        tag: node.tag,
-                        kind: node.kind,
-                        params: node.params,
-                    });
-                }
-                script.finish();
-                if let Some(things) = &self.things {
-                    for thing in &things.things {
-                        match thing {
-                            Thing::ActionPoint { start, end, id, .. } => {
-                                script.action_points.insert(*id, (*start, *end));
-                            }
-                            Thing::HeroParty { id, members, .. } => {
-                                let party: Vec<freedkii_core::script::ScriptHero> = members
-                                    .iter()
-                                    .filter_map(|member| {
-                                        let kind = hero_kind(member.creature_id)?;
-                                        Some(freedkii_core::script::ScriptHero {
-                                            kind,
-                                            level: member.level.max(1) as u32,
-                                            health_percent: member.health.clamp(1, 100) as u32,
-                                            at: member.at,
-                                            boss: is_lord(member.creature_id),
-                                        })
-                                    })
-                                    .collect();
-                                if !party.is_empty() {
-                                    script.parties.insert(*id, party);
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                for id in 0..=255u8 {
-                    script.creature_kinds[id as usize] = keeper_creature(id);
-                }
-                if let Some(strings) = &self.strings {
-                    script.texts = strings.strings.clone();
-                }
-                if let Some(speeches) = &self.speeches {
-                    script.speeches = speeches.strings.clone();
-                }
-                world.install_script(script);
-            }
+        if let Some(script) = self.script() {
+            world.install_script(script);
         }
         Ok(world)
     }

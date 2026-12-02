@@ -291,6 +291,9 @@ It also supplies the shipped free-imp rule: while a dungeon holds fewer imps
 than the authored minimum, another one arrives every five seconds. That is how
 level 18, whose file places no worker because the original expects a carried
 army, still gets its first imp.
+The campaign continues on the real maps: winning a realm descends to the next
+level file with the surviving army, restarting reloads the same file, and a
+quicksave is reattached to that level's script so its events keep running.
 The `Triggers` tree now runs. Its 27-chain level 1 script, and the scripts of
 every other retail level, are polled each tick: flags, timers, level time,
 gold, mana, creature and room counts, action-point occupancy and slab claims,

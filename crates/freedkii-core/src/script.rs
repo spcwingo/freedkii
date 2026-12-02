@@ -310,6 +310,12 @@ impl World {
         ));
     }
 
+    /// Attach the level's script to a restored world, keeping the flags,
+    /// timers and fire counts that the save restored.
+    pub fn reattach_script(&mut self, script: Script) {
+        self.script = Some(script);
+    }
+
     /// Whether a script is installed.
     pub fn has_script(&self) -> bool {
         self.script.is_some()

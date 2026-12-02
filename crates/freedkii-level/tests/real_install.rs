@@ -306,3 +306,26 @@ fn shipped_text_decodes_and_level_one_runs_its_script() {
     let tail = &world.log[world.log.len().saturating_sub(4)..];
     eprintln!("log tail after 3s: {tail:?}");
 }
+
+#[test]
+fn carrying_into_a_later_level_keeps_its_retail_script() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let first = load(&dir, 0).expect("level 1");
+    let second = load(&dir, 1).expect("level 2");
+    let first = first
+        .to_world(0, 1, Difficulty::Normal)
+        .expect("level 1 world");
+    let second = second
+        .to_world(1, 1, Difficulty::Normal)
+        .expect("level 2 world");
+    assert!(second.has_script(), "level 2 ships Triggers.kld");
+    let carried = first.carry_into(second);
+    assert_eq!(carried.level, 1);
+    assert!(
+        carried.has_script(),
+        "carrying the army must not drop the new level's script"
+    );
+}

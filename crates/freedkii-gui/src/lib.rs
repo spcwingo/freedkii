@@ -728,6 +728,8 @@ pub struct Game {
     last_cue: Option<Instant>,
     /// The retail map this level was loaded from, if any.
     pub original_map: Option<PathBuf>,
+    /// `Data/editor/maps`, so later levels, restarts and loads stay retail.
+    maps: Option<PathBuf>,
 }
 
 impl Game {
@@ -785,7 +787,17 @@ impl Game {
             toast,
             last_cue: None,
             original_map,
+            maps: options.maps.clone(),
         }
+    }
+
+    /// Build a level world from the player's install, when it is available.
+    fn retail_world(&self, level: u32) -> Option<World> {
+        let dir = self.maps.as_deref()?;
+        let loaded = freedkii_level::load(dir, level).ok()?;
+        loaded
+            .to_world(level, self.world.seed, self.world.difficulty)
+            .ok()
     }
 
     /// Map width in tiles.
@@ -1345,7 +1357,9 @@ impl Game {
     /// Restart the current level.
     pub fn restart(&mut self) {
         let (seed, level, difficulty) = (self.world.seed, self.world.level, self.world.difficulty);
-        self.world = World::start_with(seed, level, difficulty);
+        self.world = self
+            .retail_world(level)
+            .unwrap_or_else(|| World::start_with(seed, level, difficulty));
         self.accumulator = 0.0;
         self.paused = false;
         self.drag = None;
@@ -1355,10 +1369,20 @@ impl Game {
         self.toast = None;
     }
 
-    /// Descend to the next level after a victory.
+    /// Descend to the next level after a victory, keeping the original map,
+    /// its script and the army that survived this one.
     pub fn next_level(&mut self) {
-        match self.world.next_level() {
-            Ok(next) => {
+        if self.world.outcome != Some(Outcome::Victory) {
+            self.toast = Some(("You must win this level first.".to_string(), Instant::now()));
+            return;
+        }
+        let level = self.world.level + 1;
+        let next = match self.retail_world(level) {
+            Some(retail) => Some(self.world.carry_into(retail)),
+            None => self.world.next_level().ok(),
+        };
+        match next {
+            Some(next) => {
                 self.world = next;
                 self.accumulator = 0.0;
                 self.paused = false;
@@ -1368,7 +1392,14 @@ impl Game {
                 self.centre_heart();
                 self.toast = None;
             }
-            Err(message) => self.toast = Some((message, Instant::now())),
+            None => {
+                let message = self
+                    .world
+                    .next_level()
+                    .err()
+                    .unwrap_or_else(|| "You must win this level first.".to_string());
+                self.toast = Some((message, Instant::now()));
+            }
         }
     }
 
@@ -1393,7 +1424,17 @@ impl Game {
             .map_err(|error| format!("Could not read quicksave: {error}"))
             .and_then(|text| World::load_text(&text));
         match result {
-            Ok(world) => {
+            Ok(mut world) => {
+                // The save carries flags and timers but no trigger nodes, so
+                // attach the level's authored script again.
+                if let Some(script) = self
+                    .maps
+                    .as_deref()
+                    .and_then(|dir| freedkii_level::load(dir, world.level).ok())
+                    .and_then(|level| level.script())
+                {
+                    world.reattach_script(script);
+                }
                 self.world = world;
                 self.accumulator = 0.0;
                 self.paused = false;

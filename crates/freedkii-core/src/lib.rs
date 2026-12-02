@@ -2062,7 +2062,16 @@ impl World {
             return Err("the campaign is complete".to_string());
         }
 
-        let mut next = World::start_with(self.seed, self.level + 1, self.difficulty);
+        Ok(self.carry_into(World::start_with(
+            self.seed,
+            self.level + 1,
+            self.difficulty,
+        )))
+    }
+
+    /// Move the score and the surviving army into a freshly built next level,
+    /// which may be a generated layout or the original map for that level.
+    pub fn carry_into(&self, mut next: World) -> World {
         next.score = self.score;
 
         let capacity = 6 + self.level as usize * 2;
@@ -2099,7 +2108,7 @@ impl World {
                 "{carried_count} creatures follow you into the next level."
             ));
         }
-        Ok(next)
+        next
     }
 
     /// One-line end-of-level score report.
