@@ -417,6 +417,19 @@ Create Gold 15000 and OneShotReaper 0. The core therefore keeps mana on the
 original's 0..200000 bar (`MAXIMUM_MANA_THRESHOLD` in the variables), and a
 level's `startMana` replaces the difficulty default.
 
+## Verified: trigger action 7 names a room
+
+`ActionType::NEW_ROOM_TYPE` (7) stores its subject in the first payload byte.
+Across the shipped campaign trigger files those values are 1 through 23, and
+each non-zero value selects the corresponding 1-based record of `Rooms.kwd`:
+1 Treasury, 2 Lair, 3 Portal, 4 Hatchery, 5 Dungeon Heart, 6 Library,
+7 Training Room, 8 Wooden Bridge, 9 Guard Room, 10 Workshop, 11 Prison,
+12 Torture Chamber, 13 Temple, 14 Graveyard, 15 Casino, 16 Combat Pit,
+17 Stone Bridge, 18–23 the five hero-gate variants. The second byte is 10 in
+almost every record and 18 in the rest. Value 0 also occurs and names no room,
+so the core keeps the raw id. The action is still recorded rather than applied:
+FreeDKII offers every room from the start.
+
 ## Open questions
 
 1. Meaning of the `0x4C` header word and of entry `group`/`hash`.
@@ -429,8 +442,12 @@ level's `startMana` replaces the difficulty default.
    mapped). The `.kld` terrain, `Things`, `Players`, `Variables` and `Triggers`
    layers are decoded; the variables drive the economy and the trigger tree is
    interpreted (flags, timers, objectives, speeches, hero parties, creature
-   orders, portals, terrain and win/lose). Event-driven conditions the core
-   does not yet emit — slaps, tortures, pick-ups, breached walls — evaluate
+   orders, portals, terrain and win/lose). The bare `Creature Attacked` and
+   `Creature Killed` hooks now read combat: a hit on a Keeper creature and a
+   Keeper creature leaving cleanup, both saved in the script state. They are
+   authored with no comparison or value, so the interpreter treats them as
+   "has this happened yet" rather than inventing a threshold. Event-driven
+   conditions the core does not yet emit — slaps, tortures, pick-ups, breached walls — evaluate
    false, and camera/effect actions are recorded but ignored.
 5. `.map` sound mapping files, which carry a 16-byte GUID
    (`{E9612C01-31D0-11D2-B409-00A0C993F203}`). The `.sdt` banks themselves

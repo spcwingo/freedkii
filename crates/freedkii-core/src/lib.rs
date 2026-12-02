@@ -3291,6 +3291,8 @@ impl World {
                 if hero.cooldown == 0 {
                     creatures[index].hp -= hero.damage_now();
                     hero.cooldown = ATTACK_COOLDOWN;
+                    self.script_state.creatures_attacked =
+                        self.script_state.creatures_attacked.saturating_add(1);
                 }
                 continue;
             }
@@ -3514,6 +3516,10 @@ impl World {
         let before = self.creatures.len();
         self.creatures.retain(|creature| creature.hp > 0);
         if self.creatures.len() < before {
+            self.script_state.creatures_killed = self
+                .script_state
+                .creatures_killed
+                .saturating_add((before - self.creatures.len()) as u32);
             self.log("One of your creatures has been slain.");
         }
     }
@@ -3649,7 +3655,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 9\n");
+        out.push_str("freedkii-save 10\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
@@ -3676,6 +3682,10 @@ impl World {
             out.push_str(&format!(" {id}:{count}"));
         }
         out.push('\n');
+        out.push_str(&format!(
+            "script_events {} {}\n",
+            self.script_state.creatures_attacked, self.script_state.creatures_killed
+        ));
         out.push_str(&format!("research {}\n", self.research));
         out.push_str(&format!("heart {}\n", self.heart_hp));
         out.push_str(&format!("heart_max {}\n", self.heart_max));
@@ -3805,6 +3815,7 @@ impl World {
                 | "freedkii-save 7"
                 | "freedkii-save 8"
                 | "freedkii-save 9"
+                | "freedkii-save 10"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -3824,6 +3835,8 @@ impl World {
         let mut script_flags = [0u32; script::FLAGS];
         let mut script_timers = [0u32; script::TIMERS];
         let mut script_fired = std::collections::BTreeMap::new();
+        let mut script_attacked = 0u32;
+        let mut script_killed = 0u32;
         let mut heart_hp = HEART_HP;
         let mut heart_max = HEART_HP;
         let (mut waves_spawned, mut waves_total) = (0u32, 5u32);
@@ -3926,6 +3939,10 @@ impl World {
                             }
                         }
                     }
+                }
+                "script_events" => {
+                    script_attacked = take_num(&mut parts, key)?;
+                    script_killed = take_num(&mut parts, key)?;
                 }
                 "research" => research = take_num(&mut parts, key)?,
                 "heart" => heart_hp = take_num(&mut parts, key)? as i32,
@@ -4134,6 +4151,8 @@ impl World {
                 flags: script_flags,
                 timers: script_timers,
                 fired: script_fired,
+                creatures_attacked: script_attacked,
+                creatures_killed: script_killed,
                 ..script::ScriptState::default()
             },
             research,
@@ -4411,6 +4430,36 @@ mod tests {
             }
         }
         world
+    }
+
+    #[test]
+    fn creature_events_drive_the_script_hooks() {
+        let mut world = open_world();
+        let node = |kind| script::ScriptNode {
+            id: 1,
+            next: 0,
+            child: 0,
+            repeats: 1,
+            tag: script::CONDITION,
+            kind,
+            params: [0; 8],
+        };
+        assert!(
+            !world.script_holds(&node(6)),
+            "nothing has been attacked yet"
+        );
+        assert!(!world.script_holds(&node(4)), "nothing has died yet");
+        world.script_state.creatures_attacked = 1;
+        assert!(world.script_holds(&node(6)));
+        assert!(!world.script_holds(&node(4)));
+        world.script_state.creatures_killed = 1;
+        assert!(world.script_holds(&node(4)));
+
+        let text = world.save_text();
+        let loaded = World::load_text(&text).unwrap();
+        assert_eq!(loaded.script_state.creatures_attacked, 1);
+        assert_eq!(loaded.script_state.creatures_killed, 1);
+        assert_eq!(text, loaded.save_text());
     }
 
     #[test]

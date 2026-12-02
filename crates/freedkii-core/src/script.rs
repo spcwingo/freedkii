@@ -13,8 +13,9 @@
 //!
 //! The conditions the retail levels actually use are implemented: flags,
 //! timers, level time, gold, mana, room counts, creature counts, action-point
-//! occupancy and slab counts, paydays, defeat and the GUI-transition marker.
-//! Cosmetic or unimplemented edges (slaps, tortures, pick-ups, breached walls)
+//! occupancy and slab counts, paydays, defeat, the GUI-transition marker and
+//! the bare creature event hooks the tutorials watch (a creature being hit or
+//! dying). Unimplemented edges (slaps, tortures, pick-ups, breached walls)
 //! evaluate false and are rejected rather than guessed at. Actions that change
 //! visible state — flags, timers, objective and information text, speeches,
 //! hero parties, creature objectives, portal state, terrain, win/lose — are
@@ -241,6 +242,10 @@ pub struct ScriptState {
     pub timers: [u32; TIMERS],
     /// How often each node has fired.
     pub fired: BTreeMap<u16, u32>,
+    /// Keeper creatures hit by an enemy since the level began.
+    pub creatures_attacked: u32,
+    /// Keeper creatures that have died since the level began.
+    pub creatures_killed: u32,
     /// Objective lines, oldest first.
     pub objective: Vec<String>,
     /// Information lines shown to the player.
@@ -267,6 +272,8 @@ impl Default for ScriptState {
             flags: [0; FLAGS],
             timers: [0; TIMERS],
             fired: BTreeMap::new(),
+            creatures_attacked: 0,
+            creatures_killed: 0,
             objective: Vec::new(),
             information: Vec::new(),
             speeches: Vec::new(),
@@ -493,10 +500,13 @@ impl World {
             }
             // Creature created: not modelled.
             3 => return false,
-            // Creature killed.
-            4 => return false,
-            // Creature slapped / tortured / etc.: not modelled.
-            5..=18 => return false,
+            // Creature killed. The authored node is a bare event hook, so it
+            // carries no comparison or value: it holds once one has died.
+            4 => return self.script_state.creatures_killed > 0,
+            // Creature attacked. Same bare event hook as a death.
+            6 => return self.script_state.creatures_attacked > 0,
+            // Slapped, imprisoned, tortured and the other edges: not modelled.
+            5 | 7..=18 => return false,
             // Player creatures, optionally of one type.
             19 => {
                 let kind = self
