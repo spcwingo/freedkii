@@ -42,22 +42,26 @@ pub const GEMS_PER_TILE: u32 = 130;
 pub const STARTING_GOLD: u32 = 800;
 /// Mana granted at the start.
 ///
-/// The shipped spells are priced on the original's 0..100000 mana bar (Sight
+/// The shipped spells are priced on the original's 0..200000 mana bar (Sight
 /// of Evil 5000, Call to Arms 10000, Summon Horny 100000), so mana is kept on
-/// that scale. `Players.kld` overrides this with the level's own `startMana`.
+/// that scale. `Players.kld` overrides this with the level's own `startMana`,
+/// and `Variables.kld` sets the bar's ceiling.
 pub const STARTING_MANA: u32 = 12_000;
-/// The original's full mana bar.
-pub const MANA_MAX: u32 = 100_000;
+/// The original's full mana bar, from `MAXIMUM_MANA_THRESHOLD` in
+/// `GlobalVariables.kwd`. A level may override it.
+pub const MANA_MAX: u32 = 200_000;
+/// Simulation ticks per second, matching the twelve updates the engine runs
+/// for every game second (the GUI countdown and all timed rules use it).
+pub const TICKS_PER_SECOND: u32 = 12;
 /// Highest creature level.
 pub const MAX_LEVEL: u32 = 10;
 /// Experience needed per level.
 pub const XP_PER_LEVEL: u32 = 50;
 /// Number of levels in the campaign.
 pub const CAMPAIGN_LEVELS: u32 = 20;
-/// Ticks between paydays. At twelve ticks a second this is a little over
-/// eight minutes, close to the original's ten-minute pay cycle but scaled to
-/// the shorter FreeDKII levels.
-pub const PAYDAY_INTERVAL: u64 = 6_000;
+/// Default ticks between paydays: the shipped 600 seconds at twelve ticks a
+/// second. Levels override this from `PAY_DAY_FREQUENCY_SECONDS`.
+pub const PAYDAY_INTERVAL: u64 = 600 * TICKS_PER_SECOND as u64;
 /// Morale a creature starts with. Below this, unpaid wages make it unhappy.
 pub const STARTING_MORALE: u8 = 70;
 /// Heart hit points.
@@ -582,7 +586,7 @@ impl CreatureKind {
     pub fn mana_cost(self) -> u32 {
         match self {
             // Attracting a creature is FreeDKII's stand-in for the original's
-            // portal queues, so these are the old costs on the 100000-mana
+            // portal queues, so these are the costs on the 200000-mana
             // scale, not shipped values.
             CreatureKind::Imp => 2_000,
             CreatureKind::Goblin => 3_500,
@@ -1739,6 +1743,10 @@ pub struct World {
     pub gold_mined: u32,
     /// Keeper mana.
     pub mana: u32,
+    /// Full mana bar, from the level's variables.
+    pub mana_max: u32,
+    /// Ticks between paydays, from the level's variables.
+    pub payday_interval: u64,
     /// Research accumulated.
     pub research: u32,
     /// Dungeon heart hit points.
@@ -1927,7 +1935,10 @@ impl World {
             gold_mined: 0,
             mana: scenario
                 .starting_mana
-                .unwrap_or_else(|| difficulty.start_mana() + level * 10),
+                .unwrap_or_else(|| difficulty.start_mana() + level * 10)
+                .min(MANA_MAX),
+            mana_max: MANA_MAX,
+            payday_interval: PAYDAY_INTERVAL,
             research: 0,
             heart_hp: HEART_HP + level as i32 * 300,
             heart_max: HEART_HP + level as i32 * 300,
@@ -2666,12 +2677,39 @@ impl World {
 
     /// Ticks until the next payday.
     pub fn payday_in(&self) -> u64 {
-        PAYDAY_INTERVAL - self.tick % PAYDAY_INTERVAL
+        self.payday_interval - self.tick % self.payday_interval
+    }
+
+    /// The configured full mana bar.
+    pub fn mana_max(&self) -> u32 {
+        self.mana_max
+    }
+
+    /// The configured payday interval in ticks.
+    pub fn payday_interval(&self) -> u64 {
+        self.payday_interval
+    }
+
+    /// Adopt the level's shipped economy: the mana ceiling and the payday
+    /// period. Values that would make the game unplayable are ignored.
+    pub fn configure(&mut self, mana_max: u32, payday_interval: u64) {
+        if mana_max >= 10_000 {
+            self.mana_max = mana_max;
+            self.mana = self.mana.min(mana_max);
+        }
+        if payday_interval >= TICKS_PER_SECOND as u64 {
+            self.payday_interval = payday_interval;
+        }
+        self.log(format!(
+            "Level rules: {} mana and a payday every {} seconds.",
+            self.mana_max,
+            self.payday_interval / TICKS_PER_SECOND as u64
+        ));
     }
 
     /// Pay the army, or let unpaid creatures lose heart and eventually leave.
     fn payday(&mut self) {
-        if self.tick % PAYDAY_INTERVAL != 0 {
+        if self.tick % self.payday_interval != 0 {
             return;
         }
         let due = self.wages_due();
@@ -2713,9 +2751,9 @@ impl World {
     fn income(&mut self) {
         if self.tick % 10 == 0 {
             let treasuries = self.room_count(RoomKind::Treasury) as u32;
-            // The mana bar is the original's 100000-point bar, so a treasury
+            // The mana bar is configured from the level variables, so a treasury
             // feeds it in hundreds rather than units.
-            self.mana = (self.mana + 100 * (1 + treasuries)).min(MANA_MAX);
+            self.mana = (self.mana + 100 * (1 + treasuries)).min(self.mana_max);
         }
         if self.tick % 40 == 0 {
             let libraries = self.room_count(RoomKind::Library) as u32;
@@ -3333,7 +3371,7 @@ impl World {
             let prisoner = self.prisoners.remove(index);
             self.spawn_creature(CreatureKind::Skeleton, prisoner.at);
             if torture {
-                self.mana = (self.mana + 2_500).min(MANA_MAX);
+                self.mana = (self.mana + 2_500).min(self.mana_max);
                 self.log(format!(
                     "A {} breaks under torture and rises as a skeleton.",
                     prisoner.kind.name()
@@ -3538,7 +3576,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 7\n");
+        out.push_str("freedkii-save 8\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
@@ -3548,6 +3586,8 @@ impl World {
         out.push_str(&format!("gold {}\n", self.gold));
         out.push_str(&format!("gold_mined {}\n", self.gold_mined));
         out.push_str(&format!("mana {}\n", self.mana));
+        out.push_str(&format!("mana_max {}\n", self.mana_max));
+        out.push_str(&format!("payday {}\n", self.payday_interval));
         out.push_str(&format!("research {}\n", self.research));
         out.push_str(&format!("heart {}\n", self.heart_hp));
         out.push_str(&format!("heart_max {}\n", self.heart_max));
@@ -3673,6 +3713,7 @@ impl World {
                 | "freedkii-save 5"
                 | "freedkii-save 6"
                 | "freedkii-save 7"
+                | "freedkii-save 8"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -3686,6 +3727,8 @@ impl World {
         let mut gold = STARTING_GOLD;
         let mut gold_mined = 0u32;
         let mut mana = STARTING_MANA;
+        let mut mana_max = MANA_MAX;
+        let mut payday_interval = PAYDAY_INTERVAL;
         let mut research = 0u32;
         let mut heart_hp = HEART_HP;
         let mut heart_max = HEART_HP;
@@ -3765,6 +3808,8 @@ impl World {
                 "gold" => gold = take_num(&mut parts, key)?,
                 "gold_mined" => gold_mined = take_num(&mut parts, key)?,
                 "mana" => mana = take_num(&mut parts, key)?,
+                "mana_max" => mana_max = take_num(&mut parts, key)?,
+                "payday" => payday_interval = take_num(&mut parts, key)? as u64,
                 "research" => research = take_num(&mut parts, key)?,
                 "heart" => heart_hp = take_num(&mut parts, key)? as i32,
                 "heart_max" => heart_max = take_num(&mut parts, key)? as i32,
@@ -3956,6 +4001,8 @@ impl World {
             gold,
             gold_mined,
             mana,
+            mana_max,
+            payday_interval,
             research,
             heart_hp,
             heart_max,

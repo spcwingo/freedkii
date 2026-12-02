@@ -2338,7 +2338,7 @@ impl Game {
             &format!(
                 "WAGES {}  PAYDAY IN {}s  MORALE {}",
                 self.world.wages_due(),
-                self.world.payday_in() / 12,
+                self.world.payday_in() / freedkii_core::TICKS_PER_SECOND as u64,
                 self.world
                     .creatures
                     .iter()

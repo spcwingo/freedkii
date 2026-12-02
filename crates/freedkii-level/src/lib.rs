@@ -4,9 +4,10 @@
 //! terrain, and `<Name>Things.kld`, `<Name>Players.kld`,
 //! `<Name>Triggers.kld` and `<Name>Variables.kld` describe what stands on it.
 //! The terrain layer rebuilds the dungeon; the `Things` and `Players` layers
-//! rebuild who is standing in it and with how much gold (see [`data`]).
-//! Scripted triggers and variables are still not interpreted, so the retail
-//! hero waves remain FreeDKII's own approximation.
+//! rebuild who is standing in it and with how much gold (see [`data`]). The
+//! `Variables` tables supply the original economy, and `Triggers` is decoded
+//! into the authored condition/action tree (see [`triggers`]); the engine uses
+//! the variables and is growing an interpreter for the scripts.
 //!
 //! Format, recovered from the shipped files and checked on all 56 maps:
 //!
@@ -52,14 +53,23 @@
 #![forbid(unsafe_code)]
 
 pub mod data;
+pub mod triggers;
+pub mod variables;
 
 pub use data::{
     creature_name, hero_kind, is_lord, keeper_creature, CreatureThing, DataError,
     GoodCreatureThing, ObjectThing, Player, PlayersFile, RoomThing, Thing, ThingsFile,
     CREATURE_NAMES, PLAYERS, THINGS,
 };
+pub use triggers::{
+    ActionType, TriggerNode, TriggerTarget, TriggersError, TriggersFile, ACTION_NAMES, TARGET_NAMES,
+};
+pub use variables::{VariablesError, VariablesFile};
 
-use freedkii_core::{Difficulty, Grid, PlacedCreature, PlacedHero, Scenario, Tile, World};
+use freedkii_core::{
+    Difficulty, Grid, PlacedCreature, PlacedHero, Scenario, Tile, World, MANA_MAX, PAYDAY_INTERVAL,
+    TICKS_PER_SECOND,
+};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -590,6 +600,12 @@ pub struct LoadedLevel {
     /// Player setup and starting gold, when the install ships
     /// `<Name>Players.kld`.
     pub players: Option<PlayersFile>,
+    /// The level's authored script tree, when the install ships
+    /// `<Name>Triggers.kld`.
+    pub triggers: Option<TriggersFile>,
+    /// The merged global and level simulation variables, when the install
+    /// ships them.
+    pub variables: Option<VariablesFile>,
 }
 
 impl LoadedLevel {
@@ -641,15 +657,23 @@ impl LoadedLevel {
     /// Read, decode and turn this level into a world.
     pub fn to_world(&self, level: u32, seed: u64, difficulty: Difficulty) -> Result<World, String> {
         let (grid, heart, gate) = self.map.layout()?;
-        Ok(World::from_scenario(
-            level,
-            seed,
-            difficulty,
-            grid,
-            heart,
-            gate,
-            self.scenario(),
-        ))
+        let mut world =
+            World::from_scenario(level, seed, difficulty, grid, heart, gate, self.scenario());
+        if let Some(variables) = &self.variables {
+            // The original's ceiling and pay cycle, not FreeDKII's guess.
+            let mana_max = variables
+                .value(variables::id::MAXIMUM_MANA_THRESHOLD)
+                .filter(|value| *value >= 10_000)
+                .map(|value| value as u32)
+                .unwrap_or(MANA_MAX);
+            let payday = variables
+                .value(variables::id::PAY_DAY_FREQUENCY_SECONDS)
+                .filter(|seconds| *seconds > 0)
+                .map(|seconds| seconds as u64 * TICKS_PER_SECOND as u64)
+                .unwrap_or(PAYDAY_INTERVAL);
+            world.configure(mana_max, payday);
+        }
+        Ok(world)
     }
 }
 
@@ -720,12 +744,51 @@ pub fn load(dir: &Path, level: u32) -> Result<LoadedLevel, String> {
             PlayersFile::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))
         })
         .transpose()?;
+    let triggers = read_sibling(dir, prefix, "Triggers.kld")?
+        .map(|(path, bytes)| {
+            TriggersFile::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .transpose()?;
+    let level_variables = read_sibling(dir, prefix, "Variables.kld")?
+        .map(|(path, bytes)| {
+            VariablesFile::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .transpose()?;
+    let global_variables = dir
+        .parent()
+        .and_then(|editor| read_named_file(editor, "GlobalVariables.kwd"))
+        .map(|(path, bytes)| {
+            VariablesFile::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .transpose()?;
+    let variables = match (global_variables, level_variables) {
+        (Some(global), Some(level)) => Some(VariablesFile::over(global, &level)),
+        (Some(global), None) => Some(global),
+        (None, Some(level)) => Some(level),
+        (None, None) => None,
+    };
     Ok(LoadedLevel {
         path,
         map,
         things,
         players,
+        triggers,
+        variables,
     })
+}
+
+/// Read an exact file name in a directory, matching case-insensitively.
+fn read_named_file(dir: &Path, name: &str) -> Option<(PathBuf, Vec<u8>)> {
+    let want = name.to_ascii_lowercase();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        if entry.file_name().to_string_lossy().to_ascii_lowercase() != want {
+            continue;
+        }
+        let path = entry.path();
+        let bytes = std::fs::read(&path).ok()?;
+        return Some((path, bytes));
+    }
+    None
 }
 
 /// Read the sibling layer next to a map, matching the name case-insensitively

@@ -1,0 +1,526 @@
+//! Reader for the `Variables.kld` / `GlobalVariables.kwd` simulation tables.
+//!
+//! The original does not hard-code its economy: paydays, tile work, portal
+//! capacity, mana ceiling and the rest come from these records. The editor
+//! ships a global table and each level may override any entry.
+//!
+//! ```text
+//! 0x00  u32  record id            230
+//! 0x04  u32  version              4
+//! 0x08  u32  file size
+//! 0x0C  u32  record id + 1        231
+//! 0x10  u32  extra header size    28
+//! 0x14  u32  record count
+//! 0x18  u32  version
+//! 0x1C  u32  unknown
+//! 0x20  u32  unknown
+//! 0x30  u32  record id + 2        232
+//! 0x34  u32  content size         count * 16
+//! 0x38       records
+//! ```
+//!
+//! Every record is exactly 16 bytes: a `u32` variable id followed by twelve
+//! payload bytes. Most are three `i32`s, but the id selects a different
+//! interpretation for creature pools, availability, research, sacrifices and
+//! creature statistics. `GlobalVariables.kwd` carries a trailing table after
+//! the 608 records; only the declared `count` is read.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+/// Signature of a variables file.
+pub const VARIABLES: u32 = 230;
+/// Bytes of every record.
+pub const RECORD_SIZE: usize = 16;
+/// Bytes of the fixed container header.
+pub const FIXED_HEADER: usize = 0x14;
+/// Bytes of the trailer that precedes the content.
+pub const CONTENT_TRAILER: usize = 8;
+
+/// The variable ids the game reads by name.
+///
+/// Recovered from `GlobalVariables.kwd` and the level tables; the comments
+/// give the shipped global value where it has one.
+pub mod id {
+    /// How much work one claim of a tile takes. Global 825.
+    pub const CLAIM_TILE_HEALTH: u16 = 4;
+    /// Damage needed to take a floor from another owner. Global -140.
+    pub const ATTACK_TILE_HEALTH: u16 = 5;
+    /// Repair work for a tile. Global 125.
+    pub const REPAIR_TILE_HEALTH: u16 = 6;
+    /// Work to mine a gold seam. Global -300.
+    pub const MINE_GOLD_HEALTH: u16 = 7;
+    /// Work to dig rock. Global -5000.
+    pub const DIG_ROCK_HEALTH: u16 = 8;
+    /// Damage a room takes per second of enemy claim. Global -4000.
+    pub const CONVERT_ROOM_HEALTH: u16 = 14;
+    /// Gold one gem mining step yields. Global 25.
+    pub const GOLD_MINED_FROM_GEMS: u16 = 20;
+    /// Hit points a dead body keeps before it rots. Global 60 s.
+    pub const DEAD_BODY_DIES_AFTER_SECONDS: u16 = 23;
+    /// Gold a treasury tile can hold. Global 3000.
+    pub const MAX_GOLD_PER_TREASURY_TILE: u16 = 24;
+    /// Seconds between paydays. Global 600; level 1 uses 1200.
+    pub const PAY_DAY_FREQUENCY_SECONDS: u16 = 33;
+    /// Seconds before the very first payday. Global 600.
+    pub const TIME_BEFORE_FIRST_PAY_DAY_SECONDS: u16 = 51;
+    /// Creatures the first portal supports. Global 15.
+    pub const CREATURES_SUPPORTED_BY_FIRST_PORTAL: u16 = 73;
+    /// Extra creatures each additional portal supports. Global 5.
+    pub const CREATURES_SUPPORTED_PER_ADDITIONAL_PORTAL: u16 = 177;
+    /// Imps a Keeper needs before the free imp timer starts. Global 4.
+    pub const MINIMUM_IMP_THRESHOLD: u16 = 94;
+    /// Seconds between free imps while below the threshold. Global 5.
+    pub const TIME_BEFORE_FREE_IMP_GENERATED_SECONDS: u16 = 95;
+    /// Highest training-room level. Global 4.
+    pub const TRAINING_ROOM_MAX_EXPERIENCE_LEVEL: u16 = 126;
+    /// Mana a heart holds. Global 32000.
+    pub const DUNGEON_HEART_MAX_MANA_INCREASE: u16 = 166;
+    /// Mana a heart generates per second. Global 30.
+    pub const DUNGEON_HEART_MANA_GENERATION_INCREASE_PER_SECOND: u16 = 167;
+    /// Hit points of the dungeon heart object. Global 100000.
+    pub const DUNGEON_HEART_OBJECT_HEALTH: u16 = 174;
+    /// Sell value of a room, percent of cost. Global 50.
+    pub const ROOM_SELL_VALUE_PERCENTAGE_OF_COST: u16 = 104;
+    /// Sell value of a door, percent of cost. Global 50.
+    pub const DOOR_SELL_VALUE_PERCENTAGE_OF_COST: u16 = 105;
+    /// Sell value of a trap, percent of cost. Global 50.
+    pub const TRAP_SELL_VALUE_PERCENTAGE_OF_COST: u16 = 106;
+    /// The original's full mana bar. Global 200000.
+    pub const MAXIMUM_MANA_THRESHOLD: u16 = 222;
+    /// Creatures in a full possession group. Global 8.
+    pub const MAXIMUM_GROUP_NUMBER_OF_FOLLOWERS: u16 = 223;
+}
+
+/// One scalar variable: `i32` value plus two words the original keeps beside
+/// it (both zero for every shipped entry).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MiscVariable {
+    /// The value.
+    pub value: i32,
+    /// First spare word.
+    pub unknown1: i32,
+    /// Second spare word.
+    pub unknown2: i32,
+}
+
+/// A portal/creature pool entry (`CREATURE_POOL`, id 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreaturePool {
+    /// `Creatures.kwd` id.
+    pub creature: i32,
+    /// How many the player may still attract.
+    pub value: i32,
+    /// Owning player id.
+    pub player: i32,
+}
+
+/// A room/door/trap/spell/creature availability entry (`AVAILABILITY`, id 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Availability {
+    /// 1 room, 2 creature, 3 trap, 4 door, 5 spell.
+    pub kind: i16,
+    /// Owning player id.
+    pub player: u16,
+    /// Id inside that kind's table.
+    pub type_id: i32,
+    /// 1 hidden, 2 researchable, 3 available, 4 locked room.
+    pub value: i32,
+}
+
+/// One step of the library research order (`RESEARCH_ORDER`, id 17).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResearchStep {
+    /// 1 room, 2 door, 3 trap, 4 spell.
+    pub kind: i32,
+    /// Id inside that kind's table.
+    pub type_id: i32,
+    /// Research points this step costs.
+    pub points: i32,
+}
+
+/// A sacrifice recipe (`SACRIFICES_ID`, id 43).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sacrifice {
+    /// Kind of the first ingredient: 0 none, 1 creature, 2 object, 3 spell.
+    pub type1: u8,
+    /// Id of the first ingredient.
+    pub id1: u8,
+    /// Kind of the second ingredient.
+    pub type2: u8,
+    /// Id of the second ingredient.
+    pub id2: u8,
+    /// Kind of the third ingredient.
+    pub type3: u8,
+    /// Id of the third ingredient.
+    pub id3: u8,
+    /// 0 none, 1 creature, 2 object, 3 gold, 4 mana, 5 spell, 6 happy,
+    /// 7 unhappy, 8 angry, 9 easter egg.
+    pub reward: u8,
+    /// Speech played on success.
+    pub speech: u8,
+    /// Reward magnitude.
+    pub reward_value: i32,
+}
+
+/// One creature-stat increase (`CREATURE_STATS_ID`, id 65), including the
+/// separate first-person table (id 224).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreatureStat {
+    /// Stat index; see the stat table in `PORTING.md`.
+    pub stat: i32,
+    /// Increase or value.
+    pub value: i32,
+    /// Creature level the row applies to.
+    pub level: i32,
+}
+
+/// A player alliance (`PLAYER_ALLIANCE`, id 66).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Alliance {
+    /// First player.
+    pub player_one: i32,
+    /// Second player.
+    pub player_two: i32,
+    /// Reason/flag.
+    pub unknown: i32,
+}
+
+/// A record whose id the game does not interpret (0 and 77 in the shipped
+/// tables), kept so nothing is silently dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnknownVariable {
+    /// Variable id.
+    pub id: i32,
+    /// Value.
+    pub value: i32,
+    /// First spare word.
+    pub unknown1: i32,
+    /// Second spare word.
+    pub unknown2: i32,
+}
+
+/// A parsed variables table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VariablesFile {
+    /// Scalar variables by id, in ascending order.
+    pub misc: BTreeMap<u16, MiscVariable>,
+    /// Creature pools.
+    pub creature_pools: Vec<CreaturePool>,
+    /// Availability rows.
+    pub availability: Vec<Availability>,
+    /// Research order, in file order.
+    pub research_order: Vec<ResearchStep>,
+    /// Sacrifice recipes.
+    pub sacrifices: Vec<Sacrifice>,
+    /// Creature statistics.
+    pub creature_stats: Vec<CreatureStat>,
+    /// First-person creature statistics.
+    pub first_person_stats: Vec<CreatureStat>,
+    /// Alliances.
+    pub alliances: Vec<Alliance>,
+    /// Uninterpreted records.
+    pub unknown: Vec<UnknownVariable>,
+}
+
+impl VariablesFile {
+    /// Parse a `*Variables.kld` or `GlobalVariables.kwd`.
+    pub fn parse(bytes: &[u8]) -> Result<VariablesFile, VariablesError> {
+        if bytes.len() < FIXED_HEADER + CONTENT_TRAILER {
+            return Err(VariablesError::TooShort);
+        }
+        let signature = u32_at(bytes, 0);
+        if signature != VARIABLES {
+            return Err(VariablesError::WrongSignature {
+                expected: VARIABLES,
+                found: signature,
+            });
+        }
+        let declared = u32_at(bytes, 0x08) as usize;
+        if declared != bytes.len() {
+            // The global file's size word covers the whole `.kwd`; a level
+            // file covers itself. Both must at least fit their records.
+            if declared > bytes.len() {
+                return Err(VariablesError::LengthMismatch {
+                    declared,
+                    actual: bytes.len(),
+                });
+            }
+        }
+        let extra = u32_at(bytes, 0x10) as usize;
+        let start = FIXED_HEADER + extra + CONTENT_TRAILER;
+        if start > bytes.len() {
+            return Err(VariablesError::BadContent {
+                start,
+                count: 0,
+                length: bytes.len(),
+            });
+        }
+        let count = u32_at(bytes, 0x14) as usize;
+        let end = start
+            .checked_add(count * RECORD_SIZE)
+            .ok_or(VariablesError::BadContent {
+                start,
+                count,
+                length: bytes.len(),
+            })?;
+        if end > bytes.len() {
+            return Err(VariablesError::BadContent {
+                start,
+                count,
+                length: bytes.len(),
+            });
+        }
+
+        let mut file = VariablesFile::default();
+        for record in bytes[start..end].chunks_exact(RECORD_SIZE) {
+            let variable_id = i32_at(record, 0);
+            let payload = &record[4..16];
+            match variable_id {
+                1 => file.creature_pools.push(CreaturePool {
+                    creature: i32_at(payload, 0),
+                    value: i32_at(payload, 4),
+                    player: i32_at(payload, 8),
+                }),
+                2 => file.availability.push(Availability {
+                    kind: i16_at(payload, 0),
+                    player: u16_at(payload, 2),
+                    type_id: i32_at(payload, 4),
+                    value: i32_at(payload, 8),
+                }),
+                17 => file.research_order.push(ResearchStep {
+                    kind: i32_at(payload, 0),
+                    type_id: i32_at(payload, 4),
+                    points: i32_at(payload, 8),
+                }),
+                43 => file.sacrifices.push(Sacrifice {
+                    type1: payload[0],
+                    id1: payload[1],
+                    type2: payload[2],
+                    id2: payload[3],
+                    type3: payload[4],
+                    id3: payload[5],
+                    reward: payload[6],
+                    speech: payload[7],
+                    reward_value: i32_at(payload, 8),
+                }),
+                65 => file.creature_stats.push(CreatureStat {
+                    stat: i32_at(payload, 0),
+                    value: i32_at(payload, 4),
+                    level: i32_at(payload, 8),
+                }),
+                224 => file.first_person_stats.push(CreatureStat {
+                    stat: i32_at(payload, 0),
+                    value: i32_at(payload, 4),
+                    level: i32_at(payload, 8),
+                }),
+                66 => file.alliances.push(Alliance {
+                    player_one: i32_at(payload, 0),
+                    player_two: i32_at(payload, 4),
+                    unknown: i32_at(payload, 8),
+                }),
+                0 | 77 => file.unknown.push(UnknownVariable {
+                    id: variable_id,
+                    value: i32_at(payload, 0),
+                    unknown1: i32_at(payload, 4),
+                    unknown2: i32_at(payload, 8),
+                }),
+                other => {
+                    let id = u16::try_from(other).map_err(|_| VariablesError::BadId(other))?;
+                    file.misc.insert(
+                        id,
+                        MiscVariable {
+                            value: i32_at(payload, 0),
+                            unknown1: i32_at(payload, 4),
+                            unknown2: i32_at(payload, 8),
+                        },
+                    );
+                }
+            }
+        }
+        Ok(file)
+    }
+
+    /// Merge a level's table over a global one. Scalars override by id; lists
+    /// are concatenated in the original's load order (global, then level).
+    pub fn over(mut global: VariablesFile, level: &VariablesFile) -> VariablesFile {
+        global
+            .misc
+            .extend(level.misc.iter().map(|(id, v)| (*id, *v)));
+        global
+            .creature_pools
+            .extend(level.creature_pools.iter().copied());
+        global
+            .availability
+            .extend(level.availability.iter().copied());
+        global
+            .research_order
+            .extend(level.research_order.iter().copied());
+        global.sacrifices.extend(level.sacrifices.iter().copied());
+        global
+            .creature_stats
+            .extend(level.creature_stats.iter().copied());
+        global
+            .first_person_stats
+            .extend(level.first_person_stats.iter().copied());
+        global.alliances.extend(level.alliances.iter().copied());
+        global.unknown.extend(level.unknown.iter().copied());
+        global
+    }
+
+    /// The scalar variable with `id`, if this table defines it.
+    pub fn get(&self, id: u16) -> Option<MiscVariable> {
+        self.misc.get(&id).copied()
+    }
+
+    /// The value of a scalar variable.
+    pub fn value(&self, id: u16) -> Option<i32> {
+        self.get(id).map(|variable| variable.value)
+    }
+
+    /// The value of a scalar variable, or `default` when it is absent.
+    pub fn value_or(&self, id: u16, default: i32) -> i32 {
+        self.value(id).unwrap_or(default)
+    }
+}
+
+/// Why a variables table could not be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VariablesError {
+    /// Too short for the container header.
+    TooShort,
+    /// Another signature than [`VARIABLES`].
+    WrongSignature {
+        /// Expected signature.
+        expected: u32,
+        /// Found signature.
+        found: u32,
+    },
+    /// The length word disagrees with the file.
+    LengthMismatch {
+        /// Declared length.
+        declared: usize,
+        /// Actual length.
+        actual: usize,
+    },
+    /// The declared record count does not fit the file.
+    BadContent {
+        /// Content start.
+        start: usize,
+        /// Declared records.
+        count: usize,
+        /// File length.
+        length: usize,
+    },
+    /// A variable id that cannot be a `u16`.
+    BadId(i32),
+}
+
+impl fmt::Display for VariablesError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            VariablesError::TooShort => write!(f, "too short for a variables header"),
+            VariablesError::WrongSignature { expected, found } => {
+                write!(f, "expected signature {expected}, found {found}")
+            }
+            VariablesError::LengthMismatch { declared, actual } => {
+                write!(f, "file says {declared} bytes but has {actual}")
+            }
+            VariablesError::BadContent {
+                start,
+                count,
+                length,
+            } => write!(f, "{count} records from {start} do not fit {length} bytes"),
+            VariablesError::BadId(id) => write!(f, "variable id {id} is out of range"),
+        }
+    }
+}
+
+impl std::error::Error for VariablesError {}
+
+fn u16_at(bytes: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
+}
+
+fn i16_at(bytes: &[u8], offset: usize) -> i16 {
+    u16_at(bytes, offset) as i16
+}
+
+fn u32_at(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+fn i32_at(bytes: &[u8], offset: usize) -> i32 {
+    u32_at(bytes, offset) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build(records: &[(i32, [u8; 12])]) -> Vec<u8> {
+        let content = records.len() * RECORD_SIZE;
+        let mut bytes = vec![0u8; 0x38 + content];
+        bytes[0..4].copy_from_slice(&VARIABLES.to_le_bytes());
+        bytes[4..8].copy_from_slice(&4u32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&((0x38 + content) as u32).to_le_bytes());
+        bytes[12..16].copy_from_slice(&(VARIABLES + 1).to_le_bytes());
+        bytes[16..20].copy_from_slice(&28u32.to_le_bytes());
+        bytes[20..24].copy_from_slice(&(records.len() as u32).to_le_bytes());
+        bytes[0x34..0x38].copy_from_slice(&(content as u32).to_le_bytes());
+        for (index, (id, payload)) in records.iter().enumerate() {
+            let at = 0x38 + index * RECORD_SIZE;
+            bytes[at..at + 4].copy_from_slice(&id.to_le_bytes());
+            bytes[at + 4..at + 16].copy_from_slice(payload);
+        }
+        bytes
+    }
+
+    #[test]
+    fn reads_scalars_and_special_records() {
+        let mut scalar = [0u8; 12];
+        scalar[0..4].copy_from_slice(&825i32.to_le_bytes());
+        let mut pool = [0u8; 12];
+        pool[0..4].copy_from_slice(&7i32.to_le_bytes());
+        pool[4..8].copy_from_slice(&15i32.to_le_bytes());
+        pool[8..12].copy_from_slice(&3i32.to_le_bytes());
+        let bytes = build(&[(4, scalar), (1, pool)]);
+        let file = VariablesFile::parse(&bytes).unwrap();
+        assert_eq!(file.value(id::CLAIM_TILE_HEALTH), Some(825));
+        assert_eq!(
+            file.creature_pools,
+            vec![CreaturePool {
+                creature: 7,
+                value: 15,
+                player: 3
+            }]
+        );
+    }
+
+    #[test]
+    fn level_values_override_global_ones() {
+        let mut global_scalar = [0u8; 12];
+        global_scalar[0..4].copy_from_slice(&600i32.to_le_bytes());
+        let mut level_scalar = [0u8; 12];
+        level_scalar[0..4].copy_from_slice(&1200i32.to_le_bytes());
+        let global = VariablesFile::parse(&build(&[(33, global_scalar)])).unwrap();
+        let level = VariablesFile::parse(&build(&[(33, level_scalar)])).unwrap();
+        let merged = VariablesFile::over(global, &level);
+        assert_eq!(merged.value(id::PAY_DAY_FREQUENCY_SECONDS), Some(1200));
+    }
+
+    #[test]
+    fn rejects_a_truncated_table() {
+        let mut bytes = build(&[]);
+        bytes[0x14..0x18].copy_from_slice(&4u32.to_le_bytes());
+        assert!(matches!(
+            VariablesFile::parse(&bytes),
+            Err(VariablesError::BadContent { .. })
+        ));
+    }
+}

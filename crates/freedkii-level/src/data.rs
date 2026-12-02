@@ -510,14 +510,14 @@ fn decode(kind: u32, body: &[u8]) -> Thing {
                 level: body[14],
                 flags: body[15],
                 health: i32_at(body, 20).unwrap_or(100),
-                creature_id: body[29],
+                creature_id: body[28],
                 player_id: 0,
             };
             Thing::GoodCreature(GoodCreatureThing {
                 creature,
-                objective_player: body[27],
-                objective: body[28],
-                party_id: body[31],
+                objective_player: body[26],
+                objective: body[27],
+                party_id: 255,
             })
         }
         200 if body.len() >= 28 => Thing::Creature(CreatureThing {
@@ -543,7 +543,7 @@ fn decode(kind: u32, body: &[u8]) -> Thing {
                     level: body[offset + 14],
                     flags: body[offset + 15],
                     health: i32_at(body, offset + 20).unwrap_or(100),
-                    creature_id: body[offset + 29],
+                    creature_id: body[offset + 28],
                     player_id: 0,
                 });
                 offset += 32;

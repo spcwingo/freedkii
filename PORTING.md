@@ -236,7 +236,8 @@ GUI asset paths of every creature, room, door, spell, object and effect
 (`Treasury`, `ROOM_TREASURE`, `gui\rooms\treasury`, `CREATURE_BILE_DEMON`,
 `Bile_Demon-Walk`, …). `Data/editor/maps/` holds 337 files covering the
 shipped levels (`*.kwd` level metadata, `*Map.kld` tiles, `*Things.kld`,
-`*Players.kld`, `*Triggers.kld`, `*Variables.kld`).
+`*Players.kld`, `*Triggers.kld`, `*Variables.kld`). The variables table also
+has a global companion, `Data/editor/GlobalVariables.kwd`.
 
 ## Verified: `.kld` level maps
 
@@ -413,8 +414,8 @@ mana cost is an `i32` at `0x011C`. Recovered costs are Sight 5000, Possession
 500, Call to Arms 10000, Create Imp 1500, Summon Horny 100000, Thunderbolt
 6000, Turncoat 20000, Tremor 30000, Inferno 50000, Heal 5000, Chicken 10000,
 Create Gold 15000 and OneShotReaper 0. The core therefore keeps mana on the
-original's 0..100000 bar, and a level's `startMana` replaces the difficulty
-default.
+original's 0..200000 bar (`MAXIMUM_MANA_THRESHOLD` in the variables), and a
+level's `startMana` replaces the difficulty default.
 
 ## Open questions
 
@@ -425,9 +426,10 @@ default.
 3. `.kmf` mesh layout (vertex format, skinning, animation tracks).
 4. `.kwd` binary record layout (fixed-size strings visible; creature
    health/damage/pay and room/spell costs mapped, the remaining fields not yet
-   mapped). The `.kld` terrain, `Things` and `Players` layers are decoded;
-   `Triggers` and `Variables` are not, so scripted events and timed hero waves
-   remain FreeDKII's own approximation.
+   mapped). The `.kld` terrain, `Things`, `Players`, `Variables` and `Triggers`
+   layers are decoded; the variables drive the economy, while the trigger tree
+   is not interpreted yet, so scripted events and timed hero waves remain
+   FreeDKII's own approximation.
 5. `.map` sound mapping files, which carry a 16-byte GUID
    (`{E9612C01-31D0-11D2-B409-00A0C993F203}`). The `.sdt` banks themselves
    are decoded; the mapping from game events to individual entries is curated
@@ -455,8 +457,9 @@ default.
   palette and original frontend screens are still open.
 - **M2 (partly done)** — the `*.kld` terrain, `Things` and `Players` layers are
   decoded and the twenty campaign levels are playable with their authored
-  creatures, heroes, gold and mana; `Triggers`/`Variables` and the original
-  tile art are still open.
+  creatures, heroes, gold and mana; the global and level variables set the
+  mana ceiling and pay period; the trigger tree decodes but has no interpreter
+  yet, and the original tile art is still open.
 - **M3 (partly done)** — creature health, damage and pay, room costs and
   Keeper spell mana costs are recovered from the `.kwd` records and used by the
   core; research tiers and rates, room effects, movement speed and hero

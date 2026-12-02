@@ -216,8 +216,9 @@ creatures fire over the front line.
 | dark angel | 300 | 84 | 750 | 185 | 180 (temple) |
 | horny | 600 | 70 | 0 | 300 | 250 (combat pit, one per level) |
 
-Pay is the shipped payday wage. Every 6,000 ticks the treasury pays the whole
-army at once; a paid payday raises morale, while a short treasury lowers it by
+Pay is the shipped payday wage. Every payday the treasury pays the whole army
+at once, on the period `Variables.kld` sets (600 seconds globally, 1200 on
+level 1); a paid payday raises morale, while a short treasury lowers it by
 25. A creature whose morale reaches zero abandons the dungeon. Free creatures
 (imps, skeletons, Horny) draw no wages. Creatures earn experience from fighting
 and training, and level up to 10, gaining hit points and damage.
@@ -283,9 +284,14 @@ level 12 with 2000. Placed Keeper creatures keep their authored tile and
 experience level, good creatures and hero parties become the heroes, and the
 named princes and kings are counted as bosses. Records owned by computer
 keepers are parsed and listed but not spawned, because FreeDKII has no enemy
-keeper AI yet. `Triggers` and `Variables` are still not interpreted, so scripted
-events such as timed hero waves remain FreeDKII's own approximation; creatures
-already standing on the map and the hero parties are the real ones.
+keeper AI yet. The `Variables` layer is now read (global table merged under the
+level's own overrides), and it replaces FreeDKII's guesses for the 200000-point
+mana bar and the payday period: the shipped ten minutes, or level 1's twenty.
+The `Triggers` tree is decoded as authored — every condition and action, its
+links, repeats, flags, timers, objective lines and hero-party spawns — but the
+interpreter does not run it yet, so scripted events such as timed hero waves
+remain FreeDKII's own approximation; creatures already standing on the map and
+the hero parties are the real ones.
 
 ### Scripted play
 
@@ -319,7 +325,7 @@ The game's own truncations are visible in the file: the vampire stores
 straight out of your copy, so the claim is checkable rather than asserted.
 
 Room costs, spell mana costs and creature summoning costs are now on the
-shipped 100000-point mana bar: Sight of Evil 5000, Call to Arms 10000,
+shipped 200000-point mana bar (`MAXIMUM_MANA_THRESHOLD`): Sight of Evil 5000, Call to Arms 10000,
 Thunderbolt 6000, Heal 5000, Chicken 10000, Create Gold 15000, Tremor 30000,
 Turncoat 20000, Inferno 50000 and Summon Horny 100000, read from
 `KeeperSpells.kwd` offset `0x011C`. A level's own `startMana` is used, including
@@ -349,11 +355,13 @@ approximate.
 | Creature health / damage / pay from those tables | **working** — offsets 0x0F0C, 0x0F14, 0x0F1C, verified |
 | Room costs and Keeper spell mana costs from those tables | **working** — `Rooms.kwd` 0x0378, `KeeperSpells.kwd` 0x011C |
 | `.kld` `Things` and `Players` layers | **working** — placed creatures, hero parties, rooms, objects, traps, doors, starting gold and mana for all 20 levels |
+| `.kld` `Variables` layer and `GlobalVariables.kwd` | **working** — every shipped scalar, pool, availability, research, sacrifice, stat and alliance record; mana ceiling and pay period now drive the game |
+| `.kld` `Triggers` layer | **decoded** — the full authored condition/action tree with links, repeats and typed parameters; not yet interpreted |
 | Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — the shipped `.sdt` waves decoded with FFmpeg, synthesised cues as fallback |
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |
-| `.kld` trigger/variable scripting, `.kmf` meshes, original tile art | **not started** |
+| Running the `.kld` trigger scripts, `.kmf` meshes, original tile art | **not started** |
 
 ## Build
 
