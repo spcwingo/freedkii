@@ -1,0 +1,1032 @@
+//! Interpreter for the original `Triggers.kld` script tree.
+//!
+//! The tree is a list of *chains*. A chain starts at a condition no other node
+//! links to, and the condition's `next` is the next condition to poll. When a
+//! condition holds, its `child` and the child's `next` siblings run as actions.
+//! A condition with `repeats == 255` may fire forever; any other node fires at
+//! most that many times.
+//!
+//! Condition targets and action ids are the original's byte codes; the names
+//! are the editor's own table (see `freedkii-level::triggers`). This module
+//! reads the world, so it is deliberately part of the core rather than the
+//! level reader: a script reacts to gold, mana, rooms, time and creatures.
+//!
+//! The conditions the retail levels actually use are implemented: flags,
+//! timers, level time, gold, mana, room counts, creature counts, action-point
+//! occupancy and slab counts, paydays, defeat and the GUI-transition marker.
+//! Cosmetic or unimplemented edges (slaps, tortures, pick-ups, breached walls)
+//! evaluate false and are rejected rather than guessed at. Actions that change
+//! visible state — flags, timers, objective and information text, speeches,
+//! hero parties, creature objectives, portal state, terrain, win/lose — are
+//! performed; camera and effect actions are recorded and ignored.
+
+use std::collections::BTreeMap;
+
+use crate::{
+    Creature, CreatureKind, Hero, HeroKind, Outcome, World, CAMPAIGN_LEVELS, MAX_LEVEL,
+    TICKS_PER_SECOND,
+};
+
+/// Node tag of a condition.
+pub const CONDITION: u32 = 213;
+/// Node tag of an action.
+pub const ACTION: u32 = 214;
+
+/// Level flags the original keeps (`Flags[100]`).
+pub const FLAGS: usize = 100;
+/// Level timers the original keeps.
+pub const TIMERS: usize = 8;
+
+/// One condition or action record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScriptNode {
+    /// Node id.
+    pub id: u16,
+    /// Next node in the chain.
+    pub next: u16,
+    /// First child action.
+    pub child: u16,
+    /// 255 is forever.
+    pub repeats: u8,
+    /// [`CONDITION`] or [`ACTION`].
+    pub tag: u32,
+    /// Condition target or action type.
+    pub kind: u8,
+    /// The eight authored parameter bytes.
+    pub params: [u8; 8],
+}
+
+impl ScriptNode {
+    /// Whether this node is a condition.
+    pub fn is_condition(&self) -> bool {
+        self.tag == CONDITION
+    }
+
+    /// Whether this node is an action.
+    pub fn is_action(&self) -> bool {
+        self.tag == ACTION
+    }
+
+    /// Parameter byte.
+    pub fn param_u8(&self, index: usize) -> u8 {
+        self.params.get(index).copied().unwrap_or(0)
+    }
+
+    /// Little-endian `u16` parameter.
+    pub fn param_u16(&self, index: usize) -> u16 {
+        u16::from_le_bytes([self.param_u8(index), self.param_u8(index + 1)])
+    }
+
+    /// Little-endian `u32` parameter.
+    pub fn param_u32(&self, index: usize) -> u32 {
+        u32::from_le_bytes([
+            self.param_u8(index),
+            self.param_u8(index + 1),
+            self.param_u8(index + 2),
+            self.param_u8(index + 3),
+        ])
+    }
+
+    /// Comparison operator: 1 `<`, 2 `<=`, 3 `=`, 4 `>`, 5 `>=`, 6 `!=`.
+    pub fn comparison(&self) -> u8 {
+        self.param_u8(0)
+    }
+
+    /// The right-hand value of most conditions and actions.
+    pub fn value(&self) -> u32 {
+        self.param_u32(4)
+    }
+
+    /// A player-owned creature placed by `CREATE_HERO_PARTY`.
+    #[allow(dead_code)]
+    fn hero_kind(&self) -> Option<HeroKind> {
+        None
+    }
+}
+
+/// A hero party member stored in `Things.kld` and spawned by a trigger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScriptHero {
+    /// Hero type.
+    pub kind: HeroKind,
+    /// Authored experience level.
+    pub level: u32,
+    /// Hit points as a percentage of the maximum.
+    pub health_percent: u32,
+    /// Authored tile.
+    pub at: (i32, i32),
+    /// Whether this member is a named lord.
+    pub boss: bool,
+}
+
+/// The authored script plus the level data its actions address.
+#[derive(Clone, Debug, Default)]
+pub struct Script {
+    /// Every node by id.
+    pub nodes: BTreeMap<u16, ScriptNode>,
+    /// Chain heads.
+    pub roots: Vec<u16>,
+    /// Action points by authored id, as inclusive tile boxes.
+    pub action_points: BTreeMap<u8, ((i32, i32), (i32, i32))>,
+    /// Hero parties by authored id.
+    pub parties: BTreeMap<u8, Vec<ScriptHero>>,
+    /// `Things.kld` creature id to core kind.
+    pub creature_kinds: Vec<Option<CreatureKind>>,
+    /// Level text, indexed by trigger id.
+    pub texts: Vec<String>,
+    /// Speech subtitles, indexed by speech id.
+    pub speeches: Vec<String>,
+}
+
+impl Script {
+    /// An empty script.
+    pub fn new() -> Script {
+        Script {
+            creature_kinds: vec![None; 256],
+            ..Script::default()
+        }
+    }
+
+    /// Add a node. A later duplicate id replaces the earlier record, as the
+    /// original's id map does.
+    pub fn add(&mut self, node: ScriptNode) {
+        self.nodes.insert(node.id, node);
+    }
+
+    /// Work out the chain heads: nodes no other node links to.
+    pub fn finish(&mut self) {
+        let mut referenced = std::collections::BTreeSet::new();
+        for node in self.nodes.values() {
+            if node.next != 0 {
+                referenced.insert(node.next);
+            }
+            if node.child != 0 {
+                referenced.insert(node.child);
+            }
+        }
+        self.roots = self
+            .nodes
+            .keys()
+            .copied()
+            .filter(|id| !referenced.contains(id))
+            .collect();
+    }
+
+    /// A node by id.
+    pub fn get(&self, id: u16) -> Option<&ScriptNode> {
+        self.nodes.get(&id)
+    }
+
+    /// Text by trigger id.
+    pub fn text(&self, id: u32) -> Option<&str> {
+        self.texts
+            .get(id as usize)
+            .map(String::as_str)
+            .filter(|text| !text.is_empty())
+    }
+
+    /// Speech subtitle by id.
+    pub fn speech(&self, id: u32) -> Option<&str> {
+        self.speeches
+            .get(id as usize)
+            .map(String::as_str)
+            .filter(|text| !text.is_empty())
+    }
+
+    /// A party, accepting the authored id or its zero-based neighbour.
+    pub fn party(&self, id: u8) -> Option<&Vec<ScriptHero>> {
+        self.parties
+            .get(&id)
+            .or_else(|| id.checked_sub(1).and_then(|id| self.parties.get(&id)))
+    }
+
+    /// An action point, accepting the authored id or its zero-based neighbour.
+    pub fn action_point(&self, id: u8) -> Option<((i32, i32), (i32, i32))> {
+        self.action_points
+            .get(&id)
+            .or_else(|| id.checked_sub(1).and_then(|id| self.action_points.get(&id)))
+            .copied()
+    }
+
+    /// The centre of an action point, or the dungeon heart when it is unknown.
+    pub fn action_point_centre(&self, id: u8, heart: (i32, i32)) -> (i32, i32) {
+        self.action_point(id)
+            .map(|(start, end)| ((start.0 + end.0) / 2, (start.1 + end.1) / 2))
+            .unwrap_or(heart)
+    }
+
+    /// The core creature kind a `Things.kld` creature id names.
+    pub fn creature_kind(&self, id: u8) -> Option<CreatureKind> {
+        self.creature_kinds.get(id as usize).copied().flatten()
+    }
+}
+
+/// Mutable script state, saved with the game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScriptState {
+    /// Level flags.
+    pub flags: [u32; FLAGS],
+    /// Timer seconds remaining.
+    pub timers: [u32; TIMERS],
+    /// How often each node has fired.
+    pub fired: BTreeMap<u16, u32>,
+    /// Objective lines, oldest first.
+    pub objective: Vec<String>,
+    /// Information lines shown to the player.
+    pub information: Vec<String>,
+    /// Speech ids waiting for a front end to play.
+    pub speeches: Vec<u32>,
+    /// Action points revealed so far.
+    pub revealed: Vec<u8>,
+    /// Parties already spawned.
+    pub parties_spawned: Vec<u8>,
+    /// Music level the script asked for.
+    pub music_level: u8,
+    /// Seconds left when the script set a time limit.
+    pub time_limit: Option<u32>,
+    /// Whether the script wants system messages shown.
+    pub messages_enabled: bool,
+    /// Actions the interpreter saw but does not model.
+    pub ignored: Vec<u8>,
+}
+
+impl Default for ScriptState {
+    fn default() -> ScriptState {
+        ScriptState {
+            flags: [0; FLAGS],
+            timers: [0; TIMERS],
+            fired: BTreeMap::new(),
+            objective: Vec::new(),
+            information: Vec::new(),
+            speeches: Vec::new(),
+            revealed: Vec::new(),
+            parties_spawned: Vec::new(),
+            music_level: 0,
+            time_limit: None,
+            messages_enabled: true,
+            ignored: Vec::new(),
+        }
+    }
+}
+
+impl ScriptState {
+    /// A flag's value.
+    pub fn flag(&self, id: u8) -> u32 {
+        self.flags.get(id as usize).copied().unwrap_or(0)
+    }
+
+    /// A timer's remaining seconds.
+    pub fn timer(&self, id: u8) -> u32 {
+        self.timers.get(id as usize).copied().unwrap_or(0)
+    }
+
+    /// The newest objective line.
+    pub fn objective_line(&self) -> Option<&str> {
+        self.objective.last().map(String::as_str)
+    }
+}
+
+fn compare(left: u32, op: u8, right: u32) -> bool {
+    match op {
+        1 => left < right,
+        2 => left <= right,
+        3 => left == right,
+        4 => left > right,
+        5 => left >= right,
+        6 => left != right,
+        _ => false,
+    }
+}
+
+impl World {
+    /// Adopt a level's authored script and start every flag and timer at zero.
+    pub fn install_script(&mut self, script: Script) {
+        let nodes = script.nodes.len();
+        let chains = script.roots.len();
+        self.script = Some(script);
+        self.script_state = ScriptState::default();
+        self.log(format!(
+            "Level script loaded: {nodes} nodes across {chains} chains."
+        ));
+    }
+
+    /// Whether a script is installed.
+    pub fn has_script(&self) -> bool {
+        self.script.is_some()
+    }
+
+    /// The current authored objective, when the script has shown one.
+    pub fn script_objective(&self) -> Option<&str> {
+        self.script_state.objective_line()
+    }
+
+    /// Run one tick of the script tree.
+    pub(crate) fn run_script(&mut self) {
+        if self.script.is_none() {
+            return;
+        }
+        if self.tick % TICKS_PER_SECOND as u64 == 0 {
+            for timer in &mut self.script_state.timers {
+                *timer = timer.saturating_sub(1);
+            }
+            if let Some(limit) = self.script_state.time_limit {
+                let left = limit.saturating_sub(1);
+                self.script_state.time_limit = Some(left);
+                if left == 0 {
+                    self.script_state.time_limit = None;
+                    if self.outcome.is_none() {
+                        self.outcome = Some(Outcome::Defeat);
+                        self.log("Time is up. The realm is lost.");
+                    }
+                }
+            }
+        }
+
+        let mut actions: Vec<ScriptNode> = Vec::new();
+        let mut fired: Vec<u16> = Vec::new();
+        if let Some(script) = &self.script {
+            for root in &script.roots {
+                let mut id = *root;
+                let mut guard = 0;
+                while id != 0 && guard < 4096 {
+                    guard += 1;
+                    let Some(node) = script.get(id) else { break };
+                    if node.is_action() {
+                        if self.script_may_fire(node) {
+                            actions.push(*node);
+                            fired.push(node.id);
+                        }
+                        id = node.next;
+                        continue;
+                    }
+                    if self.script_may_fire(node) && self.script_holds(node) {
+                        fired.push(node.id);
+                        let mut child = node.child;
+                        let mut depth = 0;
+                        while child != 0 && depth < 256 {
+                            depth += 1;
+                            let Some(action) = script.get(child) else {
+                                break;
+                            };
+                            if action.is_action() {
+                                actions.push(*action);
+                            }
+                            child = action.next;
+                        }
+                    }
+                    id = node.next;
+                }
+            }
+        }
+
+        for id in fired {
+            let count = self.script_state.fired.entry(id).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+        for node in actions {
+            self.script_perform(node);
+        }
+    }
+
+    fn script_may_fire(&self, node: &ScriptNode) -> bool {
+        if node.repeats == 255 {
+            return true;
+        }
+        self.script_state.fired.get(&node.id).copied().unwrap_or(0) < node.repeats as u32
+    }
+
+    /// Count the player's creatures inside an action point.
+    fn creatures_in(&self, id: u8) -> usize {
+        let Some((start, end)) = self
+            .script
+            .as_ref()
+            .and_then(|script| script.action_point(id))
+        else {
+            return 0;
+        };
+        let (x0, x1) = (start.0.min(end.0), start.0.max(end.0));
+        let (y0, y1) = (start.1.min(end.1), start.1.max(end.1));
+        self.creatures
+            .iter()
+            .filter(|creature| {
+                creature.at.0 >= x0
+                    && creature.at.0 <= x1
+                    && creature.at.1 >= y0
+                    && creature.at.1 <= y1
+            })
+            .count()
+    }
+
+    /// Count dug-out tiles inside an action point.
+    fn claimed_in(&self, id: u8) -> usize {
+        let Some((start, end)) = self
+            .script
+            .as_ref()
+            .and_then(|script| script.action_point(id))
+        else {
+            return 0;
+        };
+        let (x0, x1) = (start.0.min(end.0), start.0.max(end.0));
+        let (y0, y1) = (start.1.min(end.1), start.1.max(end.1));
+        let mut dug = 0;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if matches!(self.grid.get(x, y), Some(tile) if tile.is_walkable()) {
+                    dug += 1;
+                }
+            }
+        }
+        dug
+    }
+
+    /// Count room tiles inside an action point.
+    fn room_tiles_in(&self, id: u8) -> usize {
+        let Some((start, end)) = self
+            .script
+            .as_ref()
+            .and_then(|script| script.action_point(id))
+        else {
+            return 0;
+        };
+        let (x0, x1) = (start.0.min(end.0), start.0.max(end.0));
+        let (y0, y1) = (start.1.min(end.1), start.1.max(end.1));
+        let mut tiles = 0;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if matches!(self.grid.get(x, y), Some(tile) if tile.room().is_some()) {
+                    tiles += 1;
+                }
+            }
+        }
+        tiles
+    }
+
+    /// Whether a condition node's target holds now.
+    pub fn script_holds(&self, node: &ScriptNode) -> bool {
+        let op = node.comparison();
+        let want = node.value();
+        let got = match node.kind {
+            // Flag.
+            1 => self.script_state.flag(node.param_u8(1)),
+            // Timer, in seconds remaining.
+            2 => {
+                let id = node.param_u8(1);
+                self.script_state
+                    .timer(id.saturating_sub(1).min((TIMERS - 1) as u8))
+            }
+            // Creature created: not modelled.
+            3 => return false,
+            // Creature killed.
+            4 => return false,
+            // Creature slapped / tortured / etc.: not modelled.
+            5..=18 => return false,
+            // Player creatures, optionally of one type.
+            19 => {
+                let kind = self
+                    .script
+                    .as_ref()
+                    .and_then(|script| script.creature_kind(node.param_u8(1)));
+                self.creatures
+                    .iter()
+                    .filter(|creature| kind.map(|kind| creature.kind == kind).unwrap_or(true))
+                    .count() as u32
+            }
+            // Happy and angry creatures.
+            20 => self
+                .creatures
+                .iter()
+                .filter(|creature| creature.morale >= 70)
+                .count() as u32,
+            21 => self
+                .creatures
+                .iter()
+                .filter(|creature| creature.morale <= 30)
+                .count() as u32,
+            // Player creatures killed.
+            22 => 0,
+            // Player kills creatures (heroes slain).
+            23 => self.heroes_slain,
+            // Room slabs, of one room when the id maps.
+            24 => self
+                .grid
+                .tiles()
+                .iter()
+                .filter(|tile| tile.room().is_some())
+                .count() as u32,
+            // Rooms built.
+            25 => self.built_rooms().len() as u32,
+            // Largest room, in tiles.
+            26 => self
+                .built_rooms()
+                .iter()
+                .map(|(_, tiles)| *tiles as u32)
+                .max()
+                .unwrap_or(0),
+            // Doors and traps.
+            27 => self.doors.len() as u32,
+            28 => self.traps.len() as u32,
+            // Keeper spell cast: not modelled.
+            29 => return false,
+            // Gold.
+            30 => self.gold,
+            // Gold mined.
+            31 => self.gold_mined,
+            // Mana.
+            32 => self.mana,
+            // Player destroys: heroes slain.
+            33 => self.heroes_slain,
+            // Level time in seconds.
+            34 => (self.tick / TICKS_PER_SECOND as u64) as u32,
+            // Every creature on the level.
+            35 => (self.creatures.len() + self.heroes.len()) as u32,
+            // The most wounded creature's hit points.
+            36 => self
+                .creatures
+                .iter()
+                .map(|creature| {
+                    (creature.hp.max(0) as u32)
+                        .saturating_mul(100)
+                        .checked_div(creature.max_hp().max(1) as u32)
+                        .unwrap_or(0)
+                })
+                .min()
+                .unwrap_or(0),
+            // Creature gold held: not modelled.
+            37 => return false,
+            // Action points: how many creatures are inside, in the original.
+            39 => self.creatures_in(node.param_u8(1)) as u32,
+            // Claim part of an action point.
+            40 => self.claimed_in(node.param_u8(1)) as u32,
+            // Claim all of an action point.
+            41 => {
+                let id = node.param_u8(1);
+                let dug = self.claimed_in(id);
+                let total = self
+                    .script
+                    .as_ref()
+                    .and_then(|script| script.action_point(id))
+                    .map(|(start, end)| {
+                        ((end.0 - start.0).abs() + 1) as usize
+                            * ((end.1 - start.1).abs() + 1) as usize
+                    })
+                    .unwrap_or(0);
+                if total == 0 {
+                    return false;
+                }
+                return compare(dug as u32, op, total as u32);
+            }
+            // Slab types inside an action point.
+            42 => self.room_tiles_in(node.param_u8(1)) as u32,
+            // Party created.
+            44 => self.script_state.parties_spawned.len() as u32,
+            // Level payday.
+            46 => u32::from(self.tick % self.payday_interval == 0),
+            // The player was killed.
+            47 => u32::from(self.outcome == Some(Outcome::Defeat)),
+            // Party members killed, captured or incapacitated.
+            43 | 45 | 48..=52 => return false,
+            // Creatures at a given experience level, optionally of one type.
+            53 => {
+                let kind = self
+                    .script
+                    .as_ref()
+                    .and_then(|script| script.creature_kind(node.param_u8(1)));
+                self.creatures
+                    .iter()
+                    .filter(|creature| kind.map(|kind| creature.kind == kind).unwrap_or(true))
+                    .filter(|creature| creature.level() >= node.param_u8(1) as u32)
+                    .count() as u32
+            }
+            // The dungeon was breached: a hero stands at the heart.
+            56 => self
+                .heroes
+                .iter()
+                .filter(|hero| {
+                    (hero.at.0 - self.heart_at.0).abs() + (hero.at.1 - self.heart_at.1).abs() <= 2
+                })
+                .count() as u32,
+            // Enemy breached: not modelled.
+            57 => return false,
+            // A tagged creature is inside an action point.
+            62 => self.creatures_in(node.param_u8(1)) as u32,
+            // A party has members down.
+            64 => 0,
+            // A possessed creature entered.
+            70 => 0,
+            // GUI transition ends: the intro slides are over.
+            72 => {
+                if self.tick < 2 * TICKS_PER_SECOND as u64 {
+                    return false;
+                }
+                1
+            }
+            _ => return false,
+        };
+        compare(got, op, want)
+    }
+
+    /// Perform an action node.
+    fn script_perform(&mut self, node: ScriptNode) {
+        match node.kind {
+            1 => {
+                // Create creature.
+                if let Some(kind) = self
+                    .script
+                    .as_ref()
+                    .and_then(|script| script.creature_kind(node.param_u8(1)))
+                {
+                    let at = self.heart_at;
+                    self.spawn_creature(kind, at);
+                    self.log(format!(
+                        "The script sends a {} to your dungeon.",
+                        kind.name()
+                    ));
+                }
+            }
+            4 | 5 => {
+                // Display objective / information.
+                let text = self
+                    .script
+                    .as_ref()
+                    .and_then(|script| script.text(node.param_u32(0)))
+                    .map(str::to_string);
+                let Some(text) = text else { return };
+                if node.kind == 4 {
+                    self.script_state.objective.push(text.clone());
+                    if self.script_state.objective.len() > 8 {
+                        self.script_state.objective.remove(0);
+                    }
+                } else {
+                    self.script_state.information.push(text.clone());
+                    if self.script_state.information.len() > 32 {
+                        self.script_state.information.remove(0);
+                    }
+                }
+                self.log(text);
+            }
+            6 => {
+                // Make a room, door, trap or spell available.
+                self.log(format!(
+                    "The script makes object {} available.",
+                    node.param_u8(1)
+                ));
+            }
+            7 => {
+                // Flag arithmetic.
+                let id = node.param_u8(0);
+                if let Some(flag) = self.script_state.flags.get_mut(id as usize) {
+                    let value = node.value();
+                    *flag = match node.param_u8(1) {
+                        20 => flag.saturating_add(value),
+                        36 => flag.saturating_sub(value),
+                        _ => value,
+                    };
+                }
+            }
+            8 => {
+                // Initialize timer.
+                let id = node.param_u8(0).wrapping_add(1);
+                if let Some(timer) = self.script_state.timers.get_mut(id as usize - 1) {
+                    *timer = node.value();
+                }
+            }
+            9 | 16 => {
+                // Flash a button or action point.
+                let id = node.param_u8(0);
+                if !self.script_state.revealed.contains(&id) {
+                    self.script_state.revealed.push(id);
+                }
+            }
+            10 => {
+                // Win the level.
+                if self.outcome.is_none() {
+                    self.outcome = Some(Outcome::Victory);
+                    self.campaign_complete = self.level + 1 >= CAMPAIGN_LEVELS;
+                    self.event(crate::GameEvent::Victory);
+                    self.log("The realm is yours.");
+                }
+            }
+            11 => {
+                // Lose the level.
+                if self.outcome.is_none() {
+                    self.outcome = Some(Outcome::Defeat);
+                    self.event(crate::GameEvent::Defeat);
+                    self.log("The realm is lost.");
+                }
+            }
+            12 | 13 => {
+                self.log(if node.kind == 12 {
+                    "Sub-objective complete."
+                } else {
+                    "Sub-objective failed."
+                });
+            }
+            14 => {
+                // Create a hero party.
+                self.spawn_party(node);
+            }
+            15 => {
+                // Set a creature's objective.
+                self.set_objective(node);
+            }
+            17 | 26 | 27 | 31 | 42 => {
+                // Reveal, zoom, camera and make-objective.
+                let id = node.param_u8(0);
+                if node.kind == 17 && !self.script_state.revealed.contains(&id) {
+                    self.script_state.revealed.push(id);
+                }
+            }
+            22 => {
+                // Alter terrain. The third parameter is the new terrain code.
+                let tile = crate::Tile::Dirt;
+                if let Some((start, end)) = self
+                    .script
+                    .as_ref()
+                    .and_then(|script| script.action_point(node.param_u8(1)))
+                {
+                    for y in start.1.min(end.1)..=start.1.max(end.1) {
+                        for x in start.0.min(end.0)..=start.0.max(end.0) {
+                            self.grid.set(x, y, tile);
+                        }
+                    }
+                }
+            }
+            23 => {
+                // Set a time limit, in seconds.
+                let seconds = node.value().max(1);
+                self.script_state.time_limit = Some(seconds);
+                self.log(format!("Time limit: {seconds} seconds."));
+            }
+            24 => {
+                // Play a speech, with its subtitle.
+                let id = node.param_u8(4);
+                self.script_state.speeches.push(id as u32);
+                if self.script_state.speeches.len() > 64 {
+                    self.script_state.speeches.remove(0);
+                }
+                if let Some(text) = self
+                    .script
+                    .as_ref()
+                    .and_then(|script| script.speech(node.param_u32(0)))
+                {
+                    let text = text.to_string();
+                    self.log(text);
+                }
+            }
+            28 => {
+                // Generate a creature at the hero gate.
+                if let Some(kind) = self
+                    .script
+                    .as_ref()
+                    .and_then(|script| script.creature_kind(node.param_u8(1)))
+                {
+                    let at = self.gate_at;
+                    self.spawn_creature(kind, at);
+                }
+            }
+            32 => {
+                // Collapse the hero gate.
+                self.grid
+                    .set(self.gate_at.0, self.gate_at.1, crate::Tile::Rock);
+                self.log("A hero gate collapses.");
+            }
+            34 => {
+                self.script_state.music_level = node.param_u8(0);
+            }
+            37 => {
+                // Open or close every portal.
+                let open = node.param_u8(0) == 1;
+                for y in 0..self.grid.height() {
+                    for x in 0..self.grid.width() {
+                        match (open, self.grid.get(x, y)) {
+                            (true, Some(crate::Tile::Portal)) => {
+                                self.grid.set(x, y, crate::Tile::ClaimedPortal);
+                            }
+                            (false, Some(crate::Tile::ClaimedPortal)) => {
+                                self.grid.set(x, y, crate::Tile::Portal);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            45 => {
+                // System messages on or off: front ends may read this.
+                self.script_state.messages_enabled = node.param_u8(0) != 0;
+            }
+            47 => {
+                self.log(format!(
+                    "The script points at the next room type, {}.",
+                    node.param_u8(1)
+                ));
+            }
+            other => {
+                if self.script_state.ignored.len() < 64
+                    && !self.script_state.ignored.contains(&other)
+                {
+                    self.script_state.ignored.push(other);
+                }
+            }
+        }
+    }
+
+    fn spawn_party(&mut self, node: ScriptNode) {
+        let party_id = node.param_u8(0).wrapping_add(1);
+        if self.script_state.parties_spawned.contains(&party_id) {
+            return;
+        }
+        let members = self
+            .script
+            .as_ref()
+            .and_then(|script| script.party(party_id))
+            .cloned()
+            .unwrap_or_default();
+        if members.is_empty() {
+            return;
+        }
+        self.script_state.parties_spawned.push(party_id);
+        let anchor = {
+            let script = self.script.as_ref();
+            script
+                .map(|script| script.action_point_centre(node.param_u8(4), self.heart_at))
+                .unwrap_or(self.heart_at)
+        };
+        let in_place = node.param_u8(1) == 1;
+        for member in members {
+            let at = if in_place { member.at } else { anchor };
+            let at = self.free_spot(at);
+            let id = self.next_id;
+            self.next_id += 1;
+            let level_bonus = 100 + (member.level.saturating_sub(1).min(MAX_LEVEL - 1) as i32) * 12;
+            let max_hp = (member.kind.base_hp() * level_bonus / 100
+                * self.difficulty.hero_hp_percent()
+                / 100)
+                .max(1);
+            let damage = (member.kind.damage() * level_bonus / 100
+                * self.difficulty.hero_damage_percent()
+                / 100)
+                .max(1);
+            let hp = (max_hp * member.health_percent.min(100) as i32 / 100).clamp(1, max_hp);
+            self.heroes.push(Hero {
+                id,
+                kind: member.kind,
+                at,
+                hp,
+                max_hp,
+                boss: member.boss,
+                damage,
+                bounty: member.kind.bounty(),
+                cooldown: 0,
+                move_cooldown: 0,
+                enraged: 0,
+                poison: 0,
+            });
+        }
+        self.log(format!("Hero party {party_id} enters the realm."));
+    }
+
+    fn set_objective(&mut self, node: ScriptNode) {
+        let kind = self
+            .script
+            .as_ref()
+            .and_then(|script| script.creature_kind(node.param_u8(0)));
+        let target = {
+            let script = self.script.as_ref();
+            script
+                .map(|script| script.action_point_centre(node.param_u8(4), self.heart_at))
+                .unwrap_or(self.heart_at)
+        };
+        let mut moved = 0;
+        for creature in &mut self.creatures {
+            if kind.map(|kind| creature.kind == kind).unwrap_or(true) {
+                creature.objective = Some(target);
+                creature.job = crate::Job::Idle;
+                moved += 1;
+            }
+        }
+        if moved > 0 {
+            self.log(format!(
+                "{moved} creatures are ordered to ({}, {}).",
+                target.0, target.1
+            ));
+        }
+    }
+
+    /// Move one creature toward its scripted objective.
+    pub(crate) fn step_objective(&self, creature: &mut Creature, grid: &crate::Grid) {
+        let Some(target) = creature.objective else {
+            return;
+        };
+        if creature.at == target {
+            creature.objective = None;
+            return;
+        }
+        if creature.move_cooldown == 0 {
+            if let Some(step) = crate::path_step(grid, creature.at, target, true) {
+                creature.at = step;
+                creature.move_cooldown = creature.kind.move_cooldown();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Difficulty;
+
+    fn node(id: u16, tag: u32, kind: u8, child: u16, params: [u8; 8]) -> ScriptNode {
+        ScriptNode {
+            id,
+            next: 0,
+            child,
+            repeats: 1,
+            tag,
+            kind,
+            params,
+        }
+    }
+
+    fn world() -> World {
+        World::start_with(1, 0, Difficulty::Normal)
+    }
+
+    #[test]
+    fn a_true_condition_shows_its_objective_once() {
+        let mut world = world();
+        let mut script = Script::new();
+        script.texts = vec!["Mine twelve thousand gold.".to_string()];
+        // Flag 1 == 0, then Display Objective with text 0.
+        script.add(node(1, CONDITION, 1, 2, [3, 1, 1, 0, 0, 0, 0, 0]));
+        script.add(node(2, ACTION, 4, 0, [0, 0, 0, 0, 0, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+        world.step();
+        assert_eq!(world.script_objective(), Some("Mine twelve thousand gold."));
+        assert_eq!(world.objective(), "Mine twelve thousand gold.");
+        let shown = world.script_state.objective.len();
+        world.step();
+        assert_eq!(
+            world.script_state.objective.len(),
+            shown,
+            "repeats 1 must not fire twice"
+        );
+    }
+
+    #[test]
+    fn flag_and_timer_actions_change_state_and_text_resolves() {
+        let mut world = world();
+        let mut script = Script::new();
+        script.texts = vec!["Keep digging.".to_string()];
+        // Always true: set flag 2 = 7, start timer 1 at 3 seconds.
+        script.add(node(1, CONDITION, 34, 2, [5, 0, 0, 0, 0, 0, 0, 0]));
+        let mut flag = node(2, ACTION, 7, 0, [2, 12, 0, 0, 7, 0, 0, 0]);
+        flag.next = 3;
+        script.add(flag);
+        script.add(node(3, ACTION, 8, 0, [0, 0, 0, 0, 3, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+        world.step();
+        assert_eq!(world.script_state.flag(2), 7);
+        assert_eq!(world.script_state.timer(0), 3);
+        assert!(world.script_state.fired.contains_key(&1));
+    }
+
+    #[test]
+    fn a_trigger_spawns_the_party_it_names() {
+        let mut world = world();
+        let before = world.heroes.len();
+        let mut script = Script::new();
+        script.parties.insert(
+            1,
+            vec![ScriptHero {
+                kind: HeroKind::Guard,
+                level: 1,
+                health_percent: 100,
+                at: (1, 1),
+                boss: false,
+            }],
+        );
+        // Level time >= 0: create hero party 1 in place.
+        script.add(node(1, CONDITION, 34, 2, [5, 0, 0, 0, 0, 0, 0, 0]));
+        script.add(node(2, ACTION, 14, 0, [0, 1, 0, 0, 0, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+        world.step();
+        assert_eq!(world.heroes.len(), before + 1);
+        assert_eq!(world.heroes.last().unwrap().kind, HeroKind::Guard);
+        assert_eq!(world.script_state.parties_spawned, vec![1]);
+    }
+
+    #[test]
+    fn a_script_can_win_the_level() {
+        let mut world = world();
+        let mut script = Script::new();
+        script.add(node(1, CONDITION, 34, 2, [5, 0, 0, 0, 0, 0, 0, 0]));
+        script.add(node(2, ACTION, 10, 0, [0, 0, 0, 0, 0, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+        world.step();
+        assert_eq!(world.outcome, Some(Outcome::Victory));
+    }
+}

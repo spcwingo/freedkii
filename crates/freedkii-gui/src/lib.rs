@@ -2353,12 +2353,8 @@ impl Game {
                 DIM
             },
         );
-        let objective = if self.world.gem_claimed {
-            "GEM CLAIMED — DESCEND WHEN READY"
-        } else {
-            "KILL THE GUARDIAN — CLAIM THE GEM"
-        };
-        canvas.text(950, 656, &fit(objective, 39), 1, GOLD);
+        let objective = self.world.objective();
+        canvas.text(950, 656, &fit(&objective, 39), 1, GOLD);
     }
 
     fn draw_minimap(&self, canvas: &mut Canvas) {

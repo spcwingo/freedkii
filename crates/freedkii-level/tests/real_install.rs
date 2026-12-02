@@ -238,3 +238,69 @@ fn gate_reaches_heart(world: &World) -> bool {
     }
     false
 }
+
+#[test]
+fn shipped_text_decodes_and_level_one_runs_its_script() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let loaded = load(&dir, 0).expect("level 1");
+    let strings = loaded
+        .strings
+        .as_ref()
+        .expect("Data/Text/Default/LEVEL1.str");
+    assert!(
+        strings.get(0).unwrap_or("").contains("Lord Antonius"),
+        "first level string should name the guardian, got {:?}",
+        strings.get(0)
+    );
+    assert!(
+        strings
+            .get(4)
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .contains("gold"),
+        "the fifth level string should mention gold, got {:?}",
+        strings.get(4)
+    );
+    let speeches = loaded.speeches.as_ref().expect("Speech.str");
+    assert!(
+        speeches.len() > 500,
+        "speech table has {} strings",
+        speeches.len()
+    );
+
+    let mut world = loaded
+        .to_world(0, 1, Difficulty::Normal)
+        .expect("level 1 world");
+    assert!(world.has_script(), "level 1 ships Triggers.kld");
+    let script = world.script.as_ref().unwrap();
+    assert!(
+        script.nodes.len() > 300,
+        "level 1 script has {} nodes",
+        script.nodes.len()
+    );
+    assert!(
+        !script.action_points.is_empty(),
+        "level 1 ships action points in Things.kld"
+    );
+
+    for _ in 0..36 {
+        world.step();
+    }
+    assert!(
+        world
+            .log
+            .iter()
+            .any(|line| line.contains("minutes remaining")),
+        "the opening speech subtitle should be decoded, log: {:?}",
+        world.log
+    );
+    assert!(
+        !world.script_state.speeches.is_empty(),
+        "the script queues speech ids for the front end"
+    );
+    let tail = &world.log[world.log.len().saturating_sub(4)..];
+    eprintln!("log tail after 3s: {tail:?}");
+}

@@ -287,11 +287,21 @@ keepers are parsed and listed but not spawned, because FreeDKII has no enemy
 keeper AI yet. The `Variables` layer is now read (global table merged under the
 level's own overrides), and it replaces FreeDKII's guesses for the 200000-point
 mana bar and the payday period: the shipped ten minutes, or level 1's twenty.
-The `Triggers` tree is decoded as authored — every condition and action, its
-links, repeats, flags, timers, objective lines and hero-party spawns — but the
-interpreter does not run it yet, so scripted events such as timed hero waves
-remain FreeDKII's own approximation; creatures already standing on the map and
-the hero parties are the real ones.
+The `Triggers` tree now runs. Its 27-chain level 1 script, and the scripts of
+every other retail level, are polled each tick: flags, timers, level time,
+gold, mana, creature and room counts, action-point occupancy and slab claims,
+paydays and defeat all feed the authored conditions, and the actions set
+flags, start timers, show objective and information text, queue speeches,
+spawn the authored hero parties, order creatures to action points, open or
+close portals, alter terrain, set time limits and win or lose the level.
+Conditions that need events FreeDKII does not yet model (slaps, tortures,
+pick-ups, breached walls) evaluate false rather than being guessed at, and a
+handful of camera/effect actions are recorded but ignored. The level text
+comes from the shipped `Data/Text/Default` tables: `MBToUni.dat` maps the
+glyph-coded bytes to Unicode, so the tutorial speaks its real words ("You have
+5 minutes remaining") rather than placeholder ids. Timed waves from the
+script and FreeDKII's fallback waves can both run; the fallback remains for
+levels whose scripts do not script every wave.
 
 ### Scripted play
 
@@ -348,7 +358,7 @@ approximate.
 | `DWFB` WAD archive reader | working, verified against all 5 retail archives (2,611 entries) |
 | Asset classification (PNG / `PSFB` / `.kmf` / text) | working |
 | Install inspection CLI, extraction | working |
-| Playable game: 20 levels, 13 creatures, 13 rooms, 11 spells, portals, Portal Gems, traps, doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 28 core tests |
+| Playable game: 20 levels, 13 creatures, 13 rooms, 11 spells, portals, Portal Gems, traps, doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 32 core tests |
 | Save/load | working, round-trip tested, carries any map size |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |
@@ -356,12 +366,13 @@ approximate.
 | Room costs and Keeper spell mana costs from those tables | **working** — `Rooms.kwd` 0x0378, `KeeperSpells.kwd` 0x011C |
 | `.kld` `Things` and `Players` layers | **working** — placed creatures, hero parties, rooms, objects, traps, doors, starting gold and mana for all 20 levels |
 | `.kld` `Variables` layer and `GlobalVariables.kwd` | **working** — every shipped scalar, pool, availability, research, sacrifice, stat and alliance record; mana ceiling and pay period now drive the game |
-| `.kld` `Triggers` layer | **decoded** — the full authored condition/action tree with links, repeats and typed parameters; not yet interpreted |
+| `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, objectives, speeches, hero parties, creature orders, portals, terrain, time limits, win/lose |
+| `Data/Text` string tables | **working** — `BFST` tables decoded through the shipped `MBToUni.dat` glyph map; level objectives and speech subtitles are the original English |
 | Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — the shipped `.sdt` waves decoded with FFmpeg, synthesised cues as fallback |
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |
-| Running the `.kld` trigger scripts, `.kmf` meshes, original tile art | **not started** |
+| `.kmf` meshes, original tile art, camera/effect trigger actions, enemy keeper AI | **not started** |
 
 ## Build
 

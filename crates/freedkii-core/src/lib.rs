@@ -2,7 +2,7 @@
 //!
 //! You are the Keeper. Imps dig and bank gold, you carve out rooms, summon
 //! creatures, place traps and doors, and hold the dungeon heart against wave
-//! after wave of heroes across a five-level campaign.
+//! after wave of heroes across a twenty-level campaign.
 //!
 //! **Scope, stated plainly.** The *content* — creature names, room names, spell
 //! names — is the genuine Dungeon Keeper II roster, read from the shipped
@@ -17,6 +17,8 @@
 //! `#![forbid(unsafe_code)]`.
 
 #![forbid(unsafe_code)]
+
+pub mod script;
 
 use std::collections::VecDeque;
 
@@ -777,6 +779,8 @@ pub struct Creature {
     pub job: Job,
     /// Ticks left stunned after being dropped; imps are never stunned.
     pub stun: u8,
+    /// Where the level script has ordered this creature to go.
+    pub objective: Option<(i32, i32)>,
     /// Loyalty, 0 to 100. Unpaid paydays drive it down; a creature at zero
     /// morale leaves the dungeon.
     pub morale: u8,
@@ -815,6 +819,7 @@ impl Creature {
             fatigue: 10,
             job: Job::Idle,
             stun: 0,
+            objective: None,
             morale: STARTING_MORALE,
         }
     }
@@ -1747,6 +1752,10 @@ pub struct World {
     pub mana_max: u32,
     /// Ticks between paydays, from the level's variables.
     pub payday_interval: u64,
+    /// The level's authored trigger tree, once a real level supplies one.
+    pub script: Option<script::Script>,
+    /// Flags, timers and messages the script has produced.
+    pub script_state: script::ScriptState,
     /// Research accumulated.
     pub research: u32,
     /// Dungeon heart hit points.
@@ -1939,6 +1948,8 @@ impl World {
                 .min(MANA_MAX),
             mana_max: MANA_MAX,
             payday_interval: PAYDAY_INTERVAL,
+            script: None,
+            script_state: script::ScriptState::default(),
             research: 0,
             heart_hp: HEART_HP + level as i32 * 300,
             heart_max: HEART_HP + level as i32 * 300,
@@ -2127,6 +2138,11 @@ impl World {
 
     /// One-line level objective for the HUD and terminal.
     pub fn objective(&self) -> String {
+        if self.outcome.is_none() {
+            if let Some(text) = self.script_objective() {
+                return text.to_string();
+            }
+        }
         if self.outcome == Some(Outcome::Victory) || self.gem_claimed {
             format!(
                 "Portal Gem claimed. {} of {} realms conquered.",
@@ -2654,6 +2670,7 @@ impl World {
             return;
         }
         self.tick += 1;
+        self.run_script();
 
         self.income();
         self.payday();
@@ -3113,6 +3130,10 @@ impl World {
                 }
             }
             if fighting || creature.kind == CreatureKind::Imp {
+                continue;
+            }
+            if creature.objective.is_some() {
+                self.step_objective(creature, &grid);
                 continue;
             }
 
@@ -3576,7 +3597,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 8\n");
+        out.push_str("freedkii-save 9\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
@@ -3588,6 +3609,21 @@ impl World {
         out.push_str(&format!("mana {}\n", self.mana));
         out.push_str(&format!("mana_max {}\n", self.mana_max));
         out.push_str(&format!("payday {}\n", self.payday_interval));
+        out.push_str("flags");
+        for flag in self.script_state.flags {
+            out.push_str(&format!(" {flag}"));
+        }
+        out.push('\n');
+        out.push_str("timers");
+        for timer in self.script_state.timers {
+            out.push_str(&format!(" {timer}"));
+        }
+        out.push('\n');
+        out.push_str("script_fired");
+        for (id, count) in &self.script_state.fired {
+            out.push_str(&format!(" {id}:{count}"));
+        }
+        out.push('\n');
         out.push_str(&format!("research {}\n", self.research));
         out.push_str(&format!("heart {}\n", self.heart_hp));
         out.push_str(&format!("heart_max {}\n", self.heart_max));
@@ -3632,7 +3668,7 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -3646,7 +3682,9 @@ impl World {
                 creature.fatigue,
                 creature.job.token(),
                 creature.stun,
-                creature.morale
+                creature.morale,
+                creature.objective.map(|at| at.0).unwrap_or(-1),
+                creature.objective.map(|at| at.1).unwrap_or(-1)
             ));
         }
         for hero in &self.heroes {
@@ -3714,6 +3752,7 @@ impl World {
                 | "freedkii-save 6"
                 | "freedkii-save 7"
                 | "freedkii-save 8"
+                | "freedkii-save 9"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -3730,6 +3769,9 @@ impl World {
         let mut mana_max = MANA_MAX;
         let mut payday_interval = PAYDAY_INTERVAL;
         let mut research = 0u32;
+        let mut script_flags = [0u32; script::FLAGS];
+        let mut script_timers = [0u32; script::TIMERS];
+        let mut script_fired = std::collections::BTreeMap::new();
         let mut heart_hp = HEART_HP;
         let mut heart_max = HEART_HP;
         let (mut waves_spawned, mut waves_total) = (0u32, 5u32);
@@ -3810,6 +3852,29 @@ impl World {
                 "mana" => mana = take_num(&mut parts, key)?,
                 "mana_max" => mana_max = take_num(&mut parts, key)?,
                 "payday" => payday_interval = take_num(&mut parts, key)? as u64,
+                "flags" => {
+                    for slot in &mut script_flags {
+                        if let Some(value) = parts.next() {
+                            *slot = value.parse().unwrap_or(0);
+                        }
+                    }
+                }
+                "timers" => {
+                    for slot in &mut script_timers {
+                        if let Some(value) = parts.next() {
+                            *slot = value.parse().unwrap_or(0);
+                        }
+                    }
+                }
+                "script_fired" => {
+                    for entry in parts {
+                        if let Some((id, count)) = entry.split_once(':') {
+                            if let (Ok(id), Ok(count)) = (id.parse(), count.parse()) {
+                                script_fired.insert(id, count);
+                            }
+                        }
+                    }
+                }
                 "research" => research = take_num(&mut parts, key)?,
                 "heart" => heart_hp = take_num(&mut parts, key)? as i32,
                 "heart_max" => heart_max = take_num(&mut parts, key)? as i32,
@@ -3890,6 +3955,12 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(STARTING_MORALE);
+                    let ox = parts.next().and_then(|value| value.parse::<i32>().ok());
+                    let oy = parts.next().and_then(|value| value.parse::<i32>().ok());
+                    let objective = match (ox, oy) {
+                        (Some(x), Some(y)) if x >= 0 && y >= 0 => Some((x, y)),
+                        _ => None,
+                    };
                     creatures.push(Creature {
                         id,
                         kind,
@@ -3903,6 +3974,7 @@ impl World {
                         fatigue,
                         job,
                         stun,
+                        objective,
                         morale,
                     });
                 }
@@ -4003,6 +4075,13 @@ impl World {
             mana,
             mana_max,
             payday_interval,
+            script: None,
+            script_state: script::ScriptState {
+                flags: script_flags,
+                timers: script_timers,
+                fired: script_fired,
+                ..script::ScriptState::default()
+            },
             research,
             heart_hp,
             heart_max,

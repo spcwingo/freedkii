@@ -9,6 +9,10 @@
 //! into the authored condition/action tree (see [`triggers`]); the engine uses
 //! the variables and is growing an interpreter for the scripts.
 //!
+//! `Data/Text/Default` holds the level's strings and speech subtitles in
+//! `BFST` tables, so objectives, information lines and spoken subtitles come
+//! out as the shipped English rather than placeholder ids (see [`text`]).
+//!
 //! Format, recovered from the shipped files and checked on all 56 maps:
 //!
 //! ```text
@@ -53,6 +57,7 @@
 #![forbid(unsafe_code)]
 
 pub mod data;
+pub mod text;
 pub mod triggers;
 pub mod variables;
 
@@ -61,6 +66,7 @@ pub use data::{
     GoodCreatureThing, ObjectThing, Player, PlayersFile, RoomThing, Thing, ThingsFile,
     CREATURE_NAMES, PLAYERS, THINGS,
 };
+pub use text::{GlyphMap, StringsFile, TextError};
 pub use triggers::{
     ActionType, TriggerNode, TriggerTarget, TriggersError, TriggersFile, ACTION_NAMES, TARGET_NAMES,
 };
@@ -606,6 +612,11 @@ pub struct LoadedLevel {
     /// The merged global and level simulation variables, when the install
     /// ships them.
     pub variables: Option<VariablesFile>,
+    /// The level's decoded text table, when the install ships
+    /// `Data/Text/Default/<LEVEL>.str`.
+    pub strings: Option<StringsFile>,
+    /// The shipped speech subtitles, when `Speech.str` can be read.
+    pub speeches: Option<StringsFile>,
 }
 
 impl LoadedLevel {
@@ -672,6 +683,61 @@ impl LoadedLevel {
                 .map(|seconds| seconds as u64 * TICKS_PER_SECOND as u64)
                 .unwrap_or(PAYDAY_INTERVAL);
             world.configure(mana_max, payday);
+        }
+        if let Some(triggers) = &self.triggers {
+            if !triggers.nodes.is_empty() {
+                let mut script = freedkii_core::script::Script::new();
+                for node in triggers.nodes.values() {
+                    script.add(freedkii_core::script::ScriptNode {
+                        id: node.id,
+                        next: node.next,
+                        child: node.child,
+                        repeats: node.repeats,
+                        tag: node.tag,
+                        kind: node.kind,
+                        params: node.params,
+                    });
+                }
+                script.finish();
+                if let Some(things) = &self.things {
+                    for thing in &things.things {
+                        match thing {
+                            Thing::ActionPoint { start, end, id, .. } => {
+                                script.action_points.insert(*id, (*start, *end));
+                            }
+                            Thing::HeroParty { id, members, .. } => {
+                                let party: Vec<freedkii_core::script::ScriptHero> = members
+                                    .iter()
+                                    .filter_map(|member| {
+                                        let kind = hero_kind(member.creature_id)?;
+                                        Some(freedkii_core::script::ScriptHero {
+                                            kind,
+                                            level: member.level.max(1) as u32,
+                                            health_percent: member.health.clamp(1, 100) as u32,
+                                            at: member.at,
+                                            boss: is_lord(member.creature_id),
+                                        })
+                                    })
+                                    .collect();
+                                if !party.is_empty() {
+                                    script.parties.insert(*id, party);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                for id in 0..=255u8 {
+                    script.creature_kinds[id as usize] = keeper_creature(id);
+                }
+                if let Some(strings) = &self.strings {
+                    script.texts = strings.strings.clone();
+                }
+                if let Some(speeches) = &self.speeches {
+                    script.speeches = speeches.strings.clone();
+                }
+                world.install_script(script);
+            }
         }
         Ok(world)
     }
@@ -767,6 +833,11 @@ pub fn load(dir: &Path, level: u32) -> Result<LoadedLevel, String> {
         (None, Some(level)) => Some(level),
         (None, None) => None,
     };
+    let text_prefix = prefix.to_ascii_uppercase();
+    let (strings, speeches) = match text::level_strings(dir, &text_prefix) {
+        Some((strings, speeches)) => (Some(strings), Some(speeches)),
+        None => (None, None),
+    };
     Ok(LoadedLevel {
         path,
         map,
@@ -774,6 +845,8 @@ pub fn load(dir: &Path, level: u32) -> Result<LoadedLevel, String> {
         players,
         triggers,
         variables,
+        strings,
+        speeches,
     })
 }
 

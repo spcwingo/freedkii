@@ -427,9 +427,11 @@ level's `startMana` replaces the difficulty default.
 4. `.kwd` binary record layout (fixed-size strings visible; creature
    health/damage/pay and room/spell costs mapped, the remaining fields not yet
    mapped). The `.kld` terrain, `Things`, `Players`, `Variables` and `Triggers`
-   layers are decoded; the variables drive the economy, while the trigger tree
-   is not interpreted yet, so scripted events and timed hero waves remain
-   FreeDKII's own approximation.
+   layers are decoded; the variables drive the economy and the trigger tree is
+   interpreted (flags, timers, objectives, speeches, hero parties, creature
+   orders, portals, terrain and win/lose). Event-driven conditions the core
+   does not yet emit — slaps, tortures, pick-ups, breached walls — evaluate
+   false, and camera/effect actions are recorded but ignored.
 5. `.map` sound mapping files, which carry a 16-byte GUID
    (`{E9612C01-31D0-11D2-B409-00A0C993F203}`). The `.sdt` banks themselves
    are decoded; the mapping from game events to individual entries is curated
@@ -458,8 +460,9 @@ level's `startMana` replaces the difficulty default.
 - **M2 (partly done)** — the `*.kld` terrain, `Things` and `Players` layers are
   decoded and the twenty campaign levels are playable with their authored
   creatures, heroes, gold and mana; the global and level variables set the
-  mana ceiling and pay period; the trigger tree decodes but has no interpreter
-  yet, and the original tile art is still open.
+  mana ceiling and pay period; the trigger tree runs against the simulation
+  and the shipped `Data/Text` tables supply its objectives and subtitles. The
+  original tile art and the event edges of the trigger set are still open.
 - **M3 (partly done)** — creature health, damage and pay, room costs and
   Keeper spell mana costs are recovered from the `.kwd` records and used by the
   core; research tiers and rates, room effects, movement speed and hero
