@@ -1781,6 +1781,24 @@ impl World {
     pub fn start_with(seed: u64, level: u32, difficulty: Difficulty) -> World {
         let level = level.min(CAMPAIGN_LEVELS - 1);
         let (grid, heart_at, gate_at) = generate_level(level, seed);
+        World::from_layout(level, seed, difficulty, grid, heart_at, gate_at)
+    }
+
+    /// Start a campaign level on a layout supplied by the caller.
+    ///
+    /// `grid` may be any size and shape; the original game's levels are
+    /// 30x38 up to 121x66. `heart_at` and `gate_at` must lie inside it.
+    /// Creatures still arrive at the heart, and waves still march from the
+    /// gate, so a level read from the retail data plays like a generated one.
+    pub fn from_layout(
+        level: u32,
+        seed: u64,
+        difficulty: Difficulty,
+        grid: Grid,
+        heart_at: (i32, i32),
+        gate_at: (i32, i32),
+    ) -> World {
+        let level = level.min(CAMPAIGN_LEVELS - 1);
         let mut rng = Rng(seed
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
             .wrapping_add(level as u64)
@@ -3358,7 +3376,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 6\n");
+        out.push_str("freedkii-save 7\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
@@ -3386,6 +3404,11 @@ impl World {
             self.heart_at.0, self.heart_at.1
         ));
         out.push_str(&format!("gate_at {} {}\n", self.gate_at.0, self.gate_at.1));
+        out.push_str(&format!(
+            "size {} {}\n",
+            self.grid.width(),
+            self.grid.height()
+        ));
         out.push_str(&format!(
             "outcome {}\n",
             match self.outcome {
@@ -3487,6 +3510,7 @@ impl World {
                 | "freedkii-save 4"
                 | "freedkii-save 5"
                 | "freedkii-save 6"
+                | "freedkii-save 7"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -3515,6 +3539,7 @@ impl World {
         let mut outcome = None;
         let mut campaign_complete = false;
         let mut grid: Option<Grid> = None;
+        let (mut map_w, mut map_h) = (MAP_WIDTH, MAP_HEIGHT);
         let mut creatures = Vec::new();
         let mut heroes = Vec::new();
         let mut traps = Vec::new();
@@ -3530,14 +3555,14 @@ impl World {
             }
             if line == "grid" {
                 let mut tiles = Vec::new();
-                for _ in 0..MAP_HEIGHT {
+                for _ in 0..map_h {
                     let row = rest.next().ok_or("save ends inside the map")?;
                     let row: Vec<char> = row.trim().chars().collect();
-                    if row.len() != MAP_WIDTH as usize {
+                    if row.len() != map_w as usize {
                         return Err(format!(
                             "map row has {} tiles, expected {}",
                             row.len(),
-                            MAP_WIDTH
+                            map_w
                         ));
                     }
                     for code in row {
@@ -3547,7 +3572,7 @@ impl World {
                         );
                     }
                 }
-                grid = Grid::new(MAP_WIDTH, MAP_HEIGHT, tiles);
+                grid = Grid::new(map_w, map_h, tiles);
                 continue;
             }
             let mut parts = line.split_whitespace();
@@ -3608,6 +3633,13 @@ impl World {
                         take_num(&mut parts, key)? as i32,
                         take_num(&mut parts, key)? as i32,
                     );
+                }
+                "size" => {
+                    map_w = take_num(&mut parts, key)? as i32;
+                    map_h = take_num(&mut parts, key)? as i32;
+                    if map_w <= 0 || map_h <= 0 || map_w > 1024 || map_h > 1024 {
+                        return Err("size: map dimensions out of range".to_string());
+                    }
                 }
                 "outcome" => {
                     outcome = match parts.next().unwrap_or("none") {
@@ -4384,6 +4416,27 @@ mod tests {
         }
         let text = world.save_text();
         let loaded = World::load_text(&text).unwrap();
+        assert_eq!(world.state_hash(), loaded.state_hash());
+        assert_eq!(text, loaded.save_text());
+    }
+
+    #[test]
+    fn an_original_sized_map_survives_save_and_load() {
+        // The retail levels are up to 121x66, so the save has to carry the
+        // dimensions rather than assume 40x24.
+        let grid = Grid::filled(9, 7, Tile::Floor);
+        let mut grid = grid;
+        grid.set(0, 0, Tile::Rock);
+        grid.set(8, 6, Tile::Gold);
+        let mut world = World::from_layout(3, 11, Difficulty::Hard, grid, (4, 3), (8, 6));
+        world.build(4, 3, 2, 2, RoomKind::Lair).unwrap();
+        for _ in 0..120 {
+            world.step();
+        }
+        let text = world.save_text();
+        let loaded = World::load_text(&text).unwrap();
+        assert_eq!(loaded.grid.width(), 9);
+        assert_eq!(loaded.grid.height(), 7);
         assert_eq!(world.state_hash(), loaded.state_hash());
         assert_eq!(text, loaded.save_text());
     }

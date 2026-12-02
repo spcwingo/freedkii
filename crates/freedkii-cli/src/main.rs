@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use freedkii_audio::Cue;
 use freedkii_core::{
     CreatureKind, Difficulty, DoorKind, GameEvent, HeroKind, Outcome, RoomKind, Spell, Tile,
-    TrapKind, World, CAMPAIGN_LEVELS, MAP_HEIGHT, MAP_WIDTH,
+    TrapKind, World, CAMPAIGN_LEVELS,
 };
 use freedkii_kwd::{Table, NON_TABLE, TABLES};
 use freedkii_wad::{AssetKind, Wad};
@@ -29,12 +29,16 @@ const ARCHIVES: [&str; 5] = [
 const USAGE: &str = "\
 usage:
   freedkii play [--seed N] [--level N] [--difficulty easy|normal|hard]
-                [--script FILE] [--plain] [--tiles] [--sound]
+                [--script FILE] [--plain] [--tiles] [--sound] [--maps DIR]
                                             play the campaign (interactive or scripted)
   freedkii gui [--seed N] [--level N] [--difficulty D] [--mute] [--shot FILE]
-                                            open the native window, or write one frame
-  freedkii render <out.png> [--seed N] [--level N] [--difficulty D]
+               [--maps DIR]                  open the native window, or write one frame
+  freedkii render <out.png> [--seed N] [--level N] [--difficulty D] [--maps DIR]
                                             write a picture of a new dungeon
+
+  --maps DIR is the install's Data/editor/maps directory. It is found
+  automatically when the game data sits beside the binary or above it;
+  with it, levels are the original .kld maps instead of generated ones.
   freedkii sound <out-dir>                  write every sound cue as a WAV
   freedkii inspect <data-dir>               summarise every DWFB archive
   freedkii wad list <archive>               list entries with sizes and kinds
@@ -169,11 +173,49 @@ fn parse_difficulty(text: &str) -> Result<Difficulty, String> {
     Difficulty::parse(text).ok_or_else(|| format!("unknown difficulty '{text}'"))
 }
 
+/// Build a world from the retail level data when it can be found, and from
+/// the deterministic generator otherwise.
+///
+/// An explicit `--maps` directory is authoritative: a missing or unreadable
+/// map there is an error, not a silent fall back to a generated level.
+fn world_for(
+    seed: u64,
+    level: u32,
+    difficulty: Difficulty,
+    maps: Option<&Path>,
+) -> Result<World, String> {
+    let explicit = maps.is_some();
+    let Some(dir) = maps.map(Path::to_path_buf).or_else(freedkii_level::autodetect) else {
+        return Ok(World::start_with(seed, level, difficulty));
+    };
+
+    let loaded = freedkii_level::load(&dir, level)
+        .and_then(|loaded| loaded.to_world(level, seed, difficulty).map(|world| (loaded, world)));
+    match loaded {
+        Ok((loaded, world)) => {
+            println!(
+                "Using the original level map {} ({}).",
+                loaded.path.display(),
+                loaded.map.summary()
+            );
+            Ok(world)
+        }
+        Err(message) => {
+            if explicit {
+                Err(message)
+            } else {
+                Ok(World::start_with(seed, level, difficulty))
+            }
+        }
+    }
+}
+
 fn play(args: &[String]) -> Result<(), String> {
     let mut seed: u64 = 1;
     let mut level: u32 = 0;
     let mut difficulty = Difficulty::Normal;
     let mut script: Option<PathBuf> = None;
+    let mut maps: Option<PathBuf> = None;
     let mut options = Options::default();
 
     let mut i = 0;
@@ -202,6 +244,10 @@ fn play(args: &[String]) -> Result<(), String> {
                 ));
                 i += 2;
             }
+            "--maps" => {
+                maps = Some(PathBuf::from(args.get(i + 1).ok_or("--maps needs a path")?));
+                i += 2;
+            }
             "--plain" => {
                 options.plain = true;
                 i += 1;
@@ -218,7 +264,7 @@ fn play(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let mut world = World::start_with(seed, level, difficulty);
+    let mut world = world_for(seed, level, difficulty, maps.as_deref())?;
     match script {
         Some(path) => run_script(&mut world, &path, options),
         None => run_interactive(&mut world, options),
@@ -231,6 +277,7 @@ fn gui(args: &[String]) -> Result<(), String> {
     let mut difficulty = Difficulty::Normal;
     let mut sound = true;
     let mut screenshot = None;
+    let mut maps: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -260,9 +307,19 @@ fn gui(args: &[String]) -> Result<(), String> {
                 screenshot = Some(PathBuf::from(args.get(i + 1).ok_or("--shot needs a path")?));
                 i += 2;
             }
+            "--maps" => {
+                maps = Some(PathBuf::from(args.get(i + 1).ok_or("--maps needs a path")?));
+                i += 2;
+            }
             other => return Err(format!("unknown gui argument {other}")),
         }
     }
+
+    // Resolve the map here so the GUI does not have to search the disk.
+    let maps = match maps {
+        Some(dir) => Some(dir),
+        None => freedkii_level::autodetect(),
+    };
 
     freedkii_gui::run(freedkii_gui::GuiOptions {
         seed,
@@ -270,6 +327,7 @@ fn gui(args: &[String]) -> Result<(), String> {
         difficulty,
         sound,
         screenshot,
+        maps,
     })
 }
 
@@ -630,8 +688,8 @@ fn render(world: &World, plain: bool) -> String {
     out.push_str(&world.status());
     out.push_str(&format!("\nobjective: {}\n", world.objective()));
 
-    for y in 0..MAP_HEIGHT {
-        for x in 0..MAP_WIDTH {
+    for y in 0..world.grid.height() {
+        for x in 0..world.grid.width() {
             let at = (x, y);
 
             if let Some(hero) = world.heroes.iter().find(|hero| hero.at == at) {
@@ -699,8 +757,8 @@ fn render_tiles(world: &World) -> String {
     out.push_str(&world.status());
     out.push_str("\n\n");
 
-    for y in 0..MAP_HEIGHT {
-        for x in 0..MAP_WIDTH {
+    for y in 0..world.grid.height() {
+        for x in 0..world.grid.width() {
             let at = (x, y);
             let tile = world.grid.get(x, y).unwrap_or(Tile::Rock);
             let (glyph, fg) = if let Some(hero) = world.heroes.iter().find(|hero| hero.at == at) {
@@ -843,6 +901,7 @@ fn render_command(args: &[String]) -> Result<(), String> {
     let mut seed: u64 = 1;
     let mut level: u32 = 0;
     let mut difficulty = Difficulty::Normal;
+    let mut maps: Option<PathBuf> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -864,11 +923,15 @@ fn render_command(args: &[String]) -> Result<(), String> {
                     parse_difficulty(args.get(i + 1).ok_or("--difficulty needs a value")?)?;
                 i += 2;
             }
+            "--maps" => {
+                maps = Some(PathBuf::from(args.get(i + 1).ok_or("--maps needs a path")?));
+                i += 2;
+            }
             other => return Err(format!("unknown render argument {other}")),
         }
     }
 
-    let world = World::start_with(seed, level, difficulty);
+    let world = world_for(seed, level, difficulty, maps.as_deref())?;
     fs::write(out, freedkii_render::render_png(&world)).map_err(|e| format!("{out}: {e}"))?;
     println!(
         "Wrote {out} ({}x{} pixels, level {}).",

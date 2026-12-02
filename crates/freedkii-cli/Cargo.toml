@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 freedkii-wad = { path = "../freedkii-wad" }
 freedkii-kwd = { path = "../freedkii-kwd" }
+freedkii-level = { path = "../freedkii-level" }
 freedkii-core = { path = "../freedkii-core" }
 freedkii-render = { path = "../freedkii-render" }
 freedkii-audio = { path = "../freedkii-audio" }

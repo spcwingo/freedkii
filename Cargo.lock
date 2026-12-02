@@ -455,6 +455,7 @@ dependencies = [
  "freedkii-core",
  "freedkii-gui",
  "freedkii-kwd",
+ "freedkii-level",
  "freedkii-render",
  "freedkii-wad",
 ]
@@ -470,6 +471,7 @@ dependencies = [
  "font8x8",
  "freedkii-audio",
  "freedkii-core",
+ "freedkii-level",
  "freedkii-render",
  "freedkii-wad",
  "png",
@@ -480,6 +482,13 @@ dependencies = [
 [[package]]
 name = "freedkii-kwd"
 version = "0.1.0"
+
+[[package]]
+name = "freedkii-level"
+version = "0.1.0"
+dependencies = [
+ "freedkii-core",
+]
 
 [[package]]
 name = "freedkii-render"

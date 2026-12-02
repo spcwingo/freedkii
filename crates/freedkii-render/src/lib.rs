@@ -138,8 +138,10 @@ fn shade(base: [u8; 4], delta: i32) -> [u8; 4] {
 pub fn render(world: &World) -> Framebuffer {
     let mut frame = Framebuffer::new(WIDTH, HEIGHT);
 
-    for ty in 0..MAP_HEIGHT {
-        for tx in 0..MAP_WIDTH {
+    // The frame is a fixed size, so a level larger than the original's 40x24
+    // is cropped to its top-left corner rather than scaled.
+    for ty in 0..world.grid.height().min(MAP_HEIGHT) {
+        for tx in 0..world.grid.width().min(MAP_WIDTH) {
             let tile = world.grid.get(tx, ty).unwrap_or(Tile::Rock);
             draw_tile(&mut frame, tx, ty, tile);
         }

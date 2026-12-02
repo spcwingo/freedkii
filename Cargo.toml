@@ -4,6 +4,7 @@ default-members = ["crates/freedkii-cli"]
 members = [
     "crates/freedkii-wad",
     "crates/freedkii-kwd",
+    "crates/freedkii-level",
     "crates/freedkii-core",
     "crates/freedkii-render",
     "crates/freedkii-audio",

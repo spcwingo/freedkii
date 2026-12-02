@@ -1,0 +1,10 @@
+[package]
+name = "freedkii-level"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Reader for Dungeon Keeper II's .kld level maps"
+
+[dependencies]
+freedkii-core = { path = "../freedkii-core" }

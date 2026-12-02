@@ -238,6 +238,64 @@ GUI asset paths of every creature, room, door, spell, object and effect
 shipped levels (`*.kwd` level metadata, `*Map.kld` tiles, `*Things.kld`,
 `*Players.kld`, `*Triggers.kld`, `*Variables.kld`).
 
+## Verified: `.kld` level maps
+
+`Data/editor/maps` holds 56 terrain maps (`*Map.kld`) plus the sibling
+`Things`, `Players`, `Triggers` and `Variables` layers. The terrain layer is
+fully decoded and drives `freedkii play`/`gui` whenever the retail data is
+available.
+
+```text
+0x00  u32  record id            100
+0x04  u32  version              4
+0x08  u32  file size            equals the byte length
+0x0C  u32  record id + 1        101
+0x10  u32  extra header size    8   (the two dimension words)
+0x14  u32  width in tiles
+0x18  u32  height in tiles
+0x1C  u32  width * height * 4
+0x20  u32  payload size         equals the byte length minus 0x24
+0x24       width * height tiles, 4 bytes each
+```
+
+`0x24 + width * height * 4 == len` holds for all 56 maps, with sizes from
+30x38 (`level1`) to 121x66 (`Level9`) and 120x103 (`Level15a`).
+
+Each tile is four single bytes: terrain, ownership flags, a value byte and a
+variant byte (the last is always 1). The terrain byte is the `Terrain.kwd`
+record index **plus one**:
+
+- the border of every map is terrain `30`, and it is exactly the perimeter,
+  `2*(w+h)-4` tiles, in all 56 maps — `Terrain.kwd` record 29, *Edge of Map*;
+- the empty fill is terrain `1` — record 0, *Impenetrable Rock*;
+- the heart chamber is a 5x5 block of terrain `14` — record 13, *Dungeon Heart*
+  — ringed by terrain `9` (*Reinforced Wall*) and floored with terrain `8`
+  (*Claimed Path*);
+- portals are terrain `12` and their counts are always multiples of nine, i.e.
+  a 3x3 portal: 9, 18, 27, 54, 63 across the campaign.
+
+Reading the byte as a direct index instead would make the border a mana vault,
+the fill diggable rock and the heart a library, so the offset is a measurement
+rather than a guess.
+
+Some maps contain more than one heart-shaped block, so the loader picks the
+heart tile with the fullest 5x5 neighbourhood, tie-broken by surrounding
+reinforced wall. A few maps put no gate in the terrain layer; those get one at
+the walkable tile farthest from the heart.
+
+Heroes in FreeDKII cannot dig, while the original expects imps to open the
+route to the hero gate. When a loaded gate is sealed in rock the loader carves
+**the cheapest corridor** (fewest rock tiles, weighted shortest path) from the
+gate to the heart, so no shipped map is unwinnable. This adaptation is the one
+place the loaded level differs from the shipped bytes.
+
+`freedkii-level` exposes the parser, the terrain-name table, the code-to-tile
+mapping, level lookup (case-insensitive, first part of split missions such as
+`Level6a` and `level11A`) and the world construction. `DK2_DATA` enables two
+real-install tests: one parses every shipped map and checks the perimeter
+invariant, the other loads all twenty campaign levels and flood-fills from the
+gate to the heart the way a hero walks.
+
 ## Open questions
 
 1. Meaning of the `0x4C` header word and of entry `group`/`hash`.
@@ -245,8 +303,12 @@ shipped levels (`*.kwd` level metadata, `*Map.kld` tiles, `*Things.kld`,
    not ship the palette used by these legacy sheets, so exported colours are an
    approximation.
 3. `.kmf` mesh layout (vertex format, skinning, animation tracks).
-4. `.kld` / `.kwd` binary record layout (fixed-size strings visible; creature
-   health/damage/pay mapped, the remaining fields not yet mapped).
+4. `.kwd` binary record layout (fixed-size strings visible; creature
+   health/damage/pay mapped, the remaining fields not yet mapped). The `.kld`
+   terrain layer is decoded; its `Things`, `Players`, `Triggers` and
+   `Variables` layers are not, so placed creatures, starting gold and scripted
+   events are not yet read (the heart, portals, gates, rooms and seams come
+   from the terrain layer).
 5. `.sdt` sound bank tables (offset arrays) and the `.map` sound mapping files,
    which carry a 16-byte GUID (`{E9612C01-31D0-11D2-B409-00A0C993F203}`).
 6. `DKII.exe` import table and subsystem layout — not yet inspected. This is
@@ -269,8 +331,9 @@ shipped levels (`*.kwd` level metadata, `*Map.kld` tiles, `*Things.kld`,
   minimap, four DK2-style tabs, original PNG panel icons) works; `PSFB` frame
   tables and RLE are decoded by `wad sprites`; `.kmf` meshes, the `PSFB`
   palette and original frontend screens are still open.
-- **M2** — decode `*.kld` levels and render the original tile art; camera
-  derived from `Paths.WAD` camera paths.
+- **M2 (partly done)** — the `*.kld` terrain layer is decoded and the twenty
+  campaign levels are playable on the original maps; the placed-object layers
+  (`Things`, `Players`, `Triggers`) and the original tile art are still open.
 - **M3 (partly done)** — creature health, damage and pay recovered from the
   `.kwd` records and used by the core; room costs, spell costs, mana rates,
   movement speed and hero statistics are still FreeDKII's own. Replace every

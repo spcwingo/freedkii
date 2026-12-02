@@ -1,0 +1,817 @@
+//! Reader for Dungeon Keeper II's `.kld` level maps.
+//!
+//! `Data/editor/maps` holds the campaign in pairs: `<Name>Map.kld` is the
+//! terrain, and `<Name>Things.kld`, `<Name>Players.kld`,
+//! `<Name>Triggers.kld` and `<Name>Variables.kld` describe what stands on it.
+//! Only the terrain layer is decoded here; it is enough to rebuild a playable
+//! level, because the dungeon heart, the portals, the hero gates, the rooms
+//! and the gold seams are all terrain tiles.
+//!
+//! Format, recovered from the shipped files and checked on all 56 maps:
+//!
+//! ```text
+//! 0x00  u32  record id            100
+//! 0x04  u32  version              4
+//! 0x08  u32  file size            equals the byte length
+//! 0x0C  u32  record id + 1        101
+//! 0x10  u32  extra header size    8   (the two dimension words)
+//! 0x14  u32  width in tiles
+//! 0x18  u32  height in tiles
+//! 0x1C  u32  width * height * 4
+//! 0x20  u32  payload size         equals the byte length minus 0x24
+//! 0x24       width * height tiles, 4 bytes each
+//! ```
+//!
+//! Every one of the 56 maps satisfies `0x24 + width * height * 4 == len`, and
+//! the `0x10` word is `8` in all of them, so the dimensions are where the
+//! header says they are rather than inferred.
+//!
+//! Each tile is four single bytes:
+//!
+//! ```text
+//! +0  terrain   Terrain.kwd record index + 1
+//! +1  flags     ownership / claim state, 1..6 in the shipped maps
+//! +2  value     usually 1
+//! +3  variant   always 1 in the shipped maps
+//! ```
+//!
+//! The `+1` is proven by the border: every map's border is terrain `30`, and
+//! it is exactly the perimeter (2*(w+h)-4 tiles) in every case, which is
+//! `Terrain.kwd` record 29, *Edge of Map*. The empty fill is terrain `1` —
+//! record 0, *Impenetrable Rock* — and the tile the heart stands on is `14`,
+//! record 13, *Dungeon Heart*. Reading the byte as a direct index would make
+//! the border a mana vault and the fill plain rock, which contradicts both
+//! the perimeter arithmetic and the 5x5 heart block.
+//!
+//! Levels are named by number, with a letter for the multi-part missions the
+//! original splits across maps (`Level6a`, `Level11A`, `Level15a`, ...).
+//! [`find`] resolves a campaign number to its first part, case-insensitively,
+//! because the shipped files mix `level2` and `Level13`.
+
+#![forbid(unsafe_code)]
+
+use freedkii_core::{Difficulty, Grid, Tile, World};
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+/// Bytes before the first tile.
+pub const HEADER_SIZE: usize = 0x24;
+/// Bytes per tile.
+pub const TILE_SIZE: usize = 4;
+/// Largest map edge accepted, in tiles.
+pub const MAX_EDGE: u32 = 512;
+
+/// The 38 terrain records of `Terrain.kwd`, in record order.
+///
+/// Taken from the shipped table; `Terrain.kwd` record `i` is
+/// `TERRAIN_NAMES[i]`, and a `.kld` tile stores `i + 1`.
+pub const TERRAIN_NAMES: [&str; 38] = [
+    "Impenetrable Rock",
+    "Rock",
+    "Dirt Path",
+    "Water",
+    "Lava",
+    "Gold",
+    "Gems",
+    "Claimed Path",
+    "Reinforced Wall",
+    "Treasury",
+    "Lair",
+    "Portal",
+    "Hatchery",
+    "Dungeon Heart",
+    "Library",
+    "Training Room",
+    "Wooden Bridge",
+    "Guard Room",
+    "Work Shop",
+    "Prison",
+    "Torture Chamber",
+    "Temple",
+    "Graveyard",
+    "Casino",
+    "Combat Pit",
+    "Stone Bridge",
+    "Fog Of War",
+    "Hero Gate",
+    "Hero Gate [ Tile ]",
+    "Edge of Map",
+    "Mana Vault",
+    "Claimed Vault",
+    "Hero Gate [ 2x2 ]",
+    "Hero Gate [ FrontEnd ]",
+    "Hero Lair",
+    "Hero Stone Bridge",
+    "Hero Gate [ 3x1 ]",
+    "Claim Scan",
+];
+
+/// One `.kld` terrain tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LevelTile {
+    /// Terrain code; `terrain_name` decodes it.
+    pub terrain: u8,
+    /// Ownership / claim flags.
+    pub flags: u8,
+    /// Value byte; 1 in nearly every shipped tile.
+    pub value: u8,
+    /// Variant byte; 1 in every shipped tile.
+    pub variant: u8,
+}
+
+impl LevelTile {
+    /// The `Terrain.kwd` record name for this tile's terrain code.
+    pub fn terrain_name(self) -> Option<&'static str> {
+        terrain_name(self.terrain)
+    }
+}
+
+/// The game tile a terrain with no FreeDKII equivalent becomes.
+///
+/// Water becomes walkable dirt and lava becomes solid rock: FreeDKII has no
+/// hazard tiles yet, and both choices keep the map connected exactly once.
+/// Vaults and police-scan tiles become plain floor so they neither block nor
+/// pay income. Everything that the original uses to build a dungeon — heart,
+/// portal, hero gate, every room, gold and gems — maps exactly.
+pub fn tile_for(terrain: u8) -> Tile {
+    match terrain {
+        1 | 2 | 5 | 9 | 27 | 30 | 34 => Tile::Rock,
+        3 | 4 | 35 | 38 => Tile::Dirt,
+        6 => Tile::Gold,
+        7 => Tile::Gems,
+        8 | 17 | 26 | 31 | 32 | 36 => Tile::Floor,
+        10 => Tile::Treasury,
+        11 => Tile::Lair,
+        12 => Tile::Portal,
+        13 => Tile::Hatchery,
+        14 => Tile::Heart,
+        15 => Tile::Library,
+        16 => Tile::TrainingRoom,
+        18 => Tile::GuardRoom,
+        19 => Tile::Workshop,
+        20 => Tile::Prison,
+        21 => Tile::TortureChamber,
+        22 => Tile::Temple,
+        23 => Tile::Graveyard,
+        24 => Tile::Casino,
+        25 => Tile::CombatPit,
+        28 | 29 | 33 | 37 => Tile::HeroGate,
+        _ => Tile::Rock,
+    }
+}
+
+/// Terrain code to `Terrain.kwd` name.
+pub fn terrain_name(terrain: u8) -> Option<&'static str> {
+    terrain
+        .checked_sub(1)
+        .and_then(|index| TERRAIN_NAMES.get(index as usize))
+        .copied()
+}
+
+/// Why a `.kld` map could not be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KldError {
+    /// The file is too small to hold a header.
+    TooShort,
+    /// The record id at `0x00` is not 100.
+    BadId(u32),
+    /// The version at `0x04` is not 4.
+    BadVersion(u32),
+    /// The size stored at `0x08` does not match the file length.
+    LengthMismatch {
+        /// Declared size.
+        declared: u32,
+        /// Actual length.
+        actual: usize,
+    },
+    /// A dimension is zero or larger than [`MAX_EDGE`].
+    BadDimensions {
+        /// Declared width.
+        width: u32,
+        /// Declared height.
+        height: u32,
+    },
+    /// The tile payload is not `width * height * 4` bytes.
+    PayloadMismatch {
+        /// Expected payload length.
+        expected: usize,
+        /// Actual payload length.
+        actual: usize,
+    },
+}
+
+impl fmt::Display for KldError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            KldError::TooShort => write!(f, "too short to be a .kld map"),
+            KldError::BadId(id) => write!(f, "not a .kld map (id {id}, expected 100)"),
+            KldError::BadVersion(version) => {
+                write!(f, "unsupported .kld version {version} (expected 4)")
+            }
+            KldError::LengthMismatch { declared, actual } => write!(
+                f,
+                "header declares {declared} bytes but the file is {actual}"
+            ),
+            KldError::BadDimensions { width, height } => {
+                write!(f, "implausible map size {width}x{height}")
+            }
+            KldError::PayloadMismatch { expected, actual } => {
+                write!(f, "map payload is {actual} bytes, expected {expected}")
+            }
+        }
+    }
+}
+
+/// A decoded `.kld` terrain layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LevelMap {
+    width: u32,
+    height: u32,
+    tiles: Vec<LevelTile>,
+}
+
+impl LevelMap {
+    /// Parse a `.kld` terrain map.
+    pub fn parse(bytes: &[u8]) -> Result<LevelMap, KldError> {
+        if bytes.len() < HEADER_SIZE {
+            return Err(KldError::TooShort);
+        }
+        let id = u32_at(bytes, 0x00);
+        if id != 100 {
+            return Err(KldError::BadId(id));
+        }
+        let version = u32_at(bytes, 0x04);
+        if version != 4 {
+            return Err(KldError::BadVersion(version));
+        }
+        let declared = u32_at(bytes, 0x08);
+        if declared as usize != bytes.len() {
+            return Err(KldError::LengthMismatch {
+                declared,
+                actual: bytes.len(),
+            });
+        }
+        let width = u32_at(bytes, 0x14);
+        let height = u32_at(bytes, 0x18);
+        if width == 0 || height == 0 || width > MAX_EDGE || height > MAX_EDGE {
+            return Err(KldError::BadDimensions { width, height });
+        }
+        let declared_payload = u32_at(bytes, 0x20) as usize;
+        let actual_payload = bytes.len() - HEADER_SIZE;
+        if actual_payload != declared_payload {
+            return Err(KldError::PayloadMismatch {
+                expected: declared_payload,
+                actual: actual_payload,
+            });
+        }
+        let expected = width as usize * height as usize * TILE_SIZE;
+        if actual_payload != expected {
+            return Err(KldError::PayloadMismatch {
+                expected,
+                actual: actual_payload,
+            });
+        }
+
+        let mut tiles = Vec::with_capacity(width as usize * height as usize);
+        for chunk in bytes[HEADER_SIZE..].chunks_exact(TILE_SIZE) {
+            tiles.push(LevelTile {
+                terrain: chunk[0],
+                flags: chunk[1],
+                value: chunk[2],
+                variant: chunk[3],
+            });
+        }
+        Ok(LevelMap {
+            width,
+            height,
+            tiles,
+        })
+    }
+
+    /// Width in tiles.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Height in tiles.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Every tile, row-major.
+    pub fn tiles(&self) -> &[LevelTile] {
+        &self.tiles
+    }
+
+    /// The tile at a coordinate.
+    pub fn get(&self, x: i32, y: i32) -> Option<LevelTile> {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return None;
+        }
+        Some(self.tiles[y as usize * self.width as usize + x as usize])
+    }
+
+    /// How many tiles use each terrain code, indexed by code.
+    pub fn terrain_counts(&self) -> [u32; 256] {
+        let mut counts = [0u32; 256];
+        for tile in &self.tiles {
+            counts[tile.terrain as usize] += 1;
+        }
+        counts
+    }
+
+    /// The terrain codes present, ascending.
+    pub fn terrain_used(&self) -> Vec<u8> {
+        let counts = self.terrain_counts();
+        (0..=255u8).filter(|code| counts[*code as usize] > 0).collect()
+    }
+
+    /// The dungeon heart's tile, or `None` when the map has no heart tile.
+    ///
+    /// The heart is a 5x5 block of `Dungeon Heart` terrain. Some maps also
+    /// paint narrow heart corridors, so the heart tile with the fullest 5x5
+    /// neighbourhood wins; the count of reinforced wall around it breaks a
+    /// tie, because the chamber is always ringed with reinforced wall.
+    pub fn heart(&self) -> Option<(i32, i32)> {
+        let heart = tile_for(14);
+        let is_heart = |x: i32, y: i32| {
+            self.get(x, y).map(|tile| tile_for(tile.terrain)) == Some(heart)
+        };
+        let mut best: Option<(u32, u32, (i32, i32))> = None;
+        for y in 0..self.height as i32 {
+            for x in 0..self.width as i32 {
+                if !is_heart(x, y) {
+                    continue;
+                }
+                let mut block = 0u32;
+                for dy in -2..=2 {
+                    for dx in -2..=2 {
+                        if is_heart(x + dx, y + dy) {
+                            block += 1;
+                        }
+                    }
+                }
+                let mut wall = 0u32;
+                for dy in -3..=3 {
+                    for dx in -3..=3 {
+                        if self.get(x + dx, y + dy).map(|tile| tile.terrain) == Some(9) {
+                            wall += 1;
+                        }
+                    }
+                }
+                let candidate = (block, wall, (x, y));
+                if best
+                    .map(|(block, wall, _)| (candidate.0, candidate.1) > (block, wall))
+                    .unwrap_or(true)
+                {
+                    best = Some(candidate);
+                }
+            }
+        }
+        best.map(|(_, _, at)| at)
+    }
+
+    /// Centre of the hero gate, or `None` when the map has no gate tile.
+    pub fn gate(&self) -> Option<(i32, i32)> {
+        self.centroid_of(Tile::HeroGate)
+    }
+
+    fn centroid_of(&self, want: Tile) -> Option<(i32, i32)> {
+        let (mut sx, mut sy, mut n) = (0i64, 0i64, 0i64);
+        for y in 0..self.height as i32 {
+            for x in 0..self.width as i32 {
+                let tile = self.get(x, y)?;
+                if tile_for(tile.terrain) == want {
+                    sx += x as i64;
+                    sy += y as i64;
+                    n += 1;
+                }
+            }
+        }
+        if n == 0 {
+            None
+        } else {
+            Some(((sx / n) as i32, (sy / n) as i32))
+        }
+    }
+
+    /// The cheapest corridor of rock tiles that joins two points.
+    ///
+    /// The original's levels assume imps dig the route to the hero gate;
+    /// FreeDKII's heroes cannot dig, so a map whose gate is sealed would be
+    /// unwinnable. This returns the fewest rock tiles that would have to
+    /// become dirt to connect the two, and is empty when they already are.
+    pub fn corridor(&self, from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
+        let (w, h) = (self.width as i32, self.height as i32);
+        if from.0 < 0 || from.1 < 0 || to.0 < 0 || to.1 < 0 || from.0 >= w || to.0 >= w {
+            return Vec::new();
+        }
+        let cells = (w * h) as usize;
+        let index = |x: i32, y: i32| (y * w + x) as usize;
+        let mut cost = vec![u32::MAX; cells];
+        let mut previous = vec![usize::MAX; cells];
+        let mut heap = std::collections::BinaryHeap::new();
+        let start = index(from.0, from.1);
+        cost[start] = 0;
+        heap.push(std::cmp::Reverse((0u32, start)));
+        while let Some(std::cmp::Reverse((price, at))) = heap.pop() {
+            if price > cost[at] {
+                continue;
+            }
+            if at == index(to.0, to.1) {
+                break;
+            }
+            let (x, y) = ((at as i32) % w, (at as i32) / w);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx >= w || ny >= h {
+                    continue;
+                }
+                let Some(tile) = self.get(nx, ny) else { continue };
+                // Walking open ground is free; each rock tile dug is one step
+                // of work. Lava is avoided by pricing it as rock.
+                let step = u32::from(!tile_for(tile.terrain).is_walkable());
+                let next = index(nx, ny);
+                if price + step < cost[next] {
+                    cost[next] = price + step;
+                    previous[next] = at;
+                    heap.push(std::cmp::Reverse((price + step, next)));
+                }
+            }
+        }
+        let goal = index(to.0, to.1);
+        if cost[goal] == u32::MAX {
+            return Vec::new();
+        }
+        let mut path = Vec::new();
+        let mut at = goal;
+        while at != start {
+            let (x, y) = ((at as i32) % w, (at as i32) / w);
+            if cost[at] > 0 {
+                path.push((x, y));
+            }
+            at = previous[at];
+            if at == usize::MAX {
+                return Vec::new();
+            }
+        }
+        path.reverse();
+        path
+    }
+
+    /// Convert the terrain layer into the core's grid.
+    pub fn to_grid(&self) -> Grid {
+        let tiles: Vec<Tile> = self
+            .tiles
+            .iter()
+            .map(|tile| tile_for(tile.terrain))
+            .collect();
+        Grid::new(self.width as i32, self.height as i32, tiles)
+            .expect("LevelMap always holds exactly width * height tiles")
+    }
+
+    /// A one-line summary: size, heart, gate and how many portals and seams
+    /// the level ships with.
+    pub fn summary(&self) -> String {
+        let counts = self.terrain_counts();
+        let seams = counts[6] + counts[7];
+        format!(
+            "{}x{}  heart {}  gate {}  portals {}  gold/gems {}  rooms {}",
+            self.width,
+            self.height,
+            self.heart()
+                .map(|(x, y)| format!("{x},{y}"))
+                .unwrap_or_else(|| "none".to_string()),
+            self.gate()
+                .map(|(x, y)| format!("{x},{y}"))
+                .unwrap_or_else(|| "none".to_string()),
+            counts[12],
+            seams,
+            counts[10]
+                + counts[11]
+                + counts[13]
+                + counts[15]
+                + counts[16]
+                + counts[18]
+                + counts[19]
+                + counts[20]
+                + counts[21]
+                + counts[22]
+                + counts[23]
+                + counts[24]
+                + counts[25],
+        )
+    }
+
+    /// Build a playable world from this terrain.
+    ///
+    /// The heart is the centre of the heart tiles. The gate is the centre of
+    /// the gate tiles; maps that ship no gate get one at the walkable tile
+    /// farthest from the heart, which is where the original's heroes come in.
+    pub fn to_world(
+        &self,
+        level: u32,
+        seed: u64,
+        difficulty: Difficulty,
+    ) -> Result<World, String> {
+        let mut grid = self.to_grid();
+        let heart = self
+            .heart()
+            .ok_or_else(|| "the level has no dungeon heart tile".to_string())?;
+        let gate = match self.gate() {
+            Some(gate) => gate,
+            None => {
+                let gate = farthest_walkable(&grid, heart)
+                    .ok_or_else(|| "the level has no walkable tile".to_string())?;
+                grid.set(gate.0, gate.1, Tile::HeroGate);
+                gate
+            }
+        };
+        // The original expects imps to dig the route to the hero gate; heroes
+        // in FreeDKII cannot dig, so a sealed gate would make the level
+        // unwinnable. Dig the cheapest corridor instead.
+        for (x, y) in self.corridor(gate, heart) {
+            if grid.get(x, y) == Some(Tile::Rock) {
+                grid.set(x, y, Tile::Dirt);
+            }
+        }
+        grid.set(gate.0, gate.1, Tile::HeroGate);
+        Ok(World::from_layout(
+            level, seed, difficulty, grid, heart, gate,
+        ))
+    }
+}
+
+fn farthest_walkable(grid: &Grid, from: (i32, i32)) -> Option<(i32, i32)> {
+    let mut best = None;
+    let mut best_distance = -1;
+    for y in 0..grid.height() {
+        for x in 0..grid.width() {
+            if grid.get(x, y).map(Tile::is_walkable) != Some(true) {
+                continue;
+            }
+            if (x, y) == from {
+                continue;
+            }
+            let distance = (x - from.0).abs() + (y - from.1).abs();
+            if distance > best_distance {
+                best_distance = distance;
+                best = Some((x, y));
+            }
+        }
+    }
+    best
+}
+
+/// A level file and its terrain.
+#[derive(Clone, Debug)]
+pub struct LoadedLevel {
+    /// The `.kld` file that was read.
+    pub path: PathBuf,
+    /// Its terrain.
+    pub map: LevelMap,
+}
+
+impl LoadedLevel {
+    /// Read, decode and turn this level into a world.
+    pub fn to_world(
+        &self,
+        level: u32,
+        seed: u64,
+        difficulty: Difficulty,
+    ) -> Result<World, String> {
+        self.map.to_world(level, seed, difficulty)
+    }
+}
+
+/// Find the map file for 0-based campaign level `level`.
+///
+/// The shipped names are `level1` … `Level20` with a letter suffix for the
+/// missions the original splits over several maps. The first part wins, so
+/// level 6 is `Level6a` and level 11 is `level11A`. Matching is
+/// case-insensitive because the install mixes both spellings.
+pub fn find(dir: &Path, level: u32) -> Option<PathBuf> {
+    let want = format!("level{}", level + 1);
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut best: Option<(u8, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let stem = stem.to_ascii_lowercase();
+        let Some(rest) = stem.strip_prefix(&want) else {
+            continue;
+        };
+        // `<level>Map` (no suffix) is rank 0, then `<level>aMap`.
+        let Some(part) = rest.strip_suffix("map") else {
+            continue;
+        };
+        let candidate = match part.chars().next() {
+            None => 0,
+            Some(letter) if part.len() == 1 && letter.is_ascii_alphabetic() => {
+                letter as u8 - b'a' + 1
+            }
+            _ => continue,
+        };
+        if best
+            .as_ref()
+            .map(|(rank, _)| candidate < *rank)
+            .unwrap_or(true)
+        {
+            best = Some((candidate, path));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+/// Read one campaign level from `Data/editor/maps`.
+pub fn load(dir: &Path, level: u32) -> Result<LoadedLevel, String> {
+    let path = find(dir, level).ok_or_else(|| {
+        format!(
+            "no map file for level {} in {}",
+            level + 1,
+            dir.display()
+        )
+    })?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let map = LevelMap::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(LoadedLevel { path, map })
+}
+
+/// Find a `maps` directory without being told where the install is.
+///
+/// Looks at `FREEDKII_DATA` (either the data directory itself or the game
+/// directory above it), the working directory, its parent and grandparent,
+/// and the executable's ancestors, in that order.
+pub fn autodetect() -> Option<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Ok(dir) = std::env::var("FREEDKII_DATA") {
+        roots.push(PathBuf::from(dir));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.clone());
+        if let Some(parent) = cwd.parent() {
+            roots.push(parent.to_path_buf());
+            if let Some(grandparent) = parent.parent() {
+                roots.push(grandparent.to_path_buf());
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent().map(Path::to_path_buf);
+        for _ in 0..4 {
+            let Some(current) = dir else { break };
+            roots.push(current.clone());
+            dir = current.parent().map(Path::to_path_buf);
+        }
+    }
+    for root in roots {
+        for sub in ["editor/maps", "Data/editor/maps"] {
+            let candidate = root.join(sub);
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn u32_at(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build(width: u32, height: u32, fill: u8) -> Vec<u8> {
+        let mut bytes = vec![0u8; HEADER_SIZE + width as usize * height as usize * 4];
+        bytes[0..4].copy_from_slice(&100u32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&4u32.to_le_bytes());
+        let size = bytes.len() as u32;
+        bytes[8..12].copy_from_slice(&size.to_le_bytes());
+        bytes[12..16].copy_from_slice(&101u32.to_le_bytes());
+        bytes[16..20].copy_from_slice(&8u32.to_le_bytes());
+        bytes[20..24].copy_from_slice(&width.to_le_bytes());
+        bytes[24..28].copy_from_slice(&height.to_le_bytes());
+        bytes[28..32].copy_from_slice(&(width * height * 4).to_le_bytes());
+        bytes[32..36].copy_from_slice(&(width * height * 4).to_le_bytes());
+        for tile in bytes[HEADER_SIZE..].chunks_exact_mut(4) {
+            tile[0] = fill;
+            tile[1] = 1;
+            tile[2] = 1;
+            tile[3] = 1;
+        }
+        bytes
+    }
+
+    #[test]
+    fn parses_dimensions_and_tiles() {
+        let bytes = build(4, 3, 2);
+        let map = LevelMap::parse(&bytes).unwrap();
+        assert_eq!(map.width(), 4);
+        assert_eq!(map.height(), 3);
+        assert_eq!(map.tiles().len(), 12);
+        assert_eq!(map.get(3, 2).unwrap().terrain, 2);
+        assert_eq!(map.get(4, 0), None);
+    }
+
+    #[test]
+    fn terrain_codes_are_the_table_offset_by_one() {
+        // The border and fill proof: code 30 is "Edge of Map", code 1 is
+        // "Impenetrable Rock", code 14 is "Dungeon Heart".
+        assert_eq!(terrain_name(30), Some("Edge of Map"));
+        assert_eq!(terrain_name(1), Some("Impenetrable Rock"));
+        assert_eq!(terrain_name(14), Some("Dungeon Heart"));
+        assert_eq!(terrain_name(0), None);
+        assert_eq!(terrain_name(39), None);
+        assert_eq!(tile_for(1), Tile::Rock);
+        assert_eq!(tile_for(14), Tile::Heart);
+        assert_eq!(tile_for(12), Tile::Portal);
+        assert_eq!(tile_for(33), Tile::HeroGate);
+        assert_eq!(tile_for(6), Tile::Gold);
+        assert_eq!(tile_for(7), Tile::Gems);
+    }
+
+    #[test]
+    fn rejects_bad_headers() {
+        assert_eq!(LevelMap::parse(&[0u8; 8]).unwrap_err(), KldError::TooShort);
+
+        let mut bytes = build(2, 2, 1);
+        bytes[0] = 99;
+        assert!(matches!(
+            LevelMap::parse(&bytes).unwrap_err(),
+            KldError::BadId(99)
+        ));
+
+        let mut bytes = build(2, 2, 1);
+        bytes[4] = 9;
+        assert!(matches!(
+            LevelMap::parse(&bytes).unwrap_err(),
+            KldError::BadVersion(9)
+        ));
+
+        let mut bytes = build(2, 2, 1);
+        bytes[8] = 0xFF;
+        assert!(matches!(
+            LevelMap::parse(&bytes).unwrap_err(),
+            KldError::LengthMismatch { .. }
+        ));
+
+        let mut bytes = build(2, 2, 1);
+        bytes.extend_from_slice(&[0, 0, 0, 0]);
+        let size = bytes.len() as u32;
+        bytes[8..12].copy_from_slice(&size.to_le_bytes());
+        assert!(matches!(
+            LevelMap::parse(&bytes).unwrap_err(),
+            KldError::PayloadMismatch { .. }
+        ));
+    }
+
+    #[test]
+    fn finds_heart_and_gate_and_builds_a_world() {
+        let (w, h) = (9u32, 7u32);
+        let mut bytes = build(w, h, 1);
+        let put = |bytes: &mut Vec<u8>, x: u32, y: u32, code: u8| {
+            let at = HEADER_SIZE + ((y * w + x) as usize) * 4;
+            bytes[at] = code;
+        };
+        for y in 1..6 {
+            for x in 3..8 {
+                put(&mut bytes, x, y, 14);
+            }
+        }
+        put(&mut bytes, 8, 1, 33);
+        let map = LevelMap::parse(&bytes).unwrap();
+        assert_eq!(map.heart(), Some((5, 3)));
+        assert_eq!(map.gate(), Some((8, 1)));
+        let world = map.to_world(0, 7, Difficulty::Normal).unwrap();
+        assert_eq!(world.heart_at, (5, 3));
+        assert_eq!(world.gate_at, (8, 1));
+        assert_eq!(world.grid.width(), 9);
+        assert_eq!(world.grid.height(), 7);
+    }
+
+    #[test]
+    fn a_map_without_a_gate_gets_one_far_from_the_heart() {
+        let (w, h) = (10u32, 4u32);
+        let mut bytes = build(w, h, 1);
+        let at = HEADER_SIZE + ((1 * w + 1) as usize) * 4;
+        bytes[at] = 14;
+        // Open a walkable strip along the bottom.
+        for x in 0..w {
+            let at = HEADER_SIZE + ((3 * w + x) as usize) * 4;
+            bytes[at] = 3;
+        }
+        let map = LevelMap::parse(&bytes).unwrap();
+        let world = map.to_world(0, 1, Difficulty::Normal).unwrap();
+        assert!(world.gate_at.0 >= 8);
+        assert_eq!(world.grid.get(world.gate_at.0, world.gate_at.1), Some(Tile::HeroGate));
+    }
+}

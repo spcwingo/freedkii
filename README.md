@@ -15,6 +15,9 @@ cargo run --release -- gui
 
 ![FreeDKII native window](docs/gui.png)
 
+The picture is the retail `level12Map` (61x66) — one of the twenty original
+campaign layouts — with its heart chamber, built rooms, seams and corridors.
+
 You are the Keeper. You begin with imps, a pair of warlocks, gold, mana and a
 dungeon heart. Carve rooms out of the rock, summon the creatures of the
 underworld, lay traps and hang doors, and hold the heart against every wave of
@@ -243,6 +246,32 @@ creatures with their experience and wounds. Lose the heart and `restart`
 retries the level. At the end you get a score covering heroes slain, gold
 mined, levels cleared and creatures kept. Twenty Gems complete the campaign.
 
+### The original levels
+
+When your copy's `Data/editor/maps` can be found, the twenty realms are played
+on **the original `.kld` maps**, not generated ones. The loader reads the
+terrain layer: rock and impenetrable rock, dirt paths, gold and gem seams,
+claimed paths, every room, the 5x5 dungeon heart, 3x3 portals, hero gates and
+the map edge. Level sizes are the real ones — 30x38 for the first realm up to
+121x66 and 120x103 later. The window draws the real layout, and the HUD says
+`Original map level1Map: 30x38.` when it is in use.
+
+```sh
+freedkii gui --level 3                       # found automatically
+freedkii play --maps "/path/to/Data/editor/maps" --level 3
+freedkii render out.png --maps "/path/to/Data/editor/maps"
+```
+
+The directory is found automatically from `FREEDKII_DATA`, the working
+directory, its parents, or the executable's ancestors, so an install beside the
+binary needs no flag. Maps whose hero gate is sealed in rock get a corridor
+dug from the gate to the heart — the original expects imps to open that route,
+and heroes in FreeDKII cannot dig.
+
+The placed-object layers (`Things`, `Players`, `Triggers`, `Variables`) are not
+decoded yet, so a level brings its terrain, heart, portals, rooms and seams but
+not the original's starting creatures, gold piles or scripted events.
+
 ### Scripted play
 
 The same commands run non-interactively, which makes a whole game reproducible:
@@ -290,7 +319,8 @@ their palette is not shipped and remains approximate.
 | Asset classification (PNG / `PSFB` / `.kmf` / text) | working |
 | Install inspection CLI, extraction | working |
 | Playable game: 20 levels, 13 creatures, 13 rooms, 11 spells, portals, Portal Gems, traps, doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 27 core tests |
-| Save/load | working, round-trip tested |
+| Save/load | working, round-trip tested, carries any map size |
+| Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |
 | Creature health / damage / pay from those tables | **working** — offsets 0x0F0C, 0x0F14, 0x0F1C, verified |
 | Room, spell, trap and door table fields | **not yet** — offsets unrecovered |
@@ -298,7 +328,7 @@ their palette is not shipped and remains approximate.
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — synthesised WAV cues, best-effort playback |
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |
-| Mesh, level and original sound decoding | **not started** |
+| `.kld` placed-object layers, mesh and original sound decoding | **not started** |
 
 ## Build
 
@@ -306,7 +336,7 @@ their palette is not shipped and remains approximate.
 cargo build --release
 ```
 
-Requires a Rust toolchain (1.75+). The core, the rule readers and the terminal
+Requires a Rust toolchain (1.75+). The core, the rule and level readers and the terminal
 front end use only the standard library. The native GUI adds `winit`,
 `softbuffer`, `font8x8` and `png`; it needs a display server (X11 or Wayland)
 and is absent from headless builds in effect, though it still compiles. Audio
@@ -351,6 +381,7 @@ shipped creature stats (health 0x0F0C, damage 0x0F14, pay 0x0F1C):
 ```
 crates/freedkii-wad     DWFB archive reader, asset classification, tests
 crates/freedkii-kwd     .kwd rule-table reader (creatures, rooms, spells, ...)
+crates/freedkii-level   .kld level-map reader and world construction
 crates/freedkii-core    the game: rules, map, simulation, save format (no I/O, no clock)
 crates/freedkii-render  framebuffer, procedural dungeon art, PNG encoder
 crates/freedkii-gui     native window: isometric view, camera, minimap, HUD, input, real-time loop
@@ -374,7 +405,8 @@ DK2_DATA="/path/to/Dungeon Keeper 2/Data" cargo test --workspace -- --nocapture
 The real-install tests skip with a message when `DK2_DATA` is unset; they never
 pass silently.
 
-The suite covers the asset readers, the PNG and WAV encoders, the isometric
+The suite covers the asset readers, the `.kld` level reader, the PNG and WAV
+encoders, the isometric
 projection and a full GUI frame, digging, mining,
 building costs, mana and research income, summon gating, levelling, trap
 damage, doors blocking heroes until broken, creature needs and room jobs,

@@ -22,7 +22,7 @@ use font8x8::{UnicodeFonts, BASIC_FONTS};
 use freedkii_audio::Cue;
 use freedkii_core::{
     Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, Hero, HeroKind, Outcome,
-    Prisoner, RoomKind, Spell, Tile, Trap, TrapKind, World, MAP_HEIGHT, MAP_WIDTH,
+    Prisoner, RoomKind, Spell, Tile, Trap, TrapKind, World,
 };
 use freedkii_render::Framebuffer;
 use freedkii_render::{creature_colour, room_colour};
@@ -81,6 +81,9 @@ pub struct GuiOptions {
     pub sound: bool,
     /// If set, render one frame to this PNG and exit without opening a window.
     pub screenshot: Option<PathBuf>,
+    /// `Data/editor/maps` from the player's copy. When present, the level is
+    /// played on the original map instead of a generated one.
+    pub maps: Option<PathBuf>,
 }
 
 /// Open the native window, or write the screenshot requested in `options`.
@@ -723,14 +726,39 @@ pub struct Game {
     accumulator: f64,
     toast: Option<(String, Instant)>,
     last_cue: Option<Instant>,
+    /// The retail map this level was loaded from, if any.
+    pub original_map: Option<PathBuf>,
 }
 
 impl Game {
-    /// Start a level.
+    /// Start a level, on the original map when one is available.
     pub fn new(options: &GuiOptions) -> Game {
-        let world = World::start_with(options.seed, options.level, options.difficulty);
+        let loaded = options.maps.as_deref().and_then(|dir| {
+            let level = freedkii_level::load(dir, options.level).ok()?;
+            let world = level
+                .to_world(options.level, options.seed, options.difficulty)
+                .ok()?;
+            Some((world, level.path))
+        });
+        let (world, original_map): (World, Option<PathBuf>) = match loaded {
+            Some((world, path)) => (world, Some(path)),
+            None => (
+                World::start_with(options.seed, options.level, options.difficulty),
+                None,
+            ),
+        };
         let cam_x = world.heart_at.0 as f64;
         let cam_y = world.heart_at.1 as f64;
+        let toast = original_map.as_ref().map(|path| {
+            let name = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("map");
+            (
+                format!("Original map {name}: {}x{}.", world.grid.width(), world.grid.height()),
+                Instant::now(),
+            )
+        });
         Game {
             world,
             mode: Mode::Creatures,
@@ -750,9 +778,24 @@ impl Game {
             cam_y,
             zoom: 1,
             accumulator: 0.0,
-            toast: None,
+            toast,
             last_cue: None,
+            original_map,
         }
+    }
+
+    /// Map width in tiles.
+    fn map_w(&self) -> i32 {
+        self.world.grid.width()
+    }
+
+    /// Map height in tiles.
+    fn map_h(&self) -> i32 {
+        self.world.grid.height()
+    }
+
+    fn in_map(&self, x: i32, y: i32) -> bool {
+        x >= 0 && y >= 0 && x < self.map_w() && y < self.map_h()
     }
 
     fn speed_multiplier(&self) -> f64 {
@@ -803,8 +846,8 @@ impl Game {
 
     /// Pan the camera by whole tiles.
     pub fn pan(&mut self, dx: f64, dy: f64) {
-        self.cam_x = (self.cam_x + dx).clamp(-3.0, MAP_WIDTH as f64 + 3.0);
-        self.cam_y = (self.cam_y + dy).clamp(-3.0, MAP_HEIGHT as f64 + 3.0);
+        self.cam_x = (self.cam_x + dx).clamp(-3.0, self.map_w() as f64 + 3.0);
+        self.cam_y = (self.cam_y + dy).clamp(-3.0, self.map_h() as f64 + 3.0);
     }
 
     /// Pan from a screen-space drag.
@@ -899,7 +942,7 @@ impl Game {
             for dy in -1..=1 {
                 for dx in -1..=1 {
                     let (x, y) = (rx + dx, ry + dy);
-                    if !in_map(x, y) {
+                    if !self.in_map(x, y) {
                         continue;
                     }
                     let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
@@ -912,7 +955,7 @@ impl Game {
             }
         }
         let (x, y) = self.screen_to_tile(px, py - 6);
-        if in_map(x, y) {
+        if self.in_map(x, y) {
             Some((x, y))
         } else {
             None
@@ -1026,9 +1069,9 @@ impl Game {
         let (cx, cy) = minimap_centre();
         let map_w = 96.0;
         let map_h = 62.0;
-        let tx = (x - (cx - 48)) as f64 / map_w * MAP_WIDTH as f64;
-        let ty = (y - (cy - 31)) as f64 / map_h * MAP_HEIGHT as f64;
-        if in_map(tx as i32, ty as i32) {
+        let tx = (x - (cx - 48)) as f64 / map_w * self.map_w() as f64;
+        let ty = (y - (cy - 31)) as f64 / map_h * self.map_h() as f64;
+        if self.in_map(tx as i32, ty as i32) {
             self.cam_x = tx;
             self.cam_y = ty;
         }
@@ -1236,8 +1279,8 @@ impl Game {
     fn drop_carried(&mut self, at: (i32, i32)) {
         if at.0 < 0
             || at.1 < 0
-            || at.0 >= MAP_WIDTH
-            || at.1 >= MAP_HEIGHT
+            || at.0 >= self.map_w()
+            || at.1 >= self.map_h()
             || !matches!(self.world.grid.get(at.0, at.1), Some(tile) if tile.is_walkable())
         {
             self.toast = Some((
@@ -1469,9 +1512,10 @@ impl Game {
         let (half_w, half_h) = self.half_size();
         self.draw_bedrock(canvas);
 
-        for diagonal in 0..(MAP_WIDTH + MAP_HEIGHT - 1) {
-            let start = (diagonal - (MAP_HEIGHT - 1)).max(0);
-            let end = diagonal.min(MAP_WIDTH - 1);
+        let (map_w, map_h) = (self.map_w(), self.map_h());
+        for diagonal in 0..(map_w + map_h - 1) {
+            let start = (diagonal - (map_h - 1)).max(0);
+            let end = diagonal.min(map_w - 1);
             for x in start..=end {
                 let y = diagonal - x;
                 let (cx, cy) = self.tile_centre(x, y);
@@ -1488,8 +1532,8 @@ impl Game {
         }
 
         // Wall torches: warm points on rock next to open floor.
-        for y in 0..MAP_HEIGHT {
-            for x in 0..MAP_WIDTH {
+        for y in 0..map_h {
+            for x in 0..map_w {
                 let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
                 if !matches!(tile, Tile::Rock | Tile::Gold | Tile::Gems) {
                     continue;
@@ -1638,8 +1682,8 @@ impl Game {
             [255, 118, 70, 255],
             0.42,
         );
-        for y in 0..MAP_HEIGHT {
-            for x in 0..MAP_WIDTH {
+        for y in 0..self.map_h() {
+            for x in 0..self.map_w() {
                 let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
                 if !matches!(tile, Tile::Rock | Tile::Gold | Tile::Gems) || hash(x, y) % 19 != 0 {
                     continue;
@@ -2322,11 +2366,12 @@ impl Game {
         let map_h = 62.0;
         let origin_x = cx as f64 - map_w / 2.0;
         let origin_y = cy as f64 - map_h / 2.0;
-        for y in 0..MAP_HEIGHT {
-            for x in 0..MAP_WIDTH {
+        let (grid_w, grid_h) = (self.map_w(), self.map_h());
+        for y in 0..grid_h {
+            for x in 0..grid_w {
                 let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
-                let px = origin_x + x as f64 / MAP_WIDTH as f64 * map_w;
-                let py = origin_y + y as f64 / MAP_HEIGHT as f64 * map_h;
+                let px = origin_x + x as f64 / grid_w as f64 * map_w;
+                let py = origin_y + y as f64 / grid_h as f64 * map_h;
                 let dx = px - cx as f64;
                 let dy = py - cy as f64;
                 if dx * dx + dy * dy > 46.0 * 46.0 {
@@ -2337,13 +2382,13 @@ impl Game {
             }
         }
         for creature in &self.world.creatures {
-            let px = origin_x + creature.at.0 as f64 / MAP_WIDTH as f64 * map_w;
-            let py = origin_y + creature.at.1 as f64 / MAP_HEIGHT as f64 * map_h;
+            let px = origin_x + creature.at.0 as f64 / grid_w as f64 * map_w;
+            let py = origin_y + creature.at.1 as f64 / grid_h as f64 * map_h;
             canvas.rect(px as i32, py as i32, 2, 2, GREEN);
         }
         for hero in &self.world.heroes {
-            let px = origin_x + hero.at.0 as f64 / MAP_WIDTH as f64 * map_w;
-            let py = origin_y + hero.at.1 as f64 / MAP_HEIGHT as f64 * map_h;
+            let px = origin_x + hero.at.0 as f64 / grid_w as f64 * map_w;
+            let py = origin_y + hero.at.1 as f64 / grid_h as f64 * map_h;
             canvas.rect(
                 px as i32,
                 py as i32,
@@ -2352,8 +2397,8 @@ impl Game {
                 if hero.boss { GOLD } else { RED },
             );
         }
-        let hx = origin_x + self.world.heart_at.0 as f64 / MAP_WIDTH as f64 * map_w;
-        let hy = origin_y + self.world.heart_at.1 as f64 / MAP_HEIGHT as f64 * map_h;
+        let hx = origin_x + self.world.heart_at.0 as f64 / grid_w as f64 * map_w;
+        let hy = origin_y + self.world.heart_at.1 as f64 / grid_h as f64 * map_h;
         canvas.rect(hx as i32 - 1, hy as i32 - 1, 4, 4, [248, 96, 82, 255]);
 
         canvas.ring(cx, cy, 57, 2, GOLD_DARK);
@@ -2417,10 +2462,6 @@ impl Game {
         canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, PANEL_LIGHT);
         canvas.text_centred(rect.x + rect.w / 2, rect.y + 16, "RESTART  R", 1, PARCHMENT);
     }
-}
-
-fn in_map(x: i32, y: i32) -> bool {
-    x >= 0 && y >= 0 && x < MAP_WIDTH && y < MAP_HEIGHT
 }
 
 // ---------------------------------------------------------------------------
@@ -3232,6 +3273,7 @@ mod tests {
             difficulty: Difficulty::Normal,
             sound: false,
             screenshot: None,
+            maps: None,
         })
     }
 
@@ -3349,7 +3391,7 @@ mod tests {
         let mut game = game();
         let (cx, cy) = minimap_centre();
         game.press(cx, cy, Click::Left);
-        assert!(game.cam_x > 0.0 && game.cam_x < MAP_WIDTH as f64);
-        assert!(game.cam_y > 0.0 && game.cam_y < MAP_HEIGHT as f64);
+        assert!(game.cam_x > 0.0 && game.cam_x < game.world.grid.width() as f64);
+        assert!(game.cam_y > 0.0 && game.cam_y < game.world.grid.height() as f64);
     }
 }
