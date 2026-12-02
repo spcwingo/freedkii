@@ -722,7 +722,32 @@ impl LoadedLevel {
         if let Some(speeches) = &self.speeches {
             script.speeches = speeches.strings.clone();
         }
+        script.speech_bank = self.speech_bank();
         Some(script)
+    }
+
+    /// The level's recorded speech bank, when the install ships one.
+    ///
+    /// `speech_level1HD.SDT` sits under `Data/Sound/Sfx/speech_level1/` and
+    /// holds one recording per `LEVEL1.str` line, in the same order.
+    fn speech_bank(&self) -> Option<PathBuf> {
+        let maps = self.path.parent()?;
+        let data = maps.parent()?.parent()?;
+        let mut stem = self.path.file_stem()?.to_str()?.to_ascii_lowercase();
+        if let Some(rest) = stem.strip_suffix("map") {
+            stem = rest.to_string();
+        }
+        let directory = data
+            .join("Sound")
+            .join("Sfx")
+            .join(format!("speech_{stem}"));
+        for variant in ["HD", "HW"] {
+            let path = directory.join(format!("speech_{stem}{variant}.SDT"));
+            if path.is_file() {
+                return Some(path);
+            }
+        }
+        None
     }
 
     /// Read, decode and turn this level into a world.

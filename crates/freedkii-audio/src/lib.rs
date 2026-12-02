@@ -390,6 +390,22 @@ pub fn play(cue: Cue) -> bool {
     play_synth(cue)
 }
 
+/// Play one recording from a level's speech bank, addressed exactly as the
+/// level's story text is (entry 0 is `LEVEL1.str` line 0). Returns false when
+/// the bank, the entry, the decoder or the player is unavailable.
+pub fn play_speech(bank: &Path, index: usize) -> bool {
+    let Ok(bank) = SdtBank::open(bank) else {
+        return false;
+    };
+    let Some(entry) = bank.get(index) else {
+        return false;
+    };
+    if !entry.has_audio() {
+        return false;
+    }
+    play_entry(&bank, entry)
+}
+
 fn play_shipped(cue: Cue) -> bool {
     let Some(library) = library() else {
         return false;
@@ -397,6 +413,10 @@ fn play_shipped(cue: Cue) -> bool {
     let Some((bank, entry)) = library.entry(cue) else {
         return false;
     };
+    play_entry(bank, entry)
+}
+
+fn play_entry(bank: &SdtBank, entry: &SdtEntry) -> bool {
     let dir = std::env::temp_dir().join("freedkii-sdt");
     if std::fs::create_dir_all(&dir).is_err() {
         return false;

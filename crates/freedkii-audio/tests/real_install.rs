@@ -108,3 +108,23 @@ fn ffmpeg_decodes_the_first_shipped_wave() {
     }
     assert!(data > 4_000, "decoded only {data} bytes of samples");
 }
+
+#[test]
+fn a_level_speech_bank_holds_its_story_lines() {
+    let Some(root) = data_root() else {
+        eprintln!("skipping: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let bank = root.join("Sound/Sfx/speech_level1/speech_level1HD.SDT");
+    let bank = freedkii_audio::SdtBank::open(&bank).expect("level 1 speech bank");
+    assert_eq!(bank.entries.len(), 60, "one recording per LEVEL1.str line");
+    let first = bank.get(0).expect("first line");
+    assert!(
+        first.duration_ms() > 30_000,
+        "the opening narration is a long line, got {} ms",
+        first.duration_ms()
+    );
+    let observe = decode_to_wav(bank.get(2).expect("third line")).expect("ffmpeg decodes the line");
+    assert_eq!(&observe[..4], b"RIFF");
+    assert!(observe.len() > 44);
+}

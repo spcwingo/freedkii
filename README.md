@@ -305,8 +305,10 @@ Conditions that need events FreeDKII does not yet model (slaps, tortures,
 pick-ups, breached walls) evaluate false rather than being guessed at, and a
 handful of camera/effect actions are recorded but ignored. The level text
 comes from the shipped `Data/Text/Default` tables: `MBToUni.dat` maps the
-glyph-coded bytes to Unicode, so the tutorial speaks its real words ("You have
-5 minutes remaining") rather than placeholder ids. Timed waves from the
+glyph-coded bytes to Unicode, so the tutorial speaks its real words ("Observe.
+Red flowers float above your imps…") rather than placeholder ids. The lines
+are voiced too: each realm ships `speech_levelNHD.SDT` with one recording per
+level line, played through FFmpeg when audio is on. Timed waves from the
 script and FreeDKII's fallback waves can both run; the fallback remains for
 levels whose scripts do not script every wave.
 

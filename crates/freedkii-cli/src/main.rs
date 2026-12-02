@@ -596,8 +596,18 @@ fn execute(
 
 fn play_events(world: &mut World, sound: bool) {
     let events = std::mem::take(&mut world.events);
+    let speeches = std::mem::take(&mut world.script_state.speeches);
     if !sound {
         return;
+    }
+    if let Some(id) = speeches.last() {
+        if let Some(bank) = world
+            .script
+            .as_ref()
+            .and_then(|script| script.speech_bank.as_deref())
+        {
+            freedkii_audio::play_speech(bank, *id as usize);
+        }
     }
     let mut played: Vec<Cue> = Vec::new();
     for event in events {

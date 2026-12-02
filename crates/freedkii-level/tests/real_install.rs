@@ -287,6 +287,10 @@ fn shipped_text_decodes_and_level_one_runs_its_script() {
         !script.action_points.is_empty(),
         "level 1 ships action points in Things.kld"
     );
+    let bank = script
+        .speech_bank
+        .clone()
+        .expect("level 1 ships a speech bank");
 
     for _ in 0..36 {
         world.step();
@@ -295,14 +299,24 @@ fn shipped_text_decodes_and_level_one_runs_its_script() {
         world
             .log
             .iter()
-            .any(|line| line.contains("minutes remaining")),
-        "the opening speech subtitle should be decoded, log: {:?}",
+            .any(|line| line.contains("Dungeon Heart") || line.contains("Observe")),
+        "the opening tutorial line should be decoded, log: {:?}",
         world.log
     );
     assert!(
         !world.script_state.speeches.is_empty(),
         "the script queues speech ids for the front end"
     );
+    assert!(
+        world.script_state.speeches.iter().all(|id| *id < 1200),
+        "level speech ids address the level's own lines"
+    );
+    assert!(
+        bank.to_string_lossy().contains("speech_level1"),
+        "speech bank should be the level 1 bank, got {}",
+        bank.display()
+    );
+    assert!(bank.is_file(), "{} is missing", bank.display());
     let tail = &world.log[world.log.len().saturating_sub(4)..];
     eprintln!("log tail after 3s: {tail:?}");
 }

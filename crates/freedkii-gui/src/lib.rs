@@ -924,7 +924,22 @@ impl Game {
 
     fn collect_sound(&mut self) {
         let events = std::mem::take(&mut self.world.events);
-        if !self.sound || events.is_empty() {
+        let speeches = std::mem::take(&mut self.world.script_state.speeches);
+        if !self.sound {
+            return;
+        }
+        // The level's own recorded voice, addressed like its text table.
+        if let Some(id) = speeches.last() {
+            if let Some(bank) = self
+                .world
+                .script
+                .as_ref()
+                .and_then(|script| script.speech_bank.clone())
+            {
+                freedkii_audio::play_speech(&bank, *id as usize);
+            }
+        }
+        if events.is_empty() {
             return;
         }
         let now = Instant::now();

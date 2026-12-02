@@ -134,8 +134,10 @@ pub struct Script {
     pub creature_kinds: Vec<Option<CreatureKind>>,
     /// Level text, indexed by trigger id.
     pub texts: Vec<String>,
-    /// Speech subtitles, indexed by speech id.
+    /// Narrator lines shared across levels, indexed by speech id.
     pub speeches: Vec<String>,
+    /// The level's own speech bank, when the install ships one.
+    pub speech_bank: Option<std::path::PathBuf>,
 }
 
 impl Script {
@@ -191,6 +193,15 @@ impl Script {
             .get(id as usize)
             .map(String::as_str)
             .filter(|text| !text.is_empty())
+    }
+
+    /// The subtitle a trigger speech id names.
+    ///
+    /// Campaign speech ids below the level's own line count address its
+    /// `LEVELn.str` table, whose recordings sit one-for-one in the level's
+    /// speech bank. Larger ids are narrator lines from `Speech.str`.
+    pub fn speech_line(&self, id: u32) -> Option<&str> {
+        self.text(id).or_else(|| self.speech(id))
     }
 
     /// A party, accepting the authored id or its zero-based neighbour.
@@ -764,16 +775,17 @@ impl World {
                 self.log(format!("Time limit: {seconds} seconds."));
             }
             24 => {
-                // Play a speech, with its subtitle.
-                let id = node.param_u8(4);
-                self.script_state.speeches.push(id as u32);
+                // Play a speech, with its subtitle. The id addresses the
+                // level's own lines first, then the shared narrator table.
+                let id = node.param_u32(0);
+                self.script_state.speeches.push(id);
                 if self.script_state.speeches.len() > 64 {
                     self.script_state.speeches.remove(0);
                 }
                 if let Some(text) = self
                     .script
                     .as_ref()
-                    .and_then(|script| script.speech(node.param_u32(0)))
+                    .and_then(|script| script.speech_line(id))
                 {
                     let text = text.to_string();
                     self.log(text);
@@ -996,6 +1008,27 @@ mod tests {
         assert_eq!(world.script_state.flag(2), 7);
         assert_eq!(world.script_state.timer(0), 3);
         assert!(world.script_state.fired.contains_key(&1));
+    }
+
+    #[test]
+    fn a_speech_uses_the_levels_own_line_and_bank() {
+        let mut world = world();
+        let mut script = Script::new();
+        script.texts = vec!["Observe. Red flowers float above your imps.".to_string()];
+        script.speeches = vec!["You have 5 minutes remaining".to_string()];
+        script.speech_bank = Some(std::path::PathBuf::from("speech_level1HD.SDT"));
+        // Level time >= 0: play speech 0.
+        script.add(node(1, CONDITION, 34, 2, [5, 0, 0, 0, 0, 0, 0, 0]));
+        script.add(node(2, ACTION, 24, 0, [0, 0, 0, 0, 0, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+        world.step();
+        assert_eq!(world.script_state.speeches, vec![0]);
+        assert!(
+            world.log.iter().any(|line| line.contains("Red flowers")),
+            "the level's line wins over the shared narrator table: {:?}",
+            world.log
+        );
     }
 
     #[test]
