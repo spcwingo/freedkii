@@ -308,7 +308,8 @@ comes from the shipped `Data/Text/Default` tables: `MBToUni.dat` maps the
 glyph-coded bytes to Unicode, so the tutorial speaks its real words ("Observe.
 Red flowers float above your imps…") rather than placeholder ids. The lines
 are voiced too: each realm ships `speech_levelNHD.SDT` with one recording per
-level line, played through FFmpeg when audio is on. Timed waves from the
+level line, played through FFmpeg when audio is on, with the line shown as a
+subtitle above the command bar for its length. Timed waves from the
 script and FreeDKII's fallback waves can both run; the fallback remains for
 levels whose scripts do not script every wave.
 

@@ -606,7 +606,7 @@ fn play_events(world: &mut World, sound: bool) {
             .as_ref()
             .and_then(|script| script.speech_bank.as_deref())
         {
-            freedkii_audio::play_speech(bank, *id as usize);
+            let _ = freedkii_audio::play_speech(bank, *id as usize);
         }
     }
     let mut played: Vec<Cue> = Vec::new();

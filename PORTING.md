@@ -466,7 +466,8 @@ level's `startMana` replaces the difficulty default.
   gives levels such as 18 a worker even though their files place none. A won
   level carries the army into the next retail map, restarts reload it,   and a loaded save reattaches that map's script. Trigger speech seeks the
   level's own line table and plays the matching entry of
-  `Sound/Sfx/speech_levelN/speech_levelNHD.SDT`, one recording per line. The
+  `Sound/Sfx/speech_levelN/speech_levelNHD.SDT`, one recording per line, with
+  the subtitle held on screen above the command bar for that entry's length. The
   original tile art and the event edges of the trigger set are still open.
 - **M3 (partly done)** — creature health, damage and pay, room costs and
   Keeper spell mana costs are recovered from the `.kwd` records and used by the

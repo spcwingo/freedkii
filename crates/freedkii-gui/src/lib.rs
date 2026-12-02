@@ -730,6 +730,8 @@ pub struct Game {
     pub original_map: Option<PathBuf>,
     /// `Data/editor/maps`, so later levels, restarts and loads stay retail.
     maps: Option<PathBuf>,
+    /// The line being spoken and when it stops being shown.
+    subtitle: Option<(String, Instant)>,
 }
 
 impl Game {
@@ -788,6 +790,7 @@ impl Game {
             last_cue: None,
             original_map,
             maps: options.maps.clone(),
+            subtitle: None,
         }
     }
 
@@ -928,15 +931,25 @@ impl Game {
         if !self.sound {
             return;
         }
-        // The level's own recorded voice, addressed like its text table.
+        // The level's own recorded voice, addressed like its text table. The
+        // subtitle stays up for roughly as long as the line takes.
         if let Some(id) = speeches.last() {
-            if let Some(bank) = self
+            let text = self
                 .world
                 .script
                 .as_ref()
-                .and_then(|script| script.speech_bank.clone())
-            {
-                freedkii_audio::play_speech(&bank, *id as usize);
+                .and_then(|script| script.speech_line(*id))
+                .map(str::to_string);
+            let bank = self
+                .world
+                .script
+                .as_ref()
+                .and_then(|script| script.speech_bank.clone());
+            if let (Some(text), Some(bank)) = (text, bank) {
+                if let Some(ms) = freedkii_audio::play_speech(&bank, *id as usize) {
+                    let hold = Duration::from_millis(u64::from(ms).clamp(2_000, 12_000));
+                    self.subtitle = Some((text, Instant::now() + hold));
+                }
             }
         }
         if events.is_empty() {
@@ -1382,6 +1395,7 @@ impl Game {
         self.carried = None;
         self.centre_heart();
         self.toast = None;
+        self.subtitle = None;
     }
 
     /// Descend to the next level after a victory, keeping the original map,
@@ -1406,6 +1420,7 @@ impl Game {
                 self.carried = None;
                 self.centre_heart();
                 self.toast = None;
+                self.subtitle = None;
             }
             None => {
                 let message = self
@@ -1457,6 +1472,7 @@ impl Game {
                 self.possessed = None;
                 self.carried = None;
                 self.centre_heart();
+                self.subtitle = None;
                 self.toast = Some(("Quicksave loaded.".to_string(), Instant::now()));
             }
             Err(message) => self.toast = Some((message, Instant::now())),
@@ -1528,12 +1544,31 @@ impl Game {
     // Drawing
     // -----------------------------------------------------------------------
 
+    /// The spoken line, while its recording lasts, above the command bar.
+    fn draw_subtitle(&self, canvas: &mut Canvas) {
+        let Some((text, until)) = &self.subtitle else {
+            return;
+        };
+        if Instant::now() >= *until {
+            return;
+        }
+        let message = fit(text, 110);
+        let width = ((message.chars().count() as i32 * 8) + 24).min(LOGICAL_W - 40);
+        let x = (LOGICAL_W - width) / 2;
+        let y = VIEW_Y + VIEW_H - 64;
+        canvas.rect(x, y, width, 22, [12, 9, 7, 235]);
+        canvas.hline(x, x + width - 1, y, GOLD_DARK);
+        canvas.hline(x, x + width - 1, y + 21, GOLD_DARK);
+        canvas.text_centred(LOGICAL_W / 2, y + 7, &message, 1, PARCHMENT);
+    }
+
     fn draw(&self) -> Canvas {
         let mut canvas = Canvas::new(LOGICAL_W, LOGICAL_H);
         canvas.rect(0, 0, LOGICAL_W, LOGICAL_H, VOID);
         self.draw_world(&mut canvas);
         self.draw_top(&mut canvas);
         self.draw_bar(&mut canvas);
+        self.draw_subtitle(&mut canvas);
         if let Some(outcome) = self.world.outcome {
             self.draw_overlay(&mut canvas, outcome);
         }
@@ -3331,6 +3366,29 @@ mod tests {
             screenshot: None,
             maps: None,
         })
+    }
+
+    #[test]
+    fn a_subtitle_box_sits_above_the_command_bar_until_it_expires() {
+        let mut game = game();
+        let text = "Observe. Red flowers float above your imps.".to_string();
+        game.subtitle = Some((text.clone(), Instant::now() + Duration::from_secs(3)));
+        let frame = game.draw();
+        let pixel = |x: i32, y: i32| frame.pixels[(y * LOGICAL_W + x) as usize];
+        let message = fit(&text, 110);
+        let width = ((message.chars().count() as i32 * 8) + 24).min(LOGICAL_W - 40);
+        let x = (LOGICAL_W - width) / 2;
+        let y = VIEW_Y + VIEW_H - 64;
+        assert_eq!(pixel(x + 1, y + 1), [12, 9, 7, 235], "subtitle backdrop");
+
+        game.subtitle = Some((text, Instant::now() - Duration::from_secs(1)));
+        let frame = game.draw();
+        let pixel = |x: i32, y: i32| frame.pixels[(y * LOGICAL_W + x) as usize];
+        assert_ne!(
+            pixel(x + 1, y + 1),
+            [12, 9, 7, 235],
+            "an expired line leaves no box"
+        );
     }
 
     #[test]

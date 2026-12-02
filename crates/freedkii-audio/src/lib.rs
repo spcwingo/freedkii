@@ -391,19 +391,17 @@ pub fn play(cue: Cue) -> bool {
 }
 
 /// Play one recording from a level's speech bank, addressed exactly as the
-/// level's story text is (entry 0 is `LEVEL1.str` line 0). Returns false when
-/// the bank, the entry, the decoder or the player is unavailable.
-pub fn play_speech(bank: &Path, index: usize) -> bool {
-    let Ok(bank) = SdtBank::open(bank) else {
-        return false;
-    };
-    let Some(entry) = bank.get(index) else {
-        return false;
-    };
+/// level's story text is (entry 0 is `LEVEL1.str` line 0). Returns the line's
+/// length when it started, or `None` when the bank, the entry, the decoder or
+/// the player is unavailable.
+pub fn play_speech(bank: &Path, index: usize) -> Option<u32> {
+    let bank = SdtBank::open(bank).ok()?;
+    let entry = bank.get(index)?;
     if !entry.has_audio() {
-        return false;
+        return None;
     }
-    play_entry(&bank, entry)
+    let duration = entry.duration_ms();
+    play_entry(&bank, entry).then_some(duration)
 }
 
 fn play_shipped(cue: Cue) -> bool {
