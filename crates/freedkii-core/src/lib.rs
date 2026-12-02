@@ -1202,6 +1202,32 @@ impl RoomKind {
         }
     }
 
+    /// The room a 1-based `Rooms.kwd` record names, when FreeDKII models it.
+    ///
+    /// The shipped records are 1 Treasury, 2 Lair, 3 Portal, 4 Hatchery,
+    /// 5 Dungeon Heart, 6 Library, 7 Training Room, 8 Wooden Bridge,
+    /// 9 Guard Room, 10 Workshop, 11 Prison, 12 Torture Chamber, 13 Temple,
+    /// 14 Graveyard, 15 Casino, 16 Combat Pit and 17 Stone Bridge. The portal,
+    /// heart and bridges are tiles rather than buildable rooms.
+    pub fn from_kwd_index(index: u32) -> Option<RoomKind> {
+        Some(match index {
+            1 => RoomKind::Treasury,
+            2 => RoomKind::Lair,
+            4 => RoomKind::Hatchery,
+            6 => RoomKind::Library,
+            7 => RoomKind::TrainingRoom,
+            9 => RoomKind::GuardRoom,
+            10 => RoomKind::Workshop,
+            11 => RoomKind::Prison,
+            12 => RoomKind::TortureChamber,
+            13 => RoomKind::Temple,
+            14 => RoomKind::Graveyard,
+            15 => RoomKind::Casino,
+            16 => RoomKind::CombatPit,
+            _ => return None,
+        })
+    }
+
     /// Parse a room name, ignoring case, spaces and punctuation.
     pub fn parse(text: &str) -> Option<RoomKind> {
         let key: String = text
@@ -1768,6 +1794,8 @@ pub struct World {
     pub script_state: script::ScriptState,
     /// Research accumulated.
     pub research: u32,
+    /// Rooms the realm lets the Keeper build, in menu order.
+    pub available_rooms: Vec<RoomKind>,
     /// Dungeon heart hit points.
     pub heart_hp: i32,
     /// Dungeon heart maximum; later levels have a tougher heart.
@@ -1963,6 +1991,7 @@ impl World {
             script: None,
             script_state: script::ScriptState::default(),
             research: 0,
+            available_rooms: RoomKind::ALL.to_vec(),
             heart_hp: HEART_HP + level as i32 * 300,
             heart_max: HEART_HP + level as i32 * 300,
             grid,
@@ -2260,11 +2289,44 @@ impl World {
         }
     }
 
+    /// Whether the realm lets the Keeper build this room.
+    pub fn room_available(&self, room: RoomKind) -> bool {
+        self.available_rooms.contains(&room)
+    }
+
+    /// Open a room to the Keeper, as the original's `Make` trigger does.
+    /// Returns whether this changed anything.
+    pub fn make_room_available(&mut self, room: RoomKind) -> bool {
+        if self.room_available(room) {
+            return false;
+        }
+        self.available_rooms.push(room);
+        self.available_rooms
+            .sort_by_key(|room| RoomKind::ALL.iter().position(|kind| kind == room));
+        self.log(format!("The {} is now available.", room.name()));
+        true
+    }
+
+    /// Replace the realm's build list, keeping menu order.
+    pub fn set_available_rooms(&mut self, rooms: &[RoomKind]) {
+        self.available_rooms = RoomKind::ALL
+            .iter()
+            .copied()
+            .filter(|room| rooms.contains(room))
+            .collect();
+    }
+
     /// Build a `w` x `h` room with its top-left corner at `(x, y)`.
     ///
     /// Every tile must be open ground, so a room cannot be stamped over rock,
     /// gold, the heart, another room or a door.
     pub fn build(&mut self, x: i32, y: i32, w: i32, h: i32, room: RoomKind) -> Result<(), String> {
+        if !self.room_available(room) {
+            return Err(format!(
+                "the {} is not available in this realm",
+                room.name()
+            ));
+        }
         if w <= 0 || h <= 0 || w > 40 || h > 24 {
             return Err("a room must be between 1x1 and 40x24".to_string());
         }
@@ -3585,6 +3647,9 @@ impl World {
         mix(self.gold as u64);
         mix(self.mana as u64);
         mix(self.research as u64);
+        for room in &self.available_rooms {
+            mix(*room as u64 + 1);
+        }
         mix(self.heart_hp as u64);
         mix(self.waves_spawned as u64);
         mix(self.waves_total as u64);
@@ -3655,7 +3720,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 10\n");
+        out.push_str("freedkii-save 11\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
@@ -3686,6 +3751,11 @@ impl World {
             "script_events {} {}\n",
             self.script_state.creatures_attacked, self.script_state.creatures_killed
         ));
+        out.push_str("rooms");
+        for room in &self.available_rooms {
+            out.push_str(&format!(" {}", room.token()));
+        }
+        out.push('\n');
         out.push_str(&format!("research {}\n", self.research));
         out.push_str(&format!("heart {}\n", self.heart_hp));
         out.push_str(&format!("heart_max {}\n", self.heart_max));
@@ -3816,6 +3886,7 @@ impl World {
                 | "freedkii-save 8"
                 | "freedkii-save 9"
                 | "freedkii-save 10"
+                | "freedkii-save 11"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -3832,6 +3903,9 @@ impl World {
         let mut mana_max = MANA_MAX;
         let mut payday_interval = PAYDAY_INTERVAL;
         let mut research = 0u32;
+        // A save from before the realm's build list was written offers every
+        // room, which is what those versions did.
+        let mut available_rooms = RoomKind::ALL.to_vec();
         let mut script_flags = [0u32; script::FLAGS];
         let mut script_timers = [0u32; script::TIMERS];
         let mut script_fired = std::collections::BTreeMap::new();
@@ -3991,6 +4065,18 @@ impl World {
                     }
                 }
                 "campaign_complete" => campaign_complete = take_num(&mut parts, key)? != 0,
+                "rooms" => {
+                    let mut rooms = Vec::new();
+                    for token in parts {
+                        let room = RoomKind::ALL
+                            .iter()
+                            .copied()
+                            .find(|room| room.token() == token)
+                            .ok_or_else(|| format!("rooms: unknown room '{token}'"))?;
+                        rooms.push(room);
+                    }
+                    available_rooms = rooms;
+                }
                 "creature" => {
                     let id = take_num(&mut parts, key)?;
                     let kind = parts.next().ok_or("creature: missing kind")?;
@@ -4156,6 +4242,7 @@ impl World {
                 ..script::ScriptState::default()
             },
             research,
+            available_rooms,
             heart_hp,
             heart_max,
             grid,
@@ -4800,9 +4887,27 @@ mod tests {
     }
 
     #[test]
+    fn a_realm_opens_only_the_rooms_it_offers() {
+        let mut world = open_world();
+        world.set_available_rooms(&[RoomKind::Lair, RoomKind::Hatchery]);
+        assert!(world.room_available(RoomKind::Lair));
+        assert!(!world.room_available(RoomKind::Treasury));
+        world.gold = 5_000;
+        let error = world.build(20, 6, 1, 1, RoomKind::Treasury).unwrap_err();
+        assert!(error.contains("not available"), "{error}");
+        world.build(20, 6, 1, 1, RoomKind::Lair).unwrap();
+
+        // The original's Make trigger opens a room later in the level.
+        assert!(world.make_room_available(RoomKind::Treasury));
+        assert!(!world.make_room_available(RoomKind::Treasury));
+        world.build(22, 6, 1, 1, RoomKind::Treasury).unwrap();
+    }
+
+    #[test]
     fn save_and_load_round_trip() {
         let mut world = World::campaign(9);
         world.gold = 5_000;
+        world.set_available_rooms(&[RoomKind::Treasury, RoomKind::Lair]);
         world.build(16, 8, 3, 2, RoomKind::Treasury).unwrap();
         world.summon(CreatureKind::Goblin).unwrap();
         for _ in 0..500 {
@@ -4810,6 +4915,10 @@ mod tests {
         }
         let text = world.save_text();
         let loaded = World::load_text(&text).unwrap();
+        assert_eq!(
+            loaded.available_rooms,
+            vec![RoomKind::Treasury, RoomKind::Lair]
+        );
         assert_eq!(world.state_hash(), loaded.state_hash());
         assert_eq!(text, loaded.save_text());
     }

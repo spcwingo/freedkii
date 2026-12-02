@@ -782,6 +782,18 @@ impl LoadedLevel {
                 .unwrap_or(5 * TICKS_PER_SECOND as u64);
             world.configure_imps(minimum, interval);
         }
+        // The level's `AVAILABILITY` rows name the rooms its human Keeper may
+        // build. Player 3 is the campaign's human; when `Players.kld` names
+        // one, use its id instead.
+        let keeper = self
+            .players
+            .as_ref()
+            .and_then(PlayersFile::human)
+            .map(|player| player.id.max(0) as u16)
+            .unwrap_or(3);
+        if let Some(variables) = &self.variables {
+            world.set_available_rooms(&variables.available_rooms(keeper));
+        }
         if let Some(script) = self.script() {
             world.install_script(script);
         }

@@ -862,12 +862,24 @@ fn print_rooms(world: &World) {
     println!();
     println!("Rooms you can build (cost per tile):");
     for room in RoomKind::ALL {
+        if !world.room_available(room) {
+            continue;
+        }
         println!(
             "  {:<16} {:>3}   {}",
             room.name(),
             room.cost(),
             room.effect()
         );
+    }
+    let withheld: Vec<&str> = RoomKind::ALL
+        .iter()
+        .filter(|room| !world.room_available(**room))
+        .map(|room| room.name())
+        .collect();
+    if !withheld.is_empty() {
+        println!();
+        println!("Not offered in this realm: {}", withheld.join(", "));
     }
     println!();
     println!("Traps need a workshop; then: trap <kind> X Y");

@@ -28,6 +28,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use freedkii_core::RoomKind;
+
 /// Signature of a variables file.
 pub const VARIABLES: u32 = 230;
 /// Bytes of every record.
@@ -113,6 +115,21 @@ pub struct CreaturePool {
     pub value: i32,
     /// Owning player id.
     pub player: i32,
+}
+
+/// `AVAILABILITY` kind that names a room record.
+pub const KIND_ROOM: i16 = 1;
+
+/// The `AVAILABILITY` states the original stores.
+pub mod state {
+    /// In the room. Not built from the menu? The original hides it.
+    pub const HIDDEN: i32 = 1;
+    /// Shown as something the library can research.
+    pub const RESEARCHABLE: i32 = 2;
+    /// Offered in the build menu.
+    pub const AVAILABLE: i32 = 3;
+    /// Named but not buildable.
+    pub const LOCKED: i32 = 4;
 }
 
 /// A room/door/trap/spell/creature availability entry (`AVAILABILITY`, id 2).
@@ -382,6 +399,32 @@ impl VariablesFile {
     pub fn value_or(&self, id: u16, default: i32) -> i32 {
         self.value(id).unwrap_or(default)
     }
+
+    /// The rooms this table opens to `player`.
+    ///
+    /// A room row names a 1-based `Rooms.kwd` record and a state: 1 hidden,
+    /// 2 researchable, 3 available or 4 locked. Only 3 opens the room. A room
+    /// the table never mentions stays available, so a level written before a
+    /// row existed keeps its whole build menu.
+    pub fn available_rooms(&self, player: u16) -> Vec<RoomKind> {
+        let mut rooms = RoomKind::ALL.to_vec();
+        for row in &self.availability {
+            if row.kind != KIND_ROOM || row.player != player {
+                continue;
+            }
+            let Some(room) = RoomKind::from_kwd_index(row.type_id as u32) else {
+                continue;
+            };
+            if row.value == state::AVAILABLE {
+                if !rooms.contains(&room) {
+                    rooms.push(room);
+                }
+            } else {
+                rooms.retain(|open| *open != room);
+            }
+        }
+        rooms
+    }
 }
 
 /// Why a variables table could not be read.
@@ -512,6 +555,30 @@ mod tests {
         let level = VariablesFile::parse(&build(&[(33, level_scalar)])).unwrap();
         let merged = VariablesFile::over(global, &level);
         assert_eq!(merged.value(id::PAY_DAY_FREQUENCY_SECONDS), Some(1200));
+    }
+
+    #[test]
+    fn availability_opens_only_the_rooms_the_level_offers() {
+        let row = |kind: i16, player: u16, room: i32, value: i32| {
+            let mut payload = [0u8; 12];
+            payload[0..2].copy_from_slice(&kind.to_le_bytes());
+            payload[2..4].copy_from_slice(&player.to_le_bytes());
+            payload[4..8].copy_from_slice(&room.to_le_bytes());
+            payload[8..12].copy_from_slice(&value.to_le_bytes());
+            payload
+        };
+        // Level 1's own rows: treasury hidden, portal locked, library hidden.
+        let file = VariablesFile::parse(&build(&[
+            (2, row(KIND_ROOM, 3, 1, state::HIDDEN)),
+            (2, row(KIND_ROOM, 3, 3, state::LOCKED)),
+            (2, row(KIND_ROOM, 3, 6, state::HIDDEN)),
+        ]))
+        .unwrap();
+        let rooms = file.available_rooms(3);
+        assert!(!rooms.contains(&RoomKind::Treasury));
+        assert!(!rooms.contains(&RoomKind::Library));
+        assert!(rooms.contains(&RoomKind::Lair));
+        assert!(rooms.contains(&RoomKind::Hatchery));
     }
 
     #[test]

@@ -2176,12 +2176,21 @@ impl Game {
         for index in 0..self.palette_len() {
             let rect = palette_rect(index);
             let chosen = selected_index == Some(index);
+            // A room the realm has not opened yet stays visible but greyed,
+            // so the player can see it exists without being able to build it.
+            let open = self.mode != Mode::Rooms || self.world.room_available(RoomKind::ALL[index]);
             canvas.rect(
                 rect.x,
                 rect.y,
                 rect.w,
                 rect.h,
-                if chosen { [92, 68, 34, 255] } else { PANEL },
+                if chosen {
+                    [92, 68, 34, 255]
+                } else if open {
+                    PANEL
+                } else {
+                    [30, 25, 22, 255]
+                },
             );
             canvas.bevel(rect, if chosen { GOLD } else { PANEL_LIGHT }, PANEL_DARK);
             if let Some(art) = self.art.as_ref().and_then(|art| art.icon(self.mode, index)) {
@@ -2228,7 +2237,13 @@ impl Game {
                 rect.y + 47,
                 &fit(&names[index], 6),
                 1,
-                if chosen { PARCHMENT } else { DIM },
+                if chosen {
+                    PARCHMENT
+                } else if open {
+                    DIM
+                } else {
+                    [110, 80, 74, 255]
+                },
             );
         }
 
@@ -2337,11 +2352,13 @@ impl Game {
         let (title, detail) = match self.mode {
             Mode::Rooms => {
                 let room = RoomKind::ALL[self.room_index.min(RoomKind::ALL.len() - 1)];
+                let open = self.world.room_available(room);
                 (
                     format!(
-                        "{}  {} GOLD/TILE",
+                        "{}  {} GOLD/TILE{}",
                         room.name().to_ascii_uppercase(),
-                        room.cost()
+                        room.cost(),
+                        if open { "" } else { "  NOT OFFERED HERE" }
                     ),
                     room.effect().to_string(),
                 )

@@ -18,13 +18,14 @@
 //! dying). Unimplemented edges (slaps, tortures, pick-ups, breached walls)
 //! evaluate false and are rejected rather than guessed at. Actions that change
 //! visible state — flags, timers, objective and information text, speeches,
-//! hero parties, creature objectives, portal state, terrain, win/lose — are
-//! performed; camera and effect actions are recorded and ignored.
+//! hero parties, creature objectives, portal state, terrain, room
+//! availability, win/lose — are performed; camera and effect actions are
+//! recorded and ignored.
 
 use std::collections::BTreeMap;
 
 use crate::{
-    Creature, CreatureKind, Hero, HeroKind, Outcome, World, CAMPAIGN_LEVELS, MAX_LEVEL,
+    Creature, CreatureKind, Hero, HeroKind, Outcome, RoomKind, World, CAMPAIGN_LEVELS, MAX_LEVEL,
     TICKS_PER_SECOND,
 };
 
@@ -692,11 +693,28 @@ impl World {
                 self.log(text);
             }
             6 => {
-                // Make a room, door, trap or spell available.
-                self.log(format!(
-                    "The script makes object {} available.",
-                    node.param_u8(1)
-                ));
+                // Make an object available: [player][kind][id][flag], where
+                // kind is 1 room, 2 creature, 3 trap, 4 door and 5 spell, and
+                // id is the 1-based record of that table. The campaign's
+                // human Keeper is player 3 (see `Players.kld`). Only the room
+                // table is modelled so far; the others are recorded.
+                let player = node.param_u8(0);
+                let kind = node.param_u8(1);
+                let id = node.param_u8(2);
+                if player == 3 && kind == 1 {
+                    match RoomKind::from_kwd_index(id as u32) {
+                        Some(room) => {
+                            self.make_room_available(room);
+                        }
+                        None => self.log(format!(
+                            "The script opens room record {id}, which is not a buildable room."
+                        )),
+                    }
+                } else {
+                    self.log(format!(
+                        "The script makes object {id} of kind {kind} available to player {player}."
+                    ));
+                }
             }
             7 => {
                 // Flag arithmetic.
@@ -1065,6 +1083,21 @@ mod tests {
         assert_eq!(world.heroes.len(), before + 1);
         assert_eq!(world.heroes.last().unwrap().kind, HeroKind::Guard);
         assert_eq!(world.script_state.parties_spawned, vec![1]);
+    }
+
+    #[test]
+    fn a_make_action_opens_the_room_it_names() {
+        let mut world = world();
+        world.set_available_rooms(&[RoomKind::Lair]);
+        let mut script = Script::new();
+        // Level time >= 0: make Rooms.kwd record 6 (Library) available.
+        script.add(node(1, CONDITION, 34, 2, [5, 0, 0, 0, 0, 0, 0, 0]));
+        script.add(node(2, ACTION, 6, 0, [3, 1, 6, 1, 0, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+        world.step();
+        assert!(world.room_available(RoomKind::Library));
+        assert!(!world.room_available(RoomKind::Treasury));
     }
 
     #[test]

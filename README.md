@@ -299,9 +299,13 @@ every other retail level, are polled each tick: flags, timers, level time,
 gold, mana, creature and room counts, action-point occupancy and slab claims,
 paydays and defeat all feed the authored conditions, and the actions set
 flags, start timers, show objective and information text, queue speeches,
-spawn the authored hero parties, order creatures to action points, open or
-close portals, alter terrain, set time limits and win or lose the level.
-The bare creature event hooks the tutorials watch — a creature being hit or
+spawn the authored hero parties, order creatures to action points, open rooms
+with the original's `Make` action, open or close portals, alter terrain, set
+time limits and win or lose the level. A realm's build menu is the original's:
+the level's `AVAILABILITY` rows say which rooms its Keeper may raise (level 1
+withholds the treasury and library and locks the portal, level 20 offers all
+eleven), rooms not mentioned stay available, and the GUI greys out the ones
+the realm has not opened. The bare creature event hooks the tutorials watch — a creature being hit or
 a creature dying — now fire from combat. Conditions that need events FreeDKII
 does not yet model (slaps, tortures, pick-ups, breached walls) evaluate false
 rather than being guessed at, and a
@@ -378,7 +382,7 @@ approximate.
 | Room costs and Keeper spell mana costs from those tables | **working** — `Rooms.kwd` 0x0378, `KeeperSpells.kwd` 0x011C |
 | `.kld` `Things` and `Players` layers | **working** — placed creatures, hero parties, rooms, objects, traps, doors, starting gold and mana for all 20 levels |
 | `.kld` `Variables` layer and `GlobalVariables.kwd` | **working** — every shipped scalar, pool, availability, research, sacrifice, stat and alliance record; mana ceiling and pay period now drive the game |
-| `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature attacked/killed events, objectives, speeches, hero parties, creature orders, portals, terrain, time limits, win/lose |
+| `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature attacked/killed events, objectives, speeches, hero parties, creature orders, room availability, portals, terrain, time limits, win/lose |
 | `Data/Text` string tables | **working** — `BFST` tables decoded through the shipped `MBToUni.dat` glyph map; level objectives and speech subtitles are the original English |
 | Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |

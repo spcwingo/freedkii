@@ -417,18 +417,39 @@ Create Gold 15000 and OneShotReaper 0. The core therefore keeps mana on the
 original's 0..200000 bar (`MAXIMUM_MANA_THRESHOLD` in the variables), and a
 level's `startMana` replaces the difficulty default.
 
-## Verified: trigger action 7 names a room
+## Verified: action 6 `Make` opens rooms, action 7 is `Flag`
 
-`ActionType::NEW_ROOM_TYPE` (7) stores its subject in the first payload byte.
-Across the shipped campaign trigger files those values are 1 through 23, and
-each non-zero value selects the corresponding 1-based record of `Rooms.kwd`:
+An earlier note here read action 7 as a room type. It is not: `ACTION_NAMES[7]`
+is `Flag`, and action 7's payload is `[flag id][operator][00 00][value]`. Across
+the campaign the flag ids run 0–17 (one record uses 124) and the operators are
+`0x0A`, `0x0C`, `0x12` and `0x14`; the core treats `0x14` as add and the rest
+as set.
+
+The action that opens content is `MAKE` (6), with payload
+`[player][kind][id][flag]`. `kind` is 1 room, 2 creature, 3 trap, 4 door or
+5 spell and `id` is the 1-based record in that table. The campaign's human
+Keeper is player 3. For rooms, `id` is a 1-based `Rooms.kwd` record:
 1 Treasury, 2 Lair, 3 Portal, 4 Hatchery, 5 Dungeon Heart, 6 Library,
 7 Training Room, 8 Wooden Bridge, 9 Guard Room, 10 Workshop, 11 Prison,
-12 Torture Chamber, 13 Temple, 14 Graveyard, 15 Casino, 16 Combat Pit,
-17 Stone Bridge, 18–23 the five hero-gate variants. The second byte is 10 in
-almost every record and 18 in the rest. Value 0 also occurs and names no room,
-so the core keeps the raw id. The action is still recorded rather than applied:
-FreeDKII offers every room from the start.
+12 Torture Chamber, 13 Temple, 14 Graveyard, 15 Casino, 16 Combat Pit and
+17 Stone Bridge. The multiplayer maps open all seventeen at the start; the
+campaign uses `Make` sparingly (for example Temple in level 15a). FreeDKII
+performs the room case and records the others.
+
+## Verified: room availability comes from the level variables
+
+A level's `Variables.kld` `AVAILABILITY` rows (variable id 2) name an object
+and a state: `[kind i16][player u16][type_id i32][state i32]`. For rooms the
+state is 1 hidden, 2 researchable, 3 available or 4 locked; only 3 puts the
+room in the build menu. Levels store their own rows for player 3, the human
+Keeper (`Players.kld` names the human when it is not `Player`).
+
+Level 1, for instance, marks the treasury and library hidden and the portal
+locked, while the lair and hatchery stay available; level 20 marks every
+room available. A room the tables never mention stays available, so levels
+written before a row existed keep their whole menu. FreeDKII reads these rows
+when it builds the world, performs later `Make` actions, saves the resulting
+list and greys out rooms the realm has not opened.
 
 ## Open questions
 
@@ -446,9 +467,11 @@ FreeDKII offers every room from the start.
    `Creature Killed` hooks now read combat: a hit on a Keeper creature and a
    Keeper creature leaving cleanup, both saved in the script state. They are
    authored with no comparison or value, so the interpreter treats them as
-   "has this happened yet" rather than inventing a threshold. Event-driven
-   conditions the core does not yet emit — slaps, tortures, pick-ups, breached walls — evaluate
-   false, and camera/effect actions are recorded but ignored.
+   "has this happened yet" rather than inventing a threshold. Room
+   availability is read from the level's `AVAILABILITY` rows and updated by
+   `Make` actions. Event-driven conditions the core does not yet emit — slaps,
+   tortures, pick-ups, breached walls — evaluate false, and camera/effect
+   actions are recorded but ignored.
 5. `.map` sound mapping files, which carry a 16-byte GUID
    (`{E9612C01-31D0-11D2-B409-00A0C993F203}`). The `.sdt` banks themselves
    are decoded; the mapping from game events to individual entries is curated
