@@ -17,9 +17,12 @@
 //! The conditions the retail levels actually use are implemented: flags,
 //! timers, level time, gold, mana, room counts, creature counts, action-point
 //! occupancy and slab counts, paydays, defeat, the GUI-transition marker and
-//! the bare creature event hooks the tutorials watch (a creature being hit or
-//! dying). Unimplemented edges (slaps, tortures, pick-ups, breached walls)
-//! evaluate false and are rejected rather than guessed at. Actions that change
+//! the bare creature event hooks (a creature created, hit, dying, slapped or
+//! tortured, and a creature picked up or put down by the hand). Party
+//! conditions count the members each spawned party brought in and what became
+//! of them. Edges with no simulation behind them yet (conversions, theft,
+//! fear, possession, breached enemy walls) evaluate false and are rejected
+//! rather than guessed at. Actions that change
 //! visible state — flags, timers, objective and information text, speeches,
 //! hero parties, creature objectives, portal state, terrain, room
 //! availability, win/lose — are performed; camera and effect actions are
@@ -250,6 +253,24 @@ pub struct ScriptState {
     pub creatures_attacked: u32,
     /// Keeper creatures that have died since the level began.
     pub creatures_killed: u32,
+    /// Keeper creatures created since the level began.
+    pub creatures_created: u32,
+    /// Keeper creatures that have reached zero health since the level began.
+    pub creatures_dying: u32,
+    /// Prisoners broken in a torture chamber since the level began.
+    pub creatures_tortured: u32,
+    /// Creatures slapped by the player.
+    pub slaps: u32,
+    /// Creatures picked up with the hand.
+    pub creatures_picked_up: u32,
+    /// Creatures put back down with the hand.
+    pub creatures_dropped: u32,
+    /// Hero ids each spawned party brought into the realm.
+    pub party_members: BTreeMap<u8, Vec<u32>>,
+    /// Party members killed, by authored party id.
+    pub party_kills: BTreeMap<u8, u32>,
+    /// Party members captured, by authored party id.
+    pub party_captures: BTreeMap<u8, u32>,
     /// Objective lines, oldest first.
     pub objective: Vec<String>,
     /// Information lines shown to the player.
@@ -278,6 +299,15 @@ impl Default for ScriptState {
             fired: BTreeMap::new(),
             creatures_attacked: 0,
             creatures_killed: 0,
+            creatures_created: 0,
+            creatures_dying: 0,
+            creatures_tortured: 0,
+            slaps: 0,
+            creatures_picked_up: 0,
+            creatures_dropped: 0,
+            party_members: BTreeMap::new(),
+            party_kills: BTreeMap::new(),
+            party_captures: BTreeMap::new(),
             objective: Vec::new(),
             information: Vec::new(),
             speeches: Vec::new(),
@@ -305,6 +335,24 @@ impl ScriptState {
     /// The newest objective line.
     pub fn objective_line(&self) -> Option<&str> {
         self.objective.last().map(String::as_str)
+    }
+
+    /// Members of one party killed, or of every party when `party` is zero.
+    pub fn party_kills(&self, party: u8) -> u32 {
+        count_party(&self.party_kills, party)
+    }
+
+    /// Members of one party captured, or of every party when `party` is zero.
+    pub fn party_captures(&self, party: u8) -> u32 {
+        count_party(&self.party_captures, party)
+    }
+}
+
+fn count_party(counts: &BTreeMap<u8, u32>, party: u8) -> u32 {
+    if party == 0 {
+        counts.values().copied().sum()
+    } else {
+        counts.get(&party).copied().unwrap_or(0)
     }
 }
 
@@ -433,10 +481,7 @@ impl World {
             };
             if node.is_action() {
                 actions.push(*node);
-            } else if node.is_condition()
-                && self.script_may_fire(node)
-                && self.script_holds(node)
-            {
+            } else if node.is_condition() && self.script_may_fire(node) && self.script_holds(node) {
                 fired.push(node.id);
                 if node.child != 0 {
                     self.script_children(node.child, depth + 1, actions, fired);
@@ -532,15 +577,22 @@ impl World {
                 self.script_state
                     .timer(id.saturating_sub(1).min((TIMERS - 1) as u8))
             }
-            // Creature created: not modelled.
-            3 => return false,
-            // Creature killed. The authored node is a bare event hook, so it
-            // carries no comparison or value: it holds once one has died.
+            // Creature created. The authored node is a bare event hook, so it
+            // carries no comparison or value: it holds once one exists.
+            3 => return self.script_state.creatures_created > 0,
+            // Creature killed. Same bare event hook.
             4 => return self.script_state.creatures_killed > 0,
+            // Creature slapped. Same bare event hook.
+            5 => return self.script_state.slaps > 0,
             // Creature attacked. Same bare event hook as a death.
             6 => return self.script_state.creatures_attacked > 0,
-            // Slapped, imprisoned, tortured and the other edges: not modelled.
-            5 | 7..=18 => return false,
+            // Creature tortured: the torture chamber breaks a prisoner.
+            8 => return self.script_state.creatures_tortured > 0,
+            // Creature dying: one reached zero health this level.
+            16 => return self.script_state.creatures_dying > 0,
+            // Imprisoned, converted, claimed, angry, afraid, stealing, leaving,
+            // stunned, doors and claimed objects: not modelled.
+            7 | 9..=15 | 17 | 18 => return false,
             // Player creatures, optionally of one type.
             19 => {
                 let kind = self
@@ -564,7 +616,7 @@ impl World {
                 .filter(|creature| creature.morale <= 30)
                 .count() as u32,
             // Player creatures killed.
-            22 => 0,
+            22 => self.script_state.creatures_killed,
             // Player kills creatures (heroes slain).
             23 => self.heroes_slain,
             // Room slabs, of one room when the id maps.
@@ -639,7 +691,11 @@ impl World {
             // Slab types inside an action point.
             42 => self.room_tiles_in(node.param_u8(1)) as u32,
             // Party created.
-            44 => self.script_state.parties_spawned.len() as u32,
+            43 => self.script_state.parties_spawned.len() as u32,
+            // Party members killed, optionally of one authored party.
+            44 => self.script_state.party_kills(node.param_u8(1)),
+            // Party members captured.
+            45 => self.script_state.party_captures(node.param_u8(1)),
             // Level payday: a periodic event, not a state to compare.
             46 => {
                 return self.tick != 0 && self.tick % self.payday_interval == 0;
@@ -647,9 +703,9 @@ impl World {
             // The player was killed: an event that has happened or not. It
             // cannot hold merely because the authored value is zero.
             47 => return self.outcome == Some(Outcome::Defeat),
-            // Party members killed, captured or incapacitated, creature
-            // events and the GUI button hook: not modelled.
-            43 | 45 | 48 | 49 | 51 | 53..=55 | 58..=61 | 63 | 65 | 66 | 69 | 71 | 73..=75 => {
+            // Portal gems, creature experience events, sacking, introduction,
+            // grouping, possession and the GUI hooks: not modelled.
+            48 | 49 | 51 | 53..=55 | 61 | 63 | 66 | 69 | 71 | 73..=75 => {
                 return false;
             }
             // Creatures at a given experience level, optionally of one type.
@@ -679,10 +735,16 @@ impl World {
             50 => self.creatures_in(node.param_u8(1)) as u32,
             // Tagging, grouping and gem counters: not modelled.
             62 | 67 | 68 => return false,
-            // A party has members down.
-            64 => 0,
+            // A party member is down: the original counts captured members as
+            // incapacitated, the only way this simulation takes one alive.
+            64 => self.script_state.party_captures(node.param_u8(1)),
             // A possessed creature entered.
             70 => 0,
+            // A creature was picked up or put down with the hand.
+            58 | 65 => return self.script_state.creatures_picked_up > 0,
+            59 => return self.script_state.creatures_dropped > 0,
+            // A player creature was slapped.
+            60 => return self.script_state.slaps > 0,
             // GUI transition ends: the intro slides are over.
             72 => {
                 if self.tick < 2 * TICKS_PER_SECOND as u64 {
@@ -945,6 +1007,11 @@ impl World {
             let at = self.free_spot(at);
             let id = self.next_id;
             self.next_id += 1;
+            self.script_state
+                .party_members
+                .entry(party_id)
+                .or_default()
+                .push(id);
             let level_bonus = 100 + (member.level.saturating_sub(1).min(MAX_LEVEL - 1) as i32) * 12;
             let max_hp = (member.kind.base_hp() * level_bonus / 100
                 * self.difficulty.hero_hp_percent()
@@ -1174,6 +1241,76 @@ mod tests {
         assert_eq!(open.script_objective(), Some("The portal is open."));
         assert_eq!(open.script_state.fired.get(&1), Some(&1));
         assert_eq!(open.script_state.fired.get(&2), Some(&1));
+    }
+
+    fn installed(world: &World, id: u16) -> ScriptNode {
+        *world.script.as_ref().unwrap().get(id).unwrap()
+    }
+
+    #[test]
+    fn creature_events_hold_only_after_they_happen() {
+        let mut world = world();
+        let mut script = Script::new();
+        // One bare event hook per kind, all false at level start.
+        for (id, kind) in [(1, 3), (2, 5), (3, 8), (4, 16), (5, 58), (6, 59), (7, 60)] {
+            script.add(node(id, CONDITION, kind, 0, [0; 8]));
+        }
+        script.finish();
+        world.install_script(script);
+
+        for id in 1..=7 {
+            assert!(!world.script_holds(&installed(&world, id)), "kind {id}");
+        }
+
+        world.script_state.creatures_created = 1;
+        world.script_state.slaps = 1;
+        world.script_state.creatures_tortured = 1;
+        world.script_state.creatures_dying = 1;
+        world.script_state.creatures_picked_up = 1;
+        world.script_state.creatures_dropped = 1;
+        for id in 1..=7 {
+            assert!(world.script_holds(&installed(&world, id)), "kind {id}");
+        }
+    }
+
+    #[test]
+    fn player_creature_deaths_are_compared_not_latched() {
+        let mut world = world();
+        let mut script = Script::new();
+        // Player creatures killed >= 3.
+        script.add(node(1, CONDITION, 22, 0, [5, 0, 0, 0, 3, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+        assert!(!world.script_holds(&installed(&world, 1)));
+        world.script_state.creatures_killed = 3;
+        assert!(world.script_holds(&installed(&world, 1)));
+    }
+
+    #[test]
+    fn party_casualties_are_counted_per_party() {
+        let mut world = world();
+        let mut script = Script::new();
+        // Party 1 has lost a member; party 2 has lost one; captured party 1 >= 1.
+        script.add(node(1, CONDITION, 44, 0, [5, 1, 0, 0, 1, 0, 0, 0]));
+        script.add(node(2, CONDITION, 44, 0, [5, 2, 0, 0, 1, 0, 0, 0]));
+        script.add(node(3, CONDITION, 45, 0, [5, 1, 0, 0, 1, 0, 0, 0]));
+        script.add(node(4, CONDITION, 43, 0, [5, 0, 0, 0, 1, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+
+        world.script_state.party_kills.insert(1, 1);
+        assert!(world.script_holds(&installed(&world, 1)));
+        assert!(!world.script_holds(&installed(&world, 2)));
+        assert!(!world.script_holds(&installed(&world, 3)));
+        assert!(
+            !world.script_holds(&installed(&world, 4)),
+            "a kill is not a spawned party"
+        );
+
+        world.script_state.party_captures.insert(1, 1);
+        assert!(world.script_holds(&installed(&world, 3)));
+        world.script_state.parties_spawned.push(1);
+        assert!(world.script_holds(&installed(&world, 4)));
     }
 
     #[test]

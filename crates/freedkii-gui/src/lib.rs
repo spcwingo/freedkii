@@ -1313,6 +1313,7 @@ impl Game {
         };
         let creature = self.world.creatures.remove(index);
         self.carried = Some(creature);
+        self.world.note_creature_picked_up();
         self.drag = None;
         self.toast = Some((
             "Carrying a creature. Click a floor tile or press H to drop it.".to_string(),
@@ -1348,6 +1349,7 @@ impl Game {
         creature.at = at;
         creature.drop_stun();
         self.world.creatures.push(creature);
+        self.world.note_creature_dropped();
         self.toast = None;
     }
 

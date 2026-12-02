@@ -2217,7 +2217,39 @@ impl World {
         self.next_id += 1;
         let at = self.free_spot(near);
         self.creatures.push(Creature::new(id, kind, at));
+        self.script_state.creatures_created = self.script_state.creatures_created.saturating_add(1);
         id
+    }
+
+    /// Record that the player lifted a creature with the hand. Front ends call
+    /// this once their carry interaction succeeds; the level script watches it.
+    pub fn note_creature_picked_up(&mut self) {
+        self.script_state.creatures_picked_up =
+            self.script_state.creatures_picked_up.saturating_add(1);
+    }
+
+    /// Record that the player set a carried creature back down.
+    pub fn note_creature_dropped(&mut self) {
+        self.script_state.creatures_dropped = self.script_state.creatures_dropped.saturating_add(1);
+    }
+
+    /// Count a party member's fate against the party that brought it in.
+    fn note_party_casualty(&mut self, hero_id: u32, captured: bool) {
+        let party = self
+            .script_state
+            .party_members
+            .iter()
+            .find_map(|(party, members)| members.contains(&hero_id).then_some(*party));
+        let Some(party) = party else {
+            return;
+        };
+        let counts = if captured {
+            &mut self.script_state.party_captures
+        } else {
+            &mut self.script_state.party_kills
+        };
+        let count = counts.entry(party).or_insert(0);
+        *count = count.saturating_add(1);
     }
 
     /// A walkable tile near `near` that no creature or hero occupies.
@@ -2525,6 +2557,7 @@ impl World {
         self.creatures[index].hp -= 1;
         self.creatures[index].move_cooldown = 0;
         self.creatures[index].cooldown = 0;
+        self.script_state.slaps = self.script_state.slaps.saturating_add(1);
         self.log(format!(
             "You slap the {} back to work.",
             self.creatures[index].kind.name()
@@ -3503,6 +3536,12 @@ impl World {
                 converted.push(index);
             }
         }
+        if torture {
+            self.script_state.creatures_tortured = self
+                .script_state
+                .creatures_tortured
+                .saturating_add(converted.len() as u32);
+        }
 
         for index in converted.into_iter().rev() {
             let prisoner = self.prisoners.remove(index);
@@ -3545,6 +3584,7 @@ impl World {
                 self.score = self
                     .score
                     .saturating_add(hero.bounty * 20 + self.level * 100);
+                self.note_party_casualty(hero.id, false);
                 self.event(GameEvent::HeroFell);
             } else if hero.kind != HeroKind::Chicken
                 && self.prisoners.len() < capacity
@@ -3555,6 +3595,7 @@ impl World {
                     at: hero.at,
                     progress: 0,
                 });
+                self.note_party_casualty(hero.id, true);
                 self.log(format!(
                     "A {} is dragged off to the prison.",
                     hero.kind.name()
@@ -3565,6 +3606,7 @@ impl World {
                 self.score = self
                     .score
                     .saturating_add(hero.bounty * 10 + self.waves_spawned * 5);
+                self.note_party_casualty(hero.id, false);
                 self.event(GameEvent::HeroFell);
                 self.log(format!("A {} falls.", hero.kind.name()));
             }
@@ -3576,12 +3618,19 @@ impl World {
         }
 
         let before = self.creatures.len();
+        let dying = self
+            .creatures
+            .iter()
+            .filter(|creature| creature.hp <= 0)
+            .count() as u32;
         self.creatures.retain(|creature| creature.hp > 0);
         if self.creatures.len() < before {
             self.script_state.creatures_killed = self
                 .script_state
                 .creatures_killed
                 .saturating_add((before - self.creatures.len()) as u32);
+            self.script_state.creatures_dying =
+                self.script_state.creatures_dying.saturating_add(dying);
             self.log("One of your creatures has been slain.");
         }
     }
@@ -3720,7 +3769,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 11\n");
+        out.push_str("freedkii-save 12\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
@@ -3748,9 +3797,32 @@ impl World {
         }
         out.push('\n');
         out.push_str(&format!(
-            "script_events {} {}\n",
-            self.script_state.creatures_attacked, self.script_state.creatures_killed
+            "script_events {} {} {} {} {} {} {} {}\n",
+            self.script_state.creatures_attacked,
+            self.script_state.creatures_killed,
+            self.script_state.creatures_created,
+            self.script_state.creatures_dying,
+            self.script_state.creatures_tortured,
+            self.script_state.slaps,
+            self.script_state.creatures_picked_up,
+            self.script_state.creatures_dropped
         ));
+        out.push_str("party_members");
+        for (party, members) in &self.script_state.party_members {
+            let ids: Vec<String> = members.iter().map(u32::to_string).collect();
+            out.push_str(&format!(" {party}:{}", ids.join(",")));
+        }
+        out.push('\n');
+        out.push_str("party_kills");
+        for (party, count) in &self.script_state.party_kills {
+            out.push_str(&format!(" {party}:{count}"));
+        }
+        out.push('\n');
+        out.push_str("party_captures");
+        for (party, count) in &self.script_state.party_captures {
+            out.push_str(&format!(" {party}:{count}"));
+        }
+        out.push('\n');
         out.push_str("rooms");
         for room in &self.available_rooms {
             out.push_str(&format!(" {}", room.token()));
@@ -3887,6 +3959,7 @@ impl World {
                 | "freedkii-save 9"
                 | "freedkii-save 10"
                 | "freedkii-save 11"
+                | "freedkii-save 12"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -3911,6 +3984,15 @@ impl World {
         let mut script_fired = std::collections::BTreeMap::new();
         let mut script_attacked = 0u32;
         let mut script_killed = 0u32;
+        let mut script_created = 0u32;
+        let mut script_dying = 0u32;
+        let mut script_tortured = 0u32;
+        let mut script_slaps = 0u32;
+        let mut script_picked_up = 0u32;
+        let mut script_dropped = 0u32;
+        let mut script_party_members = std::collections::BTreeMap::new();
+        let mut script_party_kills = std::collections::BTreeMap::new();
+        let mut script_party_captures = std::collections::BTreeMap::new();
         let mut heart_hp = HEART_HP;
         let mut heart_max = HEART_HP;
         let (mut waves_spawned, mut waves_total) = (0u32, 5u32);
@@ -4017,6 +4099,47 @@ impl World {
                 "script_events" => {
                     script_attacked = take_num(&mut parts, key)?;
                     script_killed = take_num(&mut parts, key)?;
+                    // Later saves add counters; an older save stops after the
+                    // first two, and the rest keep their zeroes.
+                    script_created = take_opt_num(&mut parts);
+                    script_dying = take_opt_num(&mut parts);
+                    script_tortured = take_opt_num(&mut parts);
+                    script_slaps = take_opt_num(&mut parts);
+                    script_picked_up = take_opt_num(&mut parts);
+                    script_dropped = take_opt_num(&mut parts);
+                }
+                "party_members" => {
+                    for entry in parts {
+                        let Some((party, ids)) = entry.split_once(':') else {
+                            continue;
+                        };
+                        let Ok(party) = party.parse::<u8>() else {
+                            continue;
+                        };
+                        let ids = ids
+                            .split(',')
+                            .filter_map(|id| id.parse::<u32>().ok())
+                            .collect();
+                        script_party_members.insert(party, ids);
+                    }
+                }
+                "party_kills" => {
+                    for entry in parts {
+                        if let Some((party, count)) = entry.split_once(':') {
+                            if let (Ok(party), Ok(count)) = (party.parse(), count.parse()) {
+                                script_party_kills.insert(party, count);
+                            }
+                        }
+                    }
+                }
+                "party_captures" => {
+                    for entry in parts {
+                        if let Some((party, count)) = entry.split_once(':') {
+                            if let (Ok(party), Ok(count)) = (party.parse(), count.parse()) {
+                                script_party_captures.insert(party, count);
+                            }
+                        }
+                    }
                 }
                 "research" => research = take_num(&mut parts, key)?,
                 "heart" => heart_hp = take_num(&mut parts, key)? as i32,
@@ -4239,6 +4362,15 @@ impl World {
                 fired: script_fired,
                 creatures_attacked: script_attacked,
                 creatures_killed: script_killed,
+                creatures_created: script_created,
+                creatures_dying: script_dying,
+                creatures_tortured: script_tortured,
+                slaps: script_slaps,
+                creatures_picked_up: script_picked_up,
+                creatures_dropped: script_dropped,
+                party_members: script_party_members,
+                party_kills: script_party_kills,
+                party_captures: script_party_captures,
                 ..script::ScriptState::default()
             },
             research,
@@ -4270,6 +4402,14 @@ impl World {
         };
         Ok(world)
     }
+}
+
+/// Read one number when the save carries it, or zero when it stops early.
+fn take_opt_num<'a>(parts: &mut impl Iterator<Item = &'a str>) -> u32 {
+    parts
+        .next()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0)
 }
 
 fn take_num<'a>(parts: &mut impl Iterator<Item = &'a str>, key: &str) -> Result<u32, String> {
@@ -4542,11 +4682,72 @@ mod tests {
         world.script_state.creatures_killed = 1;
         assert!(world.script_holds(&node(4)));
 
+        world.script_state.creatures_created = 4;
+        world.script_state.creatures_dying = 1;
+        world.script_state.creatures_tortured = 2;
+        world.script_state.slaps = 3;
+        world.script_state.creatures_picked_up = 5;
+        world.script_state.creatures_dropped = 6;
+        world.script_state.party_members.insert(2, vec![41, 42]);
+        world.script_state.party_kills.insert(2, 1);
+        world.script_state.party_captures.insert(2, 1);
+
         let text = world.save_text();
         let loaded = World::load_text(&text).unwrap();
         assert_eq!(loaded.script_state.creatures_attacked, 1);
         assert_eq!(loaded.script_state.creatures_killed, 1);
+        assert_eq!(loaded.script_state.creatures_created, 4);
+        assert_eq!(loaded.script_state.creatures_dying, 1);
+        assert_eq!(loaded.script_state.creatures_tortured, 2);
+        assert_eq!(loaded.script_state.slaps, 3);
+        assert_eq!(loaded.script_state.creatures_picked_up, 5);
+        assert_eq!(loaded.script_state.creatures_dropped, 6);
+        assert_eq!(
+            loaded.script_state.party_members.get(&2),
+            Some(&vec![41, 42])
+        );
+        assert_eq!(loaded.script_state.party_kills(2), 1);
+        assert_eq!(loaded.script_state.party_captures(2), 1);
         assert_eq!(text, loaded.save_text());
+    }
+
+    #[test]
+    fn slaps_dying_creatures_and_party_deaths_feed_the_script() {
+        let mut world = open_world();
+        let at = world.creatures[0].at;
+        let created = world.script_state.creatures_created;
+        world.slap(at.0, at.1).unwrap();
+        assert_eq!(world.script_state.slaps, 1);
+
+        world.summon(CreatureKind::Goblin).unwrap();
+        assert_eq!(world.script_state.creatures_created, created + 1);
+
+        world.creatures[0].hp = 0;
+        world.step();
+        assert!(world.script_state.creatures_dying >= 1);
+        assert!(world.script_state.creatures_killed >= 1);
+
+        let mut world = open_world();
+        let id = world.next_id;
+        world.next_id += 1;
+        world.heroes.push(Hero {
+            id,
+            kind: HeroKind::Guard,
+            at: world.heart_at,
+            hp: 0,
+            max_hp: 10,
+            boss: false,
+            damage: 1,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+        });
+        world.script_state.party_members.insert(2, vec![id]);
+        world.step();
+        assert_eq!(world.script_state.party_kills(2), 1);
+        assert_eq!(world.script_state.party_captures(2), 0);
     }
 
     #[test]
