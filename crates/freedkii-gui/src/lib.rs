@@ -494,6 +494,7 @@ pub struct Game {
     hover: Option<(i32, i32)>,
     drag: Option<(i32, i32)>,
     possessed: Option<u32>,
+    carried: Option<Creature>,
     cam_x: f64,
     cam_y: f64,
     zoom: usize,
@@ -520,6 +521,7 @@ impl Game {
             hover: None,
             drag: None,
             possessed: None,
+            carried: None,
             cam_x,
             cam_y,
             zoom: 1,
@@ -733,6 +735,12 @@ impl Game {
         let Some((tx, ty)) = self.pick_tile(x, y) else {
             return;
         };
+        if self.carried.is_some() {
+            if button == Click::Left {
+                self.drop_carried((tx, ty));
+            }
+            return;
+        }
         if self.possessed.is_some() && button == Click::Left {
             self.possessed_attack();
             return;
@@ -901,6 +909,13 @@ impl Game {
             self.release_possession();
             return;
         }
+        if self.carried.is_some() {
+            self.toast = Some((
+                "Drop the carried creature before possessing another.".to_string(),
+                Instant::now(),
+            ));
+            return;
+        }
         let Some((x, y)) = self.hover else {
             self.toast = Some((
                 "Hover a creature, then press V.".to_string(),
@@ -931,6 +946,83 @@ impl Game {
             self.toast = Some(("Possession released.".to_string(), Instant::now()));
         }
         had
+    }
+
+    /// Pick up the creature under the cursor, or drop the carried one.
+    pub fn toggle_carry(&mut self) {
+        if self.carried.is_some() {
+            match self.hover {
+                Some(at) => self.drop_carried(at),
+                None => {
+                    self.toast = Some((
+                        "Move the cursor onto a floor tile to drop it.".to_string(),
+                        Instant::now(),
+                    ));
+                }
+            }
+            return;
+        }
+        if self.possessed.is_some() {
+            self.release_possession();
+        }
+        let Some(at) = self.hover else {
+            self.toast = Some((
+                "Hover a creature, then press H to pick it up.".to_string(),
+                Instant::now(),
+            ));
+            return;
+        };
+        let Some(index) = self
+            .world
+            .creatures
+            .iter()
+            .position(|creature| creature.at == at)
+        else {
+            self.toast = Some((
+                "There is no creature under the cursor.".to_string(),
+                Instant::now(),
+            ));
+            return;
+        };
+        let creature = self.world.creatures.remove(index);
+        self.carried = Some(creature);
+        self.drag = None;
+        self.toast = Some((
+            "Carrying a creature. Click a floor tile or press H to drop it.".to_string(),
+            Instant::now(),
+        ));
+    }
+
+    fn drop_carried(&mut self, at: (i32, i32)) {
+        if at.0 < 0
+            || at.1 < 0
+            || at.0 >= MAP_WIDTH
+            || at.1 >= MAP_HEIGHT
+            || !matches!(self.world.grid.get(at.0, at.1), Some(tile) if tile.is_walkable())
+        {
+            self.toast = Some((
+                "A creature can only be dropped on open ground.".to_string(),
+                Instant::now(),
+            ));
+            return;
+        }
+        if self.world.creature_at(at).is_some()
+            || self.world.heroes.iter().any(|hero| hero.at == at)
+        {
+            self.toast = Some((
+                "Something is already standing there.".to_string(),
+                Instant::now(),
+            ));
+            return;
+        }
+        let Some(mut creature) = self.carried.take() else {
+            return;
+        };
+        creature.at = at;
+        creature.job = freedkii_core::Job::Idle;
+        creature.move_cooldown = 0;
+        self.world.creatures.push(creature);
+        self.toast = None;
     }
 
     fn possessed_attack(&mut self) {
@@ -972,6 +1064,7 @@ impl Game {
         self.paused = false;
         self.drag = None;
         self.possessed = None;
+        self.carried = None;
         self.centre_heart();
         self.toast = None;
     }
@@ -985,6 +1078,7 @@ impl Game {
                 self.paused = false;
                 self.drag = None;
                 self.possessed = None;
+                self.carried = None;
                 self.centre_heart();
                 self.toast = None;
             }
@@ -994,6 +1088,13 @@ impl Game {
 
     /// Write a quicksave beside the working directory.
     pub fn quicksave(&mut self) {
+        if self.carried.is_some() {
+            self.toast = Some((
+                "Drop the carried creature before saving.".to_string(),
+                Instant::now(),
+            ));
+            return;
+        }
         match fs::write("freedkii-quicksave.txt", self.world.save_text()) {
             Ok(()) => self.toast = Some(("Quicksaved.".to_string(), Instant::now())),
             Err(error) => self.toast = Some((format!("Could not save: {error}"), Instant::now())),
@@ -1012,6 +1113,7 @@ impl Game {
                 self.paused = false;
                 self.drag = None;
                 self.possessed = None;
+                self.carried = None;
                 self.centre_heart();
                 self.toast = Some(("Quicksave loaded.".to_string(), Instant::now()));
             }
@@ -1031,6 +1133,7 @@ impl Game {
             "e" => self.cycle_selection(1),
             "p" => self.toggle_pause(),
             "v" => self.toggle_possession(),
+            "h" => self.toggle_carry(),
             "b" => self.slap_hovered(),
             "f" => self.cycle_speed(),
             "m" => self.toggle_sound(),
@@ -1351,7 +1454,25 @@ impl Game {
             );
         }
 
-        if let Some((x, y)) = self.hover {
+        if let Some(carried) = &self.carried {
+            if let Some((x, y)) = self.hover {
+                let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
+                let (cx, cy) = self.tile_centre(x, y);
+                let top = cy - self.tile_height(tile);
+                canvas.outline_diamond(cx, top, half_w, half_h, GOLD);
+                draw_unit(
+                    canvas,
+                    cx,
+                    cy - 42,
+                    creature_colour(carried.kind),
+                    9 * half_w / 15,
+                    carried.hp,
+                    carried.max_hp(),
+                    false,
+                    half_w,
+                );
+            }
+        } else if let Some((x, y)) = self.hover {
             self.draw_tooltip(canvas, x, y);
         }
     }
@@ -1720,6 +1841,38 @@ impl Game {
     }
 
     fn draw_details(&self, canvas: &mut Canvas) {
+        if let Some(creature) = &self.carried {
+            canvas.text(
+                950,
+                598,
+                &fit(
+                    &format!(
+                        "CARRYING {}  LV {}",
+                        creature.kind.name().to_ascii_uppercase(),
+                        creature.level()
+                    ),
+                    39,
+                ),
+                1,
+                GOLD,
+            );
+            canvas.text(
+                950,
+                614,
+                &format!(
+                    "{} HP  {}  HUNGER {}  FATIGUE {}",
+                    creature.hp.max(0),
+                    creature.job.name().to_ascii_uppercase(),
+                    creature.hunger,
+                    creature.fatigue
+                ),
+                1,
+                PARCHMENT,
+            );
+            canvas.text(950, 632, "CLICK A FLOOR TILE TO DROP", 1, DIM);
+            canvas.text(950, 648, "H OR CLICK TO DROP", 1, DIM);
+            return;
+        }
         if let Some(id) = self.possessed {
             if let Some(creature) = self
                 .world
@@ -2736,6 +2889,46 @@ mod tests {
         // The isometric heart room is visible in the middle of the view.
         let unique = frame.pixels.iter().filter(|pixel| **pixel != VOID).count();
         assert!(unique > LOGICAL_W as usize * 200);
+    }
+
+    #[test]
+    fn a_creature_can_be_carried_and_dropped() {
+        let mut game = game();
+        let (id, at) = game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind != CreatureKind::Imp)
+            .map(|creature| (creature.id, creature.at))
+            .expect("a starting warlock");
+        game.hover = Some(at);
+        assert!(game.key("h"));
+        assert!(game.carried.is_some());
+        assert!(!game
+            .world
+            .creatures
+            .iter()
+            .any(|creature| creature.id == id));
+
+        let target = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .into_iter()
+            .map(|(dx, dy)| (at.0 + dx, at.1 + dy))
+            .find(|(x, y)| {
+                matches!(game.world.grid.get(*x, *y), Some(tile) if tile.is_walkable())
+                    && game.world.creature_at((*x, *y)).is_none()
+                    && !game.world.heroes.iter().any(|hero| hero.at == (*x, *y))
+            })
+            .expect("a free tile beside the creature");
+        game.hover = Some(target);
+        assert!(game.key("h"));
+        assert!(game.carried.is_none());
+        let dropped = game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == id)
+            .expect("the dropped creature");
+        assert_eq!(dropped.at, target);
     }
 
     #[test]

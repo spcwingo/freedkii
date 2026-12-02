@@ -266,8 +266,8 @@ shipped levels (`*.kwd` level metadata, `*Map.kld` tiles, `*Things.kld`,
   movement speed and hero statistics are still FreeDKII's own. Replace every
   remaining placeholder constant.
 - **M4 (partly done)** — creatures have hunger and fatigue, choose eat, sleep
-  and training jobs, and can be possessed, moved directly and slapped. Full
-  job priorities, pickup and drop, wages, morale, real combat pacing and
+  and training jobs, can be possessed and moved directly, slapped, picked up
+  and dropped. Full job priorities, wages, morale, real combat pacing and
   Portal Gem objectives are still open.
 - **M5** — decode the original `.sdt` sound banks and music, movies (204 MB in
   `Data/Movies`), editor compatibility. (Procedural audio and save/load already
