@@ -581,6 +581,8 @@ fn tile_colour(tile: Tile) -> &'static str {
         Tile::Door => "1;33",
         Tile::Heart => "1;31",
         Tile::HeroGate => "1;35",
+        Tile::Portal => "1;35",
+        Tile::ClaimedPortal => "1;36",
         Tile::Treasury => "1;33",
         Tile::Lair => "32",
         Tile::TrainingRoom => "1;36",
@@ -621,10 +623,7 @@ fn render(world: &World, plain: bool) -> String {
         world.score
     ));
     out.push_str(&world.status());
-    out.push_str(&format!(
-        "\nobjective: survive {} waves and destroy every hero\n",
-        world.waves_total
-    ));
+    out.push_str(&format!("\nobjective: {}\n", world.objective()));
 
     for y in 0..MAP_HEIGHT {
         for x in 0..MAP_WIDTH {

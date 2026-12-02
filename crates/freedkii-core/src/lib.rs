@@ -47,7 +47,7 @@ pub const MAX_LEVEL: u32 = 10;
 /// Experience needed per level.
 pub const XP_PER_LEVEL: u32 = 50;
 /// Number of levels in the campaign.
-pub const CAMPAIGN_LEVELS: u32 = 10;
+pub const CAMPAIGN_LEVELS: u32 = 20;
 /// Heart hit points.
 pub const HEART_HP: i32 = 1200;
 /// Hunger at which a creature stops working and looks for a hatchery.
@@ -77,6 +77,10 @@ pub enum Tile {
     Heart,
     /// Where heroes arrive.
     HeroGate,
+    /// An unclaimed creature portal.
+    Portal,
+    /// A portal claimed by the Keeper; creatures arrive here.
+    ClaimedPortal,
     /// Gold storage and mana income.
     Treasury,
     /// Heals creatures.
@@ -147,6 +151,8 @@ impl Tile {
             Tile::Door => '+',
             Tile::Heart => 'H',
             Tile::HeroGate => 'G',
+            Tile::Portal => 'O',
+            Tile::ClaimedPortal => 'o',
             Tile::Treasury => 'T',
             Tile::Lair => 'L',
             Tile::TrainingRoom => 'X',
@@ -179,6 +185,8 @@ impl Tile {
             '+' => Tile::Door,
             'H' => Tile::Heart,
             'G' => Tile::HeroGate,
+            'O' => Tile::Portal,
+            'o' => Tile::ClaimedPortal,
             'T' => Tile::Treasury,
             'L' => Tile::Lair,
             'X' => Tile::TrainingRoom,
@@ -208,6 +216,8 @@ pub fn tile_name(tile: Tile) -> &'static str {
         Tile::Door => "a door",
         Tile::Heart => "the dungeon heart",
         Tile::HeroGate => "the hero gate",
+        Tile::Portal => "an unclaimed portal",
+        Tile::ClaimedPortal => "your portal",
         Tile::Treasury => "a treasury",
         Tile::Lair => "a lair",
         Tile::TrainingRoom => "a training room",
@@ -746,6 +756,8 @@ pub struct Creature {
     pub fatigue: u8,
     /// Current autonomous job.
     pub job: Job,
+    /// Ticks left stunned after being dropped; imps are never stunned.
+    pub stun: u8,
 }
 
 impl Creature {
@@ -780,7 +792,23 @@ impl Creature {
             hunger: 20,
             fatigue: 10,
             job: Job::Idle,
+            stun: 0,
         }
+    }
+
+    /// Apply the original's drop stun. Imps pick themselves up at once;
+    /// heavy creatures take longest.
+    pub fn drop_stun(&mut self) {
+        self.stun = match self.kind {
+            CreatureKind::Imp => 0,
+            CreatureKind::BileDemon => 36,
+            CreatureKind::BlackKnight | CreatureKind::DarkAngel => 26,
+            CreatureKind::Horny => 20,
+            _ => 14,
+        };
+        self.job = Job::Idle;
+        self.cooldown = self.stun as u32;
+        self.move_cooldown = self.stun as u32;
     }
 }
 
@@ -960,6 +988,10 @@ pub struct Hero {
     pub at: (i32, i32),
     /// Current hit points.
     pub hp: i32,
+    /// Maximum hit points, including the wave and boss scaling.
+    pub max_hp: i32,
+    /// Whether this is the realm's Portal Gem guardian.
+    pub boss: bool,
     /// Damage per attack.
     pub damage: i32,
     /// Gold awarded when it falls.
@@ -1621,19 +1653,39 @@ pub enum GameEvent {
     Defeat,
 }
 
-/// Level names, one per campaign level.
-pub const LEVEL_NAMES: [&str; 10] = [
-    "The First Vault",
-    "The Sunken Halls",
-    "The Deep Warrens",
-    "The Iron Gate",
-    "The Last Stand",
-    "The Ember Deeps",
-    "The Frozen Crypt",
-    "The Broken Spire",
-    "The Obsidian Throne",
-    "The Final Descent",
+/// Level names, one per campaign level, in the original campaign's order.
+pub const LEVEL_NAMES: [&str; 20] = [
+    "Warcry — Smilesville",
+    "Enchantments — Sing-Song",
+    "Greed — Ramshackle",
+    "Snipers — Shadygrove",
+    "Fear — Elmshadow",
+    "Besieged — Sweetwater",
+    "Caverns — Emberglow",
+    "Aftermath — Snapdragon",
+    "Ambush — Silverstream",
+    "Smash — Woodsong",
+    "Carnage — Sparklydell",
+    "Scavenge — Goldenglade",
+    "Conversion — Cherish",
+    "Reap — Peachtree",
+    "Crusade — Fluttershine",
+    "Creep — Stonekeep",
+    "Angelic — Moonshine",
+    "Brotherhood — Cherry Blossom",
+    "Interception — Butterscotch",
+    "Regicide — Heartland",
 ];
+
+/// The first realm's guardian is named in the walkthroughs; the last is the
+/// king. Other realms keep the generic original title.
+fn guardian_name(level: u32) -> &'static str {
+    match level {
+        0 => "Lord Antonius",
+        19 => "King Reginald",
+        _ => "the Lord of the Land",
+    }
+}
 
 /// The game.
 #[derive(Clone, Debug)]
@@ -1686,6 +1738,12 @@ pub struct World {
     pub outcome: Option<Outcome>,
     /// Set when the final campaign level is won.
     pub campaign_complete: bool,
+    /// The realm's guardian has fallen and its Portal Gem is unguarded.
+    pub gem_claimed: bool,
+    /// The guardian was defeated this level.
+    pub boss_slain: bool,
+    /// Creatures that have come through the portal.
+    pub portal_arrivals: u32,
     /// Heroes slain (captured heroes do not count).
     pub heroes_slain: u32,
     /// Campaign score.
@@ -1744,6 +1802,9 @@ impl World {
             log: Vec::new(),
             outcome: None,
             campaign_complete: false,
+            gem_claimed: false,
+            boss_slain: false,
+            portal_arrivals: 0,
             heroes_slain: 0,
             score: 0,
             events: Vec::new(),
@@ -1763,6 +1824,8 @@ impl World {
             level + 1,
             LEVEL_NAMES[level as usize]
         ));
+        let objective = world.objective();
+        world.log(objective);
         world.log("Type 'help' for commands.");
         world
     }
@@ -1806,6 +1869,7 @@ impl World {
             creature.hunger = 20;
             creature.fatigue = 10;
             creature.job = Job::Idle;
+            creature.stun = 0;
             next.creatures.push(creature);
         }
         if carried_count > 0 {
@@ -1841,6 +1905,38 @@ impl World {
     /// Level name.
     pub fn level_name(&self) -> &'static str {
         LEVEL_NAMES[self.level.min(CAMPAIGN_LEVELS - 1) as usize]
+    }
+
+    /// Realm portion of the level name, without the mission title.
+    pub fn realm_name(&self) -> &'static str {
+        self.level_name()
+            .split_once(" — ")
+            .map(|(_, realm)| realm)
+            .unwrap_or_else(|| self.level_name())
+    }
+
+    /// Name of this realm's Portal Gem guardian.
+    pub fn boss_name(&self) -> &'static str {
+        guardian_name(self.level)
+    }
+
+    /// Portal Gems secured in the campaign, counting this level's once Horny
+    /// has claimed it.
+    pub fn portal_gems(&self) -> u32 {
+        (self.level + u32::from(self.gem_claimed)).min(CAMPAIGN_LEVELS)
+    }
+
+    /// One-line level objective for the HUD and terminal.
+    pub fn objective(&self) -> String {
+        if self.outcome == Some(Outcome::Victory) || self.gem_claimed {
+            format!(
+                "Portal Gem claimed. {} of {} realms conquered.",
+                self.portal_gems(),
+                CAMPAIGN_LEVELS
+            )
+        } else {
+            format!("Slay {} and claim the Portal Gem.", self.boss_name())
+        }
     }
 
     /// Append an event to the log.
@@ -1914,6 +2010,9 @@ impl World {
                 Err(format!("({x}, {y}) is {}, not earth", tile_name(tile)))
             }
             Some(Tile::Door) => Err(format!("({x}, {y}) holds a door")),
+            Some(Tile::ClaimedPortal) => Err(format!(
+                "({x}, {y}) is a portal that already answers your call"
+            )),
             Some(_) => {
                 if !self.dig_orders.contains(&(x, y)) {
                     self.dig_orders.push((x, y));
@@ -2052,6 +2151,9 @@ impl World {
             .iter()
             .position(|creature| creature.id == id)
             .ok_or("that creature is gone")?;
+        if self.creatures[index].stun > 0 {
+            return Err("the creature is still stunned from the drop".to_string());
+        }
         let target = (
             self.creatures[index].at.0 + dx,
             self.creatures[index].at.1 + dy,
@@ -2084,6 +2186,9 @@ impl World {
             .iter()
             .position(|creature| creature.id == id)
             .ok_or("that creature is gone")?;
+        if self.creatures[index].stun > 0 {
+            return Err("the creature is still stunned from the drop".to_string());
+        }
         let Some(hero_index) = nearest_hero(&self.heroes, self.creatures[index].at) else {
             return Err("there is no hero nearby".to_string());
         };
@@ -2352,6 +2457,7 @@ impl World {
         self.tick += 1;
 
         self.income();
+        self.run_portal();
         self.spawn_wave();
         self.run_workers();
         self.run_creatures();
@@ -2436,32 +2542,106 @@ impl World {
         }
     }
 
+    /// A claimed portal draws creatures according to the rooms you have
+    /// built, mirroring the original's attraction rules at tile granularity.
+    fn run_portal(&mut self) {
+        if self.tick % 180 != 0 {
+            return;
+        }
+        let Some(portal) = self.grid.find_nearest(self.heart_at, Tile::ClaimedPortal) else {
+            return;
+        };
+        if self.portal_arrivals >= 8 + self.level * 2
+            || self.creatures.len() >= 10 + self.level as usize
+        {
+            return;
+        }
+
+        let mut pool = vec![CreatureKind::Goblin, CreatureKind::Goblin];
+        let has = |room, tiles| self.room_count(room) >= tiles;
+        if has(RoomKind::TrainingRoom, 3) {
+            pool.push(CreatureKind::Salamander);
+        }
+        if has(RoomKind::Library, 3) {
+            pool.push(CreatureKind::Warlock);
+        }
+        if has(RoomKind::GuardRoom, 1) {
+            pool.push(CreatureKind::DarkElf);
+        }
+        if has(RoomKind::Workshop, 3) {
+            pool.push(CreatureKind::Troll);
+        }
+        if has(RoomKind::Prison, 1) {
+            pool.push(CreatureKind::Skeleton);
+        }
+        if has(RoomKind::TortureChamber, 3) {
+            pool.push(CreatureKind::Mistress);
+        }
+        if has(RoomKind::CombatPit, 3) {
+            pool.push(CreatureKind::BlackKnight);
+        }
+        if has(RoomKind::Graveyard, 3) {
+            pool.push(CreatureKind::Vampire);
+        }
+        if has(RoomKind::Temple, 9) {
+            pool.push(CreatureKind::DarkAngel);
+        }
+        if has(RoomKind::Lair, 9) && has(RoomKind::Hatchery, 9) && has(RoomKind::Workshop, 3) {
+            pool.push(CreatureKind::BileDemon);
+        }
+
+        let kind = pool[self.rng.range(0, pool.len() as i32 - 1) as usize];
+        self.spawn_creature(kind, portal);
+        self.portal_arrivals += 1;
+        self.log(format!(
+            "A {} emerges from the portal and joins your dungeon.",
+            kind.name()
+        ));
+        self.event(GameEvent::Summon);
+    }
+
     fn spawn_wave(&mut self) {
         if self.tick % WAVE_INTERVAL != 0 || self.waves_spawned >= self.waves_total {
             return;
         }
         self.waves_spawned += 1;
         let wave = self.waves_spawned;
-        let count = wave_size(self.level, wave, self.difficulty);
+        let boss_wave = wave == self.waves_total;
+        // The guardian is the climax, not another full invasion on top of one.
+        let count = if boss_wave {
+            wave_size(self.level, wave, self.difficulty).min(4)
+        } else {
+            wave_size(self.level, wave, self.difficulty)
+        };
         let roster = wave_roster(self.level, wave, self.waves_total);
         let kinds = composition(self.level, wave, count, self.waves_total, &mut self.rng);
 
-        for kind in kinds {
+        for (index, mut kind) in kinds.into_iter().enumerate() {
             let id = self.next_id;
             self.next_id += 1;
             let at = self.free_spot(self.gate_at);
+            let boss = boss_wave && index == 0;
+            if boss {
+                kind = HeroKind::BlackKnight;
+            }
             let hp_scale = 100 + self.level as i32 * 2 + wave as i32 * 2;
             let damage_scale = 100 + self.level as i32 + wave as i32 * 2;
-            let hp =
+            let mut hp =
                 (kind.base_hp() * hp_scale / 100 * self.difficulty.hero_hp_percent() / 100).max(1);
-            let damage =
+            let mut damage =
                 (kind.damage() * damage_scale / 100 * self.difficulty.hero_damage_percent() / 100)
                     .max(1);
+            if boss {
+                hp = (hp * 5).max(600);
+                damage = (damage * 3 / 2).max(16);
+            }
             self.heroes.push(Hero {
                 id,
                 kind,
                 at,
                 hp,
+                max_hp: hp,
+                boss,
                 damage,
                 bounty: kind.bounty() + wave * 2,
                 cooldown: 0,
@@ -2475,6 +2655,12 @@ impl World {
             "Wave {wave} of {}: {count} heroes ({roster})!",
             self.waves_total
         ));
+        if boss_wave {
+            self.log(format!(
+                "{} guards the Portal Gem. Horny waits above.",
+                self.boss_name()
+            ));
+        }
     }
 
     /// Imps dig ordered tiles, then claim dirt into floor.
@@ -2523,6 +2709,12 @@ impl World {
                                 target.0, target.1, GEMS_PER_TILE
                             ));
                         }
+                        Some(Tile::Portal) => {
+                            grid.set(target.0, target.1, Tile::ClaimedPortal);
+                            self.dig_orders.remove(0);
+                            self.log("An imp claims a portal. Creatures may now answer your call.");
+                            self.event(GameEvent::Build);
+                        }
                         _ => {
                             self.dig_orders.remove(0);
                         }
@@ -2533,6 +2725,12 @@ impl World {
                 continue;
             }
 
+            if grid.get(creature.at.0, creature.at.1) == Some(Tile::Portal) {
+                grid.set(creature.at.0, creature.at.1, Tile::ClaimedPortal);
+                self.log("An imp claims a portal. Creatures may now answer your call.");
+                self.event(GameEvent::Build);
+                continue;
+            }
             if grid.get(creature.at.0, creature.at.1) == Some(Tile::Dirt) {
                 grid.set(creature.at.0, creature.at.1, Tile::Floor);
                 continue;
@@ -2568,6 +2766,10 @@ impl World {
             }
             if creature.move_cooldown > 0 {
                 creature.move_cooldown -= 1;
+            }
+            if creature.stun > 0 {
+                creature.stun -= 1;
+                continue;
             }
             if creature.kind != CreatureKind::Imp {
                 if tick % 12 == 0 {
@@ -2912,7 +3114,20 @@ impl World {
                 survivors.push(hero);
                 continue;
             }
-            if hero.kind != HeroKind::Chicken
+            if hero.boss {
+                self.boss_slain = true;
+                self.gem_claimed = true;
+                self.log(format!(
+                    "{} falls. Horny seizes the Portal Gem!",
+                    self.boss_name()
+                ));
+                gold_gain = gold_gain.saturating_add(hero.bounty);
+                self.heroes_slain += 1;
+                self.score = self
+                    .score
+                    .saturating_add(hero.bounty * 20 + self.level * 100);
+                self.event(GameEvent::HeroFell);
+            } else if hero.kind != HeroKind::Chicken
                 && self.prisoners.len() < capacity
                 && self.rng.percent() < 45
             {
@@ -2954,15 +3169,19 @@ impl World {
             self.outcome = Some(Outcome::Defeat);
             self.event(GameEvent::Defeat);
             self.log("Your dungeon heart is destroyed. Defeat.");
-        } else if self.waves_spawned >= self.waves_total && self.heroes.is_empty() {
+        } else if self.boss_slain
+            || (self.waves_spawned >= self.waves_total && self.heroes.is_empty())
+        {
             self.outcome = Some(Outcome::Victory);
             self.score = self.score.saturating_add(1000 * (self.level + 1));
             self.event(GameEvent::Victory);
             if self.level + 1 >= CAMPAIGN_LEVELS {
                 self.campaign_complete = true;
-                self.log("The last hero falls. The land is yours. Campaign complete!");
+                self.log(
+                    "King Reginald is dead. All twenty Portal Gems are yours. Campaign complete!",
+                );
             } else {
-                self.log("The last hero falls. Your dungeon endures. Victory!");
+                self.log("The Portal Gem is claimed. Your dungeon endures. Victory!");
             }
         }
     }
@@ -2970,9 +3189,11 @@ impl World {
     /// Short status line.
     pub fn status(&self) -> String {
         format!(
-            "tick {:>5}  level {}/{}  gold {:>5}  mana {:>4}  research {:>3}  heart {:>4}/{}  creatures {}  heroes {}  wave {}/{}",
+            "tick {:>5}  level {}/{}  gems {}/{}  gold {:>5}  mana {:>4}  research {:>3}  heart {:>4}/{}  creatures {}  heroes {}  wave {}/{}",
             self.tick,
             self.level + 1,
+            CAMPAIGN_LEVELS,
+            self.portal_gems(),
             CAMPAIGN_LEVELS,
             self.gold,
             self.mana,
@@ -3007,6 +3228,9 @@ impl World {
         mix(self.waves_spawned as u64);
         mix(self.waves_total as u64);
         mix(self.heroes_slain as u64);
+        mix(self.gem_claimed as u64);
+        mix(self.boss_slain as u64);
+        mix(self.portal_arrivals as u64);
         for (x, y) in &self.dig_orders {
             mix(*x as u64);
             mix(*y as u64);
@@ -3027,6 +3251,7 @@ impl World {
             mix(creature.hunger as u64);
             mix(creature.fatigue as u64);
             mix(creature.job as u64);
+            mix(creature.stun as u64);
         }
         for hero in &self.heroes {
             mix(hero.id as u64);
@@ -3034,6 +3259,8 @@ impl World {
             mix(hero.at.0 as u64);
             mix(hero.at.1 as u64);
             mix(hero.hp as u64);
+            mix(hero.max_hp as u64);
+            mix(hero.boss as u64);
             mix(hero.damage as u64);
             mix(hero.enraged as u64);
             mix(hero.poison as u64);
@@ -3066,7 +3293,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 4\n");
+        out.push_str("freedkii-save 5\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
@@ -3084,6 +3311,9 @@ impl World {
             self.waves_spawned, self.waves_total
         ));
         out.push_str(&format!("heroes_slain {}\n", self.heroes_slain));
+        out.push_str(&format!("gem_claimed {}\n", self.gem_claimed as u8));
+        out.push_str(&format!("boss_slain {}\n", self.boss_slain as u8));
+        out.push_str(&format!("portal_arrivals {}\n", self.portal_arrivals));
         out.push_str(&format!("next_id {}\n", self.next_id));
         out.push_str(&format!("rng {}\n", self.rng.0));
         out.push_str(&format!(
@@ -3112,7 +3342,7 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "creature {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -3124,12 +3354,13 @@ impl World {
                 creature.move_cooldown,
                 creature.hunger,
                 creature.fatigue,
-                creature.job.token()
+                creature.job.token(),
+                creature.stun
             ));
         }
         for hero in &self.heroes {
             out.push_str(&format!(
-                "hero {} {} {} {} {} {} {} {} {} {} {}\n",
+                "hero {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 hero.id,
                 hero.kind.token(),
                 hero.at.0,
@@ -3140,7 +3371,9 @@ impl World {
                 hero.cooldown,
                 hero.move_cooldown,
                 hero.enraged,
-                hero.poison
+                hero.poison,
+                hero.max_hp,
+                hero.boss as u8
             ));
         }
         for trap in &self.traps {
@@ -3183,7 +3416,7 @@ impl World {
         let header = lines.next().ok_or("empty save")?;
         if !matches!(
             header.trim(),
-            "freedkii-save 2" | "freedkii-save 3" | "freedkii-save 4"
+            "freedkii-save 2" | "freedkii-save 3" | "freedkii-save 4" | "freedkii-save 5"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -3202,6 +3435,9 @@ impl World {
         let mut heart_max = HEART_HP;
         let (mut waves_spawned, mut waves_total) = (0u32, 5u32);
         let mut heroes_slain = 0u32;
+        let mut gem_claimed = false;
+        let mut boss_slain = false;
+        let mut portal_arrivals = 0u32;
         let mut next_id = 1u32;
         let mut rng_state = 1u64;
         let mut heart_at = (0, 0);
@@ -3280,6 +3516,9 @@ impl World {
                     waves_total = take_num(&mut parts, key)?;
                 }
                 "heroes_slain" => heroes_slain = take_num(&mut parts, key)?,
+                "gem_claimed" => gem_claimed = take_num(&mut parts, key)? != 0,
+                "boss_slain" => boss_slain = take_num(&mut parts, key)? != 0,
+                "portal_arrivals" => portal_arrivals = take_num(&mut parts, key)?,
                 "next_id" => next_id = take_num(&mut parts, key)?,
                 "rng" => {
                     rng_state = parts
@@ -3334,6 +3573,10 @@ impl World {
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(10);
                     let job = parts.next().and_then(Job::parse).unwrap_or(Job::Idle);
+                    let stun = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     creatures.push(Creature {
                         id,
                         kind,
@@ -3346,6 +3589,7 @@ impl World {
                         hunger,
                         fatigue,
                         job,
+                        stun,
                     });
                 }
                 "hero" => {
@@ -3364,11 +3608,23 @@ impl World {
                     let move_cooldown = take_num(&mut parts, key)?;
                     let enraged = take_num(&mut parts, key)?;
                     let poison = take_num(&mut parts, key)?;
+                    // Appended in v5; old saves have neither field.
+                    let max_hp = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(hp as u32) as i32;
+                    let boss = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .map(|value: u32| value != 0)
+                        .unwrap_or(false);
                     heroes.push(Hero {
                         id,
                         kind,
                         at,
                         hp,
+                        max_hp,
+                        boss,
                         damage,
                         bounty,
                         cooldown,
@@ -3447,6 +3703,9 @@ impl World {
             log: vec!["Game resumed.".to_string()],
             outcome,
             campaign_complete,
+            gem_claimed,
+            boss_slain,
+            portal_arrivals,
             heroes_slain,
             score,
             events: Vec::new(),
@@ -3569,6 +3828,16 @@ fn generate_level(level: u32, seed: u64) -> (Grid, (i32, i32), (i32, i32)) {
         (5, 17),
         (33, 11),
         (19, 12),
+        (10, 6),
+        (29, 6),
+        (16, 18),
+        (34, 14),
+        (6, 12),
+        (23, 5),
+        (31, 20),
+        (7, 8),
+        (15, 3),
+        (22, 13),
     ][index];
     let gate = [
         (36, 12),
@@ -3581,6 +3850,16 @@ fn generate_level(level: u32, seed: u64) -> (Grid, (i32, i32), (i32, i32)) {
         (36, 20),
         (4, 2),
         (34, 20),
+        (2, 20),
+        (38, 18),
+        (38, 2),
+        (2, 2),
+        (36, 15),
+        (4, 15),
+        (38, 2),
+        (36, 20),
+        (28, 21),
+        (38, 22),
     ][index];
 
     // Starting hall.
@@ -3612,6 +3891,30 @@ fn generate_level(level: u32, seed: u64) -> (Grid, (i32, i32), (i32, i32)) {
         .wrapping_mul(0xD1B5_4A32_D192_ED03)
         .wrapping_add(level as u64 * 0x9E37_79B9)
         | 1);
+
+    // A sealed 3x3 portal chamber. Players must dig to it before an imp can
+    // claim the portal, exactly as the original hides its portals in rock.
+    for _ in 0..400 {
+        let x = rng.range(3, MAP_WIDTH - 4);
+        let y = rng.range(3, MAP_HEIGHT - 4);
+        if manhattan((x, y), heart) < 7 || manhattan((x, y), gate) < 7 {
+            continue;
+        }
+        let mut clear = true;
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                if grid.get(x + dx, y + dy) != Some(Tile::Rock) {
+                    clear = false;
+                }
+            }
+        }
+        if clear {
+            grid.fill_rect(x - 1, y - 1, 3, 3, Tile::Dirt);
+            grid.set(x, y, Tile::Portal);
+            break;
+        }
+    }
+
     let mut placed = 0;
     let mut attempts = 0;
     while placed < 5 && attempts < 200 {
@@ -3779,6 +4082,8 @@ mod tests {
             kind: HeroKind::Guard,
             at: (20, 6),
             hp: 100,
+            max_hp: 100,
+            boss: false,
             damage: 5,
             bounty: 10,
             cooldown: 0,
@@ -3822,6 +4127,8 @@ mod tests {
             kind: HeroKind::Knight,
             at: (19, 8),
             hp: 500,
+            max_hp: 500,
+            boss: false,
             damage: 40,
             bounty: 35,
             cooldown: 0,
@@ -4053,6 +4360,59 @@ mod tests {
             .find(|creature| creature.kind == kind && creature.xp == 123)
             .expect("the veteran should follow you");
         assert!(carried.hp > 0 && carried.hp <= carried.max_hp());
+    }
+
+    #[test]
+    fn a_claimed_portal_brings_creatures() {
+        let mut world = World::start(5, 0);
+        let portal = (world.heart_at.0 + 3, world.heart_at.1);
+        world.grid.set(portal.0, portal.1, Tile::Portal);
+        world.tick = 179;
+        world.step();
+        assert_eq!(world.portal_arrivals, 0, "unclaimed portals stay silent");
+
+        world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
+        world.tick = 359;
+        world.step();
+        assert_eq!(world.portal_arrivals, 1);
+        assert!(world
+            .creatures
+            .iter()
+            .any(|creature| manhattan(creature.at, portal) <= 2));
+    }
+
+    #[test]
+    fn the_guardian_drops_the_portal_gem() {
+        let mut world = World::start(3, 0);
+        world.waves_total = 1;
+        world.waves_spawned = 0;
+        world.heroes.clear();
+        world.tick = WAVE_INTERVAL - 1;
+        world.step();
+        let boss = world
+            .heroes
+            .iter()
+            .position(|hero| hero.boss)
+            .expect("the last wave carries the guardian");
+        world.heroes[boss].hp = 0;
+        world.step();
+
+        assert!(world.boss_slain);
+        assert!(world.gem_claimed);
+        assert_eq!(world.outcome, Some(Outcome::Victory));
+        assert_eq!(world.portal_gems(), 1);
+    }
+
+    #[test]
+    fn a_dropped_creature_is_stunned() {
+        let mut creature = Creature::new(1, CreatureKind::BileDemon, (3, 3));
+        creature.drop_stun();
+        assert!(creature.stun >= 30);
+        assert_eq!(creature.job, Job::Idle);
+
+        let mut imp = Creature::new(2, CreatureKind::Imp, (4, 3));
+        imp.drop_stun();
+        assert_eq!(imp.stun, 0);
     }
 
     #[test]

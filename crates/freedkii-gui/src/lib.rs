@@ -359,6 +359,8 @@ fn base_colour(tile: Tile) -> [u8; 4] {
         Tile::Gems => [40, 84, 96, 255],
         Tile::Heart => [96, 34, 30, 255],
         Tile::HeroGate => [66, 44, 84, 255],
+        Tile::Portal => [112, 54, 106, 255],
+        Tile::ClaimedPortal => [54, 108, 96, 255],
         Tile::Door => [92, 68, 46, 255],
         _ => tile
             .room()
@@ -1019,8 +1021,7 @@ impl Game {
             return;
         };
         creature.at = at;
-        creature.job = freedkii_core::Job::Idle;
-        creature.move_cooldown = 0;
+        creature.drop_stun();
         self.world.creatures.push(creature);
         self.toast = None;
     }
@@ -1356,7 +1357,9 @@ impl Game {
                 }
                 Actor::Hero(hero) => {
                     let (cx, cy) = self.tile_centre(hero.at.0, hero.at.1);
-                    let colour = if hero.enraged > 0 {
+                    let colour = if hero.boss {
+                        [250, 194, 84, 255]
+                    } else if hero.enraged > 0 {
                         [246, 200, 84, 255]
                     } else if hero.kind == HeroKind::Chicken {
                         [246, 246, 232, 255]
@@ -1368,12 +1371,17 @@ impl Game {
                         cx,
                         cy,
                         colour,
-                        8 * half_w / 15,
+                        (if hero.boss { 11 } else { 8 }) * half_w / 15,
                         hero.hp,
-                        hero.kind.base_hp(),
+                        hero.max_hp.max(1),
                         true,
                         half_w,
                     );
+                    if hero.boss {
+                        canvas.ring(cx, cy, 14 * half_w / 15, 2, GOLD);
+                        canvas.diamond(cx, cy - 22, 3, 4, [224, 142, 250, 255]);
+                        canvas.put(cx, cy - 22, [255, 240, 255, 255]);
+                    }
                 }
                 Actor::Heart => {
                     let (cx, cy) = self.tile_centre(self.world.heart_at.0, self.world.heart_at.1);
@@ -1565,6 +1573,18 @@ impl Game {
                 canvas.outline_diamond(cx, top, half_w - 2, half_h - 1, [166, 104, 232, 255]);
                 canvas.diamond(cx, top, 5, 3, [202, 146, 255, 255]);
             }
+            Tile::Portal | Tile::ClaimedPortal => {
+                let claimed = tile == Tile::ClaimedPortal;
+                let colour = if claimed {
+                    [112, 232, 178, 255]
+                } else {
+                    [226, 132, 246, 255]
+                };
+                canvas.outline_diamond(cx, top, half_w - 2, half_h - 1, colour);
+                canvas.ring(cx, top, 6, 2, colour);
+                canvas.ring(cx, top, 3, 1, shade(colour, 38));
+                canvas.put(cx, top, [250, 240, 255, 255]);
+            }
             Tile::Heart => {
                 canvas.outline_diamond(cx, top, half_w - 3, half_h - 2, [236, 116, 108, 255]);
             }
@@ -1686,11 +1706,11 @@ impl Game {
             1010,
             9,
             &format!(
-                "LEVEL {}/{}  WAVE {}/{}",
+                "LEVEL {}/{}  GEMS {}/{}",
                 self.world.level + 1,
                 freedkii_core::CAMPAIGN_LEVELS,
-                self.world.waves_spawned.min(self.world.waves_total),
-                self.world.waves_total
+                self.world.portal_gems(),
+                freedkii_core::CAMPAIGN_LEVELS
             ),
             1,
             PARCHMENT,
@@ -1698,14 +1718,7 @@ impl Game {
         canvas.text(
             1010,
             23,
-            &format!(
-                "{}  {}",
-                self.world.level_name().to_ascii_uppercase(),
-                self.world.difficulty.token().to_ascii_uppercase()
-            )
-            .chars()
-            .take(26)
-            .collect::<String>(),
+            &self.world.realm_name().to_ascii_uppercase(),
             1,
             DIM,
         );
@@ -1983,8 +1996,13 @@ impl Game {
             1,
             DIM,
         );
-        canvas.text(950, 648, "WASD PAN  Z/X ZOOM  C CENTRE  M SOUND", 1, DIM);
-        canvas.text(950, 662, "F SPEED  Q/E CHOOSE  ESC QUIT", 1, DIM);
+        let objective = if self.world.gem_claimed {
+            "GEM CLAIMED — DESCEND WHEN READY"
+        } else {
+            "KILL THE GUARDIAN — CLAIM THE GEM"
+        };
+        canvas.text(950, 648, &fit(objective, 39), 1, GOLD);
+        canvas.text(950, 662, "WASD PAN  V POSSESS  H CARRY  B SLAP", 1, DIM);
     }
 
     fn draw_minimap(&self, canvas: &mut Canvas) {
@@ -2018,7 +2036,13 @@ impl Game {
         for hero in &self.world.heroes {
             let px = origin_x + hero.at.0 as f64 / MAP_WIDTH as f64 * map_w;
             let py = origin_y + hero.at.1 as f64 / MAP_HEIGHT as f64 * map_h;
-            canvas.rect(px as i32, py as i32, 2, 2, RED);
+            canvas.rect(
+                px as i32,
+                py as i32,
+                if hero.boss { 4 } else { 2 },
+                if hero.boss { 4 } else { 2 },
+                if hero.boss { GOLD } else { RED },
+            );
         }
         let hx = origin_x + self.world.heart_at.0 as f64 / MAP_WIDTH as f64 * map_w;
         let hy = origin_y + self.world.heart_at.1 as f64 / MAP_HEIGHT as f64 * map_h;
@@ -2061,9 +2085,9 @@ impl Game {
         canvas.text_centred(VIEW_CX, 232, &fit(&self.world.score_summary(), 64), 1, DIM);
         let message = match outcome {
             Outcome::Victory if self.world.campaign_complete => {
-                "The last heart of the underworld is yours."
+                "All twenty Portal Gems are yours. The overworld is open."
             }
-            Outcome::Victory => "The heroes are broken. Descend to the next level.",
+            Outcome::Victory => "Horny claims the Portal Gem. Descend to the next realm.",
             Outcome::Defeat => "Your dungeon heart is destroyed.",
         };
         canvas.text_centred(VIEW_CX, 262, message, 1, PARCHMENT);

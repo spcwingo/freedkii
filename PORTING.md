@@ -20,14 +20,16 @@ binary at runtime — it only uses the data.
 
 ## The playable slice
 
-`freedkii play` is a complete ten-level campaign built on the deterministic
+`freedkii play` is a complete twenty-level campaign built on the deterministic
 core in `crates/freedkii-core`. Its shape is the original's — imps dig and bank
-gold, rooms give income, healing, research or defence, the Keeper summons
-creatures and casts spells, heroes arrive in waves at a gate and march on the
-dungeon heart — and its content names come from the shipped tables. Creature
-health, melee damage and payday wages are now the shipped values (see
-"Recovered: creature record fields" below); wave pacing, hero statistics,
-room costs, spell costs and research tiers remain FreeDKII's own.
+gold, a hidden portal is claimed and brings creatures according to the rooms
+you build, rooms give income, healing, research or defence, the Keeper summons
+creatures and casts spells, heroes arrive in waves at a gate, and the final
+wave carries the realm's Portal Gem guardian. Kill the guardian and Horny
+claims the Gem; twenty Gems complete the campaign. Creature health, melee
+damage and payday wages are now the shipped values (see "Recovered: creature
+record fields" below); wave pacing, hero statistics, room costs, spell costs
+and research tiers remain FreeDKII's own.
 
 What is implemented and verified:
 
@@ -41,14 +43,17 @@ What is implemented and verified:
   torture-chamber prerequisites;
 - 13 creature types with distinct hit points, damage, range, speed, mana cost
   and research tier; shipped health/damage/pay values; experience and levelling
-  to 10;
+  to 10; a claimed portal that attracts them according to the rooms built, and
+  drop-stun for every non-imp;
+- a Portal Gem guardian in the last wave of every realm, with Horny claiming
+  the Gem on the guardian's death; twenty realms named in the original order;
 - 11 Keeper spells, including single-target, area, transformation, conversion
   and gold-generation effects;
 - 6 traps and 3 doors; heroes break doors down when they are the only route to
   the heart;
 - captured heroes convert into skeletons instead of dying;
-- ten campaign levels with up to ten waves each, a widening hero pool, scaled
-  hero stats and a per-level heart maximum;
+- twenty campaign levels with up to ten waves each, a widening hero pool,
+  scaled hero stats, a per-level heart maximum and a guardian-held Portal Gem;
 - three difficulties, a score, and surviving creatures carried between levels;
 - a portable text save format that round-trips to an identical state hash;
 - a native isometric GUI (`freedkii gui`) with a DK2-style status strip and
@@ -62,7 +67,9 @@ Difficulty is pinned by tests, not by intent:
 - `ignore_the_gate_and_lose` — a player who gives no orders loses the heart;
 - `a_scripted_run_can_win` — mining, building, summoning and casting wins;
 - `every_campaign_level_is_winnable` — an adaptive scripted player wins each
-  of the ten levels in turn;
+  of the twenty levels in turn;
+- `the_guardian_drops_the_portal_gem` and `a_claimed_portal_brings_creatures`
+  — the objective and the portal economy terminate and start correctly;
 - `save_and_load_round_trip`, `identical_games_stay_identical`, and focused
   tests for building, income, research gating, levelling, traps, doors,
   starvation and prison conversion.
@@ -249,12 +256,13 @@ shipped levels (`*.kwd` level metadata, `*Map.kld` tiles, `*Things.kld`,
 
 - **M0 (done)** — workspace builds on any Unix; verified WAD reader; verifiable
   install inspection (`freedkii inspect`); deterministic core; tests.
-- **M0.5 (done)** — a complete playable game: a ten-level campaign, digging and
-  mining, gold and mana economies, 13 rooms, 13 creatures, 11 spells, traps,
-  doors, prisoners, levelling, save/load, difficulty, scoring, army carry-over,
-  a native isometric GUI, a PNG renderer, truecolour terminal tiles, synthesised
-  audio, scripted replays, and tests that pin the winning, losing and
-  every-level paths.
+- **M0.5 (done)** — a complete playable game: a twenty-level campaign with a
+  guardian-held Portal Gem in every realm, digging and mining, gold and mana
+  economies, claimable portals and room-based creature attraction, 13 rooms,
+  13 creatures, 11 spells, traps, doors, prisoners, levelling, save/load,
+  difficulty, scoring, army carry-over, a native isometric GUI, a PNG renderer,
+  truecolour terminal tiles, synthesised audio, scripted replays, and tests
+  that pin the winning, losing and every-level paths.
 - **M1 (partly done)** — the native isometric GUI (camera pan/zoom, circular
   minimap, original-style HUD), procedural PNG renderer and tile view work;
   decoding `PSFB` and `.kmf` for the original art and frontend screens is
@@ -267,8 +275,10 @@ shipped levels (`*.kwd` level metadata, `*Map.kld` tiles, `*Things.kld`,
   remaining placeholder constant.
 - **M4 (partly done)** — creatures have hunger and fatigue, choose eat, sleep
   and training jobs, can be possessed and moved directly, slapped, picked up
-  and dropped. Full job priorities, wages, morale, real combat pacing and
-  Portal Gem objectives are still open.
+  and dropped with the original's drop-stun; portals attract them from built
+  rooms, and each realm ends when its guardian's Portal Gem is claimed. Full
+  job priorities, wages, morale, the complete 20-realm map set and real combat
+  pacing are still open.
 - **M5** — decode the original `.sdt` sound banks and music, movies (204 MB in
   `Data/Movies`), editor compatibility. (Procedural audio and save/load already
   work; reading the original's saves is still open.)

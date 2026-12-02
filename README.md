@@ -18,10 +18,12 @@ cargo run --release -- gui
 You are the Keeper. You begin with imps, a pair of warlocks, gold, mana and a
 dungeon heart. Carve rooms out of the rock, summon the creatures of the
 underworld, lay traps and hang doors, and hold the heart against every wave of
-heroes the surface sends at you. There are **ten levels**; winning one opens
-the next, and your surviving army follows you down.
+heroes the surface sends at you. There are **twenty levels**, one for each
+Portal Gem. Claim the portal hidden in the rock, attract minions by building
+the rooms they want, then kill the realm's guardian so Horny can seize the
+Gem. Winning a level opens the next, and your surviving army follows you down.
 
-The window draws the dungeon isometrically: raised rock, gold and gem seams,
+The window draws the dungeon: raised rock, gold and gem seams,
 textured room floors with room props, creature silhouettes, heroes, traps,
 doors, torchlight and a pulsing dungeon heart. The layout follows the
 original's screen: a narrow status strip along the top for the heart and
@@ -31,8 +33,10 @@ details card and the transport controls. Creatures look after themselves:
 hungry minions walk to a hatchery, tired ones sleep in a lair, and the rest
 train between waves. Hover a creature and press `V` to possess it, `B` to slap
 it back to work, or `Esc` to let go. `H` picks a creature up; click any open
-floor to drop it. The simulation runs in real time at twelve ticks per second;
-`F` cycles 1x, 2x and 4x speed.
+floor to drop it, and non-imps are briefly stunned by the fall as in the
+original. The top strip tracks Portal Gems and the panel shows the current
+objective. The simulation runs in real time at twelve ticks per second; `F`
+cycles 1x, 2x and 4x speed.
 
 | Input | Action |
 | --- | --- |
@@ -44,7 +48,7 @@ floor to drop it. The simulation runs in real time at twelve ticks per second;
 | `Z` / `X`, mouse wheel | zoom out / in |
 | `C` or `Home` | centre the camera on the dungeon heart |
 | `V` | possess the creature under the cursor, or release it |
-| `H` | pick up the creature under the cursor, or drop the carried one |
+| `H` | pick up the creature under the cursor, or drop the carried one; drops stun non-imps |
 | `B` | slap the creature under the cursor |
 | `Space` | pause and resume |
 | `F` | cycle speed |
@@ -71,7 +75,7 @@ cargo run --release -- play
 
 ```
 FreeDKII - Level 1: The First Vault  [normal]  score 0
-tick   840  level 1/10  gold   640  mana   74  research  28  heart 1200/1200  creatures 9  heroes 4  wave 3/5
+tick   840  level 1/20  gems 0/20  gold   640  mana   74  research  28  heart 1200/1200  creatures 9  heroes 4  wave 3/5
 objective: survive 5 waves and destroy every hero
 ########################################
 ####$$$$$$######################$$$$$###
@@ -211,17 +215,27 @@ around them — if it is the only way in.
 
 ### The campaign
 
-Ten levels, each with its own map, heart position and gate: *The First Vault*,
-*The Sunken Halls*, *The Deep Warrens*, *The Iron Gate*, *The Last Stand*,
-*The Ember Deeps*, *The Frozen Crypt*, *The Broken Spire*, *The Obsidian
-Throne*, and *The Final Descent*. Each sends up to ten waves, 400 ticks apart,
-drawn from a hero pool that widens as the campaign advances. Later hearts have
-more hit points.
+Twenty realms in the original campaign order: *Warcry — Smilesville*,
+*Enchantments — Sing-Song*, *Greed — Ramshackle*, *Snipers — Shadygrove*,
+*Fear — Elmshadow*, *Besieged — Sweetwater*, *Caverns — Emberglow*,
+*Aftermath — Snapdragon*, *Ambush — Silverstream*, *Smash — Woodsong*,
+*Carnage — Sparklydell*, *Scavenge — Goldenglade*, *Conversion — Cherish*,
+*Reap — Peachtree*, *Crusade — Fluttershine*, *Creep — Stonekeep*,
+*Angelic — Moonshine*, *Brotherhood — Cherry Blossom*, *Interception —
+Butterscotch*, and *Regicide — Heartland*.
+
+Each realm hides a Portal in rock. Dig it out and let an imp claim it, then the
+portal starts bringing creatures according to the rooms you own — a Library
+attracts warlocks, a Guard Room dark elves, a Workshop trolls, and so on. Each
+realm sends up to ten waves, 400 ticks apart, drawn from a hero pool that
+widens as the campaign advances; the last wave carries the realm's guardian.
+Kill the guardian and Horny claims its Portal Gem. Later hearts have more hit
+points.
 
 Win a level and `next` descends, carrying up to `6 + 2 × level` surviving
 creatures with their experience and wounds. Lose the heart and `restart`
 retries the level. At the end you get a score covering heroes slain, gold
-mined, levels cleared and creatures kept.
+mined, levels cleared and creatures kept. Twenty Gems complete the campaign.
 
 ### Scripted play
 
@@ -267,12 +281,12 @@ not the original sprites or sound banks.
 | `DWFB` WAD archive reader | working, verified against all 5 retail archives (2,611 entries) |
 | Asset classification (PNG / `PSFB` / `.kmf` / text) | working |
 | Install inspection CLI, extraction | working |
-| Playable game: 10 levels, 13 creatures, 13 rooms, 11 spells, traps, doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 20 core tests |
+| Playable game: 20 levels, 13 creatures, 13 rooms, 11 spells, portals, Portal Gems, traps, doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 25 core tests |
 | Save/load | working, round-trip tested |
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |
 | Creature health / damage / pay from those tables | **working** — offsets 0x0F0C, 0x0F14, 0x0F1C, verified |
 | Room, spell, trap and door table fields | **not yet** — offsets unrecovered |
-| Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, icon palettes, mouse dig/build/summon/cast/sell, creature needs/jobs, possession, pickup/drop and slapping, speed, quicksave |
+| Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, icon palettes, mouse dig/build/summon/cast/sell, portal and Portal Gem objective, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — synthesised WAV cues, best-effort playback |
 | Sprite sheet, mesh, level, original sound decoding | **not started** |
@@ -352,9 +366,10 @@ The suite covers the asset readers, the PNG and WAV encoders, the isometric
 projection and a full GUI frame, digging, mining,
 building costs, mana and research income, summon gating, levelling, trap
 damage, doors blocking heroes until broken, creature needs and room jobs,
-possession, carrying and slapping, starvation, prison conversion, determinism,
-save/load round-trips, difficulty scaling, army carry-over, an idle player
-losing, a scripted player winning, and all ten campaign levels being winnable.
+possession, carrying and slapping, drop-stun, portal attraction, guardian and
+Portal Gem victory, starvation, prison conversion, determinism, save/load
+round-trips, difficulty scaling, army carry-over, an idle player losing, a
+scripted player winning, and all twenty campaign levels being winnable.
 
 ## AI assistance
 
