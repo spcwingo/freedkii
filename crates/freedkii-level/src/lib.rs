@@ -683,6 +683,19 @@ impl LoadedLevel {
                 .map(|seconds| seconds as u64 * TICKS_PER_SECOND as u64)
                 .unwrap_or(PAYDAY_INTERVAL);
             world.configure(mana_max, payday);
+            // The original keeps a dungeon supplied with imps even when its
+            // level file places none: minimum imps, then one every few
+            // seconds until that minimum is met.
+            let minimum = variables
+                .value(variables::id::MINIMUM_IMP_THRESHOLD)
+                .filter(|value| *value > 0)
+                .unwrap_or(4) as u32;
+            let interval = variables
+                .value(variables::id::TIME_BEFORE_FREE_IMP_GENERATED_SECONDS)
+                .filter(|seconds| *seconds > 0)
+                .map(|seconds| seconds as u64 * TICKS_PER_SECOND as u64)
+                .unwrap_or(5 * TICKS_PER_SECOND as u64);
+            world.configure_imps(minimum, interval);
         }
         if let Some(triggers) = &self.triggers {
             if !triggers.nodes.is_empty() {

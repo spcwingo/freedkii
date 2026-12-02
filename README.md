@@ -287,6 +287,10 @@ keepers are parsed and listed but not spawned, because FreeDKII has no enemy
 keeper AI yet. The `Variables` layer is now read (global table merged under the
 level's own overrides), and it replaces FreeDKII's guesses for the 200000-point
 mana bar and the payday period: the shipped ten minutes, or level 1's twenty.
+It also supplies the shipped free-imp rule: while a dungeon holds fewer imps
+than the authored minimum, another one arrives every five seconds. That is how
+level 18, whose file places no worker because the original expects a carried
+army, still gets its first imp.
 The `Triggers` tree now runs. Its 27-chain level 1 script, and the scripts of
 every other retail level, are polled each tick: flags, timers, level time,
 gold, mana, creature and room counts, action-point occupancy and slab claims,

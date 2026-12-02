@@ -59,6 +59,12 @@ pub const TICKS_PER_SECOND: u32 = 12;
 pub const MAX_LEVEL: u32 = 10;
 /// Experience needed per level.
 pub const XP_PER_LEVEL: u32 = 50;
+/// Imps the free-imp rule keeps in the dungeon, from the shipped `MINIMUM_IMP_THRESHOLD`.
+pub const MINIMUM_IMPS: u32 = 4;
+/// Ticks between free imps while the dungeon is short of workers, from the
+/// shipped five-second `TIME_BEFORE_FREE_IMP_GENERATED_SECONDS`.
+pub const FREE_IMP_INTERVAL: u64 = 5 * 12;
+
 /// Number of levels in the campaign.
 pub const CAMPAIGN_LEVELS: u32 = 20;
 /// Default ticks between paydays: the shipped 600 seconds at twelve ticks a
@@ -1752,6 +1758,10 @@ pub struct World {
     pub mana_max: u32,
     /// Ticks between paydays, from the level's variables.
     pub payday_interval: u64,
+    /// Imps the free-imp rule keeps in the dungeon.
+    pub imp_minimum: u32,
+    /// Ticks between free imps while below [`World::imp_minimum`].
+    pub free_imp_interval: u64,
     /// The level's authored trigger tree, once a real level supplies one.
     pub script: Option<script::Script>,
     /// Flags, timers and messages the script has produced.
@@ -1948,6 +1958,8 @@ impl World {
                 .min(MANA_MAX),
             mana_max: MANA_MAX,
             payday_interval: PAYDAY_INTERVAL,
+            imp_minimum: MINIMUM_IMPS,
+            free_imp_interval: FREE_IMP_INTERVAL,
             script: None,
             script_state: script::ScriptState::default(),
             research: 0,
@@ -2673,6 +2685,7 @@ impl World {
         self.run_script();
 
         self.income();
+        self.free_imp();
         self.payday();
         self.run_portal();
         self.spawn_wave();
@@ -2722,6 +2735,36 @@ impl World {
             self.mana_max,
             self.payday_interval / TICKS_PER_SECOND as u64
         ));
+    }
+
+    /// Adopt the level's free-imp rule: how many imps the dungeon is kept at,
+    /// and how often another one arrives while it is short.
+    pub fn configure_imps(&mut self, minimum: u32, interval: u64) {
+        if minimum >= 1 {
+            self.imp_minimum = minimum;
+        }
+        if interval >= TICKS_PER_SECOND as u64 {
+            self.free_imp_interval = interval;
+        }
+    }
+
+    /// The original tops a dungeon up with imps while it has fewer than the
+    /// shipped minimum, one every few seconds. This is what gives a Keeper
+    /// whose level file places no worker a first imp.
+    fn free_imp(&mut self) {
+        if self.tick % self.free_imp_interval != 0 {
+            return;
+        }
+        let imps = self
+            .creatures
+            .iter()
+            .filter(|creature| creature.kind == CreatureKind::Imp)
+            .count();
+        if imps >= self.imp_minimum as usize {
+            return;
+        }
+        self.spawn_creature(CreatureKind::Imp, self.heart_at);
+        self.log("An imp answers the call for workers.");
     }
 
     /// Pay the army, or let unpaid creatures lose heart and eventually leave.
@@ -4075,6 +4118,8 @@ impl World {
             mana,
             mana_max,
             payday_interval,
+            imp_minimum: MINIMUM_IMPS,
+            free_imp_interval: FREE_IMP_INTERVAL,
             script: None,
             script_state: script::ScriptState {
                 flags: script_flags,
@@ -4734,6 +4779,38 @@ mod tests {
     }
 
     #[test]
+    fn a_dungeon_short_of_imps_is_supplied_with_workers() {
+        let mut world = World::start_with(9, 0, Difficulty::Normal);
+        world.creatures.retain(|c| c.kind != CreatureKind::Imp);
+        world.configure_imps(4, 12);
+        let imps = |world: &World| {
+            world
+                .creatures
+                .iter()
+                .filter(|c| c.kind == CreatureKind::Imp)
+                .count()
+        };
+        for _ in 0..11 {
+            world.step();
+        }
+        assert_eq!(imps(&world), 0);
+        world.step();
+        assert_eq!(
+            imps(&world),
+            1,
+            "the first free imp arrives after five seconds"
+        );
+        for _ in 0..36 {
+            world.step();
+        }
+        assert_eq!(imps(&world), 4, "the rule stops at the shipped minimum");
+        for _ in 0..24 {
+            world.step();
+        }
+        assert_eq!(imps(&world), 4, "a full dungeon gets no more free imps");
+    }
+
+    #[test]
     fn difficulty_makes_heroes_tougher() {
         let mut easy = World::start_with(23, 0, Difficulty::Easy);
         easy.waves_total = 1;
@@ -4826,6 +4903,8 @@ mod tests {
     #[test]
     fn payday_pays_wages_and_unpaid_creatures_leave() {
         let mut world = open_world();
+        // Keep the free-imp rule out of a test about payroll.
+        world.configure_imps(4, 100_000);
         world.creatures.clear();
         world.gold = 2_000;
         let goblin = world.spawn_creature(CreatureKind::Goblin, world.heart_at);

@@ -462,6 +462,8 @@ level's `startMana` replaces the difficulty default.
   creatures, heroes, gold and mana; the global and level variables set the
   mana ceiling and pay period; the trigger tree runs against the simulation
   and the shipped `Data/Text` tables supply its objectives and subtitles. The
+  variables' free-imp rule tops a dungeon up to its authored minimum, which
+  gives levels such as 18 a worker even though their files place none. The
   original tile art and the event edges of the trigger set are still open.
 - **M3 (partly done)** — creature health, damage and pay, room costs and
   Keeper spell mana costs are recovered from the `.kwd` records and used by the

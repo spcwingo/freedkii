@@ -167,20 +167,22 @@ fn retail_levels_bring_their_own_starting_state() {
         let scenario = loaded.scenario();
         placed_creatures += scenario.creatures.len();
         placed_heroes += scenario.heroes.len();
-        let world = loaded
+        let mut world = loaded
             .to_world(level, 1, Difficulty::Normal)
             .unwrap_or_else(|e| panic!("level {}: {e}", level + 1));
         // Level 18's Things layer genuinely places no imp: the human keeps
-        // two Mistresses. Keep the test faithful to the file instead of
-        // inventing a worker, and let the missing imp provisioning show up as
-        // the documented gap it is.
-        if level != 17 {
-            assert!(
-                world.creatures.iter().any(|c| c.kind == CreatureKind::Imp),
-                "level {} starts without a worker",
-                level + 1
-            );
+        // two Mistresses. The original supplies workers through its free-imp
+        // rule, so the level gains one within the shipped five seconds.
+        if !world.creatures.iter().any(|c| c.kind == CreatureKind::Imp) {
+            for _ in 0..5 * freedkii_core::TICKS_PER_SECOND {
+                world.step();
+            }
         }
+        assert!(
+            world.creatures.iter().any(|c| c.kind == CreatureKind::Imp),
+            "level {} never receives a worker",
+            level + 1
+        );
         for creature in &world.creatures {
             assert!(
                 world.grid.get(creature.at.0, creature.at.1).is_some(),
