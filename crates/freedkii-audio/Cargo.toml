@@ -1,0 +1,9 @@
+[package]
+name = "freedkii-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "FreeDKII audio: deterministic WAV cue synthesis and best-effort playback"
+
+[dependencies]

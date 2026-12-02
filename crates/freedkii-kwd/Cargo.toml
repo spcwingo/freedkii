@@ -1,0 +1,9 @@
+[package]
+name = "freedkii-kwd"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+license.workspace = true
+description = "Reader for Dungeon Keeper II's fixed-stride .kwd rule tables"
+
+[dependencies]

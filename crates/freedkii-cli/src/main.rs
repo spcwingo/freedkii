@@ -1,0 +1,1099 @@
+//! `freedkii` — asset tools and the playable game front end.
+//!
+//! No third-party crates: it builds and runs on Linux, macOS and the BSDs with
+//! nothing but a Rust toolchain. The game is a terminal application, so it
+//! works over SSH and on any Unix console without a display server.
+
+use std::env;
+use std::fs;
+use std::io::{self, BufRead, Write};
+use std::path::{Component, Path, PathBuf};
+use std::process::ExitCode;
+
+use freedkii_audio::Cue;
+use freedkii_core::{
+    CreatureKind, Difficulty, DoorKind, GameEvent, HeroKind, Outcome, RoomKind, Spell, Tile,
+    TrapKind, World, CAMPAIGN_LEVELS, MAP_HEIGHT, MAP_WIDTH,
+};
+use freedkii_kwd::{Table, NON_TABLE, TABLES};
+use freedkii_wad::{AssetKind, Wad};
+
+/// Archives that make up an install.
+const ARCHIVES: [&str; 5] = [
+    "Paths.WAD",
+    "Sprite.WAD",
+    "Frontend.WAD",
+    "Meshes.WAD",
+    "EngineTextures.WAD",
+];
+
+const USAGE: &str = "\
+usage:
+  freedkii play [--seed N] [--level N] [--difficulty easy|normal|hard]
+                [--script FILE] [--plain] [--tiles] [--sound]
+                                            play the campaign (interactive or scripted)
+  freedkii render <out.png> [--seed N] [--level N] [--difficulty D]
+                                            write a picture of a new dungeon
+  freedkii sound <out-dir>                  write every sound cue as a WAV
+  freedkii inspect <data-dir>               summarise every DWFB archive
+  freedkii wad list <archive>               list entries with sizes and kinds
+  freedkii wad extract <archive> <out-dir>  extract every entry
+  freedkii tables <editor-dir> [--all] [--creatures]
+                                            list the game's .kwd rule tables
+";
+
+const HELP: &str = "\
+commands:
+  dig X Y                    send imps to dig or mine a tile
+  build ROOM X Y [W H]       build a room; W and H default to 1
+  sell X Y                   sell one room tile, trap or door (half back)
+  trap KIND X Y              place a trap (needs a workshop)
+  door KIND X Y              place a door (needs a workshop)
+  summon KIND                summon a creature at the heart
+  cast SPELL                 cast a Keeper spell
+  wait [N]                   advance N ticks (default 1)
+  map / status               redraw the map / show the status line
+  rooms / creatures          list your rooms and your creatures
+  save FILE / load FILE      write or read a save
+  shot FILE                  write a PNG picture of the dungeon
+  next                       descend, after winning a level
+  restart                    restart the current level
+  help / quit
+
+rooms:
+  treasury 40/tile    lair 30       training 60    hatchery 50
+  library 70          guard 60      workshop 80    casino 80
+  temple 100          prison 70     combatpit 80   graveyard 90
+  torture 80
+
+creatures (mana): imp 20, goblin 35, skeleton 40, warlock 60, darkelf 55,
+  mistress 85, troll 90, salamander 95, vampire 110, biledemon 130,
+  blackknight 160, darkangel 185, horny 300
+
+spells (mana): sightofevil 10, calltoarms 25, thunderbolt 35, heal 30,
+  chicken 40, oneshotreaper 55, tremor 45, creategold 60, inferno 90,
+  turncoat 120, summonhorny 300
+
+traps: spike, lightning, gas, fireburst, boulder, alarm
+doors: wooden, steel, magic
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("freedkii: {message}");
+            eprintln!();
+            eprint!("{USAGE}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        print!("{USAGE}\n{HELP}");
+        return Ok(());
+    }
+
+    match args.first().map(String::as_str) {
+        Some("play") => play(&args[1..]),
+        Some("render") => render_command(&args[1..]),
+        Some("sound") => sound_command(args.get(1).ok_or("sound needs an output directory")?),
+        Some("inspect") => inspect(Path::new(
+            args.get(1).ok_or("inspect needs a data directory")?,
+        )),
+        Some("tables") => tables(
+            Path::new(
+                args.get(1)
+                    .ok_or("tables needs the Data/editor directory")?,
+            ),
+            args.iter().any(|arg| arg == "--all"),
+            args.iter().any(|arg| arg == "--creatures"),
+        ),
+        Some("wad") => match args.get(1).map(String::as_str) {
+            Some("list") => wad_list(Path::new(args.get(2).ok_or("wad list needs a file")?)),
+            Some("extract") => wad_extract(
+                Path::new(args.get(2).ok_or("wad extract needs a file")?),
+                Path::new(args.get(3).ok_or("wad extract needs an output directory")?),
+            ),
+            _ => Err("wad needs a subcommand: list or extract".to_string()),
+        },
+        _ => Err("no command given".to_string()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Game
+// ---------------------------------------------------------------------------
+
+/// Presentation options for one session.
+#[derive(Clone, Copy, Debug, Default)]
+struct Options {
+    plain: bool,
+    tiles: bool,
+    sound: bool,
+}
+
+impl Options {
+    fn draw(&self, world: &World) -> String {
+        if self.tiles && !self.plain {
+            render_tiles(world)
+        } else {
+            render(world, self.plain)
+        }
+    }
+}
+
+fn parse_level(text: &str) -> Result<u32, String> {
+    let asked: u32 = text
+        .parse()
+        .map_err(|_| "--level needs an integer".to_string())?;
+    if asked == 0 || asked > CAMPAIGN_LEVELS {
+        return Err(format!(
+            "--level is 1 to {CAMPAIGN_LEVELS} (level 1 is the first)"
+        ));
+    }
+    Ok(asked - 1)
+}
+
+fn parse_difficulty(text: &str) -> Result<Difficulty, String> {
+    Difficulty::parse(text).ok_or_else(|| format!("unknown difficulty '{text}'"))
+}
+
+fn play(args: &[String]) -> Result<(), String> {
+    let mut seed: u64 = 1;
+    let mut level: u32 = 0;
+    let mut difficulty = Difficulty::Normal;
+    let mut script: Option<PathBuf> = None;
+    let mut options = Options::default();
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--seed" => {
+                seed = args
+                    .get(i + 1)
+                    .ok_or("--seed needs a value")?
+                    .parse()
+                    .map_err(|_| "--seed needs an integer".to_string())?;
+                i += 2;
+            }
+            "--level" => {
+                level = parse_level(args.get(i + 1).ok_or("--level needs a value")?)?;
+                i += 2;
+            }
+            "--difficulty" => {
+                difficulty =
+                    parse_difficulty(args.get(i + 1).ok_or("--difficulty needs a value")?)?;
+                i += 2;
+            }
+            "--script" => {
+                script = Some(PathBuf::from(
+                    args.get(i + 1).ok_or("--script needs a path")?,
+                ));
+                i += 2;
+            }
+            "--plain" => {
+                options.plain = true;
+                i += 1;
+            }
+            "--tiles" => {
+                options.tiles = true;
+                i += 1;
+            }
+            "--sound" => {
+                options.sound = true;
+                i += 1;
+            }
+            other => return Err(format!("unknown play argument {other}")),
+        }
+    }
+
+    let mut world = World::start_with(seed, level, difficulty);
+    match script {
+        Some(path) => run_script(&mut world, &path, options),
+        None => run_interactive(&mut world, options),
+    }
+}
+
+fn run_interactive(world: &mut World, options: Options) -> Result<(), String> {
+    println!("{}", options.draw(world));
+    println!("Type 'help' for commands, 'quit' to leave.");
+
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let mut line = String::new();
+
+    loop {
+        print!("\n> ");
+        io::stdout().flush().map_err(|e| e.to_string())?;
+        line.clear();
+        if input.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+            return Ok(());
+        }
+
+        match execute(world, line.trim(), options) {
+            Ok(Action::Quit) => return Ok(()),
+            Ok(Action::Handled) => {
+                println!("{}", options.draw(world));
+                if let Some(outcome) = world.outcome {
+                    println!("{}", outcome_line(outcome));
+                    println!("{}", outcome_hint(world));
+                }
+            }
+            Err(message) => println!("! {message}"),
+        }
+    }
+}
+
+fn run_script(world: &mut World, path: &Path, options: Options) -> Result<(), String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+
+    for (number, raw) in text.lines().enumerate() {
+        let command = raw.trim();
+        if command.is_empty() || command.starts_with('#') {
+            continue;
+        }
+        match execute(world, command, options) {
+            Ok(Action::Quit) => break,
+            Ok(Action::Handled) => {
+                if world.outcome.is_some() {
+                    break;
+                }
+            }
+            Err(message) => {
+                println!("! {}:{}: {message}", path.display(), number + 1);
+            }
+        }
+    }
+
+    println!("{}", options.draw(world));
+    match world.outcome {
+        Some(outcome) => {
+            println!("{}", outcome_line(outcome));
+            println!("{}", outcome_hint(world));
+        }
+        None => println!("script finished without an outcome at tick {}", world.tick),
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Handled,
+    Quit,
+}
+
+fn execute(world: &mut World, input: &str, options: Options) -> Result<Action, String> {
+    if input.is_empty() {
+        return Ok(Action::Handled);
+    }
+    let parts: Vec<&str> = input.split_whitespace().collect();
+
+    let result = match parts[0].to_ascii_lowercase().as_str() {
+        "help" | "?" => {
+            print!("{HELP}");
+            Ok(Action::Handled)
+        }
+        "quit" | "exit" | "q" => Ok(Action::Quit),
+        "status" => {
+            println!("{}", world.status());
+            Ok(Action::Handled)
+        }
+        "map" => {
+            println!("{}", options.draw(world));
+            Ok(Action::Handled)
+        }
+        "shot" | "screenshot" => {
+            let path = parts.get(1).ok_or("usage: shot <file.png>")?;
+            fs::write(path, freedkii_render::render_png(world))
+                .map_err(|e| format!("{path}: {e}"))?;
+            println!(
+                "Wrote {path} ({}x{} pixels).",
+                freedkii_render::WIDTH,
+                freedkii_render::HEIGHT
+            );
+            Ok(Action::Handled)
+        }
+        "dig" => {
+            let (x, y) = coordinates(&parts, 1)?;
+            world.dig(x, y)?;
+            Ok(Action::Handled)
+        }
+        "build" | "room" => {
+            let room = parts.get(1).ok_or("usage: build <room> X Y [W H]")?;
+            let room = RoomKind::parse(room).ok_or_else(|| {
+                format!("unknown room '{room}'; try treasury, lair, hatchery, library, ...")
+            })?;
+            let (x, y) = coordinates(&parts, 2)?;
+            let w = optional_number(&parts, 4)?.unwrap_or(1);
+            let h = optional_number(&parts, 5)?.unwrap_or(1);
+            world.build(x, y, w, h, room)?;
+            Ok(Action::Handled)
+        }
+        "sell" => {
+            let (x, y) = coordinates(&parts, 1)?;
+            world.sell(x, y)?;
+            Ok(Action::Handled)
+        }
+        "trap" => {
+            let kind = parts.get(1).ok_or("usage: trap <kind> X Y")?;
+            let kind = TrapKind::parse(kind).ok_or_else(|| format!("unknown trap '{kind}'"))?;
+            let (x, y) = coordinates(&parts, 2)?;
+            world.place_trap(x, y, kind)?;
+            Ok(Action::Handled)
+        }
+        "door" => {
+            let kind = parts.get(1).ok_or("usage: door <kind> X Y")?;
+            let kind = DoorKind::parse(kind).ok_or_else(|| format!("unknown door '{kind}'"))?;
+            let (x, y) = coordinates(&parts, 2)?;
+            world.place_door(x, y, kind)?;
+            Ok(Action::Handled)
+        }
+        "summon" => {
+            let name = parts.get(1).ok_or("usage: summon <creature>")?;
+            let kind = CreatureKind::parse(name)
+                .ok_or_else(|| format!("unknown creature '{name}'; type 'help'"))?;
+            world.summon(kind)?;
+            Ok(Action::Handled)
+        }
+        "cast" => {
+            let name = parts.get(1).ok_or("usage: cast <spell>")?;
+            if let Some(spell) = Spell::parse(name) {
+                world.cast(spell)?;
+            } else if name.eq_ignore_ascii_case("create_imp")
+                || name.eq_ignore_ascii_case("createimp")
+            {
+                // `create_imp` is the shipped spell name for an imp.
+                world.summon(CreatureKind::Imp)?;
+            } else {
+                let stripped = name
+                    .trim_start_matches("summon_")
+                    .trim_start_matches("summon");
+                match CreatureKind::parse(stripped) {
+                    Some(kind) => world.summon(kind)?,
+                    None => return Err(format!("unknown spell '{name}'; type 'help'")),
+                }
+            }
+            Ok(Action::Handled)
+        }
+        "wait" | "tick" => {
+            let ticks: u64 = match parts.get(1) {
+                Some(text) => text
+                    .parse()
+                    .map_err(|_| "wait needs a whole number of ticks".to_string())?,
+                None => 1,
+            };
+            for _ in 0..ticks.min(50_000) {
+                world.step();
+                if world.outcome.is_some() {
+                    break;
+                }
+            }
+            Ok(Action::Handled)
+        }
+        "rooms" => {
+            print_rooms(world);
+            Ok(Action::Handled)
+        }
+        "creatures" | "army" => {
+            print_creatures(world);
+            Ok(Action::Handled)
+        }
+        "save" => {
+            let path = parts.get(1).ok_or("usage: save <file>")?;
+            fs::write(path, world.save_text()).map_err(|e| format!("{path}: {e}"))?;
+            println!("Saved to {path}.");
+            Ok(Action::Handled)
+        }
+        "load" => {
+            let path = parts.get(1).ok_or("usage: load <file>")?;
+            let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
+            *world = World::load_text(&text)?;
+            println!("Loaded {path}.");
+            Ok(Action::Handled)
+        }
+        "next" => {
+            if world.campaign_complete {
+                println!("The campaign is complete. Nothing left to conquer.");
+                return Ok(Action::Handled);
+            }
+            let next = world.next_level()?;
+            *world = next;
+            println!(
+                "Descending to level {}: {}",
+                world.level + 1,
+                world.level_name()
+            );
+            Ok(Action::Handled)
+        }
+        "restart" => {
+            let (seed, level, difficulty) = (world.seed, world.level, world.difficulty);
+            *world = World::start_with(seed, level, difficulty);
+            println!("Level {} restarted.", world.level + 1);
+            Ok(Action::Handled)
+        }
+        other => Err(format!("unknown command '{other}'; type 'help'")),
+    };
+    play_events(world, options.sound);
+    result
+}
+
+fn play_events(world: &mut World, sound: bool) {
+    let events = std::mem::take(&mut world.events);
+    if !sound {
+        return;
+    }
+    let mut played: Vec<Cue> = Vec::new();
+    for event in events {
+        let cue = match event {
+            GameEvent::Dig => Cue::Dig,
+            GameEvent::Mined => Cue::Mined,
+            GameEvent::Build => Cue::Build,
+            GameEvent::Summon => Cue::Summon,
+            GameEvent::Cast => Cue::Cast,
+            GameEvent::HeroFell => Cue::HeroFell,
+            GameEvent::Trap => Cue::Trap,
+            GameEvent::Victory => Cue::Victory,
+            GameEvent::Defeat => Cue::Defeat,
+        };
+        if !played.contains(&cue) && freedkii_audio::play(cue) {
+            played.push(cue);
+        }
+    }
+}
+
+fn coordinates(parts: &[&str], from: usize) -> Result<(i32, i32), String> {
+    let x = parts
+        .get(from)
+        .ok_or("need an X coordinate")?
+        .parse::<i32>()
+        .map_err(|_| "X must be a number".to_string())?;
+    let y = parts
+        .get(from + 1)
+        .ok_or("need a Y coordinate")?
+        .parse::<i32>()
+        .map_err(|_| "Y must be a number".to_string())?;
+    Ok((x, y))
+}
+
+fn optional_number(parts: &[&str], at: usize) -> Result<Option<i32>, String> {
+    match parts.get(at) {
+        Some(text) => text
+            .parse()
+            .map(Some)
+            .map_err(|_| "W and H must be numbers".to_string()),
+        None => Ok(None),
+    }
+}
+
+fn outcome_line(outcome: Outcome) -> String {
+    match outcome {
+        Outcome::Victory => "=== VICTORY ===".to_string(),
+        Outcome::Defeat => "=== DEFEAT ===".to_string(),
+    }
+}
+
+fn outcome_hint(world: &World) -> String {
+    match world.outcome {
+        Some(Outcome::Victory) if world.campaign_complete => format!(
+            "The whole campaign is won. {}. Type 'restart' to play this level again.",
+            world.score_summary()
+        ),
+        Some(Outcome::Victory) => format!(
+            "Type 'next' to descend to the next level, or 'quit'.  {}",
+            world.score_summary()
+        ),
+        Some(Outcome::Defeat) => format!(
+            "The heart is lost. Type 'restart' to try this level again.  {}",
+            world.score_summary()
+        ),
+        None => String::new(),
+    }
+}
+
+fn paint(plain: bool, code: &str, glyph: char) -> String {
+    if plain {
+        glyph.to_string()
+    } else {
+        format!("\x1b[{code}m{glyph}\x1b[0m")
+    }
+}
+
+fn tile_colour(tile: Tile) -> &'static str {
+    match tile {
+        Tile::Rock => "90",
+        Tile::Gold | Tile::Gems => "1;33",
+        Tile::Dirt => "33",
+        Tile::Floor => "90",
+        Tile::Door => "1;33",
+        Tile::Heart => "1;31",
+        Tile::HeroGate => "1;35",
+        Tile::Treasury => "1;33",
+        Tile::Lair => "32",
+        Tile::TrainingRoom => "1;36",
+        Tile::Hatchery => "32",
+        Tile::Library => "34",
+        Tile::GuardRoom => "35",
+        Tile::Workshop => "36",
+        Tile::Casino => "1;33",
+        Tile::Temple => "1;37",
+        Tile::Prison => "90",
+        Tile::CombatPit => "31",
+        Tile::Graveyard => "90",
+        Tile::TortureChamber => "35",
+    }
+}
+
+fn creature_colour(kind: CreatureKind) -> &'static str {
+    match kind {
+        CreatureKind::Imp => "36",
+        CreatureKind::Goblin | CreatureKind::BileDemon => "32",
+        CreatureKind::Skeleton => "37",
+        CreatureKind::Warlock | CreatureKind::DarkElf => "34",
+        CreatureKind::Mistress | CreatureKind::DarkAngel => "35",
+        CreatureKind::Troll | CreatureKind::Salamander => "1;32",
+        CreatureKind::Vampire => "1;31",
+        CreatureKind::BlackKnight => "1;37",
+        CreatureKind::Horny => "1;31",
+    }
+}
+
+fn render(world: &World, plain: bool) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "FreeDKII - Level {}: {}  [{}]  score {}\n",
+        world.level + 1,
+        world.level_name(),
+        world.difficulty.name(),
+        world.score
+    ));
+    out.push_str(&world.status());
+    out.push_str(&format!(
+        "\nobjective: survive {} waves and destroy every hero\n",
+        world.waves_total
+    ));
+
+    for y in 0..MAP_HEIGHT {
+        for x in 0..MAP_WIDTH {
+            let at = (x, y);
+
+            if let Some(hero) = world.heroes.iter().find(|hero| hero.at == at) {
+                let code = if hero.kind == HeroKind::Chicken {
+                    "1;93"
+                } else {
+                    "1;91"
+                };
+                out.push_str(&paint(plain, code, hero.kind.glyph()));
+                continue;
+            }
+            if let Some(creature) = world.creatures.iter().find(|creature| creature.at == at) {
+                out.push_str(&paint(
+                    plain,
+                    creature_colour(creature.kind),
+                    creature.kind.glyph(),
+                ));
+                continue;
+            }
+            if world.traps.iter().any(|trap| trap.at == at) {
+                out.push_str(&paint(plain, "1;31", '!'));
+                continue;
+            }
+
+            match world.grid.get(x, y) {
+                Some(tile) => out.push_str(&paint(plain, tile_colour(tile), tile.glyph())),
+                None => out.push(' '),
+            }
+        }
+        out.push('\n');
+    }
+
+    out.push_str(
+        "legend: i imp  g goblin  s skeleton  w warlock  e dark elf  m mistress  t troll\n",
+    );
+    out.push_str(
+        "        a salamander  v vampire  b bile demon  k black knight  n dark angel  Z Horny\n",
+    );
+    out.push_str("        W hero  c chicken  ! trap  H heart  G gate  $ gold  * gems\n");
+    out.push_str("rooms:  T treasury  L lair  X training  F hatchery  Y library  D guard\n");
+    out.push_str(
+        "        K workshop  C casino  M temple  P prison  V combat pit  A graveyard  Q torture\n",
+    );
+
+    let tail = world.log.len().saturating_sub(5);
+    for line in &world.log[tail..] {
+        out.push_str("  ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+/// Truecolour tile view: every map cell is a solid colour block with its
+/// terrain or occupant drawn on top. Works in any ANSI 24-bit terminal.
+fn render_tiles(world: &World) -> String {
+    let mut out = String::new();
+    out.push_str(&format!(
+        "FreeDKII - Level {}: {}  [{}]  score {}\n",
+        world.level + 1,
+        world.level_name(),
+        world.difficulty.name(),
+        world.score
+    ));
+    out.push_str(&world.status());
+    out.push_str("\n\n");
+
+    for y in 0..MAP_HEIGHT {
+        for x in 0..MAP_WIDTH {
+            let at = (x, y);
+            let tile = world.grid.get(x, y).unwrap_or(Tile::Rock);
+            let (glyph, fg) = if let Some(hero) = world.heroes.iter().find(|hero| hero.at == at) {
+                (hero.kind.glyph(), [255, 244, 226])
+            } else if let Some(creature) = world.creatures.iter().find(|creature| creature.at == at)
+            {
+                let colour = freedkii_render::creature_colour(creature.kind);
+                (creature.kind.glyph(), [colour[0], colour[1], colour[2]])
+            } else if world.traps.iter().any(|trap| trap.at == at) {
+                ('!', [255, 116, 108])
+            } else if world.doors.iter().any(|door| door.at == at) {
+                ('+', [214, 182, 124])
+            } else if tile == Tile::Rock {
+                (' ', [120, 120, 130])
+            } else {
+                (tile.glyph(), [238, 230, 212])
+            };
+            let bg = freedkii_render::tile_colour(tile);
+            out.push_str(&format!(
+                "\x1b[48;2;{};{};{}m\x1b[38;2;{};{};{}m{glyph} \x1b[0m",
+                bg[0], bg[1], bg[2], fg[0], fg[1], fg[2]
+            ));
+        }
+        out.push('\n');
+    }
+
+    out.push_str("\ntiles: solid colour is terrain; letters are rooms and units\n");
+    let tail = world.log.len().saturating_sub(4);
+    for line in &world.log[tail..] {
+        out.push_str("  ");
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
+fn print_rooms(world: &World) {
+    println!("Your rooms:");
+    let built = world.built_rooms();
+    if built.is_empty() {
+        println!("  (none yet - open floor is free, rooms are built)");
+    }
+    for (room, count) in built {
+        println!(
+            "  {:<16} {:>3} tiles   {}",
+            room.name(),
+            count,
+            room.effect()
+        );
+    }
+    println!();
+    println!("Rooms you can build (cost per tile):");
+    for room in RoomKind::ALL {
+        println!(
+            "  {:<16} {:>3}   {}",
+            room.name(),
+            room.cost(),
+            room.effect()
+        );
+    }
+    println!();
+    println!("Traps need a workshop; then: trap <kind> X Y");
+    for trap in TrapKind::ALL {
+        println!(
+            "  {:<16} {:>3} gold, {} charges",
+            trap.name(),
+            trap.cost(),
+            trap.charges()
+        );
+    }
+    println!("Doors need a workshop; then: door <kind> X Y");
+    for door in DoorKind::ALL {
+        println!(
+            "  {:<16} {:>3} gold, {} hit points",
+            door.name(),
+            door.cost(),
+            door.hp()
+        );
+    }
+}
+
+fn print_creatures(world: &World) {
+    println!(
+        "Your creatures ({}), food capacity {}:",
+        world.creatures.len(),
+        2 + world.room_count(RoomKind::Hatchery) * 2
+    );
+    for creature in &world.creatures {
+        println!(
+            "  #{:<3} {:<13} level {:>2}  hp {:>3}/{:<3}  xp {:>4}  kills {:>2}  at ({}, {})",
+            creature.id,
+            creature.kind.name(),
+            creature.level(),
+            creature.hp,
+            creature.max_hp(),
+            creature.xp,
+            creature.kills,
+            creature.at.0,
+            creature.at.1
+        );
+    }
+    if !world.prisoners.is_empty() {
+        println!("Prisoners:");
+        for prisoner in &world.prisoners {
+            println!(
+                "  {:<13} at ({}, {})  conversion {}/3",
+                prisoner.kind.name(),
+                prisoner.at.0,
+                prisoner.at.1,
+                prisoner.progress
+            );
+        }
+    }
+    println!();
+    println!(
+        "Summon with: summon <creature>   (research {})",
+        world.research
+    );
+    for kind in CreatureKind::ALL {
+        let room = kind
+            .required_room()
+            .map(|room| format!("  needs {}", room.name()))
+            .unwrap_or_default();
+        println!(
+            "  {:<13} {:>3} mana  {:>3} research{}",
+            kind.name(),
+            kind.mana_cost(),
+            kind.research_tier(),
+            room
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Headless render and sound bank
+// ---------------------------------------------------------------------------
+
+fn render_command(args: &[String]) -> Result<(), String> {
+    let out = args.first().ok_or("render needs an output PNG path")?;
+    let mut seed: u64 = 1;
+    let mut level: u32 = 0;
+    let mut difficulty = Difficulty::Normal;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--seed" => {
+                seed = args
+                    .get(i + 1)
+                    .ok_or("--seed needs a value")?
+                    .parse()
+                    .map_err(|_| "--seed needs an integer".to_string())?;
+                i += 2;
+            }
+            "--level" => {
+                level = parse_level(args.get(i + 1).ok_or("--level needs a value")?)?;
+                i += 2;
+            }
+            "--difficulty" => {
+                difficulty =
+                    parse_difficulty(args.get(i + 1).ok_or("--difficulty needs a value")?)?;
+                i += 2;
+            }
+            other => return Err(format!("unknown render argument {other}")),
+        }
+    }
+
+    let world = World::start_with(seed, level, difficulty);
+    fs::write(out, freedkii_render::render_png(&world)).map_err(|e| format!("{out}: {e}"))?;
+    println!(
+        "Wrote {out} ({}x{} pixels, level {}).",
+        freedkii_render::WIDTH,
+        freedkii_render::HEIGHT,
+        world.level + 1
+    );
+    Ok(())
+}
+
+fn sound_command(dir: &str) -> Result<(), String> {
+    let files = freedkii_audio::write_bank(Path::new(dir)).map_err(|e| format!("{dir}: {e}"))?;
+    println!("Wrote {} WAV cues to {dir}.", files.len());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Asset tools
+// ---------------------------------------------------------------------------
+
+fn read_archive(path: &Path) -> Result<Vec<u8>, String> {
+    fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn inspect(dir: &Path) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+
+    let (mut found, mut total_entries, mut total_bytes) = (0usize, 0usize, 0u64);
+
+    for name in ARCHIVES {
+        let path = dir.join(name);
+        if !path.is_file() {
+            println!("{name:<20} missing");
+            continue;
+        }
+        found += 1;
+
+        let bytes = read_archive(&path)?;
+        let archive = Wad::parse(&bytes).map_err(|e| format!("{name}: {e}"))?;
+        let violations = archive.validate();
+
+        let (mut png, mut sprite, mut mesh, mut text, mut other) = (0, 0, 0, 0, 0);
+        let mut payload_bytes = 0u64;
+
+        for index in 0..archive.entries().len() {
+            if let Ok(data) = archive.data(index) {
+                payload_bytes += data.len() as u64;
+                let entry_name = archive.name(index).unwrap_or("");
+                match AssetKind::of_entry(entry_name, data) {
+                    AssetKind::Png => png += 1,
+                    AssetKind::SpriteSheet => sprite += 1,
+                    AssetKind::Mesh => mesh += 1,
+                    AssetKind::Text => text += 1,
+                    AssetKind::Unknown => other += 1,
+                }
+            }
+        }
+
+        total_entries += archive.entries().len();
+        total_bytes += payload_bytes;
+
+        println!(
+            "{name:<20} v{}  {:>5} entries  {:>9} bytes  png {}  spr {}  mesh {}  text {}  other {}  {}",
+            archive.version(),
+            archive.entries().len(),
+            payload_bytes,
+            png,
+            sprite,
+            mesh,
+            text,
+            other,
+            if violations.is_empty() {
+                "ok".to_string()
+            } else {
+                format!("{} layout violation(s)", violations.len())
+            }
+        );
+    }
+
+    if found == 0 {
+        return Err(format!(
+            "no DWFB archives in {}; pass the directory that holds Paths.WAD",
+            dir.display()
+        ));
+    }
+
+    println!();
+    println!("{found} archives, {total_entries} entries, {total_bytes} payload bytes");
+    Ok(())
+}
+
+/// Print every fixed-stride `.kwd` rule table and the first record names.
+fn tables(dir: &Path, all: bool, creatures: bool) -> Result<(), String> {
+    if !dir.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+
+    let mut found = 0usize;
+    for (file, label) in TABLES {
+        let path = dir.join(file);
+        if !path.is_file() {
+            println!("{label:<16} {file:<20} missing");
+            continue;
+        }
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let table = Table::parse(&bytes).map_err(|e| format!("{file}: {e:?}"))?;
+        found += 1;
+
+        let bad = table.validate().len();
+        let sample: Vec<&str> = table.names().into_iter().take(6).collect();
+        println!(
+            "{label:<16} {file:<20} {:>4} records x {:>5} bytes  {}{}",
+            table.count(),
+            table.stride(),
+            sample.join(", "),
+            if bad > 0 {
+                format!("  ({bad} malformed)")
+            } else {
+                String::new()
+            }
+        );
+        if all {
+            for name in table.names() {
+                println!("    {name}");
+            }
+        }
+        if creatures && file == "Creatures.kwd" {
+            print_shipped_creature_stats(&table);
+        }
+    }
+
+    if found == 0 {
+        return Err(format!(
+            "no .kwd tables in {}; pass the install's Data/editor directory",
+            dir.display()
+        ));
+    }
+
+    let globals = dir.join(NON_TABLE);
+    if globals.is_file() {
+        let bytes = fs::read(&globals).map_err(|e| format!("{}: {e}", globals.display()))?;
+        println!();
+        println!(
+            "{NON_TABLE} is present and is not a fixed-stride table (rejected: {}).",
+            match Table::parse(&bytes) {
+                Ok(_) => "unexpectedly accepted".to_string(),
+                Err(error) => format!("{error:?}"),
+            }
+        );
+    }
+
+    println!();
+    println!("{found} tables parsed");
+    Ok(())
+}
+
+/// Print the recovered creature fields straight from the shipped table.
+///
+/// Offsets are record-relative: health `0x0F0C` and melee damage `0x0F14`
+/// are `u16` fixed-point tenths; payday wage `0x0F1C` is a whole `u16`.
+fn print_shipped_creature_stats(table: &Table) {
+    println!();
+    println!("shipped creature stats (health 0x0F0C, damage 0x0F14, pay 0x0F1C):");
+    for index in 0..table.count() as usize {
+        let Ok(record) = table.record(index) else {
+            continue;
+        };
+        if record.len() < 0x0F1E {
+            continue;
+        }
+        let name = table.name(index).unwrap_or("?");
+        let word =
+            |offset: usize| -> u16 { u16::from_le_bytes([record[offset], record[offset + 1]]) };
+        println!(
+            "  {name:<24} health {:>6.1}  damage {:>5.1}  pay {:>4}",
+            word(0x0F0C) as f32 / 10.0,
+            word(0x0F14) as f32 / 10.0,
+            word(0x0F1C),
+        );
+    }
+}
+
+fn wad_list(path: &Path) -> Result<(), String> {
+    let bytes = read_archive(path)?;
+    let archive = Wad::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+
+    println!(
+        "{}: {} entries (version {})",
+        path.display(),
+        archive.entries().len(),
+        archive.version()
+    );
+    for index in 0..archive.entries().len() {
+        let name = archive.name(index).unwrap_or("<invalid name>");
+        let length = archive.entries()[index].data_length;
+        let kind = match (archive.name(index), archive.data(index)) {
+            (Ok(entry_name), Ok(data)) => format!("{:?}", AssetKind::of_entry(entry_name, data)),
+            _ => "out-of-bounds".to_string(),
+        };
+        println!("{index:>5}  {length:>9}  {kind:<12}  {name}");
+    }
+
+    let violations = archive.validate();
+    if !violations.is_empty() {
+        println!();
+        println!("{} layout violation(s):", violations.len());
+        for violation in &violations {
+            println!("  {violation:?}");
+        }
+    }
+    Ok(())
+}
+
+fn wad_extract(path: &Path, out_dir: &Path) -> Result<(), String> {
+    let bytes = read_archive(path)?;
+    let archive = Wad::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+
+    let mut written = 0usize;
+    let mut skipped = 0usize;
+
+    for index in 0..archive.entries().len() {
+        let Ok(name) = archive.name(index) else {
+            skipped += 1;
+            continue;
+        };
+        let Some(relative) = safe_relative(name) else {
+            skipped += 1;
+            continue;
+        };
+        let Ok(data) = archive.data(index) else {
+            skipped += 1;
+            continue;
+        };
+
+        let target = out_dir.join(relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        fs::write(&target, data).map_err(|e| format!("{}: {e}", target.display()))?;
+        written += 1;
+    }
+
+    println!(
+        "wrote {written} files to {}{}",
+        out_dir.display(),
+        if skipped > 0 {
+            format!(", skipped {skipped} unsafe or invalid entries")
+        } else {
+            String::new()
+        }
+    );
+    Ok(())
+}
+
+/// Asset names use `\` separators; validate before touching disk.
+fn safe_relative(name: &str) -> Option<PathBuf> {
+    let path = PathBuf::from(name.replace('\\', "/"));
+    if path.is_absolute() {
+        return None;
+    }
+    let mut depth = 0i32;
+    for component in path.components() {
+        match component {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    if depth == 0 {
+        None
+    } else {
+        Some(path)
+    }
+}

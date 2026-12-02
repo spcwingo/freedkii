@@ -1,0 +1,9 @@
+[package]
+name = "freedkii-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Deterministic simulation core for FreeDKII"
+
+[dependencies]

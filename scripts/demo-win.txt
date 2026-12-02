@@ -1,0 +1,54 @@
+# FreeDKII demo playthrough: wins the first campaign level.
+#
+# Mine the nearest seams, put up an economy around the heart, then summon a
+# warlock roughly every hundred ticks. Warlocks outrange the early heroes and
+# the lair keeps them alive, so this holds all five waves.
+dig 6 4
+dig 30 6
+wait 120
+build treasury 16 8 4 1
+build hatchery 16 9 2 1
+build lair 21 9 2 1
+build library 16 10 2 1
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 140
+cast summon_warlock
+wait 150
+cast summon_warlock
+wait 400
+quit

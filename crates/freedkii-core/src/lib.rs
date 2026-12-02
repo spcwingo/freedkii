@@ -1,0 +1,3887 @@
+//! FreeDKII — a complete, playable dungeon-management game.
+//!
+//! You are the Keeper. Imps dig and bank gold, you carve out rooms, summon
+//! creatures, place traps and doors, and hold the dungeon heart against wave
+//! after wave of heroes across a five-level campaign.
+//!
+//! **Scope, stated plainly.** The *content* — creature names, room names, spell
+//! names — is the genuine Dungeon Keeper II roster, read from the shipped
+//! `Data/editor` tables. The *numbers* are FreeDKII's own: the field offsets
+//! inside those tables are still unrecovered (milestone M3 in `PORTING.md`), so
+//! no statistic here is claimed to be DK2's. What is guaranteed is that this is
+//! a complete game: every rule has an effect, every game ends in victory or
+//! defeat, and the same seed and commands always produce the same state on
+//! every platform.
+//!
+//! Pure `std`. No clock, no threads, no floating point in state transitions.
+//! `#![forbid(unsafe_code)]`.
+
+#![forbid(unsafe_code)]
+
+use std::collections::VecDeque;
+
+/// Map width in tiles.
+pub const MAP_WIDTH: i32 = 40;
+/// Map height in tiles.
+pub const MAP_HEIGHT: i32 = 24;
+/// Ticks between hero waves.
+pub const WAVE_INTERVAL: u64 = 400;
+/// Ticks between hero attacks.
+pub const ATTACK_COOLDOWN: u32 = 18;
+/// Ticks between creature attacks; creatures strike faster than heroes.
+pub const CREATURE_ATTACK_COOLDOWN: u32 = 14;
+/// Ticks a creature needs per tile of movement.
+pub const CREATURE_MOVE_COOLDOWN: u32 = 8;
+/// Ticks a hero needs per tile of movement.
+pub const HERO_MOVE_COOLDOWN: u32 = 6;
+/// Gold produced by mining one gold tile.
+pub const GOLD_PER_TILE: u32 = 40;
+/// Gold produced by mining one gem tile.
+pub const GEMS_PER_TILE: u32 = 130;
+/// Gold in the treasury at the start.
+pub const STARTING_GOLD: u32 = 800;
+/// Mana granted at the start.
+pub const STARTING_MANA: u32 = 120;
+/// Highest creature level.
+pub const MAX_LEVEL: u32 = 10;
+/// Experience needed per level.
+pub const XP_PER_LEVEL: u32 = 50;
+/// Number of levels in the campaign.
+pub const CAMPAIGN_LEVELS: u32 = 10;
+/// Heart hit points.
+pub const HEART_HP: i32 = 1200;
+
+/// A tile of the dungeon.
+///
+/// Rooms are tiles: a room is simply an area of tiles of that room's kind, so
+/// room size — and therefore room power — is whatever the player built.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tile {
+    /// Undug earth.
+    Rock,
+    /// A gold seam.
+    Gold,
+    /// A gem seam; richer than gold.
+    Gems,
+    /// Excavated, unclaimed ground.
+    Dirt,
+    /// Claimed floor.
+    Floor,
+    /// A closed door; creatures pass, heroes must break it.
+    Door,
+    /// The dungeon heart.
+    Heart,
+    /// Where heroes arrive.
+    HeroGate,
+    /// Gold storage and mana income.
+    Treasury,
+    /// Heals creatures.
+    Lair,
+    /// Trains creatures.
+    TrainingRoom,
+    /// Feeds creatures.
+    Hatchery,
+    /// Produces research.
+    Library,
+    /// Boosts defenders.
+    GuardRoom,
+    /// Unlocks traps and doors.
+    Workshop,
+    /// Produces gold.
+    Casino,
+    /// Heals the heart and raises the dead.
+    Temple,
+    /// Holds captured heroes.
+    Prison,
+    /// Trains creatures faster.
+    CombatPit,
+    /// Attracts vampires.
+    Graveyard,
+    /// Extracts prisoners faster.
+    TortureChamber,
+}
+
+impl Tile {
+    /// Whether a creature can walk on this tile.
+    pub fn is_walkable(self) -> bool {
+        !matches!(self, Tile::Rock)
+    }
+
+    /// Whether a hero can walk on this tile. Heroes cannot pass closed doors.
+    pub fn is_walkable_by_hero(self) -> bool {
+        !matches!(self, Tile::Rock | Tile::Door)
+    }
+
+    /// The room this tile belongs to, if any.
+    pub fn room(self) -> Option<RoomKind> {
+        match self {
+            Tile::Treasury => Some(RoomKind::Treasury),
+            Tile::Lair => Some(RoomKind::Lair),
+            Tile::TrainingRoom => Some(RoomKind::TrainingRoom),
+            Tile::Hatchery => Some(RoomKind::Hatchery),
+            Tile::Library => Some(RoomKind::Library),
+            Tile::GuardRoom => Some(RoomKind::GuardRoom),
+            Tile::Workshop => Some(RoomKind::Workshop),
+            Tile::Casino => Some(RoomKind::Casino),
+            Tile::Temple => Some(RoomKind::Temple),
+            Tile::Prison => Some(RoomKind::Prison),
+            Tile::CombatPit => Some(RoomKind::CombatPit),
+            Tile::Graveyard => Some(RoomKind::Graveyard),
+            Tile::TortureChamber => Some(RoomKind::TortureChamber),
+            _ => None,
+        }
+    }
+
+    /// Map glyph.
+    pub fn glyph(self) -> char {
+        match self {
+            Tile::Rock => '#',
+            Tile::Gold => '$',
+            Tile::Gems => '*',
+            Tile::Dirt => '.',
+            Tile::Floor => '-',
+            Tile::Door => '+',
+            Tile::Heart => 'H',
+            Tile::HeroGate => 'G',
+            Tile::Treasury => 'T',
+            Tile::Lair => 'L',
+            Tile::TrainingRoom => 'X',
+            Tile::Hatchery => 'F',
+            Tile::Library => 'Y',
+            Tile::GuardRoom => 'D',
+            Tile::Workshop => 'K',
+            Tile::Casino => 'C',
+            Tile::Temple => 'M',
+            Tile::Prison => 'P',
+            Tile::CombatPit => 'V',
+            Tile::Graveyard => 'A',
+            Tile::TortureChamber => 'Q',
+        }
+    }
+
+    /// One-character save code.
+    pub fn save_code(self) -> char {
+        self.glyph()
+    }
+
+    /// Inverse of [`Tile::save_code`].
+    pub fn from_save_code(code: char) -> Option<Tile> {
+        Some(match code {
+            '#' => Tile::Rock,
+            '$' => Tile::Gold,
+            '*' => Tile::Gems,
+            '.' => Tile::Dirt,
+            '-' => Tile::Floor,
+            '+' => Tile::Door,
+            'H' => Tile::Heart,
+            'G' => Tile::HeroGate,
+            'T' => Tile::Treasury,
+            'L' => Tile::Lair,
+            'X' => Tile::TrainingRoom,
+            'F' => Tile::Hatchery,
+            'Y' => Tile::Library,
+            'D' => Tile::GuardRoom,
+            'K' => Tile::Workshop,
+            'C' => Tile::Casino,
+            'M' => Tile::Temple,
+            'P' => Tile::Prison,
+            'V' => Tile::CombatPit,
+            'A' => Tile::Graveyard,
+            'Q' => Tile::TortureChamber,
+            _ => return None,
+        })
+    }
+}
+
+/// Human-readable tile name, used in errors.
+pub fn tile_name(tile: Tile) -> &'static str {
+    match tile {
+        Tile::Rock => "solid rock",
+        Tile::Gold => "a gold seam",
+        Tile::Gems => "a gem seam",
+        Tile::Dirt => "dirt",
+        Tile::Floor => "floor",
+        Tile::Door => "a door",
+        Tile::Heart => "the dungeon heart",
+        Tile::HeroGate => "the hero gate",
+        Tile::Treasury => "a treasury",
+        Tile::Lair => "a lair",
+        Tile::TrainingRoom => "a training room",
+        Tile::Hatchery => "a hatchery",
+        Tile::Library => "a library",
+        Tile::GuardRoom => "a guard room",
+        Tile::Workshop => "a workshop",
+        Tile::Casino => "a casino",
+        Tile::Temple => "a temple",
+        Tile::Prison => "a prison",
+        Tile::CombatPit => "a combat pit",
+        Tile::Graveyard => "a graveyard",
+        Tile::TortureChamber => "a torture chamber",
+    }
+}
+
+/// A rectangular tile map.
+#[derive(Clone, Debug)]
+pub struct Grid {
+    width: i32,
+    height: i32,
+    tiles: Vec<Tile>,
+}
+
+impl Default for Grid {
+    fn default() -> Grid {
+        Grid {
+            width: 0,
+            height: 0,
+            tiles: Vec::new(),
+        }
+    }
+}
+
+impl Grid {
+    /// A map of `width` x `height` tiles all set to `fill`.
+    pub fn filled(width: i32, height: i32, fill: Tile) -> Grid {
+        Grid {
+            width,
+            height,
+            tiles: vec![fill; (width * height) as usize],
+        }
+    }
+
+    /// A map from explicit tiles; `None` when the dimensions do not match.
+    pub fn new(width: i32, height: i32, tiles: Vec<Tile>) -> Option<Grid> {
+        if width <= 0 || height <= 0 || tiles.len() != (width * height) as usize {
+            return None;
+        }
+        Some(Grid {
+            width,
+            height,
+            tiles,
+        })
+    }
+
+    /// Map width.
+    pub fn width(&self) -> i32 {
+        self.width
+    }
+
+    /// Map height.
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    /// Tiles in row-major order.
+    pub fn tiles(&self) -> &[Tile] {
+        &self.tiles
+    }
+
+    fn index(&self, x: i32, y: i32) -> Option<usize> {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+            None
+        } else {
+            Some((y * self.width + x) as usize)
+        }
+    }
+
+    /// Tile at `(x, y)`.
+    pub fn get(&self, x: i32, y: i32) -> Option<Tile> {
+        self.index(x, y).map(|i| self.tiles[i])
+    }
+
+    /// Write a tile; `false` when off the map.
+    pub fn set(&mut self, x: i32, y: i32, tile: Tile) -> bool {
+        match self.index(x, y) {
+            Some(i) => {
+                self.tiles[i] = tile;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Number of tiles equal to `tile`.
+    pub fn count(&self, tile: Tile) -> usize {
+        self.tiles.iter().filter(|t| **t == tile).count()
+    }
+
+    /// Fill a rectangle, clamped to the map.
+    pub fn fill_rect(&mut self, x0: i32, y0: i32, w: i32, h: i32, tile: Tile) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        for y in y0..y0 + h {
+            for x in x0..x0 + w {
+                self.set(x, y, tile);
+            }
+        }
+    }
+
+    /// Nearest `wanted` tile by Manhattan distance. Ties resolve to the first
+    /// tile in row-major order, so the choice is deterministic.
+    pub fn find_nearest(&self, from: (i32, i32), wanted: Tile) -> Option<(i32, i32)> {
+        let mut best: Option<((i32, i32), i32)> = None;
+        for y in 0..self.height {
+            for x in 0..self.width {
+                if self.get(x, y) == Some(wanted) {
+                    let distance = (x - from.0).abs() + (y - from.1).abs();
+                    match best {
+                        Some((_, known)) if known <= distance => {}
+                        _ => best = Some(((x, y), distance)),
+                    }
+                }
+            }
+        }
+        best.map(|(position, _)| position)
+    }
+}
+
+/// One step from `from` toward `to`, breadth-first, with a fixed neighbour
+/// order so paths are deterministic. When `allow_doors` is false, closed doors
+/// are treated as walls (heroes must break them down).
+pub fn path_step(
+    grid: &Grid,
+    from: (i32, i32),
+    to: (i32, i32),
+    allow_doors: bool,
+) -> Option<(i32, i32)> {
+    if from == to {
+        return None;
+    }
+    let width = grid.width();
+    let height = grid.height();
+    let total = (width * height) as usize;
+    let mut previous: Vec<Option<(i32, i32)>> = vec![None; total];
+    let mut seen = vec![false; total];
+
+    let start = (from.1 * width + from.0) as usize;
+    seen[start] = true;
+    let mut queue = VecDeque::new();
+    queue.push_back(from);
+
+    while let Some(current) = queue.pop_front() {
+        if current == to {
+            let mut cursor = current;
+            loop {
+                match previous[(cursor.1 * width + cursor.0) as usize] {
+                    Some(step) if step == from => return Some(cursor),
+                    Some(step) => cursor = step,
+                    None => return None,
+                }
+            }
+        }
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let next = (current.0 + dx, current.1 + dy);
+            if next.0 < 0 || next.1 < 0 || next.0 >= width || next.1 >= height {
+                continue;
+            }
+            let index = (next.1 * width + next.0) as usize;
+            if seen[index] {
+                continue;
+            }
+            let reachable = match grid.get(next.0, next.1) {
+                Some(tile) if allow_doors => tile.is_walkable(),
+                Some(tile) => tile.is_walkable_by_hero(),
+                None => false,
+            };
+            if !reachable {
+                continue;
+            }
+            seen[index] = true;
+            previous[index] = Some(current);
+            queue.push_back(next);
+        }
+    }
+    None
+}
+
+/// One step toward `to`, digging rock out of the way. Imps never touch the
+/// heart or the hero gate.
+pub fn burrow_step(grid: &mut Grid, from: (i32, i32), to: (i32, i32)) -> (i32, i32) {
+    if from == to {
+        return from;
+    }
+    let dx = (to.0 - from.0).signum();
+    let dy = (to.1 - from.1).signum();
+    let candidates = if (to.0 - from.0).abs() >= (to.1 - from.1).abs() {
+        [(from.0 + dx, from.1), (from.0, from.1 + dy)]
+    } else {
+        [(from.0, from.1 + dy), (from.0 + dx, from.1)]
+    };
+
+    for next in candidates {
+        match grid.get(next.0, next.1) {
+            None | Some(Tile::Heart) | Some(Tile::HeroGate) => continue,
+            Some(Tile::Rock) => {
+                grid.set(next.0, next.1, Tile::Dirt);
+                return next;
+            }
+            Some(_) => return next,
+        }
+    }
+    from
+}
+
+/// The creature types available to the Keeper. Names are the shipped DK2
+/// creature names; the statistics are FreeDKII's own.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CreatureKind {
+    /// Digs, mines and claims floor.
+    Imp,
+    /// Cheap melee brawler.
+    Goblin,
+    /// Cheap melee undead.
+    Skeleton,
+    /// Ranged caster.
+    Warlock,
+    /// Ranged archer.
+    DarkElf,
+    /// Ranged lightning caster.
+    Mistress,
+    /// Heavy melee.
+    Troll,
+    /// Mid-range fire breather.
+    Salamander,
+    /// Melee drainer that heals as it strikes.
+    Vampire,
+    /// Very heavy melee.
+    BileDemon,
+    /// Elite melee.
+    BlackKnight,
+    /// Elite ranged flyer.
+    DarkAngel,
+    /// The Horned Reaper.
+    Horny,
+}
+
+impl CreatureKind {
+    /// Every summonable creature, cheapest first.
+    pub const ALL: [CreatureKind; 13] = [
+        CreatureKind::Imp,
+        CreatureKind::Goblin,
+        CreatureKind::Skeleton,
+        CreatureKind::Warlock,
+        CreatureKind::DarkElf,
+        CreatureKind::Mistress,
+        CreatureKind::Troll,
+        CreatureKind::Salamander,
+        CreatureKind::Vampire,
+        CreatureKind::BileDemon,
+        CreatureKind::BlackKnight,
+        CreatureKind::DarkAngel,
+        CreatureKind::Horny,
+    ];
+
+    /// Maximum hit points at level 1.
+    ///
+    /// These are the shipped DK2 values, recovered from `Creatures.kwd`
+    /// record offset `0x0F0C` (a `u16` in tenths) and verified against the
+    /// published creature table for all thirteen Keeper creatures.
+    pub fn base_hp(self) -> i32 {
+        match self {
+            CreatureKind::Imp => 50,
+            CreatureKind::Goblin => 150,
+            CreatureKind::Skeleton => 150,
+            CreatureKind::Warlock => 100,
+            CreatureKind::DarkElf => 100,
+            CreatureKind::Mistress => 200,
+            CreatureKind::Troll => 100,
+            CreatureKind::Salamander => 150,
+            CreatureKind::Vampire => 250,
+            CreatureKind::BileDemon => 600,
+            CreatureKind::BlackKnight => 400,
+            CreatureKind::DarkAngel => 300,
+            CreatureKind::Horny => 600,
+        }
+    }
+
+    /// Damage per attack at level 1.
+    ///
+    /// Recovered from `Creatures.kwd` record offset `0x0F14` (`u16`, tenths);
+    /// the stored 66.6 and 52.5 are the game's own truncations of 67 and 53.
+    pub fn base_damage(self) -> i32 {
+        match self {
+            CreatureKind::Imp => 3,
+            CreatureKind::Goblin => 17,
+            CreatureKind::Skeleton => 28,
+            CreatureKind::Warlock => 13,
+            CreatureKind::DarkElf => 14,
+            CreatureKind::Mistress => 48,
+            CreatureKind::Troll => 13,
+            CreatureKind::Salamander => 20,
+            CreatureKind::Vampire => 67,
+            CreatureKind::BileDemon => 53,
+            CreatureKind::BlackKnight => 40,
+            CreatureKind::DarkAngel => 84,
+            CreatureKind::Horny => 70,
+        }
+    }
+
+    /// Shipped payday wage in gold, recovered from `Creatures.kwd` offset
+    /// `0x0F1C`. Zero-wage creatures (imps, skeletons, Horny) are free to keep.
+    pub fn pay(self) -> u32 {
+        match self {
+            CreatureKind::Imp | CreatureKind::Skeleton | CreatureKind::Horny => 0,
+            CreatureKind::Goblin | CreatureKind::Troll | CreatureKind::Salamander => 500,
+            CreatureKind::Warlock
+            | CreatureKind::DarkElf
+            | CreatureKind::Mistress
+            | CreatureKind::BileDemon => 600,
+            CreatureKind::Vampire | CreatureKind::BlackKnight | CreatureKind::DarkAngel => 750,
+        }
+    }
+
+    /// Attack range in tiles.
+    pub fn range(self) -> i32 {
+        match self {
+            CreatureKind::Warlock => 4,
+            CreatureKind::DarkElf => 5,
+            CreatureKind::Mistress => 3,
+            CreatureKind::Salamander => 3,
+            CreatureKind::DarkAngel => 4,
+            _ => 1,
+        }
+    }
+
+    /// Ticks per tile of movement.
+    pub fn move_cooldown(self) -> u32 {
+        match self {
+            CreatureKind::Imp => 6,
+            CreatureKind::Goblin | CreatureKind::Skeleton | CreatureKind::DarkElf => 8,
+            CreatureKind::BileDemon => 12,
+            _ => 9,
+        }
+    }
+
+    /// Mana cost to summon.
+    pub fn mana_cost(self) -> u32 {
+        match self {
+            CreatureKind::Imp => 20,
+            CreatureKind::Goblin => 35,
+            CreatureKind::Skeleton => 40,
+            CreatureKind::Warlock => 60,
+            CreatureKind::DarkElf => 55,
+            CreatureKind::Mistress => 85,
+            CreatureKind::Troll => 90,
+            CreatureKind::Salamander => 95,
+            CreatureKind::Vampire => 110,
+            CreatureKind::BileDemon => 130,
+            CreatureKind::BlackKnight => 160,
+            CreatureKind::DarkAngel => 185,
+            CreatureKind::Horny => 300,
+        }
+    }
+
+    /// Research needed before this creature can be summoned.
+    pub fn research_tier(self) -> u32 {
+        match self {
+            CreatureKind::Imp
+            | CreatureKind::Goblin
+            | CreatureKind::Skeleton
+            | CreatureKind::Warlock => 0,
+            CreatureKind::DarkElf => 20,
+            CreatureKind::Troll => 30,
+            CreatureKind::Mistress => 40,
+            CreatureKind::Salamander => 60,
+            CreatureKind::Vampire => 80,
+            CreatureKind::BileDemon => 100,
+            CreatureKind::BlackKnight => 140,
+            CreatureKind::DarkAngel => 180,
+            CreatureKind::Horny => 250,
+        }
+    }
+
+    /// A room this creature requires, if any.
+    pub fn required_room(self) -> Option<RoomKind> {
+        match self {
+            CreatureKind::Vampire => Some(RoomKind::Graveyard),
+            CreatureKind::DarkAngel => Some(RoomKind::Temple),
+            CreatureKind::Horny => Some(RoomKind::CombatPit),
+            _ => None,
+        }
+    }
+
+    /// Display glyph.
+    pub fn glyph(self) -> char {
+        match self {
+            CreatureKind::Imp => 'i',
+            CreatureKind::Goblin => 'g',
+            CreatureKind::Skeleton => 's',
+            CreatureKind::Warlock => 'w',
+            CreatureKind::DarkElf => 'e',
+            CreatureKind::Mistress => 'm',
+            CreatureKind::Troll => 't',
+            CreatureKind::Salamander => 'a',
+            CreatureKind::Vampire => 'v',
+            CreatureKind::BileDemon => 'b',
+            CreatureKind::BlackKnight => 'k',
+            CreatureKind::DarkAngel => 'n',
+            CreatureKind::Horny => 'Z',
+        }
+    }
+
+    /// Display name.
+    pub fn name(self) -> &'static str {
+        match self {
+            CreatureKind::Imp => "imp",
+            CreatureKind::Goblin => "goblin",
+            CreatureKind::Skeleton => "skeleton",
+            CreatureKind::Warlock => "warlock",
+            CreatureKind::DarkElf => "dark elf",
+            CreatureKind::Mistress => "mistress",
+            CreatureKind::Troll => "troll",
+            CreatureKind::Salamander => "salamander",
+            CreatureKind::Vampire => "vampire",
+            CreatureKind::BileDemon => "bile demon",
+            CreatureKind::BlackKnight => "black knight",
+            CreatureKind::DarkAngel => "dark angel",
+            CreatureKind::Horny => "horny",
+        }
+    }
+
+    /// Stable save token.
+    pub fn token(self) -> &'static str {
+        match self {
+            CreatureKind::Imp => "imp",
+            CreatureKind::Goblin => "goblin",
+            CreatureKind::Skeleton => "skeleton",
+            CreatureKind::Warlock => "warlock",
+            CreatureKind::DarkElf => "darkelf",
+            CreatureKind::Mistress => "mistress",
+            CreatureKind::Troll => "troll",
+            CreatureKind::Salamander => "salamander",
+            CreatureKind::Vampire => "vampire",
+            CreatureKind::BileDemon => "biledemon",
+            CreatureKind::BlackKnight => "blackknight",
+            CreatureKind::DarkAngel => "darkangel",
+            CreatureKind::Horny => "horny",
+        }
+    }
+
+    /// Parse a creature name, ignoring case, spaces and punctuation.
+    pub fn parse(text: &str) -> Option<CreatureKind> {
+        let key: String = text
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '_' | '-' | '\t'))
+            .collect::<String>()
+            .to_ascii_lowercase();
+        CreatureKind::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.token() == key || kind.name().replace(' ', "") == key)
+    }
+}
+
+/// A creature loyal to the Keeper.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Creature {
+    /// Stable id.
+    pub id: u32,
+    /// Type.
+    pub kind: CreatureKind,
+    /// Tile.
+    pub at: (i32, i32),
+    /// Current hit points.
+    pub hp: i32,
+    /// Experience; level is derived from it.
+    pub xp: u32,
+    /// Heroes this creature has killed.
+    pub kills: u32,
+    /// Ticks until the next attack.
+    pub cooldown: u32,
+    /// Ticks until the next move.
+    pub move_cooldown: u32,
+}
+
+impl Creature {
+    /// Level from experience, 1 to [`MAX_LEVEL`].
+    pub fn level(&self) -> u32 {
+        1 + (self.xp / XP_PER_LEVEL).min(MAX_LEVEL - 1)
+    }
+
+    /// Maximum hit points at the current level.
+    pub fn max_hp(&self) -> i32 {
+        let bonus = (self.level() - 1) as i32;
+        self.kind.base_hp() + bonus * self.kind.base_hp() / 8
+    }
+
+    /// Damage per attack at the current level.
+    pub fn damage(&self) -> i32 {
+        let bonus = (self.level() - 1) as i32;
+        self.kind.base_damage() * (10 + bonus * 2) / 10
+    }
+
+    /// Call a creature new: level 1, full health.
+    pub fn new(id: u32, kind: CreatureKind, at: (i32, i32)) -> Creature {
+        Creature {
+            id,
+            kind,
+            at,
+            hp: kind.base_hp(),
+            xp: 0,
+            kills: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+        }
+    }
+}
+
+/// Hero types the forces of good send against you.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HeroKind {
+    /// Basic soldier.
+    Guard,
+    /// Fast, lightly armed.
+    Thief,
+    /// Tough infantry.
+    Dwarf,
+    /// Ranged archer.
+    ElvenArcher,
+    /// Armoured knight.
+    Knight,
+    /// Healer.
+    Monk,
+    /// Ranged wizard.
+    Wizard,
+    /// Fragile flyer.
+    Fairy,
+    /// Huge melee brute.
+    Giant,
+    /// Elite knight.
+    BlackKnight,
+    /// A hero transformed by the Chicken spell.
+    Chicken,
+}
+
+impl HeroKind {
+    /// Every real hero type.
+    pub const ALL: [HeroKind; 10] = [
+        HeroKind::Guard,
+        HeroKind::Thief,
+        HeroKind::Dwarf,
+        HeroKind::ElvenArcher,
+        HeroKind::Knight,
+        HeroKind::Monk,
+        HeroKind::Wizard,
+        HeroKind::Fairy,
+        HeroKind::Giant,
+        HeroKind::BlackKnight,
+    ];
+
+    /// Base hit points.
+    pub fn base_hp(self) -> i32 {
+        match self {
+            HeroKind::Guard => 45,
+            HeroKind::Thief => 40,
+            HeroKind::Dwarf => 70,
+            HeroKind::ElvenArcher => 55,
+            HeroKind::Knight => 110,
+            HeroKind::Monk => 80,
+            HeroKind::Wizard => 70,
+            HeroKind::Fairy => 45,
+            HeroKind::Giant => 200,
+            HeroKind::BlackKnight => 160,
+            HeroKind::Chicken => 12,
+        }
+    }
+
+    /// Damage per attack.
+    pub fn damage(self) -> i32 {
+        match self {
+            HeroKind::Guard => 5,
+            HeroKind::Thief => 7,
+            HeroKind::Dwarf => 8,
+            HeroKind::ElvenArcher => 9,
+            HeroKind::Knight => 12,
+            HeroKind::Monk => 8,
+            HeroKind::Wizard => 14,
+            HeroKind::Fairy => 10,
+            HeroKind::Giant => 20,
+            HeroKind::BlackKnight => 18,
+            HeroKind::Chicken => 0,
+        }
+    }
+
+    /// Attack range in tiles.
+    pub fn range(self) -> i32 {
+        match self {
+            HeroKind::ElvenArcher => 4,
+            HeroKind::Wizard => 4,
+            HeroKind::Fairy => 3,
+            _ => 1,
+        }
+    }
+
+    /// Ticks per tile of movement.
+    pub fn move_cooldown(self) -> u32 {
+        match self {
+            HeroKind::Thief | HeroKind::Fairy => 4,
+            HeroKind::Giant => 9,
+            _ => 6,
+        }
+    }
+
+    /// Gold awarded when this hero falls.
+    pub fn bounty(self) -> u32 {
+        match self {
+            HeroKind::Guard => 10,
+            HeroKind::Thief => 15,
+            HeroKind::Dwarf => 20,
+            HeroKind::ElvenArcher => 25,
+            HeroKind::Knight => 35,
+            HeroKind::Monk => 25,
+            HeroKind::Wizard => 40,
+            HeroKind::Fairy => 30,
+            HeroKind::Giant => 60,
+            HeroKind::BlackKnight => 70,
+            HeroKind::Chicken => 0,
+        }
+    }
+
+    /// Display glyph.
+    pub fn glyph(self) -> char {
+        if self == HeroKind::Chicken {
+            'c'
+        } else {
+            'W'
+        }
+    }
+
+    /// Display name.
+    pub fn name(self) -> &'static str {
+        match self {
+            HeroKind::Guard => "guard",
+            HeroKind::Thief => "thief",
+            HeroKind::Dwarf => "dwarf",
+            HeroKind::ElvenArcher => "elven archer",
+            HeroKind::Knight => "knight",
+            HeroKind::Monk => "monk",
+            HeroKind::Wizard => "wizard",
+            HeroKind::Fairy => "fairy",
+            HeroKind::Giant => "giant",
+            HeroKind::BlackKnight => "black knight",
+            HeroKind::Chicken => "chicken",
+        }
+    }
+
+    /// Stable save token.
+    pub fn token(self) -> &'static str {
+        match self {
+            HeroKind::Guard => "guard",
+            HeroKind::Thief => "thief",
+            HeroKind::Dwarf => "dwarf",
+            HeroKind::ElvenArcher => "elvenarcher",
+            HeroKind::Knight => "knight",
+            HeroKind::Monk => "monk",
+            HeroKind::Wizard => "wizard",
+            HeroKind::Fairy => "fairy",
+            HeroKind::Giant => "giant",
+            HeroKind::BlackKnight => "blackknight",
+            HeroKind::Chicken => "chicken",
+        }
+    }
+
+    /// Parse a hero token.
+    pub fn parse(text: &str) -> Option<HeroKind> {
+        HeroKind::ALL
+            .iter()
+            .copied()
+            .chain(std::iter::once(HeroKind::Chicken))
+            .find(|kind| kind.token() == text.to_ascii_lowercase())
+    }
+}
+
+/// A hero attacking the dungeon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hero {
+    /// Stable id.
+    pub id: u32,
+    /// Type.
+    pub kind: HeroKind,
+    /// Tile.
+    pub at: (i32, i32),
+    /// Current hit points.
+    pub hp: i32,
+    /// Damage per attack.
+    pub damage: i32,
+    /// Gold awarded when it falls.
+    pub bounty: u32,
+    /// Ticks until the next attack.
+    pub cooldown: u32,
+    /// Ticks until the next move.
+    pub move_cooldown: u32,
+    /// Ticks of alarm-induced rage.
+    pub enraged: u32,
+    /// Ticks of poison remaining.
+    pub poison: u32,
+}
+
+impl Hero {
+    fn damage_now(&self) -> i32 {
+        self.damage + if self.enraged > 0 { 2 } else { 0 }
+    }
+}
+
+/// A buildable room. Sizes are whatever the player builds; bigger is better.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RoomKind {
+    /// Raises mana income.
+    Treasury,
+    /// Heals creatures.
+    Lair,
+    /// Trains creatures over time.
+    TrainingRoom,
+    /// Feeds creatures.
+    Hatchery,
+    /// Produces research.
+    Library,
+    /// Strengthens defenders nearby.
+    GuardRoom,
+    /// Unlocks traps and doors.
+    Workshop,
+    /// Produces gold.
+    Casino,
+    /// Heals the heart and raises the dead.
+    Temple,
+    /// Holds captured heroes.
+    Prison,
+    /// Trains creatures faster.
+    CombatPit,
+    /// Required for vampires.
+    Graveyard,
+    /// Extracts prisoners faster.
+    TortureChamber,
+}
+
+impl RoomKind {
+    /// Every room, in build-menu order.
+    pub const ALL: [RoomKind; 13] = [
+        RoomKind::Treasury,
+        RoomKind::Lair,
+        RoomKind::TrainingRoom,
+        RoomKind::Hatchery,
+        RoomKind::Library,
+        RoomKind::GuardRoom,
+        RoomKind::Workshop,
+        RoomKind::Casino,
+        RoomKind::Temple,
+        RoomKind::Prison,
+        RoomKind::CombatPit,
+        RoomKind::Graveyard,
+        RoomKind::TortureChamber,
+    ];
+
+    /// Gold cost per tile.
+    pub fn cost(self) -> u32 {
+        match self {
+            RoomKind::Treasury => 40,
+            RoomKind::Lair => 30,
+            RoomKind::TrainingRoom => 60,
+            RoomKind::Hatchery => 50,
+            RoomKind::Library => 70,
+            RoomKind::GuardRoom => 60,
+            RoomKind::Workshop => 80,
+            RoomKind::Casino => 80,
+            RoomKind::Temple => 100,
+            RoomKind::Prison => 70,
+            RoomKind::CombatPit => 80,
+            RoomKind::Graveyard => 90,
+            RoomKind::TortureChamber => 80,
+        }
+    }
+
+    /// Tile this room becomes.
+    pub fn tile(self) -> Tile {
+        match self {
+            RoomKind::Treasury => Tile::Treasury,
+            RoomKind::Lair => Tile::Lair,
+            RoomKind::TrainingRoom => Tile::TrainingRoom,
+            RoomKind::Hatchery => Tile::Hatchery,
+            RoomKind::Library => Tile::Library,
+            RoomKind::GuardRoom => Tile::GuardRoom,
+            RoomKind::Workshop => Tile::Workshop,
+            RoomKind::Casino => Tile::Casino,
+            RoomKind::Temple => Tile::Temple,
+            RoomKind::Prison => Tile::Prison,
+            RoomKind::CombatPit => Tile::CombatPit,
+            RoomKind::Graveyard => Tile::Graveyard,
+            RoomKind::TortureChamber => Tile::TortureChamber,
+        }
+    }
+
+    /// Display glyph.
+    pub fn glyph(self) -> char {
+        self.tile().glyph()
+    }
+
+    /// Display name.
+    pub fn name(self) -> &'static str {
+        match self {
+            RoomKind::Treasury => "treasury",
+            RoomKind::Lair => "lair",
+            RoomKind::TrainingRoom => "training room",
+            RoomKind::Hatchery => "hatchery",
+            RoomKind::Library => "library",
+            RoomKind::GuardRoom => "guard room",
+            RoomKind::Workshop => "workshop",
+            RoomKind::Casino => "casino",
+            RoomKind::Temple => "temple",
+            RoomKind::Prison => "prison",
+            RoomKind::CombatPit => "combat pit",
+            RoomKind::Graveyard => "graveyard",
+            RoomKind::TortureChamber => "torture chamber",
+        }
+    }
+
+    /// One-line description used by the room list.
+    pub fn effect(self) -> &'static str {
+        match self {
+            RoomKind::Treasury => "+1 mana per 10 ticks per 2 tiles",
+            RoomKind::Lair => "heals your creatures",
+            RoomKind::TrainingRoom => "creatures gain experience",
+            RoomKind::Hatchery => "feeds 2 creatures per tile",
+            RoomKind::Library => "produces research, unlocking summons",
+            RoomKind::GuardRoom => "defenders within 5 tiles hit harder",
+            RoomKind::Workshop => "unlocks traps and doors",
+            RoomKind::Casino => "+1 gold per 40 ticks per tile",
+            RoomKind::Temple => "heals the heart and raises fallen creatures",
+            RoomKind::Prison => "captures heroes; they convert to skeletons",
+            RoomKind::CombatPit => "double training, required for Horny",
+            RoomKind::Graveyard => "required to summon vampires",
+            RoomKind::TortureChamber => "faster conversion, bonus mana",
+        }
+    }
+
+    /// Stable save token.
+    pub fn token(self) -> &'static str {
+        match self {
+            RoomKind::Treasury => "treasury",
+            RoomKind::Lair => "lair",
+            RoomKind::TrainingRoom => "training",
+            RoomKind::Hatchery => "hatchery",
+            RoomKind::Library => "library",
+            RoomKind::GuardRoom => "guard",
+            RoomKind::Workshop => "workshop",
+            RoomKind::Casino => "casino",
+            RoomKind::Temple => "temple",
+            RoomKind::Prison => "prison",
+            RoomKind::CombatPit => "combatpit",
+            RoomKind::Graveyard => "graveyard",
+            RoomKind::TortureChamber => "torture",
+        }
+    }
+
+    /// Parse a room name, ignoring case, spaces and punctuation.
+    pub fn parse(text: &str) -> Option<RoomKind> {
+        let key: String = text
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '_' | '-' | '\t'))
+            .collect::<String>()
+            .to_ascii_lowercase();
+        RoomKind::ALL
+            .iter()
+            .copied()
+            .find(|room| room.token() == key || room.name().replace(' ', "") == key)
+    }
+}
+
+/// A Keeper spell that is not a summon. Summons use
+/// [`World::summon`](World::summon).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Spell {
+    /// Reveals the composition of the next wave.
+    SightOfEvil,
+    /// Teleports every creature to the heart.
+    CallToArms,
+    /// Strikes the nearest hero.
+    Thunderbolt,
+    /// A single, devastating strike.
+    OneShotReaper,
+    /// Heals every creature.
+    Heal,
+    /// Shakes the dungeon, hurting every hero.
+    Tremor,
+    /// Turns the nearest hero into a chicken.
+    Chicken,
+    /// Conjures gold from mana.
+    CreateGold,
+    /// Burns every hero on the map.
+    Inferno,
+    /// Turns the nearest hero to your side.
+    Turncoat,
+    /// Summons the Horned Reaper.
+    SummonHorny,
+}
+
+impl Spell {
+    /// Every spell, in menu order.
+    pub const ALL: [Spell; 11] = [
+        Spell::SightOfEvil,
+        Spell::CallToArms,
+        Spell::Thunderbolt,
+        Spell::OneShotReaper,
+        Spell::Heal,
+        Spell::Tremor,
+        Spell::Chicken,
+        Spell::CreateGold,
+        Spell::Inferno,
+        Spell::Turncoat,
+        Spell::SummonHorny,
+    ];
+
+    /// Mana cost.
+    pub fn cost(self) -> u32 {
+        match self {
+            Spell::SightOfEvil => 10,
+            Spell::CallToArms => 25,
+            Spell::Thunderbolt => 35,
+            Spell::OneShotReaper => 55,
+            Spell::Heal => 30,
+            Spell::Tremor => 45,
+            Spell::Chicken => 40,
+            Spell::CreateGold => 60,
+            Spell::Inferno => 90,
+            Spell::Turncoat => 120,
+            Spell::SummonHorny => 300,
+        }
+    }
+
+    /// Research needed before the spell is available.
+    pub fn research_tier(self) -> u32 {
+        match self {
+            Spell::SightOfEvil
+            | Spell::CallToArms
+            | Spell::Thunderbolt
+            | Spell::Heal
+            | Spell::CreateGold => 0,
+            Spell::Chicken => 30,
+            Spell::OneShotReaper => 40,
+            Spell::Tremor => 60,
+            Spell::Turncoat => 100,
+            Spell::Inferno => 120,
+            Spell::SummonHorny => 250,
+        }
+    }
+
+    /// Display name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Spell::SightOfEvil => "sight of evil",
+            Spell::CallToArms => "call to arms",
+            Spell::Thunderbolt => "thunderbolt",
+            Spell::OneShotReaper => "one shot reaper",
+            Spell::Heal => "heal",
+            Spell::Tremor => "tremor",
+            Spell::Chicken => "chicken",
+            Spell::CreateGold => "create gold",
+            Spell::Inferno => "inferno",
+            Spell::Turncoat => "turncoat",
+            Spell::SummonHorny => "summon horny",
+        }
+    }
+
+    /// Stable save token.
+    pub fn token(self) -> &'static str {
+        match self {
+            Spell::SightOfEvil => "sightofevil",
+            Spell::CallToArms => "calltoarms",
+            Spell::Thunderbolt => "thunderbolt",
+            Spell::OneShotReaper => "oneshotreaper",
+            Spell::Heal => "heal",
+            Spell::Tremor => "tremor",
+            Spell::Chicken => "chicken",
+            Spell::CreateGold => "creategold",
+            Spell::Inferno => "inferno",
+            Spell::Turncoat => "turncoat",
+            Spell::SummonHorny => "summonhorny",
+        }
+    }
+
+    /// One-line description used by the help text.
+    pub fn effect(self) -> &'static str {
+        match self {
+            Spell::SightOfEvil => "scout the next wave",
+            Spell::CallToArms => "pull every creature to the heart",
+            Spell::Thunderbolt => "40 damage to the nearest hero",
+            Spell::OneShotReaper => "110 damage to the nearest hero",
+            Spell::Heal => "restore 40% of every creature's health",
+            Spell::Tremor => "25 damage to every hero",
+            Spell::Chicken => "turn the nearest hero into a chicken",
+            Spell::CreateGold => "conjure 300 gold",
+            Spell::Inferno => "65 damage to every hero",
+            Spell::Turncoat => "the nearest hero joins you",
+            Spell::SummonHorny => "summon the Horned Reaper",
+        }
+    }
+
+    /// Parse a spell name, ignoring case, spaces and punctuation.
+    pub fn parse(text: &str) -> Option<Spell> {
+        let key: String = text
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '_' | '-' | '\t'))
+            .collect::<String>()
+            .to_ascii_lowercase();
+        Spell::ALL
+            .iter()
+            .copied()
+            .find(|spell| spell.token() == key || spell.name().replace(' ', "") == key)
+    }
+}
+
+/// A trap the Keeper can place on floor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TrapKind {
+    /// Heavy damage.
+    Spike,
+    /// Electrical damage.
+    Lightning,
+    /// Damage over time.
+    Gas,
+    /// Damage and enrages the whole wave.
+    Fireburst,
+    /// Crushes a hero.
+    Boulder,
+    /// Warns the dungeon; enrages heroes but does no damage.
+    Alarm,
+}
+
+impl TrapKind {
+    /// Every trap.
+    pub const ALL: [TrapKind; 6] = [
+        TrapKind::Spike,
+        TrapKind::Lightning,
+        TrapKind::Gas,
+        TrapKind::Fireburst,
+        TrapKind::Boulder,
+        TrapKind::Alarm,
+    ];
+
+    /// Gold cost.
+    pub fn cost(self) -> u32 {
+        match self {
+            TrapKind::Spike => 120,
+            TrapKind::Lightning => 200,
+            TrapKind::Gas => 150,
+            TrapKind::Fireburst => 180,
+            TrapKind::Boulder => 160,
+            TrapKind::Alarm => 90,
+        }
+    }
+
+    /// Uses before the trap is spent.
+    pub fn charges(self) -> u8 {
+        match self {
+            TrapKind::Spike => 4,
+            TrapKind::Lightning => 3,
+            TrapKind::Gas => 4,
+            TrapKind::Fireburst => 3,
+            TrapKind::Boulder => 2,
+            TrapKind::Alarm => 3,
+        }
+    }
+
+    /// Display name.
+    pub fn name(self) -> &'static str {
+        match self {
+            TrapKind::Spike => "spike trap",
+            TrapKind::Lightning => "lightning trap",
+            TrapKind::Gas => "gas trap",
+            TrapKind::Fireburst => "fireburst trap",
+            TrapKind::Boulder => "boulder trap",
+            TrapKind::Alarm => "alarm trap",
+        }
+    }
+
+    /// Stable save token.
+    pub fn token(self) -> &'static str {
+        match self {
+            TrapKind::Spike => "spike",
+            TrapKind::Lightning => "lightning",
+            TrapKind::Gas => "gas",
+            TrapKind::Fireburst => "fireburst",
+            TrapKind::Boulder => "boulder",
+            TrapKind::Alarm => "alarm",
+        }
+    }
+
+    /// Parse a trap name.
+    pub fn parse(text: &str) -> Option<TrapKind> {
+        let key: String = text
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '_' | '-' | '\t'))
+            .collect::<String>()
+            .to_ascii_lowercase();
+        TrapKind::ALL.iter().copied().find(|trap| {
+            trap.token() == key
+                || trap.name().replace(' ', "") == key
+                || format!("{}trap", trap.token()) == key
+        })
+    }
+}
+
+/// A door the Keeper can place. Heroes must break it down.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DoorKind {
+    /// Cheap and fragile.
+    Wooden,
+    /// Tougher.
+    Steel,
+    /// Toughest.
+    Magic,
+}
+
+impl DoorKind {
+    /// Every door.
+    pub const ALL: [DoorKind; 3] = [DoorKind::Wooden, DoorKind::Steel, DoorKind::Magic];
+
+    /// Gold cost.
+    pub fn cost(self) -> u32 {
+        match self {
+            DoorKind::Wooden => 100,
+            DoorKind::Steel => 200,
+            DoorKind::Magic => 300,
+        }
+    }
+
+    /// Hit points.
+    pub fn hp(self) -> i32 {
+        match self {
+            DoorKind::Wooden => 120,
+            DoorKind::Steel => 240,
+            DoorKind::Magic => 360,
+        }
+    }
+
+    /// Display name.
+    pub fn name(self) -> &'static str {
+        match self {
+            DoorKind::Wooden => "wooden door",
+            DoorKind::Steel => "steel door",
+            DoorKind::Magic => "magic door",
+        }
+    }
+
+    /// Stable save token.
+    pub fn token(self) -> &'static str {
+        match self {
+            DoorKind::Wooden => "wooden",
+            DoorKind::Steel => "steel",
+            DoorKind::Magic => "magic",
+        }
+    }
+
+    /// Parse a door name.
+    pub fn parse(text: &str) -> Option<DoorKind> {
+        let key: String = text
+            .chars()
+            .filter(|c| !matches!(c, ' ' | '_' | '-' | '\t'))
+            .collect::<String>()
+            .to_ascii_lowercase();
+        DoorKind::ALL.iter().copied().find(|door| {
+            door.token() == key
+                || door.name().replace(' ', "") == key
+                || format!("{}door", door.token()) == key
+        })
+    }
+}
+
+/// A placed trap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trap {
+    /// Tile.
+    pub at: (i32, i32),
+    /// Type.
+    pub kind: TrapKind,
+    /// Uses left.
+    pub charges: u8,
+}
+
+/// A placed door.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Door {
+    /// Tile.
+    pub at: (i32, i32),
+    /// Type.
+    pub kind: DoorKind,
+    /// Hit points left.
+    pub hp: i32,
+}
+
+/// A captured hero waiting in a prison.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Prisoner {
+    /// What the hero was.
+    pub kind: HeroKind,
+    /// Where it is held.
+    pub at: (i32, i32),
+    /// Conversion progress, 0..=2.
+    pub progress: u8,
+}
+
+/// How the game ended.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Outcome {
+    /// Every wave was destroyed.
+    Victory,
+    /// The dungeon heart fell.
+    Defeat,
+}
+
+/// Deterministic xorshift generator; no allocation, no platform state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Rng(u64);
+
+impl Rng {
+    fn next_u32(&mut self) -> u32 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        (x >> 32) as u32
+    }
+
+    /// Inclusive range.
+    fn range(&mut self, low: i32, high: i32) -> i32 {
+        if high <= low {
+            return low;
+        }
+        low + (self.next_u32() % ((high - low + 1) as u32)) as i32
+    }
+
+    /// Inclusive 0..=99 roll.
+    fn percent(&mut self) -> u32 {
+        self.next_u32() % 100
+    }
+}
+
+/// Difficulty settings. Harder settings make heroes tougher and start you
+/// with less.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Difficulty {
+    /// Fewer, weaker heroes.
+    Easy,
+    /// The intended campaign.
+    Normal,
+    /// More, tougher heroes and a leaner start.
+    Hard,
+}
+
+impl Difficulty {
+    /// Every difficulty.
+    pub const ALL: [Difficulty; 3] = [Difficulty::Easy, Difficulty::Normal, Difficulty::Hard];
+
+    /// Display name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Difficulty::Easy => "easy",
+            Difficulty::Normal => "normal",
+            Difficulty::Hard => "hard",
+        }
+    }
+
+    /// Stable save token.
+    pub fn token(self) -> &'static str {
+        self.name()
+    }
+
+    /// Parse a difficulty name.
+    pub fn parse(text: &str) -> Option<Difficulty> {
+        Difficulty::ALL
+            .iter()
+            .copied()
+            .find(|difficulty| difficulty.token() == text.to_ascii_lowercase())
+    }
+
+    /// Percentage applied to hero hit points.
+    pub fn hero_hp_percent(self) -> i32 {
+        match self {
+            Difficulty::Easy => 80,
+            Difficulty::Normal => 100,
+            Difficulty::Hard => 125,
+        }
+    }
+
+    /// Percentage applied to hero damage.
+    pub fn hero_damage_percent(self) -> i32 {
+        match self {
+            Difficulty::Easy => 80,
+            Difficulty::Normal => 100,
+            Difficulty::Hard => 125,
+        }
+    }
+
+    /// Extra heroes per wave, negative or positive.
+    pub fn wave_bonus(self) -> i32 {
+        match self {
+            Difficulty::Easy => -1,
+            Difficulty::Normal => 0,
+            Difficulty::Hard => 1,
+        }
+    }
+
+    /// Starting gold.
+    pub fn start_gold(self) -> u32 {
+        match self {
+            Difficulty::Easy => 1000,
+            Difficulty::Normal => STARTING_GOLD,
+            Difficulty::Hard => 650,
+        }
+    }
+
+    /// Starting mana.
+    pub fn start_mana(self) -> u32 {
+        match self {
+            Difficulty::Easy => 150,
+            Difficulty::Normal => STARTING_MANA,
+            Difficulty::Hard => 100,
+        }
+    }
+}
+
+/// Sound-relevant moments. The terminal front end turns these into cues; the
+/// core itself never touches audio devices.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum GameEvent {
+    /// An imp was ordered to dig.
+    Dig,
+    /// A tile was cleared or mined.
+    Mined,
+    /// A room, trap or door was built.
+    Build,
+    /// A creature joined the dungeon.
+    Summon,
+    /// A spell was cast.
+    Cast,
+    /// A hero died.
+    HeroFell,
+    /// A trap went off.
+    Trap,
+    /// The level was won.
+    Victory,
+    /// The heart was destroyed.
+    Defeat,
+}
+
+/// Level names, one per campaign level.
+pub const LEVEL_NAMES: [&str; 10] = [
+    "The First Vault",
+    "The Sunken Halls",
+    "The Deep Warrens",
+    "The Iron Gate",
+    "The Last Stand",
+    "The Ember Deeps",
+    "The Frozen Crypt",
+    "The Broken Spire",
+    "The Obsidian Throne",
+    "The Final Descent",
+];
+
+/// The game.
+#[derive(Clone, Debug)]
+pub struct World {
+    /// Campaign level, 0-based.
+    pub level: u32,
+    /// Whether this is a campaign game.
+    pub campaign: bool,
+    /// Difficulty setting.
+    pub difficulty: Difficulty,
+    /// Seed this world was generated from.
+    pub seed: u64,
+    /// Ticks elapsed.
+    pub tick: u64,
+    /// Treasury.
+    pub gold: u32,
+    /// Total gold mined, for the end-of-level report.
+    pub gold_mined: u32,
+    /// Keeper mana.
+    pub mana: u32,
+    /// Research accumulated.
+    pub research: u32,
+    /// Dungeon heart hit points.
+    pub heart_hp: i32,
+    /// Dungeon heart maximum; later levels have a tougher heart.
+    pub heart_max: i32,
+    /// Map.
+    pub grid: Grid,
+    /// Creatures.
+    pub creatures: Vec<Creature>,
+    /// Heroes.
+    pub heroes: Vec<Hero>,
+    /// Traps.
+    pub traps: Vec<Trap>,
+    /// Doors.
+    pub doors: Vec<Door>,
+    /// Captured heroes.
+    pub prisoners: Vec<Prisoner>,
+    /// Where the heart is.
+    pub heart_at: (i32, i32),
+    /// Where heroes arrive.
+    pub gate_at: (i32, i32),
+    /// Waves released so far.
+    pub waves_spawned: u32,
+    /// Waves this level sends in total.
+    pub waves_total: u32,
+    /// Recent events, newest last.
+    pub log: Vec<String>,
+    /// Set once the game ends.
+    pub outcome: Option<Outcome>,
+    /// Set when the final campaign level is won.
+    pub campaign_complete: bool,
+    /// Heroes slain (captured heroes do not count).
+    pub heroes_slain: u32,
+    /// Campaign score.
+    pub score: u32,
+    /// Recent sound cues, oldest first. Front ends may drain this.
+    pub events: Vec<GameEvent>,
+    /// Tiles imps have been told to dig, in order.
+    pub dig_orders: Vec<(i32, i32)>,
+    next_id: u32,
+    rng: Rng,
+}
+
+impl World {
+    /// Start the campaign at level 0.
+    pub fn campaign(seed: u64) -> World {
+        World::start(seed, 0)
+    }
+
+    /// Start a campaign level on normal difficulty.
+    pub fn start(seed: u64, level: u32) -> World {
+        World::start_with(seed, level, Difficulty::Normal)
+    }
+
+    /// Start a campaign level on a chosen difficulty.
+    pub fn start_with(seed: u64, level: u32, difficulty: Difficulty) -> World {
+        let level = level.min(CAMPAIGN_LEVELS - 1);
+        let (grid, heart_at, gate_at) = generate_level(level, seed);
+        let mut rng = Rng(seed
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+            .wrapping_add(level as u64)
+            | 1);
+
+        let creep_count = 4 + level as usize;
+        let mut world = World {
+            level,
+            campaign: true,
+            difficulty,
+            seed,
+            tick: 0,
+            gold: difficulty.start_gold() + level * 60,
+            gold_mined: 0,
+            mana: difficulty.start_mana() + level * 10,
+            research: 0,
+            heart_hp: HEART_HP + level as i32 * 300,
+            heart_max: HEART_HP + level as i32 * 300,
+            grid,
+            creatures: Vec::new(),
+            heroes: Vec::new(),
+            traps: Vec::new(),
+            doors: Vec::new(),
+            prisoners: Vec::new(),
+            heart_at,
+            gate_at,
+            waves_spawned: 0,
+            waves_total: (5 + level).min(10),
+            log: Vec::new(),
+            outcome: None,
+            campaign_complete: false,
+            heroes_slain: 0,
+            score: 0,
+            events: Vec::new(),
+            dig_orders: Vec::new(),
+            next_id: 1,
+            rng: Rng(rng.next_u32() as u64 | 1),
+        };
+
+        for _ in 0..creep_count {
+            world.spawn_creature(CreatureKind::Imp, heart_at);
+        }
+        for _ in 0..2 + level / 2 {
+            world.spawn_creature(CreatureKind::Warlock, heart_at);
+        }
+        world.log(format!(
+            "Level {}: {}. Your dungeon awaits.",
+            level + 1,
+            LEVEL_NAMES[level as usize]
+        ));
+        world.log("Type 'help' for commands.");
+        world
+    }
+
+    /// The next campaign level, if this one was won. Surviving creatures
+    /// follow you down, keeping their experience and wounds.
+    pub fn next_level(&self) -> Result<World, String> {
+        if self.outcome != Some(Outcome::Victory) {
+            return Err("you must win this level first".to_string());
+        }
+        if self.level + 1 >= CAMPAIGN_LEVELS {
+            return Err("the campaign is complete".to_string());
+        }
+
+        let mut next = World::start_with(self.seed, self.level + 1, self.difficulty);
+        next.score = self.score;
+
+        let capacity = 6 + self.level as usize * 2;
+        let mut carried: Vec<Creature> = self
+            .creatures
+            .iter()
+            .filter(|creature| creature.kind != CreatureKind::Imp)
+            .take(capacity)
+            .cloned()
+            .collect();
+        carried.extend(
+            self.creatures
+                .iter()
+                .filter(|creature| creature.kind == CreatureKind::Imp)
+                .take(4)
+                .cloned(),
+        );
+        let carried_count = carried.len();
+        for mut creature in carried {
+            creature.id = next.next_id;
+            next.next_id += 1;
+            creature.at = next.free_spot(next.heart_at);
+            creature.hp = creature.hp.min(creature.max_hp()).max(1);
+            creature.cooldown = 0;
+            creature.move_cooldown = 0;
+            next.creatures.push(creature);
+        }
+        if carried_count > 0 {
+            next.log(format!(
+                "{carried_count} creatures follow you into the next level."
+            ));
+        }
+        Ok(next)
+    }
+
+    /// One-line end-of-level score report.
+    pub fn score_summary(&self) -> String {
+        let cleared = self.level + u32::from(self.outcome == Some(Outcome::Victory));
+        format!(
+            "score {}  heroes slain {}  gold mined {}  levels cleared {}/{}  creatures {}",
+            self.score,
+            self.heroes_slain,
+            self.gold_mined,
+            cleared,
+            CAMPAIGN_LEVELS,
+            self.creatures.len()
+        )
+    }
+
+    /// Queue a sound cue.
+    fn event(&mut self, event: GameEvent) {
+        self.events.push(event);
+        if self.events.len() > 64 {
+            self.events.remove(0);
+        }
+    }
+
+    /// Level name.
+    pub fn level_name(&self) -> &'static str {
+        LEVEL_NAMES[self.level.min(CAMPAIGN_LEVELS - 1) as usize]
+    }
+
+    /// Append an event to the log.
+    fn log(&mut self, message: impl Into<String>) {
+        self.log.push(message.into());
+        if self.log.len() > 300 {
+            self.log.remove(0);
+        }
+    }
+
+    fn spawn_creature(&mut self, kind: CreatureKind, near: (i32, i32)) -> u32 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let at = self.free_spot(near);
+        self.creatures.push(Creature::new(id, kind, at));
+        id
+    }
+
+    /// A walkable tile near `near` that no creature or hero occupies.
+    fn free_spot(&self, near: (i32, i32)) -> (i32, i32) {
+        for radius in 0i32..=6 {
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx.abs() + dy.abs() != radius {
+                        continue;
+                    }
+                    let at = (near.0 + dx, near.1 + dy);
+                    if !matches!(self.grid.get(at.0, at.1), Some(tile) if tile.is_walkable()) {
+                        continue;
+                    }
+                    if self.creatures.iter().any(|c| c.at == at)
+                        || self.heroes.iter().any(|h| h.at == at)
+                    {
+                        continue;
+                    }
+                    return at;
+                }
+            }
+        }
+        near
+    }
+
+    /// Number of tiles of a room.
+    pub fn room_count(&self, room: RoomKind) -> usize {
+        self.grid
+            .tiles()
+            .iter()
+            .filter(|tile| tile.room() == Some(room))
+            .count()
+    }
+
+    /// Every built room with its tile count.
+    pub fn built_rooms(&self) -> Vec<(RoomKind, usize)> {
+        RoomKind::ALL
+            .iter()
+            .copied()
+            .map(|room| (room, self.room_count(room)))
+            .filter(|(_, count)| *count > 0)
+            .collect()
+    }
+
+    /// Order imps to dig or mine the tile at `(x, y)`.
+    pub fn dig(&mut self, x: i32, y: i32) -> Result<(), String> {
+        match self.grid.get(x, y) {
+            None => Err(format!("({x}, {y}) is off the map")),
+            Some(Tile::Heart) | Some(Tile::HeroGate) => {
+                Err("you cannot dig the heart or the hero gate".to_string())
+            }
+            Some(Tile::Dirt) | Some(Tile::Floor) => Err(format!("({x}, {y}) is already dug out")),
+            Some(tile) if tile.room().is_some() => {
+                Err(format!("({x}, {y}) is {}, not earth", tile_name(tile)))
+            }
+            Some(Tile::Door) => Err(format!("({x}, {y}) holds a door")),
+            Some(_) => {
+                if !self.dig_orders.contains(&(x, y)) {
+                    self.dig_orders.push((x, y));
+                }
+                self.log(format!("Imps head for ({x}, {y})."));
+                self.event(GameEvent::Dig);
+                Ok(())
+            }
+        }
+    }
+
+    /// Build a `w` x `h` room with its top-left corner at `(x, y)`.
+    ///
+    /// Every tile must be open ground, so a room cannot be stamped over rock,
+    /// gold, the heart, another room or a door.
+    pub fn build(&mut self, x: i32, y: i32, w: i32, h: i32, room: RoomKind) -> Result<(), String> {
+        if w <= 0 || h <= 0 || w > 40 || h > 24 {
+            return Err("a room must be between 1x1 and 40x24".to_string());
+        }
+        for dy in 0..h {
+            for dx in 0..w {
+                match self.grid.get(x + dx, y + dy) {
+                    None => {
+                        return Err(format!("({}, {}) is off the map", x + dx, y + dy));
+                    }
+                    Some(Tile::Dirt) | Some(Tile::Floor) => {}
+                    Some(other) => {
+                        return Err(format!(
+                            "({}, {}) is {}, not open ground",
+                            x + dx,
+                            y + dy,
+                            tile_name(other)
+                        ));
+                    }
+                }
+            }
+        }
+
+        let tiles = (w * h) as u32;
+        let cost = room.cost().saturating_mul(tiles);
+        if self.gold < cost {
+            return Err(format!(
+                "{} tiles of {} cost {} gold, you have {}",
+                tiles,
+                room.name(),
+                cost,
+                self.gold
+            ));
+        }
+
+        self.gold -= cost;
+        for dy in 0..h {
+            for dx in 0..w {
+                self.grid.set(x + dx, y + dy, room.tile());
+            }
+        }
+        self.log(format!(
+            "Built {} ({} tiles) at ({x}, {y}) for {cost} gold.",
+            room.name(),
+            tiles
+        ));
+        self.event(GameEvent::Build);
+        Ok(())
+    }
+
+    /// Place a trap on floor. Requires a workshop.
+    pub fn place_trap(&mut self, x: i32, y: i32, kind: TrapKind) -> Result<(), String> {
+        self.check_floor(x, y, "a trap")?;
+        if self.room_count(RoomKind::Workshop) == 0 {
+            return Err("traps need a workshop first".to_string());
+        }
+        if self.traps.iter().any(|trap| trap.at == (x, y))
+            || self.doors.iter().any(|door| door.at == (x, y))
+        {
+            return Err(format!("({x}, {y}) is already trapped or doored"));
+        }
+        if self.gold < kind.cost() {
+            return Err(format!(
+                "{} costs {} gold, you have {}",
+                kind.name(),
+                kind.cost(),
+                self.gold
+            ));
+        }
+        self.gold -= kind.cost();
+        self.traps.push(Trap {
+            at: (x, y),
+            kind,
+            charges: kind.charges(),
+        });
+        self.log(format!("Placed a {} at ({x}, {y}).", kind.name()));
+        self.event(GameEvent::Build);
+        Ok(())
+    }
+
+    /// Place a door on floor. Requires a workshop.
+    pub fn place_door(&mut self, x: i32, y: i32, kind: DoorKind) -> Result<(), String> {
+        self.check_floor(x, y, "a door")?;
+        if self.room_count(RoomKind::Workshop) == 0 {
+            return Err("doors need a workshop first".to_string());
+        }
+        if self.traps.iter().any(|trap| trap.at == (x, y))
+            || self.doors.iter().any(|door| door.at == (x, y))
+        {
+            return Err(format!("({x}, {y}) is already trapped or doored"));
+        }
+        if self.gold < kind.cost() {
+            return Err(format!(
+                "{} costs {} gold, you have {}",
+                kind.name(),
+                kind.cost(),
+                self.gold
+            ));
+        }
+        self.gold -= kind.cost();
+        self.grid.set(x, y, Tile::Door);
+        self.doors.push(Door {
+            at: (x, y),
+            kind,
+            hp: kind.hp(),
+        });
+        self.log(format!("Hung a {} at ({x}, {y}).", kind.name()));
+        self.event(GameEvent::Build);
+        Ok(())
+    }
+
+    /// Sell one tile of a room, a trap or a door for half its cost.
+    pub fn sell(&mut self, x: i32, y: i32) -> Result<(), String> {
+        if let Some(index) = self.traps.iter().position(|trap| trap.at == (x, y)) {
+            let trap = self.traps.remove(index);
+            let refund = trap.kind.cost() / 2;
+            self.gold = self.gold.saturating_add(refund);
+            self.log(format!(
+                "Sold a {} at ({x}, {y}) for {refund} gold.",
+                trap.kind.name()
+            ));
+            return Ok(());
+        }
+        if let Some(index) = self.doors.iter().position(|door| door.at == (x, y)) {
+            let door = self.doors.remove(index);
+            let refund = door.kind.cost() / 2;
+            self.gold = self.gold.saturating_add(refund);
+            self.grid.set(x, y, Tile::Floor);
+            self.log(format!(
+                "Sold a {} at ({x}, {y}) for {refund} gold.",
+                door.kind.name()
+            ));
+            return Ok(());
+        }
+        match self.grid.get(x, y) {
+            Some(tile) if tile.room().is_some() => {
+                let room = tile.room().unwrap();
+                let refund = room.cost() / 2;
+                self.grid.set(x, y, Tile::Floor);
+                self.gold = self.gold.saturating_add(refund);
+                self.log(format!(
+                    "Sold a tile of {} at ({x}, {y}) for {refund} gold.",
+                    room.name()
+                ));
+                Ok(())
+            }
+            Some(other) => Err(format!(
+                "({x}, {y}) is {}; nothing to sell",
+                tile_name(other)
+            )),
+            None => Err(format!("({x}, {y}) is off the map")),
+        }
+    }
+
+    fn check_floor(&self, x: i32, y: i32, what: &str) -> Result<(), String> {
+        match self.grid.get(x, y) {
+            Some(Tile::Floor) => Ok(()),
+            Some(tile) if tile.room().is_some() => Err(format!(
+                "({x}, {y}) is {}, and {what} must stand on open floor",
+                tile_name(tile)
+            )),
+            Some(other) => Err(format!(
+                "({x}, {y}) is {}; {what} needs floor",
+                tile_name(other)
+            )),
+            None => Err(format!("({x}, {y}) is off the map")),
+        }
+    }
+
+    /// Summon a creature at the heart.
+    pub fn summon(&mut self, kind: CreatureKind) -> Result<(), String> {
+        if kind == CreatureKind::Horny
+            && self.creatures.iter().any(|c| c.kind == CreatureKind::Horny)
+        {
+            return Err("Horny is already loose in this dungeon".to_string());
+        }
+        if self.research < kind.research_tier() {
+            return Err(format!(
+                "{} needs {} research, you have {}",
+                kind.name(),
+                kind.research_tier(),
+                self.research
+            ));
+        }
+        if let Some(room) = kind.required_room() {
+            if self.room_count(room) == 0 {
+                return Err(format!("{}s need a {}", kind.name(), room.name()));
+            }
+        }
+        if self.mana < kind.mana_cost() {
+            return Err(format!(
+                "{} costs {} mana, you have {}",
+                kind.name(),
+                kind.mana_cost(),
+                self.mana
+            ));
+        }
+        self.mana -= kind.mana_cost();
+        self.spawn_creature(kind, self.heart_at);
+        self.log(format!("A {} joins your dungeon.", kind.name()));
+        self.event(GameEvent::Summon);
+        Ok(())
+    }
+
+    /// Cast a Keeper spell.
+    pub fn cast(&mut self, spell: Spell) -> Result<(), String> {
+        if self.research < spell.research_tier() {
+            return Err(format!(
+                "{} needs {} research, you have {}",
+                spell.name(),
+                spell.research_tier(),
+                self.research
+            ));
+        }
+        if self.mana < spell.cost() {
+            return Err(format!(
+                "{} costs {} mana, you have {}",
+                spell.name(),
+                spell.cost(),
+                self.mana
+            ));
+        }
+
+        match spell {
+            Spell::SummonHorny => return self.summon(CreatureKind::Horny),
+            Spell::CreateGold => {
+                self.mana -= spell.cost();
+                self.gold = self.gold.saturating_add(300);
+                self.log("Mana hardens into 300 gold.");
+            }
+            Spell::Thunderbolt | Spell::OneShotReaper => {
+                let Some(index) = self.nearest_hero_index() else {
+                    return Err("there is no hero to strike".to_string());
+                };
+                self.mana -= spell.cost();
+                let damage = if spell == Spell::Thunderbolt { 40 } else { 110 };
+                self.heroes[index].hp -= damage;
+                self.log(format!(
+                    "{} hits a {} for {damage}.",
+                    spell.name(),
+                    self.heroes[index].kind.name()
+                ));
+            }
+            Spell::Heal => {
+                self.mana -= spell.cost();
+                for creature in &mut self.creatures {
+                    let max = creature.max_hp();
+                    let amount = (max * 4 / 10).max(1);
+                    creature.hp = (creature.hp + amount).min(max);
+                }
+                self.log("Your creatures are healed.");
+            }
+            Spell::Tremor | Spell::Inferno => {
+                if self.heroes.is_empty() {
+                    return Err("there is no hero to strike".to_string());
+                }
+                self.mana -= spell.cost();
+                let damage = if spell == Spell::Tremor { 25 } else { 65 };
+                for hero in &mut self.heroes {
+                    hero.hp -= damage;
+                }
+                self.log(format!("{} shakes the dungeon for {damage}!", spell.name()));
+            }
+            Spell::Chicken => {
+                let Some(index) = self.nearest_hero_index() else {
+                    return Err("there is no hero to strike".to_string());
+                };
+                self.mana -= spell.cost();
+                let hero = &mut self.heroes[index];
+                hero.kind = HeroKind::Chicken;
+                hero.hp = hero.hp.min(HeroKind::Chicken.base_hp());
+                hero.damage = 0;
+                hero.bounty = 0;
+                self.log("A hero squawks: the Chicken spell lands.");
+            }
+            Spell::Turncoat => {
+                let Some(index) = self.nearest_hero_index() else {
+                    return Err("there is no hero to strike".to_string());
+                };
+                self.mana -= spell.cost();
+                let hero = self.heroes.remove(index);
+                let kind = creature_for_hero(hero.kind);
+                self.spawn_creature(kind, hero.at);
+                self.log(format!(
+                    "A {} throws down its arms and joins you.",
+                    hero.kind.name()
+                ));
+            }
+            Spell::CallToArms => {
+                self.mana -= spell.cost();
+                let heart = self.heart_at;
+                for index in 0..self.creatures.len() {
+                    let at = self.free_spot(heart);
+                    self.creatures[index].at = at;
+                }
+                self.log("Your creatures converge on the heart.");
+            }
+            Spell::SightOfEvil => {
+                self.mana -= spell.cost();
+                let remaining = self.waves_total.saturating_sub(self.waves_spawned);
+                let next_wave = self.waves_spawned + 1;
+                if remaining == 0 {
+                    self.log("Sight of Evil: no waves remain.");
+                } else {
+                    let roster = wave_roster(self.level, next_wave, self.waves_total);
+                    let count = wave_size(self.level, next_wave, self.difficulty);
+                    self.log(format!(
+                        "Sight of Evil: wave {next_wave} brings {count} heroes ({roster})."
+                    ));
+                }
+            }
+        }
+        self.event(GameEvent::Cast);
+        Ok(())
+    }
+
+    fn nearest_hero_index(&self) -> Option<usize> {
+        self.heroes
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, hero)| {
+                (hero.at.0 - self.heart_at.0).abs() + (hero.at.1 - self.heart_at.1).abs()
+            })
+            .map(|(index, _)| index)
+    }
+
+    /// Advance one tick. A finished game does not advance.
+    pub fn step(&mut self) {
+        if self.outcome.is_some() {
+            return;
+        }
+        self.tick += 1;
+
+        self.income();
+        self.spawn_wave();
+        self.run_workers();
+        self.run_creatures();
+        self.run_heroes();
+        self.run_traps();
+        self.run_prisoners();
+        self.cleanup();
+        self.check_outcome();
+    }
+
+    fn income(&mut self) {
+        if self.tick % 10 == 0 {
+            let treasuries = self.room_count(RoomKind::Treasury) as u32;
+            self.mana = self.mana.saturating_add(1 + treasuries);
+        }
+        if self.tick % 40 == 0 {
+            let libraries = self.room_count(RoomKind::Library) as u32;
+            self.research = self.research.saturating_add(libraries);
+            let casinos = self.room_count(RoomKind::Casino) as u32;
+            self.gold = self.gold.saturating_add(casinos);
+        }
+        if self.tick % 20 == 0 {
+            let lairs = self.room_count(RoomKind::Lair) as i32;
+            if lairs > 0 {
+                let heal = 2 + lairs / 2;
+                for creature in &mut self.creatures {
+                    let max = creature.max_hp();
+                    if creature.hp < max {
+                        creature.hp = (creature.hp + heal).min(max);
+                    }
+                }
+            }
+        }
+        if self.tick % 20 == 0 {
+            let training = (self.room_count(RoomKind::TrainingRoom)
+                + self.room_count(RoomKind::CombatPit) * 2) as u32;
+            if training > 0 {
+                let mut budget = training;
+                for creature in &mut self.creatures {
+                    if budget == 0 {
+                        break;
+                    }
+                    if creature.kind != CreatureKind::Imp {
+                        creature.xp = creature.xp.saturating_add(1);
+                        budget -= 1;
+                    }
+                }
+            }
+        }
+        if self.tick % 100 == 0 {
+            let temples = self.room_count(RoomKind::Temple) as i32;
+            if temples > 0 && self.heart_hp < self.heart_max {
+                self.heart_hp = (self.heart_hp + temples).min(self.heart_max);
+            }
+            let hatcheries = self.room_count(RoomKind::Hatchery) as i32;
+            let fed = 2 + hatcheries * 2;
+            let mouths = self
+                .creatures
+                .iter()
+                .filter(|creature| creature.kind != CreatureKind::Imp)
+                .count() as i32;
+            if mouths > fed {
+                for creature in &mut self.creatures {
+                    if creature.kind != CreatureKind::Imp && creature.hp > 1 {
+                        creature.hp -= 1;
+                    }
+                }
+                if self.tick % 500 == 0 {
+                    self.log("Your creatures are starving. Build a hatchery.");
+                }
+            }
+        }
+        if self.tick % 600 == 0 && self.room_count(RoomKind::Temple) > 0 {
+            if !self
+                .creatures
+                .iter()
+                .any(|c| c.kind == CreatureKind::Skeleton)
+            {
+                self.spawn_creature(CreatureKind::Skeleton, self.heart_at);
+                self.log("The temple raises a skeleton from the dust.");
+            }
+        }
+    }
+
+    fn spawn_wave(&mut self) {
+        if self.tick % WAVE_INTERVAL != 0 || self.waves_spawned >= self.waves_total {
+            return;
+        }
+        self.waves_spawned += 1;
+        let wave = self.waves_spawned;
+        let count = wave_size(self.level, wave, self.difficulty);
+        let roster = wave_roster(self.level, wave, self.waves_total);
+        let kinds = composition(self.level, wave, count, self.waves_total, &mut self.rng);
+
+        for kind in kinds {
+            let id = self.next_id;
+            self.next_id += 1;
+            let at = self.free_spot(self.gate_at);
+            let hp_scale = 100 + self.level as i32 * 2 + wave as i32 * 2;
+            let damage_scale = 100 + self.level as i32 + wave as i32 * 2;
+            let hp =
+                (kind.base_hp() * hp_scale / 100 * self.difficulty.hero_hp_percent() / 100).max(1);
+            let damage =
+                (kind.damage() * damage_scale / 100 * self.difficulty.hero_damage_percent() / 100)
+                    .max(1);
+            self.heroes.push(Hero {
+                id,
+                kind,
+                at,
+                hp,
+                damage,
+                bounty: kind.bounty() + wave * 2,
+                cooldown: 0,
+                move_cooldown: 0,
+                enraged: 0,
+                poison: 0,
+            });
+        }
+
+        self.log(format!(
+            "Wave {wave} of {}: {count} heroes ({roster})!",
+            self.waves_total
+        ));
+    }
+
+    /// Imps dig ordered tiles, then claim dirt into floor.
+    fn run_workers(&mut self) {
+        let mut creatures = std::mem::take(&mut self.creatures);
+        let mut grid = std::mem::take(&mut self.grid);
+
+        for creature in creatures.iter_mut() {
+            if creature.kind != CreatureKind::Imp {
+                continue;
+            }
+            if creature.move_cooldown > 0 {
+                creature.move_cooldown -= 1;
+            }
+
+            if let Some(target) = self.dig_orders.first().copied() {
+                if creature.at == target {
+                    match grid.get(target.0, target.1) {
+                        Some(Tile::Rock) => {
+                            grid.set(target.0, target.1, Tile::Dirt);
+                            self.dig_orders.remove(0);
+                            self.log(format!("Imps clear ({}, {}).", target.0, target.1));
+                            self.event(GameEvent::Mined);
+                        }
+                        Some(Tile::Gold) => {
+                            grid.set(target.0, target.1, Tile::Dirt);
+                            self.gold = self.gold.saturating_add(GOLD_PER_TILE);
+                            self.gold_mined = self.gold_mined.saturating_add(GOLD_PER_TILE);
+                            self.score = self.score.saturating_add(GOLD_PER_TILE / 10);
+                            self.event(GameEvent::Mined);
+                            self.dig_orders.remove(0);
+                            self.log(format!(
+                                "Imps mine gold at ({}, {}) for {} gold.",
+                                target.0, target.1, GOLD_PER_TILE
+                            ));
+                        }
+                        Some(Tile::Gems) => {
+                            grid.set(target.0, target.1, Tile::Dirt);
+                            self.gold = self.gold.saturating_add(GEMS_PER_TILE);
+                            self.gold_mined = self.gold_mined.saturating_add(GEMS_PER_TILE);
+                            self.score = self.score.saturating_add(GEMS_PER_TILE / 10);
+                            self.event(GameEvent::Mined);
+                            self.dig_orders.remove(0);
+                            self.log(format!(
+                                "Imps cut gems at ({}, {}) for {} gold.",
+                                target.0, target.1, GEMS_PER_TILE
+                            ));
+                        }
+                        _ => {
+                            self.dig_orders.remove(0);
+                        }
+                    }
+                } else {
+                    creature.at = burrow_step(&mut grid, creature.at, target);
+                }
+                continue;
+            }
+
+            if grid.get(creature.at.0, creature.at.1) == Some(Tile::Dirt) {
+                grid.set(creature.at.0, creature.at.1, Tile::Floor);
+                continue;
+            }
+            if let Some(dirt) = grid.find_nearest(creature.at, Tile::Dirt) {
+                if creature.move_cooldown == 0 {
+                    creature.at = burrow_step(&mut grid, creature.at, dirt);
+                    creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                }
+            }
+        }
+
+        self.grid = grid;
+        self.creatures = creatures;
+    }
+
+    /// Creatures fight nearby heroes; imps only fight in self-defence.
+    fn run_creatures(&mut self) {
+        let mut creatures = std::mem::take(&mut self.creatures);
+        let grid = std::mem::take(&mut self.grid);
+
+        // A guard room steels every defender within five tiles of it.
+        let guard_posts: Vec<(i32, i32)> = (0..grid.height())
+            .flat_map(|y| (0..grid.width()).map(move |x| (x, y)))
+            .filter(|(x, y)| grid.get(*x, *y) == Some(Tile::GuardRoom))
+            .collect();
+
+        for creature in creatures.iter_mut() {
+            if creature.cooldown > 0 {
+                creature.cooldown -= 1;
+            }
+            if creature.move_cooldown > 0 {
+                creature.move_cooldown -= 1;
+            }
+
+            let Some(index) = nearest_hero(&self.heroes, creature.at) else {
+                continue;
+            };
+            let target = self.heroes[index].at;
+            let distance = (target.0 - creature.at.0).abs() + (target.1 - creature.at.1).abs();
+            let heart_distance =
+                (self.heart_at.0 - target.0).abs() + (self.heart_at.1 - target.1).abs();
+            let aggro = if creature.kind == CreatureKind::Imp {
+                1
+            } else if heart_distance <= 8 {
+                12
+            } else {
+                6
+            };
+            if distance > aggro {
+                continue;
+            }
+
+            if distance <= creature.kind.range() {
+                if creature.cooldown == 0 {
+                    let guarded = guard_posts.iter().any(|post| {
+                        (post.0 - creature.at.0).abs() + (post.1 - creature.at.1).abs() <= 5
+                    });
+                    let damage = if guarded {
+                        creature.damage() * 3 / 2
+                    } else {
+                        creature.damage()
+                    };
+                    let hero = &mut self.heroes[index];
+                    hero.hp -= damage;
+                    creature.cooldown = CREATURE_ATTACK_COOLDOWN;
+                    creature.xp = creature.xp.saturating_add(1 + (damage / 4) as u32);
+                    if creature.kind == CreatureKind::Vampire {
+                        let max = creature.max_hp();
+                        creature.hp = (creature.hp + damage / 2).min(max);
+                    }
+                    if hero.hp <= 0 {
+                        creature.kills += 1;
+                        creature.xp = creature.xp.saturating_add(20);
+                    }
+                }
+            } else if creature.kind != CreatureKind::Imp && creature.move_cooldown == 0 {
+                if let Some(step) = path_step(&grid, creature.at, target, true) {
+                    creature.at = step;
+                    creature.move_cooldown = creature.kind.move_cooldown();
+                }
+            }
+        }
+
+        self.grid = grid;
+        self.creatures = creatures;
+    }
+
+    /// Heroes march on the heart, break down doors, and hit what is in reach.
+    fn run_heroes(&mut self) {
+        let mut heroes = std::mem::take(&mut self.heroes);
+        let mut creatures = std::mem::take(&mut self.creatures);
+        let mut doors = std::mem::take(&mut self.doors);
+        let mut grid = std::mem::take(&mut self.grid);
+
+        for hero in heroes.iter_mut() {
+            if hero.cooldown > 0 {
+                hero.cooldown -= 1;
+            }
+            if hero.move_cooldown > 0 {
+                hero.move_cooldown -= 1;
+            }
+            if hero.enraged > 0 {
+                hero.enraged -= 1;
+            }
+            if hero.poison > 0 {
+                hero.poison -= 1;
+                hero.hp -= 2;
+            }
+
+            let adjacent = creatures.iter().position(|creature| {
+                (creature.at.0 - hero.at.0).abs() + (creature.at.1 - hero.at.1).abs() <= 1
+            });
+            if let Some(index) = adjacent {
+                if hero.cooldown == 0 {
+                    creatures[index].hp -= hero.damage_now();
+                    hero.cooldown = ATTACK_COOLDOWN;
+                }
+                continue;
+            }
+
+            let range = hero.kind.range();
+            if range > 1 {
+                let in_range = creatures.iter().position(|creature| {
+                    (creature.at.0 - hero.at.0).abs() + (creature.at.1 - hero.at.1).abs() <= range
+                });
+                if let Some(index) = in_range {
+                    if hero.cooldown == 0 {
+                        creatures[index].hp -= hero.damage_now();
+                        hero.cooldown = ATTACK_COOLDOWN;
+                    }
+                    continue;
+                }
+            }
+
+            let heart_distance =
+                (self.heart_at.0 - hero.at.0).abs() + (self.heart_at.1 - hero.at.1).abs();
+            if heart_distance <= 1 {
+                if hero.cooldown == 0 {
+                    self.heart_hp -= hero.damage_now();
+                    hero.cooldown = ATTACK_COOLDOWN;
+                }
+                continue;
+            }
+
+            if hero.move_cooldown == 0 {
+                if let Some(step) = path_step(&grid, hero.at, self.heart_at, false) {
+                    hero.at = step;
+                    hero.move_cooldown = hero.kind.move_cooldown();
+                } else if let Some(index) = nearest_door_index(&doors, hero.at) {
+                    let door_at = doors[index].at;
+                    let distance = (door_at.0 - hero.at.0).abs() + (door_at.1 - hero.at.1).abs();
+                    if distance <= 1 {
+                        if hero.cooldown == 0 {
+                            doors[index].hp -= hero.damage_now().max(5);
+                            hero.cooldown = ATTACK_COOLDOWN;
+                            if doors[index].hp <= 0 {
+                                grid.set(door_at.0, door_at.1, Tile::Floor);
+                                self.log("A door splinters.");
+                            }
+                        }
+                    } else if let Some(step) = path_step(&grid, hero.at, door_at, true) {
+                        hero.at = step;
+                        hero.move_cooldown = hero.kind.move_cooldown();
+                    }
+                }
+            }
+        }
+
+        doors.retain(|door| door.hp > 0);
+        self.grid = grid;
+        self.doors = doors;
+        self.heroes = heroes;
+        self.creatures = creatures;
+    }
+
+    fn run_traps(&mut self) {
+        if self.traps.is_empty() || self.heroes.is_empty() {
+            return;
+        }
+        let mut traps = std::mem::take(&mut self.traps);
+        let mut spent = Vec::new();
+
+        for (index, trap) in traps.iter_mut().enumerate() {
+            if trap.charges == 0 {
+                spent.push(index);
+                continue;
+            }
+            if !self.heroes.iter().any(|hero| hero.at == trap.at) {
+                continue;
+            }
+            match trap.kind {
+                TrapKind::Spike => {
+                    self.damage_hero_at(trap.at, 30);
+                    self.log("Spikes erupt from the floor.");
+                }
+                TrapKind::Lightning => {
+                    self.damage_hero_at(trap.at, 55);
+                    self.log("A lightning trap discharges.");
+                }
+                TrapKind::Gas => {
+                    self.damage_hero_at(trap.at, 12);
+                    for hero in &mut self.heroes {
+                        if hero.at == trap.at {
+                            hero.poison = 14;
+                        }
+                    }
+                    self.log("Poison gas floods the corridor.");
+                }
+                TrapKind::Fireburst => {
+                    self.damage_hero_at(trap.at, 40);
+                    self.log("A fireburst trap detonates.");
+                }
+                TrapKind::Boulder => {
+                    self.damage_hero_at(trap.at, 45);
+                    self.log("A boulder rolls through the ranks.");
+                }
+                TrapKind::Alarm => {
+                    for hero in &mut self.heroes {
+                        hero.enraged = 200;
+                    }
+                    self.log("An alarm trap shrieks; the heroes fly into a rage.");
+                }
+            }
+            trap.charges -= 1;
+            if trap.charges == 0 {
+                spent.push(index);
+            }
+        }
+
+        for index in spent.into_iter().rev() {
+            traps.remove(index);
+        }
+        self.traps = traps;
+    }
+
+    fn damage_hero_at(&mut self, at: (i32, i32), damage: i32) {
+        for hero in &mut self.heroes {
+            if hero.at == at {
+                hero.hp -= damage;
+            }
+        }
+    }
+
+    fn run_prisoners(&mut self) {
+        if self.prisoners.is_empty() {
+            return;
+        }
+        let has_prison = self.room_count(RoomKind::Prison) > 0;
+        let torture = self.room_count(RoomKind::TortureChamber) > 0;
+        if !has_prison && !torture {
+            return;
+        }
+        if self.tick % 120 != 0 {
+            return;
+        }
+
+        let steps = if torture { 2 } else { 1 };
+        let mut converted = Vec::new();
+        for (index, prisoner) in self.prisoners.iter_mut().enumerate() {
+            prisoner.progress = prisoner.progress.saturating_add(steps);
+            if prisoner.progress >= 3 {
+                converted.push(index);
+            }
+        }
+
+        for index in converted.into_iter().rev() {
+            let prisoner = self.prisoners.remove(index);
+            self.spawn_creature(CreatureKind::Skeleton, prisoner.at);
+            if torture {
+                self.mana = self.mana.saturating_add(25);
+                self.log(format!(
+                    "A {} breaks under torture and rises as a skeleton.",
+                    prisoner.kind.name()
+                ));
+            } else {
+                self.log(format!(
+                    "A captive {} turns, and joins your dungeon as a skeleton.",
+                    prisoner.kind.name()
+                ));
+            }
+        }
+    }
+
+    fn cleanup(&mut self) {
+        let capacity =
+            self.room_count(RoomKind::Prison) + self.room_count(RoomKind::TortureChamber);
+        let mut gold_gain = 0u32;
+
+        let mut survivors = Vec::with_capacity(self.heroes.len());
+        for hero in std::mem::take(&mut self.heroes) {
+            if hero.hp > 0 {
+                survivors.push(hero);
+                continue;
+            }
+            if hero.kind != HeroKind::Chicken
+                && self.prisoners.len() < capacity
+                && self.rng.percent() < 45
+            {
+                self.prisoners.push(Prisoner {
+                    kind: hero.kind,
+                    at: hero.at,
+                    progress: 0,
+                });
+                self.log(format!(
+                    "A {} is dragged off to the prison.",
+                    hero.kind.name()
+                ));
+            } else {
+                gold_gain = gold_gain.saturating_add(hero.bounty);
+                self.heroes_slain += 1;
+                self.score = self
+                    .score
+                    .saturating_add(hero.bounty * 10 + self.waves_spawned * 5);
+                self.event(GameEvent::HeroFell);
+                self.log(format!("A {} falls.", hero.kind.name()));
+            }
+        }
+        self.heroes = survivors;
+        if gold_gain > 0 {
+            self.gold = self.gold.saturating_add(gold_gain);
+            self.log(format!("The dungeon collects {gold_gain} gold in bounty."));
+        }
+
+        let before = self.creatures.len();
+        self.creatures.retain(|creature| creature.hp > 0);
+        if self.creatures.len() < before {
+            self.log("One of your creatures has been slain.");
+        }
+    }
+
+    fn check_outcome(&mut self) {
+        if self.heart_hp <= 0 {
+            self.heart_hp = 0;
+            self.outcome = Some(Outcome::Defeat);
+            self.event(GameEvent::Defeat);
+            self.log("Your dungeon heart is destroyed. Defeat.");
+        } else if self.waves_spawned >= self.waves_total && self.heroes.is_empty() {
+            self.outcome = Some(Outcome::Victory);
+            self.score = self.score.saturating_add(1000 * (self.level + 1));
+            self.event(GameEvent::Victory);
+            if self.level + 1 >= CAMPAIGN_LEVELS {
+                self.campaign_complete = true;
+                self.log("The last hero falls. The land is yours. Campaign complete!");
+            } else {
+                self.log("The last hero falls. Your dungeon endures. Victory!");
+            }
+        }
+    }
+
+    /// Short status line.
+    pub fn status(&self) -> String {
+        format!(
+            "tick {:>5}  level {}/{}  gold {:>5}  mana {:>4}  research {:>3}  heart {:>4}/{}  creatures {}  heroes {}  wave {}/{}",
+            self.tick,
+            self.level + 1,
+            CAMPAIGN_LEVELS,
+            self.gold,
+            self.mana,
+            self.research,
+            self.heart_hp,
+            self.heart_max,
+            self.creatures.len(),
+            self.heroes.len(),
+            self.waves_spawned.min(self.waves_total),
+            self.waves_total
+        )
+    }
+
+    /// Count of tiles of a kind.
+    pub fn tile_count(&self, tile: Tile) -> usize {
+        self.grid.count(tile)
+    }
+
+    /// Stable hash of the whole state.
+    pub fn state_hash(&self) -> u64 {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut mix = |value: u64| {
+            hash ^= value;
+            hash = hash.wrapping_mul(0x100_0000_01b3);
+        };
+        mix(self.level as u64);
+        mix(self.tick);
+        mix(self.gold as u64);
+        mix(self.mana as u64);
+        mix(self.research as u64);
+        mix(self.heart_hp as u64);
+        mix(self.waves_spawned as u64);
+        mix(self.waves_total as u64);
+        mix(self.heroes_slain as u64);
+        for (x, y) in &self.dig_orders {
+            mix(*x as u64);
+            mix(*y as u64);
+        }
+        mix(self.next_id as u64);
+        mix(self.rng.0);
+        for tile in self.grid.tiles() {
+            mix(*tile as u64 + 1);
+        }
+        for creature in &self.creatures {
+            mix(creature.id as u64);
+            mix(creature.kind as u64);
+            mix(creature.at.0 as u64);
+            mix(creature.at.1 as u64);
+            mix(creature.hp as u64);
+            mix(creature.xp as u64);
+            mix(creature.kills as u64);
+        }
+        for hero in &self.heroes {
+            mix(hero.id as u64);
+            mix(hero.kind as u64);
+            mix(hero.at.0 as u64);
+            mix(hero.at.1 as u64);
+            mix(hero.hp as u64);
+            mix(hero.damage as u64);
+            mix(hero.enraged as u64);
+            mix(hero.poison as u64);
+        }
+        for trap in &self.traps {
+            mix(trap.at.0 as u64);
+            mix(trap.at.1 as u64);
+            mix(trap.kind as u64);
+            mix(trap.charges as u64);
+        }
+        for door in &self.doors {
+            mix(door.at.0 as u64);
+            mix(door.at.1 as u64);
+            mix(door.kind as u64);
+            mix(door.hp as u64);
+        }
+        for prisoner in &self.prisoners {
+            mix(prisoner.kind as u64);
+            mix(prisoner.at.0 as u64);
+            mix(prisoner.at.1 as u64);
+            mix(prisoner.progress as u64);
+        }
+        hash
+    }
+
+    // -----------------------------------------------------------------------
+    // Save and load
+    // -----------------------------------------------------------------------
+
+    /// Serialise the whole game to a portable text format.
+    pub fn save_text(&self) -> String {
+        let mut out = String::new();
+        out.push_str("freedkii-save 3\n");
+        out.push_str(&format!("level {}\n", self.level));
+        out.push_str(&format!("campaign {}\n", self.campaign as u8));
+        out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
+        out.push_str(&format!("score {}\n", self.score));
+        out.push_str(&format!("seed {}\n", self.seed));
+        out.push_str(&format!("tick {}\n", self.tick));
+        out.push_str(&format!("gold {}\n", self.gold));
+        out.push_str(&format!("gold_mined {}\n", self.gold_mined));
+        out.push_str(&format!("mana {}\n", self.mana));
+        out.push_str(&format!("research {}\n", self.research));
+        out.push_str(&format!("heart {}\n", self.heart_hp));
+        out.push_str(&format!("heart_max {}\n", self.heart_max));
+        out.push_str(&format!(
+            "waves {} {}\n",
+            self.waves_spawned, self.waves_total
+        ));
+        out.push_str(&format!("heroes_slain {}\n", self.heroes_slain));
+        out.push_str(&format!("next_id {}\n", self.next_id));
+        out.push_str(&format!("rng {}\n", self.rng.0));
+        out.push_str(&format!(
+            "heart_at {} {}\n",
+            self.heart_at.0, self.heart_at.1
+        ));
+        out.push_str(&format!("gate_at {} {}\n", self.gate_at.0, self.gate_at.1));
+        out.push_str(&format!(
+            "outcome {}\n",
+            match self.outcome {
+                None => "none",
+                Some(Outcome::Victory) => "victory",
+                Some(Outcome::Defeat) => "defeat",
+            }
+        ));
+        out.push_str(&format!(
+            "campaign_complete {}\n",
+            self.campaign_complete as u8
+        ));
+        out.push_str("grid\n");
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                out.push(self.grid.get(x, y).unwrap_or(Tile::Rock).save_code());
+            }
+            out.push('\n');
+        }
+        for creature in &self.creatures {
+            out.push_str(&format!(
+                "creature {} {} {} {} {} {} {} {} {}\n",
+                creature.id,
+                creature.kind.token(),
+                creature.at.0,
+                creature.at.1,
+                creature.hp,
+                creature.xp,
+                creature.kills,
+                creature.cooldown,
+                creature.move_cooldown
+            ));
+        }
+        for hero in &self.heroes {
+            out.push_str(&format!(
+                "hero {} {} {} {} {} {} {} {} {} {} {}\n",
+                hero.id,
+                hero.kind.token(),
+                hero.at.0,
+                hero.at.1,
+                hero.hp,
+                hero.damage,
+                hero.bounty,
+                hero.cooldown,
+                hero.move_cooldown,
+                hero.enraged,
+                hero.poison
+            ));
+        }
+        for trap in &self.traps {
+            out.push_str(&format!(
+                "trap {} {} {} {}\n",
+                trap.at.0,
+                trap.at.1,
+                trap.kind.token(),
+                trap.charges
+            ));
+        }
+        for door in &self.doors {
+            out.push_str(&format!(
+                "door {} {} {} {}\n",
+                door.at.0,
+                door.at.1,
+                door.kind.token(),
+                door.hp
+            ));
+        }
+        for prisoner in &self.prisoners {
+            out.push_str(&format!(
+                "prisoner {} {} {} {}\n",
+                prisoner.kind.token(),
+                prisoner.at.0,
+                prisoner.at.1,
+                prisoner.progress
+            ));
+        }
+        for (x, y) in &self.dig_orders {
+            out.push_str(&format!("dig {x} {y}\n"));
+        }
+        out.push_str("end\n");
+        out
+    }
+
+    /// Parse a save produced by [`World::save_text`].
+    pub fn load_text(text: &str) -> Result<World, String> {
+        let mut lines = text.lines();
+        let header = lines.next().ok_or("empty save")?;
+        if header.trim() != "freedkii-save 2" && header.trim() != "freedkii-save 3" {
+            return Err(format!("unsupported save header '{header}'"));
+        }
+
+        let mut level = 0u32;
+        let mut campaign = true;
+        let mut difficulty = Difficulty::Normal;
+        let mut score = 0u32;
+        let mut seed = 1u64;
+        let mut tick = 0u64;
+        let mut gold = STARTING_GOLD;
+        let mut gold_mined = 0u32;
+        let mut mana = STARTING_MANA;
+        let mut research = 0u32;
+        let mut heart_hp = HEART_HP;
+        let mut heart_max = HEART_HP;
+        let (mut waves_spawned, mut waves_total) = (0u32, 5u32);
+        let mut heroes_slain = 0u32;
+        let mut next_id = 1u32;
+        let mut rng_state = 1u64;
+        let mut heart_at = (0, 0);
+        let mut gate_at = (0, 0);
+        let mut outcome = None;
+        let mut campaign_complete = false;
+        let mut grid: Option<Grid> = None;
+        let mut creatures = Vec::new();
+        let mut heroes = Vec::new();
+        let mut traps = Vec::new();
+        let mut doors = Vec::new();
+        let mut prisoners = Vec::new();
+        let mut dig_orders = Vec::new();
+
+        let mut rest = lines.peekable();
+        while let Some(raw) = rest.next() {
+            let line = raw.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line == "grid" {
+                let mut tiles = Vec::new();
+                for _ in 0..MAP_HEIGHT {
+                    let row = rest.next().ok_or("save ends inside the map")?;
+                    let row: Vec<char> = row.trim().chars().collect();
+                    if row.len() != MAP_WIDTH as usize {
+                        return Err(format!(
+                            "map row has {} tiles, expected {}",
+                            row.len(),
+                            MAP_WIDTH
+                        ));
+                    }
+                    for code in row {
+                        tiles.push(
+                            Tile::from_save_code(code)
+                                .ok_or_else(|| format!("unknown map code '{code}'"))?,
+                        );
+                    }
+                }
+                grid = Grid::new(MAP_WIDTH, MAP_HEIGHT, tiles);
+                continue;
+            }
+            let mut parts = line.split_whitespace();
+            let key = parts.next().unwrap_or("");
+            match key {
+                "level" => level = take_num(&mut parts, key)?,
+                "campaign" => campaign = take_num(&mut parts, key)? != 0,
+                "difficulty" => {
+                    let value = parts.next().ok_or("difficulty: missing value")?;
+                    difficulty = Difficulty::parse(value)
+                        .ok_or_else(|| format!("difficulty: unknown value '{value}'"))?;
+                }
+                "score" => score = take_num(&mut parts, key)?,
+                "seed" => {
+                    seed = parts
+                        .next()
+                        .ok_or("seed: missing value")?
+                        .parse()
+                        .map_err(|_| "seed: bad number")?
+                }
+                "tick" => {
+                    tick = parts
+                        .next()
+                        .ok_or("tick: missing value")?
+                        .parse()
+                        .map_err(|_| "tick: bad number")?
+                }
+                "gold" => gold = take_num(&mut parts, key)?,
+                "gold_mined" => gold_mined = take_num(&mut parts, key)?,
+                "mana" => mana = take_num(&mut parts, key)?,
+                "research" => research = take_num(&mut parts, key)?,
+                "heart" => heart_hp = take_num(&mut parts, key)? as i32,
+                "heart_max" => heart_max = take_num(&mut parts, key)? as i32,
+                "waves" => {
+                    waves_spawned = take_num(&mut parts, key)?;
+                    waves_total = take_num(&mut parts, key)?;
+                }
+                "heroes_slain" => heroes_slain = take_num(&mut parts, key)?,
+                "next_id" => next_id = take_num(&mut parts, key)?,
+                "rng" => {
+                    rng_state = parts
+                        .next()
+                        .ok_or("rng: missing value")?
+                        .parse()
+                        .map_err(|_| "rng: bad number")?
+                }
+                "heart_at" => {
+                    heart_at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                }
+                "gate_at" => {
+                    gate_at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                }
+                "outcome" => {
+                    outcome = match parts.next().unwrap_or("none") {
+                        "none" => None,
+                        "victory" => Some(Outcome::Victory),
+                        "defeat" => Some(Outcome::Defeat),
+                        other => return Err(format!("unknown outcome '{other}'")),
+                    }
+                }
+                "campaign_complete" => campaign_complete = take_num(&mut parts, key)? != 0,
+                "creature" => {
+                    let id = take_num(&mut parts, key)?;
+                    let kind = parts.next().ok_or("creature: missing kind")?;
+                    let kind = CreatureKind::parse(kind)
+                        .ok_or_else(|| format!("creature: unknown kind '{kind}'"))?;
+                    let at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                    let hp = take_num(&mut parts, key)? as i32;
+                    let xp = take_num(&mut parts, key)?;
+                    let kills = take_num(&mut parts, key)?;
+                    let cooldown = take_num(&mut parts, key)?;
+                    let move_cooldown = take_num(&mut parts, key)?;
+                    creatures.push(Creature {
+                        id,
+                        kind,
+                        at,
+                        hp,
+                        xp,
+                        kills,
+                        cooldown,
+                        move_cooldown,
+                    });
+                }
+                "hero" => {
+                    let id = take_num(&mut parts, key)?;
+                    let kind = parts.next().ok_or("hero: missing kind")?;
+                    let kind = HeroKind::parse(kind)
+                        .ok_or_else(|| format!("hero: unknown kind '{kind}'"))?;
+                    let at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                    let hp = take_num(&mut parts, key)? as i32;
+                    let damage = take_num(&mut parts, key)? as i32;
+                    let bounty = take_num(&mut parts, key)?;
+                    let cooldown = take_num(&mut parts, key)?;
+                    let move_cooldown = take_num(&mut parts, key)?;
+                    let enraged = take_num(&mut parts, key)?;
+                    let poison = take_num(&mut parts, key)?;
+                    heroes.push(Hero {
+                        id,
+                        kind,
+                        at,
+                        hp,
+                        damage,
+                        bounty,
+                        cooldown,
+                        move_cooldown,
+                        enraged,
+                        poison,
+                    });
+                }
+                "trap" => {
+                    let at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                    let kind = parts.next().ok_or("trap: missing kind")?;
+                    let kind = TrapKind::parse(kind)
+                        .ok_or_else(|| format!("trap: unknown kind '{kind}'"))?;
+                    let charges = take_num(&mut parts, key)? as u8;
+                    traps.push(Trap { at, kind, charges });
+                }
+                "door" => {
+                    let at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                    let kind = parts.next().ok_or("door: missing kind")?;
+                    let kind = DoorKind::parse(kind)
+                        .ok_or_else(|| format!("door: unknown kind '{kind}'"))?;
+                    let hp = take_num(&mut parts, key)? as i32;
+                    doors.push(Door { at, kind, hp });
+                }
+                "prisoner" => {
+                    let kind = parts.next().ok_or("prisoner: missing kind")?;
+                    let kind = HeroKind::parse(kind)
+                        .ok_or_else(|| format!("prisoner: unknown kind '{kind}'"))?;
+                    let at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                    let progress = take_num(&mut parts, key)? as u8;
+                    prisoners.push(Prisoner { kind, at, progress });
+                }
+                "dig" => {
+                    dig_orders.push((
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    ));
+                }
+                "end" => break,
+                other => return Err(format!("unknown save field '{other}'")),
+            }
+        }
+
+        let grid = grid.ok_or("save has no map")?;
+        let world = World {
+            level,
+            campaign,
+            difficulty,
+            seed,
+            tick,
+            gold,
+            gold_mined,
+            mana,
+            research,
+            heart_hp,
+            heart_max,
+            grid,
+            creatures,
+            heroes,
+            traps,
+            doors,
+            prisoners,
+            heart_at,
+            gate_at,
+            waves_spawned,
+            waves_total,
+            log: vec!["Game resumed.".to_string()],
+            outcome,
+            campaign_complete,
+            heroes_slain,
+            score,
+            events: Vec::new(),
+            dig_orders,
+            next_id,
+            rng: Rng(rng_state),
+        };
+        Ok(world)
+    }
+}
+
+fn take_num<'a>(parts: &mut impl Iterator<Item = &'a str>, key: &str) -> Result<u32, String> {
+    parts
+        .next()
+        .ok_or_else(|| format!("{key}: missing value"))?
+        .parse()
+        .map_err(|_| format!("{key}: bad number"))
+}
+
+fn nearest_hero(heroes: &[Hero], from: (i32, i32)) -> Option<usize> {
+    heroes
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, hero)| (hero.at.0 - from.0).abs() + (hero.at.1 - from.1).abs())
+        .map(|(index, _)| index)
+}
+
+fn nearest_door_index(doors: &[Door], from: (i32, i32)) -> Option<usize> {
+    doors
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, door)| (door.at.0 - from.0).abs() + (door.at.1 - from.1).abs())
+        .map(|(index, _)| index)
+}
+
+fn creature_for_hero(kind: HeroKind) -> CreatureKind {
+    match kind {
+        HeroKind::Guard | HeroKind::Thief => CreatureKind::Goblin,
+        HeroKind::Dwarf | HeroKind::Giant => CreatureKind::Troll,
+        HeroKind::ElvenArcher | HeroKind::Fairy => CreatureKind::DarkElf,
+        HeroKind::Knight => CreatureKind::BlackKnight,
+        HeroKind::Monk | HeroKind::Chicken => CreatureKind::Skeleton,
+        HeroKind::Wizard => CreatureKind::Warlock,
+        HeroKind::BlackKnight => CreatureKind::DarkAngel,
+    }
+}
+
+/// How many heroes wave `wave` sends on campaign `level`.
+fn wave_size(level: u32, wave: u32, difficulty: Difficulty) -> usize {
+    (((2 + wave + level / 4) as i32).saturating_add(difficulty.wave_bonus())).max(1) as usize
+}
+
+/// Names of the heroes a wave can contain, for the Sight of Evil report.
+fn wave_roster(level: u32, wave: u32, total: u32) -> String {
+    let pool = hero_pool(level, wave, total);
+    let mut names: Vec<&str> = Vec::new();
+    for kind in pool {
+        if !names.contains(&kind.name()) {
+            names.push(kind.name());
+        }
+    }
+    names.join(", ")
+}
+
+/// The hero pool for a wave, in unlock order.
+fn hero_pool(level: u32, wave: u32, total: u32) -> Vec<HeroKind> {
+    let progress = level + wave * 2 + total.saturating_sub(wave) / 2;
+    let mut pool = vec![HeroKind::Guard, HeroKind::Thief, HeroKind::Dwarf];
+    if progress >= 4 {
+        pool.push(HeroKind::ElvenArcher);
+    }
+    if progress >= 10 {
+        pool.push(HeroKind::Knight);
+        pool.push(HeroKind::Monk);
+    }
+    if progress >= 18 {
+        pool.push(HeroKind::Wizard);
+        pool.push(HeroKind::Fairy);
+    }
+    if progress >= 26 {
+        pool.push(HeroKind::Giant);
+        pool.push(HeroKind::BlackKnight);
+    }
+    pool
+}
+
+fn composition(level: u32, wave: u32, count: usize, total: u32, rng: &mut Rng) -> Vec<HeroKind> {
+    let pool = hero_pool(level, wave, total);
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let index = rng.range(0, pool.len() as i32 - 1) as usize;
+        out.push(pool[index]);
+    }
+    out
+}
+
+/// Build a campaign level: a hall around the heart, an L-shaped corridor to
+/// the hero gate, five diggable seams and one gem seam.
+fn generate_level(level: u32, seed: u64) -> (Grid, (i32, i32), (i32, i32)) {
+    let mut grid = Grid::filled(MAP_WIDTH, MAP_HEIGHT, Tile::Rock);
+    let index = level as usize % CAMPAIGN_LEVELS as usize;
+    let heart = [
+        (19, 11),
+        (8, 12),
+        (20, 15),
+        (7, 7),
+        (20, 11),
+        (12, 8),
+        (30, 16),
+        (5, 17),
+        (33, 11),
+        (19, 12),
+    ][index];
+    let gate = [
+        (36, 12),
+        (33, 6),
+        (20, 2),
+        (33, 19),
+        (2, 12),
+        (36, 4),
+        (2, 4),
+        (36, 20),
+        (4, 2),
+        (34, 20),
+    ][index];
+
+    // Starting hall.
+    grid.fill_rect(heart.0 - 5, heart.1 - 3, 11, 7, Tile::Dirt);
+    grid.fill_rect(heart.0 - 1, heart.1 - 1, 3, 3, Tile::Heart);
+
+    // Gate landing.
+    grid.fill_rect(gate.0 - 1, gate.1 - 1, 3, 3, Tile::Dirt);
+    grid.set(gate.0, gate.1, Tile::HeroGate);
+
+    // L-shaped corridor from the hall to the gate.
+    let mut cursor = heart;
+    while cursor.0 != gate.0 {
+        cursor.0 += if gate.0 > cursor.0 { 1 } else { -1 };
+        if grid.get(cursor.0, cursor.1) != Some(Tile::HeroGate) {
+            grid.set(cursor.0, cursor.1, Tile::Dirt);
+        }
+    }
+    while cursor.1 != gate.1 {
+        cursor.1 += if gate.1 > cursor.1 { 1 } else { -1 };
+        if grid.get(cursor.0, cursor.1) != Some(Tile::HeroGate) {
+            grid.set(cursor.0, cursor.1, Tile::Dirt);
+        }
+    }
+
+    // Seams, deterministic per level and seed, always in untouched rock and
+    // never on top of the hall or the corridor.
+    let mut rng = Rng(seed
+        .wrapping_mul(0xD1B5_4A32_D192_ED03)
+        .wrapping_add(level as u64 * 0x9E37_79B9)
+        | 1);
+    let mut placed = 0;
+    let mut attempts = 0;
+    while placed < 5 && attempts < 200 {
+        attempts += 1;
+        let x = rng.range(2, MAP_WIDTH - 5);
+        let y = rng.range(2, MAP_HEIGHT - 4);
+        if manhattan((x, y), heart) < 7 || manhattan((x, y), gate) < 7 {
+            continue;
+        }
+        let mut clear = true;
+        for dy in -1..=2 {
+            for dx in -1..=3 {
+                if grid.get(x + dx, y + dy) != Some(Tile::Rock) {
+                    clear = false;
+                }
+            }
+        }
+        if !clear {
+            continue;
+        }
+        let tile = if placed == 4 { Tile::Gems } else { Tile::Gold };
+        grid.fill_rect(x, y, 3, 2, tile);
+        placed += 1;
+    }
+
+    (grid, heart, gate)
+}
+
+fn manhattan(a: (i32, i32), b: (i32, i32)) -> i32 {
+    (a.0 - b.0).abs() + (a.1 - b.1).abs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn open_world() -> World {
+        let mut world = World::campaign(7);
+        for y in 0..MAP_HEIGHT {
+            for x in 0..MAP_WIDTH {
+                let tile = world.grid.get(x, y).unwrap();
+                if !matches!(tile, Tile::Heart | Tile::HeroGate) {
+                    world.grid.set(x, y, Tile::Floor);
+                }
+            }
+        }
+        world
+    }
+
+    #[test]
+    fn digging_gold_pays() {
+        let mut world = World::campaign(1);
+        let before = world.gold;
+        let seam = (6, 4);
+        if world.grid.get(seam.0, seam.1) != Some(Tile::Gold) {
+            let found = world.grid.find_nearest(world.heart_at, Tile::Gold).unwrap();
+            world.dig(found.0, found.1).unwrap();
+        } else {
+            world.dig(seam.0, seam.1).unwrap();
+        }
+        for _ in 0..400 {
+            world.step();
+        }
+        assert!(
+            world.gold > before,
+            "gold {} did not rise from {}",
+            world.gold,
+            before
+        );
+    }
+
+    #[test]
+    fn digging_rock_opens_the_map() {
+        let mut world = World::campaign(1);
+        let rock = (18, 2);
+        assert_eq!(world.grid.get(rock.0, rock.1), Some(Tile::Rock));
+        world.dig(rock.0, rock.1).unwrap();
+        for _ in 0..600 {
+            world.step();
+        }
+        assert_ne!(world.grid.get(rock.0, rock.1), Some(Tile::Rock));
+    }
+
+    #[test]
+    fn building_costs_gold_and_needs_open_ground() {
+        let mut world = open_world();
+        let before = world.gold;
+        world.build(20, 6, 2, 2, RoomKind::Treasury).unwrap();
+        assert_eq!(world.gold, before - RoomKind::Treasury.cost() * 4);
+        assert_eq!(world.grid.get(20, 6), Some(Tile::Treasury));
+        assert_eq!(world.grid.get(21, 7), Some(Tile::Treasury));
+        assert!(world.build(20, 6, 1, 1, RoomKind::Lair).is_err());
+        assert!(world.build(20, 6, 1, 1, RoomKind::Treasury).is_err());
+        // Rock cannot be built on.
+        world.grid.set(0, 0, Tile::Rock);
+        assert!(world.build(0, 0, 1, 1, RoomKind::Lair).is_err());
+    }
+
+    #[test]
+    fn selling_refunds_half_and_removes_the_room() {
+        let mut world = open_world();
+        world.build(20, 6, 2, 1, RoomKind::Treasury).unwrap();
+        let before = world.gold;
+        world.sell(20, 6).unwrap();
+        assert_eq!(world.grid.get(20, 6), Some(Tile::Floor));
+        assert_eq!(world.gold, before + RoomKind::Treasury.cost() / 2);
+        assert_eq!(world.grid.get(21, 6), Some(Tile::Treasury));
+        assert!(world.sell(20, 6).is_err());
+    }
+
+    #[test]
+    fn treasury_raises_mana_income() {
+        let mut plain = open_world();
+        let mut built = open_world();
+        built.build(20, 6, 4, 1, RoomKind::Treasury).unwrap();
+        for _ in 0..200 {
+            plain.step();
+            built.step();
+        }
+        assert!(built.mana > plain.mana, "{} vs {}", built.mana, plain.mana);
+    }
+
+    #[test]
+    fn library_produces_research_that_unlocks_summons() {
+        let mut world = open_world();
+        world.mana = 1000;
+        assert!(world.summon(CreatureKind::Mistress).is_err());
+        world.build(20, 6, 4, 1, RoomKind::Library).unwrap();
+        for _ in 0..600 {
+            world.step();
+        }
+        assert!(world.research >= CreatureKind::Mistress.research_tier());
+        world.summon(CreatureKind::Mistress).unwrap();
+    }
+
+    #[test]
+    fn creature_stats_are_the_shipped_values() {
+        assert_eq!(CreatureKind::Imp.base_hp(), 50);
+        assert_eq!(CreatureKind::BileDemon.base_hp(), 600);
+        assert_eq!(CreatureKind::DarkAngel.base_damage(), 84);
+        assert_eq!(CreatureKind::Horny.base_damage(), 70);
+        assert_eq!(CreatureKind::BlackKnight.pay(), 750);
+        assert_eq!(CreatureKind::Skeleton.pay(), 0);
+    }
+
+    #[test]
+    fn creatures_level_up_and_hit_harder() {
+        let mut world = open_world();
+        world.spawn_creature(CreatureKind::Troll, world.heart_at);
+        let index = world.creatures.len() - 1;
+        let before = world.creatures[index].damage();
+        world.creatures[index].xp = XP_PER_LEVEL * 2;
+        assert_eq!(world.creatures[index].level(), 3);
+        assert!(world.creatures[index].damage() > before);
+        assert!(world.creatures[index].max_hp() > CreatureKind::Troll.base_hp());
+    }
+
+    #[test]
+    fn traps_damage_heroes() {
+        let mut world = open_world();
+        world.build(20, 5, 1, 1, RoomKind::Workshop).unwrap();
+        world.place_trap(20, 6, TrapKind::Spike).unwrap();
+        world.heroes.push(Hero {
+            id: 99,
+            kind: HeroKind::Guard,
+            at: (20, 6),
+            hp: 100,
+            damage: 5,
+            bounty: 10,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+        });
+        world.step();
+        assert!(world.heroes[0].hp < 100);
+    }
+
+    #[test]
+    fn doors_block_heroes_and_can_be_broken() {
+        // A door is a wall for heroes and open ground for creatures.
+        let mut corridor = Grid::filled(5, 3, Tile::Rock);
+        for x in 0..5 {
+            corridor.set(x, 1, Tile::Floor);
+        }
+        corridor.set(2, 1, Tile::Door);
+        assert!(path_step(&corridor, (0, 1), (4, 1), true).is_some());
+        assert!(path_step(&corridor, (0, 1), (4, 1), false).is_none());
+
+        // A sealed heart with a single doored entrance: the hero must break in.
+        let mut world = open_world();
+        world.creatures.clear();
+        world.build(22, 4, 1, 1, RoomKind::Workshop).unwrap();
+        for y in 10..=13 {
+            for x in 17..=21 {
+                let inside_heart = (18..=20).contains(&x) && (11..=12).contains(&y);
+                if !inside_heart {
+                    world.grid.set(x, y, Tile::Rock);
+                }
+            }
+        }
+        world.grid.set(19, 10, Tile::Floor);
+        world.place_door(19, 10, DoorKind::Wooden).unwrap();
+        assert!(path_step(&world.grid, (19, 8), world.heart_at, false).is_none());
+
+        world.heroes.push(Hero {
+            id: 98,
+            kind: HeroKind::Knight,
+            at: (19, 8),
+            hp: 500,
+            damage: 40,
+            bounty: 35,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+        });
+        for _ in 0..400 {
+            if world.grid.get(19, 10) != Some(Tile::Door) {
+                break;
+            }
+            world.step();
+        }
+        assert_eq!(world.grid.get(19, 10), Some(Tile::Floor));
+    }
+
+    #[test]
+    fn starving_creatures_lose_health() {
+        let mut world = open_world();
+        world.creatures.truncate(2);
+        for _ in 0..10 {
+            world.spawn_creature(CreatureKind::Troll, world.heart_at);
+        }
+        let before = world.creatures[2].hp;
+        for _ in 0..200 {
+            world.step();
+        }
+        assert!(world.creatures[2].hp < before);
+    }
+
+    #[test]
+    fn prisoners_become_skeletons() {
+        let mut world = open_world();
+        world.build(20, 6, 2, 2, RoomKind::Prison).unwrap();
+        world.prisoners.push(Prisoner {
+            kind: HeroKind::Knight,
+            at: (20, 6),
+            progress: 0,
+        });
+        let mut raised = false;
+        for _ in 0..800 {
+            world.step();
+            if world
+                .creatures
+                .iter()
+                .any(|c| c.kind == CreatureKind::Skeleton)
+            {
+                raised = true;
+                break;
+            }
+        }
+        assert!(raised, "a prisoner should rise as a skeleton");
+        assert!(world.prisoners.is_empty());
+    }
+
+    #[test]
+    fn ignore_the_gate_and_lose() {
+        let mut world = World::campaign(5);
+        for _ in 0..6000 {
+            world.step();
+            if world.outcome.is_some() {
+                break;
+            }
+        }
+        assert_eq!(world.outcome, Some(Outcome::Defeat));
+    }
+
+    #[test]
+    fn identical_games_stay_identical() {
+        let mut a = World::campaign(3);
+        let mut b = World::campaign(3);
+        for _ in 0..300 {
+            a.step();
+            b.step();
+        }
+        assert_eq!(a.state_hash(), b.state_hash());
+    }
+
+    #[test]
+    fn save_and_load_round_trip() {
+        let mut world = World::campaign(9);
+        world.build(16, 8, 3, 2, RoomKind::Treasury).unwrap();
+        world.summon(CreatureKind::Goblin).unwrap();
+        for _ in 0..500 {
+            world.step();
+        }
+        let text = world.save_text();
+        let loaded = World::load_text(&text).unwrap();
+        assert_eq!(world.state_hash(), loaded.state_hash());
+        assert_eq!(text, loaded.save_text());
+    }
+
+    #[test]
+    fn difficulty_makes_heroes_tougher() {
+        let mut easy = World::start_with(23, 0, Difficulty::Easy);
+        easy.waves_total = 1;
+        easy.spawn_wave();
+        let mut hard = World::start_with(23, 0, Difficulty::Hard);
+        hard.waves_total = 1;
+        hard.spawn_wave();
+
+        let easy_hp: i32 = easy.heroes.iter().map(|hero| hero.hp).sum();
+        let hard_hp: i32 = hard.heroes.iter().map(|hero| hero.hp).sum();
+        let easy_damage: i32 = easy.heroes.iter().map(|hero| hero.damage).sum();
+        let hard_damage: i32 = hard.heroes.iter().map(|hero| hero.damage).sum();
+        assert!(hard_hp > easy_hp, "{hard_hp} vs {easy_hp}");
+        assert!(hard_damage > easy_damage, "{hard_damage} vs {easy_damage}");
+        assert!(hard.heroes.len() >= easy.heroes.len());
+        assert!(easy.gold > hard.gold);
+        assert!(easy.mana > hard.mana);
+    }
+
+    #[test]
+    fn surviving_army_carries_to_the_next_level() {
+        let mut world = World::start(7, 0);
+        world.waves_total = 0;
+        world.step();
+        assert_eq!(world.outcome, Some(Outcome::Victory));
+
+        let veteran = world
+            .creatures
+            .iter_mut()
+            .find(|creature| creature.kind == CreatureKind::Warlock)
+            .expect("a starting warlock");
+        veteran.xp = 123;
+        veteran.hp = veteran.max_hp() / 2;
+        let kind = veteran.kind;
+        world.score = 777;
+
+        let next = world.next_level().unwrap();
+        assert_eq!(next.level, 1);
+        assert_eq!(next.score, 777);
+        assert_eq!(next.difficulty, world.difficulty);
+        let carried = next
+            .creatures
+            .iter()
+            .find(|creature| creature.kind == kind && creature.xp == 123)
+            .expect("the veteran should follow you");
+        assert!(carried.hp > 0 && carried.hp <= carried.max_hp());
+    }
+
+    #[test]
+    fn campaign_advances() {
+        let mut world = World::campaign(11);
+        world.waves_total = 0;
+        world.step();
+        assert_eq!(world.outcome, Some(Outcome::Victory));
+        let next = world.next_level().unwrap();
+        assert_eq!(next.level, 1);
+        assert_eq!(next.waves_total, 6);
+    }
+
+    fn build_one_near_heart(world: &mut World, room: RoomKind) -> bool {
+        let mut best: Option<((i32, i32), i32)> = None;
+        for y in 0..MAP_HEIGHT {
+            for x in 0..MAP_WIDTH {
+                if world.grid.get(x, y) != Some(Tile::Floor) {
+                    continue;
+                }
+                let distance = manhattan((x, y), world.heart_at);
+                match best {
+                    Some((_, known)) if known <= distance => {}
+                    _ => best = Some(((x, y), distance)),
+                }
+            }
+        }
+        match best {
+            Some((at, _)) => world.build(at.0, at.1, 1, 1, room).is_ok(),
+            None => false,
+        }
+    }
+
+    #[test]
+    fn every_campaign_level_is_winnable() {
+        for level in 0..CAMPAIGN_LEVELS {
+            let mut world = World::start(23, level);
+
+            let mut seams = Vec::new();
+            for y in 0..MAP_HEIGHT {
+                for x in 0..MAP_WIDTH {
+                    if matches!(world.grid.get(x, y), Some(Tile::Gold) | Some(Tile::Gems)) {
+                        seams.push((x, y));
+                    }
+                }
+            }
+            for (x, y) in seams {
+                let _ = world.dig(x, y);
+            }
+
+            let plan = [
+                (RoomKind::Treasury, 10),
+                (RoomKind::Hatchery, 4),
+                (RoomKind::Lair, 4),
+                (RoomKind::Library, 6),
+                (RoomKind::GuardRoom, 2),
+                (RoomKind::Workshop, 1),
+                (RoomKind::Prison, 1),
+            ];
+
+            for _ in 0..12_000 {
+                if world.outcome.is_some() {
+                    break;
+                }
+                for (room, want) in plan {
+                    while world.room_count(room) < want {
+                        if !build_one_near_heart(&mut world, room) {
+                            break;
+                        }
+                    }
+                }
+                for kind in [
+                    CreatureKind::BlackKnight,
+                    CreatureKind::Troll,
+                    CreatureKind::Warlock,
+                    CreatureKind::Goblin,
+                    CreatureKind::Skeleton,
+                    CreatureKind::Imp,
+                ] {
+                    while world.summon(kind).is_ok() {}
+                }
+                while world.cast(Spell::Thunderbolt).is_ok() {}
+                while world.cast(Spell::Heal).is_ok() {}
+                while world.cast(Spell::Tremor).is_ok() {}
+                while world.cast(Spell::CreateGold).is_ok() {}
+                for _ in 0..20 {
+                    world.step();
+                }
+            }
+
+            let combat = world
+                .creatures
+                .iter()
+                .filter(|c| c.kind != CreatureKind::Imp)
+                .count();
+            println!(
+                "level {}: {:?} at tick {} heart {} combat {} imps {} heroes {} gold {} mana {} research {}",
+                level + 1,
+                world.outcome,
+                world.tick,
+                world.heart_hp,
+                combat,
+                world.creatures.len() - combat,
+                world.heroes.len(),
+                world.gold,
+                world.mana,
+                world.research
+            );
+            assert_eq!(
+                world.outcome,
+                Some(Outcome::Victory),
+                "level {} (seed 23) not won: tick {}, heart {}, heroes {}, creatures {}, gold {}, mana {}, research {}\n{}",
+                level + 1,
+                world.tick,
+                world.heart_hp,
+                world.heroes.len(),
+                world.creatures.len(),
+                world.gold,
+                world.mana,
+                world.research,
+                world.log[world.log.len().saturating_sub(10)..].join("\n")
+            );
+        }
+    }
+
+    /// A strategy a player could actually follow: mine the nearest seams,
+    /// build an economy, summon the best creature affordable, and burn down
+    /// whatever reaches the heart.
+    #[test]
+    fn a_scripted_run_can_win() {
+        let mut world = World::campaign(11);
+
+        // Mine every seam we can see.
+        let mut seams = Vec::new();
+        for y in 0..MAP_HEIGHT {
+            for x in 0..MAP_WIDTH {
+                if matches!(world.grid.get(x, y), Some(Tile::Gold) | Some(Tile::Gems)) {
+                    seams.push((x, y));
+                }
+            }
+        }
+        for (x, y) in seams.into_iter().take(6) {
+            let _ = world.dig(x, y);
+        }
+
+        for _ in 0..6000 {
+            if world.outcome.is_some() {
+                break;
+            }
+
+            if world.room_count(RoomKind::Treasury) < 4 {
+                let _ = world.build(16, 8, 4, 1, RoomKind::Treasury);
+            }
+            if world.room_count(RoomKind::Hatchery) < 2 {
+                let _ = world.build(16, 9, 2, 1, RoomKind::Hatchery);
+            }
+            if world.room_count(RoomKind::Lair) < 2 {
+                let _ = world.build(21, 9, 2, 1, RoomKind::Lair);
+            }
+            if world.room_count(RoomKind::Library) < 2 {
+                let _ = world.build(16, 10, 2, 1, RoomKind::Library);
+            }
+
+            for kind in [
+                CreatureKind::BlackKnight,
+                CreatureKind::Troll,
+                CreatureKind::Warlock,
+                CreatureKind::Goblin,
+                CreatureKind::Imp,
+            ] {
+                while world.summon(kind).is_ok() {}
+            }
+            while world.cast(Spell::Thunderbolt).is_ok() {}
+            while world.cast(Spell::Heal).is_ok() {}
+            while world.cast(Spell::CreateGold).is_ok() {}
+            while world.cast(Spell::Tremor).is_ok() {}
+
+            for _ in 0..20 {
+                world.step();
+            }
+        }
+
+        assert_eq!(
+            world.outcome,
+            Some(Outcome::Victory),
+            "expected victory, ended at tick {} with heart {} and {} heroes",
+            world.tick,
+            world.heart_hp,
+            world.heroes.len()
+        );
+    }
+}

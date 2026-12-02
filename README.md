@@ -1,0 +1,309 @@
+# FreeDKII
+
+A portable, from-scratch reimplementation of **Dungeon Keeper II**
+(Bullfrog / EA, 1999) for Linux, macOS and the BSDs, in Rust.
+
+FreeDKII ships no game code or assets. It reads the data directory from your
+own copy of the game, and it runs as a self-contained game with a terminal
+front end, a PNG renderer and synthesised audio.
+
+## Play it
+
+```sh
+cargo run --release -- play
+```
+
+You are the Keeper. You begin with imps, a pair of warlocks, gold, mana and a
+dungeon heart. Carve rooms out of the rock, summon the creatures of the
+underworld, lay traps and hang doors, and hold the heart against every wave of
+heroes the surface sends at you. There are **ten levels**; winning one opens
+the next, and your surviving army follows you down.
+
+```
+FreeDKII - Level 1: The First Vault  [normal]  score 0
+tick   840  level 1/10  gold   640  mana   74  research  28  heart 1200/1200  creatures 9  heroes 4  wave 3/5
+objective: survive 5 waves and destroy every hero
+########################################
+####$$$$$$######################$$$$$###
+####..--TTTT----------------------######
+################--LLLL--XXXXXXXX--######
+################--H-HH---------W--------
+legend: i imp  g goblin  s skeleton  w warlock  e dark elf  m mistress  t troll
+        a salamander  v vampire  b bile demon  k black knight  n dark angel  Z Horny
+        W hero  c chicken  ! trap  H heart  G gate  $ gold  * gems
+  Wave 3 of 5: 5 heroes (guard, thief, dwarf, elven archer)!
+  Imps mine gold at (6, 4) for 40 gold.
+  A warlock joins your dungeon.
+  Thunderbolt hits a dwarf for 40.
+```
+
+`#` rock, `$` gold, `*` gems, `.` dirt, `-` floor, `+` door, `!` trap,
+`H` heart, `G` hero gate. Rooms each have a letter (`T` treasury, `L` lair,
+`X` training, `F` hatchery, `Y` library, `D` guard room, `K` workshop,
+`C` casino, `M` temple, `P` prison, `V` combat pit, `A` graveyard,
+`Q` torture chamber). Creatures are lowercase, heroes are `W`, and a
+chicken is `c`.
+
+### Options
+
+```sh
+freedkii play --difficulty easy|normal|hard
+freedkii play --seed 7 --level 6
+freedkii play --tiles          # truecolour ANSI tile view
+freedkii play --sound          # play synthesised cues for game events
+freedkii play --script FILE
+freedkii play --plain
+```
+
+Difficulty changes the heroes' hit points and damage (+25% on hard, −20% on
+easy), the size of each wave, and your starting gold and mana. The difficulty,
+score and carried army are all saved.
+
+### Graphics
+
+Two renderers, both pure Rust:
+
+* `--tiles` draws the dungeon as solid 24-bit colour cells in any ANSI
+  terminal, with terrain colour, room letters and unit glyphs.
+* `shot FILE` writes a **640×384 PNG** of the current dungeon. The image has
+  textured rock, gold and gem seams, coloured room floors, the heart, the hero
+  gate, doors, traps, creatures with health bars, and heroes.
+* `freedkii render out.png [--seed N] [--level N] [--difficulty D]` renders a
+  fresh level without starting a session.
+
+The PNG encoder is written from scratch (RGBA, stored-deflate zlib, CRC-32,
+Adler-32); there is no image crate.
+
+### Audio
+
+```sh
+freedkii sound out/cues      # write nine WAV cues
+freedkii play --sound        # play them as events happen
+```
+
+Cues are synthesised to 16-bit mono PCM at 22,050 Hz — dig, mined, build,
+summon, cast, hero down, trap, victory and defeat. There is no in-process audio
+device access (that needs `unsafe`); playback is handed to the first installed
+player among `paplay`, `aplay`, `afplay` and `play`, and the game is silent and
+unaffected when none is available.
+
+### What you can do
+
+| Command | Effect |
+| --- | --- |
+| `dig X Y` | send imps to dig rock or mine gold / gems |
+| `build ROOM X Y [W H]` | build a room; `W` and `H` default to 1 |
+| `sell X Y` | sell one room tile, trap or door for half its cost |
+| `trap KIND X Y` | place a trap; needs a workshop |
+| `door KIND X Y` | hang a door; needs a workshop |
+| `summon KIND` | summon a creature at the heart |
+| `cast SPELL` | cast a Keeper spell |
+| `wait [N]` | advance N ticks (default 1) |
+| `rooms`, `creatures` | list rooms, costs, creatures and prisoners |
+| `save FILE`, `load FILE` | write or read a save |
+| `shot FILE` | write a PNG picture of the dungeon |
+| `next`, `restart` | descend after a win, or retry the level |
+| `map`, `status`, `help`, `quit` | inspect the dungeon or leave |
+
+### Rooms
+
+Rooms are areas, not single tiles: a bigger room is stronger, and every tile
+costs gold. All thirteen are useful.
+
+| Room | Cost/tile | Effect |
+| --- | --- | --- |
+| treasury | 40 | mana income, +1 per tile per 10 ticks |
+| lair | 30 | heals your creatures |
+| training room | 60 | creatures gain experience |
+| hatchery | 50 | feeds two creatures per tile; unfed creatures starve |
+| library | 70 | research, which unlocks summons and spells |
+| guard room | 60 | defenders within five tiles hit 50% harder |
+| workshop | 80 | unlocks traps and doors |
+| casino | 80 | gold income |
+| temple | 100 | heals the heart and raises skeletons |
+| prison | 70 | captures heroes, who convert into skeletons |
+| combat pit | 80 | double training; needed for Horny |
+| graveyard | 90 | needed to summon vampires |
+| torture chamber | 80 | faster conversions and bonus mana |
+
+### Creatures
+
+Thirteen Keeper creatures, with the genuine DK2 names, **shipped health,
+melee damage and payday wages**, plus FreeDKII's mana cost and research tier.
+Imps dig and claim; the rest fight. Vampires heal as they strike; ranged
+creatures fire over the front line.
+
+| Creature | Health | Damage | Pay | Mana | Research |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| imp | 50 | 3 | 0 | 20 | 0 |
+| goblin | 150 | 17 | 500 | 35 | 0 |
+| skeleton | 150 | 28 | 0 | 40 | 0 |
+| warlock | 100 | 13 | 600 | 60 | 0 |
+| dark elf | 100 | 14 | 600 | 55 | 20 |
+| mistress | 200 | 48 | 600 | 85 | 40 |
+| troll | 100 | 13 | 500 | 90 | 30 |
+| salamander | 150 | 20 | 500 | 95 | 60 |
+| vampire | 250 | 67 | 750 | 110 | 80 (graveyard) |
+| bile demon | 600 | 53 | 600 | 130 | 100 |
+| black knight | 400 | 40 | 750 | 160 | 140 |
+| dark angel | 300 | 84 | 750 | 185 | 180 (temple) |
+| horny | 600 | 70 | 0 | 300 | 250 (combat pit, one per level) |
+
+Pay is the shipped payday wage, shown for completeness; FreeDKII does not
+charge wages. Creatures earn experience from fighting and training, and level
+up to 10, gaining hit points and damage.
+
+### Spells, traps, doors
+
+Spells: `sightofevil`, `calltoarms`, `thunderbolt`, `heal`, `chicken`,
+`oneshotreaper`, `tremor`, `creategold`, `inferno`, `turncoat`, `summonhorny`.
+Traps: `spike`, `lightning`, `gas`, `fireburst`, `boulder`, `alarm`.
+Doors: `wooden`, `steel`, `magic`. Heroes break doors down rather than walk
+around them — if it is the only way in.
+
+### The campaign
+
+Ten levels, each with its own map, heart position and gate: *The First Vault*,
+*The Sunken Halls*, *The Deep Warrens*, *The Iron Gate*, *The Last Stand*,
+*The Ember Deeps*, *The Frozen Crypt*, *The Broken Spire*, *The Obsidian
+Throne*, and *The Final Descent*. Each sends up to ten waves, 400 ticks apart,
+drawn from a hero pool that widens as the campaign advances. Later hearts have
+more hit points.
+
+Win a level and `next` descends, carrying up to `6 + 2 × level` surviving
+creatures with their experience and wounds. Lose the heart and `restart`
+retries the level. At the end you get a score covering heroes slain, gold
+mined, levels cleared and creatures kept.
+
+### Scripted play
+
+The same commands run non-interactively, which makes a whole game reproducible:
+
+```sh
+cargo run --release -- play --script scripts/demo-win.txt --plain
+cargo run --release -- play --seed 7 --level 3 --script scripts/demo-win.txt
+```
+
+Scripts comment with `#`, and commands that cannot be paid for are reported and
+skipped so a script can be written loosely.
+
+## What this is, honestly
+
+The *content* is real: names and entity lists come from the shipped
+`Data/editor` tables. The creature **health, melee damage and pay** values are
+also the shipped ones. Their record offsets were recovered from
+`Creatures.kwd` and verified against the published DK2 creature table for all
+thirteen Keeper creatures:
+
+```
+health  record+0x0F0C   u16, tenths   (50 → 50.0, 6000 → 600.0)
+damage  record+0x0F14   u16, tenths   (30 → 3.0, 840 → 84.0)
+pay     record+0x0F1C   u16, gold     (0, 500, 600, 750)
+```
+
+The game's own truncations are visible in the file: the vampire stores
+`666` (66.6) and the bile demon `525` (52.5) where the published table says
+67 and 53. `freedkii tables Data/editor --creatures` prints these fields
+straight out of your copy, so the claim is checkable rather than asserted.
+
+Still FreeDKII's own numbers: mana costs, research tiers, room costs and
+effects, hero statistics, wave pacing and scoring. Movement speed was not
+recovered and remains an abstraction. The renderer and audio are procedural,
+not the original sprites or sound banks.
+
+## Status
+
+| Area | State |
+| --- | --- |
+| Builds on Linux/macOS/BSD, no C deps, no `unsafe` | working |
+| `DWFB` WAD archive reader | working, verified against all 5 retail archives (2,611 entries) |
+| Asset classification (PNG / `PSFB` / `.kmf` / text) | working |
+| Install inspection CLI, extraction | working |
+| Playable game: 10 levels, 13 creatures, 13 rooms, 11 spells, traps, doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 20 core tests |
+| Save/load | working, round-trip tested |
+| `.kwd` rule-table reader | working, verified against all 10 shipped tables |
+| Creature health / damage / pay from those tables | **working** — offsets 0x0F0C, 0x0F14, 0x0F1C, verified |
+| Room, spell, trap and door table fields | **not yet** — offsets unrecovered |
+| Graphical renderer | working — PNG + truecolour terminal tiles |
+| Audio | working — synthesised WAV cues, best-effort playback |
+| Sprite sheet, mesh, level, original sound decoding | **not started** |
+
+## Build
+
+```sh
+cargo build --release
+```
+
+Requires only a Rust toolchain (1.70+) and the standard library. No crates, no
+`unsafe` code, no display server, no audio device.
+
+## Asset tools
+
+```sh
+# Summarise every archive
+cargo run --release -- inspect "/path/to/Dungeon Keeper 2/Data"
+
+# List one archive
+cargo run --release -- wad list "/path/to/Dungeon Keeper 2/Data/EngineTextures.WAD"
+
+# Extract every entry (paths preserved, traversal rejected)
+cargo run --release -- wad extract "/path/to/Dungeon Keeper 2/Data/Frontend.WAD" out/frontend
+
+# List the game's real rule tables
+cargo run --release -- tables "/path/to/Dungeon Keeper 2/Data/editor"
+
+# Print the recovered creature fields from the shipped records
+cargo run --release -- tables "/path/to/Dungeon Keeper 2/Data/editor" --creatures
+```
+
+Example:
+
+```
+creatures        Creatures.kwd          44 records x  5449 bytes  Imp, Prince Tristran, Bile Demon, Mistress, Warlock, Dark Elf
+
+shipped creature stats (health 0x0F0C, damage 0x0F14, pay 0x0F1C):
+  Imp                      health   50.0  damage   3.0  pay    0
+  Bile Demon               health  600.0  damage  52.5  pay  600
+  Black Knight             health  400.0  damage  40.0  pay  750
+  ...
+```
+
+## Layout
+
+```
+crates/freedkii-wad     DWFB archive reader, asset classification, tests
+crates/freedkii-kwd     .kwd rule-table reader (creatures, rooms, spells, ...)
+crates/freedkii-core    the game: rules, map, simulation, save format (no I/O, no clock)
+crates/freedkii-render  framebuffer, procedural dungeon art, PNG encoder
+crates/freedkii-audio   WAV cue synthesis and best-effort playback
+crates/freedkii-cli     the `freedkii` binary: play, render, sound, inspect, wad, tables
+scripts/                example playthrough scripts
+```
+
+`freedkii-core` has no clock, no threads and no I/O, so results are identical
+across platforms.
+
+## Test
+
+```sh
+cargo test --workspace
+
+# Also validate the asset readers against a real install:
+DK2_DATA="/path/to/Dungeon Keeper 2/Data" cargo test --workspace -- --nocapture
+```
+
+The real-install tests skip with a message when `DK2_DATA` is unset; they never
+pass silently.
+
+The suite covers the asset readers, the PNG and WAV encoders, digging, mining,
+building costs, mana and research income, summon gating, levelling, trap
+damage, doors blocking heroes until broken, starvation, prison conversion,
+determinism, save/load round-trips, difficulty scaling, army carry-over, an
+idle player losing, a scripted player winning, and all ten campaign levels
+being winnable.
+
+## Legal
+
+Dungeon Keeper is a trademark of Electronic Arts. FreeDKII redistributes
+neither the game's code nor its assets and is intended for use with a legally
+obtained copy.
