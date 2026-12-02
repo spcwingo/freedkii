@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+default-members = ["crates/freedkii-cli"]
 members = [
     "crates/freedkii-wad",
     "crates/freedkii-kwd",
