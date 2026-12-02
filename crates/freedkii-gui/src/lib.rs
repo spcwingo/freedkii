@@ -1829,6 +1829,20 @@ impl Game {
             }
         }
 
+        // Tiles waiting for an imp carry a small gold marker, so a tagged
+        // area stays visible after the drag ends.
+        for (x, y) in &self.world.dig_orders {
+            let (cx, cy) = self.tile_centre(*x, *y);
+            let top = cy - self.tile_height(Tile::Rock);
+            if cx < -half_w || cx > VIEW_W + half_w || top < VIEW_Y - 40 {
+                continue;
+            }
+            if top > VIEW_Y + VIEW_H + 40 {
+                continue;
+            }
+            canvas.outline_diamond(cx, top, (half_w / 2).max(2), (half_h / 2).max(2), GOLD);
+        }
+
         if let Some((x, y)) = self.hover {
             let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
             let (cx, cy) = self.tile_centre(x, y);
@@ -1855,21 +1869,24 @@ impl Game {
                     );
                 }
             }
-            let room = RoomKind::ALL[self.room_index.min(RoomKind::ALL.len() - 1)];
-            let tiles = ((right - left + 1) * (bottom - top + 1)) as u32;
-            canvas.text(
-                14,
-                VIEW_Y + VIEW_H - 22,
-                &format!(
+            let tiles = (right - left + 1) * (bottom - top + 1);
+            let label = if self.mode == Mode::Dig {
+                format!(
+                    "TAG  {} X {}  {tiles} TILES",
+                    right - left + 1,
+                    bottom - top + 1
+                )
+            } else {
+                let room = RoomKind::ALL[self.room_index.min(RoomKind::ALL.len() - 1)];
+                format!(
                     "{}  {} X {}  {} GOLD",
                     room.name().to_ascii_uppercase(),
                     right - left + 1,
                     bottom - top + 1,
-                    tiles * room.cost()
-                ),
-                1,
-                GOLD,
-            );
+                    tiles as u32 * room.cost()
+                )
+            };
+            canvas.text(14, VIEW_Y + VIEW_H - 22, &label, 1, GOLD);
         }
 
         if let Some(carried) = &self.carried {
@@ -3606,6 +3623,30 @@ mod tests {
             "the drag tags a rectangle, not one tile"
         );
         assert!(game.toast.is_none(), "a tag is not a failed build");
+    }
+
+    #[test]
+    fn a_tagged_tile_keeps_a_marker_on_screen() {
+        let mut game = game();
+        let rock = game
+            .world
+            .grid
+            .find_nearest(game.world.heart_at, Tile::Rock)
+            .expect("rock beside the heart");
+        game.cam_x = rock.0 as f64;
+        game.cam_y = rock.1 as f64;
+        assert_eq!(game.world.dig_area(rock.0, rock.1, rock.0, rock.1), 1);
+        let frame = game.draw();
+        let pixel = |x: i32, y: i32| frame.pixels[(y * LOGICAL_W + x) as usize];
+        let (cx, cy) = game.tile_centre(rock.0, rock.1);
+        let (_, half_h) = game.half_size();
+        let top = cy - game.tile_height(Tile::Rock);
+        let marker_half = (half_h / 2).max(2);
+        assert_eq!(
+            pixel(cx, top - marker_half),
+            GOLD,
+            "the tag marker's top point is drawn"
+        );
     }
 
     #[test]
