@@ -301,15 +301,20 @@ paydays and defeat all feed the authored conditions, and the actions set
 flags, start timers, show objective and information text, queue speeches,
 spawn the authored hero parties, order creatures to action points, open rooms
 with the original's `Make` action, open or close portals, alter terrain, set
-time limits and win or lose the level. A realm's build menu is the original's:
+time limits and win or lose the level. Keeper spell casts and build-menu
+presses feed their own authored hooks: `Create Imp`, `Summon Horny` and
+possession report the matching `KeeperSpells.kwd` record, and every palette
+selection reports its original `Rooms`, `Creatures`, `Doors`, `Traps` or
+`KeeperSpells` id. A realm's build menu is the original's:
 the level's `AVAILABILITY` rows say which rooms its Keeper may raise (level 1
 withholds the treasury and library and locks the portal, level 20 offers all
 eleven), rooms not mentioned stay available, and the GUI greys out the ones
-the realm has not opened. The bare creature event hooks the tutorials watch — a creature being hit or
-a creature dying — now fire from combat. Conditions that need events FreeDKII
-does not yet model (slaps, tortures, pick-ups, breached walls) evaluate false
-rather than being guessed at, and a
-handful of camera/effect actions are recorded but ignored. The level text
+the realm has not opened. The creature event hooks the tutorials watch — being
+hit, dying, slapped, tortured, picked up or dropped, and party casualties —
+now fire from combat and the hand. Conditions that need events FreeDKII has
+not modelled (conversions, theft, fear, breached enemy walls) evaluate false
+rather than being guessed at, and a handful of camera/effect actions are
+recorded but ignored. The level text
 comes from the shipped `Data/Text/Default` tables: `MBToUni.dat` maps the
 glyph-coded bytes to Unicode, so the tutorial speaks its real words ("Observe.
 Red flowers float above your imps…") rather than placeholder ids. The lines
@@ -382,7 +387,7 @@ approximate.
 | Room costs and Keeper spell mana costs from those tables | **working** — `Rooms.kwd` 0x0378, `KeeperSpells.kwd` 0x011C |
 | `.kld` `Things` and `Players` layers | **working** — placed creatures, hero parties, rooms, objects, traps, doors, starting gold and mana for all 20 levels |
 | `.kld` `Variables` layer and `GlobalVariables.kwd` | **working** — every shipped scalar, pool, availability, research, sacrifice, stat and alliance record; mana ceiling and pay period now drive the game |
-| `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature attacked/killed events, objectives, speeches, hero parties, creature orders, room availability, portals, terrain, time limits, win/lose |
+| `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature attacked/killed/captured/dropped events, Keeper spell casts, GUI palette presses, objectives, speeches, hero parties, creature orders, room availability, portals, terrain, time limits, win/lose |
 | `Data/Text` string tables | **working** — `BFST` tables decoded through the shipped `MBToUni.dat` glyph map; level objectives and speech subtitles are the original English |
 | Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |

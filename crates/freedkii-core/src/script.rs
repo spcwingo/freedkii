@@ -20,9 +20,11 @@
 //! the bare creature event hooks (a creature created, hit, dying, slapped or
 //! tortured, and a creature picked up or put down by the hand). Party
 //! conditions count the members each spawned party brought in and what became
-//! of them. Edges with no simulation behind them yet (conversions, theft,
-//! fear, possession, breached enemy walls) evaluate false and are rejected
-//! rather than guessed at. Actions that change
+//! of them. Keeper-spell and GUI-button conditions use the same 1-based
+//! `KeeperSpells.kwd`, `Rooms.kwd`, `Creatures.kwd`, `Doors.kwd` and
+//! `Traps.kwd` records the editor writes. Edges with no simulation behind them
+//! yet (conversions, theft, fear, breached enemy walls) evaluate false and are
+//! rejected rather than guessed at. Actions that change
 //! visible state — flags, timers, objective and information text, speeches,
 //! hero parties, creature objectives, portal state, terrain, room
 //! availability, win/lose — are performed; camera and effect actions are
@@ -265,6 +267,11 @@ pub struct ScriptState {
     pub creatures_picked_up: u32,
     /// Creatures put back down with the hand.
     pub creatures_dropped: u32,
+    /// Keeper spells cast, keyed by their 1-based `KeeperSpells.kwd` record.
+    pub keeper_spells_cast: BTreeMap<u8, u32>,
+    /// GUI palette buttons pressed, keyed by object kind and 1-based record:
+    /// 1 room, 2 creature, 3 door, 4 trap, 5 spell.
+    pub gui_buttons: BTreeMap<(u8, u8), u32>,
     /// Hero ids each spawned party brought into the realm.
     pub party_members: BTreeMap<u8, Vec<u32>>,
     /// Party members killed, by authored party id.
@@ -305,6 +312,8 @@ impl Default for ScriptState {
             slaps: 0,
             creatures_picked_up: 0,
             creatures_dropped: 0,
+            keeper_spells_cast: BTreeMap::new(),
+            gui_buttons: BTreeMap::new(),
             party_members: BTreeMap::new(),
             party_kills: BTreeMap::new(),
             party_captures: BTreeMap::new(),
@@ -345,6 +354,17 @@ impl ScriptState {
     /// Members of one party captured, or of every party when `party` is zero.
     pub fn party_captures(&self, party: u8) -> u32 {
         count_party(&self.party_captures, party)
+    }
+
+    /// How often a 1-based `KeeperSpells.kwd` record has been cast.
+    pub fn keeper_spell_casts(&self, record: u8) -> u32 {
+        self.keeper_spells_cast.get(&record).copied().unwrap_or(0)
+    }
+
+    /// How often a GUI button has been pressed. `kind` is 1 room, 2 creature,
+    /// 3 door, 4 trap or 5 spell; `id` is the 1-based record in that table.
+    pub fn gui_button_presses(&self, kind: u8, id: u8) -> u32 {
+        self.gui_buttons.get(&(kind, id)).copied().unwrap_or(0)
     }
 }
 
@@ -638,8 +658,16 @@ impl World {
             // Doors and traps.
             27 => self.doors.len() as u32,
             28 => self.traps.len() as u32,
-            // Keeper spell cast: not modelled.
-            29 => return false,
+            // Keeper spell cast: a bare event hook. The authored record is
+            // 1-based in `KeeperSpells.kwd`; a zero player byte means any
+            // player, and the campaign's human Keeper is player 3.
+            29 => {
+                let player = node.param_u8(3);
+                if player != 0 && player != 3 {
+                    return false;
+                }
+                return self.script_state.keeper_spell_casts(node.param_u8(1)) > 0;
+            }
             // Gold.
             30 => self.gold,
             // Gold mined.
@@ -703,9 +731,18 @@ impl World {
             // The player was killed: an event that has happened or not. It
             // cannot hold merely because the authored value is zero.
             47 => return self.outcome == Some(Outcome::Defeat),
+            // A GUI palette button was pressed: [object kind][1-based record].
+            // The shipped kinds are 1 room, 2 creature, 3 door, 4 trap and
+            // 5 spell, matching the Flash Button action's own ids.
+            53 => {
+                return self
+                    .script_state
+                    .gui_button_presses(node.param_u8(0), node.param_u8(1))
+                    > 0;
+            }
             // Portal gems, creature experience events, sacking, introduction,
-            // grouping, possession and the GUI hooks: not modelled.
-            48 | 49 | 51 | 53..=55 | 61 | 63 | 66 | 69 | 71 | 73..=75 => {
+            // grouping and the remaining GUI hooks: not modelled.
+            48 | 49 | 51 | 54 | 55 | 61 | 63 | 66 | 69 | 71 | 73..=75 => {
                 return false;
             }
             // Creatures at a given experience level, optionally of one type.
@@ -1271,6 +1308,38 @@ mod tests {
         for id in 1..=7 {
             assert!(world.script_holds(&installed(&world, id)), "kind {id}");
         }
+    }
+
+    #[test]
+    fn keeper_spells_and_gui_buttons_hold_after_they_happen() {
+        let mut world = world();
+        let mut script = Script::new();
+        // Keeper spell record 12 (Create Gold), a room button (Lair) and a
+        // spell palette button (Thunderbolt).
+        script.add(node(1, CONDITION, 29, 0, [0, 12, 1, 0, 0, 0, 0, 0]));
+        script.add(node(2, CONDITION, 29, 0, [0, 10, 1, 0, 0, 0, 0, 0]));
+        script.add(node(3, CONDITION, 53, 0, [1, 2, 0, 0, 0, 0, 0, 0]));
+        script.add(node(4, CONDITION, 53, 0, [5, 6, 0, 0, 0, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+
+        for id in 1..=4 {
+            assert!(!world.script_holds(&installed(&world, id)), "node {id}");
+        }
+
+        world.mana = 100_000;
+        world.cast(crate::Spell::CreateGold).unwrap();
+        assert!(world.script_holds(&installed(&world, 1)));
+        assert!(
+            !world.script_holds(&installed(&world, 2)),
+            "a different Keeper spell must not fire the hook"
+        );
+
+        world.note_gui_button(1, 2);
+        assert!(world.script_holds(&installed(&world, 3)));
+        assert!(!world.script_holds(&installed(&world, 4)));
+        world.note_gui_button(5, 6);
+        assert!(world.script_holds(&installed(&world, 4)));
     }
 
     #[test]

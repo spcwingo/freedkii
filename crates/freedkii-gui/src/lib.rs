@@ -1103,6 +1103,26 @@ impl Game {
                         Mode::Workshop => self.workshop_index = index,
                         _ => {}
                     }
+                    // The trigger editor reports palette presses by object
+                    // kind and 1-based record, not by FreeDKII's menu slot.
+                    let button = match self.mode {
+                        Mode::Rooms => RoomKind::ALL.get(index).map(|room| (1, room.kwd_index())),
+                        Mode::Creatures => CreatureKind::ALL
+                            .get(index)
+                            .map(|kind| (2, kind.kwd_index())),
+                        Mode::Spells => Spell::ALL.get(index).map(|spell| (5, spell.kwd_index())),
+                        Mode::Workshop if index < TrapKind::ALL.len() => {
+                            Some((4, TrapKind::ALL[index].kwd_index()))
+                        }
+                        Mode::Workshop => {
+                            let door = index - TrapKind::ALL.len();
+                            DoorKind::ALL.get(door).map(|door| (3, door.kwd_index()))
+                        }
+                        _ => None,
+                    };
+                    if let Some((kind, id)) = button {
+                        self.world.note_gui_button(kind, id);
+                    }
                     return;
                 }
             }
@@ -1257,11 +1277,13 @@ impl Game {
             ));
             return;
         };
-        self.possessed = Some(creature.id);
-        self.cam_x = creature.at.0 as f64;
-        self.cam_y = creature.at.1 as f64;
+        let (id, at, kind) = (creature.id, creature.at, creature.kind);
+        self.possessed = Some(id);
+        self.world.note_possession();
+        self.cam_x = at.0 as f64;
+        self.cam_y = at.1 as f64;
         self.toast = Some((
-            format!("Possessing {}. V releases.", creature.kind.name()),
+            format!("Possessing {}. V releases.", kind.name()),
             Instant::now(),
         ));
     }
@@ -3496,6 +3518,7 @@ mod tests {
         game.hover = Some(at);
         assert!(game.key("v"));
         assert_eq!(game.possessed, Some(id));
+        assert_eq!(game.world.script_state.keeper_spell_casts(2), 1);
         assert_eq!((game.cam_x, game.cam_y), (at.0 as f64, at.1 as f64));
         assert!(game.release_possession());
         assert_eq!(game.possessed, None);
@@ -3510,6 +3533,26 @@ mod tests {
         let palette = palette_rect(2);
         game.press(palette.x + 4, palette.y + 4, Click::Left);
         assert_eq!(game.room_index, 2);
+        assert_eq!(
+            game.world
+                .script_state
+                .gui_button_presses(1, RoomKind::ALL[2].kwd_index()),
+            1,
+            "selecting a room reports its Rooms.kwd record"
+        );
+
+        let spells = mode_rect(2);
+        game.press(spells.x + 4, spells.y + 4, Click::Left);
+        let palette = palette_rect(5);
+        game.press(palette.x + 4, palette.y + 4, Click::Left);
+        assert_eq!(game.spell_index, 5);
+        assert_eq!(
+            game.world
+                .script_state
+                .gui_button_presses(5, Spell::ALL[5].kwd_index()),
+            1,
+            "selecting a spell reports its KeeperSpells.kwd record"
+        );
 
         let workshop = mode_rect(3);
         game.press(workshop.x + 4, workshop.y + 4, Click::Left);
@@ -3517,6 +3560,13 @@ mod tests {
         let door = palette_rect(TrapKind::ALL.len());
         game.press(door.x + 4, door.y + 4, Click::Left);
         assert_eq!(game.workshop_index, TrapKind::ALL.len());
+        assert_eq!(
+            game.world
+                .script_state
+                .gui_button_presses(3, DoorKind::ALL[0].kwd_index()),
+            1,
+            "selecting a door reports its Doors.kwd record"
+        );
     }
 
     #[test]

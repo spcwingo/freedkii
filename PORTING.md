@@ -451,6 +451,27 @@ written before a row existed keep their whole menu. FreeDKII reads these rows
 when it builds the world, performs later `Make` actions, saves the resulting
 list and greys out rooms the realm has not opened.
 
+## Recovered event records
+
+Two trigger conditions name an original record directly, and the shipped
+levels pin the encoding.
+
+- **Condition 29, Keeper spell cast.** Parameters are
+  `[0][1-based KeeperSpells record][?][player]`. The player byte is 0 in most
+  scripts and 3 where the human Keeper casts; FreeDKII accepts 0 or 3 and does
+  not guess at other players. The authored speech names `Create Imp` for
+  record 4 and `Thunderbolt` for record 6, `Sight of Evil` for record 1 and
+  `Call to Arms` for record 3, `Turncoat` for record 7 and `OneShotReaper` for
+  record 13. `Summon Horny` is record 5 and possession is record 2. All 13
+  campaign uses fit.
+- **Condition 53, GUI button pressed.** Parameters are
+  `[object kind][1-based record]`, where kind 1 is a room, 2 a creature, 3 a
+  door, 4 a trap and 5 a spell. This is the same id space as the Flash Button
+  action. The authored tutorials call `01 02` a Lair, `01 04` a Hatchery,
+  `01 06` a Library, `01 07` Training, `04 04` an Alarm Trap, `03 05` a Secret
+  Door, `03 06` a Barricade and `05 03` Call to Arms. All 36 uses name an
+  existing record.
+
 ## Open questions
 
 1. Meaning of the `0x4C` header word and of entry `group`/`hash`.
@@ -469,9 +490,10 @@ list and greys out rooms the realm has not opened.
    authored with no comparison or value, so the interpreter treats them as
    "has this happened yet" rather than inventing a threshold. Room
    availability is read from the level's `AVAILABILITY` rows and updated by
-   `Make` actions. Event-driven conditions the core does not yet emit — slaps,
-   tortures, pick-ups, breached walls — evaluate false, and camera/effect
-   actions are recorded but ignored.
+   `Make` actions. Keeper spell casts and palette presses are emitted with the
+   records above. Event-driven conditions without a simulation source —
+   conversions, theft, fear, breached enemy walls — evaluate false, and
+   camera/effect actions are recorded but ignored.
 5. `.map` sound mapping files, which carry a 16-byte GUID
    (`{E9612C01-31D0-11D2-B409-00A0C993F203}`). The `.sdt` banks themselves
    are decoded; the mapping from game events to individual entries is curated

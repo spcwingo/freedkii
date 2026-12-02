@@ -679,6 +679,26 @@ impl CreatureKind {
         }
     }
 
+    /// This creature's 1-based `Creatures.kwd` record, the id the trigger
+    /// editor writes for a GUI button.
+    pub fn kwd_index(self) -> u8 {
+        match self {
+            CreatureKind::Imp => 1,
+            CreatureKind::BileDemon => 3,
+            CreatureKind::Mistress => 4,
+            CreatureKind::Warlock => 5,
+            CreatureKind::DarkElf => 6,
+            CreatureKind::Goblin => 7,
+            CreatureKind::Vampire => 8,
+            CreatureKind::Skeleton => 9,
+            CreatureKind::Troll => 10,
+            CreatureKind::Salamander => 11,
+            CreatureKind::BlackKnight => 22,
+            CreatureKind::DarkAngel => 23,
+            CreatureKind::Horny => 27,
+        }
+    }
+
     /// Stable save token.
     pub fn token(self) -> &'static str {
         match self {
@@ -1228,6 +1248,26 @@ impl RoomKind {
         })
     }
 
+    /// This room's 1-based `Rooms.kwd` record, the id the trigger editor
+    /// writes for a GUI button.
+    pub fn kwd_index(self) -> u8 {
+        match self {
+            RoomKind::Treasury => 1,
+            RoomKind::Lair => 2,
+            RoomKind::Hatchery => 4,
+            RoomKind::Library => 6,
+            RoomKind::TrainingRoom => 7,
+            RoomKind::GuardRoom => 9,
+            RoomKind::Workshop => 10,
+            RoomKind::Prison => 11,
+            RoomKind::TortureChamber => 12,
+            RoomKind::Temple => 13,
+            RoomKind::Graveyard => 14,
+            RoomKind::Casino => 15,
+            RoomKind::CombatPit => 16,
+        }
+    }
+
     /// Parse a room name, ignoring case, spaces and punctuation.
     pub fn parse(text: &str) -> Option<RoomKind> {
         let key: String = text
@@ -1344,6 +1384,24 @@ impl Spell {
         }
     }
 
+    /// This spell's 1-based `KeeperSpells.kwd` record, the id the trigger
+    /// editor writes for a pressed spell button or a cast-spell condition.
+    pub fn kwd_index(self) -> u8 {
+        match self {
+            Spell::SightOfEvil => 1,
+            Spell::CallToArms => 3,
+            Spell::SummonHorny => 5,
+            Spell::Thunderbolt => 6,
+            Spell::Turncoat => 7,
+            Spell::Tremor => 8,
+            Spell::Inferno => 9,
+            Spell::Heal => 10,
+            Spell::Chicken => 11,
+            Spell::CreateGold => 12,
+            Spell::OneShotReaper => 13,
+        }
+    }
+
     /// Stable save token.
     pub fn token(self) -> &'static str {
         match self {
@@ -1456,6 +1514,19 @@ impl TrapKind {
         }
     }
 
+    /// This trap's 1-based `Traps.kwd` record, the id the trigger editor
+    /// writes for a GUI button.
+    pub fn kwd_index(self) -> u8 {
+        match self {
+            TrapKind::Spike => 10,
+            TrapKind::Lightning => 6,
+            TrapKind::Gas => 1,
+            TrapKind::Fireburst => 5,
+            TrapKind::Boulder => 2,
+            TrapKind::Alarm => 4,
+        }
+    }
+
     /// Stable save token.
     pub fn token(self) -> &'static str {
         match self {
@@ -1522,6 +1593,16 @@ impl DoorKind {
             DoorKind::Wooden => "wooden door",
             DoorKind::Steel => "steel door",
             DoorKind::Magic => "magic door",
+        }
+    }
+
+    /// This door's 1-based `Doors.kwd` record, the id the trigger editor
+    /// writes for a GUI button.
+    pub fn kwd_index(self) -> u8 {
+        match self {
+            DoorKind::Wooden => 1,
+            DoorKind::Steel => 2,
+            DoorKind::Magic => 4,
         }
     }
 
@@ -2233,6 +2314,35 @@ impl World {
         self.script_state.creatures_dropped = self.script_state.creatures_dropped.saturating_add(1);
     }
 
+    /// Record a Keeper spell by its 1-based `KeeperSpells.kwd` record.
+    fn note_keeper_spell(&mut self, record: u8) {
+        if record == 0 {
+            return;
+        }
+        let count = self
+            .script_state
+            .keeper_spells_cast
+            .entry(record)
+            .or_insert(0);
+        *count = count.saturating_add(1);
+    }
+
+    /// Record that the player possessed a creature. Possession is record 2 in
+    /// `KeeperSpells.kwd`; its GUI path is separate from [`World::cast`].
+    pub fn note_possession(&mut self) {
+        self.note_keeper_spell(2);
+    }
+
+    /// Record a pressed GUI palette button. `kind` is 1 room, 2 creature,
+    /// 3 door, 4 trap or 5 spell; `id` is the 1-based record in that table.
+    pub fn note_gui_button(&mut self, kind: u8, id: u8) {
+        if kind == 0 || id == 0 {
+            return;
+        }
+        let count = self.script_state.gui_buttons.entry((kind, id)).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+
     /// Count a party member's fate against the party that brought it in.
     fn note_party_casualty(&mut self, hero_id: u32, captured: bool) {
         let party = self
@@ -2653,6 +2763,13 @@ impl World {
         }
         self.mana -= kind.mana_cost();
         self.spawn_creature(kind, self.heart_at);
+        // Create Imp and Summon Horny are Keeper spells in the original's
+        // table; the Creature palette calls this same path.
+        match kind {
+            CreatureKind::Imp => self.note_keeper_spell(4),
+            CreatureKind::Horny => self.note_keeper_spell(5),
+            _ => {}
+        }
         self.log(format!("A {} joins your dungeon.", kind.name()));
         self.event(GameEvent::Summon);
         Ok(())
@@ -2766,6 +2883,7 @@ impl World {
                 }
             }
         }
+        self.note_keeper_spell(spell.kwd_index());
         self.event(GameEvent::Cast);
         Ok(())
     }
@@ -3706,6 +3824,15 @@ impl World {
         mix(self.gem_claimed as u64);
         mix(self.boss_slain as u64);
         mix(self.portal_arrivals as u64);
+        for (record, count) in &self.script_state.keeper_spells_cast {
+            mix(*record as u64);
+            mix(*count as u64);
+        }
+        for ((kind, id), count) in &self.script_state.gui_buttons {
+            mix(*kind as u64);
+            mix(*id as u64);
+            mix(*count as u64);
+        }
         for (x, y) in &self.dig_orders {
             mix(*x as u64);
             mix(*y as u64);
@@ -3769,7 +3896,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 12\n");
+        out.push_str("freedkii-save 13\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
@@ -3807,6 +3934,16 @@ impl World {
             self.script_state.creatures_picked_up,
             self.script_state.creatures_dropped
         ));
+        out.push_str("keeper_spells");
+        for (record, count) in &self.script_state.keeper_spells_cast {
+            out.push_str(&format!(" {record}:{count}"));
+        }
+        out.push('\n');
+        out.push_str("gui_buttons");
+        for ((kind, id), count) in &self.script_state.gui_buttons {
+            out.push_str(&format!(" {kind}:{id}:{count}"));
+        }
+        out.push('\n');
         out.push_str("party_members");
         for (party, members) in &self.script_state.party_members {
             let ids: Vec<String> = members.iter().map(u32::to_string).collect();
@@ -3960,6 +4097,7 @@ impl World {
                 | "freedkii-save 10"
                 | "freedkii-save 11"
                 | "freedkii-save 12"
+                | "freedkii-save 13"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -3990,6 +4128,8 @@ impl World {
         let mut script_slaps = 0u32;
         let mut script_picked_up = 0u32;
         let mut script_dropped = 0u32;
+        let mut script_keeper_spells = std::collections::BTreeMap::new();
+        let mut script_gui_buttons = std::collections::BTreeMap::new();
         let mut script_party_members = std::collections::BTreeMap::new();
         let mut script_party_kills = std::collections::BTreeMap::new();
         let mut script_party_captures = std::collections::BTreeMap::new();
@@ -4107,6 +4247,30 @@ impl World {
                     script_slaps = take_opt_num(&mut parts);
                     script_picked_up = take_opt_num(&mut parts);
                     script_dropped = take_opt_num(&mut parts);
+                }
+                "keeper_spells" => {
+                    for entry in parts {
+                        if let Some((record, count)) = entry.split_once(':') {
+                            if let (Ok(record), Ok(count)) = (record.parse(), count.parse()) {
+                                script_keeper_spells.insert(record, count);
+                            }
+                        }
+                    }
+                }
+                "gui_buttons" => {
+                    for entry in parts {
+                        let mut fields = entry.split(':');
+                        let (Some(kind), Some(id), Some(count)) =
+                            (fields.next(), fields.next(), fields.next())
+                        else {
+                            continue;
+                        };
+                        if let (Ok(kind), Ok(id), Ok(count)) =
+                            (kind.parse(), id.parse(), count.parse())
+                        {
+                            script_gui_buttons.insert((kind, id), count);
+                        }
+                    }
                 }
                 "party_members" => {
                     for entry in parts {
@@ -4368,6 +4532,8 @@ impl World {
                 slaps: script_slaps,
                 creatures_picked_up: script_picked_up,
                 creatures_dropped: script_dropped,
+                keeper_spells_cast: script_keeper_spells,
+                gui_buttons: script_gui_buttons,
                 party_members: script_party_members,
                 party_kills: script_party_kills,
                 party_captures: script_party_captures,
@@ -4691,6 +4857,8 @@ mod tests {
         world.script_state.party_members.insert(2, vec![41, 42]);
         world.script_state.party_kills.insert(2, 1);
         world.script_state.party_captures.insert(2, 1);
+        world.script_state.keeper_spells_cast.insert(12, 2);
+        world.script_state.gui_buttons.insert((1, 2), 3);
 
         let text = world.save_text();
         let loaded = World::load_text(&text).unwrap();
@@ -4708,6 +4876,8 @@ mod tests {
         );
         assert_eq!(loaded.script_state.party_kills(2), 1);
         assert_eq!(loaded.script_state.party_captures(2), 1);
+        assert_eq!(loaded.script_state.keeper_spell_casts(12), 2);
+        assert_eq!(loaded.script_state.gui_button_presses(1, 2), 3);
         assert_eq!(text, loaded.save_text());
     }
 
