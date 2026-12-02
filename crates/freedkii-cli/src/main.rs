@@ -39,6 +39,7 @@ usage:
   freedkii inspect <data-dir>               summarise every DWFB archive
   freedkii wad list <archive>               list entries with sizes and kinds
   freedkii wad extract <archive> <out-dir>  extract every entry
+  freedkii wad sprites <archive> <out-dir>  decode every PSFB sheet to PNG frames
   freedkii tables <editor-dir> [--all] [--creatures]
                                             list the game's .kwd rule tables
 ";
@@ -120,7 +121,11 @@ fn run(args: &[String]) -> Result<(), String> {
                 Path::new(args.get(2).ok_or("wad extract needs a file")?),
                 Path::new(args.get(3).ok_or("wad extract needs an output directory")?),
             ),
-            _ => Err("wad needs a subcommand: list or extract".to_string()),
+            Some("sprites") => wad_sprites(
+                Path::new(args.get(2).ok_or("wad sprites needs a file")?),
+                Path::new(args.get(3).ok_or("wad sprites needs an output directory")?),
+            ),
+            _ => Err("wad needs a subcommand: list, extract or sprites".to_string()),
         },
         _ => Err("no command given".to_string()),
     }
@@ -1117,6 +1122,53 @@ fn wad_extract(path: &Path, out_dir: &Path) -> Result<(), String> {
             String::new()
         }
     );
+    Ok(())
+}
+
+/// Decode every `PSFB` sheet in an archive into one PNG per frame.
+///
+/// The sheet palette is not shipped by the retail game, so the frames use the
+/// Windows halftone approximation from `freedkii-wad`. Shapes are exact; the
+/// colours are not authoritative.
+fn wad_sprites(path: &Path, out_dir: &Path) -> Result<(), String> {
+    let bytes = read_archive(path)?;
+    let archive = Wad::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    fs::create_dir_all(out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+
+    let mut sheets = 0usize;
+    let mut frames = 0usize;
+    for index in 0..archive.entries().len() {
+        let (Ok(name), Ok(data)) = (archive.name(index), archive.data(index)) else {
+            continue;
+        };
+        if AssetKind::of(data) != AssetKind::SpriteSheet {
+            continue;
+        }
+        let sheet =
+            freedkii_wad::sprite::SpriteSheet::parse(data).map_err(|e| format!("{name}: {e}"))?;
+        let normalised = name.replace('\\', "/");
+        let stem = Path::new(&normalised)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("sprites")
+            .to_string();
+        for (frame_index, frame) in sheet.frames().iter().enumerate() {
+            let mut image =
+                freedkii_render::Framebuffer::new(frame.width() as usize, frame.height() as usize);
+            image.pixels = frame.rgba(&freedkii_wad::sprite::HALFTONE_PALETTE);
+            let target = out_dir.join(format!("{stem}-{frame_index:02}.png"));
+            fs::write(&target, freedkii_render::png_bytes(&image))
+                .map_err(|e| format!("{}: {e}", target.display()))?;
+            frames += 1;
+        }
+        sheets += 1;
+    }
+
+    println!(
+        "decoded {frames} frames from {sheets} PSFB sheets into {}",
+        out_dir.display()
+    );
+    println!("note: the original sheet palette is not in the retail data; colours use a halftone approximation");
     Ok(())
 }
 

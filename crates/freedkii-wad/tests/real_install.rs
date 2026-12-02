@@ -7,6 +7,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use freedkii_wad::sprite::SpriteSheet;
 use freedkii_wad::{AssetKind, Wad};
 
 const ARCHIVES: [&str; 5] = [
@@ -76,6 +77,45 @@ fn retail_archives_parse_and_validate() {
 
     assert!(archives > 0, "no archives found in {}", dir.display());
     println!("validated {entries} entries across {archives} archives");
+}
+
+#[test]
+fn psfb_sheets_decode() {
+    let Some(dir) = data_dir() else {
+        eprintln!("skipped: set DK2_DATA to the DK2 data directory to run this test");
+        return;
+    };
+    let path = dir.join("Sprite.WAD");
+    if !path.is_file() {
+        eprintln!("Sprite.WAD: not present, skipping");
+        return;
+    }
+
+    let bytes = fs::read(&path).unwrap();
+    let wad = Wad::parse(&bytes).unwrap();
+    let mut sheets = 0usize;
+    let mut frames = 0usize;
+    let mut visible = 0usize;
+    for index in 0..wad.entries().len() {
+        let data = wad.data(index).unwrap();
+        if AssetKind::of(data) != AssetKind::SpriteSheet {
+            continue;
+        }
+        let sheet = SpriteSheet::parse(data)
+            .unwrap_or_else(|e| panic!("{}: {e}", wad.name(index).unwrap()));
+        sheets += 1;
+        frames += sheet.len();
+        for frame in sheet.frames() {
+            assert!(frame.width() > 0 && frame.height() > 0);
+            if (0..frame.height()).any(|y| (0..frame.width()).any(|x| frame.pixel(x, y).is_some()))
+            {
+                visible += 1;
+            }
+        }
+    }
+    assert_eq!(sheets, 9, "Sprite.WAD sheet count");
+    assert_eq!(frames, 238, "Sprite.WAD frame count");
+    assert!(visible > 0, "no PSFB frame had a visible pixel");
 }
 
 #[test]

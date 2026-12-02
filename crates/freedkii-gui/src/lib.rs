@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 use std::fs;
+use std::io::Cursor;
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -323,6 +324,216 @@ impl Canvas {
         let width = text.chars().count() as i32 * 8 * scale;
         self.text(cx - width / 2, y, text, scale, colour);
     }
+
+    /// Blit a decoded original icon, scaled to fit the given box.
+    fn art(&mut self, art: &Art, x: i32, y: i32, width: i32, height: i32) {
+        if art.width == 0 || art.height == 0 || width <= 0 || height <= 0 {
+            return;
+        }
+        let scale = (width as f64 / art.width as f64).min(height as f64 / art.height as f64);
+        let drawn_w = ((art.width as f64 * scale).round() as i32).max(1);
+        let drawn_h = ((art.height as f64 * scale).round() as i32).max(1);
+        let left = x + (width - drawn_w) / 2;
+        let top = y + (height - drawn_h) / 2;
+        for row in 0..drawn_h {
+            for column in 0..drawn_w {
+                let source_x = column * art.width as i32 / drawn_w;
+                let source_y = row * art.height as i32 / drawn_h;
+                let pixel = art.pixels[source_y as usize * art.width as usize + source_x as usize];
+                if pixel[3] >= 96 {
+                    self.put(left + column, top + row, pixel);
+                }
+            }
+        }
+    }
+}
+
+/// One decoded original UI icon.
+#[derive(Clone, Debug)]
+struct Art {
+    width: u16,
+    height: u16,
+    pixels: Vec<[u8; 4]>,
+}
+
+impl Art {
+    fn decode(bytes: &[u8]) -> Option<Art> {
+        let decoder = png::Decoder::new(Cursor::new(bytes));
+        let mut reader = decoder.read_info().ok()?;
+        let mut buffer = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buffer).ok()?;
+        let width = u16::try_from(info.width).ok()?;
+        let height = u16::try_from(info.height).ok()?;
+        if width == 0 || height == 0 || width > 512 || height > 512 {
+            return None;
+        }
+        let colour = reader.info().color_type;
+        let channels = match colour {
+            png::ColorType::Rgba => 4,
+            png::ColorType::Rgb => 3,
+            png::ColorType::Grayscale => 1,
+            png::ColorType::GrayscaleAlpha => 2,
+            png::ColorType::Indexed => return None,
+        };
+        let needed = width as usize * height as usize * channels;
+        let data = buffer.get(..needed)?;
+        let mut pixels = Vec::with_capacity(width as usize * height as usize);
+        for chunk in data.chunks_exact(channels) {
+            let pixel = match colour {
+                png::ColorType::Rgba => [chunk[0], chunk[1], chunk[2], chunk[3]],
+                png::ColorType::Rgb => [chunk[0], chunk[1], chunk[2], 255],
+                png::ColorType::Grayscale => [chunk[0], chunk[0], chunk[0], 255],
+                png::ColorType::GrayscaleAlpha => [chunk[0], chunk[0], chunk[0], chunk[1]],
+                png::ColorType::Indexed => return None,
+            };
+            pixels.push(pixel);
+        }
+        Some(Art {
+            width,
+            height,
+            pixels,
+        })
+    }
+}
+
+/// Original DK2 panel art, decoded from the player's own `EngineTextures.WAD`.
+#[derive(Clone, Debug)]
+struct UiArt {
+    creatures: Vec<Option<Art>>,
+    rooms: Vec<Option<Art>>,
+    traps: Vec<Option<Art>>,
+    doors: Vec<Option<Art>>,
+}
+
+impl UiArt {
+    fn load() -> Option<UiArt> {
+        let bytes = find_engine_textures()?;
+        let wad = freedkii_wad::Wad::parse(&bytes).ok()?;
+        let creature_names: Vec<&str> = CreatureKind::ALL
+            .iter()
+            .map(|kind| match kind {
+                CreatureKind::Imp => "imp.png",
+                CreatureKind::Goblin => "goblin.png",
+                CreatureKind::Skeleton => "skeleton.png",
+                CreatureKind::Warlock => "warlock.png",
+                CreatureKind::DarkElf => "dark_elf.png",
+                CreatureKind::Mistress => "mistress.png",
+                CreatureKind::Troll => "troll.png",
+                CreatureKind::Salamander => "salamander.png",
+                CreatureKind::Vampire => "vampire.png",
+                CreatureKind::BileDemon => "bile_demon.png",
+                CreatureKind::BlackKnight => "black_knight.png",
+                CreatureKind::DarkAngel => "dark_angel.png",
+                CreatureKind::Horny => "reaper.png",
+            })
+            .collect();
+        let room_names: Vec<&str> = RoomKind::ALL
+            .iter()
+            .map(|room| match room {
+                RoomKind::Treasury => "GUI\\Rooms\\Treasury.png",
+                RoomKind::Lair => "lair.png",
+                RoomKind::TrainingRoom => "training.png",
+                RoomKind::Hatchery => "hatchery.png",
+                RoomKind::Library => "dark_library.png",
+                RoomKind::GuardRoom => "guard_room.png",
+                RoomKind::Workshop => "GUI\\Rooms\\workshop.png",
+                RoomKind::Casino => "casino.png",
+                RoomKind::Temple => "temple.png",
+                RoomKind::Prison => "prison.png",
+                RoomKind::CombatPit => "pit.png",
+                RoomKind::Graveyard => "graveyard.png",
+                RoomKind::TortureChamber => "torture.png",
+            })
+            .collect();
+        let trap_names: Vec<&str> = TrapKind::ALL
+            .iter()
+            .map(|trap| match trap {
+                TrapKind::Spike => "spike.png",
+                TrapKind::Lightning => "lightning.png",
+                TrapKind::Gas => "gas.png",
+                TrapKind::Fireburst => "fireburst.png",
+                TrapKind::Boulder => "boulder.png",
+                TrapKind::Alarm => "alarm.png",
+            })
+            .collect();
+        let door_names: Vec<&str> = DoorKind::ALL
+            .iter()
+            .map(|door| match door {
+                DoorKind::Wooden => "GUI\\Doors\\wood_door.png",
+                DoorKind::Steel => "steel_door.png",
+                DoorKind::Magic => "magic_door.png",
+            })
+            .collect();
+        Some(UiArt {
+            creatures: load_icons(&wad, &creature_names),
+            rooms: load_icons(&wad, &room_names),
+            traps: load_icons(&wad, &trap_names),
+            doors: load_icons(&wad, &door_names),
+        })
+    }
+
+    fn icon(&self, mode: Mode, index: usize) -> Option<&Art> {
+        match mode {
+            Mode::Creatures => self.creatures.get(index)?.as_ref(),
+            Mode::Rooms => self.rooms.get(index)?.as_ref(),
+            Mode::Workshop => {
+                if index < self.traps.len() {
+                    self.traps.get(index)?.as_ref()
+                } else {
+                    self.doors.get(index - self.traps.len())?.as_ref()
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+fn load_icons(wad: &freedkii_wad::Wad<'_>, names: &[&str]) -> Vec<Option<Art>> {
+    names
+        .iter()
+        .map(|name| {
+            wad.find(name)
+                .and_then(|index| wad.data(index).ok())
+                .and_then(Art::decode)
+        })
+        .collect()
+}
+
+/// Find `EngineTextures.WAD` next to the executable, the working directory,
+/// or the install's sibling `Data` directory.
+fn find_engine_textures() -> Option<Vec<u8>> {
+    let mut roots = Vec::new();
+    if let Ok(dir) = std::env::var("FREEDKII_DATA") {
+        roots.push(PathBuf::from(dir));
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        roots.push(cwd.clone());
+        if let Some(parent) = cwd.parent() {
+            roots.push(parent.to_path_buf());
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut at = exe.parent();
+        for _ in 0..5 {
+            let Some(dir) = at else { break };
+            roots.push(dir.to_path_buf());
+            at = dir.parent();
+        }
+    }
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        for relative in ["Data/EngineTextures.WAD", "../Data/EngineTextures.WAD"] {
+            let path = root.join(relative);
+            if seen.contains(&path) {
+                continue;
+            }
+            seen.push(path.clone());
+            if let Ok(bytes) = fs::read(&path) {
+                return Some(bytes);
+            }
+        }
+    }
+    None
 }
 
 fn fit(text: &str, max: usize) -> String {
@@ -383,29 +594,36 @@ pub enum Click {
 }
 
 /// The current interaction mode.
+///
+/// The four visible tabs mirror the original's bottom panel. Digging and
+/// selling remain instantaneous tools (key `6` and key `5`, or right-click
+/// for selling) rather than taking up panel space.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     /// Send imps to dig or mine.
     Dig,
-    /// Build the selected room.
-    Build,
     /// Summon the selected creature.
-    Summon,
+    Creatures,
+    /// Build the selected room.
+    Rooms,
     /// Cast the selected spell.
-    Cast,
+    Spells,
+    /// Place the selected trap or door.
+    Workshop,
     /// Sell the tile under the cursor.
     Sell,
 }
 
 impl Mode {
-    const ALL: [Mode; 5] = [Mode::Dig, Mode::Build, Mode::Summon, Mode::Cast, Mode::Sell];
+    const TABS: [Mode; 4] = [Mode::Creatures, Mode::Rooms, Mode::Spells, Mode::Workshop];
 
     fn name(self) -> &'static str {
         match self {
             Mode::Dig => "DIG",
-            Mode::Build => "BUILD",
-            Mode::Summon => "SUMMON",
-            Mode::Cast => "CAST",
+            Mode::Creatures => "CREATURES",
+            Mode::Rooms => "ROOMS",
+            Mode::Spells => "SPELLS",
+            Mode::Workshop => "WORKSHOP",
             Mode::Sell => "SELL",
         }
     }
@@ -430,7 +648,7 @@ impl Rect {
 }
 
 fn mode_rect(index: usize) -> Rect {
-    Rect::new(210 + index as i32 * 66, 596, 62, 38)
+    Rect::new(210 + index as i32 * 92, 596, 88, 38)
 }
 
 fn palette_rect(index: usize) -> Rect {
@@ -490,6 +708,8 @@ pub struct Game {
     room_index: usize,
     creature_index: usize,
     spell_index: usize,
+    workshop_index: usize,
+    art: Option<UiArt>,
     paused: bool,
     speed_index: usize,
     sound: bool,
@@ -513,10 +733,12 @@ impl Game {
         let cam_y = world.heart_at.1 as f64;
         Game {
             world,
-            mode: Mode::Dig,
+            mode: Mode::Creatures,
             room_index: 0,
             creature_index: 0,
             spell_index: 0,
+            workshop_index: 0,
+            art: UiArt::load(),
             paused: false,
             speed_index: 0,
             sound: options.sound,
@@ -750,7 +972,7 @@ impl Game {
         if button == Click::Right {
             self.drag = None;
             self.sell(tx, ty);
-        } else if self.mode == Mode::Build {
+        } else if self.mode == Mode::Rooms {
             self.drag = Some((tx, ty));
         } else {
             self.act(tx, ty);
@@ -758,7 +980,7 @@ impl Game {
     }
 
     fn click_bar(&mut self, x: i32, y: i32) {
-        for (index, mode) in Mode::ALL.iter().enumerate() {
+        for (index, mode) in Mode::TABS.iter().enumerate() {
             if mode_rect(index).contains(x, y) {
                 self.mode = *mode;
                 return;
@@ -788,9 +1010,10 @@ impl Game {
             for index in 0..self.palette_len() {
                 if palette_rect(index).contains(x, y) {
                     match self.mode {
-                        Mode::Build => self.room_index = index,
-                        Mode::Summon => self.creature_index = index,
-                        Mode::Cast => self.spell_index = index,
+                        Mode::Rooms => self.room_index = index,
+                        Mode::Creatures => self.creature_index = index,
+                        Mode::Spells => self.spell_index = index,
+                        Mode::Workshop => self.workshop_index = index,
                         _ => {}
                     }
                     return;
@@ -836,7 +1059,7 @@ impl Game {
     fn act(&mut self, x: i32, y: i32) {
         let result = match self.mode {
             Mode::Dig => self.world.dig(x, y),
-            Mode::Build => self.world.build(
+            Mode::Rooms => self.world.build(
                 x,
                 y,
                 1,
@@ -844,12 +1067,25 @@ impl Game {
                 RoomKind::ALL[self.room_index.min(RoomKind::ALL.len() - 1)],
             ),
             Mode::Sell => self.world.sell(x, y),
-            Mode::Summon => self
+            Mode::Creatures => self
                 .world
                 .summon(CreatureKind::ALL[self.creature_index.min(CreatureKind::ALL.len() - 1)]),
-            Mode::Cast => self
+            Mode::Spells => self
                 .world
                 .cast(Spell::ALL[self.spell_index.min(Spell::ALL.len() - 1)]),
+            Mode::Workshop => {
+                if self.workshop_index < TrapKind::ALL.len() {
+                    self.world.place_trap(
+                        x,
+                        y,
+                        TrapKind::ALL[self.workshop_index.min(TrapKind::ALL.len() - 1)],
+                    )
+                } else {
+                    let index =
+                        (self.workshop_index - TrapKind::ALL.len()).min(DoorKind::ALL.len() - 1);
+                    self.world.place_door(x, y, DoorKind::ALL[index])
+                }
+            }
         };
         match result {
             Ok(()) => self.toast = None,
@@ -868,9 +1104,10 @@ impl Game {
 
     fn palette_len(&self) -> usize {
         match self.mode {
-            Mode::Build => RoomKind::ALL.len(),
-            Mode::Summon => CreatureKind::ALL.len(),
-            Mode::Cast => Spell::ALL.len(),
+            Mode::Rooms => RoomKind::ALL.len(),
+            Mode::Creatures => CreatureKind::ALL.len(),
+            Mode::Spells => Spell::ALL.len(),
+            Mode::Workshop => TrapKind::ALL.len() + DoorKind::ALL.len(),
             Mode::Dig | Mode::Sell => 0,
         }
     }
@@ -883,9 +1120,10 @@ impl Game {
         }
         let offset = if direction >= 0 { 1 } else { len - 1 };
         match self.mode {
-            Mode::Build => self.room_index = (self.room_index + offset) % len,
-            Mode::Summon => self.creature_index = (self.creature_index + offset) % len,
-            Mode::Cast => self.spell_index = (self.spell_index + offset) % len,
+            Mode::Rooms => self.room_index = (self.room_index + offset) % len,
+            Mode::Creatures => self.creature_index = (self.creature_index + offset) % len,
+            Mode::Spells => self.spell_index = (self.spell_index + offset) % len,
+            Mode::Workshop => self.workshop_index = (self.workshop_index + offset) % len,
             _ => {}
         }
     }
@@ -1125,11 +1363,12 @@ impl Game {
     /// React to a character key; returns whether it was consumed.
     pub fn key(&mut self, key: &str) -> bool {
         match key.to_ascii_lowercase().as_str() {
-            "1" => self.mode = Mode::Dig,
-            "2" => self.mode = Mode::Build,
-            "3" => self.mode = Mode::Summon,
-            "4" => self.mode = Mode::Cast,
+            "1" => self.mode = Mode::Creatures,
+            "2" => self.mode = Mode::Rooms,
+            "3" => self.mode = Mode::Spells,
+            "4" => self.mode = Mode::Workshop,
             "5" => self.mode = Mode::Sell,
+            "6" => self.mode = Mode::Dig,
             "q" => self.cycle_selection(-1),
             "e" => self.cycle_selection(1),
             "p" => self.toggle_pause(),
@@ -1737,7 +1976,7 @@ impl Game {
 
         self.draw_minimap(canvas);
 
-        for (index, mode) in Mode::ALL.iter().enumerate() {
+        for (index, mode) in Mode::TABS.iter().enumerate() {
             let rect = mode_rect(index);
             let selected = self.mode == *mode;
             canvas.rect(
@@ -1765,23 +2004,33 @@ impl Game {
         }
 
         let selected_index = match self.mode {
-            Mode::Build => Some(self.room_index),
-            Mode::Summon => Some(self.creature_index),
-            Mode::Cast => Some(self.spell_index),
+            Mode::Rooms => Some(self.room_index),
+            Mode::Creatures => Some(self.creature_index),
+            Mode::Spells => Some(self.spell_index),
+            Mode::Workshop => Some(self.workshop_index),
             _ => None,
         };
         let names: Vec<String> = match self.mode {
-            Mode::Build => RoomKind::ALL
+            Mode::Rooms => RoomKind::ALL
                 .iter()
                 .map(|room| room.name().to_ascii_uppercase())
                 .collect(),
-            Mode::Summon => CreatureKind::ALL
+            Mode::Creatures => CreatureKind::ALL
                 .iter()
                 .map(|kind| kind.name().to_ascii_uppercase())
                 .collect(),
-            Mode::Cast => Spell::ALL
+            Mode::Spells => Spell::ALL
                 .iter()
                 .map(|spell| spell.name().to_ascii_uppercase())
+                .collect(),
+            Mode::Workshop => TrapKind::ALL
+                .iter()
+                .map(|trap| trap.name().to_ascii_uppercase())
+                .chain(
+                    DoorKind::ALL
+                        .iter()
+                        .map(|door| door.name().to_ascii_uppercase()),
+                )
                 .collect(),
             _ => Vec::new(),
         };
@@ -1796,27 +2045,48 @@ impl Game {
                 if chosen { [92, 68, 34, 255] } else { PANEL },
             );
             canvas.bevel(rect, if chosen { GOLD } else { PANEL_LIGHT }, PANEL_DARK);
-            match self.mode {
-                Mode::Build => draw_room_icon(
-                    canvas,
-                    RoomKind::ALL[index],
-                    rect.x + rect.w / 2,
-                    rect.y + 18,
-                ),
-                Mode::Summon => draw_creature_icon(
-                    canvas,
-                    CreatureKind::ALL[index],
-                    rect.x + rect.w / 2,
-                    rect.y + 18,
-                ),
-                Mode::Cast => {
-                    draw_spell_icon(canvas, Spell::ALL[index], rect.x + rect.w / 2, rect.y + 18)
+            if let Some(art) = self.art.as_ref().and_then(|art| art.icon(self.mode, index)) {
+                canvas.art(art, rect.x + 4, rect.y + 3, rect.w - 8, 40);
+            } else {
+                match self.mode {
+                    Mode::Rooms => draw_room_icon(
+                        canvas,
+                        RoomKind::ALL[index],
+                        rect.x + rect.w / 2,
+                        rect.y + 18,
+                    ),
+                    Mode::Creatures => draw_creature_icon(
+                        canvas,
+                        CreatureKind::ALL[index],
+                        rect.x + rect.w / 2,
+                        rect.y + 18,
+                    ),
+                    Mode::Spells => {
+                        draw_spell_icon(canvas, Spell::ALL[index], rect.x + rect.w / 2, rect.y + 18)
+                    }
+                    Mode::Workshop => {
+                        if index < TrapKind::ALL.len() {
+                            draw_trap_icon(
+                                canvas,
+                                TrapKind::ALL[index],
+                                rect.x + rect.w / 2,
+                                rect.y + 18,
+                            );
+                        } else {
+                            draw_door_icon(
+                                canvas,
+                                DoorKind::ALL[index - TrapKind::ALL.len()],
+                                rect.x + rect.w / 2,
+                                rect.y + 18,
+                            );
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
             canvas.text_centred(
                 rect.x + rect.w / 2,
-                rect.y + 36,
+                rect.y + 47,
                 &fit(&names[index], 6),
                 1,
                 if chosen { PARCHMENT } else { DIM },
@@ -1926,7 +2196,7 @@ impl Game {
             }
         }
         let (title, detail) = match self.mode {
-            Mode::Build => {
+            Mode::Rooms => {
                 let room = RoomKind::ALL[self.room_index.min(RoomKind::ALL.len() - 1)];
                 (
                     format!(
@@ -1937,7 +2207,7 @@ impl Game {
                     room.effect().to_string(),
                 )
             }
-            Mode::Summon => {
+            Mode::Creatures => {
                 let kind = CreatureKind::ALL[self.creature_index.min(CreatureKind::ALL.len() - 1)];
                 (
                     format!(
@@ -1946,14 +2216,15 @@ impl Game {
                         kind.mana_cost()
                     ),
                     format!(
-                        "{} HP   {} DAMAGE   TIER {}",
+                        "{} HP   {} DAMAGE   WAGE {}   TIER {}",
                         kind.base_hp(),
                         kind.base_damage(),
+                        kind.pay(),
                         kind.research_tier()
                     ),
                 )
             }
-            Mode::Cast => {
+            Mode::Spells => {
                 let spell = Spell::ALL[self.spell_index.min(Spell::ALL.len() - 1)];
                 (
                     format!(
@@ -1963,6 +2234,23 @@ impl Game {
                     ),
                     spell.effect().to_string(),
                 )
+            }
+            Mode::Workshop => {
+                if self.workshop_index < TrapKind::ALL.len() {
+                    let trap = TrapKind::ALL[self.workshop_index.min(TrapKind::ALL.len() - 1)];
+                    (
+                        format!("{}  {} GOLD", trap.name().to_ascii_uppercase(), trap.cost()),
+                        format!("{} charges   needs a workshop", trap.charges()),
+                    )
+                } else {
+                    let index =
+                        (self.workshop_index - TrapKind::ALL.len()).min(DoorKind::ALL.len() - 1);
+                    let door = DoorKind::ALL[index];
+                    (
+                        format!("{}  {} GOLD", door.name().to_ascii_uppercase(), door.cost()),
+                        format!("{} hit points   needs a workshop", door.hp()),
+                    )
+                }
             }
             Mode::Dig => (
                 "THE HAND OF EVIL".to_string(),
@@ -1977,7 +2265,7 @@ impl Game {
         canvas.text(950, 614, &fit(&detail, 39), 1, PARCHMENT);
         canvas.text(
             950,
-            632,
+            630,
             &format!(
                 "ARMY {}  HEROES {}  HUNGRY {}  TIRED {}",
                 self.world.creatures.len(),
@@ -1996,13 +2284,33 @@ impl Game {
             1,
             DIM,
         );
+        canvas.text(
+            950,
+            643,
+            &format!(
+                "WAGES {}  PAYDAY IN {}s  MORALE {}",
+                self.world.wages_due(),
+                self.world.payday_in() / 12,
+                self.world
+                    .creatures
+                    .iter()
+                    .map(|creature| creature.morale as u32)
+                    .min()
+                    .unwrap_or(100)
+            ),
+            1,
+            if self.world.wages_due() > self.world.gold {
+                RED
+            } else {
+                DIM
+            },
+        );
         let objective = if self.world.gem_claimed {
             "GEM CLAIMED — DESCEND WHEN READY"
         } else {
             "KILL THE GUARDIAN — CLAIM THE GEM"
         };
-        canvas.text(950, 648, &fit(objective, 39), 1, GOLD);
-        canvas.text(950, 662, "WASD PAN  V POSSESS  H CARRY  B SLAP", 1, DIM);
+        canvas.text(950, 656, &fit(objective, 39), 1, GOLD);
     }
 
     fn draw_minimap(&self, canvas: &mut Canvas) {
@@ -2155,17 +2463,22 @@ fn draw_mode_icon(canvas: &mut Canvas, mode: Mode, cx: i32, cy: i32, colour: [u8
             canvas.line(cx + 1, cy - 8, cx + 8, cy - 1, colour);
             canvas.line(cx - 7, cy + 7, cx - 4, cy + 5, colour);
         }
-        Mode::Build => {
+        Mode::Rooms => {
             canvas.line(cx - 6, cy + 7, cx + 4, cy - 4, colour);
             canvas.rect(cx + 1, cy - 8, 8, 5, colour);
         }
-        Mode::Summon => {
+        Mode::Creatures => {
             canvas.circle(cx, cy - 4, 4, colour);
             canvas.diamond(cx, cy + 4, 6, 5, colour);
         }
-        Mode::Cast => {
+        Mode::Spells => {
             canvas.outline_diamond(cx, cy, 8, 5, colour);
             canvas.circle(cx, cy, 2, colour);
+        }
+        Mode::Workshop => {
+            canvas.line(cx - 6, cy + 6, cx + 5, cy - 5, colour);
+            canvas.circle(cx + 6, cy - 6, 3, colour);
+            canvas.rect(cx - 8, cy + 5, 5, 3, colour);
         }
         Mode::Sell => {
             canvas.ring(cx, cy, 7, 2, colour);
@@ -2186,6 +2499,46 @@ fn draw_creature_icon(canvas: &mut Canvas, kind: CreatureKind, cx: i32, cy: i32)
     canvas.diamond(cx, cy + 3, 6, 5, colour);
     canvas.put(cx - 2, cy - 6, [24, 18, 18, 255]);
     canvas.put(cx + 2, cy - 6, [24, 18, 18, 255]);
+}
+
+fn draw_trap_icon(canvas: &mut Canvas, trap: TrapKind, cx: i32, cy: i32) {
+    let colour = [206, 176, 96, 255];
+    match trap {
+        TrapKind::Spike => {
+            for dx in [-7, -3, 1, 5] {
+                canvas.line(cx + dx, cy + 7, cx + dx + 2, cy - 7, colour);
+            }
+        }
+        TrapKind::Lightning => {
+            canvas.line(cx + 4, cy - 8, cx - 3, cy, colour);
+            canvas.line(cx - 3, cy, cx + 4, cy, colour);
+            canvas.line(cx + 4, cy, cx - 2, cy + 8, colour);
+        }
+        TrapKind::Gas => {
+            canvas.circle(cx - 3, cy - 2, 5, [132, 156, 96, 255]);
+            canvas.circle(cx + 4, cy + 2, 4, [154, 180, 110, 255]);
+        }
+        TrapKind::Fireburst => {
+            canvas.diamond(cx, cy, 5, 7, [210, 92, 46, 255]);
+            canvas.diamond(cx, cy + 2, 3, 4, [242, 190, 80, 255]);
+        }
+        TrapKind::Boulder => canvas.circle(cx, cy, 8, [128, 116, 104, 255]),
+        TrapKind::Alarm => {
+            canvas.circle(cx, cy - 1, 6, [174, 158, 96, 255]);
+            canvas.line(cx - 4, cy + 7, cx + 4, cy + 7, colour);
+        }
+    }
+}
+
+fn draw_door_icon(canvas: &mut Canvas, door: DoorKind, cx: i32, cy: i32) {
+    let colour = match door {
+        DoorKind::Wooden => [132, 92, 54, 255],
+        DoorKind::Steel => [152, 158, 168, 255],
+        DoorKind::Magic => [112, 90, 172, 255],
+    };
+    canvas.rect(cx - 8, cy - 8, 16, 17, colour);
+    canvas.frame_rect(cx - 8, cy - 8, 16, 17, 2, shade(colour, 36));
+    canvas.circle(cx, cy, 1, GOLD);
 }
 
 fn draw_spell_icon(canvas: &mut Canvas, spell: Spell, cx: i32, cy: i32) {
@@ -2971,6 +3324,24 @@ mod tests {
         assert_eq!((game.cam_x, game.cam_y), (at.0 as f64, at.1 as f64));
         assert!(game.release_possession());
         assert_eq!(game.possessed, None);
+    }
+
+    #[test]
+    fn tabs_select_palettes_and_workshop_entries() {
+        let mut game = game();
+        let rooms = mode_rect(1);
+        game.press(rooms.x + 4, rooms.y + 4, Click::Left);
+        assert_eq!(game.mode, Mode::Rooms);
+        let palette = palette_rect(2);
+        game.press(palette.x + 4, palette.y + 4, Click::Left);
+        assert_eq!(game.room_index, 2);
+
+        let workshop = mode_rect(3);
+        game.press(workshop.x + 4, workshop.y + 4, Click::Left);
+        assert_eq!(game.mode, Mode::Workshop);
+        let door = palette_rect(TrapKind::ALL.len());
+        game.press(door.x + 4, door.y + 4, Click::Left);
+        assert_eq!(game.workshop_index, TrapKind::ALL.len());
     }
 
     #[test]

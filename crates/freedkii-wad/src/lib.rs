@@ -51,6 +51,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod sprite;
+
 /// Archive magic, `DWFB`.
 pub const MAGIC: &[u8; 4] = b"DWFB";
 /// Version seen in retail data.

@@ -28,8 +28,11 @@ textured room floors with room props, creature silhouettes, heroes, traps,
 doors, torchlight and a pulsing dungeon heart. The layout follows the
 original's screen: a narrow status strip along the top for the heart and
 resources, a cropped isometric viewport, and a command bar along the bottom
-with a circular minimap, five mode tabs, a room/creature/spell icon palette, a
-details card and the transport controls. Creatures look after themselves:
+with a circular minimap, four DK2-style tabs (Creatures, Rooms, Spells,
+Workshop), an icon palette, a details card and the transport controls. When the
+player's `Data/EngineTextures.WAD` is present, the creature, room, trap and
+door buttons use the original DK2 PNG icons; otherwise procedural icons are
+drawn instead. Creatures look after themselves:
 hungry minions walk to a hatchery, tired ones sleep in a lair, and the rest
 train between waves. Hover a creature and press `V` to possess it, `B` to slap
 it back to work, or `Esc` to let go. `H` picks a creature up; click any open
@@ -42,7 +45,8 @@ cycles 1x, 2x and 4x speed.
 | --- | --- |
 | left click | act with the current mode; drag to build a room rectangle; drop a carried creature |
 | right click | sell the tile under the cursor |
-| `1`–`5` | dig, build, summon, cast, sell |
+| `1`–`4` | Creatures, Rooms, Spells, Workshop tabs |
+| `5` / `6` | sell tool / dig tool |
 | `Q` / `E`, `Tab` | previous / next palette entry |
 | `WASD`, arrows, middle-drag, minimap click | pan the camera (`WASD` moves a possessed creature) |
 | `Z` / `X`, mouse wheel | zoom out / in |
@@ -201,9 +205,11 @@ creatures fire over the front line.
 | dark angel | 300 | 84 | 750 | 185 | 180 (temple) |
 | horny | 600 | 70 | 0 | 300 | 250 (combat pit, one per level) |
 
-Pay is the shipped payday wage, shown for completeness; FreeDKII does not
-charge wages. Creatures earn experience from fighting and training, and level
-up to 10, gaining hit points and damage.
+Pay is the shipped payday wage. Every 6,000 ticks the treasury pays the whole
+army at once; a paid payday raises morale, while a short treasury lowers it by
+25. A creature whose morale reaches zero abandons the dungeon. Free creatures
+(imps, skeletons, Horny) draw no wages. Creatures earn experience from fighting
+and training, and level up to 10, gaining hit points and damage.
 
 ### Spells, traps, doors
 
@@ -270,8 +276,10 @@ straight out of your copy, so the claim is checkable rather than asserted.
 
 Still FreeDKII's own numbers: mana costs, research tiers, room costs and
 effects, hero statistics, wave pacing and scoring. Movement speed was not
-recovered and remains an abstraction. The renderer and audio are procedural,
-not the original sprites or sound banks.
+recovered and remains an abstraction. The world renderer and audio are
+procedural; the panel icons are the original PNG art when the retail data is
+available, and the legacy `PSFB` sheets decode through `wad sprites`, though
+their palette is not shipped and remains approximate.
 
 ## Status
 
@@ -281,15 +289,16 @@ not the original sprites or sound banks.
 | `DWFB` WAD archive reader | working, verified against all 5 retail archives (2,611 entries) |
 | Asset classification (PNG / `PSFB` / `.kmf` / text) | working |
 | Install inspection CLI, extraction | working |
-| Playable game: 20 levels, 13 creatures, 13 rooms, 11 spells, portals, Portal Gems, traps, doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 25 core tests |
+| Playable game: 20 levels, 13 creatures, 13 rooms, 11 spells, portals, Portal Gems, traps, doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 27 core tests |
 | Save/load | working, round-trip tested |
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |
 | Creature health / damage / pay from those tables | **working** — offsets 0x0F0C, 0x0F14, 0x0F1C, verified |
 | Room, spell, trap and door table fields | **not yet** — offsets unrecovered |
-| Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, icon palettes, mouse dig/build/summon/cast/sell, portal and Portal Gem objective, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, quicksave |
+| Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — synthesised WAV cues, best-effort playback |
-| Sprite sheet, mesh, level, original sound decoding | **not started** |
+| `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |
+| Mesh, level and original sound decoding | **not started** |
 
 ## Build
 
@@ -299,9 +308,9 @@ cargo build --release
 
 Requires a Rust toolchain (1.75+). The core, the rule readers and the terminal
 front end use only the standard library. The native GUI adds `winit`,
-`softbuffer` and `font8x8`; it needs a display server (X11 or Wayland) and is
-absent from headless builds in effect, though it still compiles. Audio playback
-is delegated to an installed system player.
+`softbuffer`, `font8x8` and `png`; it needs a display server (X11 or Wayland)
+and is absent from headless builds in effect, though it still compiles. Audio
+playback is delegated to an installed system player.
 
 ## Asset tools
 
@@ -314,6 +323,9 @@ cargo run --release -- wad list "/path/to/Dungeon Keeper 2/Data/EngineTextures.W
 
 # Extract every entry (paths preserved, traversal rejected)
 cargo run --release -- wad extract "/path/to/Dungeon Keeper 2/Data/Frontend.WAD" out/frontend
+
+# Decode every PSFB sprite sheet to one PNG per frame
+cargo run --release -- wad sprites "/path/to/Dungeon Keeper 2/Data/Sprite.WAD" out/sprites
 
 # List the game's real rule tables
 cargo run --release -- tables "/path/to/Dungeon Keeper 2/Data/editor"

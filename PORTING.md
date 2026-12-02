@@ -241,7 +241,9 @@ shipped levels (`*.kwd` level metadata, `*Map.kld` tiles, `*Things.kld`,
 ## Open questions
 
 1. Meaning of the `0x4C` header word and of entry `group`/`hash`.
-2. `PSFB` sprite sheet layout (frame table, sub-rectangles, palette).
+2. `PSFB` palette. The frame table and RLE are decoded; the retail install does
+   not ship the palette used by these legacy sheets, so exported colours are an
+   approximation.
 3. `.kmf` mesh layout (vertex format, skinning, animation tracks).
 4. `.kld` / `.kwd` binary record layout (fixed-size strings visible; creature
    health/damage/pay mapped, the remaining fields not yet mapped).
@@ -264,9 +266,9 @@ shipped levels (`*.kwd` level metadata, `*Map.kld` tiles, `*Things.kld`,
   truecolour terminal tiles, synthesised audio, scripted replays, and tests
   that pin the winning, losing and every-level paths.
 - **M1 (partly done)** — the native isometric GUI (camera pan/zoom, circular
-  minimap, original-style HUD), procedural PNG renderer and tile view work;
-  decoding `PSFB` and `.kmf` for the original art and frontend screens is
-  still open.
+  minimap, four DK2-style tabs, original PNG panel icons) works; `PSFB` frame
+  tables and RLE are decoded by `wad sprites`; `.kmf` meshes, the `PSFB`
+  palette and original frontend screens are still open.
 - **M2** — decode `*.kld` levels and render the original tile art; camera
   derived from `Paths.WAD` camera paths.
 - **M3 (partly done)** — creature health, damage and pay recovered from the
@@ -276,9 +278,10 @@ shipped levels (`*.kwd` level metadata, `*Map.kld` tiles, `*Things.kld`,
 - **M4 (partly done)** — creatures have hunger and fatigue, choose eat, sleep
   and training jobs, can be possessed and moved directly, slapped, picked up
   and dropped with the original's drop-stun; portals attract them from built
-  rooms, and each realm ends when its guardian's Portal Gem is claimed. Full
-  job priorities, wages, morale, the complete 20-realm map set and real combat
-  pacing are still open.
+  rooms, every payday charges the shipped wages, unpaid morale drives creatures
+  away, and each realm ends when its guardian's Portal Gem is claimed. Full job
+  priorities, the complete 20-realm map set and real combat pacing are still
+  open.
 - **M5** — decode the original `.sdt` sound banks and music, movies (204 MB in
   `Data/Movies`), editor compatibility. (Procedural audio and save/load already
   work; reading the original's saves is still open.)

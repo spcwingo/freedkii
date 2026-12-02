@@ -48,6 +48,12 @@ pub const MAX_LEVEL: u32 = 10;
 pub const XP_PER_LEVEL: u32 = 50;
 /// Number of levels in the campaign.
 pub const CAMPAIGN_LEVELS: u32 = 20;
+/// Ticks between paydays. At twelve ticks a second this is a little over
+/// eight minutes, close to the original's ten-minute pay cycle but scaled to
+/// the shorter FreeDKII levels.
+pub const PAYDAY_INTERVAL: u64 = 6_000;
+/// Morale a creature starts with. Below this, unpaid wages make it unhappy.
+pub const STARTING_MORALE: u8 = 70;
 /// Heart hit points.
 pub const HEART_HP: i32 = 1200;
 /// Hunger at which a creature stops working and looks for a hatchery.
@@ -758,6 +764,9 @@ pub struct Creature {
     pub job: Job,
     /// Ticks left stunned after being dropped; imps are never stunned.
     pub stun: u8,
+    /// Loyalty, 0 to 100. Unpaid paydays drive it down; a creature at zero
+    /// morale leaves the dungeon.
+    pub morale: u8,
 }
 
 impl Creature {
@@ -793,6 +802,7 @@ impl Creature {
             fatigue: 10,
             job: Job::Idle,
             stun: 0,
+            morale: STARTING_MORALE,
         }
     }
 
@@ -2457,6 +2467,7 @@ impl World {
         self.tick += 1;
 
         self.income();
+        self.payday();
         self.run_portal();
         self.spawn_wave();
         self.run_workers();
@@ -2466,6 +2477,59 @@ impl World {
         self.run_prisoners();
         self.cleanup();
         self.check_outcome();
+    }
+
+    /// Total wages owed by the current army at the next payday.
+    pub fn wages_due(&self) -> u32 {
+        self.creatures.iter().fold(0u32, |total, creature| {
+            total.saturating_add(creature.kind.pay())
+        })
+    }
+
+    /// Ticks until the next payday.
+    pub fn payday_in(&self) -> u64 {
+        PAYDAY_INTERVAL - self.tick % PAYDAY_INTERVAL
+    }
+
+    /// Pay the army, or let unpaid creatures lose heart and eventually leave.
+    fn payday(&mut self) {
+        if self.tick % PAYDAY_INTERVAL != 0 {
+            return;
+        }
+        let due = self.wages_due();
+        if due == 0 {
+            return;
+        }
+        if self.gold >= due {
+            self.gold -= due;
+            for creature in &mut self.creatures {
+                if creature.kind.pay() > 0 {
+                    creature.morale = creature.morale.saturating_add(5).min(100);
+                }
+            }
+            self.log(format!("Payday: {due} gold paid in wages."));
+            return;
+        }
+
+        let mut leaving = Vec::new();
+        for creature in &mut self.creatures {
+            if creature.kind.pay() > 0 {
+                creature.morale = creature.morale.saturating_sub(25);
+                if creature.morale == 0 {
+                    leaving.push((creature.id, creature.kind.name()));
+                }
+            }
+        }
+        if !leaving.is_empty() {
+            self.creatures
+                .retain(|creature| !leaving.iter().any(|(id, _)| *id == creature.id));
+        }
+        self.log(format!(
+            "Payday: {due} gold is owed and the treasury is short. Morale falls."
+        ));
+        for (_, name) in leaving {
+            self.log(format!("A {name} gives up and leaves your dungeon."));
+        }
     }
 
     fn income(&mut self) {
@@ -3252,6 +3316,7 @@ impl World {
             mix(creature.fatigue as u64);
             mix(creature.job as u64);
             mix(creature.stun as u64);
+            mix(creature.morale as u64);
         }
         for hero in &self.heroes {
             mix(hero.id as u64);
@@ -3293,7 +3358,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 5\n");
+        out.push_str("freedkii-save 6\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
@@ -3342,7 +3407,7 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -3355,7 +3420,8 @@ impl World {
                 creature.hunger,
                 creature.fatigue,
                 creature.job.token(),
-                creature.stun
+                creature.stun,
+                creature.morale
             ));
         }
         for hero in &self.heroes {
@@ -3416,7 +3482,11 @@ impl World {
         let header = lines.next().ok_or("empty save")?;
         if !matches!(
             header.trim(),
-            "freedkii-save 2" | "freedkii-save 3" | "freedkii-save 4" | "freedkii-save 5"
+            "freedkii-save 2"
+                | "freedkii-save 3"
+                | "freedkii-save 4"
+                | "freedkii-save 5"
+                | "freedkii-save 6"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -3577,6 +3647,10 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    let morale = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(STARTING_MORALE);
                     creatures.push(Creature {
                         id,
                         kind,
@@ -3590,6 +3664,7 @@ impl World {
                         fatigue,
                         job,
                         stun,
+                        morale,
                     });
                 }
                 "hero" => {
@@ -4401,6 +4476,42 @@ mod tests {
         assert!(world.gem_claimed);
         assert_eq!(world.outcome, Some(Outcome::Victory));
         assert_eq!(world.portal_gems(), 1);
+    }
+
+    #[test]
+    fn payday_pays_wages_and_unpaid_creatures_leave() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.gold = 2_000;
+        let goblin = world.spawn_creature(CreatureKind::Goblin, world.heart_at);
+        world.tick = PAYDAY_INTERVAL - 1;
+        world.step();
+        assert_eq!(world.gold, 1_500);
+        assert!(world
+            .creatures
+            .iter()
+            .any(|creature| creature.id == goblin && creature.morale > STARTING_MORALE));
+
+        world.gold = 0;
+        for creature in &mut world.creatures {
+            creature.morale = 1;
+        }
+        world.tick = PAYDAY_INTERVAL * 2 - 1;
+        world.step();
+        assert!(world.creatures.is_empty(), "unpaid creature should leave");
+        assert!(world.log.iter().any(|line| line.contains("gives up")));
+    }
+
+    #[test]
+    fn free_creatures_do_not_strike_over_wages() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.gold = 0;
+        let imp = world.spawn_creature(CreatureKind::Imp, world.heart_at);
+        world.tick = PAYDAY_INTERVAL - 1;
+        world.step();
+        assert!(world.creatures.iter().any(|creature| creature.id == imp));
+        assert_eq!(world.wages_due(), 0);
     }
 
     #[test]
