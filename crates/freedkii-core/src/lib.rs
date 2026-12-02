@@ -3928,7 +3928,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 13\n");
+        out.push_str("freedkii-save 14\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
@@ -3974,6 +3974,16 @@ impl World {
         out.push_str("gui_buttons");
         for ((kind, id), count) in &self.script_state.gui_buttons {
             out.push_str(&format!(" {kind}:{id}:{count}"));
+        }
+        out.push('\n');
+        out.push_str("script_areas");
+        for id in &self.script_state.revealed {
+            out.push_str(&format!(" {id}"));
+        }
+        out.push('\n');
+        out.push_str("script_flashes");
+        for (kind, id) in &self.script_state.flashed_buttons {
+            out.push_str(&format!(" {kind}:{id}"));
         }
         out.push('\n');
         out.push_str("party_members");
@@ -4130,6 +4140,7 @@ impl World {
                 | "freedkii-save 11"
                 | "freedkii-save 12"
                 | "freedkii-save 13"
+                | "freedkii-save 14"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -4165,6 +4176,8 @@ impl World {
         let mut script_party_members = std::collections::BTreeMap::new();
         let mut script_party_kills = std::collections::BTreeMap::new();
         let mut script_party_captures = std::collections::BTreeMap::new();
+        let mut script_areas: Vec<u8> = Vec::new();
+        let mut script_flashes: Vec<(u8, u8)> = Vec::new();
         let mut heart_hp = HEART_HP;
         let mut heart_max = HEART_HP;
         let (mut waves_spawned, mut waves_total) = (0u32, 5u32);
@@ -4333,6 +4346,22 @@ impl World {
                         if let Some((party, count)) = entry.split_once(':') {
                             if let (Ok(party), Ok(count)) = (party.parse(), count.parse()) {
                                 script_party_captures.insert(party, count);
+                            }
+                        }
+                    }
+                }
+                "script_areas" => {
+                    for entry in parts {
+                        if let Ok(id) = entry.parse() {
+                            script_areas.push(id);
+                        }
+                    }
+                }
+                "script_flashes" => {
+                    for entry in parts {
+                        if let Some((kind, id)) = entry.split_once(':') {
+                            if let (Ok(kind), Ok(id)) = (kind.parse(), id.parse()) {
+                                script_flashes.push((kind, id));
                             }
                         }
                     }
@@ -4569,6 +4598,8 @@ impl World {
                 party_members: script_party_members,
                 party_kills: script_party_kills,
                 party_captures: script_party_captures,
+                revealed: script_areas,
+                flashed_buttons: script_flashes,
                 ..script::ScriptState::default()
             },
             research,
@@ -4891,6 +4922,8 @@ mod tests {
         world.script_state.party_captures.insert(2, 1);
         world.script_state.keeper_spells_cast.insert(12, 2);
         world.script_state.gui_buttons.insert((1, 2), 3);
+        world.script_state.revealed.push(21);
+        world.script_state.flashed_buttons.push((1, 2));
 
         let text = world.save_text();
         let loaded = World::load_text(&text).unwrap();
@@ -4910,6 +4943,8 @@ mod tests {
         assert_eq!(loaded.script_state.party_captures(2), 1);
         assert_eq!(loaded.script_state.keeper_spell_casts(12), 2);
         assert_eq!(loaded.script_state.gui_button_presses(1, 2), 3);
+        assert_eq!(loaded.script_state.revealed, vec![21]);
+        assert_eq!(loaded.script_state.flashed_buttons, vec![(1, 2)]);
         assert_eq!(text, loaded.save_text());
     }
 
