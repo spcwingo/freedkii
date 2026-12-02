@@ -1,8 +1,7 @@
-//! `freedkii` — asset tools and the playable game front end.
+//! `freedkii` — asset tools and the playable game front ends.
 //!
-//! No third-party crates: it builds and runs on Linux, macOS and the BSDs with
-//! nothing but a Rust toolchain. The game is a terminal application, so it
-//! works over SSH and on any Unix console without a display server.
+//! The terminal game needs nothing but a Rust toolchain and works over SSH; the
+//! optional `gui` command opens a native window through `freedkii-gui`.
 
 use std::env;
 use std::fs;
@@ -32,6 +31,8 @@ usage:
   freedkii play [--seed N] [--level N] [--difficulty easy|normal|hard]
                 [--script FILE] [--plain] [--tiles] [--sound]
                                             play the campaign (interactive or scripted)
+  freedkii gui [--seed N] [--level N] [--difficulty D] [--mute] [--shot FILE]
+                                            open the native window, or write one frame
   freedkii render <out.png> [--seed N] [--level N] [--difficulty D]
                                             write a picture of a new dungeon
   freedkii sound <out-dir>                  write every sound cue as a WAV
@@ -99,6 +100,7 @@ fn run(args: &[String]) -> Result<(), String> {
 
     match args.first().map(String::as_str) {
         Some("play") => play(&args[1..]),
+        Some("gui") => gui(&args[1..]),
         Some("render") => render_command(&args[1..]),
         Some("sound") => sound_command(args.get(1).ok_or("sound needs an output directory")?),
         Some("inspect") => inspect(Path::new(
@@ -216,6 +218,54 @@ fn play(args: &[String]) -> Result<(), String> {
         Some(path) => run_script(&mut world, &path, options),
         None => run_interactive(&mut world, options),
     }
+}
+
+fn gui(args: &[String]) -> Result<(), String> {
+    let mut seed: u64 = 1;
+    let mut level: u32 = 0;
+    let mut difficulty = Difficulty::Normal;
+    let mut sound = true;
+    let mut screenshot = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--seed" => {
+                seed = args
+                    .get(i + 1)
+                    .ok_or("--seed needs a value")?
+                    .parse()
+                    .map_err(|_| "--seed needs an integer".to_string())?;
+                i += 2;
+            }
+            "--level" => {
+                level = parse_level(args.get(i + 1).ok_or("--level needs a value")?)?;
+                i += 2;
+            }
+            "--difficulty" => {
+                difficulty =
+                    parse_difficulty(args.get(i + 1).ok_or("--difficulty needs a value")?)?;
+                i += 2;
+            }
+            "--mute" => {
+                sound = false;
+                i += 1;
+            }
+            "--shot" | "--screenshot" => {
+                screenshot = Some(PathBuf::from(args.get(i + 1).ok_or("--shot needs a path")?));
+                i += 2;
+            }
+            other => return Err(format!("unknown gui argument {other}")),
+        }
+    }
+
+    freedkii_gui::run(freedkii_gui::GuiOptions {
+        seed,
+        level,
+        difficulty,
+        sound,
+        screenshot,
+    })
 }
 
 fn run_interactive(world: &mut World, options: Options) -> Result<(), String> {

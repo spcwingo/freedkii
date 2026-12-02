@@ -16,3 +16,4 @@ freedkii-kwd = { path = "../freedkii-kwd" }
 freedkii-core = { path = "../freedkii-core" }
 freedkii-render = { path = "../freedkii-render" }
 freedkii-audio = { path = "../freedkii-audio" }
+freedkii-gui = { path = "../freedkii-gui" }

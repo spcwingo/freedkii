@@ -4,20 +4,58 @@ A portable, from-scratch reimplementation of **Dungeon Keeper II**
 (Bullfrog / EA, 1999) for Linux, macOS and the BSDs, in Rust.
 
 FreeDKII ships no game code or assets. It reads the data directory from your
-own copy of the game, and it runs as a self-contained game with a terminal
-front end, a PNG renderer and synthesised audio.
+own copy of the game, and it runs as a self-contained game with a native
+window, a terminal front end and synthesised audio.
 
-## Play it
+## Native window
 
 ```sh
-cargo run --release -- play
+cargo run --release -- gui
 ```
+
+![FreeDKII native window](docs/gui.png)
 
 You are the Keeper. You begin with imps, a pair of warlocks, gold, mana and a
 dungeon heart. Carve rooms out of the rock, summon the creatures of the
 underworld, lay traps and hang doors, and hold the heart against every wave of
 heroes the surface sends at you. There are **ten levels**; winning one opens
 the next, and your surviving army follows you down.
+
+The window draws the dungeon isometrically: raised rock, gold and gem seams,
+textured room floors with room props, creature silhouettes, heroes, traps,
+doors and a pulsing dungeon heart. The right-hand panel is modelled on the
+original's control panel — resources, mode buttons, a room/creature/spell
+palette and the message log along the bottom. The simulation runs in real time
+at twelve ticks per second; `F` cycles 1x, 2x and 4x speed.
+
+| Input | Action |
+| --- | --- |
+| left click | act with the current mode; drag to build a room rectangle |
+| right click | sell the tile under the cursor |
+| `1`–`5` | dig, build, summon, cast, sell |
+| `Q` / `E`, mouse wheel | previous / next palette entry |
+| `Space` | pause and resume |
+| `F` | cycle speed |
+| `G` / `L` | quicksave / quickload |
+| `N` / `R` | next level after a win / restart the level |
+| `M` | toggle sound |
+| `Esc` | quit |
+
+```sh
+freedkii gui --level 4 --difficulty hard --seed 12
+freedkii gui --mute
+freedkii gui --shot preview.png       # render one full frame without a window
+```
+
+The GUI front end uses `winit` for the window, `softbuffer` for presentation
+and `font8x8` for the bitmap text. The game core and the terminal/asset tools
+remain dependency-free; `unsafe` is forbidden in every FreeDKII crate.
+
+## Terminal game
+
+```sh
+cargo run --release -- play
+```
 
 ```
 FreeDKII - Level 1: The First Vault  [normal]  score 0
@@ -61,15 +99,13 @@ score and carried army are all saved.
 
 ### Graphics
 
-Two renderers, both pure Rust:
+Three views, all drawn in safe Rust:
 
+* the **native window** above, with the isometric dungeon and control panel;
 * `--tiles` draws the dungeon as solid 24-bit colour cells in any ANSI
-  terminal, with terrain colour, room letters and unit glyphs.
-* `shot FILE` writes a **640×384 PNG** of the current dungeon. The image has
-  textured rock, gold and gem seams, coloured room floors, the heart, the hero
-  gate, doors, traps, creatures with health bars, and heroes.
-* `freedkii render out.png [--seed N] [--level N] [--difficulty D]` renders a
-  fresh level without starting a session.
+  terminal, with terrain colour, room letters and unit glyphs;
+* `shot FILE` writes a **640×384 PNG** of the current dungeon, and
+  `freedkii render out.png` renders a fresh level without a session.
 
 The PNG encoder is written from scratch (RGBA, stored-deflate zlib, CRC-32,
 Adler-32); there is no image crate.
@@ -215,7 +251,7 @@ not the original sprites or sound banks.
 
 | Area | State |
 | --- | --- |
-| Builds on Linux/macOS/BSD, no C deps, no `unsafe` | working |
+| Builds on Linux/macOS/BSD, no C build deps, no `unsafe` in FreeDKII code | working |
 | `DWFB` WAD archive reader | working, verified against all 5 retail archives (2,611 entries) |
 | Asset classification (PNG / `PSFB` / `.kmf` / text) | working |
 | Install inspection CLI, extraction | working |
@@ -224,7 +260,8 @@ not the original sprites or sound banks.
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |
 | Creature health / damage / pay from those tables | **working** — offsets 0x0F0C, 0x0F14, 0x0F1C, verified |
 | Room, spell, trap and door table fields | **not yet** — offsets unrecovered |
-| Graphical renderer | working — PNG + truecolour terminal tiles |
+| Native GUI | working — isometric window, mouse dig/build/summon/cast/sell, palettes, speed, quicksave |
+| Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — synthesised WAV cues, best-effort playback |
 | Sprite sheet, mesh, level, original sound decoding | **not started** |
 
@@ -234,8 +271,11 @@ not the original sprites or sound banks.
 cargo build --release
 ```
 
-Requires only a Rust toolchain (1.70+) and the standard library. No crates, no
-`unsafe` code, no display server, no audio device.
+Requires a Rust toolchain (1.75+). The core, the rule readers and the terminal
+front end use only the standard library. The native GUI adds `winit`,
+`softbuffer` and `font8x8`; it needs a display server (X11 or Wayland) and is
+absent from headless builds in effect, though it still compiles. Audio playback
+is delegated to an installed system player.
 
 ## Asset tools
 
@@ -275,8 +315,9 @@ crates/freedkii-wad     DWFB archive reader, asset classification, tests
 crates/freedkii-kwd     .kwd rule-table reader (creatures, rooms, spells, ...)
 crates/freedkii-core    the game: rules, map, simulation, save format (no I/O, no clock)
 crates/freedkii-render  framebuffer, procedural dungeon art, PNG encoder
+crates/freedkii-gui     native window: isometric view, control panel, input, real-time loop
 crates/freedkii-audio   WAV cue synthesis and best-effort playback
-crates/freedkii-cli     the `freedkii` binary: play, render, sound, inspect, wad, tables
+crates/freedkii-cli     the `freedkii` binary: gui, play, render, sound, inspect, wad, tables
 scripts/                example playthrough scripts
 ```
 
@@ -295,7 +336,8 @@ DK2_DATA="/path/to/Dungeon Keeper 2/Data" cargo test --workspace -- --nocapture
 The real-install tests skip with a message when `DK2_DATA` is unset; they never
 pass silently.
 
-The suite covers the asset readers, the PNG and WAV encoders, digging, mining,
+The suite covers the asset readers, the PNG and WAV encoders, the isometric
+projection and a full GUI frame, digging, mining,
 building costs, mana and research income, summon gating, levelling, trap
 damage, doors blocking heroes until broken, starvation, prison conversion,
 determinism, save/load round-trips, difficulty scaling, army carry-over, an

@@ -51,7 +51,9 @@ What is implemented and verified:
   hero stats and a per-level heart maximum;
 - three difficulties, a score, and surviving creatures carried between levels;
 - a portable text save format that round-trips to an identical state hash;
-- a from-scratch PNG renderer and a truecolour terminal tile view;
+- a native isometric GUI (`freedkii gui`) with a DK2-style control panel,
+  mouse dragging for rooms and a real-time loop, plus a from-scratch PNG
+  renderer and a truecolour terminal tile view;
 - synthesised WAV cues for game events.
 
 Difficulty is pinned by tests, not by intent:
@@ -249,10 +251,12 @@ shipped levels (`*.kwd` level metadata, `*Map.kld` tiles, `*Things.kld`,
 - **M0.5 (done)** — a complete playable game: a ten-level campaign, digging and
   mining, gold and mana economies, 13 rooms, 13 creatures, 11 spells, traps,
   doors, prisoners, levelling, save/load, difficulty, scoring, army carry-over,
-  a PNG renderer, truecolour terminal tiles, synthesised audio, scripted
-  replays, and tests that pin the winning, losing and every-level paths.
-- **M1 (partly done)** — procedural PNG renderer and tile view work; decoding
-  `PSFB` and `.kmf` for the original art and frontend screens is still open.
+  a native isometric GUI, a PNG renderer, truecolour terminal tiles, synthesised
+  audio, scripted replays, and tests that pin the winning, losing and
+  every-level paths.
+- **M1 (partly done)** — the native isometric GUI, procedural PNG renderer and
+  tile view work; decoding `PSFB` and `.kmf` for the original art and frontend
+  screens is still open.
 - **M2** — decode `*.kld` levels and render the original tile art; camera
   derived from `Paths.WAD` camera paths.
 - **M3 (partly done)** — creature health, damage and pay recovered from the
