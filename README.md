@@ -477,9 +477,10 @@ scripted player winning, and all twenty campaign levels being winnable.
 
 ## AI assistance
 
-Parts of FreeDKII, including the native GUI and its tests, were written with
-the help of AI coding assistants (Codebuff and Freebuff). The maintainer
-reviewed, tested and remains responsible for all of it.
+FreeDKII is partly created using **Freebuff** and **Codebuff**, AI coding
+tools. Large parts of the code, including the native GUI and its tests, were
+written with their help; the maintainer reviewed, tested and remains
+responsible for all of it. AI tools are not credited as commit authors.
 
 ## Legal
 

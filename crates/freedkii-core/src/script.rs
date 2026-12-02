@@ -1,10 +1,13 @@
 //! Interpreter for the original `Triggers.kld` script tree.
 //!
 //! The tree is a list of *chains*. A chain starts at a condition no other node
-//! links to, and the condition's `next` is the next condition to poll. When a
-//! condition holds, its `child` and the child's `next` siblings run as actions.
-//! A condition with `repeats == 255` may fire forever; any other node fires at
-//! most that many times.
+//! links to, and the condition's `next` is the next condition to poll. A
+//! condition's `child` starts its own child list: actions run when the
+//! condition holds, and nested conditions must hold too before their children
+//! run, so a spine of children is one trigger whose conditions are all
+//! required. Child lists are walked with the same `next` links. A condition
+//! with `repeats == 255` may fire forever; any other node fires at most that
+//! many times.
 //!
 //! Condition targets and action ids are the original's byte codes; the names
 //! are the editor's own table (see `freedkii-level::triggers`). This module
@@ -386,17 +389,8 @@ impl World {
                     }
                     if self.script_may_fire(node) && self.script_holds(node) {
                         fired.push(node.id);
-                        let mut child = node.child;
-                        let mut depth = 0;
-                        while child != 0 && depth < 256 {
-                            depth += 1;
-                            let Some(action) = script.get(child) else {
-                                break;
-                            };
-                            if action.is_action() {
-                                actions.push(*action);
-                            }
-                            child = action.next;
+                        if node.child != 0 {
+                            self.script_children(node.child, 0, &mut actions, &mut fired);
                         }
                     }
                     id = node.next;
@@ -410,6 +404,45 @@ impl World {
         }
         for node in actions {
             self.script_perform(node);
+        }
+    }
+
+    /// Walk one child list: actions are collected, and a nested condition's
+    /// own children run only while it holds. This is the authored AND: the
+    /// retail files chain a trigger's conditions through `child`, ending in
+    /// the actions that belong to the innermost one.
+    fn script_children(
+        &self,
+        start: u16,
+        depth: usize,
+        actions: &mut Vec<ScriptNode>,
+        fired: &mut Vec<u16>,
+    ) {
+        if depth > 32 {
+            return;
+        }
+        let Some(script) = &self.script else {
+            return;
+        };
+        let mut id = start;
+        let mut guard = 0;
+        while id != 0 && guard < 4096 {
+            guard += 1;
+            let Some(node) = script.get(id) else {
+                break;
+            };
+            if node.is_action() {
+                actions.push(*node);
+            } else if node.is_condition()
+                && self.script_may_fire(node)
+                && self.script_holds(node)
+            {
+                fired.push(node.id);
+                if node.child != 0 {
+                    self.script_children(node.child, depth + 1, actions, fired);
+                }
+            }
+            id = node.next;
         }
     }
 
@@ -1098,6 +1131,40 @@ mod tests {
         world.step();
         assert!(world.room_available(RoomKind::Library));
         assert!(!world.room_available(RoomKind::Treasury));
+    }
+
+    #[test]
+    fn a_nested_condition_gates_the_actions_beneath_it() {
+        // Flag 0 == 0, whose child is flag 1 == 1, whose child shows text 0.
+        fn nested(want: u32) -> Script {
+            let mut script = Script::new();
+            script.texts = vec!["The portal is open.".to_string()];
+            script.add(node(1, CONDITION, 1, 2, [3, 0, 1, 0, 0, 0, 0, 0]));
+            script.add(node(2, CONDITION, 1, 3, [3, 1, 1, 0, want as u8, 0, 0, 0]));
+            script.add(node(3, ACTION, 4, 0, [0, 0, 0, 0, 0, 0, 0, 0]));
+            script.finish();
+            script
+        }
+
+        let mut blocked = world();
+        blocked.install_script(nested(1));
+        blocked.step();
+        assert_eq!(
+            blocked.script_objective(),
+            None,
+            "the nested flag is still 0, so the action must not run"
+        );
+        assert!(
+            !blocked.script_state.fired.contains_key(&2),
+            "the nested condition must not count as fired"
+        );
+
+        let mut open = world();
+        open.install_script(nested(0));
+        open.step();
+        assert_eq!(open.script_objective(), Some("The portal is open."));
+        assert_eq!(open.script_state.fired.get(&1), Some(&1));
+        assert_eq!(open.script_state.fired.get(&2), Some(&1));
     }
 
     #[test]
