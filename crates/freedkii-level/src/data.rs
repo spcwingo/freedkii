@@ -1,0 +1,828 @@
+//! The sibling `.kld` layers of a level: placed things and player setup.
+//!
+//! A retail level is six files. `<Name>Map.kld` is the terrain; the others
+//! share the same chunked container:
+//!
+//! ```text
+//! 0x00  u32  signature            190 = things, 180 = players
+//! 0x04  u32  byte size            4
+//! 0x08  u32  file size            equals the byte length
+//! 0x0C  u32  signature + 1
+//! 0x10  u32  extra header size            28 for these layers
+//! 0x14       extra header         count, version, two timestamps
+//! 0x30  u32  signature + 2
+//! 0x34  u32  content size
+//! 0x38       content
+//! ```
+//!
+//! The content begins at `0x1C + extra_header_size`, the two words before it
+//! are `signature + 2` and the content length. Every shipped things file
+//! satisfies `content_start + content_size == file_size`.
+//!
+//! Each thing is `type u32`, `data_size u32`, then `data_size` bytes. The
+//! layout of every type below was recovered from the shipped files and the
+//! editor's own structure tables: the keeper creature record is 28 bytes, the
+//! good creature 32, the room thing 20, the object thing 24, the trap 16, the
+//! door 20, the action point 56 and the hero party 555. A shipped file only
+//! contains types whose size matches, which is how each layout is confirmed.
+//!
+//! Creature ids are the game's own: `Creatures.kwd` record `n` stores its id
+//! at offset `0xF4B`, giving Imp 1, Bile Demon 3, Mistress 4, Warlock 5, Dark
+//! Elf 6, Goblin 7, Vampire 8, Skeleton 9, Troll 10, Salamander 11, Knight 13,
+//! Dwarf 14, Giant 15, Wizard 16, Elven Archer 17, Thief 18, Monk 19, Fairy
+//! 20, Black Knight 22, Rogue 24, Guard 25 and Horny 27, with the princes and
+//! kings 2, 21, 26, 29, 31 and unique variants 32..44.
+
+use freedkii_core::{CreatureKind, HeroKind};
+use std::fmt;
+
+/// Signature of `Things.kld`.
+pub const THINGS: u32 = 190;
+/// Signature of `Players.kld`.
+pub const PLAYERS: u32 = 180;
+/// Bytes of the fixed container header before the signature-specific block.
+pub const FIXED_HEADER: usize = 0x14;
+/// Bytes of the trailer that precedes the content (`signature + 2`, size).
+pub const CONTENT_TRAILER: usize = 8;
+
+/// The names of `Creatures.kwd` in id order, id 1 first.
+pub const CREATURE_NAMES: [&str; 44] = [
+    "Imp",
+    "Prince Tristran",
+    "Bile Demon",
+    "Mistress",
+    "Warlock",
+    "Dark Elf",
+    "Goblin",
+    "Vampire",
+    "Skeleton",
+    "Troll",
+    "Salamander",
+    "Firefly",
+    "Knight",
+    "Dwarf",
+    "Giant",
+    "Wizard",
+    "Elven Archer",
+    "Thief",
+    "Monk",
+    "Fairy",
+    "King Reginald",
+    "Black Knight",
+    "Dark Angel",
+    "Rogue",
+    "Guard",
+    "Prince Felix",
+    "Horny",
+    "Stone Knight",
+    "Lord Of The Land",
+    "Royal Guard",
+    "Prince Balder",
+    "Unique Firefly",
+    "Unique Goblin",
+    "Unique Warlock",
+    "Unique Troll",
+    "Unique Dark Elf",
+    "Unique Skeleton",
+    "Unique Mistress",
+    "Unique Salamander",
+    "Unique Rogue",
+    "Unique Bile Demon",
+    "Unique Vampire",
+    "Unique Black Knight",
+    "Unique Dark Angel",
+];
+
+/// Why a `.kld` layer could not be read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataError {
+    /// Too short for the container header.
+    TooShort,
+    /// A different signature than the caller expected.
+    WrongSignature {
+        /// Expected signature.
+        expected: u32,
+        /// Signature found in the file.
+        found: u32,
+    },
+    /// The size word at `0x08` does not match the file length.
+    LengthMismatch {
+        /// Declared length.
+        declared: u32,
+        /// Actual length.
+        actual: usize,
+    },
+    /// The content range is inconsistent with the file length.
+    BadContent {
+        /// Offset where the content starts.
+        start: usize,
+        /// Declared content length.
+        size: usize,
+        /// Length of the file.
+        length: usize,
+    },
+    /// A thing header or payload does not fit in the content.
+    BadThing {
+        /// Offset of the thing inside the file.
+        offset: usize,
+        /// Type word that was read.
+        kind: u32,
+        /// Declared payload size.
+        size: u32,
+    },
+    /// A player record does not fit the declared count.
+    BadPlayers {
+        /// Declared player count.
+        count: u32,
+        /// Content length in bytes.
+        size: usize,
+    },
+    /// A name is not valid UTF-8.
+    BadName,
+}
+
+impl fmt::Display for DataError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DataError::TooShort => write!(f, "too short for a .kld header"),
+            DataError::WrongSignature { expected, found } => {
+                write!(f, "layer has signature {found}, expected {expected}")
+            }
+            DataError::LengthMismatch { declared, actual } => {
+                write!(
+                    f,
+                    "header declares {declared} bytes but the file is {actual}"
+                )
+            }
+            DataError::BadContent {
+                start,
+                size,
+                length,
+            } => write!(
+                f,
+                "content range {start}..{} does not fit a {length}-byte file",
+                start + size
+            ),
+            DataError::BadThing { offset, kind, size } => write!(
+                f,
+                "thing {kind} at {offset:#x} declares {size} bytes, which does not fit"
+            ),
+            DataError::BadPlayers { count, size } => {
+                write!(f, "{count} player records do not fit {size} bytes")
+            }
+            DataError::BadName => write!(f, "a name is not valid UTF-8"),
+        }
+    }
+}
+
+/// One parsed layer container.
+#[derive(Clone, Copy, Debug)]
+pub struct Layer<'a> {
+    /// Signature word (`THINGS` or `PLAYERS`).
+    pub signature: u32,
+    /// Record count from the extra header.
+    pub count: u32,
+    /// The content bytes, without header or trailer.
+    pub content: &'a [u8],
+}
+
+impl<'a> Layer<'a> {
+    /// Validate the container around `bytes` and return its content.
+    pub fn parse(bytes: &'a [u8], expected: u32) -> Result<Layer<'a>, DataError> {
+        if bytes.len() < FIXED_HEADER + CONTENT_TRAILER {
+            return Err(DataError::TooShort);
+        }
+        let signature = u32_at(bytes, 0);
+        if signature != expected {
+            return Err(DataError::WrongSignature {
+                expected,
+                found: signature,
+            });
+        }
+        let declared = u32_at(bytes, 0x08);
+        if declared as usize != bytes.len() {
+            return Err(DataError::LengthMismatch {
+                declared,
+                actual: bytes.len(),
+            });
+        }
+        let extra = u32_at(bytes, 0x10) as usize;
+        let start = FIXED_HEADER + extra + CONTENT_TRAILER;
+        if start > bytes.len() {
+            return Err(DataError::BadContent {
+                start,
+                size: 0,
+                length: bytes.len(),
+            });
+        }
+        let size = u32_at(bytes, start - 4) as usize;
+        if start + size != bytes.len() {
+            return Err(DataError::BadContent {
+                start,
+                size,
+                length: bytes.len(),
+            });
+        }
+        Ok(Layer {
+            signature,
+            count: u32_at(bytes, 0x14),
+            content: &bytes[start..start + size],
+        })
+    }
+}
+
+/// A creature placed by the editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CreatureThing {
+    /// Tile.
+    pub at: (i32, i32),
+    /// Experience level.
+    pub level: u8,
+    /// Hit points as a percentage of maximum.
+    pub health: i32,
+    /// Gold carried.
+    pub gold: u16,
+    /// `Creatures.kwd` id.
+    pub creature_id: u8,
+    /// Owning player id.
+    pub player_id: u8,
+    /// Behaviour flags.
+    pub flags: u8,
+}
+
+/// A hero placed by the editor, with its objective.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoodCreatureThing {
+    /// The creature and its placement.
+    pub creature: CreatureThing,
+    /// Player the objective points at.
+    pub objective_player: u8,
+    /// Objective id, from the job table.
+    pub objective: u8,
+    /// Hero party id, or 255 for a standalone hero.
+    pub party_id: u8,
+}
+
+/// A loose object in the dungeon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ObjectThing {
+    /// Tile.
+    pub at: (i32, i32),
+    /// Keeper spell the object grants, if any.
+    pub keeper_spell_id: i32,
+    /// Gold carried by the object.
+    pub money: i32,
+    /// `Objects.kwd` id.
+    pub object_id: u8,
+    /// Owning player id.
+    pub player_id: u8,
+}
+
+/// A room placed by the editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomThing {
+    /// Tile.
+    pub at: (i32, i32),
+    /// Initial room health.
+    pub health: u16,
+    /// `Terrain.kwd` room code.
+    pub room_type: u8,
+    /// Owning player id.
+    pub player_id: u8,
+}
+
+/// One record of `Things.kld`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Thing {
+    /// A loose object.
+    Object(ObjectThing),
+    /// A trap.
+    Trap {
+        /// Tile.
+        at: (i32, i32),
+        /// Charges.
+        shots: u8,
+        /// `Traps.kwd` id.
+        trap_id: u8,
+        /// Owning player id.
+        player_id: u8,
+    },
+    /// A door.
+    Door {
+        /// Tile.
+        at: (i32, i32),
+        /// `Doors.kwd` id.
+        door_id: u8,
+        /// Owning player id.
+        player_id: u8,
+    },
+    /// A waypoint or hero-gate marker.
+    ActionPoint {
+        /// First corner.
+        start: (i32, i32),
+        /// Second corner.
+        end: (i32, i32),
+        /// Action point id.
+        id: u8,
+        /// Flag byte.
+        flags: u8,
+        /// Author-facing name.
+        name: String,
+    },
+    /// A neutral creature.
+    NeutralCreature(CreatureThing),
+    /// A good creature.
+    GoodCreature(GoodCreatureThing),
+    /// A Keeper creature.
+    Creature(CreatureThing),
+    /// A hero party.
+    HeroParty {
+        /// Party name.
+        name: String,
+        /// Party id.
+        id: u8,
+        /// Members.
+        members: Vec<CreatureThing>,
+    },
+    /// A corpse.
+    DeadBody {
+        /// Tile.
+        at: (i32, i32),
+        /// Creature id.
+        creature_id: u8,
+        /// Owning player id.
+        player_id: u8,
+        /// Gold carried.
+        gold: u16,
+    },
+    /// An effect generator.
+    EffectGenerator {
+        /// Tile.
+        at: (i32, i32),
+        /// Width in tiles.
+        width: u16,
+        /// Height in tiles.
+        height: u16,
+        /// Effect ids.
+        effects: [u16; 4],
+        /// Emission frequency.
+        frequency: u8,
+    },
+    /// A placed room.
+    Room(RoomThing),
+    /// A camera bookmark.
+    Camera,
+    /// A record type this reader does not decode.
+    Other(u32),
+}
+
+impl Thing {
+    /// The keeper creature this record carries, if it is one.
+    pub fn creature(&self) -> Option<&CreatureThing> {
+        match self {
+            Thing::Creature(creature) | Thing::NeutralCreature(creature) => Some(creature),
+            Thing::GoodCreature(good) => Some(&good.creature),
+            _ => None,
+        }
+    }
+}
+
+/// Every thing in a `Things.kld`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThingsFile {
+    /// Records in file order.
+    pub things: Vec<Thing>,
+}
+
+impl ThingsFile {
+    /// Parse a `Things.kld`.
+    pub fn parse(bytes: &[u8]) -> Result<ThingsFile, DataError> {
+        let layer = Layer::parse(bytes, THINGS)?;
+        let mut things = Vec::with_capacity(layer.count as usize);
+        let mut at = 0usize;
+        while at < layer.content.len() {
+            if at + 8 > layer.content.len() {
+                return Err(DataError::BadThing {
+                    offset: at,
+                    kind: 0,
+                    size: 0,
+                });
+            }
+            let kind = u32_at(layer.content, at);
+            let size = u32_at(layer.content, at + 4) as usize;
+            let start = at + 8;
+            let end = start.checked_add(size).ok_or(DataError::BadThing {
+                offset: at,
+                kind,
+                size: size as u32,
+            })?;
+            if end > layer.content.len() {
+                return Err(DataError::BadThing {
+                    offset: at,
+                    kind,
+                    size: size as u32,
+                });
+            }
+            things.push(decode(kind, &layer.content[start..end]));
+            at = end;
+        }
+        Ok(ThingsFile { things })
+    }
+
+    /// The keeper creatures owned by `player`.
+    pub fn creatures_of(&self, player: i8) -> impl Iterator<Item = &CreatureThing> {
+        self.things.iter().filter_map(move |thing| match thing {
+            Thing::Creature(creature) if creature.player_id as i8 == player => Some(creature),
+            _ => None,
+        })
+    }
+
+    /// The good creatures, including party members.
+    pub fn good_creatures(&self) -> Vec<GoodCreatureThing> {
+        let mut out = Vec::new();
+        for thing in &self.things {
+            match thing {
+                Thing::GoodCreature(good) => out.push(*good),
+                Thing::HeroParty { members, .. } => {
+                    for member in members {
+                        out.push(GoodCreatureThing {
+                            creature: *member,
+                            objective_player: 0,
+                            objective: 0,
+                            party_id: 255,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+fn decode(kind: u32, body: &[u8]) -> Thing {
+    let at = |body: &[u8]| (i32_at(body, 0).unwrap_or(0), i32_at(body, 4).unwrap_or(0));
+    match kind {
+        194 if body.len() >= 24 => Thing::Object(ObjectThing {
+            at: at(body),
+            keeper_spell_id: i32_at(body, 12).unwrap_or(0),
+            money: i32_at(body, 16).unwrap_or(0),
+            object_id: body[22],
+            player_id: body[23],
+        }),
+        195 if body.len() >= 16 => Thing::Trap {
+            at: at(body),
+            shots: body[12],
+            trap_id: body[13],
+            player_id: body[14],
+        },
+        196 if body.len() >= 20 => Thing::Door {
+            at: at(body),
+            door_id: body[14],
+            player_id: body[15],
+        },
+        197 if body.len() >= 56 => {
+            let name_end = body[24..56]
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(32);
+            Thing::ActionPoint {
+                start: at(body),
+                end: (i32_at(body, 8).unwrap_or(0), i32_at(body, 12).unwrap_or(0)),
+                flags: body[18],
+                id: body[22],
+                name: String::from_utf8_lossy(&body[24..24 + name_end]).into_owned(),
+            }
+        }
+        198 if body.len() >= 24 => Thing::NeutralCreature(CreatureThing {
+            at: at(body),
+            gold: u16_at(body, 12).unwrap_or(0),
+            level: body[14],
+            flags: body[15],
+            health: i32_at(body, 16).unwrap_or(100),
+            creature_id: body[22],
+            player_id: 0,
+        }),
+        199 if body.len() >= 32 => {
+            let creature = CreatureThing {
+                at: at(body),
+                gold: u16_at(body, 12).unwrap_or(0),
+                level: body[14],
+                flags: body[15],
+                health: i32_at(body, 20).unwrap_or(100),
+                creature_id: body[29],
+                player_id: 0,
+            };
+            Thing::GoodCreature(GoodCreatureThing {
+                creature,
+                objective_player: body[27],
+                objective: body[28],
+                party_id: body[31],
+            })
+        }
+        200 if body.len() >= 28 => Thing::Creature(CreatureThing {
+            at: at(body),
+            gold: u16_at(body, 12).unwrap_or(0),
+            level: body[14],
+            flags: body[15],
+            health: i32_at(body, 16).unwrap_or(100),
+            creature_id: body[26],
+            player_id: body[27],
+        }),
+        201 if body.len() >= 42 => {
+            let name_end = body[..32].iter().position(|byte| *byte == 0).unwrap_or(32);
+            let mut members = Vec::new();
+            let mut offset = 43;
+            while offset + 32 <= body.len() {
+                members.push(CreatureThing {
+                    at: (
+                        i32_at(body, offset).unwrap_or(0),
+                        i32_at(body, offset + 4).unwrap_or(0),
+                    ),
+                    gold: u16_at(body, offset + 12).unwrap_or(0),
+                    level: body[offset + 14],
+                    flags: body[offset + 15],
+                    health: i32_at(body, offset + 20).unwrap_or(100),
+                    creature_id: body[offset + 29],
+                    player_id: 0,
+                });
+                offset += 32;
+            }
+            Thing::HeroParty {
+                name: String::from_utf8_lossy(&body[..name_end]).into_owned(),
+                id: body[34],
+                members,
+            }
+        }
+        202 if body.len() >= 16 => Thing::DeadBody {
+            at: at(body),
+            gold: u16_at(body, 12).unwrap_or(0),
+            creature_id: body[14],
+            player_id: body[15],
+        },
+        203 if body.len() >= 36 => Thing::EffectGenerator {
+            at: at(body),
+            width: u16_at(body, 16).unwrap_or(0),
+            height: u16_at(body, 18).unwrap_or(0),
+            effects: [
+                u16_at(body, 20).unwrap_or(0),
+                u16_at(body, 22).unwrap_or(0),
+                u16_at(body, 24).unwrap_or(0),
+                u16_at(body, 26).unwrap_or(0),
+            ],
+            frequency: body[28],
+        },
+        204 if body.len() >= 20 => Thing::Room(RoomThing {
+            at: at(body),
+            health: u16_at(body, 16).unwrap_or(0),
+            room_type: body[18],
+            player_id: body[19],
+        }),
+        205 => Thing::Camera,
+        other => Thing::Other(other),
+    }
+}
+
+/// One player's setup, from `Players.kld`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Player {
+    /// Player id: 1 good, 2 neutral, 3 the human Keeper in the campaign,
+    /// 4 and up computer keepers.
+    pub id: i8,
+    /// Author-facing name, `Player` for the human in the campaign.
+    pub name: String,
+    /// Gold in the treasury when the level begins.
+    pub starting_gold: u32,
+    /// Mana when the level begins.
+    pub starting_mana: u32,
+    /// Whether the computer plays this player.
+    pub is_ai: bool,
+    /// Computer personality.
+    pub ai_type: u8,
+}
+
+/// Every player in a `Players.kld`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlayersFile {
+    /// Records in file order.
+    pub players: Vec<Player>,
+}
+
+impl PlayersFile {
+    /// Parse a `Players.kld`.
+    pub fn parse(bytes: &[u8]) -> Result<PlayersFile, DataError> {
+        let layer = Layer::parse(bytes, PLAYERS)?;
+        let count = layer.count as usize;
+        if count == 0 || layer.content.len() % count != 0 {
+            return Err(DataError::BadPlayers {
+                count: layer.count,
+                size: layer.content.len(),
+            });
+        }
+        let stride = layer.content.len() / count;
+        if stride < 70 {
+            return Err(DataError::BadPlayers {
+                count: layer.count,
+                size: layer.content.len(),
+            });
+        }
+        let mut players = Vec::with_capacity(count);
+        for index in 0..count {
+            let record = &layer.content[index * stride..(index + 1) * stride];
+            let name_end = record[stride - 32..]
+                .iter()
+                .position(|byte| *byte == 0)
+                .unwrap_or(32);
+            let name =
+                String::from_utf8_lossy(&record[stride - 32..stride - 32 + name_end]).into_owned();
+            players.push(Player {
+                id: record[stride - 37] as i8,
+                name,
+                starting_gold: u32_opt(record, 0).unwrap_or(0),
+                // `startMana` sits 59 bytes before the end of the record:
+                // after it come explore radii, the build rectangle, the AI
+                // policies, trigger id, player id, two camera words and the
+                // 32-byte name.
+                starting_mana: u32_opt(record, stride - 59).unwrap_or(0),
+                is_ai: u32_opt(record, 4).unwrap_or(0) != 0,
+                ai_type: record.get(8).copied().unwrap_or(0),
+            });
+        }
+        Ok(PlayersFile { players })
+    }
+
+    /// The human Keeper.
+    ///
+    /// Campaign levels name the human `Player`; the good and neutral players
+    /// are called `Good Player` and `Neutral Player`. Player 3 is the human
+    /// whenever that name is absent.
+    pub fn human(&self) -> Option<&Player> {
+        self.players
+            .iter()
+            .find(|player| player.name.eq_ignore_ascii_case("Player"))
+            .or_else(|| self.players.iter().find(|player| player.id == 3))
+            .or_else(|| self.players.iter().find(|player| !player.is_ai))
+    }
+}
+
+/// `Creatures.kwd` name for a creature id.
+pub fn creature_name(id: u8) -> Option<&'static str> {
+    CREATURE_NAMES.get(id.checked_sub(1)? as usize).copied()
+}
+
+/// Whether a good creature id is a named lord or king.
+pub fn is_lord(id: u8) -> bool {
+    matches!(id, 2 | 21 | 26 | 29 | 31)
+}
+
+/// Map a `Creatures.kwd` id to a Keeper creature type.
+pub fn keeper_creature(id: u8) -> Option<CreatureKind> {
+    Some(match id {
+        1 => CreatureKind::Imp,
+        3 | 41 => CreatureKind::BileDemon,
+        4 | 38 => CreatureKind::Mistress,
+        5 | 34 => CreatureKind::Warlock,
+        6 | 36 => CreatureKind::DarkElf,
+        7 | 33 => CreatureKind::Goblin,
+        8 | 42 => CreatureKind::Vampire,
+        9 | 37 => CreatureKind::Skeleton,
+        10 | 35 => CreatureKind::Troll,
+        11 | 39 => CreatureKind::Salamander,
+        27 => CreatureKind::Horny,
+        22 | 43 => CreatureKind::BlackKnight,
+        23 | 44 => CreatureKind::DarkAngel,
+        _ => return None,
+    })
+}
+
+/// Map a `Creatures.kwd` id to a hero type.
+///
+/// Rogue and the named lords have no separate hero type in the core, so they
+/// become the closest one: a Rogue fights like a Thief, a prince or king like
+/// a Knight, a Firefly flies and casts like a Fairy.
+pub fn hero_kind(id: u8) -> Option<HeroKind> {
+    Some(match id {
+        2 | 13 | 21 | 26 | 28 | 29 | 31 => HeroKind::Knight,
+        12 | 20 | 32 => HeroKind::Fairy,
+        14 => HeroKind::Dwarf,
+        15 => HeroKind::Giant,
+        16 => HeroKind::Wizard,
+        17 => HeroKind::ElvenArcher,
+        18 | 24 | 40 => HeroKind::Thief,
+        19 => HeroKind::Monk,
+        22 => HeroKind::BlackKnight,
+        25 | 30 => HeroKind::Guard,
+        _ => return None,
+    })
+}
+
+fn u32_at(bytes: &[u8], offset: usize) -> u32 {
+    u32::from_le_bytes([
+        bytes[offset],
+        bytes[offset + 1],
+        bytes[offset + 2],
+        bytes[offset + 3],
+    ])
+}
+
+fn u32_opt(bytes: &[u8], offset: usize) -> Option<u32> {
+    let slice = bytes.get(offset..offset + 4)?;
+    Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+fn i32_at(bytes: &[u8], offset: usize) -> Option<i32> {
+    u32_opt(bytes, offset).map(|value| value as i32)
+}
+
+fn u16_at(bytes: &[u8], offset: usize) -> Option<u16> {
+    let slice = bytes.get(offset..offset + 2)?;
+    Some(u16::from_le_bytes([slice[0], slice[1]]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn container(signature: u32, count: u32, content: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0u8; 0x38];
+        bytes[0..4].copy_from_slice(&signature.to_le_bytes());
+        bytes[4..8].copy_from_slice(&4u32.to_le_bytes());
+        let size = (0x38 + content.len()) as u32;
+        bytes[8..12].copy_from_slice(&size.to_le_bytes());
+        bytes[12..16].copy_from_slice(&(signature + 1).to_le_bytes());
+        bytes[16..20].copy_from_slice(&28u32.to_le_bytes());
+        bytes[20..24].copy_from_slice(&count.to_le_bytes());
+        bytes[24..28].copy_from_slice(&1u32.to_le_bytes());
+        bytes[0x30..0x34].copy_from_slice(&(signature + 2).to_le_bytes());
+        bytes[0x34..0x38].copy_from_slice(&(content.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(content);
+        bytes
+    }
+
+    #[test]
+    fn reads_a_keeper_creature() {
+        let mut body = vec![0u8; 28];
+        body[0..4].copy_from_slice(&16i32.to_le_bytes());
+        body[4..8].copy_from_slice(&30i32.to_le_bytes());
+        body[14] = 2; // level
+        body[15] = 1; // flags
+        body[16..20].copy_from_slice(&100i32.to_le_bytes());
+        body[26] = 7; // Goblin
+        body[27] = 3; // human player
+        let mut content = Vec::new();
+        content.extend_from_slice(&200u32.to_le_bytes());
+        content.extend_from_slice(&28u32.to_le_bytes());
+        content.extend_from_slice(&body);
+        let file = ThingsFile::parse(&container(THINGS, 1, &content)).unwrap();
+        let creature = file.things[0].creature().copied().unwrap();
+        assert_eq!(creature.at, (16, 30));
+        assert_eq!(creature.level, 2);
+        assert_eq!(creature.creature_id, 7);
+        assert_eq!(creature.player_id, 3);
+        assert_eq!(creature.health, 100);
+    }
+
+    #[test]
+    fn reads_players_and_finds_the_human() {
+        let mut content = vec![0u8; 205 * 2];
+        // Player 3, named Player, 16000 gold.
+        content[0..4].copy_from_slice(&16000u32.to_le_bytes());
+        content[205 - 37] = 3;
+        content[205 - 32..205 - 26].copy_from_slice(b"Player");
+        // Player 1, an AI named Malachai.
+        content[205..209].copy_from_slice(&3000u32.to_le_bytes());
+        content[205 + 4..205 + 8].copy_from_slice(&1u32.to_le_bytes());
+        content[205 + 205 - 37] = 1;
+        content[205 + 205 - 32..205 + 205 - 24].copy_from_slice(b"Malachai");
+        let file = PlayersFile::parse(&container(PLAYERS, 2, &content)).unwrap();
+        assert_eq!(file.players.len(), 2);
+        let human = file.human().unwrap();
+        assert_eq!(human.id, 3);
+        assert_eq!(human.starting_gold, 16000);
+        assert!(file.players[1].is_ai);
+    }
+
+    #[test]
+    fn rejects_a_wrong_signature() {
+        let bytes = container(THINGS, 0, &[]);
+        assert!(matches!(
+            PlayersFile::parse(&bytes).unwrap_err(),
+            DataError::WrongSignature { .. }
+        ));
+    }
+
+    #[test]
+    fn every_shipped_id_has_a_name_and_mapping() {
+        assert_eq!(CREATURE_NAMES.len(), 44);
+        assert_eq!(creature_name(1), Some("Imp"));
+        assert_eq!(creature_name(44), Some("Unique Dark Angel"));
+        assert_eq!(creature_name(0), None);
+        assert_eq!(creature_name(45), None);
+        assert_eq!(keeper_creature(1), Some(CreatureKind::Imp));
+        assert_eq!(keeper_creature(27), Some(CreatureKind::Horny));
+        assert_eq!(keeper_creature(44), Some(CreatureKind::DarkAngel));
+        assert_eq!(hero_kind(13), Some(HeroKind::Knight));
+        assert_eq!(hero_kind(24), Some(HeroKind::Thief));
+        assert!(is_lord(21));
+    }
+}

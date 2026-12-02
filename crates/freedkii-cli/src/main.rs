@@ -185,12 +185,18 @@ fn world_for(
     maps: Option<&Path>,
 ) -> Result<World, String> {
     let explicit = maps.is_some();
-    let Some(dir) = maps.map(Path::to_path_buf).or_else(freedkii_level::autodetect) else {
+    let Some(dir) = maps
+        .map(Path::to_path_buf)
+        .or_else(freedkii_level::autodetect)
+    else {
         return Ok(World::start_with(seed, level, difficulty));
     };
 
-    let loaded = freedkii_level::load(&dir, level)
-        .and_then(|loaded| loaded.to_world(level, seed, difficulty).map(|world| (loaded, world)));
+    let loaded = freedkii_level::load(&dir, level).and_then(|loaded| {
+        loaded
+            .to_world(level, seed, difficulty)
+            .map(|world| (loaded, world))
+    });
     match loaded {
         Ok((loaded, world)) => {
             println!(
@@ -883,7 +889,7 @@ fn print_creatures(world: &World) {
             .map(|room| format!("  needs {}", room.name()))
             .unwrap_or_default();
         println!(
-            "  {:<13} {:>3} mana  {:>3} research{}",
+            "  {:<13} {:>6} mana  {:>3} research{}",
             kind.name(),
             kind.mana_cost(),
             kind.research_tier(),

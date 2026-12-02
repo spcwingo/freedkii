@@ -5,7 +5,8 @@ A portable, from-scratch reimplementation of **Dungeon Keeper II**
 
 FreeDKII ships no game code or assets. It reads the data directory from your
 own copy of the game, and it runs as a self-contained game with a native
-window, a terminal front end and synthesised audio.
+window, a terminal front end, and the game's own sound banks when the retail
+install is present (synthesised cues otherwise).
 
 ## Native window
 
@@ -136,15 +137,20 @@ Adler-32); there is no image crate.
 ### Audio
 
 ```sh
-freedkii sound out/cues      # write nine WAV cues
-freedkii play --sound        # play them as events happen
+freedkii sound out/cues      # write the nine fallback WAV cues
+freedkii play --sound        # play events as they happen
 ```
 
-Cues are synthesised to 16-bit mono PCM at 22,050 Hz — dig, mined, build,
-summon, cast, hero down, trap, victory and defeat. There is no in-process audio
-device access (that needs `unsafe`); playback is handed to the first installed
-player among `paplay`, `aplay`, `afplay` and `play`, and the game is silent and
-unaffected when none is available.
+When the retail data is found, each event plays the game's own wave from the
+`.sdt` banks under `Data/Sound/Sfx/Global`: the dig, mined, build, summon, cast,
+hero-down, trap, victory and defeat cues map to shipped entries (the exact bank
+and name for each is in `Cue::source`). The MPEG audio is decoded to WAV with
+FFmpeg when it is installed. Without the data or FFmpeg, the deterministic
+synthesised cue stands in, so audio is never required.
+
+There is no in-process audio device access (that needs `unsafe`); playback is
+handed to the first installed player among `paplay`, `aplay`, `afplay` and
+`play`, and the game is silent and unaffected when none is available.
 
 ### What you can do
 
@@ -169,21 +175,23 @@ unaffected when none is available.
 Rooms are areas, not single tiles: a bigger room is stronger, and every tile
 costs gold. All thirteen are useful.
 
+Costs are the shipped `Rooms.kwd` values (record offset `0x0378`).
+
 | Room | Cost/tile | Effect |
 | --- | --- | --- |
-| treasury | 40 | mana income, +1 per tile per 10 ticks |
-| lair | 30 | heals your creatures |
-| training room | 60 | creatures gain experience |
-| hatchery | 50 | feeds two creatures per tile; unfed creatures starve |
-| library | 70 | research, which unlocks summons and spells |
-| guard room | 60 | defenders within five tiles hit 50% harder |
-| workshop | 80 | unlocks traps and doors |
-| casino | 80 | gold income |
-| temple | 100 | heals the heart and raises skeletons |
-| prison | 70 | captures heroes, who convert into skeletons |
-| combat pit | 80 | double training; needed for Horny |
-| graveyard | 90 | needed to summon vampires |
-| torture chamber | 80 | faster conversions and bonus mana |
+| treasury | 200 | mana income, +100 per tile per 10 ticks |
+| lair | 300 | heals your creatures |
+| training room | 500 | creatures gain experience |
+| hatchery | 300 | feeds two creatures per tile; unfed creatures starve |
+| library | 600 | research, which unlocks summons and spells |
+| guard room | 600 | defenders within five tiles hit 50% harder |
+| workshop | 600 | unlocks traps and doors |
+| casino | 750 | gold income |
+| temple | 3000 | heals the heart and raises skeletons |
+| prison | 750 | captures heroes, who convert into skeletons |
+| combat pit | 750 | double training; needed for Horny |
+| graveyard | 2000 | needed to summon vampires |
+| torture chamber | 1500 | faster conversions and bonus mana |
 
 ### Creatures
 
@@ -268,9 +276,16 @@ binary needs no flag. Maps whose hero gate is sealed in rock get a corridor
 dug from the gate to the heart — the original expects imps to open that route,
 and heroes in FreeDKII cannot dig.
 
-The placed-object layers (`Things`, `Players`, `Triggers`, `Variables`) are not
-decoded yet, so a level brings its terrain, heart, portals, rooms and seams but
-not the original's starting creatures, gold piles or scripted events.
+The `Things` and `Players` layers are decoded too. A campaign level now starts
+with the army, gold and mana its author wrote into the file: level 1 opens with
+its four imps, an empty treasury and 100 mana, level 2 with 16000 gold, and
+level 12 with 2000. Placed Keeper creatures keep their authored tile and
+experience level, good creatures and hero parties become the heroes, and the
+named princes and kings are counted as bosses. Records owned by computer
+keepers are parsed and listed but not spawned, because FreeDKII has no enemy
+keeper AI yet. `Triggers` and `Variables` are still not interpreted, so scripted
+events such as timed hero waves remain FreeDKII's own approximation; creatures
+already standing on the map and the hero parties are the real ones.
 
 ### Scripted play
 
@@ -303,12 +318,21 @@ The game's own truncations are visible in the file: the vampire stores
 67 and 53. `freedkii tables Data/editor --creatures` prints these fields
 straight out of your copy, so the claim is checkable rather than asserted.
 
-Still FreeDKII's own numbers: mana costs, research tiers, room costs and
-effects, hero statistics, wave pacing and scoring. Movement speed was not
-recovered and remains an abstraction. The world renderer and audio are
-procedural; the panel icons are the original PNG art when the retail data is
-available, and the legacy `PSFB` sheets decode through `wad sprites`, though
-their palette is not shipped and remains approximate.
+Room costs, spell mana costs and creature summoning costs are now on the
+shipped 100000-point mana bar: Sight of Evil 5000, Call to Arms 10000,
+Thunderbolt 6000, Heal 5000, Chicken 10000, Create Gold 15000, Tremor 30000,
+Turncoat 20000, Inferno 50000 and Summon Horny 100000, read from
+`KeeperSpells.kwd` offset `0x011C`. A level's own `startMana` is used, including
+the zero most realms ship with.
+
+Still FreeDKII's own numbers: research tiers and rates, room effects, hero
+statistics, wave pacing and scoring. Attracting a creature with mana stands in
+for the original's portal queues. Movement speed was not recovered and remains
+an abstraction. The world renderer is procedural and the dungeon is drawn from
+terrain rather than the original tile art; the panel icons are the original PNG
+art when the retail data is available, and the legacy `PSFB` sheets decode
+through `wad sprites`, though their palette is not shipped and remains
+approximate.
 
 ## Status
 
@@ -318,17 +342,18 @@ their palette is not shipped and remains approximate.
 | `DWFB` WAD archive reader | working, verified against all 5 retail archives (2,611 entries) |
 | Asset classification (PNG / `PSFB` / `.kmf` / text) | working |
 | Install inspection CLI, extraction | working |
-| Playable game: 20 levels, 13 creatures, 13 rooms, 11 spells, portals, Portal Gems, traps, doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 27 core tests |
+| Playable game: 20 levels, 13 creatures, 13 rooms, 11 spells, portals, Portal Gems, traps, doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 28 core tests |
 | Save/load | working, round-trip tested, carries any map size |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |
 | Creature health / damage / pay from those tables | **working** — offsets 0x0F0C, 0x0F14, 0x0F1C, verified |
-| Room, spell, trap and door table fields | **not yet** — offsets unrecovered |
+| Room costs and Keeper spell mana costs from those tables | **working** — `Rooms.kwd` 0x0378, `KeeperSpells.kwd` 0x011C |
+| `.kld` `Things` and `Players` layers | **working** — placed creatures, hero parties, rooms, objects, traps, doors, starting gold and mana for all 20 levels |
 | Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
-| Audio | working — synthesised WAV cues, best-effort playback |
+| Audio | working — the shipped `.sdt` waves decoded with FFmpeg, synthesised cues as fallback |
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |
-| `.kld` placed-object layers, mesh and original sound decoding | **not started** |
+| `.kld` trigger/variable scripting, `.kmf` meshes, original tile art | **not started** |
 
 ## Build
 
@@ -385,7 +410,7 @@ crates/freedkii-level   .kld level-map reader and world construction
 crates/freedkii-core    the game: rules, map, simulation, save format (no I/O, no clock)
 crates/freedkii-render  framebuffer, procedural dungeon art, PNG encoder
 crates/freedkii-gui     native window: isometric view, camera, minimap, HUD, input, real-time loop
-crates/freedkii-audio   WAV cue synthesis and best-effort playback
+crates/freedkii-audio   .sdt sound banks, FFmpeg decoding, fallback cue synthesis
 crates/freedkii-cli     the `freedkii` binary: gui, play, render, sound, inspect, wad, tables
 scripts/                example playthrough scripts
 ```

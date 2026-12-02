@@ -291,10 +291,130 @@ place the loaded level differs from the shipped bytes.
 
 `freedkii-level` exposes the parser, the terrain-name table, the code-to-tile
 mapping, level lookup (case-insensitive, first part of split missions such as
-`Level6a` and `level11A`) and the world construction. `DK2_DATA` enables two
+`Level6a` and `level11A`) and the world construction. `DK2_DATA` enables three
 real-install tests: one parses every shipped map and checks the perimeter
-invariant, the other loads all twenty campaign levels and flood-fills from the
-gate to the heart the way a hero walks.
+invariant, one loads all twenty campaign levels and flood-fills from the gate
+to the heart the way a hero walks, and one checks the authored starting state
+(level 1's four imps, no gold and 100 mana; level 2's 16000 gold and no mana;
+placed creatures in bounds on every level).
+
+## Recovered: `.kld` Things and Players
+
+Every sibling layer uses the same container:
+
+```text
+0x00  u32  signature            190 Things, 180 Players
+0x04  u32  byte size            4
+0x08  u32  file size            equals the byte length
+0x0C  u32  signature + 1
+0x10  u32  extra header size    28
+0x14  u32  item count
+0x18  u32  version              1
+0x1C  u64  created timestamp
+0x24  u64  modified timestamp
+0x30  u32  signature + 2
+0x34  u32  content size         content_start + content_size == file size
+0x38       content
+```
+
+`Things.kld` is a stream of `type u32`, `size u32`, payload. The shipped sizes
+pin every layout: object 24, trap 16, door 20, action point 56, neutral
+creature 24, good creature 32, Keeper creature 28, hero party 555, dead body
+16, effect generator 36, room 20, camera 0 (type only).
+
+| Type | Record | Layout |
+| --- | --- | --- |
+| 194 | object | x, y, unused, keeper spell, money, trigger, object id, player id |
+| 195 | trap | x, y, unused, shots, trap id, player id, unused |
+| 196 | door | x, y, unused, trigger, door id, player id, flag, unused[3] |
+| 197 | action point | start x/y, end x/y, wait, flags, trigger, id, next id, name[32] |
+| 198 | neutral creature | x, y, z, gold, level, flags, health, trigger, creature id, wander |
+| 199 | good creature | x, y, z, gold, level, flags, objective point, health, trigger, objective player, objective, creature id, wander, party, flag |
+| 200 | Keeper creature | x, y, z, gold, level, flags, health, objective player, trigger, creature id, player id |
+| 201 | hero party | name[32], trigger, id, unused[8], 16 members of 32 bytes |
+| 202 | dead body | x, y, z, gold, creature id, player id |
+| 203 | effect generator | x, y, unused[2], width, height, effects[4], frequency, id, pad[6] |
+| 204 | room | x, y, unused[2], width/height words, health, room type, player id |
+| 205 | camera | bookmark only |
+
+Creature ids are `Creatures.kwd` ids, recovered from the `id` byte at record
+offset `0x0F4B`: 1 Imp, 2 Prince Tristran, 3 Bile Demon, 4 Mistress, 5 Warlock,
+6 Dark Elf, 7 Goblin, 8 Vampire, 9 Skeleton, 10 Troll, 11 Salamander, 12
+Firefly, 13 Knight, 14 Dwarf, 15 Giant, 16 Wizard, 17 Elven Archer, 18 Thief,
+19 Monk, 20 Fairy, 21 King Reginald, 22 Black Knight, 23 Dark Angel, 24 Rogue,
+25 Guard, 26 Prince Felix, 27 Horny, 28 Stone Knight, 29 Lord Of The Land, 30
+Royal Guard, 31 Prince Balder, and 32–44 the unique variants. `freedkii-level`
+carries the whole 44-name table and maps each id to a `CreatureKind` or
+`HeroKind` (Rogue fights as a Thief, Firefly as a Fairy, the princes and kings
+as Knights and bosses).
+
+`Players.kld` records are `content_size / count` bytes (205 in the campaign).
+The fields used are fixed from the start and the end of the record:
+
+```text
++0x00  i32  starting gold
++0x04  u32  is AI
++0x08  u8   AI personality
+-59    u32  starting mana
+-37    i8   player id
+-32    char name[32]
+```
+
+`startMana` is at `stride-59`, not `stride-63`: after it come the exploration
+radii, the build rectangle, the four AI policy bytes, trigger id, player id,
+two camera words and the name. With the corrected offset the campaign reads
+100 mana on level 1 and 0 on most later realms, which matches the shipped
+values; the earlier offset read 3000 and stray AI words.
+
+Campaign players are 1 *Good Player*, 2 *Neutral Player*, 3 the human (named
+`Player` on most maps and `Keeper 1` on levels 6b, 16 and 20), and 4+ the named
+computer keepers. `freedkii-level` selects the human by name, then id 3, then
+the first non-AI player. Keeper creatures owned by other players are parsed but
+not spawned, because FreeDKII has no enemy keeper AI.
+
+## Recovered: sound banks, room and spell costs
+
+Every `.sdt` under `Data/Sound/Sfx/Global` is a flat container:
+
+```text
+0x00  u32  entry count
+0x04  u32  entry offsets[count]      absolute from the file start
+           entry header, 40 bytes:
+             u32 header size         always 40
+             u32 data size
+             u8  name[16]            NUL padded, usually truncated
+             u16 sample rate
+             u8  resolution
+             u8  type                0 blank, 36 mono MPEG, 37 stereo MPEG
+             u32 unused
+             u32 sample count
+             u32 unused
+           data at header + header size
+```
+
+There are 102 banks and 5273 slots: 3953 mono (type 36), 288 stereo (type 37)
+and 1032 blank slots. No slot is a WAV; every payload begins with an MPEG
+frame header (`FF F7`, sometimes `FF FF`). `freedkii-audio` parses the bank,
+feeds the payload to FFmpeg's MPEG-audio demuxer (`-f mp3`, which reads layers
+I–III; FFmpeg has no `mp2` *demuxer*, only an encoder by that name) and plays
+the resulting WAV. Without FFmpeg or the data it falls back to the synthesised
+cue. The cue-to-entry mapping is curated because the bank names are truncated
+and the original's event tables are not shipped; `Cue::source` lists it.
+
+`Rooms.kwd` records are 1055 bytes and store the cost as a `u16` at `0x0378`
+(the `0x0376` word belongs to the preceding `ArtResource` block). The recovered
+costs are Treasury 200, Lair 300, Portal 0, Hatchery 300, Heart 0, Library 600,
+Training 500, Wooden Bridge 200, Guard 600, Workshop 600, Prison 750, Torture
+1500, Temple 3000, Graveyard 2000, Casino 750, Combat Pit 750 and Stone Bridge
+500.
+
+`KeeperSpells.kwd` records are 406 bytes: the spell id is at `0x00EE` and the
+mana cost is an `i32` at `0x011C`. Recovered costs are Sight 5000, Possession
+500, Call to Arms 10000, Create Imp 1500, Summon Horny 100000, Thunderbolt
+6000, Turncoat 20000, Tremor 30000, Inferno 50000, Heal 5000, Chicken 10000,
+Create Gold 15000 and OneShotReaper 0. The core therefore keeps mana on the
+original's 0..100000 bar, and a level's `startMana` replaces the difficulty
+default.
 
 ## Open questions
 
@@ -304,13 +424,14 @@ gate to the heart the way a hero walks.
    approximation.
 3. `.kmf` mesh layout (vertex format, skinning, animation tracks).
 4. `.kwd` binary record layout (fixed-size strings visible; creature
-   health/damage/pay mapped, the remaining fields not yet mapped). The `.kld`
-   terrain layer is decoded; its `Things`, `Players`, `Triggers` and
-   `Variables` layers are not, so placed creatures, starting gold and scripted
-   events are not yet read (the heart, portals, gates, rooms and seams come
-   from the terrain layer).
-5. `.sdt` sound bank tables (offset arrays) and the `.map` sound mapping files,
-   which carry a 16-byte GUID (`{E9612C01-31D0-11D2-B409-00A0C993F203}`).
+   health/damage/pay and room/spell costs mapped, the remaining fields not yet
+   mapped). The `.kld` terrain, `Things` and `Players` layers are decoded;
+   `Triggers` and `Variables` are not, so scripted events and timed hero waves
+   remain FreeDKII's own approximation.
+5. `.map` sound mapping files, which carry a 16-byte GUID
+   (`{E9612C01-31D0-11D2-B409-00A0C993F203}`). The `.sdt` banks themselves
+   are decoded; the mapping from game events to individual entries is curated
+   because the original event tables are not in the level files.
 6. `DKII.exe` import table and subsystem layout — not yet inspected. This is
    the next RE task and the source of the real simulation constants.
 7. Whether the original used Miles Sound System for `.sdt` playback; the
@@ -325,19 +446,22 @@ gate to the heart the way a hero walks.
   economies, claimable portals and room-based creature attraction, 13 rooms,
   13 creatures, 11 spells, traps, doors, prisoners, levelling, save/load,
   difficulty, scoring, army carry-over, a native isometric GUI, a PNG renderer,
-  truecolour terminal tiles, synthesised audio, scripted replays, and tests
+  truecolour terminal tiles, synthesised audio (now superseded by the shipped
+  `.sdt` waves when present), scripted replays, and tests
   that pin the winning, losing and every-level paths.
 - **M1 (partly done)** — the native isometric GUI (camera pan/zoom, circular
   minimap, four DK2-style tabs, original PNG panel icons) works; `PSFB` frame
   tables and RLE are decoded by `wad sprites`; `.kmf` meshes, the `PSFB`
   palette and original frontend screens are still open.
-- **M2 (partly done)** — the `*.kld` terrain layer is decoded and the twenty
-  campaign levels are playable on the original maps; the placed-object layers
-  (`Things`, `Players`, `Triggers`) and the original tile art are still open.
-- **M3 (partly done)** — creature health, damage and pay recovered from the
-  `.kwd` records and used by the core; room costs, spell costs, mana rates,
-  movement speed and hero statistics are still FreeDKII's own. Replace every
-  remaining placeholder constant.
+- **M2 (partly done)** — the `*.kld` terrain, `Things` and `Players` layers are
+  decoded and the twenty campaign levels are playable with their authored
+  creatures, heroes, gold and mana; `Triggers`/`Variables` and the original
+  tile art are still open.
+- **M3 (partly done)** — creature health, damage and pay, room costs and
+  Keeper spell mana costs are recovered from the `.kwd` records and used by the
+  core; research tiers and rates, room effects, movement speed and hero
+  statistics are still FreeDKII's own. Replace every remaining placeholder
+  constant.
 - **M4 (partly done)** — creatures have hunger and fatigue, choose eat, sleep
   and training jobs, can be possessed and moved directly, slapped, picked up
   and dropped with the original's drop-stun; portals attract them from built
@@ -345,9 +469,10 @@ gate to the heart the way a hero walks.
   away, and each realm ends when its guardian's Portal Gem is claimed. Full job
   priorities, the complete 20-realm map set and real combat pacing are still
   open.
-- **M5** — decode the original `.sdt` sound banks and music, movies (204 MB in
-  `Data/Movies`), editor compatibility. (Procedural audio and save/load already
-  work; reading the original's saves is still open.)
+- **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game
+  cues play the shipped MPEG waves through FFmpeg. Campaign music, movies
+  (204 MB in `Data/Movies`) and editor compatibility are still open, as is
+  reading the original's saves.
 
 A full behaviour-identical clone is a multi-year project of the scale of
 KeeperFX. M0, M0.5 and part of M3 give a verified data foundation and a playable

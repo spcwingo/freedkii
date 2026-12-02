@@ -1,14 +1,25 @@
 //! FreeDKII's audio front end.
 //!
-//! Cues are synthesised from scratch into 16-bit PCM WAV files, so the project
-//! ships no third-party audio code. Playback is delegated to whichever common
-//! command-line player is installed (`paplay`, `aplay`, `afplay` or `play`);
-//! there is no in-process device access, because that would need `unsafe`
-//! platform bindings.
+//! The game's own waves are read from the install's `.sdt` banks (see
+//! [`sdt`]) and decoded with FFmpeg when it is present. The bank name and the
+//! stored wave name for every cue are listed in [`Cue::source`]. When the
+//! install or FFmpeg is missing, a cue falls back to the deterministic
+//! synthesised WAV it has always used, so the game never requires audio code
+//! or game data to run.
+//!
+//! The project ships no third-party audio code. Playback is delegated to
+//! whichever common command-line player is installed (`paplay`, `aplay`,
+//! `afplay` or `play`); there is no in-process device access, because that
+//! would need `unsafe` platform bindings.
 #![forbid(unsafe_code)]
+
+pub mod sdt;
+
+pub use sdt::{SdtBank, SdtEntry, SdtError};
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 /// Sample rate of every generated cue.
 pub const SAMPLE_RATE: u32 = 22_050;
@@ -68,6 +79,31 @@ impl Cue {
     /// Cue length in milliseconds.
     pub fn duration_ms(self) -> u32 {
         self.notes().iter().map(|note| note.ms).sum()
+    }
+
+    /// The shipped bank and entry this cue plays, when the install is present.
+    ///
+    /// The names are the 16-byte names stored in the bank, so they are often
+    /// truncated (`Killcreat_spec.`). Digging and mining use the earth-move
+    /// loop segments from `TerrainHD`, building uses the original tile-laying
+    /// sound, casting uses the generic spell "use" wave, a hero falling uses
+    /// the game's own `Killcreat` cue, a trap uses the spike trap, a victory
+    /// uses the temple choir and the heart exploding is a defeat. These are
+    /// the closest shipped sounds for each engine event; the original trigger
+    /// tables are not in the level files, so the exact per-event choice is a
+    /// curation, not a table read.
+    pub fn source(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Cue::Dig => ("TerrainHD.sdt", "keep70"),
+            Cue::Mined => ("TerrainHD.sdt", "keep72"),
+            Cue::Build => ("GuiHD.sdt", "dk1laytile"),
+            Cue::Summon => ("GuiHD.sdt", "creation4"),
+            Cue::Cast => ("KeeperSpellsHD.sdt", "quse6"),
+            Cue::HeroFell => ("SpecialsHD.sdt", "Killcreat"),
+            Cue::Trap => ("TrapsHD.sdt", "spike_trap"),
+            Cue::Victory => ("KeeperSpellsHD.sdt", "choirheal"),
+            Cue::Defeat => ("HeartHD.sdt", "heartexplo"),
+        })
     }
 
     fn notes(self) -> Vec<Note> {
@@ -226,9 +262,172 @@ pub fn write_bank(directory: &Path) -> std::io::Result<Vec<PathBuf>> {
     Ok(written)
 }
 
-/// Play a cue with the first available system player. Returns false when no
+/// The shipped sound banks, loaded once from the install.
+#[derive(Debug)]
+pub struct Library {
+    banks: Vec<SdtBank>,
+}
+
+impl Library {
+    /// Load the banks next to a `Data` directory.
+    ///
+    /// `data` may be the game directory, its `Data` directory or its `Sound`
+    /// directory. Returns `None` when none of the banks can be read.
+    pub fn open(data: &Path) -> Option<Library> {
+        let sound = if data.join("Sfx/Global").is_dir() {
+            data.to_path_buf()
+        } else if data.join("Sound/Sfx/Global").is_dir() {
+            data.join("Sound")
+        } else if data.join("Data/Sound/Sfx/Global").is_dir() {
+            data.join("Data/Sound")
+        } else {
+            return None;
+        };
+        let global = sound.join("Sfx/Global");
+        let files = [
+            "TerrainHD.sdt",
+            "TerrainHW.sdt",
+            "GuiHD.sdt",
+            "GuiHW.sdt",
+            "KeeperSpellsHD.sdt",
+            "KeeperSpellsHW.sdt",
+            "SpecialsHD.sdt",
+            "SpecialsHW.sdt",
+            "TrapsHD.sdt",
+            "TrapsHW.sdt",
+            "HeartHD.sdt",
+            "HeartHW.sdt",
+        ];
+        let banks: Vec<SdtBank> = files
+            .iter()
+            .filter_map(|name| SdtBank::open(&global.join(name)).ok())
+            .collect();
+        if banks.is_empty() {
+            None
+        } else {
+            Some(Library { banks })
+        }
+    }
+
+    /// Find the bank and entry a cue uses.
+    pub fn entry(&self, cue: Cue) -> Option<(&SdtBank, &SdtEntry)> {
+        let (bank, prefix) = cue.source()?;
+        let bank = self.banks.iter().find(|candidate| {
+            candidate
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .map(|name| name.eq_ignore_ascii_case(bank))
+                .unwrap_or(false)
+        })?;
+        bank.find(prefix).map(|entry| (bank, entry))
+    }
+
+    /// Every wave the library can play.
+    pub fn len(&self) -> usize {
+        self.banks.iter().map(|bank| bank.entries.len()).sum()
+    }
+
+    /// Whether no bank was loaded.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Locate the install without being told where it is.
+fn detect_data() -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok();
+    let mut roots = Vec::new();
+    if let Ok(dir) = std::env::var("FREEDKII_DATA") {
+        let dir = PathBuf::from(dir);
+        // A relative value such as `../Data` is usually written from the game
+        // directory, while the binary may run from a workspace subdirectory.
+        if let Some(cwd) = &cwd {
+            for ancestor in cwd.ancestors().take(5) {
+                roots.push(ancestor.join(&dir));
+            }
+        }
+        roots.push(dir);
+    }
+    if let Some(cwd) = &cwd {
+        roots.push(cwd.clone());
+        if let Some(parent) = cwd.parent() {
+            roots.push(parent.to_path_buf());
+            if let Some(grandparent) = parent.parent() {
+                roots.push(grandparent.to_path_buf());
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent().map(Path::to_path_buf);
+        for _ in 0..4 {
+            let Some(current) = dir else { break };
+            roots.push(current.clone());
+            dir = current.parent().map(Path::to_path_buf);
+        }
+    }
+    roots.into_iter().find(|root| {
+        root.join("Sfx/Global").is_dir()
+            || root.join("Sound/Sfx/Global").is_dir()
+            || root.join("Data/Sound/Sfx/Global").is_dir()
+    })
+}
+
+fn library() -> Option<&'static Library> {
+    static LIBRARY: OnceLock<Option<Library>> = OnceLock::new();
+    LIBRARY
+        .get_or_init(|| detect_data().as_deref().and_then(Library::open))
+        .as_ref()
+}
+
+/// Play a cue. The install's own wave is used when the data and FFmpeg are
+/// available; otherwise the synthesised cue stands in. Returns false when no
 /// player is installed; the game never fails because audio is unavailable.
 pub fn play(cue: Cue) -> bool {
+    if play_shipped(cue) {
+        return true;
+    }
+    play_synth(cue)
+}
+
+fn play_shipped(cue: Cue) -> bool {
+    let Some(library) = library() else {
+        return false;
+    };
+    let Some((bank, entry)) = library.entry(cue) else {
+        return false;
+    };
+    let dir = std::env::temp_dir().join("freedkii-sdt");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return false;
+    }
+    let key = format!(
+        "{}-{}",
+        bank.path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("bank"),
+        safe_name(&entry.name)
+    );
+    let path = dir.join(format!("{key}.wav"));
+    if !path.exists() {
+        let Some(bytes) = sdt::decode_to_wav(entry) else {
+            return false;
+        };
+        if std::fs::write(&path, bytes).is_err() {
+            return false;
+        }
+    }
+    play_file(&path)
+}
+
+fn safe_name(name: &str) -> String {
+    name.chars()
+        .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '_' })
+        .collect()
+}
+
+fn play_synth(cue: Cue) -> bool {
     let dir = std::env::temp_dir().join("freedkii-cues");
     if std::fs::create_dir_all(&dir).is_err() {
         return false;
@@ -237,9 +436,13 @@ pub fn play(cue: Cue) -> bool {
     if !path.exists() && std::fs::write(&path, wav(cue)).is_err() {
         return false;
     }
+    play_file(&path)
+}
+
+fn play_file(path: &Path) -> bool {
     for player in ["paplay", "aplay", "afplay", "play"] {
         let spawned = Command::new(player)
-            .arg(&path)
+            .arg(path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

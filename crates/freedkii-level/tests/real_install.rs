@@ -3,7 +3,7 @@
 //! Set `DK2_DATA` to the game's `Data` directory. Without it these tests
 //! print a skip line and return; they never pass silently.
 
-use freedkii_core::{Difficulty, World};
+use freedkii_core::{CreatureKind, Difficulty, World};
 use freedkii_level::{load, LevelMap};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -27,7 +27,10 @@ fn every_shipped_terrain_map_parses() {
     };
     let mut parsed = 0;
     let mut names = Vec::new();
-    for entry in std::fs::read_dir(&dir).expect("read maps directory").flatten() {
+    for entry in std::fs::read_dir(&dir)
+        .expect("read maps directory")
+        .flatten()
+    {
         let path = entry.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if !name.to_ascii_lowercase().ends_with("map.kld") {
@@ -85,6 +88,88 @@ fn every_campaign_level_loads_with_a_reachable_heart() {
             level + 1
         );
     }
+}
+
+#[test]
+fn retail_levels_bring_their_own_starting_state() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    // Level 1 is the tutorial: four imps, an empty treasury, nobody hostile.
+    let first = load(&dir, 0).expect("level 1");
+    let scenario = first.scenario();
+    assert_eq!(scenario.starting_gold, Some(0), "level 1 starting gold");
+    assert_eq!(scenario.starting_mana, Some(100), "level 1 starting mana");
+    assert_eq!(scenario.creatures.len(), 4, "level 1 starting creatures");
+    assert!(
+        scenario
+            .creatures
+            .iter()
+            .all(|creature| creature.kind == CreatureKind::Imp),
+        "level 1 should start with imps only"
+    );
+    let world = first
+        .to_world(0, 7, Difficulty::Normal)
+        .expect("level 1 world");
+    assert_eq!(world.gold, 0);
+    assert_eq!(world.creatures.len(), 4);
+    assert!(world.creatures.iter().all(|c| c.kind == CreatureKind::Imp));
+
+    // Level 2 hands the Keeper a full treasury, exactly as the level file says.
+    let second = load(&dir, 1).expect("level 2");
+    let second = second.scenario();
+    assert_eq!(second.starting_gold, Some(16_000));
+    assert_eq!(second.starting_mana, Some(0));
+
+    let mut placed_creatures = 0usize;
+    let mut placed_heroes = 0usize;
+    for level in 0..20u32 {
+        let loaded = load(&dir, level).unwrap_or_else(|e| panic!("level {}: {e}", level + 1));
+        assert!(
+            loaded.things.is_some(),
+            "level {} ships no Things layer",
+            level + 1
+        );
+        assert!(
+            loaded.players.is_some(),
+            "level {} ships no Players layer",
+            level + 1
+        );
+        let scenario = loaded.scenario();
+        placed_creatures += scenario.creatures.len();
+        placed_heroes += scenario.heroes.len();
+        let world = loaded
+            .to_world(level, 1, Difficulty::Normal)
+            .unwrap_or_else(|e| panic!("level {}: {e}", level + 1));
+        assert!(
+            world.creatures.iter().any(|c| c.kind == CreatureKind::Imp),
+            "level {} starts without a worker",
+            level + 1
+        );
+        for creature in &world.creatures {
+            assert!(
+                world.grid.get(creature.at.0, creature.at.1).is_some(),
+                "level {}: creature at {:?} is outside the map",
+                level + 1,
+                creature.at
+            );
+            assert!(
+                1 <= creature.level() && creature.level() <= freedkii_core::MAX_LEVEL,
+                "level {}: creature level {}",
+                level + 1,
+                creature.level()
+            );
+        }
+    }
+    assert!(
+        placed_creatures > 100,
+        "the campaign should place many creatures, got {placed_creatures}"
+    );
+    assert!(
+        placed_heroes > 50,
+        "the campaign should place many heroes, got {placed_heroes}"
+    );
 }
 
 /// Flood fill the way a hero walks.

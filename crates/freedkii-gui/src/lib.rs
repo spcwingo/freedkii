@@ -755,7 +755,11 @@ impl Game {
                 .and_then(|stem| stem.to_str())
                 .unwrap_or("map");
             (
-                format!("Original map {name}: {}x{}.", world.grid.width(), world.grid.height()),
+                format!(
+                    "Original map {name}: {}x{}.",
+                    world.grid.width(),
+                    world.grid.height()
+                ),
                 Instant::now(),
             )
         });

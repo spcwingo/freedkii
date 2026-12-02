@@ -3,9 +3,10 @@
 //! `Data/editor/maps` holds the campaign in pairs: `<Name>Map.kld` is the
 //! terrain, and `<Name>Things.kld`, `<Name>Players.kld`,
 //! `<Name>Triggers.kld` and `<Name>Variables.kld` describe what stands on it.
-//! Only the terrain layer is decoded here; it is enough to rebuild a playable
-//! level, because the dungeon heart, the portals, the hero gates, the rooms
-//! and the gold seams are all terrain tiles.
+//! The terrain layer rebuilds the dungeon; the `Things` and `Players` layers
+//! rebuild who is standing in it and with how much gold (see [`data`]).
+//! Scripted triggers and variables are still not interpreted, so the retail
+//! hero waves remain FreeDKII's own approximation.
 //!
 //! Format, recovered from the shipped files and checked on all 56 maps:
 //!
@@ -50,7 +51,15 @@
 
 #![forbid(unsafe_code)]
 
-use freedkii_core::{Difficulty, Grid, Tile, World};
+pub mod data;
+
+pub use data::{
+    creature_name, hero_kind, is_lord, keeper_creature, CreatureThing, DataError,
+    GoodCreatureThing, ObjectThing, Player, PlayersFile, RoomThing, Thing, ThingsFile,
+    CREATURE_NAMES, PLAYERS, THINGS,
+};
+
+use freedkii_core::{Difficulty, Grid, PlacedCreature, PlacedHero, Scenario, Tile, World};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -323,7 +332,9 @@ impl LevelMap {
     /// The terrain codes present, ascending.
     pub fn terrain_used(&self) -> Vec<u8> {
         let counts = self.terrain_counts();
-        (0..=255u8).filter(|code| counts[*code as usize] > 0).collect()
+        (0..=255u8)
+            .filter(|code| counts[*code as usize] > 0)
+            .collect()
     }
 
     /// The dungeon heart's tile, or `None` when the map has no heart tile.
@@ -334,9 +345,8 @@ impl LevelMap {
     /// tie, because the chamber is always ringed with reinforced wall.
     pub fn heart(&self) -> Option<(i32, i32)> {
         let heart = tile_for(14);
-        let is_heart = |x: i32, y: i32| {
-            self.get(x, y).map(|tile| tile_for(tile.terrain)) == Some(heart)
-        };
+        let is_heart =
+            |x: i32, y: i32| self.get(x, y).map(|tile| tile_for(tile.terrain)) == Some(heart);
         let mut best: Option<(u32, u32, (i32, i32))> = None;
         for y in 0..self.height as i32 {
             for x in 0..self.width as i32 {
@@ -427,7 +437,9 @@ impl LevelMap {
                 if nx < 0 || ny < 0 || nx >= w || ny >= h {
                     continue;
                 }
-                let Some(tile) = self.get(nx, ny) else { continue };
+                let Some(tile) = self.get(nx, ny) else {
+                    continue;
+                };
                 // Walking open ground is free; each rock tile dug is one step
                 // of work. Lava is avoided by pricing it as rock.
                 let step = u32::from(!tile_for(tile.terrain).is_walkable());
@@ -508,12 +520,16 @@ impl LevelMap {
     /// The heart is the centre of the heart tiles. The gate is the centre of
     /// the gate tiles; maps that ship no gate get one at the walkable tile
     /// farthest from the heart, which is where the original's heroes come in.
-    pub fn to_world(
-        &self,
-        level: u32,
-        seed: u64,
-        difficulty: Difficulty,
-    ) -> Result<World, String> {
+    pub fn to_world(&self, level: u32, seed: u64, difficulty: Difficulty) -> Result<World, String> {
+        let (grid, heart, gate) = self.layout()?;
+        Ok(World::from_layout(
+            level, seed, difficulty, grid, heart, gate,
+        ))
+    }
+
+    /// The playable layout: the grid with a route to the gate opened, the
+    /// heart, and the gate.
+    pub(crate) fn layout(&self) -> Result<(Grid, (i32, i32), (i32, i32)), String> {
         let mut grid = self.to_grid();
         let heart = self
             .heart()
@@ -536,9 +552,7 @@ impl LevelMap {
             }
         }
         grid.set(gate.0, gate.1, Tile::HeroGate);
-        Ok(World::from_layout(
-            level, seed, difficulty, grid, heart, gate,
-        ))
+        Ok((grid, heart, gate))
     }
 }
 
@@ -563,24 +577,79 @@ fn farthest_walkable(grid: &Grid, from: (i32, i32)) -> Option<(i32, i32)> {
     best
 }
 
-/// A level file and its terrain.
+/// A level file, its terrain and the sibling layers that describe it.
 #[derive(Clone, Debug)]
 pub struct LoadedLevel {
     /// The `.kld` file that was read.
     pub path: PathBuf,
     /// Its terrain.
     pub map: LevelMap,
+    /// Placed creatures, heroes, rooms and objects, when the install ships
+    /// `<Name>Things.kld`.
+    pub things: Option<ThingsFile>,
+    /// Player setup and starting gold, when the install ships
+    /// `<Name>Players.kld`.
+    pub players: Option<PlayersFile>,
 }
 
 impl LoadedLevel {
+    /// The starting state the level author wrote down.
+    ///
+    /// The human Keeper in the campaign is the player named `Player` (id 3).
+    /// Every Keeper creature that player owns is placed at its authored tile
+    /// and level; every good creature becomes a hero, with the named princes
+    /// and kings marked as bosses. Records owned by computer keepers are
+    /// skipped because FreeDKII has no enemy keeper AI yet.
+    pub fn scenario(&self) -> Scenario {
+        let human = self.players.as_ref().and_then(PlayersFile::human);
+        let player_id = human.map(|player| player.id).unwrap_or(3);
+        let mut scenario = Scenario::default();
+        if let Some(player) = human {
+            scenario.starting_gold = Some(player.starting_gold);
+            // Zero is the authored value on most levels and means an empty
+            // mana bar, not "use the difficulty default".
+            scenario.starting_mana = Some(player.starting_mana.min(freedkii_core::MANA_MAX));
+        }
+        if let Some(things) = &self.things {
+            for creature in things.creatures_of(player_id) {
+                let Some(kind) = keeper_creature(creature.creature_id) else {
+                    continue;
+                };
+                scenario.creatures.push(PlacedCreature {
+                    kind,
+                    level: creature.level.max(1) as u32,
+                    at: creature.at,
+                    health_percent: creature.health.clamp(1, 100) as u32,
+                });
+            }
+            for good in things.good_creatures() {
+                let Some(kind) = hero_kind(good.creature.creature_id) else {
+                    continue;
+                };
+                scenario.heroes.push(PlacedHero {
+                    kind,
+                    level: good.creature.level.max(1) as u32,
+                    at: good.creature.at,
+                    health_percent: good.creature.health.clamp(1, 100) as u32,
+                    boss: is_lord(good.creature.creature_id),
+                });
+            }
+        }
+        scenario
+    }
+
     /// Read, decode and turn this level into a world.
-    pub fn to_world(
-        &self,
-        level: u32,
-        seed: u64,
-        difficulty: Difficulty,
-    ) -> Result<World, String> {
-        self.map.to_world(level, seed, difficulty)
+    pub fn to_world(&self, level: u32, seed: u64, difficulty: Difficulty) -> Result<World, String> {
+        let (grid, heart, gate) = self.map.layout()?;
+        Ok(World::from_scenario(
+            level,
+            seed,
+            difficulty,
+            grid,
+            heart,
+            gate,
+            self.scenario(),
+        ))
     }
 }
 
@@ -627,16 +696,60 @@ pub fn find(dir: &Path, level: u32) -> Option<PathBuf> {
 
 /// Read one campaign level from `Data/editor/maps`.
 pub fn load(dir: &Path, level: u32) -> Result<LoadedLevel, String> {
-    let path = find(dir, level).ok_or_else(|| {
-        format!(
-            "no map file for level {} in {}",
-            level + 1,
-            dir.display()
-        )
-    })?;
+    let path = find(dir, level)
+        .ok_or_else(|| format!("no map file for level {} in {}", level + 1, dir.display()))?;
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let map = LevelMap::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(LoadedLevel { path, map })
+
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .ok_or_else(|| format!("{}: not a named file", path.display()))?;
+    let prefix = if stem.to_ascii_lowercase().ends_with("map") && stem.len() > 3 {
+        &stem[..stem.len() - 3]
+    } else {
+        stem
+    };
+    let things = read_sibling(dir, prefix, "Things.kld")?
+        .map(|(path, bytes)| {
+            ThingsFile::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .transpose()?;
+    let players = read_sibling(dir, prefix, "Players.kld")?
+        .map(|(path, bytes)| {
+            PlayersFile::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+        })
+        .transpose()?;
+    Ok(LoadedLevel {
+        path,
+        map,
+        things,
+        players,
+    })
+}
+
+/// Read the sibling layer next to a map, matching the name case-insensitively
+/// because the install mixes `level2Things.kld` and `Level13Things.kld`.
+fn read_sibling(
+    dir: &Path,
+    prefix: &str,
+    suffix: &str,
+) -> Result<Option<(PathBuf, Vec<u8>)>, String> {
+    let want = format!("{prefix}{suffix}").to_ascii_lowercase();
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(_) => return Ok(None),
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name != want {
+            continue;
+        }
+        let path = entry.path();
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        return Ok(Some((path, bytes)));
+    }
+    Ok(None)
 }
 
 /// Find a `maps` directory without being told where the install is.
@@ -812,6 +925,9 @@ mod tests {
         let map = LevelMap::parse(&bytes).unwrap();
         let world = map.to_world(0, 1, Difficulty::Normal).unwrap();
         assert!(world.gate_at.0 >= 8);
-        assert_eq!(world.grid.get(world.gate_at.0, world.gate_at.1), Some(Tile::HeroGate));
+        assert_eq!(
+            world.grid.get(world.gate_at.0, world.gate_at.1),
+            Some(Tile::HeroGate)
+        );
     }
 }

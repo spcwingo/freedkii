@@ -41,7 +41,13 @@ pub const GEMS_PER_TILE: u32 = 130;
 /// Gold in the treasury at the start.
 pub const STARTING_GOLD: u32 = 800;
 /// Mana granted at the start.
-pub const STARTING_MANA: u32 = 120;
+///
+/// The shipped spells are priced on the original's 0..100000 mana bar (Sight
+/// of Evil 5000, Call to Arms 10000, Summon Horny 100000), so mana is kept on
+/// that scale. `Players.kld` overrides this with the level's own `startMana`.
+pub const STARTING_MANA: u32 = 12_000;
+/// The original's full mana bar.
+pub const MANA_MAX: u32 = 100_000;
 /// Highest creature level.
 pub const MAX_LEVEL: u32 = 10;
 /// Experience needed per level.
@@ -575,19 +581,22 @@ impl CreatureKind {
     /// Mana cost to summon.
     pub fn mana_cost(self) -> u32 {
         match self {
-            CreatureKind::Imp => 20,
-            CreatureKind::Goblin => 35,
-            CreatureKind::Skeleton => 40,
-            CreatureKind::Warlock => 60,
-            CreatureKind::DarkElf => 55,
-            CreatureKind::Mistress => 85,
-            CreatureKind::Troll => 90,
-            CreatureKind::Salamander => 95,
-            CreatureKind::Vampire => 110,
-            CreatureKind::BileDemon => 130,
-            CreatureKind::BlackKnight => 160,
-            CreatureKind::DarkAngel => 185,
-            CreatureKind::Horny => 300,
+            // Attracting a creature is FreeDKII's stand-in for the original's
+            // portal queues, so these are the old costs on the 100000-mana
+            // scale, not shipped values.
+            CreatureKind::Imp => 2_000,
+            CreatureKind::Goblin => 3_500,
+            CreatureKind::Skeleton => 4_000,
+            CreatureKind::Warlock => 6_000,
+            CreatureKind::DarkElf => 5_500,
+            CreatureKind::Mistress => 8_500,
+            CreatureKind::Troll => 9_000,
+            CreatureKind::Salamander => 9_500,
+            CreatureKind::Vampire => 11_000,
+            CreatureKind::BileDemon => 13_000,
+            CreatureKind::BlackKnight => 16_000,
+            CreatureKind::DarkAngel => 18_500,
+            CreatureKind::Horny => 30_000,
         }
     }
 
@@ -1072,21 +1081,28 @@ impl RoomKind {
     ];
 
     /// Gold cost per tile.
+    ///
+    /// These are the shipped `Rooms.kwd` values, read from record offset
+    /// `0x378` (a `u16` at `0x376` in the 84-byte-`ArtResource` layout).
+    /// The shipped order is Treasury 200, Lair 300, Hatchery 300, Library
+    /// 600, Training Room 500, Guard Room 600, Work Shop 600, Prison 750,
+    /// Torture Chamber 1500, Temple 3000, Graveyard 2000, Casino 750,
+    /// Combat Pit 750.
     pub fn cost(self) -> u32 {
         match self {
-            RoomKind::Treasury => 40,
-            RoomKind::Lair => 30,
-            RoomKind::TrainingRoom => 60,
-            RoomKind::Hatchery => 50,
-            RoomKind::Library => 70,
-            RoomKind::GuardRoom => 60,
-            RoomKind::Workshop => 80,
-            RoomKind::Casino => 80,
-            RoomKind::Temple => 100,
-            RoomKind::Prison => 70,
-            RoomKind::CombatPit => 80,
-            RoomKind::Graveyard => 90,
-            RoomKind::TortureChamber => 80,
+            RoomKind::Treasury => 200,
+            RoomKind::Lair => 300,
+            RoomKind::TrainingRoom => 500,
+            RoomKind::Hatchery => 300,
+            RoomKind::Library => 600,
+            RoomKind::GuardRoom => 600,
+            RoomKind::Workshop => 600,
+            RoomKind::Casino => 750,
+            RoomKind::Temple => 3000,
+            RoomKind::Prison => 750,
+            RoomKind::CombatPit => 750,
+            RoomKind::Graveyard => 2000,
+            RoomKind::TortureChamber => 1500,
         }
     }
 
@@ -1229,20 +1245,27 @@ impl Spell {
         Spell::SummonHorny,
     ];
 
-    /// Mana cost.
+    /// Mana cost, as shipped.
+    ///
+    /// These are `KeeperSpells.kwd` record offset `0x011C` (`i32`) for the
+    /// spells the original sells: Sight of Evil 5000, Call to Arms 10000,
+    /// Thunderbolt 6000, Heal 5000, Chicken 10000, Create Gold 15000,
+    /// Tremor 30000, Turncoat 20000, Inferno 50000 and Summon Horny 100000.
+    /// `OneShotReaper` is priced 0 in the table because the original never
+    /// offers it; FreeDKII keeps it playable at 5000 rather than free.
     pub fn cost(self) -> u32 {
         match self {
-            Spell::SightOfEvil => 10,
-            Spell::CallToArms => 25,
-            Spell::Thunderbolt => 35,
-            Spell::OneShotReaper => 55,
-            Spell::Heal => 30,
-            Spell::Tremor => 45,
-            Spell::Chicken => 40,
-            Spell::CreateGold => 60,
-            Spell::Inferno => 90,
-            Spell::Turncoat => 120,
-            Spell::SummonHorny => 300,
+            Spell::SightOfEvil => 5_000,
+            Spell::CallToArms => 10_000,
+            Spell::Thunderbolt => 6_000,
+            Spell::OneShotReaper => 5_000,
+            Spell::Heal => 5_000,
+            Spell::Tremor => 30_000,
+            Spell::Chicken => 10_000,
+            Spell::CreateGold => 15_000,
+            Spell::Inferno => 50_000,
+            Spell::Turncoat => 20_000,
+            Spell::SummonHorny => 100_000,
         }
     }
 
@@ -1632,9 +1655,9 @@ impl Difficulty {
     /// Starting mana.
     pub fn start_mana(self) -> u32 {
         match self {
-            Difficulty::Easy => 150,
+            Difficulty::Easy => 15_000,
             Difficulty::Normal => STARTING_MANA,
-            Difficulty::Hard => 100,
+            Difficulty::Hard => 10_000,
         }
     }
 }
@@ -1766,6 +1789,52 @@ pub struct World {
     rng: Rng,
 }
 
+/// A creature the level author placed in the dungeon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedCreature {
+    /// Creature type.
+    pub kind: CreatureKind,
+    /// Starting experience level, 1 to [`MAX_LEVEL`].
+    pub level: u32,
+    /// Tile the level places it on.
+    pub at: (i32, i32),
+    /// Hit points as a percentage of the maximum, as `Things.kld` stores it.
+    pub health_percent: u32,
+}
+
+/// A hero the level author placed in the dungeon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedHero {
+    /// Hero type.
+    pub kind: HeroKind,
+    /// Experience level, 1 to [`MAX_LEVEL`].
+    pub level: u32,
+    /// Tile the level places it on.
+    pub at: (i32, i32),
+    /// Hit points as a percentage of the maximum.
+    pub health_percent: u32,
+    /// Whether this is a named lord rather than a common soldier.
+    pub boss: bool,
+}
+
+/// The starting state a real level file supplies.
+///
+/// `Things.kld` and `Players.kld` carry the placed creatures, the placed
+/// heroes and the human player's starting gold. A [`Scenario`] hands those to
+/// the core instead of the generated starter army, so a retail level begins
+/// with exactly the creatures its author placed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scenario {
+    /// Starting treasury, when the level file names it.
+    pub starting_gold: Option<u32>,
+    /// Starting mana, when the level file names it.
+    pub starting_mana: Option<u32>,
+    /// Keeper creatures, already filtered to the human player.
+    pub creatures: Vec<PlacedCreature>,
+    /// Heroes standing in the dungeon when the level begins.
+    pub heroes: Vec<PlacedHero>,
+}
+
 impl World {
     /// Start the campaign at level 0.
     pub fn campaign(seed: u64) -> World {
@@ -1799,21 +1868,66 @@ impl World {
         gate_at: (i32, i32),
     ) -> World {
         let level = level.min(CAMPAIGN_LEVELS - 1);
+        let mut scenario = Scenario {
+            starting_gold: Some(difficulty.start_gold() + level * 60),
+            starting_mana: Some(difficulty.start_mana() + level * 10),
+            ..Scenario::default()
+        };
+        for _ in 0..4 + level as usize {
+            scenario.creatures.push(PlacedCreature {
+                kind: CreatureKind::Imp,
+                level: 1,
+                at: heart_at,
+                health_percent: 100,
+            });
+        }
+        for _ in 0..2 + level as usize / 2 {
+            scenario.creatures.push(PlacedCreature {
+                kind: CreatureKind::Warlock,
+                level: 1,
+                at: heart_at,
+                health_percent: 100,
+            });
+        }
+        World::from_scenario(level, seed, difficulty, grid, heart_at, gate_at, scenario)
+    }
+
+    /// Start a campaign level from the starting state a real level file
+    /// supplies.
+    ///
+    /// Every placed creature and hero is spawned on its authored tile, at its
+    /// authored experience level and health. The generated starter army is
+    /// not added: the level's own `Things.kld` says who is in the dungeon.
+    /// A level that ships no Keeper creature at all still receives two imps,
+    /// because without a worker nothing can be dug and the realm would be
+    /// unwinnable.
+    pub fn from_scenario(
+        level: u32,
+        seed: u64,
+        difficulty: Difficulty,
+        grid: Grid,
+        heart_at: (i32, i32),
+        gate_at: (i32, i32),
+        scenario: Scenario,
+    ) -> World {
+        let level = level.min(CAMPAIGN_LEVELS - 1);
         let mut rng = Rng(seed
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
             .wrapping_add(level as u64)
             | 1);
-
-        let creep_count = 4 + level as usize;
         let mut world = World {
             level,
             campaign: true,
             difficulty,
             seed,
             tick: 0,
-            gold: difficulty.start_gold() + level * 60,
+            gold: scenario
+                .starting_gold
+                .unwrap_or_else(|| difficulty.start_gold() + level * 60),
             gold_mined: 0,
-            mana: difficulty.start_mana() + level * 10,
+            mana: scenario
+                .starting_mana
+                .unwrap_or_else(|| difficulty.start_mana() + level * 10),
             research: 0,
             heart_hp: HEART_HP + level as i32 * 300,
             heart_max: HEART_HP + level as i32 * 300,
@@ -1841,17 +1955,63 @@ impl World {
             rng: Rng(rng.next_u32() as u64 | 1),
         };
 
-        for _ in 0..creep_count {
-            world.spawn_creature(CreatureKind::Imp, heart_at);
+        for placed in &scenario.creatures {
+            let id = world.next_id;
+            world.next_id += 1;
+            let at = world.free_spot(placed.at);
+            let mut creature = Creature::new(id, placed.kind, at);
+            creature.xp = placed.level.saturating_sub(1).min(MAX_LEVEL - 1) * XP_PER_LEVEL;
+            let max = creature.max_hp();
+            creature.hp = (max * placed.health_percent.min(100) as i32 / 100).clamp(1, max);
+            world.creatures.push(creature);
         }
-        for _ in 0..2 + level / 2 {
-            world.spawn_creature(CreatureKind::Warlock, heart_at);
+
+        for placed in &scenario.heroes {
+            let id = world.next_id;
+            world.next_id += 1;
+            let at = world.free_spot(placed.at);
+            let level_bonus = 100 + (placed.level.saturating_sub(1).min(MAX_LEVEL - 1) as i32) * 12;
+            let max_hp = (placed.kind.base_hp() * level_bonus / 100 * difficulty.hero_hp_percent()
+                / 100)
+                .max(1);
+            let damage =
+                (placed.kind.damage() * level_bonus / 100 * difficulty.hero_damage_percent() / 100)
+                    .max(1);
+            let hp = (max_hp * placed.health_percent.min(100) as i32 / 100).clamp(1, max_hp);
+            world.heroes.push(Hero {
+                id,
+                kind: placed.kind,
+                at,
+                hp,
+                max_hp,
+                boss: placed.boss,
+                damage,
+                bounty: placed.kind.bounty(),
+                cooldown: 0,
+                move_cooldown: 0,
+                enraged: 0,
+                poison: 0,
+            });
         }
+
+        if world.creatures.is_empty() {
+            for _ in 0..2 {
+                world.spawn_creature(CreatureKind::Imp, heart_at);
+            }
+        }
+
         world.log(format!(
             "Level {}: {}. Your dungeon awaits.",
             level + 1,
             LEVEL_NAMES[level as usize]
         ));
+        if !world.creatures.is_empty() || !world.heroes.is_empty() {
+            world.log(format!(
+                "{} creatures and {} heroes stand where the level places them.",
+                world.creatures.len(),
+                world.heroes.len()
+            ));
+        }
         let objective = world.objective();
         world.log(objective);
         world.log("Type 'help' for commands.");
@@ -2553,7 +2713,9 @@ impl World {
     fn income(&mut self) {
         if self.tick % 10 == 0 {
             let treasuries = self.room_count(RoomKind::Treasury) as u32;
-            self.mana = self.mana.saturating_add(1 + treasuries);
+            // The mana bar is the original's 100000-point bar, so a treasury
+            // feeds it in hundreds rather than units.
+            self.mana = (self.mana + 100 * (1 + treasuries)).min(MANA_MAX);
         }
         if self.tick % 40 == 0 {
             let libraries = self.room_count(RoomKind::Library) as u32;
@@ -3171,7 +3333,7 @@ impl World {
             let prisoner = self.prisoners.remove(index);
             self.spawn_creature(CreatureKind::Skeleton, prisoner.at);
             if torture {
-                self.mana = self.mana.saturating_add(25);
+                self.mana = (self.mana + 2_500).min(MANA_MAX);
                 self.log(format!(
                     "A {} breaks under torture and rises as a skeleton.",
                     prisoner.kind.name()
@@ -4147,7 +4309,8 @@ mod tests {
     #[test]
     fn library_produces_research_that_unlocks_summons() {
         let mut world = open_world();
-        world.mana = 1000;
+        world.mana = 200_000;
+        world.gold = 5_000;
         assert!(world.summon(CreatureKind::Mistress).is_err());
         world.build(20, 6, 4, 1, RoomKind::Library).unwrap();
         for _ in 0..600 {
@@ -4269,6 +4432,7 @@ mod tests {
     #[test]
     fn prisoners_become_skeletons() {
         let mut world = open_world();
+        world.gold = 5_000;
         world.build(20, 6, 2, 2, RoomKind::Prison).unwrap();
         world.prisoners.push(Prisoner {
             kind: HeroKind::Knight,
@@ -4409,6 +4573,7 @@ mod tests {
     #[test]
     fn save_and_load_round_trip() {
         let mut world = World::campaign(9);
+        world.gold = 5_000;
         world.build(16, 8, 3, 2, RoomKind::Treasury).unwrap();
         world.summon(CreatureKind::Goblin).unwrap();
         for _ in 0..500 {
@@ -4429,6 +4594,7 @@ mod tests {
         grid.set(0, 0, Tile::Rock);
         grid.set(8, 6, Tile::Gold);
         let mut world = World::from_layout(3, 11, Difficulty::Hard, grid, (4, 3), (8, 6));
+        world.gold = 5_000;
         world.build(4, 3, 2, 2, RoomKind::Lair).unwrap();
         for _ in 0..120 {
             world.step();

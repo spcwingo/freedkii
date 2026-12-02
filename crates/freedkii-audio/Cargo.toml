@@ -4,6 +4,6 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "FreeDKII audio: deterministic WAV cue synthesis and best-effort playback"
+description = "FreeDKII audio: .sdt sound banks, FFmpeg decoding and fallback cue synthesis"
 
 [dependencies]
