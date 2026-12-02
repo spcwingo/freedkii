@@ -493,6 +493,7 @@ pub struct Game {
     sound: bool,
     hover: Option<(i32, i32)>,
     drag: Option<(i32, i32)>,
+    possessed: Option<u32>,
     cam_x: f64,
     cam_y: f64,
     zoom: usize,
@@ -518,6 +519,7 @@ impl Game {
             sound: options.sound,
             hover: None,
             drag: None,
+            possessed: None,
             cam_x,
             cam_y,
             zoom: 1,
@@ -611,6 +613,26 @@ impl Game {
             self.world.step();
             self.accumulator -= 1.0;
             steps += 1;
+        }
+        if let Some(id) = self.possessed {
+            match self
+                .world
+                .creatures
+                .iter()
+                .find(|creature| creature.id == id)
+            {
+                Some(creature) => {
+                    self.cam_x = creature.at.0 as f64;
+                    self.cam_y = creature.at.1 as f64;
+                }
+                None => {
+                    self.possessed = None;
+                    self.toast = Some((
+                        "Your possessed creature has fallen.".to_string(),
+                        Instant::now(),
+                    ));
+                }
+            }
         }
         self.collect_sound();
     }
@@ -711,6 +733,10 @@ impl Game {
         let Some((tx, ty)) = self.pick_tile(x, y) else {
             return;
         };
+        if self.possessed.is_some() && button == Click::Left {
+            self.possessed_attack();
+            return;
+        }
         if button == Click::Right {
             self.drag = None;
             self.sell(tx, ty);
@@ -869,6 +895,75 @@ impl Game {
         self.sound = !self.sound;
     }
 
+    /// Take direct control of the creature under the cursor, or release it.
+    pub fn toggle_possession(&mut self) {
+        if self.possessed.is_some() {
+            self.release_possession();
+            return;
+        }
+        let Some((x, y)) = self.hover else {
+            self.toast = Some((
+                "Hover a creature, then press V.".to_string(),
+                Instant::now(),
+            ));
+            return;
+        };
+        let Some(creature) = self.world.creature_at((x, y)) else {
+            self.toast = Some((
+                "There is no creature under the cursor.".to_string(),
+                Instant::now(),
+            ));
+            return;
+        };
+        self.possessed = Some(creature.id);
+        self.cam_x = creature.at.0 as f64;
+        self.cam_y = creature.at.1 as f64;
+        self.toast = Some((
+            format!("Possessing {}. V releases.", creature.kind.name()),
+            Instant::now(),
+        ));
+    }
+
+    /// Leave possession. Returns whether a creature was possessed.
+    pub fn release_possession(&mut self) -> bool {
+        let had = self.possessed.take().is_some();
+        if had {
+            self.toast = Some(("Possession released.".to_string(), Instant::now()));
+        }
+        had
+    }
+
+    fn possessed_attack(&mut self) {
+        let Some(id) = self.possessed else {
+            return;
+        };
+        match self.world.creature_attack(id) {
+            Ok(()) => self.toast = None,
+            Err(message) => self.toast = Some((message, Instant::now())),
+        }
+        self.collect_sound();
+    }
+
+    fn move_possessed(&mut self, dx: i32, dy: i32) {
+        let Some(id) = self.possessed else {
+            return;
+        };
+        match self.world.move_creature(id, dx, dy) {
+            Ok(()) => self.toast = None,
+            Err(message) => self.toast = Some((message, Instant::now())),
+        }
+    }
+
+    fn slap_hovered(&mut self) {
+        let Some((x, y)) = self.hover else {
+            return;
+        };
+        match self.world.slap(x, y) {
+            Ok(()) => self.toast = None,
+            Err(message) => self.toast = Some((message, Instant::now())),
+        }
+    }
+
     /// Restart the current level.
     pub fn restart(&mut self) {
         let (seed, level, difficulty) = (self.world.seed, self.world.level, self.world.difficulty);
@@ -876,6 +971,7 @@ impl Game {
         self.accumulator = 0.0;
         self.paused = false;
         self.drag = None;
+        self.possessed = None;
         self.centre_heart();
         self.toast = None;
     }
@@ -888,6 +984,7 @@ impl Game {
                 self.accumulator = 0.0;
                 self.paused = false;
                 self.drag = None;
+                self.possessed = None;
                 self.centre_heart();
                 self.toast = None;
             }
@@ -914,6 +1011,7 @@ impl Game {
                 self.accumulator = 0.0;
                 self.paused = false;
                 self.drag = None;
+                self.possessed = None;
                 self.centre_heart();
                 self.toast = Some(("Quicksave loaded.".to_string(), Instant::now()));
             }
@@ -932,6 +1030,8 @@ impl Game {
             "q" => self.cycle_selection(-1),
             "e" => self.cycle_selection(1),
             "p" => self.toggle_pause(),
+            "v" => self.toggle_possession(),
+            "b" => self.slap_hovered(),
             "f" => self.cycle_speed(),
             "m" => self.toggle_sound(),
             "r" => self.restart(),
@@ -945,10 +1045,34 @@ impl Game {
             "z" => self.zoom_by(1),
             "x" => self.zoom_by(-1),
             "c" => self.centre_heart(),
-            "w" => self.pan(0.0, -1.5),
-            "a" => self.pan(-1.5, 0.0),
-            "s" => self.pan(0.0, 1.5),
-            "d" => self.pan(1.5, 0.0),
+            "w" => {
+                if self.possessed.is_some() {
+                    self.move_possessed(0, -1);
+                } else {
+                    self.pan(0.0, -1.5);
+                }
+            }
+            "a" => {
+                if self.possessed.is_some() {
+                    self.move_possessed(-1, 0);
+                } else {
+                    self.pan(-1.5, 0.0);
+                }
+            }
+            "s" => {
+                if self.possessed.is_some() {
+                    self.move_possessed(0, 1);
+                } else {
+                    self.pan(0.0, 1.5);
+                }
+            }
+            "d" => {
+                if self.possessed.is_some() {
+                    self.move_possessed(1, 0);
+                } else {
+                    self.pan(1.5, 0.0);
+                }
+            }
             _ => return false,
         }
         true
@@ -1123,6 +1247,9 @@ impl Game {
                         half_w,
                     );
                     decorate_creature(canvas, creature.kind, cx, cy + 5 * half_w / 15, radius);
+                    if self.possessed == Some(creature.id) {
+                        canvas.ring(cx, cy, radius + 5, 2, [255, 224, 142, 255]);
+                    }
                 }
                 Actor::Hero(hero) => {
                     let (cx, cy) = self.tile_centre(hero.at.0, hero.at.1);
@@ -1346,11 +1473,12 @@ impl Game {
             .find(|creature| creature.at == (x, y))
         {
             format!(
-                "{}  LV {}  {}/{} HP",
+                "{}  LV {}  {}/{} HP  {}",
                 creature.kind.name().to_ascii_uppercase(),
                 creature.level(),
                 creature.hp.max(0),
-                creature.max_hp()
+                creature.max_hp(),
+                creature.job.name().to_ascii_uppercase()
             )
         } else if let Some(hero) = self.world.heroes.iter().find(|hero| hero.at == (x, y)) {
             format!(
@@ -1365,7 +1493,7 @@ impl Game {
                 None => freedkii_core::tile_name(tile).to_ascii_uppercase(),
             }
         };
-        let text = fit(&name, 30);
+        let text = fit(&name, 40);
         let width = text.chars().count() as i32 * 8 + 12;
         let height = 20;
         let mut tx = cx + 16;
@@ -1592,6 +1720,45 @@ impl Game {
     }
 
     fn draw_details(&self, canvas: &mut Canvas) {
+        if let Some(id) = self.possessed {
+            if let Some(creature) = self
+                .world
+                .creatures
+                .iter()
+                .find(|creature| creature.id == id)
+            {
+                canvas.text(
+                    950,
+                    598,
+                    &fit(
+                        &format!(
+                            "POSSESSING {}  LV {}",
+                            creature.kind.name().to_ascii_uppercase(),
+                            creature.level()
+                        ),
+                        39,
+                    ),
+                    1,
+                    GOLD,
+                );
+                canvas.text(
+                    950,
+                    614,
+                    &format!(
+                        "{} HP  {}  HUNGER {}  FATIGUE {}",
+                        creature.hp.max(0),
+                        creature.job.name().to_ascii_uppercase(),
+                        creature.hunger,
+                        creature.fatigue
+                    ),
+                    1,
+                    PARCHMENT,
+                );
+                canvas.text(950, 632, "WASD MOVE   CLICK ATTACK", 1, DIM);
+                canvas.text(950, 648, "V OR ESC RELEASE", 1, DIM);
+                return;
+            }
+        }
         let (title, detail) = match self.mode {
             Mode::Build => {
                 let room = RoomKind::ALL[self.room_index.min(RoomKind::ALL.len() - 1)];
@@ -1646,10 +1813,19 @@ impl Game {
             950,
             632,
             &format!(
-                "ARMY {}   HEROES {}   RESEARCH {}",
+                "ARMY {}  HEROES {}  HUNGRY {}  TIRED {}",
                 self.world.creatures.len(),
                 self.world.heroes.len(),
-                self.world.research
+                self.world
+                    .creatures
+                    .iter()
+                    .filter(|creature| creature.hunger >= freedkii_core::HUNGER_LIMIT)
+                    .count(),
+                self.world
+                    .creatures
+                    .iter()
+                    .filter(|creature| creature.fatigue >= freedkii_core::FATIGUE_LIMIT)
+                    .count()
             ),
             1,
             DIM,
@@ -2471,7 +2647,11 @@ impl ApplicationHandler for App {
                     return;
                 }
                 match &event.logical_key {
-                    Key::Named(NamedKey::Escape) => event_loop.exit(),
+                    Key::Named(NamedKey::Escape) => {
+                        if !self.game.release_possession() {
+                            event_loop.exit();
+                        }
+                    }
                     Key::Named(NamedKey::Space) => self.game.toggle_pause(),
                     Key::Named(NamedKey::Tab) => self.game.cycle_selection(1),
                     Key::Named(NamedKey::F5) => self.game.quicksave(),
@@ -2556,6 +2736,24 @@ mod tests {
         // The isometric heart room is visible in the middle of the view.
         let unique = frame.pixels.iter().filter(|pixel| **pixel != VOID).count();
         assert!(unique > LOGICAL_W as usize * 200);
+    }
+
+    #[test]
+    fn possession_takes_and_releases_a_creature() {
+        let mut game = game();
+        let (id, at) = game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind != CreatureKind::Imp)
+            .map(|creature| (creature.id, creature.at))
+            .expect("a starting warlock");
+        game.hover = Some(at);
+        assert!(game.key("v"));
+        assert_eq!(game.possessed, Some(id));
+        assert_eq!((game.cam_x, game.cam_y), (at.0 as f64, at.1 as f64));
+        assert!(game.release_possession());
+        assert_eq!(game.possessed, None);
     }
 
     #[test]

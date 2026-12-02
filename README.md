@@ -27,8 +27,11 @@ doors, torchlight and a pulsing dungeon heart. The layout follows the
 original's screen: a narrow status strip along the top for the heart and
 resources, a cropped isometric viewport, and a command bar along the bottom
 with a circular minimap, five mode tabs, a room/creature/spell icon palette, a
-details card and the transport controls. The simulation runs in real time at
-twelve ticks per second; `F` cycles 1x, 2x and 4x speed.
+details card and the transport controls. Creatures look after themselves:
+hungry minions walk to a hatchery, tired ones sleep in a lair, and the rest
+train between waves. Hover a creature and press `V` to possess it, `B` to slap
+it back to work, or `Esc` to let go. The simulation runs in real time at twelve
+ticks per second; `F` cycles 1x, 2x and 4x speed.
 
 | Input | Action |
 | --- | --- |
@@ -36,15 +39,17 @@ twelve ticks per second; `F` cycles 1x, 2x and 4x speed.
 | right click | sell the tile under the cursor |
 | `1`–`5` | dig, build, summon, cast, sell |
 | `Q` / `E`, `Tab` | previous / next palette entry |
-| `WASD`, arrows, middle-drag, minimap click | pan the camera |
+| `WASD`, arrows, middle-drag, minimap click | pan the camera (`WASD` moves a possessed creature) |
 | `Z` / `X`, mouse wheel | zoom out / in |
 | `C` or `Home` | centre the camera on the dungeon heart |
+| `V` | possess the creature under the cursor, or release it |
+| `B` | slap the creature under the cursor |
 | `Space` | pause and resume |
 | `F` | cycle speed |
 | `G` / `L`, `F5` / `F9` | quicksave / quickload |
 | `N` / `R` | next level after a win / restart the level |
 | `M` | toggle sound |
-| `Esc` | quit |
+| `Esc` | release possession, or quit when not possessing |
 
 ```sh
 freedkii gui --level 4 --difficulty hard --seed 12
@@ -265,7 +270,7 @@ not the original sprites or sound banks.
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |
 | Creature health / damage / pay from those tables | **working** — offsets 0x0F0C, 0x0F14, 0x0F1C, verified |
 | Room, spell, trap and door table fields | **not yet** — offsets unrecovered |
-| Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, icon palettes, mouse dig/build/summon/cast/sell, speed, quicksave |
+| Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, icon palettes, mouse dig/build/summon/cast/sell, creature needs/jobs, possession and slapping, speed, quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — synthesised WAV cues, best-effort playback |
 | Sprite sheet, mesh, level, original sound decoding | **not started** |
@@ -344,10 +349,10 @@ pass silently.
 The suite covers the asset readers, the PNG and WAV encoders, the isometric
 projection and a full GUI frame, digging, mining,
 building costs, mana and research income, summon gating, levelling, trap
-damage, doors blocking heroes until broken, starvation, prison conversion,
-determinism, save/load round-trips, difficulty scaling, army carry-over, an
-idle player losing, a scripted player winning, and all ten campaign levels
-being winnable.
+damage, doors blocking heroes until broken, creature needs and room jobs,
+possession and slapping, starvation, prison conversion, determinism,
+save/load round-trips, difficulty scaling, army carry-over, an idle player
+losing, a scripted player winning, and all ten campaign levels being winnable.
 
 ## AI assistance
 

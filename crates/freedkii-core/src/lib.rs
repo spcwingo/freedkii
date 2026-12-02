@@ -50,6 +50,10 @@ pub const XP_PER_LEVEL: u32 = 50;
 pub const CAMPAIGN_LEVELS: u32 = 10;
 /// Heart hit points.
 pub const HEART_HP: i32 = 1200;
+/// Hunger at which a creature stops working and looks for a hatchery.
+pub const HUNGER_LIMIT: u8 = 65;
+/// Fatigue at which a creature stops working and looks for a lair.
+pub const FATIGUE_LIMIT: u8 = 70;
 
 /// A tile of the dungeon.
 ///
@@ -671,6 +675,52 @@ impl CreatureKind {
     }
 }
 
+/// What a creature is doing when it is not fighting.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Job {
+    /// Nothing pressing; the creature waits for a task.
+    Idle,
+    /// Walking to, or using, a hatchery.
+    Eat,
+    /// Walking to, or using, a lair.
+    Sleep,
+    /// Walking to, or using, a training room.
+    Train,
+    /// Fighting a hero.
+    Fight,
+}
+
+impl Job {
+    /// Short label for tooltips and status lines.
+    pub fn name(self) -> &'static str {
+        match self {
+            Job::Idle => "idle",
+            Job::Eat => "eating",
+            Job::Sleep => "sleeping",
+            Job::Train => "training",
+            Job::Fight => "fighting",
+        }
+    }
+
+    /// Stable save token.
+    pub fn token(self) -> &'static str {
+        match self {
+            Job::Idle => "idle",
+            Job::Eat => "eat",
+            Job::Sleep => "sleep",
+            Job::Train => "train",
+            Job::Fight => "fight",
+        }
+    }
+
+    /// Parse a saved job token.
+    pub fn parse(text: &str) -> Option<Job> {
+        [Job::Idle, Job::Eat, Job::Sleep, Job::Train, Job::Fight]
+            .into_iter()
+            .find(|job| job.token() == text)
+    }
+}
+
 /// A creature loyal to the Keeper.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Creature {
@@ -690,6 +740,12 @@ pub struct Creature {
     pub cooldown: u32,
     /// Ticks until the next move.
     pub move_cooldown: u32,
+    /// Hunger, 0 to 100. High hunger sends the creature to a hatchery.
+    pub hunger: u8,
+    /// Fatigue, 0 to 100. High fatigue sends the creature to a lair.
+    pub fatigue: u8,
+    /// Current autonomous job.
+    pub job: Job,
 }
 
 impl Creature {
@@ -721,6 +777,9 @@ impl Creature {
             kills: 0,
             cooldown: 0,
             move_cooldown: 0,
+            hunger: 20,
+            fatigue: 10,
+            job: Job::Idle,
         }
     }
 }
@@ -1744,6 +1803,9 @@ impl World {
             creature.hp = creature.hp.min(creature.max_hp()).max(1);
             creature.cooldown = 0;
             creature.move_cooldown = 0;
+            creature.hunger = 20;
+            creature.fatigue = 10;
+            creature.job = Job::Idle;
             next.creatures.push(creature);
         }
         if carried_count > 0 {
@@ -1975,6 +2037,95 @@ impl World {
         });
         self.log(format!("Hung a {} at ({x}, {y}).", kind.name()));
         self.event(GameEvent::Build);
+        Ok(())
+    }
+
+    /// The creature standing on `at`, if any.
+    pub fn creature_at(&self, at: (i32, i32)) -> Option<&Creature> {
+        self.creatures.iter().find(|creature| creature.at == at)
+    }
+
+    /// Move one creature a single tile under the Keeper's direct control.
+    pub fn move_creature(&mut self, id: u32, dx: i32, dy: i32) -> Result<(), String> {
+        let index = self
+            .creatures
+            .iter()
+            .position(|creature| creature.id == id)
+            .ok_or("that creature is gone")?;
+        let target = (
+            self.creatures[index].at.0 + dx,
+            self.creatures[index].at.1 + dy,
+        );
+        if target.0 < 0
+            || target.1 < 0
+            || target.0 >= self.grid.width()
+            || target.1 >= self.grid.height()
+        {
+            return Err("the edge of the map blocks the way".to_string());
+        }
+        if !matches!(self.grid.get(target.0, target.1), Some(tile) if tile.is_walkable()) {
+            return Err("solid rock blocks the way".to_string());
+        }
+        if self.creatures.iter().any(|creature| creature.at == target)
+            || self.heroes.iter().any(|hero| hero.at == target)
+        {
+            return Err("something is already there".to_string());
+        }
+        self.creatures[index].at = target;
+        self.creatures[index].move_cooldown = 0;
+        self.creatures[index].job = Job::Idle;
+        Ok(())
+    }
+
+    /// Attack the nearest hero in reach with one creature.
+    pub fn creature_attack(&mut self, id: u32) -> Result<(), String> {
+        let index = self
+            .creatures
+            .iter()
+            .position(|creature| creature.id == id)
+            .ok_or("that creature is gone")?;
+        let Some(hero_index) = nearest_hero(&self.heroes, self.creatures[index].at) else {
+            return Err("there is no hero nearby".to_string());
+        };
+        let hero_at = self.heroes[hero_index].at;
+        let distance = (hero_at.0 - self.creatures[index].at.0).abs()
+            + (hero_at.1 - self.creatures[index].at.1).abs();
+        if distance > self.creatures[index].kind.range() {
+            return Err("the hero is out of reach".to_string());
+        }
+        if self.creatures[index].cooldown > 0 {
+            return Err("the creature is still recovering".to_string());
+        }
+        let damage = self.creatures[index].damage();
+        self.heroes[hero_index].hp -= damage;
+        self.creatures[index].cooldown = CREATURE_ATTACK_COOLDOWN;
+        self.creatures[index].xp = self.creatures[index]
+            .xp
+            .saturating_add(1 + (damage / 4) as u32);
+        if self.heroes[hero_index].hp <= 0 {
+            self.creatures[index].kills += 1;
+            self.creatures[index].xp = self.creatures[index].xp.saturating_add(20);
+        }
+        Ok(())
+    }
+
+    /// Slap a creature: it loses a little health but snaps back to work.
+    pub fn slap(&mut self, x: i32, y: i32) -> Result<(), String> {
+        let index = self
+            .creatures
+            .iter()
+            .position(|creature| creature.at == (x, y))
+            .ok_or_else(|| format!("there is no creature at ({x}, {y})"))?;
+        if self.creatures[index].hp <= 1 {
+            return Err("the creature is too weak to be slapped".to_string());
+        }
+        self.creatures[index].hp -= 1;
+        self.creatures[index].move_cooldown = 0;
+        self.creatures[index].cooldown = 0;
+        self.log(format!(
+            "You slap the {} back to work.",
+            self.creatures[index].kind.name()
+        ));
         Ok(())
     }
 
@@ -2398,10 +2549,12 @@ impl World {
         self.creatures = creatures;
     }
 
-    /// Creatures fight nearby heroes; imps only fight in self-defence.
+    /// Creatures fight nearby heroes, then see to their own needs. Imps only
+    /// fight in self-defence; the rest eat, sleep and train between battles.
     fn run_creatures(&mut self) {
         let mut creatures = std::mem::take(&mut self.creatures);
         let grid = std::mem::take(&mut self.grid);
+        let tick = self.tick;
 
         // A guard room steels every defender within five tiles of it.
         let guard_posts: Vec<(i32, i32)> = (0..grid.height())
@@ -2416,53 +2569,135 @@ impl World {
             if creature.move_cooldown > 0 {
                 creature.move_cooldown -= 1;
             }
+            if creature.kind != CreatureKind::Imp {
+                if tick % 12 == 0 {
+                    creature.hunger = (creature.hunger + 1).min(100);
+                }
+                if tick % 14 == 0 {
+                    creature.fatigue = (creature.fatigue + 1).min(100);
+                }
+                if creature.hunger >= 100 && tick % 30 == 0 && creature.hp > 1 {
+                    creature.hp -= 1;
+                }
+            }
 
-            let Some(index) = nearest_hero(&self.heroes, creature.at) else {
-                continue;
-            };
-            let target = self.heroes[index].at;
-            let distance = (target.0 - creature.at.0).abs() + (target.1 - creature.at.1).abs();
-            let heart_distance =
-                (self.heart_at.0 - target.0).abs() + (self.heart_at.1 - target.1).abs();
-            let aggro = if creature.kind == CreatureKind::Imp {
-                1
-            } else if heart_distance <= 8 {
-                12
-            } else {
-                6
-            };
-            if distance > aggro {
+            let mut fighting = false;
+            if let Some(index) = nearest_hero(&self.heroes, creature.at) {
+                let target = self.heroes[index].at;
+                let distance = (target.0 - creature.at.0).abs() + (target.1 - creature.at.1).abs();
+                let heart_distance =
+                    (self.heart_at.0 - target.0).abs() + (self.heart_at.1 - target.1).abs();
+                let aggro = if creature.kind == CreatureKind::Imp {
+                    1
+                } else if heart_distance <= 8 {
+                    12
+                } else {
+                    6
+                };
+                if distance <= aggro {
+                    fighting = true;
+                    creature.job = Job::Fight;
+                    if distance <= creature.kind.range() {
+                        if creature.cooldown == 0 {
+                            let guarded = guard_posts.iter().any(|post| {
+                                (post.0 - creature.at.0).abs() + (post.1 - creature.at.1).abs() <= 5
+                            });
+                            let damage = if guarded {
+                                creature.damage() * 3 / 2
+                            } else {
+                                creature.damage()
+                            };
+                            let hero = &mut self.heroes[index];
+                            hero.hp -= damage;
+                            creature.cooldown = CREATURE_ATTACK_COOLDOWN;
+                            creature.xp = creature.xp.saturating_add(1 + (damage / 4) as u32);
+                            if creature.kind == CreatureKind::Vampire {
+                                let max = creature.max_hp();
+                                creature.hp = (creature.hp + damage / 2).min(max);
+                            }
+                            if hero.hp <= 0 {
+                                creature.kills += 1;
+                                creature.xp = creature.xp.saturating_add(20);
+                            }
+                        }
+                    } else if creature.kind != CreatureKind::Imp && creature.move_cooldown == 0 {
+                        if let Some(step) = path_step(&grid, creature.at, target, true) {
+                            creature.at = step;
+                            creature.move_cooldown = creature.kind.move_cooldown();
+                        }
+                    }
+                }
+            }
+            if fighting || creature.kind == CreatureKind::Imp {
                 continue;
             }
 
-            if distance <= creature.kind.range() {
-                if creature.cooldown == 0 {
-                    let guarded = guard_posts.iter().any(|post| {
-                        (post.0 - creature.at.0).abs() + (post.1 - creature.at.1).abs() <= 5
-                    });
-                    let damage = if guarded {
-                        creature.damage() * 3 / 2
-                    } else {
-                        creature.damage()
-                    };
-                    let hero = &mut self.heroes[index];
-                    hero.hp -= damage;
-                    creature.cooldown = CREATURE_ATTACK_COOLDOWN;
-                    creature.xp = creature.xp.saturating_add(1 + (damage / 4) as u32);
-                    if creature.kind == CreatureKind::Vampire {
-                        let max = creature.max_hp();
-                        creature.hp = (creature.hp + damage / 2).min(max);
-                    }
-                    if hero.hp <= 0 {
-                        creature.kills += 1;
-                        creature.xp = creature.xp.saturating_add(20);
-                    }
+            // Finish a meal or a nap before choosing a new job.
+            if creature.job == Job::Eat
+                && creature.hunger > 0
+                && grid.get(creature.at.0, creature.at.1) == Some(Tile::Hatchery)
+            {
+                creature.hunger = creature.hunger.saturating_sub(4);
+                let max = creature.max_hp();
+                creature.hp = (creature.hp + 2).min(max);
+                if creature.hunger == 0 {
+                    creature.job = Job::Idle;
                 }
-            } else if creature.kind != CreatureKind::Imp && creature.move_cooldown == 0 {
-                if let Some(step) = path_step(&grid, creature.at, target, true) {
-                    creature.at = step;
-                    creature.move_cooldown = creature.kind.move_cooldown();
+                continue;
+            }
+            if creature.job == Job::Sleep
+                && creature.fatigue > 0
+                && grid.get(creature.at.0, creature.at.1) == Some(Tile::Lair)
+            {
+                creature.fatigue = creature.fatigue.saturating_sub(4);
+                let max = creature.max_hp();
+                creature.hp = (creature.hp + 3).min(max);
+                if creature.fatigue == 0 {
+                    creature.job = Job::Idle;
                 }
+                continue;
+            }
+
+            if creature.hunger >= HUNGER_LIMIT {
+                if let Some(target) = grid.find_nearest(creature.at, Tile::Hatchery) {
+                    creature.job = Job::Eat;
+                    step_creature(creature, &grid, target);
+                } else {
+                    creature.job = Job::Idle;
+                }
+                continue;
+            }
+            if creature.fatigue >= FATIGUE_LIMIT {
+                if let Some(target) = grid.find_nearest(creature.at, Tile::Lair) {
+                    creature.job = Job::Sleep;
+                    step_creature(creature, &grid, target);
+                } else {
+                    creature.job = Job::Idle;
+                }
+                continue;
+            }
+
+            let training = grid.find_nearest(creature.at, Tile::TrainingRoom);
+            let pit = grid.find_nearest(creature.at, Tile::CombatPit);
+            let target = match (training, pit) {
+                (Some(a), Some(b)) => {
+                    let da = (a.0 - creature.at.0).abs() + (a.1 - creature.at.1).abs();
+                    let db = (b.0 - creature.at.0).abs() + (b.1 - creature.at.1).abs();
+                    Some(if da <= db { a } else { b })
+                }
+                (a, b) => a.or(b),
+            };
+            if let Some(target) = target {
+                creature.job = Job::Train;
+                if creature.at == target {
+                    if tick % 10 == 0 {
+                        creature.xp = creature.xp.saturating_add(1);
+                    }
+                } else {
+                    step_creature(creature, &grid, target);
+                }
+            } else {
+                creature.job = Job::Idle;
             }
         }
 
@@ -2789,6 +3024,9 @@ impl World {
             mix(creature.hp as u64);
             mix(creature.xp as u64);
             mix(creature.kills as u64);
+            mix(creature.hunger as u64);
+            mix(creature.fatigue as u64);
+            mix(creature.job as u64);
         }
         for hero in &self.heroes {
             mix(hero.id as u64);
@@ -2828,7 +3066,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 3\n");
+        out.push_str("freedkii-save 4\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
@@ -2874,7 +3112,7 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {}\n",
+                "creature {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -2883,7 +3121,10 @@ impl World {
                 creature.xp,
                 creature.kills,
                 creature.cooldown,
-                creature.move_cooldown
+                creature.move_cooldown,
+                creature.hunger,
+                creature.fatigue,
+                creature.job.token()
             ));
         }
         for hero in &self.heroes {
@@ -2940,7 +3181,10 @@ impl World {
     pub fn load_text(text: &str) -> Result<World, String> {
         let mut lines = text.lines();
         let header = lines.next().ok_or("empty save")?;
-        if header.trim() != "freedkii-save 2" && header.trim() != "freedkii-save 3" {
+        if !matches!(
+            header.trim(),
+            "freedkii-save 2" | "freedkii-save 3" | "freedkii-save 4"
+        ) {
             return Err(format!("unsupported save header '{header}'"));
         }
 
@@ -3079,6 +3323,17 @@ impl World {
                     let kills = take_num(&mut parts, key)?;
                     let cooldown = take_num(&mut parts, key)?;
                     let move_cooldown = take_num(&mut parts, key)?;
+                    // Older saves predate needs and jobs; give those creatures
+                    // a fresh start rather than rejecting the save.
+                    let hunger = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(20);
+                    let fatigue = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(10);
+                    let job = parts.next().and_then(Job::parse).unwrap_or(Job::Idle);
                     creatures.push(Creature {
                         id,
                         kind,
@@ -3088,6 +3343,9 @@ impl World {
                         kills,
                         cooldown,
                         move_cooldown,
+                        hunger,
+                        fatigue,
+                        job,
                     });
                 }
                 "hero" => {
@@ -3206,6 +3464,16 @@ fn take_num<'a>(parts: &mut impl Iterator<Item = &'a str>, key: &str) -> Result<
         .ok_or_else(|| format!("{key}: missing value"))?
         .parse()
         .map_err(|_| format!("{key}: bad number"))
+}
+
+fn step_creature(creature: &mut Creature, grid: &Grid, target: (i32, i32)) {
+    if creature.move_cooldown > 0 || creature.at == target {
+        return;
+    }
+    if let Some(step) = path_step(grid, creature.at, target, true) {
+        creature.at = step;
+        creature.move_cooldown = creature.kind.move_cooldown();
+    }
 }
 
 fn nearest_hero(heroes: &[Hero], from: (i32, i32)) -> Option<usize> {
@@ -3630,6 +3898,98 @@ mod tests {
             b.step();
         }
         assert_eq!(a.state_hash(), b.state_hash());
+    }
+
+    #[test]
+    fn creatures_use_rooms_to_meet_their_needs() {
+        let mut world = World::campaign(4);
+        let heart = world.heart_at;
+        let mut spots = Vec::new();
+        for radius in 1i32..=4 {
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx.abs() + dy.abs() != radius {
+                        continue;
+                    }
+                    let at = (heart.0 + dx, heart.1 + dy);
+                    if matches!(world.grid.get(at.0, at.1), Some(tile) if tile.is_walkable())
+                        && world.grid.get(at.0, at.1) != Some(Tile::Heart)
+                    {
+                        spots.push(at);
+                    }
+                }
+            }
+        }
+        assert!(spots.len() >= 2, "room sites near the heart");
+        world.grid.set(spots[0].0, spots[0].1, Tile::Hatchery);
+        world.grid.set(spots[1].0, spots[1].1, Tile::Lair);
+
+        let hungry = world
+            .creatures
+            .iter()
+            .position(|creature| creature.kind != CreatureKind::Imp)
+            .expect("a starting warlock");
+        world.creatures[hungry].hunger = HUNGER_LIMIT;
+        for _ in 0..300 {
+            world.step();
+            if world.creatures[hungry].hunger < HUNGER_LIMIT {
+                break;
+            }
+        }
+        let fed = &world.creatures[hungry];
+        assert!(fed.hunger < HUNGER_LIMIT, "still hungry: {}", fed.hunger);
+        assert_eq!(world.grid.get(fed.at.0, fed.at.1), Some(Tile::Hatchery));
+
+        let tired = world
+            .creatures
+            .iter()
+            .position(|creature| creature.kind != CreatureKind::Imp)
+            .expect("a starting warlock");
+        world.creatures[tired].fatigue = FATIGUE_LIMIT;
+        for _ in 0..300 {
+            world.step();
+            if world.creatures[tired].fatigue < FATIGUE_LIMIT {
+                break;
+            }
+        }
+        let rested = &world.creatures[tired];
+        assert!(
+            rested.fatigue < FATIGUE_LIMIT,
+            "still tired: {}",
+            rested.fatigue
+        );
+        assert_eq!(world.grid.get(rested.at.0, rested.at.1), Some(Tile::Lair));
+    }
+
+    #[test]
+    fn a_possessed_creature_can_move_and_be_slapped() {
+        let mut world = World::campaign(6);
+        let (id, at) = world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind != CreatureKind::Imp)
+            .map(|creature| (creature.id, creature.at))
+            .expect("a starting warlock");
+
+        let mut moved = false;
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            if world.move_creature(id, dx, dy).is_ok() {
+                moved = true;
+                break;
+            }
+        }
+        assert!(moved, "no walkable tile next to {at:?}");
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == id)
+            .unwrap();
+        let new_at = world.creatures[index].at;
+        assert_ne!(new_at, at);
+
+        let hp = world.creatures[index].hp;
+        world.slap(new_at.0, new_at.1).unwrap();
+        assert_eq!(world.creatures[index].hp, hp - 1);
     }
 
     #[test]
