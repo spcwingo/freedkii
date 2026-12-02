@@ -640,22 +640,29 @@ impl World {
             42 => self.room_tiles_in(node.param_u8(1)) as u32,
             // Party created.
             44 => self.script_state.parties_spawned.len() as u32,
-            // Level payday.
-            46 => u32::from(self.tick % self.payday_interval == 0),
-            // The player was killed.
-            47 => u32::from(self.outcome == Some(Outcome::Defeat)),
-            // Party members killed, captured or incapacitated.
-            43 | 45 | 48..=52 => return false,
+            // Level payday: a periodic event, not a state to compare.
+            46 => {
+                return self.tick != 0 && self.tick % self.payday_interval == 0;
+            }
+            // The player was killed: an event that has happened or not. It
+            // cannot hold merely because the authored value is zero.
+            47 => return self.outcome == Some(Outcome::Defeat),
+            // Party members killed, captured or incapacitated, creature
+            // events and the GUI button hook: not modelled.
+            43 | 45 | 48 | 49 | 51 | 53..=55 | 58..=61 | 63 | 65 | 66 | 69 | 71 | 73..=75 => {
+                return false;
+            }
             // Creatures at a given experience level, optionally of one type.
-            53 => {
+            52 => {
                 let kind = self
                     .script
                     .as_ref()
                     .and_then(|script| script.creature_kind(node.param_u8(1)));
+                let level = node.value();
                 self.creatures
                     .iter()
                     .filter(|creature| kind.map(|kind| creature.kind == kind).unwrap_or(true))
-                    .filter(|creature| creature.level() >= node.param_u8(1) as u32)
+                    .filter(|creature| creature.level() >= level)
                     .count() as u32
             }
             // The dungeon was breached: a hero stands at the heart.
@@ -668,8 +675,10 @@ impl World {
                 .count() as u32,
             // Enemy breached: not modelled.
             57 => return false,
-            // A tagged creature is inside an action point.
-            62 => self.creatures_in(node.param_u8(1)) as u32,
+            // A creature entered an action point.
+            50 => self.creatures_in(node.param_u8(1)) as u32,
+            // Tagging, grouping and gem counters: not modelled.
+            62 | 67 | 68 => return false,
             // A party has members down.
             64 => 0,
             // A possessed creature entered.
