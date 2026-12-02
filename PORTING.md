@@ -523,6 +523,17 @@ and the fifth the count; byte 2 is a mode the shipped records always leave at
 one. `World::slap` already counted slaps for conditions 5 and 60, so condition
 71 compares that number with the authored value.
 
+## Recovered: the terrain action names a tile
+
+Action 22 (`Terrain`) is `[mode][terrain][0][0][x u16][y u16]`, one tile per
+record: the campaign uses mode 3 or 2 with terrain 2, and the melee and secret
+maps use modes 5, 8, 9 and 17 with terrains 2, 3 and 4. Earlier code read the
+second byte as an action point and filled that whole area with dirt. The
+coordinates are certain; whether the byte that results is the mode or the
+terrain is not, because the tiles under the records include Impenetrable Rock,
+floor, gold, lava and a room. The grid is therefore left alone, the request is
+logged, and the action is listed as unhandled rather than guessed at.
+
 ## Open questions
 
 1. Meaning of the `0x4C` header word and of entry `group`/`hash`.

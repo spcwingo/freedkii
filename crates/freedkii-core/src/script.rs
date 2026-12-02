@@ -951,18 +951,22 @@ impl World {
                 }
             }
             22 => {
-                // Alter terrain. The third parameter is the new terrain code.
-                let tile = crate::Tile::Dirt;
-                if let Some((start, end)) = self
-                    .script
-                    .as_ref()
-                    .and_then(|script| script.action_point(node.param_u8(1)))
+                // Alter one tile of terrain. The shipped records are
+                // `[mode][terrain][0][0][x u16][y u16]`: the campaign uses
+                // mode 3 with terrain 2 and mode 2 with terrain 2, while the
+                // melee and secret maps use modes 5, 8, 9 and 17 with
+                // terrains 2, 3 and 4. Which of the two numbers is the
+                // terrain that results is not pinned down (a tile of
+                // Impenetrable Rock, floor, gold, lava or a room all take
+                // part), so the grid is left alone instead of guessed at.
+                // This used to read the terrain as an action point and fill
+                // that whole area with dirt.
+                let x = node.param_u16(4) as i32;
+                let y = node.param_u16(6) as i32;
+                self.log(format!("The script alters the terrain at ({x}, {y})."));
+                if self.script_state.ignored.len() < 64 && !self.script_state.ignored.contains(&22)
                 {
-                    for y in start.1.min(end.1)..=start.1.max(end.1) {
-                        for x in start.0.min(end.0)..=start.0.max(end.0) {
-                            self.grid.set(x, y, tile);
-                        }
-                    }
+                    self.script_state.ignored.push(22);
                 }
             }
             23 => {
@@ -1204,6 +1208,16 @@ mod tests {
             !world.script_holds(&slap_node(3, 1, 2)),
             "a record addressed at another keeper is not this player's count"
         );
+    }
+
+    #[test]
+    fn a_terrain_action_leaves_the_grid_alone() {
+        let mut world = world();
+        let before = world.grid.get(6, 20);
+        // Terrain at (6, 20): mode 3, terrain 2, then the x and y words.
+        world.script_perform(node(1, ACTION, 22, 0, [3, 2, 0, 0, 6, 0, 20, 0]));
+        assert_eq!(world.grid.get(6, 20), before);
+        assert!(world.script_state.ignored.contains(&22));
     }
 
     #[test]
