@@ -23,20 +23,25 @@ the next, and your surviving army follows you down.
 
 The window draws the dungeon isometrically: raised rock, gold and gem seams,
 textured room floors with room props, creature silhouettes, heroes, traps,
-doors and a pulsing dungeon heart. The right-hand panel is modelled on the
-original's control panel — resources, mode buttons, a room/creature/spell
-palette and the message log along the bottom. The simulation runs in real time
-at twelve ticks per second; `F` cycles 1x, 2x and 4x speed.
+doors, torchlight and a pulsing dungeon heart. The layout follows the
+original's screen: a narrow status strip along the top for the heart and
+resources, a cropped isometric viewport, and a command bar along the bottom
+with a circular minimap, five mode tabs, a room/creature/spell icon palette, a
+details card and the transport controls. The simulation runs in real time at
+twelve ticks per second; `F` cycles 1x, 2x and 4x speed.
 
 | Input | Action |
 | --- | --- |
 | left click | act with the current mode; drag to build a room rectangle |
 | right click | sell the tile under the cursor |
 | `1`–`5` | dig, build, summon, cast, sell |
-| `Q` / `E`, mouse wheel | previous / next palette entry |
+| `Q` / `E`, `Tab` | previous / next palette entry |
+| `WASD`, arrows, middle-drag, minimap click | pan the camera |
+| `Z` / `X`, mouse wheel | zoom out / in |
+| `C` or `Home` | centre the camera on the dungeon heart |
 | `Space` | pause and resume |
 | `F` | cycle speed |
-| `G` / `L` | quicksave / quickload |
+| `G` / `L`, `F5` / `F9` | quicksave / quickload |
 | `N` / `R` | next level after a win / restart the level |
 | `M` | toggle sound |
 | `Esc` | quit |
@@ -260,7 +265,7 @@ not the original sprites or sound banks.
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |
 | Creature health / damage / pay from those tables | **working** — offsets 0x0F0C, 0x0F14, 0x0F1C, verified |
 | Room, spell, trap and door table fields | **not yet** — offsets unrecovered |
-| Native GUI | working — isometric window, mouse dig/build/summon/cast/sell, palettes, speed, quicksave |
+| Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, icon palettes, mouse dig/build/summon/cast/sell, speed, quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — synthesised WAV cues, best-effort playback |
 | Sprite sheet, mesh, level, original sound decoding | **not started** |
@@ -315,7 +320,7 @@ crates/freedkii-wad     DWFB archive reader, asset classification, tests
 crates/freedkii-kwd     .kwd rule-table reader (creatures, rooms, spells, ...)
 crates/freedkii-core    the game: rules, map, simulation, save format (no I/O, no clock)
 crates/freedkii-render  framebuffer, procedural dungeon art, PNG encoder
-crates/freedkii-gui     native window: isometric view, control panel, input, real-time loop
+crates/freedkii-gui     native window: isometric view, camera, minimap, HUD, input, real-time loop
 crates/freedkii-audio   WAV cue synthesis and best-effort playback
 crates/freedkii-cli     the `freedkii` binary: gui, play, render, sound, inspect, wad, tables
 scripts/                example playthrough scripts
@@ -343,6 +348,12 @@ damage, doors blocking heroes until broken, starvation, prison conversion,
 determinism, save/load round-trips, difficulty scaling, army carry-over, an
 idle player losing, a scripted player winning, and all ten campaign levels
 being winnable.
+
+## AI assistance
+
+Parts of FreeDKII, including the native GUI and its tests, were written with
+the help of AI coding assistants (Codebuff and Freebuff). The maintainer
+reviewed, tested and remains responsible for all of it.
 
 ## Legal
 

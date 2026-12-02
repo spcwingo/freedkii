@@ -1,14 +1,13 @@
 //! FreeDKII's native window front end.
 //!
-//! The dungeon is drawn isometrically at 30x16 pixels per tile, with raised
-//! rock, gold and gem seams, room floors, creatures, heroes and the heart.
-//! A DK2-style control panel on the right carries resources, mode buttons and
-//! a room/creature/spell palette; the bar along the bottom carries the log.
+//! The layout follows the original's shape rather than a desktop sidebar:
+//! a thin status strip on top, a nearly full-screen isometric dungeon, and a
+//! bottom command bar with a circular minimap, mode tabs, an icon palette and
+//! the selected tool's details.
 //!
 //! Window creation uses `winit`, presentation uses `softbuffer`, and text uses
-//! the 8x8 bitmap font in `font8x8`. Everything above that — the isometric
-//! projection, all art, the panel layout and the game loop — is ordinary safe
-//! Rust in this crate.
+//! the 8x8 bitmap font in `font8x8`. The isometric projection, camera, all art,
+//! panel layout and game loop are ordinary safe Rust in this crate.
 
 #![forbid(unsafe_code)]
 
@@ -24,7 +23,8 @@ use freedkii_core::{
     Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, Hero, HeroKind, Outcome,
     Prisoner, RoomKind, Spell, Tile, Trap, TrapKind, World, MAP_HEIGHT, MAP_WIDTH,
 };
-use freedkii_render::{creature_colour, room_colour, tile_colour, Framebuffer};
+use freedkii_render::Framebuffer;
+use freedkii_render::{creature_colour, room_colour};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -33,37 +33,39 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 // ---------------------------------------------------------------------------
-// Layout
+// Layout and palette
 // ---------------------------------------------------------------------------
 
 /// Width of the whole logical frame.
 pub const LOGICAL_W: i32 = 1280;
 /// Height of the whole logical frame.
 pub const LOGICAL_H: i32 = 720;
-/// Width of the isometric viewport.
-pub const VIEW_W: i32 = 960;
-/// Height of the isometric viewport.
-pub const VIEW_H: i32 = 648;
-/// Left edge of the control panel.
-pub const SIDEBAR_X: i32 = VIEW_W;
-/// Height of the message bar.
-pub const BOTTOM_H: i32 = LOGICAL_H - VIEW_H;
+/// Height of the top status strip.
+pub const TOP_H: i32 = 48;
+/// Height of the bottom command bar.
+pub const BOTTOM_H: i32 = 132;
+/// Top of the viewport.
+pub const VIEW_Y: i32 = TOP_H;
+/// Height of the viewport.
+pub const VIEW_H: i32 = LOGICAL_H - TOP_H - BOTTOM_H;
+/// Width of the viewport.
+pub const VIEW_W: i32 = LOGICAL_W;
+const VIEW_CX: i32 = LOGICAL_W / 2;
+const VIEW_CY: i32 = VIEW_Y + VIEW_H / 2;
 
-const HALF_W: i32 = 15;
-const HALF_H: i32 = 8;
-const ORIGIN_X: i32 = 360;
-const ORIGIN_Y: i32 = 100;
-const ROCK_HEIGHT: i32 = 10;
+/// Tile half-width at each zoom level.
+const ZOOMS: [(i32, i32); 3] = [(15, 8), (20, 11), (26, 14)];
 
-const GOLD: [u8; 4] = [214, 178, 98, 255];
-const GOLD_DARK: [u8; 4] = [122, 92, 42, 255];
-const PARCHMENT: [u8; 4] = [232, 222, 198, 255];
-const DIM: [u8; 4] = [154, 143, 122, 255];
-const PANEL: [u8; 4] = [32, 27, 34, 255];
-const PANEL_DARK: [u8; 4] = [21, 18, 24, 255];
-const PANEL_LIGHT: [u8; 4] = [52, 45, 54, 255];
-const RED: [u8; 4] = [198, 56, 58, 255];
-const GREEN: [u8; 4] = [108, 190, 108, 255];
+const GOLD: [u8; 4] = [220, 180, 96, 255];
+const GOLD_DARK: [u8; 4] = [118, 84, 40, 255];
+const PARCHMENT: [u8; 4] = [236, 224, 198, 255];
+const DIM: [u8; 4] = [166, 150, 126, 255];
+const PANEL: [u8; 4] = [40, 32, 28, 255];
+const PANEL_DARK: [u8; 4] = [22, 17, 14, 255];
+const PANEL_LIGHT: [u8; 4] = [66, 54, 44, 255];
+const RED: [u8; 4] = [202, 58, 52, 255];
+const GREEN: [u8; 4] = [116, 194, 112, 255];
+const VOID: [u8; 4] = [11, 8, 7, 255];
 
 /// Options for one GUI session.
 #[derive(Clone, Debug)]
@@ -134,7 +136,7 @@ impl Canvas {
         Canvas {
             width,
             height,
-            pixels: vec![[0, 0, 0, 255]; (width * height) as usize],
+            pixels: vec![VOID; (width * height) as usize],
         }
     }
 
@@ -158,6 +160,13 @@ impl Canvas {
         self.rect(x, y + h - thickness, w, thickness, colour);
         self.rect(x, y, thickness, h, colour);
         self.rect(x + w - thickness, y, thickness, h, colour);
+    }
+
+    fn bevel(&mut self, rect: Rect, light: [u8; 4], dark: [u8; 4]) {
+        self.rect(rect.x, rect.y, rect.w, 2, light);
+        self.rect(rect.x, rect.y, 2, rect.h, light);
+        self.rect(rect.x, rect.y + rect.h - 2, rect.w, 2, dark);
+        self.rect(rect.x + rect.w - 2, rect.y, 2, rect.h, dark);
     }
 
     fn hline(&mut self, x0: i32, x1: i32, y: i32, colour: [u8; 4]) {
@@ -221,6 +230,20 @@ impl Canvas {
         }
     }
 
+    fn ring(&mut self, cx: i32, cy: i32, radius: i32, thickness: i32, colour: [u8; 4]) {
+        let inner = (radius - thickness).max(0);
+        let outer2 = radius * radius;
+        let inner2 = inner * inner;
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
+                let d2 = dx * dx + dy * dy;
+                if d2 <= outer2 && d2 >= inner2 {
+                    self.put(cx + dx, cy + dy, colour);
+                }
+            }
+        }
+    }
+
     fn poly(&mut self, points: &[(i32, i32); 4], colour: [u8; 4]) {
         let mut low = i32::MAX;
         let mut high = i32::MIN;
@@ -246,16 +269,30 @@ impl Canvas {
         }
     }
 
-    fn blit(&mut self, source: &Canvas, at_x: i32, at_y: i32) {
-        for y in 0..source.height {
-            for x in 0..source.width {
-                let pixel = source.pixels[(y * source.width + x) as usize];
-                self.put(at_x + x, at_y + y, pixel);
+    /// Add a soft radial light, in place.
+    fn light(&mut self, cx: i32, cy: i32, radius: i32, colour: [u8; 4], strength: f64) {
+        for y in (cy - radius)..=(cy + radius) {
+            for x in (cx - radius)..=(cx + radius) {
+                let dx = (x - cx) as f64;
+                let dy = (y - cy) as f64;
+                let distance = (dx * dx + dy * dy).sqrt();
+                if distance >= radius as f64 {
+                    continue;
+                }
+                let factor = (1.0 - distance / radius as f64).powi(2) * strength;
+                if x < 0 || y < 0 || x >= self.width || y >= self.height {
+                    continue;
+                }
+                let pixel = &mut self.pixels[(y * self.width + x) as usize];
+                let mix =
+                    |base: u8, add: u8| (base as f64 + add as f64 * factor).clamp(0.0, 255.0) as u8;
+                pixel[0] = mix(pixel[0], colour[0]);
+                pixel[1] = mix(pixel[1], colour[1]);
+                pixel[2] = mix(pixel[2], colour[2]);
             }
         }
     }
 
-    /// Draw 8x8 text at a whole-pixel scale.
     fn text(&mut self, x: i32, y: i32, text: &str, scale: i32, colour: [u8; 4]) {
         let scale = scale.max(1);
         let mut cx = x;
@@ -288,7 +325,6 @@ impl Canvas {
     }
 }
 
-/// Shorten text to `max` characters, ending with two dots when cut.
 fn fit(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
@@ -314,42 +350,25 @@ fn hash(x: i32, y: i32) -> u32 {
     h.wrapping_mul(0xC2B2_AE35) ^ (h >> 16)
 }
 
-// ---------------------------------------------------------------------------
-// Isometric projection
-// ---------------------------------------------------------------------------
-
-/// Screen centre of a map tile's top diamond.
-pub fn tile_centre(x: i32, y: i32) -> (i32, i32) {
-    (ORIGIN_X + (x - y) * HALF_W, ORIGIN_Y + (x + y) * HALF_H)
-}
-
-/// Inverse projection, ignoring raised rock. Returns a map coordinate even if
-/// it lies just outside the map; callers clamp.
-pub fn screen_to_tile(px: i32, py: i32) -> (i32, i32) {
-    let dx = (px - ORIGIN_X) as f64;
-    let dy = (py - ORIGIN_Y) as f64;
-    let x = (dx / HALF_W as f64 + dy / HALF_H as f64) / 2.0;
-    let y = (dy / HALF_H as f64 - dx / HALF_W as f64) / 2.0;
-    (x.round() as i32, y.round() as i32)
-}
-
-fn inside_diamond(px: i32, py: i32, cx: i32, cy: i32) -> bool {
-    (px - cx).abs() * HALF_H + (py - cy).abs() * HALF_W <= HALF_W * HALF_H
-}
-
-fn tile_height(tile: Tile) -> i32 {
+fn base_colour(tile: Tile) -> [u8; 4] {
     match tile {
-        Tile::Rock | Tile::Gold | Tile::Gems => ROCK_HEIGHT,
-        _ => 2,
+        Tile::Rock => [74, 61, 50, 255],
+        Tile::Dirt => [103, 78, 50, 255],
+        Tile::Floor => [118, 100, 76, 255],
+        Tile::Gold => [139, 103, 45, 255],
+        Tile::Gems => [40, 84, 96, 255],
+        Tile::Heart => [96, 34, 30, 255],
+        Tile::HeroGate => [66, 44, 84, 255],
+        Tile::Door => [92, 68, 46, 255],
+        _ => tile
+            .room()
+            .map(|room| shade(room_colour(room), 8))
+            .unwrap_or([100, 84, 64, 255]),
     }
 }
 
-fn in_map(x: i32, y: i32) -> bool {
-    x >= 0 && y >= 0 && x < MAP_WIDTH && y < MAP_HEIGHT
-}
-
 // ---------------------------------------------------------------------------
-// Input state
+// Geometry
 // ---------------------------------------------------------------------------
 
 /// Which mouse button was pressed.
@@ -409,35 +428,50 @@ impl Rect {
 }
 
 fn mode_rect(index: usize) -> Rect {
-    Rect::new(972 + index as i32 * 59, 204, 55, 24)
+    Rect::new(210 + index as i32 * 66, 596, 62, 38)
 }
 
 fn palette_rect(index: usize) -> Rect {
-    let column = (index % 2) as i32;
-    let row = (index / 2) as i32;
-    Rect::new(972 + column * 148, 282 + row * 27, 144, 25)
+    Rect::new(210 + index as i32 * 56, 644, 52, 60)
 }
 
 fn pause_rect() -> Rect {
-    Rect::new(972, 484, 88, 26)
+    Rect::new(950, 674, 64, 30)
 }
 
 fn speed_rect() -> Rect {
-    Rect::new(1066, 484, 88, 26)
+    Rect::new(1020, 674, 50, 30)
+}
+
+fn save_rect() -> Rect {
+    Rect::new(1076, 674, 48, 30)
+}
+
+fn load_rect() -> Rect {
+    Rect::new(1130, 674, 48, 30)
 }
 
 fn restart_rect() -> Rect {
-    Rect::new(1160, 484, 104, 26)
+    Rect::new(1184, 674, 84, 30)
+}
+
+fn minimap_centre() -> (i32, i32) {
+    (92, 654)
+}
+
+fn minimap_rect() -> Rect {
+    let (cx, cy) = minimap_centre();
+    Rect::new(cx - 58, cy - 58, 116, 116)
 }
 
 fn next_button() -> Rect {
-    Rect::new(240, 404, 210, 44)
+    Rect::new(380, 392, 220, 44)
 }
 
 fn restart_button(outcome: Outcome) -> Rect {
     match outcome {
-        Outcome::Victory => Rect::new(530, 404, 210, 44),
-        Outcome::Defeat => Rect::new(350, 404, 260, 44),
+        Outcome::Victory => Rect::new(680, 392, 220, 44),
+        Outcome::Defeat => Rect::new(530, 392, 220, 44),
     }
 }
 
@@ -445,7 +479,7 @@ fn restart_button(outcome: Outcome) -> Rect {
 // Game state
 // ---------------------------------------------------------------------------
 
-/// One GUI session: world, interaction state and frame timing.
+/// One GUI session: world, camera, interaction state and frame timing.
 pub struct Game {
     /// The simulation.
     pub world: World,
@@ -459,6 +493,9 @@ pub struct Game {
     sound: bool,
     hover: Option<(i32, i32)>,
     drag: Option<(i32, i32)>,
+    cam_x: f64,
+    cam_y: f64,
+    zoom: usize,
     accumulator: f64,
     toast: Option<(String, Instant)>,
     last_cue: Option<Instant>,
@@ -467,8 +504,11 @@ pub struct Game {
 impl Game {
     /// Start a level.
     pub fn new(options: &GuiOptions) -> Game {
+        let world = World::start_with(options.seed, options.level, options.difficulty);
+        let cam_x = world.heart_at.0 as f64;
+        let cam_y = world.heart_at.1 as f64;
         Game {
-            world: World::start_with(options.seed, options.level, options.difficulty),
+            world,
             mode: Mode::Dig,
             room_index: 0,
             creature_index: 0,
@@ -478,6 +518,9 @@ impl Game {
             sound: options.sound,
             hover: None,
             drag: None,
+            cam_x,
+            cam_y,
+            zoom: 1,
             accumulator: 0.0,
             toast: None,
             last_cue: None,
@@ -492,14 +535,76 @@ impl Game {
         ["1X", "2X", "4X"][self.speed_index.min(2)]
     }
 
+    fn half_size(&self) -> (i32, i32) {
+        ZOOMS[self.zoom.min(ZOOMS.len() - 1)]
+    }
+
+    /// Screen position of a tile's top diamond.
+    pub fn tile_centre(&self, x: i32, y: i32) -> (i32, i32) {
+        let (half_w, half_h) = self.half_size();
+        let dx = x as f64 - self.cam_x;
+        let dy = y as f64 - self.cam_y;
+        (
+            VIEW_CX + ((dx - dy) * half_w as f64).round() as i32,
+            VIEW_CY + ((dx + dy) * half_h as f64).round() as i32,
+        )
+    }
+
+    /// Map coordinate under a screen point.
+    pub fn screen_to_tile(&self, px: i32, py: i32) -> (i32, i32) {
+        let (half_w, half_h) = self.half_size();
+        let dx = (px - VIEW_CX) as f64 / half_w as f64;
+        let dy = (py - VIEW_CY) as f64 / half_h as f64;
+        (
+            (self.cam_x + (dx + dy) / 2.0).round() as i32,
+            (self.cam_y + (dy - dx) / 2.0).round() as i32,
+        )
+    }
+
+    fn inside_diamond(&self, px: i32, py: i32, cx: i32, cy: i32) -> bool {
+        let (half_w, half_h) = self.half_size();
+        (px - cx).abs() * half_h + (py - cy).abs() * half_w <= half_w * half_h
+    }
+
+    fn tile_height(&self, tile: Tile) -> i32 {
+        match tile {
+            Tile::Rock | Tile::Gold | Tile::Gems => 10 * self.half_size().0 / 15,
+            _ => 2,
+        }
+    }
+
+    /// Pan the camera by whole tiles.
+    pub fn pan(&mut self, dx: f64, dy: f64) {
+        self.cam_x = (self.cam_x + dx).clamp(-3.0, MAP_WIDTH as f64 + 3.0);
+        self.cam_y = (self.cam_y + dy).clamp(-3.0, MAP_HEIGHT as f64 + 3.0);
+    }
+
+    /// Pan from a screen-space drag.
+    pub fn pan_screen(&mut self, dx: f64, dy: f64) {
+        let (half_w, half_h) = self.half_size();
+        let map_x = -(dx / half_w as f64 + dy / half_h as f64) / 2.0;
+        let map_y = -(dy / half_h as f64 - dx / half_w as f64) / 2.0;
+        self.pan(map_x, map_y);
+    }
+
+    /// Change zoom, keeping the camera point fixed.
+    pub fn zoom_by(&mut self, delta: i32) {
+        let next = (self.zoom as i32 + delta).clamp(0, ZOOMS.len() as i32 - 1);
+        self.zoom = next as usize;
+    }
+
+    /// Put the heart in the middle of the view.
+    pub fn centre_heart(&mut self) {
+        self.cam_x = self.world.heart_at.0 as f64;
+        self.cam_y = self.world.heart_at.1 as f64;
+    }
+
     /// Advance the simulation by `dt` seconds.
     pub fn update(&mut self, dt: f64) {
         if self.paused || self.world.outcome.is_some() {
             self.collect_sound();
             return;
         }
-        // Twelve ticks a second is close to the original's pace and keeps a
-        // ten-wave level to a few minutes.
         self.accumulator += dt.clamp(0.0, 0.1) * 12.0 * self.speed_multiplier();
         let mut steps = 0;
         while self.accumulator >= 1.0 && steps < 12 {
@@ -542,7 +647,7 @@ impl Game {
     /// Pick the visible tile under a viewport point, accounting for raised rock.
     pub fn pick_tile(&self, px: i32, py: i32) -> Option<(i32, i32)> {
         for probe_y in [py - 6, py - 10, py, py - 14] {
-            let (rx, ry) = screen_to_tile(px, probe_y);
+            let (rx, ry) = self.screen_to_tile(px, probe_y);
             for dy in -1..=1 {
                 for dx in -1..=1 {
                     let (x, y) = (rx + dx, ry + dy);
@@ -550,15 +655,15 @@ impl Game {
                         continue;
                     }
                     let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
-                    let (cx, cy) = tile_centre(x, y);
-                    let top = cy - tile_height(tile);
-                    if inside_diamond(px, py, cx, top) {
+                    let (cx, cy) = self.tile_centre(x, y);
+                    let top = cy - self.tile_height(tile);
+                    if self.inside_diamond(px, py, cx, top) {
                         return Some((x, y));
                     }
                 }
             }
         }
-        let (x, y) = screen_to_tile(px, py - 6);
+        let (x, y) = self.screen_to_tile(px, py - 6);
         if in_map(x, y) {
             Some((x, y))
         } else {
@@ -566,9 +671,9 @@ impl Game {
         }
     }
 
-    /// Set the hovered tile from a viewport point.
+    /// Set the hovered tile from a screen point.
     pub fn hover_at(&mut self, px: i32, py: i32) {
-        self.hover = if px >= 0 && py >= 0 && px < VIEW_W && py < VIEW_H {
+        self.hover = if px >= 0 && py >= VIEW_Y && px < VIEW_W && py < VIEW_Y + VIEW_H {
             self.pick_tile(px, py)
         } else {
             None
@@ -592,42 +697,15 @@ impl Game {
             return;
         }
 
-        if x >= SIDEBAR_X {
-            for (index, mode) in Mode::ALL.iter().enumerate() {
-                if mode_rect(index).contains(x, y) {
-                    self.mode = *mode;
-                    return;
-                }
-            }
-            if pause_rect().contains(x, y) {
-                self.paused = !self.paused;
-                return;
-            }
-            if speed_rect().contains(x, y) {
-                self.speed_index = (self.speed_index + 1) % 3;
-                return;
-            }
-            if restart_rect().contains(x, y) {
-                self.restart();
-                return;
-            }
-            if self.palette_len() > 0 {
-                for index in 0..self.palette_len() {
-                    if palette_rect(index).contains(x, y) {
-                        match self.mode {
-                            Mode::Build => self.room_index = index,
-                            Mode::Summon => self.creature_index = index,
-                            Mode::Cast => self.spell_index = index,
-                            _ => {}
-                        }
-                        return;
-                    }
-                }
-            }
+        if minimap_rect().contains(x, y) {
+            self.click_minimap(x, y);
             return;
         }
-
-        if y >= VIEW_H {
+        if y >= BOTTOM_H + VIEW_Y {
+            self.click_bar(x, y);
+            return;
+        }
+        if y < VIEW_Y {
             return;
         }
         let Some((tx, ty)) = self.pick_tile(x, y) else {
@@ -637,10 +715,63 @@ impl Game {
             self.drag = None;
             self.sell(tx, ty);
         } else if self.mode == Mode::Build {
-            // Rooms are dragged out, like the original build tool.
             self.drag = Some((tx, ty));
         } else {
             self.act(tx, ty);
+        }
+    }
+
+    fn click_bar(&mut self, x: i32, y: i32) {
+        for (index, mode) in Mode::ALL.iter().enumerate() {
+            if mode_rect(index).contains(x, y) {
+                self.mode = *mode;
+                return;
+            }
+        }
+        if pause_rect().contains(x, y) {
+            self.paused = !self.paused;
+            return;
+        }
+        if speed_rect().contains(x, y) {
+            self.speed_index = (self.speed_index + 1) % 3;
+            return;
+        }
+        if save_rect().contains(x, y) {
+            self.quicksave();
+            return;
+        }
+        if load_rect().contains(x, y) {
+            self.quickload();
+            return;
+        }
+        if restart_rect().contains(x, y) {
+            self.restart();
+            return;
+        }
+        if self.palette_len() > 0 {
+            for index in 0..self.palette_len() {
+                if palette_rect(index).contains(x, y) {
+                    match self.mode {
+                        Mode::Build => self.room_index = index,
+                        Mode::Summon => self.creature_index = index,
+                        Mode::Cast => self.spell_index = index,
+                        _ => {}
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    fn click_minimap(&mut self, x: i32, y: i32) {
+        let (cx, cy) = minimap_centre();
+        let map_w = 96.0;
+        let map_h = 62.0;
+        let tx = (x - (cx - 48)) as f64 / map_w * MAP_WIDTH as f64;
+        let ty = (y - (cy - 31)) as f64 / map_h * MAP_HEIGHT as f64;
+        if in_map(tx as i32, ty as i32) {
+            self.cam_x = tx;
+            self.cam_y = ty;
         }
     }
 
@@ -649,7 +780,7 @@ impl Game {
         let Some((sx, sy)) = self.drag.take() else {
             return;
         };
-        let (ex, ey) = if x >= 0 && y >= 0 && x < VIEW_W && y < VIEW_H {
+        let (ex, ey) = if x >= 0 && y >= VIEW_Y && x < VIEW_W && y < VIEW_Y + VIEW_H {
             self.pick_tile(x, y).unwrap_or((sx, sy))
         } else {
             (sx, sy)
@@ -745,7 +876,23 @@ impl Game {
         self.accumulator = 0.0;
         self.paused = false;
         self.drag = None;
+        self.centre_heart();
         self.toast = None;
+    }
+
+    /// Descend to the next level after a victory.
+    pub fn next_level(&mut self) {
+        match self.world.next_level() {
+            Ok(next) => {
+                self.world = next;
+                self.accumulator = 0.0;
+                self.paused = false;
+                self.drag = None;
+                self.centre_heart();
+                self.toast = None;
+            }
+            Err(message) => self.toast = Some((message, Instant::now())),
+        }
     }
 
     /// Write a quicksave beside the working directory.
@@ -767,20 +914,8 @@ impl Game {
                 self.accumulator = 0.0;
                 self.paused = false;
                 self.drag = None;
+                self.centre_heart();
                 self.toast = Some(("Quicksave loaded.".to_string(), Instant::now()));
-            }
-            Err(message) => self.toast = Some((message, Instant::now())),
-        }
-    }
-
-    /// Descend to the next level after a victory.
-    pub fn next_level(&mut self) {
-        match self.world.next_level() {
-            Ok(next) => {
-                self.world = next;
-                self.accumulator = 0.0;
-                self.paused = false;
-                self.toast = None;
             }
             Err(message) => self.toast = Some((message, Instant::now())),
         }
@@ -807,6 +942,13 @@ impl Game {
             }
             "g" => self.quicksave(),
             "l" => self.quickload(),
+            "z" => self.zoom_by(1),
+            "x" => self.zoom_by(-1),
+            "c" => self.centre_heart(),
+            "w" => self.pan(0.0, -1.5),
+            "a" => self.pan(-1.5, 0.0),
+            "s" => self.pan(0.0, 1.5),
+            "d" => self.pan(1.5, 0.0),
             _ => return false,
         }
         true
@@ -817,28 +959,90 @@ impl Game {
     // -----------------------------------------------------------------------
 
     fn draw(&self) -> Canvas {
-        let mut view = Canvas::new(VIEW_W, VIEW_H);
-        self.draw_world(&mut view);
-
         let mut canvas = Canvas::new(LOGICAL_W, LOGICAL_H);
-        canvas.rect(0, 0, LOGICAL_W, LOGICAL_H, PANEL_DARK);
-        canvas.blit(&view, 0, 0);
-        self.draw_sidebar(&mut canvas);
-        self.draw_bottom(&mut canvas);
+        canvas.rect(0, 0, LOGICAL_W, LOGICAL_H, VOID);
+        self.draw_world(&mut canvas);
+        self.draw_top(&mut canvas);
+        self.draw_bar(&mut canvas);
         if let Some(outcome) = self.world.outcome {
             self.draw_overlay(&mut canvas, outcome);
         }
         canvas
     }
 
+    /// Solid rock beyond the map edge, so a panned view never falls into a
+    /// black void. The real tiles are painted over this later.
+    fn draw_bedrock(&self, canvas: &mut Canvas) {
+        canvas.rect(0, VIEW_Y, LOGICAL_W, VIEW_H, [19, 15, 12, 255]);
+        let mut row = 0;
+        let mut y = VIEW_Y + 6;
+        while y < VIEW_Y + VIEW_H {
+            canvas.hline(0, LOGICAL_W - 1, y, [12, 9, 7, 255]);
+            let offset = (row % 2) * 23;
+            let mut x = -offset;
+            while x < LOGICAL_W {
+                canvas.line(x, y, x + 4, y + 13, [13, 10, 8, 255]);
+                x += 46;
+            }
+            y += 14;
+            row += 1;
+        }
+        for i in 0..110 {
+            let n = hash(i * 17 + 3, i * 5 + 11);
+            let px = (n % LOGICAL_W as u32) as i32;
+            let py = VIEW_Y + ((n >> 9) % VIEW_H as u32) as i32;
+            let w = 6 + ((n >> 17) % 26) as i32;
+            let h = 2 + ((n >> 23) % 5) as i32;
+            let delta = if i % 2 == 0 { 5 } else { -4 };
+            canvas.rect(px, py, w, h, shade([20, 15, 12, 255], delta));
+        }
+    }
+
     fn draw_world(&self, canvas: &mut Canvas) {
+        let (half_w, half_h) = self.half_size();
+        self.draw_bedrock(canvas);
+
         for diagonal in 0..(MAP_WIDTH + MAP_HEIGHT - 1) {
             let start = (diagonal - (MAP_HEIGHT - 1)).max(0);
             let end = diagonal.min(MAP_WIDTH - 1);
             for x in start..=end {
                 let y = diagonal - x;
+                let (cx, cy) = self.tile_centre(x, y);
+                if cx < -half_w * 3
+                    || cx > LOGICAL_W + half_w * 3
+                    || cy < VIEW_Y - half_h * 5
+                    || cy > VIEW_Y + VIEW_H + half_h * 5
+                {
+                    continue;
+                }
                 let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
-                self.draw_tile(canvas, x, y, tile);
+                self.draw_tile(canvas, x, y, tile, cx, cy);
+            }
+        }
+
+        // Wall torches: warm points on rock next to open floor.
+        for y in 0..MAP_HEIGHT {
+            for x in 0..MAP_WIDTH {
+                let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
+                if !matches!(tile, Tile::Rock | Tile::Gold | Tile::Gems) {
+                    continue;
+                }
+                if hash(x, y) % 19 != 0 {
+                    continue;
+                }
+                let lit = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| {
+                    self.world
+                        .grid
+                        .get(x + dx, y + dy)
+                        .map(|near| near.is_walkable())
+                        .unwrap_or(false)
+                });
+                if !lit {
+                    continue;
+                }
+                let (cx, cy) = self.tile_centre(x, y);
+                let top = cy - self.tile_height(tile);
+                draw_torch(canvas, cx, top - 2, half_w);
             }
         }
 
@@ -876,20 +1080,37 @@ impl Game {
 
         for (_, _, actor) in actors {
             match actor {
-                Actor::Trap(trap) => draw_trap(canvas, trap),
-                Actor::Door(door) => draw_door(canvas, door),
+                Actor::Trap(trap) => {
+                    let (cx, cy) = self.tile_centre(trap.at.0, trap.at.1);
+                    draw_trap(canvas, trap, cx, cy, half_w);
+                }
+                Actor::Door(door) => {
+                    let (cx, cy) = self.tile_centre(door.at.0, door.at.1);
+                    draw_door(canvas, door, cx, cy, half_w);
+                }
                 Actor::Prisoner(prisoner) => {
-                    let (cx, cy) = tile_centre(prisoner.at.0, prisoner.at.1);
-                    draw_unit(canvas, cx, cy, [168, 166, 176, 255], 6, 0, 0, false);
+                    let (cx, cy) = self.tile_centre(prisoner.at.0, prisoner.at.1);
+                    draw_unit(
+                        canvas,
+                        cx,
+                        cy,
+                        [168, 166, 176, 255],
+                        6 * half_w / 15,
+                        0,
+                        0,
+                        false,
+                        half_w,
+                    );
                 }
                 Actor::Creature(creature) => {
-                    let (cx, cy) = tile_centre(creature.at.0, creature.at.1);
+                    let (cx, cy) = self.tile_centre(creature.at.0, creature.at.1);
                     let radius = match creature.kind {
                         CreatureKind::Horny => 12,
                         CreatureKind::BileDemon => 11,
                         CreatureKind::BlackKnight | CreatureKind::DarkAngel => 10,
                         _ => 8,
-                    };
+                    } * half_w
+                        / 15;
                     draw_unit(
                         canvas,
                         cx,
@@ -899,39 +1120,73 @@ impl Game {
                         creature.hp,
                         creature.max_hp(),
                         false,
+                        half_w,
                     );
-                    decorate_creature(canvas, creature.kind, cx, cy + 5, radius);
+                    decorate_creature(canvas, creature.kind, cx, cy + 5 * half_w / 15, radius);
                 }
                 Actor::Hero(hero) => {
-                    let (cx, cy) = tile_centre(hero.at.0, hero.at.1);
+                    let (cx, cy) = self.tile_centre(hero.at.0, hero.at.1);
                     let colour = if hero.enraged > 0 {
                         [246, 200, 84, 255]
                     } else if hero.kind == HeroKind::Chicken {
                         [246, 246, 232, 255]
                     } else {
-                        [214, 218, 230, 255]
+                        [220, 222, 230, 255]
                     };
                     draw_unit(
                         canvas,
                         cx,
                         cy,
                         colour,
-                        8,
+                        8 * half_w / 15,
                         hero.hp,
                         hero.kind.base_hp(),
                         true,
+                        half_w,
                     );
                 }
-                Actor::Heart => draw_heart(canvas, self.world.heart_at, self.world.tick),
+                Actor::Heart => {
+                    let (cx, cy) = self.tile_centre(self.world.heart_at.0, self.world.heart_at.1);
+                    draw_heart(canvas, cx, cy, self.world.tick, half_w);
+                }
+            }
+        }
+
+        // Warm light from the heart and torches.
+        let (heart_x, heart_y) = self.tile_centre(self.world.heart_at.0, self.world.heart_at.1);
+        canvas.light(
+            heart_x,
+            heart_y - 10,
+            120 * half_w / 15,
+            [255, 118, 70, 255],
+            0.42,
+        );
+        for y in 0..MAP_HEIGHT {
+            for x in 0..MAP_WIDTH {
+                let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
+                if !matches!(tile, Tile::Rock | Tile::Gold | Tile::Gems) || hash(x, y) % 19 != 0 {
+                    continue;
+                }
+                let lit = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| {
+                    self.world
+                        .grid
+                        .get(x + dx, y + dy)
+                        .map(|near| near.is_walkable())
+                        .unwrap_or(false)
+                });
+                if lit {
+                    let (cx, cy) = self.tile_centre(x, y);
+                    canvas.light(cx, cy - 10, 62 * half_w / 15, [255, 156, 72, 255], 0.5);
+                }
             }
         }
 
         if let Some((x, y)) = self.hover {
             let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
-            let (cx, cy) = tile_centre(x, y);
-            let top = cy - tile_height(tile);
+            let (cx, cy) = self.tile_centre(x, y);
+            let top = cy - self.tile_height(tile);
             let colour = if self.mode == Mode::Sell { RED } else { GOLD };
-            canvas.outline_diamond(cx, top, HALF_W, HALF_H, colour);
+            canvas.outline_diamond(cx, top, half_w, half_h, colour);
         }
 
         if let Some((sx, sy)) = self.drag {
@@ -942,15 +1197,21 @@ impl Game {
             let bottom = sy.max(ey);
             for y in top..=bottom {
                 for x in left..=right {
-                    let (cx, cy) = tile_centre(x, y);
-                    canvas.outline_diamond(cx, cy - tile_height(Tile::Rock), HALF_W, HALF_H, GOLD);
+                    let (cx, cy) = self.tile_centre(x, y);
+                    canvas.outline_diamond(
+                        cx,
+                        cy - self.tile_height(Tile::Rock),
+                        half_w,
+                        half_h,
+                        GOLD,
+                    );
                 }
             }
             let room = RoomKind::ALL[self.room_index.min(RoomKind::ALL.len() - 1)];
             let tiles = ((right - left + 1) * (bottom - top + 1)) as u32;
             canvas.text(
-                12,
-                VIEW_H - 22,
+                14,
+                VIEW_Y + VIEW_H - 22,
                 &format!(
                     "{}  {} X {}  {} GOLD",
                     room.name().to_ascii_uppercase(),
@@ -962,65 +1223,102 @@ impl Game {
                 GOLD,
             );
         }
+
+        if let Some((x, y)) = self.hover {
+            self.draw_tooltip(canvas, x, y);
+        }
     }
 
-    fn draw_tile(&self, canvas: &mut Canvas, x: i32, y: i32, tile: Tile) {
-        let (cx, cy) = tile_centre(x, y);
-        let base = tile_colour(tile);
-        let grain = (hash(x, y) % 15) as i32 - 7;
+    fn draw_tile(&self, canvas: &mut Canvas, x: i32, y: i32, tile: Tile, cx: i32, cy: i32) {
+        let (half_w, half_h) = self.half_size();
+        let base = base_colour(tile);
+        let grain = (hash(x, y) % 13) as i32 - 6;
         let top_colour = shade(base, grain);
-        let raised = tile_height(tile);
+        let raised = self.tile_height(tile);
 
         if raised > 3 {
             let top = cy - raised;
             let left_face = [
-                (cx - HALF_W, top),
-                (cx, top + HALF_H),
-                (cx, top + HALF_H + raised),
-                (cx - HALF_W, top + raised),
+                (cx - half_w, top),
+                (cx, top + half_h),
+                (cx, top + half_h + raised),
+                (cx - half_w, top + raised),
             ];
             let right_face = [
-                (cx, top + HALF_H),
-                (cx + HALF_W, top),
-                (cx + HALF_W, top + raised),
-                (cx, top + HALF_H + raised),
+                (cx, top + half_h),
+                (cx + half_w, top),
+                (cx + half_w, top + raised),
+                (cx, top + half_h + raised),
             ];
-            canvas.poly(&left_face, shade(top_colour, -34));
-            canvas.poly(&right_face, shade(top_colour, -18));
+            canvas.poly(&left_face, shade(top_colour, -38));
+            canvas.poly(&right_face, shade(top_colour, -22));
+
+            // Masonry courses on the visible faces.
+            for step in 1..3 {
+                let t = step as f64 / 3.0;
+                let ly = top + (half_h as f64 * t) as i32;
+                let ly2 = ly + raised;
+                canvas.line(cx - half_w, ly, cx, ly + half_h, shade(top_colour, -44));
+                canvas.line(cx, ly, cx + half_w, ly2 - half_h, shade(top_colour, -30));
+            }
+            if hash(x, y) % 4 == 0 {
+                let seam = cx - half_w / 2;
+                canvas.line(
+                    seam,
+                    top + half_h / 2,
+                    seam,
+                    top + half_h / 2 + raised,
+                    shade(top_colour, -48),
+                );
+            }
         }
 
         let top = cy - raised;
-        canvas.diamond(cx, top, HALF_W, HALF_H, top_colour);
-        canvas.line(cx - HALF_W, top, cx, top - HALF_H, shade(top_colour, 24));
-        canvas.line(cx, top - HALF_H, cx + HALF_W, top, shade(top_colour, 18));
-        canvas.line(cx - HALF_W, top, cx, top + HALF_H, shade(top_colour, -16));
-        canvas.line(cx, top + HALF_H, cx + HALF_W, top, shade(top_colour, -20));
+        canvas.diamond(cx, top, half_w, half_h, top_colour);
+        canvas.line(cx - half_w, top, cx, top - half_h, shade(top_colour, 26));
+        canvas.line(cx, top - half_h, cx + half_w, top, shade(top_colour, 18));
+        canvas.line(cx - half_w, top, cx, top + half_h, shade(top_colour, -18));
+        canvas.line(cx, top + half_h, cx + half_w, top, shade(top_colour, -24));
+
+        // Speckled stone.
+        for i in 0..3 {
+            let n = hash(x * 13 + i, y * 7 - i);
+            let px = cx - half_w / 2 + (n % (half_w as u32).max(1)) as i32;
+            let py = top - half_h / 2 + ((n >> 8) % (half_h as u32).max(1)) as i32;
+            canvas.put(px, py, shade(top_colour, if i % 2 == 0 { 12 } else { -12 }));
+        }
 
         match tile {
             Tile::Gold | Tile::Gems => {
                 let nugget = if tile == Tile::Gold {
-                    [246, 208, 78, 255]
+                    [248, 210, 82, 255]
                 } else {
-                    [92, 232, 238, 255]
+                    [96, 232, 238, 255]
                 };
                 for i in 0..4 {
                     let n = hash(x * 7 + i, y * 11 - i);
-                    let px = cx - 8 + (n % 17) as i32;
-                    let py = top - 4 + ((n >> 8) % 9) as i32;
+                    let px = cx - half_w / 2 + (n % half_w.max(1) as u32) as i32;
+                    let py = top - half_h / 2 + ((n >> 8) % half_h.max(1) as u32) as i32;
                     canvas.rect(px, py, 2, 2, nugget);
                 }
             }
             Tile::Dirt | Tile::Floor => {
                 if hash(x, y * 3) % 7 == 0 {
-                    canvas.rect(cx - 5, top + 2, 4, 2, shade(top_colour, -18));
+                    canvas.rect(
+                        cx - half_w / 3,
+                        top + 1,
+                        half_w / 3,
+                        2,
+                        shade(top_colour, -18),
+                    );
                 }
             }
             Tile::HeroGate => {
-                canvas.outline_diamond(cx, top, HALF_W - 2, HALF_H - 1, [150, 92, 220, 255]);
-                canvas.diamond(cx, top, 4, 3, [198, 132, 255, 255]);
+                canvas.outline_diamond(cx, top, half_w - 2, half_h - 1, [166, 104, 232, 255]);
+                canvas.diamond(cx, top, 5, 3, [202, 146, 255, 255]);
             }
             Tile::Heart => {
-                canvas.outline_diamond(cx, top, HALF_W - 3, HALF_H - 2, [236, 116, 108, 255]);
+                canvas.outline_diamond(cx, top, half_w - 3, half_h - 2, [236, 116, 108, 255]);
             }
             _ => {}
         }
@@ -1029,97 +1327,272 @@ impl Game {
             canvas.outline_diamond(
                 cx,
                 top,
-                HALF_W - 3,
-                HALF_H - 2,
-                shade(room_colour(room), 26),
+                half_w - 3,
+                half_h - 2,
+                shade(room_colour(room), 30),
             );
             if hash(x, y) % 3 == 0 {
-                draw_room_prop(canvas, room, cx, top);
+                draw_room_prop(canvas, room, cx, top, half_w);
             }
         }
     }
 
-    fn draw_sidebar(&self, canvas: &mut Canvas) {
-        canvas.rect(SIDEBAR_X, 0, LOGICAL_W - SIDEBAR_X, VIEW_H, PANEL);
-        canvas.rect(SIDEBAR_X, 0, 2, VIEW_H, GOLD_DARK);
-        canvas.rect(SIDEBAR_X + 2, 0, 1, VIEW_H, shade(PANEL, 18));
-        canvas.rect(SIDEBAR_X + 14, 52, LOGICAL_W - SIDEBAR_X - 28, 1, GOLD_DARK);
+    fn draw_tooltip(&self, canvas: &mut Canvas, x: i32, y: i32) {
+        let (cx, cy) = self.tile_centre(x, y);
+        let name = if let Some(creature) = self
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.at == (x, y))
+        {
+            format!(
+                "{}  LV {}  {}/{} HP",
+                creature.kind.name().to_ascii_uppercase(),
+                creature.level(),
+                creature.hp.max(0),
+                creature.max_hp()
+            )
+        } else if let Some(hero) = self.world.heroes.iter().find(|hero| hero.at == (x, y)) {
+            format!(
+                "{}  {} HP",
+                hero.kind.name().to_ascii_uppercase(),
+                hero.hp.max(0)
+            )
+        } else {
+            let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
+            match tile.room() {
+                Some(room) => room.name().to_ascii_uppercase(),
+                None => freedkii_core::tile_name(tile).to_ascii_uppercase(),
+            }
+        };
+        let text = fit(&name, 30);
+        let width = text.chars().count() as i32 * 8 + 12;
+        let height = 20;
+        let mut tx = cx + 16;
+        let mut ty = cy - 34;
+        if tx + width > VIEW_W - 6 {
+            tx = cx - width - 16;
+        }
+        if ty < VIEW_Y + 4 {
+            ty = cy + 18;
+        }
+        tx = tx.clamp(4, VIEW_W - width - 4);
+        ty = ty.clamp(VIEW_Y + 4, VIEW_Y + VIEW_H - height - 4);
+        canvas.rect(tx, ty, width, height, [20, 15, 12, 255]);
+        canvas.frame_rect(tx, ty, width, height, 1, GOLD_DARK);
+        canvas.text(tx + 6, ty + 6, &text, 1, PARCHMENT);
+    }
 
-        canvas.text(SIDEBAR_X + 14, 12, "FREEDKII", 2, GOLD);
+    fn draw_top(&self, canvas: &mut Canvas) {
+        canvas.rect(0, 0, LOGICAL_W, TOP_H, [30, 24, 20, 255]);
+        canvas.rect(0, TOP_H - 2, LOGICAL_W, 2, GOLD_DARK);
+
+        // Heart orb.
+        let fraction = (self.world.heart_hp.max(0) as f64 / self.world.heart_max.max(1) as f64)
+            .clamp(0.0, 1.0);
+        canvas.circle(28, 24, 17, [86, 24, 22, 255]);
+        canvas.circle(28, 24, 13, [42, 16, 16, 255]);
+        canvas.circle(
+            28 - 3,
+            24 - 3,
+            9,
+            [150 + (fraction * 80.0) as u8, 42, 38, 255],
+        );
+        canvas.circle(24, 20, 4, [226, 120, 110, 255]);
+        canvas.ring(28, 24, 17, 2, GOLD_DARK);
         canvas.text(
-            SIDEBAR_X + 14,
-            36,
-            &fit(
-                &format!(
-                    "LEVEL {} - {}",
-                    self.world.level + 1,
-                    self.world.level_name().to_ascii_uppercase()
-                ),
-                34,
+            50,
+            9,
+            &format!("{}/{}", self.world.heart_hp.max(0), self.world.heart_max),
+            1,
+            PARCHMENT,
+        );
+        canvas.text(50, 23, "HEART", 1, DIM);
+
+        let resource = |canvas: &mut Canvas, x: i32, value: String, label: &str, kind: u8| {
+            draw_resource_icon(canvas, x + 7, 16, kind);
+            canvas.text(x + 20, 9, &value, 1, PARCHMENT);
+            canvas.text(x + 20, 23, label, 1, DIM);
+        };
+        resource(canvas, 150, self.world.gold.to_string(), "GOLD", 0);
+        resource(canvas, 258, self.world.mana.to_string(), "MANA", 1);
+        resource(canvas, 366, self.world.research.to_string(), "RESEARCH", 2);
+        resource(canvas, 474, self.world.score.to_string(), "SCORE", 3);
+
+        let message = self
+            .toast
+            .as_ref()
+            .map(|(message, _)| message.clone())
+            .or_else(|| self.world.log.last().cloned())
+            .unwrap_or_else(|| "Your dungeon awaits.".to_string());
+        canvas.text_centred(
+            780,
+            20,
+            &fit(&message, 48),
+            1,
+            if self.toast.is_some() { RED } else { PARCHMENT },
+        );
+
+        canvas.text(
+            1010,
+            9,
+            &format!(
+                "LEVEL {}/{}  WAVE {}/{}",
+                self.world.level + 1,
+                freedkii_core::CAMPAIGN_LEVELS,
+                self.world.waves_spawned.min(self.world.waves_total),
+                self.world.waves_total
             ),
+            1,
+            PARCHMENT,
+        );
+        canvas.text(
+            1010,
+            23,
+            &format!(
+                "{}  {}",
+                self.world.level_name().to_ascii_uppercase(),
+                self.world.difficulty.token().to_ascii_uppercase()
+            )
+            .chars()
+            .take(26)
+            .collect::<String>(),
             1,
             DIM,
         );
 
-        let stats = [
-            ("GOLD", self.world.gold.to_string()),
-            ("MANA", self.world.mana.to_string()),
-            ("RESEARCH", self.world.research.to_string()),
-            (
-                "HEART",
-                format!("{}/{}", self.world.heart_hp.max(0), self.world.heart_max),
-            ),
-            ("ARMY", self.world.creatures.len().to_string()),
-            ("HEROES", self.world.heroes.len().to_string()),
-            (
-                "WAVE",
-                format!(
-                    "{}/{}",
-                    self.world.waves_spawned.min(self.world.waves_total),
-                    self.world.waves_total
-                ),
-            ),
-        ];
-        for (index, (label, value)) in stats.iter().enumerate() {
-            let y = 62 + index as i32 * 17;
-            canvas.text(SIDEBAR_X + 14, y, label, 1, DIM);
-            canvas.text(SIDEBAR_X + 182, y, value, 1, PARCHMENT);
-        }
-        canvas.text(
-            SIDEBAR_X + 14,
-            184,
-            &format!(
-                "SCORE {}   DIFFICULTY {}",
-                self.world.score,
-                self.world.difficulty.token().to_ascii_uppercase()
-            ),
-            1,
-            GOLD,
-        );
+        let rect = Rect::new(1232, 6, 36, 36);
+        canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
+        canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 1, GOLD_DARK);
+        draw_mode_icon(canvas, self.mode, rect.x + 18, rect.y + 16, GOLD);
+    }
+
+    fn draw_bar(&self, canvas: &mut Canvas) {
+        let y = TOP_H + VIEW_H;
+        canvas.rect(0, y, LOGICAL_W, BOTTOM_H, [34, 27, 22, 255]);
+        canvas.rect(0, y, LOGICAL_W, 2, GOLD_DARK);
+        canvas.rect(0, y + 2, LOGICAL_W, 1, [64, 50, 40, 255]);
+
+        self.draw_minimap(canvas);
 
         for (index, mode) in Mode::ALL.iter().enumerate() {
             let rect = mode_rect(index);
             let selected = self.mode == *mode;
-            let fill = if selected { GOLD_DARK } else { PANEL_LIGHT };
-            canvas.rect(rect.x, rect.y, rect.w, rect.h, fill);
-            canvas.frame_rect(
+            canvas.rect(
                 rect.x,
                 rect.y,
                 rect.w,
                 rect.h,
-                1,
-                if selected { GOLD } else { shade(PANEL, 8) },
+                if selected { [92, 68, 34, 255] } else { PANEL },
+            );
+            canvas.bevel(rect, if selected { GOLD } else { PANEL_LIGHT }, PANEL_DARK);
+            draw_mode_icon(
+                canvas,
+                *mode,
+                rect.x + rect.w / 2,
+                rect.y + 12,
+                if selected { PARCHMENT } else { DIM },
             );
             canvas.text_centred(
                 rect.x + rect.w / 2,
-                rect.y + 8,
+                rect.y + 26,
                 mode.name(),
                 1,
                 if selected { PARCHMENT } else { DIM },
             );
         }
 
-        let (selected_title, selected_detail) = match self.mode {
+        let selected_index = match self.mode {
+            Mode::Build => Some(self.room_index),
+            Mode::Summon => Some(self.creature_index),
+            Mode::Cast => Some(self.spell_index),
+            _ => None,
+        };
+        let names: Vec<String> = match self.mode {
+            Mode::Build => RoomKind::ALL
+                .iter()
+                .map(|room| room.name().to_ascii_uppercase())
+                .collect(),
+            Mode::Summon => CreatureKind::ALL
+                .iter()
+                .map(|kind| kind.name().to_ascii_uppercase())
+                .collect(),
+            Mode::Cast => Spell::ALL
+                .iter()
+                .map(|spell| spell.name().to_ascii_uppercase())
+                .collect(),
+            _ => Vec::new(),
+        };
+        for index in 0..self.palette_len() {
+            let rect = palette_rect(index);
+            let chosen = selected_index == Some(index);
+            canvas.rect(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                if chosen { [92, 68, 34, 255] } else { PANEL },
+            );
+            canvas.bevel(rect, if chosen { GOLD } else { PANEL_LIGHT }, PANEL_DARK);
+            match self.mode {
+                Mode::Build => draw_room_icon(
+                    canvas,
+                    RoomKind::ALL[index],
+                    rect.x + rect.w / 2,
+                    rect.y + 18,
+                ),
+                Mode::Summon => draw_creature_icon(
+                    canvas,
+                    CreatureKind::ALL[index],
+                    rect.x + rect.w / 2,
+                    rect.y + 18,
+                ),
+                Mode::Cast => {
+                    draw_spell_icon(canvas, Spell::ALL[index], rect.x + rect.w / 2, rect.y + 18)
+                }
+                _ => {}
+            }
+            canvas.text_centred(
+                rect.x + rect.w / 2,
+                rect.y + 36,
+                &fit(&names[index], 6),
+                1,
+                if chosen { PARCHMENT } else { DIM },
+            );
+        }
+
+        self.draw_details(canvas);
+
+        let control = |canvas: &mut Canvas, rect: Rect, label: &str, active: bool| {
+            canvas.rect(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                if active { [92, 68, 34, 255] } else { PANEL },
+            );
+            canvas.bevel(rect, if active { GOLD } else { PANEL_LIGHT }, PANEL_DARK);
+            canvas.text_centred(rect.x + rect.w / 2, rect.y + 11, label, 1, PARCHMENT);
+        };
+        control(
+            canvas,
+            pause_rect(),
+            if self.paused { "RESUME" } else { "PAUSE" },
+            self.paused,
+        );
+        control(
+            canvas,
+            speed_rect(),
+            self.speed_label(),
+            self.speed_index > 0,
+        );
+        control(canvas, save_rect(), "SAVE", false);
+        control(canvas, load_rect(), "LOAD", false);
+        control(canvas, restart_rect(), "RESTART", false);
+    }
+
+    fn draw_details(&self, canvas: &mut Canvas) {
+        let (title, detail) = match self.mode {
             Mode::Build => {
                 let room = RoomKind::ALL[self.room_index.min(RoomKind::ALL.len() - 1)];
                 (
@@ -1140,11 +1613,10 @@ impl Game {
                         kind.mana_cost()
                     ),
                     format!(
-                        "{} HP  {} DMG  TIER {}  PAY {}",
+                        "{} HP   {} DAMAGE   TIER {}",
                         kind.base_hp(),
                         kind.base_damage(),
-                        kind.research_tier(),
-                        kind.pay()
+                        kind.research_tier()
                     ),
                 )
             }
@@ -1160,192 +1632,78 @@ impl Game {
                 )
             }
             Mode::Dig => (
-                "SEND IMPS TO DIG".to_string(),
-                "Click rock, gold or gems.".to_string(),
+                "THE HAND OF EVIL".to_string(),
+                "Click rock, gold or gems to send imps.".to_string(),
             ),
             Mode::Sell => (
                 "SELL A TILE".to_string(),
                 "Half the build cost is returned.".to_string(),
             ),
         };
-        canvas.text(SIDEBAR_X + 14, 236, &fit(&selected_title, 36), 1, GOLD);
+        canvas.text(950, 598, &fit(&title, 39), 1, GOLD);
+        canvas.text(950, 614, &fit(&detail, 39), 1, PARCHMENT);
         canvas.text(
-            SIDEBAR_X + 14,
-            250,
-            &fit(&selected_detail, 38),
+            950,
+            632,
+            &format!(
+                "ARMY {}   HEROES {}   RESEARCH {}",
+                self.world.creatures.len(),
+                self.world.heroes.len(),
+                self.world.research
+            ),
             1,
-            PARCHMENT,
+            DIM,
         );
-
-        let palette_title = match self.mode {
-            Mode::Build => "ROOMS",
-            Mode::Summon => "CREATURES",
-            Mode::Cast => "SPELLS",
-            _ => "ORDERS",
-        };
-        canvas.text(SIDEBAR_X + 14, 268, palette_title, 1, DIM);
-
-        if self.palette_len() == 0 {
-            let lines = match self.mode {
-                Mode::Dig => vec![
-                    "1  DIG      CLICK ROCK",
-                    "2  BUILD    CLICK FLOOR",
-                    "3  SUMMON   CLICK MAP",
-                    "4  CAST     CLICK MAP",
-                    "5  SELL     CLICK TILE",
-                ],
-                _ => vec![
-                    "LEFT CLICK A TILE TO SELL",
-                    "ROOMS, TRAPS AND DOORS",
-                    "RETURN HALF THEIR COST",
-                    "RIGHT CLICK ANY TILE",
-                    "ALSO SELLS IT",
-                ],
-            };
-            for (index, line) in lines.iter().enumerate() {
-                canvas.text(SIDEBAR_X + 14, 292 + index as i32 * 18, line, 1, PARCHMENT);
-            }
-        } else {
-            let names: Vec<String> = match self.mode {
-                Mode::Build => RoomKind::ALL
-                    .iter()
-                    .map(|room| room.name().to_ascii_uppercase())
-                    .collect(),
-                Mode::Summon => CreatureKind::ALL
-                    .iter()
-                    .map(|kind| kind.name().to_ascii_uppercase())
-                    .collect(),
-                Mode::Cast => Spell::ALL
-                    .iter()
-                    .map(|spell| spell.name().to_ascii_uppercase())
-                    .collect(),
-                _ => Vec::new(),
-            };
-            let selected = match self.mode {
-                Mode::Build => self.room_index,
-                Mode::Summon => self.creature_index,
-                Mode::Cast => self.spell_index,
-                _ => 0,
-            };
-            for (index, name) in names.iter().enumerate() {
-                let rect = palette_rect(index);
-                let chosen = index == selected;
-                canvas.rect(
-                    rect.x,
-                    rect.y,
-                    rect.w,
-                    rect.h,
-                    if chosen { GOLD_DARK } else { shade(PANEL, 5) },
-                );
-                if chosen {
-                    canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 1, GOLD);
-                }
-                canvas.text(
-                    rect.x + 5,
-                    rect.y + 8,
-                    &fit(name, 17),
-                    1,
-                    if chosen { PARCHMENT } else { DIM },
-                );
-            }
-        }
-
-        let control = |canvas: &mut Canvas, rect: Rect, label: &str, active: bool| {
-            canvas.rect(
-                rect.x,
-                rect.y,
-                rect.w,
-                rect.h,
-                if active { GOLD_DARK } else { PANEL_LIGHT },
-            );
-            canvas.frame_rect(
-                rect.x,
-                rect.y,
-                rect.w,
-                rect.h,
-                1,
-                if active { GOLD } else { shade(PANEL, 8) },
-            );
-            canvas.text_centred(rect.x + rect.w / 2, rect.y + 9, label, 1, PARCHMENT);
-        };
-        control(
-            canvas,
-            pause_rect(),
-            if self.paused { "RESUME" } else { "PAUSE" },
-            self.paused,
-        );
-        control(
-            canvas,
-            speed_rect(),
-            self.speed_label(),
-            self.speed_index > 0,
-        );
-        control(canvas, restart_rect(), "RESTART", false);
-
-        let hints = [
-            "CLICK THE MAP TO ACT",
-            "DRAG TO BUILD A ROOM",
-            "1-5 MODE   Q/E CHOOSE",
-            "SPACE PAUSE   F SPEED",
-            "G SAVE   L LOAD   M SOUND",
-            "N NEXT   R RESTART   ESC",
-        ];
-        for (index, line) in hints.iter().enumerate() {
-            canvas.text(SIDEBAR_X + 14, 524 + index as i32 * 14, line, 1, DIM);
-        }
-        if let Some((x, y)) = self.hover {
-            let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
-            canvas.text(
-                SIDEBAR_X + 14,
-                620,
-                &format!(
-                    "{},{}  {}",
-                    x,
-                    y,
-                    freedkii_core::tile_name(tile).to_ascii_uppercase()
-                ),
-                1,
-                DIM,
-            );
-        } else {
-            canvas.text(SIDEBAR_X + 14, 620, "HOVER THE DUNGEON", 1, shade(DIM, -30));
-        }
+        canvas.text(950, 648, "WASD PAN  Z/X ZOOM  C CENTRE  M SOUND", 1, DIM);
+        canvas.text(950, 662, "F SPEED  Q/E CHOOSE  ESC QUIT", 1, DIM);
     }
 
-    fn draw_bottom(&self, canvas: &mut Canvas) {
-        canvas.rect(0, VIEW_H, LOGICAL_W, BOTTOM_H, PANEL_DARK);
-        canvas.rect(0, VIEW_H, LOGICAL_W, 2, GOLD_DARK);
-        let mut lines: Vec<String> = self.world.log.iter().rev().take(3).cloned().collect();
-        lines.reverse();
-        if let Some((message, _)) = &self.toast {
-            lines.push(format!("! {message}"));
-            if lines.len() > 3 {
-                lines.remove(0);
+    fn draw_minimap(&self, canvas: &mut Canvas) {
+        let (cx, cy) = minimap_centre();
+        canvas.circle(cx, cy, 56, [14, 10, 8, 255]);
+        canvas.circle(cx, cy, 52, [24, 19, 16, 255]);
+
+        let map_w = 96.0;
+        let map_h = 62.0;
+        let origin_x = cx as f64 - map_w / 2.0;
+        let origin_y = cy as f64 - map_h / 2.0;
+        for y in 0..MAP_HEIGHT {
+            for x in 0..MAP_WIDTH {
+                let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
+                let px = origin_x + x as f64 / MAP_WIDTH as f64 * map_w;
+                let py = origin_y + y as f64 / MAP_HEIGHT as f64 * map_h;
+                let dx = px - cx as f64;
+                let dy = py - cy as f64;
+                if dx * dx + dy * dy > 46.0 * 46.0 {
+                    continue;
+                }
+                let colour = shade(base_colour(tile), 10);
+                canvas.rect(px as i32, py as i32, 3, 3, colour);
             }
         }
-        for (index, line) in lines.iter().enumerate() {
-            canvas.text(
-                14,
-                VIEW_H + 8 + index as i32 * 18,
-                &fit(line, 150),
-                1,
-                if line.starts_with('!') {
-                    RED
-                } else {
-                    PARCHMENT
-                },
-            );
+        for creature in &self.world.creatures {
+            let px = origin_x + creature.at.0 as f64 / MAP_WIDTH as f64 * map_w;
+            let py = origin_y + creature.at.1 as f64 / MAP_HEIGHT as f64 * map_h;
+            canvas.rect(px as i32, py as i32, 2, 2, GREEN);
         }
-        if self.paused {
-            canvas.text(LOGICAL_W - 108, VIEW_H + 8, "PAUSED", 1, GOLD);
+        for hero in &self.world.heroes {
+            let px = origin_x + hero.at.0 as f64 / MAP_WIDTH as f64 * map_w;
+            let py = origin_y + hero.at.1 as f64 / MAP_HEIGHT as f64 * map_h;
+            canvas.rect(px as i32, py as i32, 2, 2, RED);
         }
+        let hx = origin_x + self.world.heart_at.0 as f64 / MAP_WIDTH as f64 * map_w;
+        let hy = origin_y + self.world.heart_at.1 as f64 / MAP_HEIGHT as f64 * map_h;
+        canvas.rect(hx as i32 - 1, hy as i32 - 1, 4, 4, [248, 96, 82, 255]);
+
+        canvas.ring(cx, cy, 57, 2, GOLD_DARK);
+        canvas.text(cx - 3, cy - 52, "N", 1, GOLD);
     }
 
     fn draw_overlay(&self, canvas: &mut Canvas, outcome: Outcome) {
-        canvas.rect(0, 0, VIEW_W, VIEW_H, [9, 7, 11, 255]);
-        canvas.rect(200, 150, 560, 330, PANEL);
-        canvas.frame_rect(200, 150, 560, 330, 2, GOLD_DARK);
-        canvas.frame_rect(206, 156, 548, 318, 1, shade(PANEL, 12));
+        canvas.rect(0, VIEW_Y, VIEW_W, VIEW_H, [9, 7, 6, 255]);
+        canvas.rect(340, 128, 600, 340, PANEL);
+        canvas.frame_rect(340, 128, 600, 340, 2, GOLD_DARK);
+        canvas.frame_rect(346, 134, 588, 328, 1, PANEL_LIGHT);
 
         let title = if self.world.campaign_complete {
             "CAMPAIGN COMPLETE"
@@ -1359,10 +1717,10 @@ impl Game {
             Outcome::Victory => GOLD,
             Outcome::Defeat => RED,
         };
-        canvas.text_centred(VIEW_W / 2, 182, title, 3, colour);
+        canvas.text_centred(VIEW_CX, 160, title, 3, colour);
         canvas.text_centred(
-            VIEW_W / 2,
-            226,
+            VIEW_CX,
+            208,
             &format!(
                 "LEVEL {} - {}",
                 self.world.level + 1,
@@ -1371,13 +1729,7 @@ impl Game {
             1,
             PARCHMENT,
         );
-        canvas.text_centred(
-            VIEW_W / 2,
-            250,
-            &fit(&self.world.score_summary(), 64),
-            1,
-            DIM,
-        );
+        canvas.text_centred(VIEW_CX, 232, &fit(&self.world.score_summary(), 64), 1, DIM);
         let message = match outcome {
             Outcome::Victory if self.world.campaign_complete => {
                 "The last heart of the underworld is yours."
@@ -1385,11 +1737,11 @@ impl Game {
             Outcome::Victory => "The heroes are broken. Descend to the next level.",
             Outcome::Defeat => "Your dungeon heart is destroyed.",
         };
-        canvas.text_centred(VIEW_W / 2, 276, message, 1, PARCHMENT);
+        canvas.text_centred(VIEW_CX, 262, message, 1, PARCHMENT);
 
         if outcome == Outcome::Victory && !self.world.campaign_complete {
             let rect = next_button();
-            canvas.rect(rect.x, rect.y, rect.w, rect.h, GOLD_DARK);
+            canvas.rect(rect.x, rect.y, rect.w, rect.h, [92, 68, 34, 255]);
             canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, GOLD);
             canvas.text_centred(
                 rect.x + rect.w / 2,
@@ -1401,14 +1753,158 @@ impl Game {
         }
         let rect = restart_button(outcome);
         canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_LIGHT);
-        canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, shade(PANEL, 26));
+        canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, PANEL_LIGHT);
         canvas.text_centred(rect.x + rect.w / 2, rect.y + 16, "RESTART  R", 1, PARCHMENT);
+    }
+}
+
+fn in_map(x: i32, y: i32) -> bool {
+    x >= 0 && y >= 0 && x < MAP_WIDTH && y < MAP_HEIGHT
+}
+
+// ---------------------------------------------------------------------------
+// Icons
+// ---------------------------------------------------------------------------
+
+fn draw_resource_icon(canvas: &mut Canvas, cx: i32, cy: i32, kind: u8) {
+    match kind {
+        0 => {
+            canvas.circle(cx, cy + 1, 8, [92, 66, 24, 255]);
+            canvas.circle(cx, cy + 1, 7, [208, 162, 54, 255]);
+            canvas.circle(cx - 2, cy - 1, 4, [246, 214, 118, 255]);
+        }
+        1 => {
+            canvas.diamond(cx, cy + 1, 8, 10, [26, 54, 96, 255]);
+            canvas.diamond(cx, cy + 1, 6, 8, [66, 136, 206, 255]);
+            canvas.diamond(cx - 1, cy - 1, 2, 3, [188, 232, 255, 255]);
+        }
+        2 => {
+            canvas.rect(cx - 7, cy - 7, 14, 16, [58, 40, 76, 255]);
+            canvas.rect(cx - 7, cy - 7, 3, 16, [38, 24, 52, 255]);
+            canvas.frame_rect(cx - 7, cy - 7, 14, 16, 1, [156, 118, 190, 255]);
+            canvas.hline(cx - 2, cx + 4, cy - 2, [196, 174, 222, 255]);
+            canvas.hline(cx - 2, cx + 4, cy + 2, [196, 174, 222, 255]);
+            canvas.hline(cx - 2, cx + 4, cy + 6, [196, 174, 222, 255]);
+        }
+        _ => {
+            canvas.diamond(cx, cy + 1, 8, 10, [96, 26, 22, 255]);
+            canvas.diamond(cx, cy + 1, 6, 8, [178, 46, 38, 255]);
+            canvas.outline_diamond(cx, cy + 1, 8, 10, GOLD_DARK);
+            canvas.circle(cx, cy, 2, [248, 208, 112, 255]);
+        }
+    }
+}
+
+fn draw_mode_icon(canvas: &mut Canvas, mode: Mode, cx: i32, cy: i32, colour: [u8; 4]) {
+    match mode {
+        Mode::Dig => {
+            canvas.line(cx - 7, cy + 7, cx + 6, cy - 6, colour);
+            canvas.line(cx + 1, cy - 8, cx + 8, cy - 1, colour);
+            canvas.line(cx - 7, cy + 7, cx - 4, cy + 5, colour);
+        }
+        Mode::Build => {
+            canvas.line(cx - 6, cy + 7, cx + 4, cy - 4, colour);
+            canvas.rect(cx + 1, cy - 8, 8, 5, colour);
+        }
+        Mode::Summon => {
+            canvas.circle(cx, cy - 4, 4, colour);
+            canvas.diamond(cx, cy + 4, 6, 5, colour);
+        }
+        Mode::Cast => {
+            canvas.outline_diamond(cx, cy, 8, 5, colour);
+            canvas.circle(cx, cy, 2, colour);
+        }
+        Mode::Sell => {
+            canvas.ring(cx, cy, 7, 2, colour);
+            canvas.line(cx - 2, cy - 2, cx + 2, cy + 2, colour);
+        }
+    }
+}
+
+fn draw_room_icon(canvas: &mut Canvas, room: RoomKind, cx: i32, cy: i32) {
+    let colour = shade(room_colour(room), 30);
+    canvas.diamond(cx, cy + 4, 10, 5, colour);
+    draw_room_prop(canvas, room, cx, cy + 1, 15);
+}
+
+fn draw_creature_icon(canvas: &mut Canvas, kind: CreatureKind, cx: i32, cy: i32) {
+    let colour = creature_colour(kind);
+    canvas.circle(cx, cy - 5, 4, colour);
+    canvas.diamond(cx, cy + 3, 6, 5, colour);
+    canvas.put(cx - 2, cy - 6, [24, 18, 18, 255]);
+    canvas.put(cx + 2, cy - 6, [24, 18, 18, 255]);
+}
+
+fn draw_spell_icon(canvas: &mut Canvas, spell: Spell, cx: i32, cy: i32) {
+    let colour = [206, 176, 236, 255];
+    match spell {
+        Spell::SightOfEvil => {
+            canvas.outline_diamond(cx, cy, 9, 5, colour);
+            canvas.circle(cx, cy, 2, colour);
+        }
+        Spell::CallToArms => {
+            canvas.line(cx, cy + 7, cx, cy - 8, colour);
+            canvas.rect(cx, cy - 8, 8, 5, colour);
+        }
+        Spell::Thunderbolt => {
+            canvas.line(cx + 2, cy - 8, cx - 3, cy, colour);
+            canvas.line(cx - 3, cy, cx + 2, cy, colour);
+            canvas.line(cx + 2, cy, cx - 2, cy + 8, colour);
+        }
+        Spell::Heal => {
+            canvas.diamond(cx, cy, 5, 6, [230, 96, 110, 255]);
+            canvas.rect(cx - 1, cy - 3, 2, 6, PARCHMENT);
+            canvas.rect(cx - 3, cy - 1, 6, 2, PARCHMENT);
+        }
+        Spell::Chicken => {
+            canvas.circle(cx - 1, cy - 2, 4, PARCHMENT);
+            canvas.line(cx + 3, cy - 3, cx + 7, cy - 3, GOLD);
+            canvas.put(cx + 6, cy - 4, GOLD);
+        }
+        Spell::OneShotReaper => {
+            canvas.circle(cx, cy - 1, 5, PARCHMENT);
+            canvas.put(cx - 2, cy - 2, [24, 18, 18, 255]);
+            canvas.put(cx + 2, cy - 2, [24, 18, 18, 255]);
+            canvas.line(cx - 4, cy + 5, cx + 4, cy + 5, PARCHMENT);
+        }
+        Spell::Tremor => {
+            for i in 0..3 {
+                canvas.line(cx - 8, cy + i * 4 - 3, cx + 8, cy + i * 4 - 3, colour);
+            }
+        }
+        Spell::CreateGold => {
+            canvas.ring(cx, cy, 6, 2, GOLD);
+            canvas.line(cx - 1, cy - 2, cx + 1, cy + 2, GOLD);
+        }
+        Spell::Inferno => {
+            canvas.diamond(cx, cy + 1, 5, 6, [244, 128, 48, 255]);
+            canvas.diamond(cx, cy + 3, 3, 4, [250, 210, 90, 255]);
+        }
+        Spell::Turncoat => {
+            canvas.line(cx - 7, cy, cx + 5, cy, colour);
+            canvas.line(cx + 2, cy - 3, cx + 6, cy, colour);
+            canvas.line(cx + 2, cy + 3, cx + 6, cy, colour);
+        }
+        Spell::SummonHorny => {
+            canvas.line(cx - 5, cy + 6, cx - 8, cy - 6, [230, 210, 180, 255]);
+            canvas.line(cx + 5, cy + 6, cx + 8, cy - 6, [230, 210, 180, 255]);
+            canvas.diamond(cx, cy + 2, 4, 5, RED);
+        }
     }
 }
 
 // ---------------------------------------------------------------------------
 // Art
 // ---------------------------------------------------------------------------
+
+fn draw_torch(canvas: &mut Canvas, cx: i32, cy: i32, half_w: i32) {
+    canvas.rect(cx - 1, cy - 4, 3, 9, [90, 66, 42, 255]);
+    canvas.diamond(cx, cy - 7, 2, 4, [246, 166, 62, 255]);
+    canvas.diamond(cx, cy - 8, 1, 2, [250, 232, 140, 255]);
+    if half_w > 20 {
+        canvas.put(cx, cy - 1, [220, 120, 60, 255]);
+    }
+}
 
 fn decorate_creature(canvas: &mut Canvas, kind: CreatureKind, cx: i32, feet: i32, radius: i32) {
     let head = feet - 10 - radius;
@@ -1480,7 +1976,6 @@ fn decorate_creature(canvas: &mut Canvas, kind: CreatureKind, cx: i32, feet: i32
                 feet + 1,
                 [70, 16, 26, 255],
             );
-            canvas.rect(cx - 2, head, 4, 1, [250, 230, 230, 255]);
         }
         CreatureKind::BileDemon => {
             canvas.ellipse(cx, feet - 8, radius - 2, radius - 3, [160, 174, 78, 255]);
@@ -1505,69 +2000,125 @@ fn decorate_creature(canvas: &mut Canvas, kind: CreatureKind, cx: i32, feet: i32
     }
 }
 
-fn draw_room_prop(canvas: &mut Canvas, room: RoomKind, cx: i32, top: i32) {
+fn draw_room_prop(canvas: &mut Canvas, room: RoomKind, cx: i32, top: i32, half_w: i32) {
+    let s = (half_w as f64 / 15.0).max(1.0);
+    let d = |value: i32| (value as f64 * s) as i32;
     match room {
         RoomKind::Treasury => {
             for (dx, dy) in [(-4, 0), (1, -2), (4, 1)] {
-                canvas.rect(cx + dx, top + dy, 3, 2, [236, 200, 82, 255]);
+                canvas.rect(cx + d(dx), top + d(dy), d(3), d(2), [236, 200, 82, 255]);
             }
         }
         RoomKind::Lair => {
-            canvas.rect(cx - 7, top - 2, 14, 5, [78, 50, 40, 255]);
-            canvas.rect(cx - 6, top - 1, 3, 3, [164, 148, 132, 255]);
+            canvas.rect(cx - d(7), top - d(2), d(14), d(5), [78, 50, 40, 255]);
+            canvas.rect(cx - d(6), top - d(1), d(3), d(3), [164, 148, 132, 255]);
         }
         RoomKind::TrainingRoom => {
-            canvas.line(cx, top + 4, cx, top - 6, [162, 128, 86, 255]);
-            canvas.line(cx - 5, top - 3, cx + 5, top - 3, [162, 128, 86, 255]);
+            canvas.line(cx, top + d(4), cx, top - d(6), [162, 128, 86, 255]);
+            canvas.line(
+                cx - d(5),
+                top - d(3),
+                cx + d(5),
+                top - d(3),
+                [162, 128, 86, 255],
+            );
         }
         RoomKind::Hatchery => {
             for (dx, dy) in [(-4, 1), (2, 2), (5, -1)] {
-                canvas.circle(cx + dx, top + dy, 2, [228, 218, 192, 255]);
+                canvas.circle(cx + d(dx), top + d(dy), d(2), [228, 218, 192, 255]);
             }
         }
         RoomKind::Library => {
-            canvas.rect(cx - 6, top - 4, 12, 8, [58, 42, 34, 255]);
+            canvas.rect(cx - d(6), top - d(4), d(12), d(8), [58, 42, 34, 255]);
             for row in 0..3 {
-                canvas.rect(cx - 5, top - 3 + row * 3, 10, 1, [120, 150, 190, 255]);
+                canvas.rect(
+                    cx - d(5),
+                    top - d(3) + row * d(3),
+                    d(10),
+                    d(1),
+                    [120, 150, 190, 255],
+                );
             }
         }
         RoomKind::GuardRoom => {
-            canvas.line(cx - 5, top + 3, cx - 5, top - 4, [170, 150, 120, 255]);
-            canvas.line(cx - 7, top - 2, cx - 3, top - 4, [200, 200, 210, 255]);
-            canvas.line(cx + 5, top + 3, cx + 5, top - 4, [170, 150, 120, 255]);
-            canvas.line(cx + 3, top - 2, cx + 7, top - 4, [200, 200, 210, 255]);
+            canvas.line(
+                cx - d(5),
+                top + d(3),
+                cx - d(5),
+                top - d(4),
+                [170, 150, 120, 255],
+            );
+            canvas.line(
+                cx - d(7),
+                top - d(2),
+                cx - d(3),
+                top - d(4),
+                [200, 200, 210, 255],
+            );
+            canvas.line(
+                cx + d(5),
+                top + d(3),
+                cx + d(5),
+                top - d(4),
+                [170, 150, 120, 255],
+            );
+            canvas.line(
+                cx + d(3),
+                top - d(2),
+                cx + d(7),
+                top - d(4),
+                [200, 200, 210, 255],
+            );
         }
         RoomKind::Workshop => {
-            canvas.rect(cx - 6, top - 1, 12, 4, [86, 82, 84, 255]);
-            canvas.rect(cx - 3, top - 5, 6, 4, [110, 106, 108, 255]);
+            canvas.rect(cx - d(6), top - d(1), d(12), d(4), [86, 82, 84, 255]);
+            canvas.rect(cx - d(3), top - d(5), d(6), d(4), [110, 106, 108, 255]);
         }
         RoomKind::Casino => {
-            canvas.diamond(cx, top, 6, 4, [60, 128, 78, 255]);
+            canvas.diamond(cx, top, d(6), d(4), [60, 128, 78, 255]);
             canvas.rect(cx - 1, top - 1, 2, 2, [240, 238, 220, 255]);
         }
         RoomKind::Temple => {
-            canvas.rect(cx - 5, top - 2, 10, 6, [206, 200, 184, 255]);
-            canvas.rect(cx - 1, top - 8, 2, 6, [240, 226, 160, 255]);
-            canvas.put(cx, top - 9, [250, 210, 90, 255]);
+            canvas.rect(cx - d(5), top - d(2), d(10), d(6), [206, 200, 184, 255]);
+            canvas.rect(cx - 1, top - d(8), 2, d(6), [240, 226, 160, 255]);
+            canvas.put(cx, top - d(9), [250, 210, 90, 255]);
         }
         RoomKind::Prison => {
             for i in 0..4 {
-                canvas.rect(cx - 6 + i * 4, top - 6, 1, 11, [140, 140, 148, 255]);
+                canvas.rect(
+                    cx - d(6) + i * d(4),
+                    top - d(6),
+                    1,
+                    d(11),
+                    [140, 140, 148, 255],
+                );
             }
-            canvas.rect(cx - 7, top - 6, 14, 1, [140, 140, 148, 255]);
+            canvas.rect(cx - d(7), top - d(6), d(14), 1, [140, 140, 148, 255]);
         }
         RoomKind::CombatPit => {
-            canvas.outline_diamond(cx, top, 7, 4, [198, 92, 80, 255]);
+            canvas.outline_diamond(cx, top, d(7), d(4), [198, 92, 80, 255]);
             canvas.put(cx, top, [230, 180, 120, 255]);
         }
         RoomKind::Graveyard => {
-            canvas.rect(cx - 3, top - 5, 7, 9, [142, 142, 150, 255]);
-            canvas.rect(cx - 2, top - 4, 5, 2, [104, 104, 112, 255]);
-            canvas.line(cx, top + 1, cx, top + 4, [104, 104, 112, 255]);
+            canvas.rect(cx - d(3), top - d(5), d(7), d(9), [142, 142, 150, 255]);
+            canvas.rect(cx - d(2), top - d(4), d(5), d(2), [104, 104, 112, 255]);
+            canvas.line(cx, top + 1, cx, top + d(4), [104, 104, 112, 255]);
         }
         RoomKind::TortureChamber => {
-            canvas.line(cx - 5, top - 4, cx + 5, top + 4, [150, 110, 150, 255]);
-            canvas.line(cx + 5, top - 4, cx - 5, top + 4, [150, 110, 150, 255]);
+            canvas.line(
+                cx - d(5),
+                top - d(4),
+                cx + d(5),
+                top + d(4),
+                [150, 110, 150, 255],
+            );
+            canvas.line(
+                cx + d(5),
+                top - d(4),
+                cx - d(5),
+                top + d(4),
+                [150, 110, 150, 255],
+            );
         }
     }
 }
@@ -1581,18 +2132,20 @@ fn draw_unit(
     hp: i32,
     max_hp: i32,
     hero: bool,
+    half_w: i32,
 ) {
-    let feet = cy + 5;
-    canvas.ellipse(cx, feet + 1, radius + 1, 3, [10, 8, 12, 255]);
-    canvas.rect(cx - radius / 2, feet - 5, 3, 5, shade(colour, -46));
-    canvas.rect(cx + radius / 2 - 3, feet - 5, 3, 5, shade(colour, -40));
-    canvas.diamond(cx, feet - 10, radius, radius + 2, colour);
-    canvas.diamond(cx, feet - 10, radius - 2, radius, shade(colour, 18));
+    let feet = cy + 5 * half_w / 15;
+    canvas.ellipse(cx, feet + 1, radius + 1, 3, [10, 8, 8, 255]);
+    canvas.rect(cx - radius / 2, feet - 5, 3, 5, shade(colour, -52));
+    canvas.rect(cx + radius / 2 - 3, feet - 5, 3, 5, shade(colour, -46));
+    canvas.diamond(cx, feet - 10, radius, radius + 2, shade(colour, -20));
+    canvas.diamond(cx, feet - 10, radius - 1, radius + 1, colour);
+    canvas.diamond(cx, feet - 11, radius - 3, radius - 1, shade(colour, 20));
     canvas.circle(
         cx,
         feet - 10 - radius - 1,
         (radius / 2).max(3),
-        shade(colour, 28),
+        shade(colour, 30),
     );
     canvas.put(cx - 2, feet - 11 - radius, [20, 12, 14, 255]);
     canvas.put(cx + 2, feet - 11 - radius, [20, 12, 14, 255]);
@@ -1608,7 +2161,7 @@ fn draw_unit(
     if max_hp > 0 && hp < max_hp {
         let width = radius * 2 + 2;
         let filled = ((hp.max(0) as i64 * width as i64) / max_hp.max(1) as i64) as i32;
-        let bar_y = feet - 18 - radius;
+        let bar_y = feet - 19 - radius;
         canvas.rect(cx - width / 2, bar_y, width, 3, [18, 12, 14, 255]);
         canvas.rect(
             cx - width / 2,
@@ -1620,49 +2173,81 @@ fn draw_unit(
     }
 }
 
-fn draw_heart(canvas: &mut Canvas, at: (i32, i32), tick: u64) {
-    let (cx, cy) = tile_centre(at.0, at.1);
+fn draw_heart(canvas: &mut Canvas, cx: i32, cy: i32, tick: u64, half_w: i32) {
+    let s = (half_w as f64 / 15.0).max(1.0);
+    let d = |value: i32| (value as f64 * s) as i32;
     let pulse = (tick / 6 % 4) as i32;
-    let base = cy - 4;
-    canvas.ellipse(cx, base + 8, 22 + pulse, 6, [28, 8, 12, 255]);
-    canvas.diamond(cx, base - 12, 15 + pulse, 17, [96, 12, 18, 255]);
-    canvas.diamond(cx, base - 14, 12 + pulse, 14, [198, 34, 40, 255]);
-    canvas.diamond(cx, base - 16, 8 + pulse / 2, 10, [246, 92, 88, 255]);
-    canvas.outline_diamond(cx, base - 14, 13 + pulse, 15, [255, 206, 190, 255]);
-    canvas.rect(cx - 2, base - 26, 4, 14, [255, 136, 132, 255]);
-    canvas.rect(cx - 7, base - 21, 14, 4, [255, 136, 132, 255]);
+    let base = cy - d(4);
+    canvas.ellipse(cx, base + d(8), d(22) + pulse, d(6), [28, 8, 12, 255]);
+    canvas.diamond(cx, base - d(12), d(15) + pulse, d(17), [96, 12, 18, 255]);
+    canvas.diamond(cx, base - d(14), d(12) + pulse, d(14), [198, 34, 40, 255]);
+    canvas.diamond(
+        cx,
+        base - d(16),
+        d(8) + pulse / 2,
+        d(10),
+        [246, 92, 88, 255],
+    );
+    canvas.outline_diamond(cx, base - d(14), d(13) + pulse, d(15), [255, 206, 190, 255]);
+    canvas.rect(cx - 2, base - d(26), 4, d(14), [255, 136, 132, 255]);
+    canvas.rect(cx - d(7), base - d(21), d(14), 4, [255, 136, 132, 255]);
 }
 
-fn draw_trap(canvas: &mut Canvas, trap: &Trap) {
-    let (cx, cy) = tile_centre(trap.at.0, trap.at.1);
+fn draw_trap(canvas: &mut Canvas, trap: &Trap, cx: i32, cy: i32, half_w: i32) {
+    let s = (half_w as f64 / 15.0).max(1.0);
     let colour = match trap.kind {
-        TrapKind::Spike => [210, 210, 220, 255],
-        TrapKind::Lightning => [140, 200, 255, 255],
-        TrapKind::Gas => [130, 210, 110, 255],
+        TrapKind::Spike => [220, 220, 230, 255],
+        TrapKind::Lightning => [148, 206, 255, 255],
+        TrapKind::Gas => [136, 212, 114, 255],
         TrapKind::Fireburst => [250, 140, 60, 255],
-        TrapKind::Boulder => [160, 142, 118, 255],
+        TrapKind::Boulder => [164, 146, 120, 255],
         TrapKind::Alarm => [240, 200, 90, 255],
     };
     for i in -1..=1 {
-        let x = cx + i * 6;
-        canvas.line(x, cy + 2, x, cy - 6, colour);
-        canvas.put(x, cy - 7, colour);
+        let x = cx + (i as f64 * 6.0 * s) as i32;
+        canvas.line(x, cy + 2, x, cy - (6.0 * s) as i32, colour);
+        canvas.put(x, cy - (7.0 * s) as i32, colour);
     }
 }
 
-fn draw_door(canvas: &mut Canvas, door: &Door) {
-    let (cx, cy) = tile_centre(door.at.0, door.at.1);
+fn draw_door(canvas: &mut Canvas, door: &Door, cx: i32, cy: i32, half_w: i32) {
+    let s = (half_w as f64 / 15.0).max(1.0);
     let base = match door.kind {
         DoorKind::Wooden => [122, 84, 48, 255],
         DoorKind::Steel => [120, 128, 140, 255],
         DoorKind::Magic => [108, 84, 180, 255],
     };
-    canvas.rect(cx - 12, cy - 16, 24, 20, shade(base, -26));
+    canvas.rect(
+        cx - (12.0 * s) as i32,
+        cy - (16.0 * s) as i32,
+        (24.0 * s) as i32,
+        (20.0 * s) as i32,
+        shade(base, -30),
+    );
     for i in 0..4 {
-        canvas.rect(cx - 11 + i * 6, cy - 15, 4, 18, base);
-        canvas.rect(cx - 11 + i * 6, cy - 15, 1, 18, shade(base, 22));
+        let x = cx - (11.0 * s) as i32 + (i as f64 * 6.0 * s) as i32;
+        canvas.rect(
+            x,
+            cy - (15.0 * s) as i32,
+            (4.0 * s) as i32,
+            (18.0 * s) as i32,
+            base,
+        );
+        canvas.rect(
+            x,
+            cy - (15.0 * s) as i32,
+            1,
+            (18.0 * s) as i32,
+            shade(base, 22),
+        );
     }
-    canvas.rect(cx - 13, cy - 18, 26, 3, shade(base, 30));
+    canvas.rect(
+        cx - (13.0 * s) as i32,
+        cy - (18.0 * s) as i32,
+        (26.0 * s) as i32,
+        3,
+        shade(base, 32),
+    );
     let health = ((door.hp.max(0) as i64 * 24) / 120).clamp(0, 24) as i32;
     canvas.rect(cx - 12, cy + 6, 24, 2, [20, 14, 16, 255]);
     canvas.rect(cx - 12, cy + 6, health, 2, GREEN);
@@ -1680,6 +2265,7 @@ struct App {
     size: PhysicalSize<u32>,
     last_frame: Instant,
     cursor: Option<PhysicalPosition<f64>>,
+    pan_last: Option<PhysicalPosition<f64>>,
     shown_level: u32,
     fatal: Option<String>,
 }
@@ -1694,6 +2280,7 @@ impl App {
             size: PhysicalSize::new(LOGICAL_W as u32, LOGICAL_H as u32),
             last_frame: Instant::now(),
             cursor: None,
+            pan_last: None,
             shown_level: options.level,
             fatal: None,
         }
@@ -1713,6 +2300,12 @@ impl App {
             ((position.x - offset_x) / scale) as i32,
             ((position.y - offset_y) / scale) as i32,
         ))
+    }
+
+    fn screen_scale(&self) -> f64 {
+        let width = self.size.width as f64;
+        let height = self.size.height as f64;
+        (width / LOGICAL_W as f64).min(height / LOGICAL_H as f64)
     }
 
     fn present(&mut self) {
@@ -1827,7 +2420,12 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => self.present(),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = Some(position);
-                if let Some((x, y)) = self.logical_cursor() {
+                if let Some(last) = self.pan_last {
+                    let scale = self.screen_scale().max(0.001);
+                    self.game
+                        .pan_screen((position.x - last.x) / scale, (position.y - last.y) / scale);
+                    self.pan_last = Some(position);
+                } else if let Some((x, y)) = self.logical_cursor() {
                     self.game.hover_at(x, y);
                 }
             }
@@ -1836,6 +2434,13 @@ impl ApplicationHandler for App {
                 self.game.hover = None;
             }
             WindowEvent::MouseInput { state, button, .. } => {
+                if button == MouseButton::Middle {
+                    self.pan_last = match state {
+                        ElementState::Pressed => self.cursor,
+                        ElementState::Released => None,
+                    };
+                    return;
+                }
                 if let Some((x, y)) = self.logical_cursor() {
                     match state {
                         ElementState::Pressed => {
@@ -1858,8 +2463,7 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::PixelDelta(position) => position.y as f32,
                 };
                 if direction.abs() > 0.1 {
-                    self.game
-                        .cycle_selection(if direction > 0.0 { 1 } else { -1 });
+                    self.game.zoom_by(if direction > 0.0 { 1 } else { -1 });
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
@@ -1872,6 +2476,11 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::Tab) => self.game.cycle_selection(1),
                     Key::Named(NamedKey::F5) => self.game.quicksave(),
                     Key::Named(NamedKey::F9) => self.game.quickload(),
+                    Key::Named(NamedKey::Home) => self.game.centre_heart(),
+                    Key::Named(NamedKey::ArrowLeft) => self.game.pan(-1.5, 0.0),
+                    Key::Named(NamedKey::ArrowRight) => self.game.pan(1.5, 0.0),
+                    Key::Named(NamedKey::ArrowUp) => self.game.pan(0.0, -1.5),
+                    Key::Named(NamedKey::ArrowDown) => self.game.pan(0.0, 1.5),
                     Key::Character(text) => {
                         self.game.key(text);
                     }
@@ -1906,35 +2515,55 @@ impl ApplicationHandler for App {
 mod tests {
     use super::*;
 
-    #[test]
-    fn isometric_projection_round_trips() {
-        for (x, y) in [(0, 0), (5, 7), (39, 23), (12, 0), (0, 12)] {
-            let (px, py) = tile_centre(x, y);
-            assert_eq!(screen_to_tile(px, py), (x, y), "tile {x},{y}");
-        }
-    }
-
-    #[test]
-    fn a_frame_draws_the_dungeon_and_the_panel() {
-        let game = Game::new(&GuiOptions {
+    fn game() -> Game {
+        Game::new(&GuiOptions {
             seed: 3,
             level: 0,
             difficulty: Difficulty::Normal,
             sound: false,
             screenshot: None,
-        });
+        })
+    }
+
+    #[test]
+    fn isometric_projection_round_trips_at_every_zoom() {
+        let mut game = game();
+        for zoom in 0..ZOOMS.len() {
+            game.zoom = zoom;
+            game.cam_x = 21.0;
+            game.cam_y = 11.0;
+            for (x, y) in [(0, 0), (5, 7), (39, 23), (12, 0), (0, 12)] {
+                let (px, py) = game.tile_centre(x, y);
+                assert_eq!(
+                    game.screen_to_tile(px, py),
+                    (x, y),
+                    "tile {x},{y} zoom {zoom}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_frame_draws_the_hud_and_the_dungeon() {
+        let game = game();
         let frame = game.draw();
         assert_eq!(frame.width, LOGICAL_W);
         assert_eq!(frame.height, LOGICAL_H);
-        // Gold title on the stone panel.
-        let title = frame.pixels[(20 * LOGICAL_W + SIDEBAR_X + 16) as usize];
-        assert_ne!(title, PANEL);
-        // The dungeon is not a blank field.
-        let unique = frame
-            .pixels
-            .iter()
-            .filter(|pixel| **pixel != PANEL_DARK)
-            .count();
-        assert!(unique > LOGICAL_W as usize * 100);
+        let pixel = |x: i32, y: i32| frame.pixels[(y * LOGICAL_W + x) as usize];
+        // Top strip and bottom bar are masked over the world.
+        assert_ne!(pixel(4, 4), VOID);
+        assert_ne!(pixel(4, LOGICAL_H - 4), VOID);
+        // The isometric heart room is visible in the middle of the view.
+        let unique = frame.pixels.iter().filter(|pixel| **pixel != VOID).count();
+        assert!(unique > LOGICAL_W as usize * 200);
+    }
+
+    #[test]
+    fn minimap_click_moves_the_camera_onto_the_map() {
+        let mut game = game();
+        let (cx, cy) = minimap_centre();
+        game.press(cx, cy, Click::Left);
+        assert!(game.cam_x > 0.0 && game.cam_x < MAP_WIDTH as f64);
+        assert!(game.cam_y > 0.0 && game.cam_y < MAP_HEIGHT as f64);
     }
 }
