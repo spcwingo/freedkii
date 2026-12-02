@@ -58,6 +58,7 @@ const VIEW_CY: i32 = VIEW_Y + VIEW_H / 2;
 const ZOOMS: [(i32, i32); 3] = [(15, 8), (20, 11), (26, 14)];
 
 const GOLD: [u8; 4] = [220, 180, 96, 255];
+const FLASH: [u8; 4] = [255, 240, 170, 255];
 const GOLD_DARK: [u8; 4] = [118, 84, 40, 255];
 const PARCHMENT: [u8; 4] = [236, 224, 198, 255];
 const DIM: [u8; 4] = [166, 150, 126, 255];
@@ -1217,6 +1218,46 @@ impl Game {
         self.collect_sound();
     }
 
+    /// The palette button the level script flashed, as a tab and an entry.
+    /// The script names the object the same way a press reports it: kind 1
+    /// room, 2 creature, 3 door, 4 trap and 5 spell, with a 1-based record.
+    fn flashed_palette(&self) -> Option<(Mode, usize)> {
+        let (kind, id) = *self.world.script_state.flashed_buttons.last()?;
+        match kind {
+            1 => {
+                let index = RoomKind::ALL
+                    .iter()
+                    .position(|room| room.kwd_index() == id)?;
+                Some((Mode::Rooms, index))
+            }
+            2 => {
+                let index = CreatureKind::ALL
+                    .iter()
+                    .position(|kind| kind.kwd_index() == id)?;
+                Some((Mode::Creatures, index))
+            }
+            3 => {
+                let index = DoorKind::ALL
+                    .iter()
+                    .position(|door| door.kwd_index() == id)?;
+                Some((Mode::Workshop, TrapKind::ALL.len() + index))
+            }
+            4 => {
+                let index = TrapKind::ALL
+                    .iter()
+                    .position(|trap| trap.kwd_index() == id)?;
+                Some((Mode::Workshop, index))
+            }
+            5 => {
+                let index = Spell::ALL
+                    .iter()
+                    .position(|spell| spell.kwd_index() == id)?;
+                Some((Mode::Spells, index))
+            }
+            _ => None,
+        }
+    }
+
     fn palette_len(&self) -> usize {
         match self.mode {
             Mode::Rooms => RoomKind::ALL.len(),
@@ -1829,6 +1870,43 @@ impl Game {
             }
         }
 
+        // A flashed action point pulses, as the original's tutorial does ("Tag
+        // the flashing area"), so a trigger can point at a part of the map.
+        // Only the perimeter is drawn: an authored point can cover thousands
+        // of tiles.
+        if let Some(script) = &self.world.script {
+            let colour = if (self.world.tick / 8) % 2 == 0 {
+                FLASH
+            } else {
+                GOLD
+            };
+            for id in &self.world.script_state.revealed {
+                let Some((start, end)) = script.action_point(*id) else {
+                    continue;
+                };
+                let (x0, x1) = (start.0.min(end.0), start.0.max(end.0));
+                let (y0, y1) = (start.1.min(end.1), start.1.max(end.1));
+                for y in y0..=y1 {
+                    for x in x0..=x1 {
+                        if x != x0 && x != x1 && y != y0 && y != y1 {
+                            continue;
+                        }
+                        let (cx, cy) = self.tile_centre(x, y);
+                        if cx < -half_w * 3
+                            || cx > LOGICAL_W + half_w * 3
+                            || cy < VIEW_Y - half_h * 5
+                            || cy > VIEW_Y + VIEW_H + half_h * 5
+                        {
+                            continue;
+                        }
+                        let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
+                        let top = cy - self.tile_height(tile);
+                        canvas.outline_diamond(cx, top, half_w, half_h, colour);
+                    }
+                }
+            }
+        }
+
         // Tiles waiting for an imp carry a small gold marker, so a tagged
         // area stays visible after the drag ends.
         for (x, y) in &self.world.dig_orders {
@@ -2164,6 +2242,15 @@ impl Game {
 
         self.draw_minimap(canvas);
 
+        // A button the script flashed pulses, so the player can find the tab
+        // and the entry the objective is talking about.
+        let flash = if (self.world.tick / 8) % 2 == 0 {
+            FLASH
+        } else {
+            GOLD
+        };
+        let flashed = self.flashed_palette();
+
         for (index, mode) in Mode::TABS.iter().enumerate() {
             let rect = mode_rect(index);
             let selected = self.mode == *mode;
@@ -2189,6 +2276,9 @@ impl Game {
                 1,
                 if selected { PARCHMENT } else { DIM },
             );
+            if flashed.map(|(flash_mode, _)| flash_mode) == Some(*mode) {
+                canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, flash);
+            }
         }
 
         let selected_index = match self.mode {
@@ -2294,6 +2384,9 @@ impl Game {
                     [110, 80, 74, 255]
                 },
             );
+            if flashed == Some((self.mode, index)) {
+                canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, flash);
+            }
         }
 
         self.draw_details(canvas);
@@ -3647,6 +3740,42 @@ mod tests {
             GOLD,
             "the tag marker's top point is drawn"
         );
+    }
+
+    #[test]
+    fn a_flashed_action_point_pulses_on_the_map() {
+        let mut game = game();
+        let mut script = freedkii_core::script::Script::new();
+        script.action_points.insert(9, ((4, 4), (4, 4)));
+        game.world.script = Some(script);
+        game.world.script_state.revealed.push(9);
+        game.cam_x = 4.0;
+        game.cam_y = 4.0;
+        let frame = game.draw();
+        let pixel = |x: i32, y: i32| frame.pixels[(y * LOGICAL_W + x) as usize];
+        let (cx, cy) = game.tile_centre(4, 4);
+        let (_, half_h) = game.half_size();
+        let tile = game.world.grid.get(4, 4).unwrap_or(Tile::Rock);
+        let top = cy - game.tile_height(tile);
+        assert_eq!(
+            pixel(cx, top - half_h),
+            FLASH,
+            "the flashed area's corner is drawn"
+        );
+    }
+
+    #[test]
+    fn a_flashed_palette_button_pulses() {
+        let mut game = game();
+        game.mode = Mode::Rooms;
+        let record = RoomKind::ALL[2].kwd_index();
+        game.world.script_state.flashed_buttons = vec![(1, record)];
+        let frame = game.draw();
+        let pixel = |x: i32, y: i32| frame.pixels[(y * LOGICAL_W + x) as usize];
+        let tab = mode_rect(1);
+        assert_eq!(pixel(tab.x, tab.y), FLASH, "the room tab pulses");
+        let entry = palette_rect(2);
+        assert_eq!(pixel(entry.x, entry.y), FLASH, "the room button pulses");
     }
 
     #[test]

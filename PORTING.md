@@ -494,6 +494,35 @@ readings, so the conditions still evaluate false rather than guess. Level 1's
 AP 21 is 3x3 = 9, matching the tutorial's own "three by five" and "three by
 three" wording.
 
+## Recovered: flashing an area for the player
+
+`FlashAP` (action 16) names one action point in its first parameter and
+`RevealAP` (17) does the same; both fill `ScriptState::revealed`. `FlashButton`
+(action 9) shares their byte codes but is not an area: its shipped records are
+`[object kind][1-based record][1][0][mode]`, the same pair `GUI Button Pressed`
+(condition 53) reports, with kinds 1 room, 2 creature, 3 door, 4 trap and 5
+spell. It used to be read as an action point number, which would have outlined
+whatever area happened to share the button's record number; it is now logged
+and kept out of `revealed`. The viewport pulses the perimeter of every flashed
+action point in gold, which is what the tutorial means by "the flashing area".
+Only the perimeter is drawn because an authored point can cover thousands of
+tiles. A flashed palette button pulses the same way on the command bar: its
+object kind picks the tab (rooms, creatures, workshop doors, workshop traps or
+spells) and its record picks the entry, so a `GUI Button Pressed` objective
+points at the button itself.
+
+## Recovered: the player's slap count
+
+Condition 71 (`Player Slaps`) is a running count, not a bare event. Secret
+level 1 records `03 00 01 00 0b` — equal to eleven — and its child plays a
+speech and loses the realm, and the melee map `mpd1` records
+`05 00 01 00 32` — at least fifty — then sets a flag and runs `SlapLimit`. The
+first parameter is the comparison, the second the player (zero for the local
+player, as in `Keeper Spell` casts, which the campaign encodes as player 3),
+and the fifth the count; byte 2 is a mode the shipped records always leave at
+one. `World::slap` already counted slaps for conditions 5 and 60, so condition
+71 compares that number with the authored value.
+
 ## Open questions
 
 1. Meaning of the `0x4C` header word and of entry `group`/`hash`.

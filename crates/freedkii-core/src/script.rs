@@ -286,6 +286,8 @@ pub struct ScriptState {
     pub speeches: Vec<u32>,
     /// Action points revealed so far.
     pub revealed: Vec<u8>,
+    /// Palette buttons the script flashed, as `(object kind, 1-based record)`.
+    pub flashed_buttons: Vec<(u8, u8)>,
     /// Parties already spawned.
     pub parties_spawned: Vec<u8>,
     /// Music level the script asked for.
@@ -321,6 +323,7 @@ impl Default for ScriptState {
             information: Vec::new(),
             speeches: Vec::new(),
             revealed: Vec::new(),
+            flashed_buttons: Vec::new(),
             parties_spawned: Vec::new(),
             music_level: 0,
             time_limit: None,
@@ -742,7 +745,7 @@ impl World {
             }
             // Portal gems, creature experience events, sacking, introduction,
             // grouping and the remaining GUI hooks: not modelled.
-            48 | 49 | 51 | 54 | 55 | 61 | 63 | 66 | 69 | 71 | 73..=75 => {
+            48 | 49 | 51 | 54 | 55 | 61 | 63 | 66 | 69 | 73..=75 => {
                 return false;
             }
             // Creatures at a given experience level, optionally of one type.
@@ -777,6 +780,18 @@ impl World {
             64 => self.script_state.party_captures(node.param_u8(1)),
             // A possessed creature entered.
             70 => 0,
+            // The player's slap count. The human Keeper is player 3 in
+            // `Players.kld`; the shipped records leave the player byte zero
+            // for the local player. Secret level 1 loses the realm at exactly
+            // eleven slaps and a melee map sets a flag at fifty, so the node
+            // compares a running count, not a bare event.
+            71 => {
+                let player = node.param_u8(1);
+                if player != 0 && player != 3 {
+                    return false;
+                }
+                self.script_state.slaps
+            }
             // A creature was picked up or put down with the hand.
             58 | 65 => return self.script_state.creatures_picked_up > 0,
             59 => return self.script_state.creatures_dropped > 0,
@@ -876,8 +891,21 @@ impl World {
                     *timer = node.value();
                 }
             }
-            9 | 16 => {
-                // Flash a button or action point.
+            9 => {
+                // Flash a GUI palette button: [object kind][1-based record],
+                // the same pair `GUI Button Pressed` reports. A button is not
+                // an area on the map, so it must not join the flashed action
+                // points the viewport outlines.
+                let kind = node.param_u8(0);
+                let id = node.param_u8(1);
+                if kind != 0 && id != 0 && !self.script_state.flashed_buttons.contains(&(kind, id))
+                {
+                    self.script_state.flashed_buttons.push((kind, id));
+                }
+                self.log(format!("The script flashes button {id} of kind {kind}."));
+            }
+            16 => {
+                // Flash an action point so the player can find it.
                 let id = node.param_u8(0);
                 if !self.script_state.revealed.contains(&id) {
                     self.script_state.revealed.push(id);
@@ -1141,6 +1169,60 @@ mod tests {
 
     fn world() -> World {
         World::start_with(1, 0, Difficulty::Normal)
+    }
+
+    #[test]
+    fn the_player_slap_count_is_a_running_number() {
+        let mut world = world();
+        let slap_node = |comparison: u8, player: u8, value: u32| ScriptNode {
+            id: 1,
+            next: 0,
+            child: 0,
+            repeats: 1,
+            tag: CONDITION,
+            kind: 71,
+            params: [
+                comparison,
+                player,
+                1,
+                0,
+                value as u8,
+                (value >> 8) as u8,
+                (value >> 16) as u8,
+                (value >> 24) as u8,
+            ],
+        };
+        assert!(
+            !world.script_holds(&slap_node(5, 0, 2)),
+            "nobody has been slapped yet"
+        );
+        world.script_state.slaps = 2;
+        assert!(!world.script_holds(&slap_node(5, 0, 11)));
+        assert!(world.script_holds(&slap_node(2, 0, 2)), "at most two slaps");
+        assert!(world.script_holds(&slap_node(3, 0, 2)), "exactly two slaps");
+        assert!(
+            !world.script_holds(&slap_node(3, 1, 2)),
+            "a record addressed at another keeper is not this player's count"
+        );
+    }
+
+    #[test]
+    fn flashing_a_button_is_not_flashing_an_area() {
+        let mut world = world();
+        // Flash Button: [object kind][1-based record].
+        world.script_perform(node(1, ACTION, 9, 0, [1, 2, 1, 0, 0, 0, 0, 0]));
+        assert!(
+            world.script_state.revealed.is_empty(),
+            "a palette button has no area to outline"
+        );
+        assert_eq!(
+            world.script_state.flashed_buttons,
+            vec![(1, 2)],
+            "the room button is the one to press"
+        );
+        // Flash Action Point: [action point].
+        world.script_perform(node(2, ACTION, 16, 0, [21, 1, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(world.script_state.revealed, vec![21]);
     }
 
     #[test]
