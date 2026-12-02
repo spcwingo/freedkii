@@ -472,6 +472,28 @@ levels pin the encoding.
   Door, `03 06` a Barricade and `05 03` Call to Arms. All 36 uses name an
   existing record.
 
+## Recovered: tagging an area to dig
+
+`LEVEL1.str` names the verb the trigger conditions use. The tutorial tells
+the player to "Tag the flashing area to guide your imps to mine the gold" and
+to "Tag all the flashing area by click and drag and then release". Tagging is
+therefore the player's dig order, drawn as an area, not a separate claim or
+rally mechanic. FreeDKII's Dig tool now tags a dragged rectangle with
+`World::dig_area`, queuing every rock, gold, gem and portal tile inside it and
+skipping dug ground, rooms, doors, the heart and the hero gate.
+
+Conditions 62 (`Action Point Tag Part Of`) and 69 (`Action Point Tag All Of`)
+read that order. Their shipped parameters are consistent within each level but
+the field that names the action point is not yet pinned down: level 1 uses
+`03 03 00 00 01` (tag one tile) and `01 03 00 00 0f` (tag fewer than fifteen)
+for a 3x5 lair cave, and level 2 repeats the fifteen and nine tile thresholds
+for its 3x5 and 3x3 rooms. The tag count is the value, but whether byte 1 is
+the action point or the player cannot be decided from the two candidate
+readings, so the conditions still evaluate false rather than guess. Level 1's
+`Things.kld` action points confirm the thresholds: AP 20 is 3x5 = 15 tiles and
+AP 21 is 3x3 = 9, matching the tutorial's own "three by five" and "three by
+three" wording.
+
 ## Open questions
 
 1. Meaning of the `0x4C` header word and of entry `group`/`hash`.

@@ -2431,6 +2431,38 @@ impl World {
         }
     }
 
+    /// Tag every diggable tile in an inclusive rectangle.
+    ///
+    /// This is the original's click-and-drag dig order: the player tags an
+    /// area and the imps work through it. Tiles that are already dug, hold a
+    /// room, a door, the heart or the hero gate are left alone, exactly as a
+    /// single [`World::dig`] would refuse them. Returns how many tiles were
+    /// newly tagged.
+    pub fn dig_area(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) -> usize {
+        let (left, right) = (x0.min(x1), x0.max(x1));
+        let (top, bottom) = (y0.min(y1), y0.max(y1));
+        let mut tagged = 0;
+        for y in top..=bottom {
+            for x in left..=right {
+                if !matches!(
+                    self.grid.get(x, y),
+                    Some(Tile::Rock | Tile::Gold | Tile::Gems | Tile::Portal)
+                ) {
+                    continue;
+                }
+                if !self.dig_orders.contains(&(x, y)) {
+                    self.dig_orders.push((x, y));
+                    tagged += 1;
+                }
+            }
+        }
+        if tagged > 0 {
+            self.log(format!("Imps tag {tagged} tiles."));
+            self.event(GameEvent::Dig);
+        }
+        tagged
+    }
+
     /// Whether the realm lets the Keeper build this room.
     pub fn room_available(&self, room: RoomKind) -> bool {
         self.available_rooms.contains(&room)
@@ -4952,6 +4984,44 @@ mod tests {
             world.step();
         }
         assert_ne!(world.grid.get(rock.0, rock.1), Some(Tile::Rock));
+    }
+
+    #[test]
+    fn tagging_an_area_queues_only_the_tiles_that_can_be_dug() {
+        let mut world = World::campaign(1);
+        let rock = world
+            .grid
+            .find_nearest(world.heart_at, Tile::Rock)
+            .expect("rock beside the heart");
+        let (left, top) = (rock.0 - 1, rock.1 - 1);
+        let (right, bottom) = (rock.0 + 1, rock.1 + 1);
+        let mut expected = 0;
+        for y in top..=bottom {
+            for x in left..=right {
+                if matches!(
+                    world.grid.get(x, y),
+                    Some(Tile::Rock | Tile::Gold | Tile::Gems | Tile::Portal)
+                ) {
+                    expected += 1;
+                }
+            }
+        }
+        assert!(expected > 0, "the rectangle holds rock");
+        assert_eq!(world.dig_area(left, top, right, bottom), expected);
+        assert_eq!(world.dig_orders.len(), expected);
+        assert!(
+            world
+                .dig_orders
+                .iter()
+                .all(|(x, y)| *x >= left && *x <= right && *y >= top && *y <= bottom),
+            "only tiles inside the tag are queued"
+        );
+        assert!(
+            !world.dig_orders.contains(&world.heart_at),
+            "the heart is never tagged"
+        );
+        // The order is idempotent: tagging the same area again adds nothing.
+        assert_eq!(world.dig_area(left, top, right, bottom), 0);
     }
 
     #[test]

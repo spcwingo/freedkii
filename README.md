@@ -47,7 +47,7 @@ cycles 1x, 2x and 4x speed.
 
 | Input | Action |
 | --- | --- |
-| left click | act with the current mode; drag to build a room rectangle; drop a carried creature |
+| left click | act with the current mode; drag to build a room rectangle, or to tag an area for digging in Dig mode; drop a carried creature |
 | right click | sell the tile under the cursor |
 | `1`–`4` | Creatures, Rooms, Spells, Workshop tabs |
 | `5` / `6` | sell tool / dig tool |

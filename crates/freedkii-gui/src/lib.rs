@@ -1036,7 +1036,7 @@ impl Game {
             self.click_minimap(x, y);
             return;
         }
-        if y >= BOTTOM_H + VIEW_Y {
+        if y >= VIEW_Y + VIEW_H {
             self.click_bar(x, y);
             return;
         }
@@ -1059,7 +1059,9 @@ impl Game {
         if button == Click::Right {
             self.drag = None;
             self.sell(tx, ty);
-        } else if self.mode == Mode::Rooms {
+        } else if matches!(self.mode, Mode::Rooms | Mode::Dig) {
+            // Both orders are areas: a room rectangle, or an area tagged for
+            // the imps to dig. A click without a drag tags a single tile.
             self.drag = Some((tx, ty));
         } else {
             self.act(tx, ty);
@@ -1153,6 +1155,12 @@ impl Game {
         };
         let left = sx.min(ex);
         let top = sy.min(ey);
+        if self.mode == Mode::Dig {
+            self.world.dig_area(left, top, sx.max(ex), sy.max(ey));
+            self.toast = None;
+            self.collect_sound();
+            return;
+        }
         let width = (sx - ex).abs() + 1;
         let height = (sy - ey).abs() + 1;
         let room = RoomKind::ALL[self.room_index.min(RoomKind::ALL.len() - 1)];
@@ -3567,6 +3575,37 @@ mod tests {
             1,
             "selecting a door reports its Doors.kwd record"
         );
+    }
+
+    #[test]
+    fn dragging_in_dig_mode_tags_an_area_instead_of_building() {
+        let mut game = game();
+        let rock = game
+            .world
+            .grid
+            .find_nearest(game.world.heart_at, freedkii_core::Tile::Rock)
+            .expect("rock beside the heart");
+        game.cam_x = rock.0 as f64;
+        game.cam_y = rock.1 as f64;
+        game.mode = Mode::Dig;
+        // `pick_tile` reads the pointer six logical pixels above the tile
+        // centre it is drawn at, so press where a player would aim.
+        let (px, py) = game.tile_centre(rock.0, rock.1);
+        let (qx, qy) = game.tile_centre(rock.0 + 1, rock.1);
+        game.press(px, py + 6, Click::Left);
+        game.release(qx, qy + 6);
+        assert!(
+            game.world.dig_orders.contains(&rock),
+            "the tagged rock is queued for the imps"
+        );
+        assert!(
+            game.world
+                .dig_orders
+                .iter()
+                .all(|(x, y)| { *x >= rock.0 && *x <= rock.0 + 1 && *y == rock.1 }),
+            "the drag tags a rectangle, not one tile"
+        );
+        assert!(game.toast.is_none(), "a tag is not a failed build");
     }
 
     #[test]
