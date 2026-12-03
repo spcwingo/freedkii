@@ -465,6 +465,80 @@ written before a row existed keep their whole menu. FreeDKII reads these rows
 when it builds the world, performs later `Make` actions, saves the resulting
 list and greys out rooms the realm has not opened.
 
+## Verified: what the campaign's triggers actually use
+
+Parsing all 56 campaign `Triggers.kld` files in `Data/editor/maps` gives the
+whole demand a 1:1 replacement has to meet. In records per condition kind:
+
+| condition | records | core |
+| --- | --- | --- |
+| 1 `Flag` | 1,314 | flag |
+| 2 `Timer` | 298 | seconds left |
+| 3 `Creature Created` | 22 | event hook |
+| 4 `Creature Killed` | 33 | event hook |
+| 6 `Creature Attacked` | 158 | event hook |
+| 8 `Creature Tortured` | 88 | event hook |
+| 16 `Creature Dying` | 32 | event hook |
+| 10 `Creature Claimed` | 2 | not modelled |
+| 12 `Creature Afraid` | 2 | not modelled |
+| 13 `Creature Steals` | 4 | not modelled |
+| 19 `Player Creatures` | 183 | modelled |
+| 20 `Player Happy Creatures` | 2 | morale 70 |
+| 22 `Player Creatures Killed` | 32 | modelled |
+| 23 `Player Kills Creatures` | 1 | heroes slain |
+| 24 `Player Room Slabs` | 23 | modelled |
+| 25 `Player Rooms` | 76 | modelled |
+| 27 `Player Doors` | 3 | modelled |
+| 28 `Player Traps` | 7 | modelled |
+| 29 `Player Keeper Spell` | 69 | event hook |
+| 30 `Player Gold` | 11 | modelled |
+| 31 `Player Gold Mined` | 9 | modelled |
+| 32 `Player Mana` | 1 | modelled |
+| 34 `Level Time` | 278 | seconds |
+| 36 `Creature Health` | 40 | worst percentage |
+| 39 `AP Creature Count` | 181 | modelled |
+| 40 `AP Claim Part Of` | 77 | modelled |
+| 41 `AP Claim All Of` | 53 | modelled |
+| 42 `AP Slab Types` | 87 | modelled |
+| 44 `Party Members Killed` | 13 | event total |
+| 46 `Level Pay Day` | 1 | periodic tick |
+| 47 `Player Killed` | 72 | defeat |
+| 52 `Player Creatures At Level` | 3 | modelled |
+| 53 `GUI Button Pressed` | 139 | modelled |
+| 56 `Player Dungeon Breached` | 1 | modelled |
+| 58 `Player Creature Picked Up` | 1 | modelled |
+| 60 `Player Creature Slapped` | 1 | modelled |
+| 62 `AP Tag Part Of` | 32 | not modelled |
+| 64 `Party Members Incapacitated` | 35 | capture total |
+| 65 `Creature Picked Up` | 1 | modelled |
+| 68 `Player Room Furniture` | 5 | not modelled |
+| 69 `AP Tag All Of` | 5 | not modelled |
+| 70 `Possessed Creature Enters` | 6 | not modelled |
+| 71 `Player Slaps` | 2 | modelled |
+| 72 `GUI Transition Ends` | 137 | two-second stand-in |
+| 73 `Player Creatures Grouped` | 1 | not modelled |
+
+Every use of 3, 4, 5, 6, 8, 16, 29, 47, 58..60 and 65 leaves its parameters
+at zero: those are bare event hooks that return a value instead of resolving
+a comparison, exactly like the original's `case 0x2f` for `Player Killed`,
+which returns a bare 1/0 rather than calling `FUN_0050d7c0`. The core latches
+them (`> 0`) instead of counting the event, so a hook fires on the tick
+after the first one rather than on the event's own tick.
+
+The campaign performs 38 of the 51 action kinds, each with hundreds of uses
+(`Flag` 1,340, `Play Speech` 762, `Set Objective` 554, `Initialize Timer`
+286, `Create Creature` 274, `Make` 250, `Create Hero Party` 225, `Reveal
+Action Point` 209, `Alter Terrain Type` 166 and so on); the core performs
+all of them, including the room case of `Make` and the level-score case of
+`Flag`.
+
+What a 1:1 replacement still has to close: 10, 12, 13, 62, 68, 69, 70 and
+73, the party conditions 44 and 64 (the original counts the party's live
+slots minus survivors, the core counts event totals), the exact timing of
+72, and the per-event identity of the bare hooks. Tagging (62 and 69) is the
+one to chase first: level 1 polls `AP 3 Tag Part Of` to write its "tagged"
+flag, so the original's tag input drives level scripts, not just the editor.
+
 ## Recovered event records
 
 Two trigger conditions name an original record directly, and the shipped
