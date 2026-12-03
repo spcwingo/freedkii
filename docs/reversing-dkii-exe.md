@@ -23,10 +23,42 @@ ghidra.decompile_timeout_seconds  (unset) -> 600      per-function decompile
 
 (`inspect_analysis_settings` reports both, `update_analysis_settings` sets them.)
 
-Those settings do not raise the MCP host's deadline; only the client can. So use
-the CLI, which has no such deadline, and give it a checkpoint directory so the
-70-second analysis happens **once** and later commands load the saved program in
-about a second:
+### What the host's deadline actually is
+
+Measured through the same MCP connection this note was written from, with the
+server's own idle guard raised so nothing but the client could end the call:
+
+| call | result |
+| --- | --- |
+| `capture_process_scenario` on `sleep 30` | returns, 30 220 ms |
+| the same call on `sleep 75` | `MCP error -32001: Request timed out` |
+
+So 30 seconds fits and 75 does not. The mechanism is visible in the host binary
+(`~/.config/manicode/freebuff`, a 139 MB Bun single-file executable):
+
+* It embeds `@modelcontextprotocol/sdk`, and `-32001` is that SDK's
+  `ErrorCode.RequestTimeout`, raised when a request outlives its deadline.
+* The SDK's default is compiled in: `var tk$=60000;` used as
+  `let T=$?.timeout??tk$`.
+* No call site in the host passes `timeout`, and there is no environment
+  variable or settings key for it — `~/.config/manicode/settings.json` holds only
+  model, theme and ad flags. The MCP server list is not local either: it is
+  injected by the hosted agent template
+  (`sessionState/.../agentTemplates/<name>/mcpServers`), which is where `rea`
+  comes from.
+
+The budget is therefore **60 seconds per tool call** and cannot be raised from
+the outside. Editing `tk$=60000` in that binary is not a fix worth having: the
+embedded JavaScript is kept for stack traces while execution uses compiled
+bytecode, and any local patch is lost at the next update. The realistic options
+are to stay inside the minute (below), or to ask the host to expose a per-server
+`timeout` — the SDK already accepts one per request.
+
+### Working inside the minute
+
+The CLI has no such deadline, and a checkpoint directory makes the 70-second
+analysis happen **once**; every later command loads the saved program in about a
+second, which is also what the MCP server then does:
 
 ```sh
 export REA_GHIDRA_CHECKPOINT_DIR=/tmp/rea-ckpt
@@ -39,6 +71,9 @@ rea decompile DKII.exe 0x50e540 --json
 rea xrefs DKII.exe 0x6964b8 --json
 rea read-bytes DKII.exe 0x691e80 --length 512 --json
 ```
+
+`scripts/warm-ghidra.sh DKII.exe` does the first step and finds `rea` by itself,
+so an MCP `open_binary` afterwards is immediate instead of racing the deadline.
 
 The checkpoint is keyed by the executable's SHA-256
 (`93e826a142f677ef5120699feddb0572799d93399167ef1d05ec4b48a8b2a342`), so a
@@ -56,13 +91,13 @@ the recovered structures belong.
   20-byte rows, and the layer's three callbacks copy 32-byte, 44-byte (`0x515400`)
   and 40-byte (`0x515450`) records — the same shapes FreeDKII reads from
   `Triggers.kld`.
-* **`ObjectiveActionPointId`.** The per-level state dump at `0x691f80` names it,
-  directly after `NumberOfThingsInHand` and before `HeartPlugRemoved`,
-  `DungeonHeartIsInvulne[rable]`, `Ally:`, `CreaturesKilled:` and
-  `ObjectiveTextId`. So the original does keep **one** action point per level
-  state and calls it the objective's — which is the missing half of conditions
-  62/69. What is still unproven is that those two conditions read it: that needs
-  the condition switch itself, not a field name.
+* **`ObjectiveActionPointId`.** The per-level state dump at `0x691f80` names it
+  directly after `NumberOfThingsInHand`, reading it as a **byte at `+0x1be`**,
+  before `HeartPlugRemoved`, `DungeonHeartIsInvulne[rable]`, `Ally:`,
+  `CreaturesKilled:` and `ObjectiveTextId`. So the original does keep **one**
+  action point per level state and calls it the objective's — the missing half
+  of conditions 62/69. What is still unproven is that those two conditions read
+  it: that needs the condition switch itself, not a field name.
 * **The import table** (12 DLLs, 229 imports): `weanetr.dll` (a sealed
   `MLDPlay` DirectPlay wrapper), `KERNEL32`, `USER32`, `ADVAPI32`, `ole32`,
   `DDRAW`, `WINMM`, `QMIXER` (FMOD's mixer), `WSOCK32` (ordinals only),
