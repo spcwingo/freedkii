@@ -321,6 +321,9 @@ pub struct ScriptState {
     pub speeches: Vec<u32>,
     /// Action points revealed so far.
     pub revealed: Vec<u8>,
+    /// Where the script last asked the viewport to look, in tiles. A front
+    /// end takes it once and clears it.
+    pub camera_target: Option<(i32, i32)>,
     /// Palette buttons the script flashed, as `(object kind, 1-based record)`.
     pub flashed_buttons: Vec<(u8, u8)>,
     /// Parties already spawned.
@@ -363,6 +366,7 @@ impl Default for ScriptState {
             information: Vec::new(),
             speeches: Vec::new(),
             revealed: Vec::new(),
+            camera_target: None,
             flashed_buttons: Vec::new(),
             parties_spawned: Vec::new(),
             transition_ended: true,
@@ -1288,11 +1292,25 @@ impl World {
                 // Set a creature's objective.
                 self.set_objective(node);
             }
-            17 | 26 | 27 | 31 | 42 => {
-                // Reveal, zoom, camera and make-objective.
+            17 => {
+                // Reveal an action point so the viewport outlines it.
                 let id = node.param_u8(0);
-                if node.kind == 17 && !self.script_state.revealed.contains(&id) {
+                if !self.script_state.revealed.contains(&id) {
                     self.script_state.revealed.push(id);
+                }
+            }
+            26 | 27 => {
+                // Zoom to and rotate around an action point. The point id is
+                // the first parameter; the original centres the camera on the
+                // point's rectangle (`FUN_004be6b0` cases 0x1a and 0x1b).
+                let id = node.param_u8(0);
+                if let Some((start, end)) = self
+                    .script
+                    .as_ref()
+                    .and_then(|script| script.action_point(id))
+                {
+                    self.script_state.camera_target =
+                        Some(((start.0 + end.0) / 2, (start.1 + end.1) / 2));
                 }
             }
             22 => {
@@ -1393,6 +1411,16 @@ impl World {
                     node.param_u8(1)
                 ));
             }
+            49 => {
+                // Change room owner: `[0][player][0][0][x u16][y u16]`, the
+                // tile 1-based. The original hands the Room object standing
+                // there to the player (`FUN_0050c980` case 0x31), so every
+                // tile of that room takes the new owner.
+                let player = node.param_u8(1);
+                let x = node.param_u16(4) as i32 - 1;
+                let y = node.param_u16(6) as i32 - 1;
+                self.change_room_owner(x, y, player);
+            }
             other => {
                 if self.script_state.ignored.len() < 64
                     && !self.script_state.ignored.contains(&other)
@@ -1401,6 +1429,34 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Give the room standing on `(x, y)` to `player`, the way action 49 does.
+    ///
+    /// The original changes the Room object the tile belongs to. The core has
+    /// no room entities, so it walks the contiguous tiles of the same room
+    /// kind; two same-kind rooms sharing an edge would be treated as one.
+    fn change_room_owner(&mut self, x: i32, y: i32, player: u8) {
+        let Some(room) = self.grid.get(x, y).and_then(Tile::room) else {
+            return;
+        };
+        let owner = if player == 2 { 0 } else { player };
+        let tile = room.tile();
+        let mut stack = vec![(x, y)];
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some((x, y)) = stack.pop() {
+            if !seen.insert((x, y)) || self.grid.get(x, y) != Some(tile) {
+                continue;
+            }
+            self.grid.set_owner(x, y, owner);
+            stack.extend([(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]);
+        }
+        self.log(format!(
+            "The script gives the {} at ({}, {}) to player {player}.",
+            room.name(),
+            x + 1,
+            y + 1
+        ));
     }
 
     /// Members of one party the original counts as incapacitated: the
@@ -2251,6 +2307,31 @@ mod tests {
         world.install_script(action_point_script(42, [3, 0, 9, 0, 1, 0, 0, 0]));
         world.run_script();
         assert_eq!(world.grid.get(7, 20), Some(crate::Tile::Rock));
+    }
+
+    #[test]
+    fn camera_actions_look_at_the_named_action_point() {
+        let mut world = world();
+        world.install_script(action_point_script(70, [0, 0, 0, 0, 0, 0, 0, 0]));
+        world.script_perform(node(1, ACTION, 26, 0, [1, 0, 0, 0, 0, 0, 0, 0]));
+        // AP 1 is `(6, 6)..(7, 6)`; the viewport centres on its middle.
+        assert_eq!(world.script_state.camera_target, Some((6, 6)));
+        // Rotating around a point asks for the same place.
+        world.script_perform(node(2, ACTION, 27, 0, [1, 0, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(world.script_state.camera_target, Some((6, 6)));
+    }
+
+    #[test]
+    fn change_room_owner_gives_the_whole_room_away() {
+        let mut world = world();
+        world.grid.set(4, 4, crate::Tile::Workshop);
+        world.grid.set(5, 4, crate::Tile::Workshop);
+        world.grid.set(6, 4, crate::Tile::Library);
+        // The record's tile is 1-based: `(5, 5)` is the workshop at `(4, 4)`.
+        world.script_perform(node(1, ACTION, 49, 0, [0, 4, 0, 0, 5, 0, 5, 0]));
+        assert_eq!(world.grid.owner(4, 4), 4);
+        assert_eq!(world.grid.owner(5, 4), 4);
+        assert_eq!(world.grid.owner(6, 4), 0, "another room keeps its owner");
     }
 
     #[test]

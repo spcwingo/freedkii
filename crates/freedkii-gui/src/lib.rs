@@ -960,6 +960,10 @@ impl Game {
             self.accumulator -= 1.0;
             steps += 1;
         }
+        if let Some((x, y)) = self.world.script_state.camera_target.take() {
+            self.cam_x = x as f64;
+            self.cam_y = y as f64;
+        }
         if let Some(id) = self.possessed {
             match self
                 .world
@@ -3935,6 +3939,15 @@ mod tests {
         assert_eq!(pixel(tab.x, tab.y), FLASH, "the room tab pulses");
         let entry = palette_rect(2);
         assert_eq!(pixel(entry.x, entry.y), FLASH, "the room button pulses");
+    }
+
+    #[test]
+    fn a_script_camera_move_centres_the_viewport_once() {
+        let mut game = game();
+        game.world.script_state.camera_target = Some((7, 9));
+        game.update(0.2);
+        assert_eq!((game.cam_x, game.cam_y), (7.0, 9.0));
+        assert_eq!(game.world.script_state.camera_target, None);
     }
 
     #[test]

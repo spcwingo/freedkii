@@ -566,9 +566,17 @@ after the first one rather than on the event's own tick.
 The campaign performs 38 of the 51 action kinds, each with hundreds of uses
 (`Flag` 1,340, `Play Speech` 762, `Set Objective` 554, `Initialize Timer`
 286, `Create Creature` 274, `Make` 250, `Create Hero Party` 225, `Reveal
-Action Point` 209, `Alter Terrain Type` 166 and so on); the core performs
-all of them, including the room case of `Make` and the level-score case of
-`Flag`.
+Action Point` 209, `Alter Terrain Type` 166 and so on). The core performs 25
+of them, including the room case of `Make`, the level-score case of `Flag`,
+and 26/27 `Zoom To Action Point`/`Rotate Around Action Point` (it sets the
+viewport's camera request) and 49 `Change Room Owner` (it walks the room's
+contiguous same-kind tiles). The other thirteen — 18 `Set Alliance`, 20
+`Attach Portal Gem`, 21 `Force First Person`, 30 `Show Health Flower`, 31
+`Follow Camera Path`, 33 `Alter Speed`, 35 `Remove From Map`, 38 `Set
+Widescreen Mode`, 42 `Make Objective`, 43 `Zoom To`, 44 `Set Creature Moods`,
+50 `Set Slaps Limit` and 51 `Set Timer Speech` — model player-global, camera
+path, gem or viewport state the core has no entity for, and are recorded in
+`ScriptState::ignored` rather than guessed at.
 
 What a 1:1 replacement still has to close: 10, 12, 13 and 73, condition 44
 (the original compares the party's roster with the things still in the level;
