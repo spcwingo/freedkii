@@ -951,23 +951,27 @@ impl World {
                 }
             }
             22 => {
-                // Alter one tile of terrain. The shipped records are
-                // `[mode][terrain][0][0][x u16][y u16]`: the campaign uses
-                // mode 3 with terrain 2 and mode 2 with terrain 2, while the
-                // melee and secret maps use modes 5, 8, 9 and 17 with
-                // terrains 2, 3 and 4. Which of the two numbers is the
-                // terrain that results is not pinned down (a tile of
-                // Impenetrable Rock, floor, gold, lava or a room all take
-                // part), so the grid is left alone instead of guessed at.
-                // This used to read the terrain as an action point and fill
-                // that whole area with dirt.
+                // Alter one tile of terrain: `[terrain][player][0][0][x u16]
+                // [y u16]`. The original compares the tile's terrain byte
+                // with the first parameter and, when it differs, writes that
+                // terrain to the tile — `DKII.exe` 0x50d278 tests
+                // `tile->terrain == params[0]` before the write — and the
+                // second parameter indexes the player array 1-based. The
+                // shipped records use terrains 2 rock, 3 water, 5 lava, 8
+                // claimed path, 9 reinforced wall and 17 wooden bridge, with
+                // players 2, 3 and 4. Earlier code read the first number as a
+                // mode and the second as an action point and filled that
+                // whole area with dirt; this is one tile, exactly as authored.
+                let terrain = node.param_u8(0);
+                let player = node.param_u8(1);
                 let x = node.param_u16(4) as i32;
                 let y = node.param_u16(6) as i32;
-                self.log(format!("The script alters the terrain at ({x}, {y})."));
-                if self.script_state.ignored.len() < 64 && !self.script_state.ignored.contains(&22)
-                {
-                    self.script_state.ignored.push(22);
+                if self.grid.get(x, y).is_some() {
+                    self.grid.set(x, y, crate::tile_for(terrain));
                 }
+                self.log(format!(
+                    "The script sets the terrain at ({x}, {y}) to {terrain} for player {player}."
+                ));
             }
             23 => {
                 // Set a time limit, in seconds.
@@ -1211,13 +1215,21 @@ mod tests {
     }
 
     #[test]
-    fn a_terrain_action_leaves_the_grid_alone() {
+    fn a_terrain_action_writes_one_tile() {
         let mut world = world();
-        let before = world.grid.get(6, 20);
-        // Terrain at (6, 20): mode 3, terrain 2, then the x and y words.
-        world.script_perform(node(1, ACTION, 22, 0, [3, 2, 0, 0, 6, 0, 20, 0]));
-        assert_eq!(world.grid.get(6, 20), before);
-        assert!(world.script_state.ignored.contains(&22));
+        // Alter Terrain: terrain 2 (rock), player 3, then x = 6, y = 20.
+        world.script_perform(node(1, ACTION, 22, 0, [2, 3, 0, 0, 6, 0, 20, 0]));
+        assert_eq!(world.grid.get(6, 20), Some(crate::Tile::Rock));
+        assert!(
+            !world.script_state.ignored.contains(&22),
+            "the action is performed, not recorded as ignored"
+        );
+        // Terrain 8 is claimed path, so the same tile is rewritten.
+        world.script_perform(node(2, ACTION, 22, 0, [8, 3, 0, 0, 6, 0, 20, 0]));
+        assert_eq!(world.grid.get(6, 20), Some(crate::Tile::Floor));
+        // The coordinates are 1-based in the file and one tile wide: the tile
+        // next door is untouched.
+        assert_ne!(world.grid.get(7, 20), Some(crate::Tile::Floor));
     }
 
     #[test]

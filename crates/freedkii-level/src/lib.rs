@@ -151,39 +151,12 @@ impl LevelTile {
     }
 }
 
-/// The game tile a terrain with no FreeDKII equivalent becomes.
+/// The game tile a `.kld` terrain code becomes.
 ///
-/// Water becomes walkable dirt and lava becomes solid rock: FreeDKII has no
-/// hazard tiles yet, and both choices keep the map connected exactly once.
-/// Vaults and police-scan tiles become plain floor so they neither block nor
-/// pay income. Everything that the original uses to build a dungeon — heart,
-/// portal, hero gate, every room, gold and gems — maps exactly.
-pub fn tile_for(terrain: u8) -> Tile {
-    match terrain {
-        1 | 2 | 5 | 9 | 27 | 30 | 34 => Tile::Rock,
-        3 | 4 | 35 | 38 => Tile::Dirt,
-        6 => Tile::Gold,
-        7 => Tile::Gems,
-        8 | 17 | 26 | 31 | 32 | 36 => Tile::Floor,
-        10 => Tile::Treasury,
-        11 => Tile::Lair,
-        12 => Tile::Portal,
-        13 => Tile::Hatchery,
-        14 => Tile::Heart,
-        15 => Tile::Library,
-        16 => Tile::TrainingRoom,
-        18 => Tile::GuardRoom,
-        19 => Tile::Workshop,
-        20 => Tile::Prison,
-        21 => Tile::TortureChamber,
-        22 => Tile::Temple,
-        23 => Tile::Graveyard,
-        24 => Tile::Casino,
-        25 => Tile::CombatPit,
-        28 | 29 | 33 | 37 => Tile::HeroGate,
-        _ => Tile::Rock,
-    }
-}
+/// The mapping lives in the core so the loader and the trigger interpreter's
+/// `Alter Terrain` action agree; it stays re-exported here because this is
+/// where callers expect the level format.
+pub use freedkii_core::tile_for;
 
 /// Terrain code to `Terrain.kwd` name.
 pub fn terrain_name(terrain: u8) -> Option<&'static str> {

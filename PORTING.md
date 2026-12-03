@@ -483,16 +483,25 @@ rally mechanic. FreeDKII's Dig tool now tags a dragged rectangle with
 skipping dug ground, rooms, doors, the heart and the hero gate.
 
 Conditions 62 (`Action Point Tag Part Of`) and 69 (`Action Point Tag All Of`)
-read that order. Their shipped parameters are consistent within each level but
-the field that names the action point is not yet pinned down: level 1 uses
-`03 03 00 00 01` (tag one tile) and `01 03 00 00 0f` (tag fewer than fifteen)
-for a 3x5 lair cave, and level 2 repeats the fifteen and nine tile thresholds
-for its 3x5 and 3x3 rooms. The tag count is the value, but whether byte 1 is
-the action point or the player cannot be decided from the two candidate
-readings, so the conditions still evaluate false rather than guess. Level 1's
-`Things.kld` action points confirm the thresholds: AP 20 is 3x5 = 15 tiles and
-AP 21 is 3x3 = 9, matching the tutorial's own "three by five" and "three by
-three" wording.
+read that order. Their eight parameter bytes decode as
+`[comparison][player][0][0][value u32]` — the same comparison byte and
+`param_u32(4)` value every other counted condition uses. All 32 records of type
+62 and all 5 of type 69 across the campaign agree with that split: byte 1 is 3
+where the human Keeper is player 3 (level 1, level 2) and 4 on `Secret5`, whose
+players table has two non-AI keepers; the value is the authored threshold. Level
+1 uses `01 03 00 00 0f 00 00 00` (fewer than fifteen) and
+`01 03 00 00 09 00 00 00` (fewer than nine), the sizes of its 3x5 and 3x3 lair
+caves, and type 69 is authored with no comparison at all
+(`00 03 00 00 00 00 00 00`).
+
+What the count is measured over is still not pinned down. The retail polling
+dispatcher (`DKII.exe` 0x50c120, reached from the per-tick trigger walk) handles
+types 1, 2, 34, 35, 43, 44, 45, 46, 64 and 67 and sends every other type,
+including 62 and 69, to its "Unhandled Trigger When" branch, which returns
+false. Those two must therefore be raised by the tagging code itself rather
+than polled, and that call site has not been found yet. The conditions still
+evaluate false instead of guessing at whether the count is tagged tiles,
+untagged tiles, or tiles inside the player's objective action point.
 
 ## Recovered: flashing an area for the player
 
@@ -523,16 +532,27 @@ and the fifth the count; byte 2 is a mode the shipped records always leave at
 one. `World::slap` already counted slaps for conditions 5 and 60, so condition
 71 compares that number with the authored value.
 
-## Recovered: the terrain action names a tile
+## Recovered: the terrain action writes one tile
 
-Action 22 (`Terrain`) is `[mode][terrain][0][0][x u16][y u16]`, one tile per
-record: the campaign uses mode 3 or 2 with terrain 2, and the melee and secret
-maps use modes 5, 8, 9 and 17 with terrains 2, 3 and 4. Earlier code read the
-second byte as an action point and filled that whole area with dirt. The
-coordinates are certain; whether the byte that results is the mode or the
-terrain is not, because the tiles under the records include Impenetrable Rock,
-floor, gold, lava and a room. The grid is therefore left alone, the request is
-logged, and the action is listed as unhandled rather than guessed at.
+Action 22 (`Alter Terrain Type`) is `[terrain][player][0][0][x u16][y u16]`,
+one tile per record. The handler is the case the action dispatcher jumps to for
+type 22 (`DKII.exe` 0x50d278): it reads the tile at `(x - 1, y - 1)`, compares
+that tile's terrain byte with the **first** parameter and returns when they
+already match; otherwise it writes the terrain to the tile. The **second**
+parameter indexes the player array 1-based — the handler scales it by the
+0x1029-byte player record before the write — so the earlier reading of that byte
+as a mode is wrong.
+
+The shipped records confirm both fields without needing the decompiler: the
+campaign uses terrain 2 (*Rock*) in level 1 and terrain 3 (*Water*) along
+level 15a/15b's corridor, the secret maps use 5 (*Lava*), 8 (*Claimed Path*),
+9 (*Reinforced Wall*) and 17 (*Wooden Bridge*), and the player byte is 2, 3 or 4.
+The record count (166) and the exact tiles match the authored maps.
+
+Earlier code read the first byte as a mode and the second as an action point and
+filled that whole area with dirt; it now writes the one tile through the same
+`tile_for` mapping the level loader uses (`freedkii_core::tile_for`, re-exported
+by `freedkii-level`).
 
 ## Recovered: the install's high-score table
 
@@ -591,8 +611,9 @@ The name written is `Player`, the campaign's own name for the human Keeper in
 6. `DKII.exe` import table and subsystem layout — the import table is read (12
    DLLs, 229 imports: DirectPlay through `weanetr.dll`, FMOD's `QMIXER` and
    DirectSound, no Miles), and the executable now opens in Ghidra; the recipe
-   and what it has settled are in `docs/reversing-dkii-exe.md`. Conditions 62/69
-   and action 22 still need the condition switch itself, and the real simulation
+   and what it has settled are in `docs/reversing-dkii-exe.md`. The trigger
+   dispatchers are decoded, which settled action 22; conditions 62/69 are not
+   polled at all and their event site is still missing. The real simulation
    constants are still unrecovered.
 7. Whether the original used Miles Sound System for `.sdt` playback; the
    install ships `SFMAN32.DLL`, `QMIXER.DLL` and `dplayerx.dll`.

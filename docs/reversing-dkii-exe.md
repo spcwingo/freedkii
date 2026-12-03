@@ -104,10 +104,67 @@ the recovered structures belong.
   `DSOUND`, `GDI32`, `DINPUT`. Audio is FMOD 3 and DirectSound, not Miles;
   playback of the `.sdt` MPEG waves through FFmpeg stays a faithful stand-in.
 
+## The two trigger dispatchers
+
+The per-level trigger tree is two 20-byte row arrays. `Level+0x6388` holds the
+conditions and `Level+0x638c` the actions; each row is the 16-byte node payload
+packed as four dwords followed by a state word:
+
+```text
++0x00  u32  params[0..3]
++0x04  u32  params[4..7]
++0x08  u16  node id        (conditions positive, actions negative)
++0x0a  u16  next sibling
++0x0c  u16  first child
++0x0e  u8   condition target / action type
++0x0f  u8   repeats        255 = forever
++0x10  u32  state          2 or 3 on load
+```
+
+The rows are filled by `FUN_004fd060` (conditions) and `FUN_004fd250` (actions)
+from the 44-byte and 40-byte in-memory trigger records the layer callbacks
+build. `FUN_0050c120` evaluates one condition row and `FUN_0050c980` performs
+one action row; both switch on the type byte at `+0x0e` through a byte table
+that folds types onto a small set of jump targets.
+
+**Conditions.** 0x50c82c maps types 1..0x43 onto eleven targets. The handled
+types are **1** flag (`Level+0x2ff0`, 0x80 bytes), **2** timer (`Level+0xc1c`,
+16 words), **34** level time, **35** level creature count, **43**, **44**, **45**,
+**46** payday, **64** and **67**. Every other type in 3..0x43 — and every type
+above 0x43, which includes 69 — jumps to 0x50c7d9, which logs
+`Unhandled Trigger When [ Type %d, Index %d ]` and returns false. So the
+per-tick walk does not evaluate conditions 62/69 at all: they must be raised by
+the code that handles a tag.
+
+**Actions.** 0x50d76c maps types 1..51. The cases Ghidra resolves are 14, 16,
+17, 18, 22, 23, 25, 32, 39, 40, 41, 44, 45, 46, 47, 48, 49 and 51; types 1, 2,
+4, 5, 6, 7, 8, 9 and 31 have targets Ghidra folds away, and the rest reach
+0x50d6d0 and log `Unhandled Trigger Action [ Type %d, Index %d ]`. Two of those
+settle shipped behaviour:
+
+* **Type 4** (`Display Objective`) is the handler at 0x50cdb6: it reads a text
+  id from `params[0..1]` and an action-point byte from `params[4]`, then writes
+  them to the local player's `ObjectiveTextId` (`+0x19e`) and
+  `ObjectiveActionPointId` (`+0x1be`). That is the only writer of the objective
+  action point other than the player method at 0x4af170, and the field is read
+  only by the world dump at 0x4b3990 — so it is not what conditions 62/69
+  consult.
+* **Type 22** (`Alter Terrain Type`) is the handler at 0x50d278: it compares the
+  terrain byte of the tile at `(params[4..5] - 1, params[6..7] - 1)` with
+  `params[0]` and writes that terrain when they differ; `params[1]` is a 1-based
+  player index. This settled action 22 (see `PORTING.md`).
+
+Note that some type ids the editor names for text, speech, win/lose and creature
+orders land on the unhandled branch in this build. That is an observation about
+this executable, not a claim that those actions do nothing in the game — the
+front end and other subsystems may drive them — so it is recorded rather than
+used to delete behaviour.
+
 ## Still open
 
-Conditions 62/69 (`AP Tag Part Of`, `AP Tag All Of`) and action 22 (`Terrain`)
-each need one function read end to end. The route that works: find the reader of
-`Level+0x6388` (the condition array) by searching its displacement
-`88630000`, then decompile the switch it feeds. Ghidra shows the field access as
-`+ 0x6388` in pseudocode, so the offsets in this note are enough to navigate.
+Conditions 62/69 (`AP Tag Part Of`, `AP Tag All Of`) are raised somewhere in the
+tagging path rather than by the per-tick walk. The route that is left: find the
+code that consumes a click-and-drag tag (the player's dig order) and see how it
+counts tiles against an action point. Searching the condition array's
+displacement (`88630000`) finds only the trigger module; the tag code will have
+to be found from the order/tag side instead.
