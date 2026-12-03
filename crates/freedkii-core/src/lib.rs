@@ -4069,6 +4069,10 @@ impl World {
             self.script_state.creatures_picked_up,
             self.script_state.creatures_dropped
         ));
+        out.push_str(&format!(
+            "script_transition {}\n",
+            u8::from(self.script_state.transition_ended)
+        ));
         out.push_str("keeper_spells");
         for (record, count) in &self.script_state.keeper_spells_cast {
             out.push_str(&format!(" {record}:{count}"));
@@ -4274,6 +4278,9 @@ impl World {
         let mut script_slaps = 0u32;
         let mut script_picked_up = 0u32;
         let mut script_dropped = 0u32;
+        // Saves written before the front end reported its transition load
+        // straight into the level, which is past it.
+        let mut script_transition = true;
         let mut script_keeper_spells = std::collections::BTreeMap::new();
         let mut script_gui_buttons = std::collections::BTreeMap::new();
         let mut script_party_members = std::collections::BTreeMap::new();
@@ -4395,6 +4402,9 @@ impl World {
                     script_slaps = take_opt_num(&mut parts);
                     script_picked_up = take_opt_num(&mut parts);
                     script_dropped = take_opt_num(&mut parts);
+                }
+                "script_transition" => {
+                    script_transition = parts.next().and_then(|n| n.parse().ok()).unwrap_or(1) != 0;
                 }
                 "keeper_spells" => {
                     for entry in parts {
@@ -4697,6 +4707,7 @@ impl World {
                 slaps: script_slaps,
                 creatures_picked_up: script_picked_up,
                 creatures_dropped: script_dropped,
+                transition_ended: script_transition,
                 keeper_spells_cast: script_keeper_spells,
                 gui_buttons: script_gui_buttons,
                 party_members: script_party_members,
@@ -5021,6 +5032,7 @@ mod tests {
         world.script_state.slaps = 3;
         world.script_state.creatures_picked_up = 5;
         world.script_state.creatures_dropped = 6;
+        world.script_state.transition_ended = false;
         world.script_state.party_members.insert(2, vec![41, 42]);
         world.script_state.party_kills.insert(2, 1);
         world.script_state.party_captures.insert(2, 1);
@@ -5039,6 +5051,10 @@ mod tests {
         assert_eq!(loaded.script_state.slaps, 3);
         assert_eq!(loaded.script_state.creatures_picked_up, 5);
         assert_eq!(loaded.script_state.creatures_dropped, 6);
+        assert!(
+            !loaded.script_state.transition_ended,
+            "a save holds the front end's transition"
+        );
         assert_eq!(
             loaded.script_state.party_members.get(&2),
             Some(&vec![41, 42])

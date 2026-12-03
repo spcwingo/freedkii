@@ -588,6 +588,8 @@ pub struct LoadedLevel {
     /// The level's decoded text table, when the install ships
     /// `Data/Text/Default/<LEVEL>.str`.
     pub strings: Option<StringsFile>,
+    /// The level's opening briefing, `Data/Text/Default/<LEVEL>_BRIEFING.str`.
+    pub briefing: Option<StringsFile>,
     /// The shipped speech subtitles, when `Speech.str` can be read.
     pub speeches: Option<StringsFile>,
 }
@@ -905,6 +907,7 @@ pub fn load(dir: &Path, level: u32) -> Result<LoadedLevel, String> {
         Some((strings, speeches)) => (Some(strings), Some(speeches)),
         None => (None, None),
     };
+    let briefing = text::briefing_strings(dir, &text_prefix);
     Ok(LoadedLevel {
         path,
         map,
@@ -913,6 +916,7 @@ pub fn load(dir: &Path, level: u32) -> Result<LoadedLevel, String> {
         triggers,
         variables,
         strings,
+        briefing,
         speeches,
     })
 }

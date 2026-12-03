@@ -293,6 +293,11 @@ pub struct ScriptState {
     pub flashed_buttons: Vec<(u8, u8)>,
     /// Parties already spawned.
     pub parties_spawned: Vec<u8>,
+    /// Whether the front end finished the level's opening transition. The
+    /// original's condition 72 polls the front end's screen object; with no
+    /// front end a level is already past the transition, so the core starts
+    /// true and the GUI clears it while its briefing screen is up.
+    pub transition_ended: bool,
     /// Music level the script asked for.
     pub music_level: u8,
     /// Seconds left when the script set a time limit.
@@ -328,6 +333,7 @@ impl Default for ScriptState {
             revealed: Vec::new(),
             flashed_buttons: Vec::new(),
             parties_spawned: Vec::new(),
+            transition_ended: true,
             music_level: 0,
             time_limit: None,
             messages_enabled: true,
@@ -888,13 +894,13 @@ impl World {
             59 => return self.script_state.creatures_dropped > 0,
             // A player creature was slapped.
             60 => return self.script_state.slaps > 0,
-            // GUI transition ends: the intro slides are over.
-            72 => {
-                if self.tick < 2 * TICKS_PER_SECOND as u64 {
-                    return false;
-                }
-                1
-            }
+            // GUI transition ends: the opening screen is gone. The native
+            // evaluator reads the front end's screen object — the briefing
+            // overlay's state words at `+0xdd8`, `+0xdfa` and `+0xe20` are
+            // zero and the screen id at `+0xda8` is not the in-level
+            // `0x12`. The core has no front end of its own, so the front end
+            // reports the same fact on `ScriptState`.
+            72 => u32::from(self.script_state.transition_ended),
             _ => return false,
         };
         compare(got, op, want)
@@ -1470,6 +1476,21 @@ mod tests {
         world.script_state.time_limit = Some(45);
         assert!(!world.script_holds(&node(7, CONDITION, 2, 0, [3, 16, 1, 0, 0, 0, 0, 0])));
         assert!(world.script_holds(&node(8, CONDITION, 2, 0, [5, 16, 1, 0, 30, 0, 0, 0])));
+    }
+
+    #[test]
+    fn condition_72_follows_the_front_end_transition() {
+        let mut world = world();
+        // `[=][0][0][0][1]`: the transition has ended.
+        let node = node(1, CONDITION, 72, 0, [3, 0, 0, 0, 1, 0, 0, 0]);
+        assert!(
+            world.script_holds(&node),
+            "a headless level is already past the transition"
+        );
+        world.script_state.transition_ended = false;
+        assert!(!world.script_holds(&node), "the briefing holds it back");
+        world.script_state.transition_ended = true;
+        assert!(world.script_holds(&node));
     }
 
     #[test]

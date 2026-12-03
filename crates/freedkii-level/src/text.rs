@@ -226,6 +226,16 @@ pub fn level_strings(maps: &Path, prefix: &str) -> Option<(StringsFile, StringsF
     }
 }
 
+/// Read `<prefix>_BRIEFING.str`, the level's opening briefing, from a text
+/// directory. The original shows this table on the screen that condition 72
+/// waits for.
+pub fn briefing_strings(maps: &Path, prefix: &str) -> Option<StringsFile> {
+    let dir = text_dir(maps)?;
+    let glyph_bytes = std::fs::read(dir.join("MBToUni.dat")).ok()?;
+    let glyphs = GlyphMap::parse(&glyph_bytes).ok()?;
+    load(&dir, &format!("{prefix}_BRIEFING"), &glyphs).map(|(_, file)| file)
+}
+
 fn u32_at(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([
         bytes[offset],

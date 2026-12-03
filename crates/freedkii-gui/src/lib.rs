@@ -90,7 +90,9 @@ pub struct GuiOptions {
 /// Open the native window, or write the screenshot requested in `options`.
 pub fn run(options: GuiOptions) -> Result<(), String> {
     if let Some(path) = options.screenshot.clone() {
-        let game = Game::new(&options);
+        let mut game = Game::new(&options);
+        // A screenshot shows the level, not the briefing that precedes it.
+        game.begin_level();
         let canvas = game.draw();
         let frame = Framebuffer {
             width: canvas.width as usize,
@@ -549,6 +551,27 @@ fn fit(text: &str, max: usize) -> String {
     out
 }
 
+/// Break `text` into lines of at most `width` characters on spaces.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        if line.is_empty() {
+            line.push_str(word);
+        } else if line.chars().count() + 1 + word.chars().count() <= width {
+            line.push(' ');
+            line.push_str(word);
+        } else {
+            lines.push(std::mem::take(&mut line));
+            line.push_str(word);
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
 fn shade(colour: [u8; 4], delta: i32) -> [u8; 4] {
     let clamp = |value: i32| value.clamp(0, 255) as u8;
     [
@@ -729,6 +752,8 @@ pub struct Game {
     last_cue: Option<Instant>,
     /// The retail map this level was loaded from, if any.
     pub original_map: Option<PathBuf>,
+    /// The authored briefing lines shown before the level starts.
+    briefing: Vec<String>,
     /// `Data/editor/maps`, so later levels, restarts and loads stay retail.
     maps: Option<PathBuf>,
     /// The line being spoken and when it stops being shown.
@@ -740,18 +765,28 @@ impl Game {
     pub fn new(options: &GuiOptions) -> Game {
         let loaded = options.maps.as_deref().and_then(|dir| {
             let level = freedkii_level::load(dir, options.level).ok()?;
+            let briefing = level
+                .briefing
+                .as_ref()
+                .map(|briefing| briefing.strings.clone())
+                .unwrap_or_default();
             let world = level
                 .to_world(options.level, options.seed, options.difficulty)
                 .ok()?;
-            Some((world, level.path))
+            Some((world, level.path, briefing))
         });
-        let (world, original_map): (World, Option<PathBuf>) = match loaded {
-            Some((world, path)) => (world, Some(path)),
-            None => (
-                World::start_with(options.seed, options.level, options.difficulty),
-                None,
-            ),
-        };
+        let (mut world, original_map, briefing): (World, Option<PathBuf>, Vec<String>) =
+            match loaded {
+                Some((world, path, briefing)) => (world, Some(path), briefing),
+                None => (
+                    World::start_with(options.seed, options.level, options.difficulty),
+                    None,
+                    Vec::new(),
+                ),
+            };
+        // The front end opens on the level briefing, so condition 72 waits
+        // until the player dismisses it.
+        world.script_state.transition_ended = false;
         let cam_x = world.heart_at.0 as f64;
         let cam_y = world.heart_at.1 as f64;
         let toast = original_map.as_ref().map(|path| {
@@ -790,6 +825,7 @@ impl Game {
             toast,
             last_cue: None,
             original_map,
+            briefing,
             maps: options.maps.clone(),
             subtitle: None,
         }
@@ -802,6 +838,27 @@ impl Game {
         loaded
             .to_world(level, self.world.seed, self.world.difficulty)
             .ok()
+    }
+
+    /// The authored briefing lines for a level, when the install ships them.
+    fn retail_briefing(&self, level: u32) -> Vec<String> {
+        self.maps
+            .as_deref()
+            .and_then(|dir| freedkii_level::load(dir, level).ok())
+            .and_then(|level| level.briefing)
+            .map(|briefing| briefing.strings)
+            .unwrap_or_default()
+    }
+
+    /// Whether the opening briefing is still on screen.
+    pub fn showing_briefing(&self) -> bool {
+        !self.world.script_state.transition_ended && self.world.outcome.is_none()
+    }
+
+    /// Close the opening briefing and let the level run.
+    pub fn begin_level(&mut self) {
+        self.world.script_state.transition_ended = true;
+        self.accumulator = 0.0;
     }
 
     /// Map width in tiles.
@@ -892,7 +949,7 @@ impl Game {
 
     /// Advance the simulation by `dt` seconds.
     pub fn update(&mut self, dt: f64) {
-        if self.paused || self.world.outcome.is_some() {
+        if self.paused || self.world.outcome.is_some() || self.showing_briefing() {
             self.collect_sound();
             return;
         }
@@ -1030,6 +1087,11 @@ impl Game {
             } else if restart_button(outcome).contains(x, y) {
                 self.restart();
             }
+            return;
+        }
+
+        if self.showing_briefing() {
+            self.begin_level();
             return;
         }
 
@@ -1461,6 +1523,8 @@ impl Game {
         self.world = self
             .retail_world(level)
             .unwrap_or_else(|| World::start_with(seed, level, difficulty));
+        self.briefing = self.retail_briefing(level);
+        self.world.script_state.transition_ended = false;
         self.accumulator = 0.0;
         self.paused = false;
         self.drag = None;
@@ -1486,6 +1550,8 @@ impl Game {
         match next {
             Some(next) => {
                 self.world = next;
+                self.briefing = self.retail_briefing(level);
+                self.world.script_state.transition_ended = false;
                 self.accumulator = 0.0;
                 self.paused = false;
                 self.drag = None;
@@ -1539,6 +1605,8 @@ impl Game {
                     world.reattach_script(script);
                 }
                 self.world = world;
+                // A loaded game skips the opening transition.
+                self.world.script_state.transition_ended = true;
                 self.accumulator = 0.0;
                 self.paused = false;
                 self.drag = None;
@@ -1554,6 +1622,10 @@ impl Game {
 
     /// React to a character key; returns whether it was consumed.
     pub fn key(&mut self, key: &str) -> bool {
+        if self.showing_briefing() {
+            self.begin_level();
+            return true;
+        }
         match key.to_ascii_lowercase().as_str() {
             "1" => self.mode = Mode::Creatures,
             "2" => self.mode = Mode::Rooms,
@@ -1642,7 +1714,9 @@ impl Game {
         self.draw_top(&mut canvas);
         self.draw_bar(&mut canvas);
         self.draw_subtitle(&mut canvas);
-        if let Some(outcome) = self.world.outcome {
+        if self.showing_briefing() {
+            self.draw_briefing(&mut canvas);
+        } else if let Some(outcome) = self.world.outcome {
             self.draw_overlay(&mut canvas, outcome);
         }
         canvas
@@ -2655,6 +2729,60 @@ impl Game {
         canvas.text(cx - 3, cy - 52, "N", 1, GOLD);
     }
 
+    /// The opening briefing: the shipped `<LEVEL>_BRIEFING.str` table over a
+    /// dark panel, held until the player clicks or presses a key.
+    fn draw_briefing(&self, canvas: &mut Canvas) {
+        canvas.rect(0, VIEW_Y, VIEW_W, VIEW_H, [9, 7, 6, 255]);
+        canvas.rect(300, 92, 680, 424, PANEL);
+        canvas.frame_rect(300, 92, 680, 424, 2, GOLD_DARK);
+        canvas.frame_rect(306, 98, 668, 412, 1, PANEL_LIGHT);
+        // The shipped table starts with the level's title and realm, then
+        // its objectives; a level without one falls back to the canned name.
+        let title = self
+            .briefing
+            .first()
+            .map(|title| title.to_ascii_uppercase())
+            .unwrap_or_else(|| "LEVEL BRIEFING".to_string());
+        canvas.text_centred(VIEW_CX, 112, &title, 2, GOLD);
+        let realm = self
+            .briefing
+            .get(1)
+            .map(|realm| realm.to_ascii_uppercase())
+            .unwrap_or_else(|| self.world.level_name().to_ascii_uppercase());
+        canvas.text_centred(
+            VIEW_CX,
+            146,
+            &format!("LEVEL {} - {}", self.world.level + 1, realm),
+            1,
+            PARCHMENT,
+        );
+        canvas.hline(340, 960, 164, GOLD_DARK);
+
+        let mut y = 176;
+        let mut lines = 0;
+        for line in self.briefing.iter().skip(2) {
+            for wrapped in wrap(line, 78) {
+                if lines == 18 {
+                    break;
+                }
+                canvas.text_centred(VIEW_CX, y, &fit(&wrapped, 78), 1, PARCHMENT);
+                y += 12;
+                lines += 1;
+            }
+        }
+        if lines == 0 {
+            canvas.text_centred(
+                VIEW_CX,
+                y,
+                &fit("No briefing text was found in the install.", 78),
+                1,
+                DIM,
+            );
+        }
+
+        canvas.text_centred(VIEW_CX, 484, "CLICK OR PRESS A KEY TO BEGIN", 1, GOLD);
+    }
+
     fn draw_overlay(&self, canvas: &mut Canvas, outcome: Outcome) {
         canvas.rect(0, VIEW_Y, VIEW_W, VIEW_H, [9, 7, 6, 255]);
         canvas.rect(340, 128, 600, 340, PANEL);
@@ -3516,15 +3644,46 @@ impl ApplicationHandler for App {
 mod tests {
     use super::*;
 
-    fn game() -> Game {
-        Game::new(&GuiOptions {
+    fn options() -> GuiOptions {
+        GuiOptions {
             seed: 3,
             level: 0,
             difficulty: Difficulty::Normal,
             sound: false,
             screenshot: None,
             maps: None,
-        })
+        }
+    }
+
+    fn game() -> Game {
+        let mut game = Game::new(&options());
+        game.begin_level();
+        game
+    }
+
+    #[test]
+    fn the_opening_briefing_holds_the_level_until_dismissed() {
+        let mut game = Game::new(&options());
+        assert!(game.showing_briefing());
+        let tick = game.world.tick;
+        game.update(0.5);
+        assert_eq!(game.world.tick, tick, "the level waits behind the briefing");
+        assert!(
+            !game.world.script_state.transition_ended,
+            "condition 72 waits for the front end"
+        );
+        let frame = game.draw();
+        let pixel = |x: i32, y: i32| frame.pixels[(y * LOGICAL_W + x) as usize];
+        assert_eq!(
+            pixel(10, VIEW_Y + VIEW_H / 2),
+            [9, 7, 6, 255],
+            "the briefing covers the dungeon view"
+        );
+        assert!(game.key("h"), "a key dismisses the briefing");
+        assert!(!game.showing_briefing());
+        assert!(game.world.script_state.transition_ended);
+        game.update(0.5);
+        assert!(game.world.tick > tick, "the level runs after it");
     }
 
     #[test]

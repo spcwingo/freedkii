@@ -553,7 +553,7 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 69 `AP Tag All Of` | 5 | not modelled |
 | 70 `Possessed Creature Enters` | 6 | not modelled |
 | 71 `Player Slaps` | 2 | modelled |
-| 72 `GUI Transition Ends` | 137 | two-second stand-in |
+| 72 `GUI Transition Ends` | 137 | front-end briefing screen |
 | 73 `Player Creatures Grouped` | 1 | not modelled |
 
 Every use of 3, 4, 5, 6, 8, 16, 29, 47, 58..60 and 65 leaves its parameters
@@ -579,7 +579,7 @@ and survivor counts are the original's, but the core treats a converted member
 as gone), condition 68 built twice for one
 kind (the core has no room identity, so two libraries report one `+1`
 between them, and it cannot see furniture that failed to place or a tile
-held by a creature), the exact timing of 72, and the per-event identity of
+held by a creature), and the per-event identity of
 the bare hooks. Tagging (62 and 69) is the one to
 chase first: level 1 polls `AP 3 Tag Part Of` to write its "tagged" flag, so
 the original's tag input drives level scripts, not just the editor.

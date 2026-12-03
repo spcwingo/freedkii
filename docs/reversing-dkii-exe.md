@@ -98,6 +98,17 @@ the recovered structures belong.
   action point per level state and calls it the objective's — the missing half
   of conditions 62/69. What is still unproven is that those two conditions read
   it: that needs the condition switch itself, not a field name.
+* **Condition 72 `GUI Transition Ends`.** The condition polls the front
+  end's screen object rather than the level: its three state words at
+  `+0xdd8`, `+0xdfa` and `+0xe20` are zero and the screen id at `+0xda8` is
+  not `0x12`, the in-level screen. The front end's last transition is the
+  level briefing, whose text is the install's
+  `Data/Text/Default/<LEVEL>_BRIEFING.str` table (the same `BFST` format as
+  `<LEVEL>.str`). FreeDKII shows that table on a briefing panel before the
+  level runs and reports the condition from `ScriptState::transition_ended`;
+  a headless run has no front end and is already past it. The original pages
+  its briefing table, while the core draws one page, so only the screen's
+  timing is approximate, not the condition.
 * **Condition 68 `Player Room Furniture`.** `FUN_004bdbb0` case `0x44` walks
   the local player's room list (`Level+0x36`, each room linking to the next at
   `room+8`), keeps the rooms whose kind byte at `room+0x18` matches

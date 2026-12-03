@@ -58,6 +58,57 @@ fn every_shipped_terrain_map_parses() {
 }
 
 #[test]
+fn campaign_briefings_decode_the_authored_titles() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    for level in 0..20u32 {
+        let loaded = load(&dir, level).unwrap_or_else(|e| panic!("level {}: {e}", level + 1));
+        let briefing = loaded
+            .briefing
+            .unwrap_or_else(|| panic!("level {} has no LEVELn_BRIEFING.str", level + 1));
+        // The table opens with the level title and the realm it sits in.
+        let title = briefing
+            .strings
+            .first()
+            .map(|line| line.trim())
+            .unwrap_or("");
+        let realm = briefing
+            .strings
+            .get(1)
+            .map(|line| line.trim())
+            .unwrap_or("");
+        assert!(
+            !title.is_empty(),
+            "level {} has no briefing title",
+            level + 1
+        );
+        assert!(
+            !realm.is_empty(),
+            "level {} has no briefing realm",
+            level + 1
+        );
+    }
+    let first = load(&dir, 0)
+        .expect("level 1")
+        .briefing
+        .expect("LEVEL1_BRIEFING.str");
+    assert_eq!(first.get(0), Some("Warcry"));
+    assert_eq!(first.get(1), Some("Smilesville"));
+    assert!(
+        first.get(2).map(|line| line.contains("Lord Antonius")) == Some(true),
+        "level 1's first objective is the authored one: {:?}",
+        first.get(2)
+    );
+    let last = load(&dir, 19)
+        .expect("level 20")
+        .briefing
+        .expect("LEVEL20_BRIEFING.str");
+    assert_eq!(last.get(0), Some("Regicide"));
+}
+
+#[test]
 fn every_campaign_level_loads_with_a_reachable_heart() {
     let Some(dir) = maps_dir() else {
         eprintln!("skipping: set DK2_DATA to the Data directory");
