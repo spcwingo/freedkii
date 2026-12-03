@@ -547,7 +547,7 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 58 `Player Creature Picked Up` | 1 | modelled |
 | 60 `Player Creature Slapped` | 1 | modelled |
 | 62 `AP Tag Part Of` | 32 | not modelled |
-| 64 `Party Members Incapacitated` | 35 | capture total |
+| 64 `Party Members Incapacitated` | 35 | killed plus captured |
 | 65 `Creature Picked Up` | 1 | modelled |
 | 68 `Player Room Furniture` | 5 | furniture objects, tiles stand in |
 | 69 `AP Tag All Of` | 5 | not modelled |
@@ -571,8 +571,10 @@ all of them, including the room case of `Make` and the level-score case of
 `Flag`.
 
 What a 1:1 replacement still has to close: 10, 12, 13, 62, 69, 70 and 73,
-the party conditions 44 and 64 (the original counts the party's live slots
-minus survivors, the core counts event totals), condition 68 above one
+the party conditions 44 and 64 (the original compares the party's authored
+roster with the members still present, so the value is nonzero before the
+party spawns; the core counts the fates it saw for the heroes it spawned,
+and 44 leaves captured members to 64), condition 68 above one
 furniture object (the core counts room tiles, so a one-tile Workshop or
 Casino can disagree and higher values lose the `+1` and the alternate-tile
 rule), the exact timing of 72, and the per-event identity of the bare hooks. Tagging (62 and 69) is the one to

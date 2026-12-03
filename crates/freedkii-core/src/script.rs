@@ -362,6 +362,11 @@ impl ScriptState {
         count_party(&self.party_captures, party)
     }
 
+    /// Members of one party no longer in play, killed or captured.
+    pub fn party_casualties(&self, party: u8) -> u32 {
+        self.party_kills(party) + self.party_captures(party)
+    }
+
     /// How often a 1-based `KeeperSpells.kwd` record has been cast.
     pub fn keeper_spell_casts(&self, record: u8) -> u32 {
         self.keeper_spells_cast.get(&record).copied().unwrap_or(0)
@@ -856,9 +861,14 @@ impl World {
                         .unwrap_or(0)
                 }
             }
-            // A party member is down: the original counts captured members as
-            // incapacitated, the only way this simulation takes one alive.
-            64 => self.script_state.party_captures(node.param_u8(1)),
+            // Party members incapacitated. `FUN_004bdbb0` case `0x40` starts
+            // from the party's authored roster (sixteen slots at
+            // `Level + party*0x82 + 0xc35`, a slot counting when its first
+            // byte is nonzero) and subtracts the members still present, so a
+            // member counts once it is down, killed or captured. The core has
+            // no corpse or prisoner things to subtract, so it counts the two
+            // fates it observed.
+            64 => self.script_state.party_casualties(node.param_u8(1)),
             // A possessed creature entered.
             70 => 0,
             // The player's slap count. The human Keeper is player 3 in
@@ -1669,6 +1679,9 @@ mod tests {
         script.add(node(2, CONDITION, 44, 0, [5, 2, 0, 0, 1, 0, 0, 0]));
         script.add(node(3, CONDITION, 45, 0, [5, 1, 0, 0, 1, 0, 0, 0]));
         script.add(node(4, CONDITION, 43, 0, [5, 0, 0, 0, 1, 0, 0, 0]));
+        // Party 1 has two members down; party 2 has none.
+        script.add(node(5, CONDITION, 64, 0, [5, 1, 0, 0, 2, 0, 0, 0]));
+        script.add(node(6, CONDITION, 64, 0, [5, 2, 0, 0, 1, 0, 0, 0]));
         script.finish();
         world.install_script(script);
 
@@ -1680,9 +1693,19 @@ mod tests {
             !world.script_holds(&installed(&world, 4)),
             "a kill is not a spawned party"
         );
+        assert!(
+            !world.script_holds(&installed(&world, 5)),
+            "one killed member is not two located"
+        );
+        assert!(!world.script_holds(&installed(&world, 6)));
 
         world.script_state.party_captures.insert(1, 1);
         assert!(world.script_holds(&installed(&world, 3)));
+        assert!(
+            world.script_holds(&installed(&world, 5)),
+            "a captured member is down as well as a killed one"
+        );
+        assert!(!world.script_holds(&installed(&world, 6)));
         world.script_state.parties_spawned.push(1);
         assert!(world.script_holds(&installed(&world, 4)));
     }

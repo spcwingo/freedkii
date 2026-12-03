@@ -121,6 +121,23 @@ the recovered structures belong.
   alternate tiles (`(x + y + room+0x7d) & 1 == 0`), the Graveyard skipping a
   tile that already holds a type-`'K'` thing, and the Portal, Heart and both
   bridges never wanting any.
+* **Party conditions 44, 45 and 64.** `FUN_004bdbb0` cases `0x2c`, `0x2d` and
+  `0x40` start from the same roster: sixteen 8-byte slots at
+  `Level + party*0x82 + 0xc35`, a slot counting when its first byte is nonzero,
+  and subtract what is still present. Case `0x2c` (44 `Party Members Killed`)
+  subtracts every thing in the level's thing list (`Level+2`, next at
+  `thing+8`) whose party byte at `thing+0x416` matches. Case `0x2d` (45
+  `Party Members Captured`) subtracts that party's things in the list at
+  `[Level+0x84]+6` (next at `thing+0x10`). Case `0x40` (64 `Party Members
+  Incapacitated`) subtracts both lists, skipping a thing whose word at
+  `thing+0x28` equals `DAT_006dd5d4` and every thing with bit `0x200000` of
+  `thing+0x3e5` set. All three take the party id from `params[1]`; the shipped
+  levels pass `0` alongside real ids, so nothing special-cases it in the
+  switch. The roster is the level's sixteen-member hero-party thing (Things
+  record 201), so a party reports its missing members even before its spawn
+  action runs. Which list holds corpses, prisoners and held creatures is still
+  unidentified, so the core counts the fates it observed — killed for 44,
+  killed or captured for 64 — instead of subtracting present things.
 * **The import table** (12 DLLs, 229 imports): `weanetr.dll` (a sealed
   `MLDPlay` DirectPlay wrapper), `KERNEL32`, `USER32`, `ADVAPI32`, `ole32`,
   `DDRAW`, `WINMM`, `QMIXER` (FMOD's mixer), `WSOCK32` (ordinals only),
