@@ -115,12 +115,6 @@ impl ScriptNode {
     pub fn value(&self) -> u32 {
         self.param_u32(4)
     }
-
-    /// A player-owned creature placed by `CREATE_HERO_PARTY`.
-    #[allow(dead_code)]
-    fn hero_kind(&self) -> Option<HeroKind> {
-        None
-    }
 }
 
 /// A hero party member stored in `Things.kld` and spawned by a trigger.
@@ -693,10 +687,10 @@ impl World {
                 want,
             )),
             // AP Claim Part Of and AP Slab Types are one routine in the
-            // original: the point's tiles that are room slabs, optionally of
-            // one kind (`params[2]`) and owner (`params[1]`).
+            // original: tiles of one terrain (`params[2]`, a `Terrain.kwd`
+            // code) owned by one player (`params[1]`), both optional.
             40 | 42 => Some(compare(
-                self.slabs_in_rect(rect, node.param_u8(1), node.param_u8(2)),
+                self.terrain_in_rect(rect, node.param_u8(1), node.param_u8(2)),
                 op,
                 want,
             )),
@@ -706,7 +700,7 @@ impl World {
             41 => {
                 let area = (rect.0 .0 - rect.1 .0).abs().saturating_add(1) as u32
                     * (rect.0 .1 - rect.1 .1).abs().saturating_add(1) as u32;
-                Some(self.slabs_in_rect(rect, node.param_u8(1), node.param_u8(2)) == area)
+                Some(self.terrain_in_rect(rect, node.param_u8(1), node.param_u8(2)) == area)
             }
             // AP Tag Part Of: how many of the point's tiles the player has
             // tagged for the imps.
@@ -764,31 +758,41 @@ impl World {
             .count() as u32
     }
 
-    fn slabs_in_rect(&self, rect: ((i32, i32), (i32, i32)), player: u8, kind: u8) -> u32 {
-        if player != 0 && player != self.human_player() {
-            return 0;
-        }
-        let kind = if kind == 0 {
-            None
-        } else {
-            match RoomKind::from_kwd_index(kind as u32) {
-                Some(kind) => Some(kind),
-                None => return 0,
-            }
-        };
+    /// The point's tiles of one terrain owned by one player, as the
+    /// original's `FUN_004a7350` counts them.
+    ///
+    /// Byte 1 is the owner (0 = any) and byte 2 the `Terrain.kwd` code (0 =
+    /// any). With both zero the routine returns the point's area outright,
+    /// which is what makes Claim All Of pass on a point that names neither.
+    /// With an owner it requires an owned tile, and with a terrain it compares
+    /// the tile's code.
+    fn terrain_in_rect(&self, rect: ((i32, i32), (i32, i32)), player: u8, terrain: u8) -> u32 {
         let (x0, x1) = (rect.0 .0.min(rect.1 .0), rect.0 .0.max(rect.1 .0));
         let (y0, y1) = (rect.0 .1.min(rect.1 .1), rect.0 .1.max(rect.1 .1));
-        let mut slabs = 0;
+        let area = (x1 - x0 + 1) as u32 * (y1 - y0 + 1) as u32;
+        if player == 0 && terrain == 0 {
+            return area;
+        }
+        if player != 0 && player != self.human_player() {
+            // Only the human Keeper owns tiles in the core.
+            return 0;
+        }
+        let mut tiles = 0;
         for y in y0..=y1 {
             for x in x0..=x1 {
-                if let Some(room) = self.grid.get(x, y).and_then(|tile| tile.room()) {
-                    if kind.map(|kind| kind == room).unwrap_or(true) {
-                        slabs += 1;
-                    }
+                let Some(tile) = self.grid.get(x, y) else {
+                    continue;
+                };
+                if terrain != 0 && tile.terrain_code() != terrain {
+                    continue;
                 }
+                if player != 0 && !tile.claimed_by_keeper() {
+                    continue;
+                }
+                tiles += 1;
             }
         }
-        slabs
+        tiles
     }
 
     fn tagged_in_rect(&self, rect: ((i32, i32), (i32, i32))) -> u32 {
@@ -2156,26 +2160,80 @@ mod tests {
         world.grid.set(6, 6, crate::Tile::Workshop);
         world.grid.set(7, 6, crate::Tile::Workshop);
         // AP Claim All Of: "less than 99" is never read; both tiles of the
-        // point are claimed, so the condition holds.
+        // point are Workshop slabs, so the condition holds.
         world.install_script(action_point_script(41, [0, 0, 0, 0, 99, 0, 0, 0]));
         world.run_script();
         assert_eq!(world.grid.get(7, 20), Some(crate::Tile::Rock));
     }
 
     #[test]
-    fn claim_part_counts_room_slabs_of_one_kind() {
+    fn claim_part_counts_the_keepers_claimed_tiles() {
+        let mut first = world();
+        first.grid.set(7, 20, crate::Tile::Floor);
+        first.grid.set(6, 6, crate::Tile::Floor);
+        first.grid.set(7, 6, crate::Tile::Rock);
+        // AP Claim Part Of: one of the point's two tiles is the player's.
+        first.install_script(action_point_script(40, [3, 3, 0, 0, 1, 0, 0, 0]));
+        first.run_script();
+        assert_eq!(first.grid.get(7, 20), Some(crate::Tile::Rock));
+        // Another Keeper owns nothing in the core.
+        let mut other = world();
+        other.grid.set(7, 20, crate::Tile::Floor);
+        other.grid.set(6, 6, crate::Tile::Floor);
+        other.grid.set(7, 6, crate::Tile::Floor);
+        other.install_script(action_point_script(40, [3, 2, 0, 0, 1, 0, 0, 0]));
+        other.run_script();
+        assert_eq!(other.grid.get(7, 20), Some(crate::Tile::Floor));
+    }
+
+    #[test]
+    fn claim_all_needs_every_tile_of_the_point() {
         let mut world = world();
         world.grid.set(7, 20, crate::Tile::Floor);
-        world.grid.set(6, 6, crate::Tile::Workshop);
-        world.grid.set(7, 6, crate::Tile::Workshop);
-        // AP Claim Part Of: one Workshop tile asked for, two claimed.
-        world.install_script(action_point_script(40, [3, 0, 10, 0, 1, 0, 0, 0]));
+        world.grid.set(6, 6, crate::Tile::Floor);
+        world.grid.set(7, 6, crate::Tile::Rock);
+        // The record's comparison and value are never read: the original
+        // fixes the test to the point's own area.
+        world.install_script(action_point_script(41, [0, 3, 0, 0, 99, 0, 0, 0]));
         world.run_script();
-        assert_eq!(world.grid.get(7, 20), Some(crate::Tile::Floor));
-        // Ask for two and it holds.
-        world.install_script(action_point_script(40, [3, 0, 10, 0, 2, 0, 0, 0]));
+        assert_eq!(
+            world.grid.get(7, 20),
+            Some(crate::Tile::Floor),
+            "one tile is still unclaimed"
+        );
+        world.grid.set(7, 6, crate::Tile::Floor);
         world.run_script();
         assert_eq!(world.grid.get(7, 20), Some(crate::Tile::Rock));
+    }
+
+    #[test]
+    fn slab_types_count_one_terrain_in_the_point() {
+        let mut first = world();
+        first.grid.set(7, 20, crate::Tile::Floor);
+        first.grid.set(6, 6, crate::Tile::Gold);
+        first.grid.set(7, 6, crate::Tile::Floor);
+        // Terrain 6 is Gold: exactly one gold tile in the point.
+        first.install_script(action_point_script(42, [3, 0, 6, 0, 1, 0, 0, 0]));
+        first.run_script();
+        assert_eq!(first.grid.get(7, 20), Some(crate::Tile::Rock));
+        // Claimed path is terrain 8: one floor tile, not both.
+        let mut other = world();
+        other.grid.set(7, 20, crate::Tile::Floor);
+        other.grid.set(6, 6, crate::Tile::Gold);
+        other.grid.set(7, 6, crate::Tile::Floor);
+        other.install_script(action_point_script(42, [3, 0, 8, 0, 2, 0, 0, 0]));
+        other.run_script();
+        assert_eq!(other.grid.get(7, 20), Some(crate::Tile::Floor));
+        // The owner filter needs the tile to be the player's: the one floor
+        // tile is, the gold seam is not, so "one claimed-path tile of mine"
+        // holds.
+        let mut third = world();
+        third.grid.set(7, 20, crate::Tile::Floor);
+        third.grid.set(6, 6, crate::Tile::Gold);
+        third.grid.set(7, 6, crate::Tile::Floor);
+        third.install_script(action_point_script(42, [3, 3, 8, 0, 1, 0, 0, 0]));
+        third.run_script();
+        assert_eq!(third.grid.get(7, 20), Some(crate::Tile::Rock));
     }
 
     #[test]

@@ -180,6 +180,53 @@ impl Tile {
         !matches!(self, Tile::Rock | Tile::Door)
     }
 
+    /// The shipped `Terrain.kwd` code (its record index plus one) this tile
+    /// stands for.
+    ///
+    /// [`tile_for`] is not one-to-one: every rock variant (Impenetrable Rock,
+    /// Reinforced Wall, Edge of Map, the vaults, the scan) is [`Tile::Rock`]
+    /// and every earth variant (Dirt Path, Water, Hero Lair) is
+    /// [`Tile::Dirt`], so those tiles report the first code of their group.
+    /// The action point conditions that name a terrain compare this code.
+    pub fn terrain_code(self) -> u8 {
+        match self {
+            Tile::Rock => 2,
+            Tile::Dirt => 3,
+            Tile::Gold => 6,
+            Tile::Gems => 7,
+            Tile::Floor | Tile::Door => 8,
+            Tile::Treasury => 10,
+            Tile::Lair => 11,
+            Tile::Portal | Tile::ClaimedPortal => 12,
+            Tile::Hatchery => 13,
+            Tile::Heart => 14,
+            Tile::Library => 15,
+            Tile::TrainingRoom => 16,
+            Tile::GuardRoom => 18,
+            Tile::Workshop => 19,
+            Tile::Prison => 20,
+            Tile::TortureChamber => 21,
+            Tile::Temple => 22,
+            Tile::Graveyard => 23,
+            Tile::Casino => 24,
+            Tile::CombatPit => 25,
+            Tile::HeroGate => 28,
+        }
+    }
+
+    /// Whether the human Keeper owns this tile: the ground its imps have
+    /// claimed and the rooms it has built.
+    ///
+    /// The original stores an owner id on the tile; FreeDKII has one Keeper,
+    /// so ownership is all-or-nothing and the AI keepers own nothing.
+    pub fn claimed_by_keeper(self) -> bool {
+        self.room().is_some()
+            || matches!(
+                self,
+                Tile::Floor | Tile::Door | Tile::Heart | Tile::ClaimedPortal
+            )
+    }
+
     /// The room this tile belongs to, if any.
     pub fn room(self) -> Option<RoomKind> {
         match self {

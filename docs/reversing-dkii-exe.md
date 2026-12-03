@@ -330,12 +330,17 @@ The evaluator reads the point's rectangle from `in_ECX`, as `u16`s at
   (Keeper creatures); the owner is `thing+0x2a + 0x1000` against the player
   byte; creature kind 0 means any. Compared with the operator and value.
 - 40 `AP Claim Part Of` and 42 `AP Slab Types` are one routine
-  (`FUN_004a7350(player, slab kind)`): the point's tiles whose room/slab byte
-  equals `params[2]` (0 = any), filtered by owner; with both zero every tile
-  of the point counts. Compared with the operator and value.
+  (`FUN_004a7350(player, terrain)`): `params[1]` is the owner (0 = any) and
+  `params[2]` the tile's `Terrain.kwd` code (0 = any). With both zero the
+  routine returns the point's area outright. With an owner it requires the
+  tile's terrain definition to carry the claimable flag (`bit 4` at
+  `terrainDef+0x17b`) and the tile's slab word (`u16` at `tile+8`, low 12
+  bits) to equal the player record's field at `+4`; with a terrain it compares
+  the byte at `tile+10`, which is the terrain code. Both filters are
+  `AND`ed. Compared with the operator and value.
 - 41 `AP Claim All Of`: the same count against the point's own area, with the
   comparison hard-coded to `==`; the record's operator and value are never
-  read.
+  read, which is also why a point naming neither owner nor terrain passes.
 - 62 `AP Tag Part Of` (`FUN_004a74d0`, byte 1 unused): the point's tiles whose
   task list (`FUN_004fcd00`, task types 1 and 2) contains them. Compared with
   the operator and value.
@@ -357,16 +362,24 @@ of the 181 condition-39 records (59/77 of 40, 43/53 of 41, 77/87 of 42) are
 inside action point chains; the rest are in global chains, where the original
 has no case and returns false; 62, 69 and 70 occur only inside action point
 chains. Level 1 exercises the semantics directly: AP 20 is 15 tiles with a
-`<15` tag count, a claim-all and Lair/Portal slab checks, AP 21 is 9 tiles
-with a `<9` tag count, and its single-tile points pair `==1` and `==0`.
+`<15` tag count, a claim-all (which passes only once every one of the 15
+tiles is the player's) and terrain checks on Rock 2, Reinforced Wall 9 and
+Hatchery 13; AP 21 is its 9-tile neighbour with the same claim-all and `<9`
+tag pair. The 42 records also fix the encoding: `params[2]` is the
+`Terrain.kwd` code the point's tiles carry at `tile+10`, with 26 (Stone
+Bridge), 22 (Graveyard) and 21 (Temple) among the campaign's values, and
+`params[1]` is the owner matched against the slab word.
 
 ## Still open
 
-Condition 39's good-creature kind byte names a hero party, not a creature
-kind: the shipped records pair category 6 with kind 74 in
-`Secret1Triggers.kld` (nodes 2, 4 and 5, all `== 1`), and the executable reads
-the party from a hero field at `thing+0x12b` that the core does not keep, so
-those three records count zero instead of a party. Condition 42 with slab kind
-3 asks for portal slabs, which the core does not build because a portal is
-terrain; those records therefore count zero. Everything else in the action
-point walk is implemented and tested against the shipped level 1.
+Condition 39's good-creature kind byte is compared with the good creature's
+species byte at `thing+0x12b`, so category-6 records name a creature id, not a
+party: `Secret1Triggers.kld` pairs category 6 with kind 74 (nodes 2 and 4),
+which no shipped `Creatures.kwd` record uses, so the original also counts zero
+for it. The core keeps the hero's `HeroKind`, so a record naming a real hero
+species would count it while an id the core folds into a kind (Rogue → Thief)
+would over-count; no shipped record does. Conditions 40..42 cannot see the
+terrain variants the core folds together (Reinforced Wall 9 becomes Rock, the
+bridges 17/26 become Floor), and ownership exists only for the human Keeper.
+Everything else in the action point walk is implemented and tested against the
+shipped level 1.

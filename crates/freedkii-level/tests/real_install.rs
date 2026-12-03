@@ -423,6 +423,41 @@ fn action_points_run_their_own_trigger_chains() {
             "action point {id}'s chain is part of its own walk"
         );
     }
+    // AP 20 is the tutorial's cave: tag less than all 15 tiles, then require
+    // all 15 to be the Keeper's, while watching for a Hatchery on them.
+    let mut chain = Vec::new();
+    let mut stack = vec![script.action_point_triggers[&20]];
+    while let Some(id) = stack.pop() {
+        let Some(node) = script.get(id) else { break };
+        if chain.contains(&id) {
+            continue;
+        }
+        chain.push(id);
+        stack.extend([node.next, node.child].into_iter().filter(|id| *id != 0));
+    }
+    let kinds: Vec<(u8, [u8; 8])> = chain
+        .iter()
+        .filter_map(|id| script.get(*id))
+        .map(|node| (node.kind, node.params))
+        .collect();
+    assert!(
+        kinds
+            .iter()
+            .any(|(kind, params)| *kind == 41 && params[1] == 3),
+        "AP 20 requires its 15 tiles for player 3: {kinds:?}"
+    );
+    assert!(
+        kinds
+            .iter()
+            .any(|(kind, params)| *kind == 42 && params[1] == 3 && params[2] == 13),
+        "AP 20 watches for a Hatchery (terrain 13): {kinds:?}"
+    );
+    assert!(
+        kinds
+            .iter()
+            .any(|(kind, params)| *kind == 62 && params[1] == 3),
+        "AP 20 counts its own tagged tiles: {kinds:?}"
+    );
 }
 
 #[test]

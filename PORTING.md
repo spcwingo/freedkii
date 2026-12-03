@@ -535,9 +535,9 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 34 `Level Time` | 278 | seconds |
 | 36 `Creature Health` | 40 | worst percentage |
 | 39 `AP Creature Count` | 181 | action point walk: owner, kind, category |
-| 40 `AP Claim Part Of` | 77 | action point walk: slab count |
-| 41 `AP Claim All Of` | 53 | action point walk: slabs == area |
-| 42 `AP Slab Types` | 87 | same routine as 40 |
+| 40 `AP Claim Part Of` | 77 | action point walk: owned tiles |
+| 41 `AP Claim All Of` | 53 | action point walk: owned == area |
+| 42 `AP Slab Types` | 87 | same routine as 40, by terrain code |
 | 44 `Party Members Killed` | 13 | event total |
 | 46 `Level Pay Day` | 1 | periodic tick |
 | 47 `Player Killed` | 72 | defeat |
@@ -659,14 +659,19 @@ payload `+20` as the trigger id and gives every point its own walk in
 because the original's level evaluators have no case for any of the seven
 kinds and would otherwise run their actions twice.
 
-Level 1 pins it: AP 20 is a 15-tile cave that tags `<15`, claims all of
-itself and checks Lair/Portal slabs, and AP 21 is its 9-tile neighbour that
-tags `<9`. Every one of the 972 shipped action points names an existing node.
-Condition 39's good-creature byte names a hero party (`Secret1Triggers.kld`
-uses 74 with category 6) that the executable reads from `thing+0x12b`; the
-core keeps no party on a hero, so those three records count zero for now.
-Condition 42 with slab kind 3 asks for portal slabs, which a portal does not
-have in the core because it is terrain, not a room.
+Level 1 pins it: AP 20 is the 15-tile cave the tutorial digs and claims — it
+passes Claim All Of only when every tile is the player's, counts its own
+tagged tiles (`<15`), and compares the terrains it names (Rock 2, Reinforced
+Wall 9, Hatchery 13); AP 21 is its 9-tile neighbour with the same `claim all`
+and `tag <9` pair. Every one of the 972 shipped action points names an
+existing node. Condition 39's good-creature byte names a hero creature id
+(`Secret1Triggers.kld` uses 74 with category 6, which matches no shipped
+creature); the core counts heroes by their kind, so those two records count
+zero, as the original does for an id that cannot exist. The remaining gap in
+42 is that the core collapses several terrains into one tile (all rock
+variants report Rock 2, all earth variants Dirt Path 3), so a check on one of
+the collapsed codes — Reinforced Wall 9, Stone Bridge 26 — counts only the
+group's first code, and ownership is all-or-nothing for the human Keeper.
 
 ## Recovered: room furniture counts the room's furniture objects
 
