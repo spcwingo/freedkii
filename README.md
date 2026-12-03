@@ -264,7 +264,10 @@ terrain layer: rock and impenetrable rock, dirt paths, gold and gem seams,
 claimed paths, every room, the 5x5 dungeon heart, 3x3 portals, hero gates and
 the map edge. Level sizes are the real ones — 30x38 for the first realm up to
 121x66 and 120x103 later. The window draws the real layout, and the HUD says
-`Original map level1Map: 30x38.` when it is in use.
+`Original map level1Map: 30x38.` when it is in use. Heroes keep the gold the
+author gave them: it is added to their bounty, so a slain hero's purse is
+collected — the manual's Hero Bounty, 12190 gold across the first maps'
+good-creature and hero-party records.
 
 ```sh
 freedkii gui --level 3                       # found automatically
@@ -386,7 +389,7 @@ approximate.
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |
 | Creature health / damage / pay from those tables | **working** — offsets 0x0F0C, 0x0F14, 0x0F1C, verified |
 | Room costs and Keeper spell mana costs from those tables | **working** — `Rooms.kwd` 0x0378, `KeeperSpells.kwd` 0x011C |
-| `.kld` `Things` and `Players` layers | **working** — placed creatures, hero parties, loose gold piles and trap/door crates an imp hauls in, traps, doors, starting gold and mana for all 20 levels |
+| `.kld` `Things` and `Players` layers | **working** — placed creatures, hero parties with their authored purses, loose gold piles and trap/door crates an imp hauls in, traps, doors, starting gold and mana for all 20 levels |
 | `.kld` `Variables` layer and `GlobalVariables.kwd` | **working** — every shipped scalar, pool, availability, research, sacrifice, stat and alliance record; mana ceiling and pay period now drive the game |
 | `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature attacked/killed/captured/dropped events, Keeper spell casts, GUI palette presses, objectives, speeches, hero parties, creature orders, room availability, portals, terrain, time limits, win/lose |
 | `Data/Text` string tables | **working** — `BFST` tables decoded through the shipped `MBToUni.dat` glyph map; level objectives and speech subtitles are the original English |

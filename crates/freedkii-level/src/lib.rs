@@ -728,6 +728,7 @@ impl LoadedLevel {
                     at: good.creature.at,
                     health_percent: good.creature.health.clamp(1, 100) as u32,
                     boss: is_lord(good.creature.creature_id),
+                    gold: good.creature.gold as u32,
                 });
             }
             // Doors and traps carry the record id the editor writes, which is
@@ -837,6 +838,7 @@ impl LoadedLevel {
                                     health_percent: member.health.clamp(1, 100) as u32,
                                     at: member.at,
                                     boss: is_lord(member.creature_id),
+                                    gold: member.gold as u32,
                                 })
                             })
                             .collect();

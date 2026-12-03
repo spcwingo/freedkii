@@ -352,6 +352,16 @@ barricade, 37 hero portcullis) and 573 traps: 57 gas, 34 boulder, 319
 sentry, 14 alarm, 1 fireburst, 33 lightning, 40 spike, 37 freeze, 25 fear,
 9 trigger and 4 guard post records.
 
+A hero's record also carries the author's gold. The manual's *Hero Bounty*
+(section 7.6.1.4) says "certain enemy creatures and heroes carry far more
+cash on them", so that purse is added to the kind's own bounty and collected
+when the hero falls: 4393 gold on the first maps' 79 good-creature records and
+7797 on their 187 hero-party members, 12190 in all once the party rosters are
+folded into the placed heroes. A hero party is spawned by its trigger with
+the same purse, so a party that arrives mid-level still brings it. The 51 authored Keeper-creature records with gold are decoded but
+left unstaged: the manual documents enemy purses and payday wages, not what a
+Keeper creature drops when it falls, so the value is not guessed at.
+
 The `Things` layer also places loose gold. `Objects.kwd` rows 1-3 (`Gold`,
 `Gold Bag`, `Gold Pile 1`) store the pile's gold in the record's money
 field, and the first map of every campaign realm together places 77 piles

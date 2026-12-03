@@ -2329,6 +2329,12 @@ pub struct PlacedHero {
     pub health_percent: u32,
     /// Whether this is a named lord rather than a common soldier.
     pub boss: bool,
+    /// Gold the author gave it, the record's gold field.
+    ///
+    /// This is the manual's Hero Bounty: "certain enemy creatures and heroes
+    /// carry far more cash on them". It joins the kind's own bounty, so the
+    /// purse is collected when the hero falls.
+    pub gold: u32,
 }
 
 /// A door the level author placed.
@@ -2613,7 +2619,7 @@ impl World {
                 max_hp,
                 boss: placed.boss,
                 damage,
-                bounty: placed.kind.bounty(),
+                bounty: placed.kind.bounty().saturating_add(placed.gold),
                 cooldown: 0,
                 move_cooldown: 0,
                 enraged: 0,
@@ -6631,6 +6637,37 @@ mod tests {
             "the imp should have hauled the pile in"
         );
         assert_eq!(world.gold, 500, "the whole pile goes to the treasury");
+    }
+
+    #[test]
+    fn an_authored_purse_joins_the_heroes_bounty() {
+        let grid = Grid::filled(7, 3, Tile::Floor);
+        let scenario = Scenario {
+            heroes: vec![PlacedHero {
+                kind: HeroKind::Guard,
+                level: 1,
+                at: (3, 1),
+                health_percent: 100,
+                boss: false,
+                gold: 250,
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(0, 1, Difficulty::Normal, grid, (0, 1), (6, 1), scenario);
+        let bounty = HeroKind::Guard.bounty() + 250;
+        assert_eq!(
+            world.heroes[0].bounty, bounty,
+            "the record's gold adds to the kind's bounty"
+        );
+        let before = world.gold;
+        world.heroes[0].hp = 0;
+        world.step();
+        assert_eq!(
+            world.gold,
+            before + bounty,
+            "slaying the hero collects its authored purse"
+        );
     }
 
     #[test]

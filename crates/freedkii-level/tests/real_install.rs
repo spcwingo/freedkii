@@ -188,6 +188,8 @@ fn retail_levels_bring_their_own_starting_state() {
     let mut loose_gold = 0usize;
     let mut loose_gold_amount = 0u32;
     let mut loose_crates = 0usize;
+    let mut hero_purses = 0u32;
+    let mut party_purses = 0u32;
     for level in 0..20u32 {
         let loaded = load(&dir, level).unwrap_or_else(|e| panic!("level {}: {e}", level + 1));
         assert!(
@@ -228,6 +230,12 @@ fn retail_levels_bring_their_own_starting_state() {
             .map(|pile| pile.amount)
             .sum::<u32>();
         loose_crates += scenario.crates.len();
+        hero_purses += scenario.heroes.iter().map(|hero| hero.gold).sum::<u32>();
+        if let Some(script) = loaded.script() {
+            for party in script.parties.values() {
+                party_purses += party.iter().map(|member| member.gold).sum::<u32>();
+            }
+        }
         if level == 5 {
             assert_eq!(
                 scenario.crates.len(),
@@ -315,6 +323,17 @@ fn retail_levels_bring_their_own_starting_state() {
     assert_eq!(
         loose_crates, 49,
         "the first map of every realm places 49 trap and door crates"
+    );
+    // The manual's Hero Bounty: heroes "carry far more cash on them". These
+    // are the `Things.kld` gold fields: 4393 on the good-creature records and
+    // 7797 on the hero-party members, who are placed heroes too.
+    assert_eq!(
+        hero_purses, 12_190,
+        "the first maps' heroes carry 4393 good and 7797 party gold"
+    );
+    assert_eq!(
+        party_purses, 7_797,
+        "their hero party members carry 7797 gold"
     );
 }
 

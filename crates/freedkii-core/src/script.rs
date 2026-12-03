@@ -130,6 +130,9 @@ pub struct ScriptHero {
     pub at: (i32, i32),
     /// Whether this member is a named lord.
     pub boss: bool,
+    /// Gold the author gave it, the record's gold field. It joins the kind's
+    /// bounty, so the purse is collected when the member falls.
+    pub gold: u32,
 }
 
 /// The authored script plus the level data its actions address.
@@ -1554,7 +1557,7 @@ impl World {
                 max_hp,
                 boss: member.boss,
                 damage,
-                bounty: member.kind.bounty(),
+                bounty: member.kind.bounty().saturating_add(member.gold),
                 cooldown: 0,
                 move_cooldown: 0,
                 enraged: 0,
@@ -1883,6 +1886,7 @@ mod tests {
                 health_percent: 100,
                 at: (1, 1),
                 boss: false,
+                gold: 250,
             }],
         );
         // Level time >= 0: create hero party 1 in place.
@@ -1893,6 +1897,11 @@ mod tests {
         world.step();
         assert_eq!(world.heroes.len(), before + 1);
         assert_eq!(world.heroes.last().unwrap().kind, HeroKind::Guard);
+        assert_eq!(
+            world.heroes.last().unwrap().bounty,
+            HeroKind::Guard.bounty() + 250,
+            "the member's authored purse joins the bounty"
+        );
         assert_eq!(world.script_state.parties_spawned, vec![1]);
     }
 
@@ -2036,6 +2045,7 @@ mod tests {
                     health_percent: 100,
                     at: (4 + index, 4),
                     boss: false,
+                    gold: 0,
                 })
                 .collect(),
         );
