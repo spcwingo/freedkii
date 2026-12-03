@@ -466,6 +466,7 @@ impl UiArt {
                 TrapKind::Freeze => "freeze.png",
                 TrapKind::Fear => "fear.png",
                 TrapKind::Trigger => "trigger.png",
+                TrapKind::GuardPost => "Guard_Post.png",
             })
             .collect();
         let door_names: Vec<&str> = DoorKind::ALL
@@ -2995,6 +2996,12 @@ fn draw_trap_icon(canvas: &mut Canvas, trap: TrapKind, cx: i32, cy: i32) {
             canvas.put(cx, cy, [64, 48, 32, 255]);
             canvas.frame_rect(cx - 6, cy - 6, 12, 12, 2, [222, 194, 132, 255]);
         }
+        TrapKind::GuardPost => {
+            canvas.rect(cx - 6, cy - 4, 12, 12, [156, 144, 120, 255]);
+            canvas.line(cx, cy - 9, cx, cy - 4, colour);
+            canvas.line(cx, cy - 9, cx + 5, cy - 6, colour);
+            canvas.line(cx + 5, cy - 6, cx, cy - 4, colour);
+        }
     }
 }
 
@@ -3384,6 +3391,7 @@ fn draw_trap(canvas: &mut Canvas, trap: &Trap, cx: i32, cy: i32, half_w: i32) {
         TrapKind::Freeze => [186, 226, 246, 255],
         TrapKind::Fear => [160, 126, 188, 255],
         TrapKind::Trigger => [212, 184, 120, 255],
+        TrapKind::GuardPost => [186, 170, 138, 255],
     };
     for i in -1..=1 {
         let x = cx + (i as f64 * 6.0 * s) as i32;

@@ -227,7 +227,8 @@ and training, and level up to 10, gaining hit points and damage.
 
 Spells: `sightofevil`, `calltoarms`, `thunderbolt`, `heal`, `chicken`,
 `oneshotreaper`, `tremor`, `creategold`, `inferno`, `turncoat`, `summonhorny`.
-Traps: `spike`, `lightning`, `gas`, `fireburst`, `boulder`, `alarm`.
+Traps: `spike`, `lightning`, `gas`, `fireburst`, `boulder`, `alarm`,
+`sentry`, `freeze`, `fear`, `trigger`, `guardpost`.
 Doors: `wooden`, `steel`, `magic`. Heroes break doors down rather than walk
 around them — if it is the only way in.
 

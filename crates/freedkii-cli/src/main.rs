@@ -81,7 +81,8 @@ spells (mana): sightofevil 10, calltoarms 25, thunderbolt 35, heal 30,
   chicken 40, oneshotreaper 55, tremor 45, creategold 60, inferno 90,
   turncoat 120, summonhorny 300
 
-traps: spike, lightning, gas, fireburst, boulder, alarm
+traps: spike, lightning, gas, fireburst, boulder, alarm, sentry, freeze,
+  fear, trigger, guardpost
 doors: wooden, steel, magic
 ";
 

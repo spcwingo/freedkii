@@ -55,6 +55,13 @@ pub const FREEZE_DURATION: u32 = 10 * TICKS_PER_SECOND;
 pub const FREEZE_SHATTER_PERCENT: i32 = 25;
 /// Ticks an intruder keeps fleeing after a fear trap. FreeDKII's own scale.
 pub const FEAR_DURATION: u32 = 10 * TICKS_PER_SECOND;
+/// Tiles from a guard post at which it spots an intruder and rouses the
+/// defenders about it. The manual shows a "sphere of detection" without a
+/// size, so this is FreeDKII's own scale, the guard room's five-tile reach.
+pub const GUARD_POST_RADIUS: i32 = 5;
+/// Ticks a guard post waits before it raises the alarm again. FreeDKII's own
+/// scale; the shipped records carry no interval.
+pub const GUARD_POST_ALERT_TIME: u32 = 10 * TICKS_PER_SECOND;
 /// Ticks a creature needs per tile of movement.
 pub const CREATURE_MOVE_COOLDOWN: u32 = 8;
 /// Ticks a hero needs per tile of movement.
@@ -1694,11 +1701,13 @@ pub enum TrapKind {
     Fear,
     /// Sets off the trap on the next tile.
     Trigger,
+    /// Rouses the defenders about it when it spots an intruder.
+    GuardPost,
 }
 
 impl TrapKind {
     /// Every trap.
-    pub const ALL: [TrapKind; 10] = [
+    pub const ALL: [TrapKind; 11] = [
         TrapKind::Spike,
         TrapKind::Lightning,
         TrapKind::Gas,
@@ -1709,10 +1718,12 @@ impl TrapKind {
         TrapKind::Freeze,
         TrapKind::Fear,
         TrapKind::Trigger,
+        TrapKind::GuardPost,
     ];
 
     /// Gold cost, from the manual's trap table: 750 spike, 3000 lightning,
-    /// 600 gas, 6000 fireburst, 1500 boulder, 500 alarm and 1000 sentry.
+    /// 600 gas, 6000 fireburst, 1500 boulder, 500 alarm, 1000 sentry and
+    /// 300 guard post.
     pub fn cost(self) -> u32 {
         match self {
             TrapKind::Spike => 750,
@@ -1725,6 +1736,7 @@ impl TrapKind {
             TrapKind::Freeze => 1500,
             TrapKind::Fear => 750,
             TrapKind::Trigger => 300,
+            TrapKind::GuardPost => 300,
         }
     }
 
@@ -1743,14 +1755,18 @@ impl TrapKind {
             // Four uses, like a line of four triggers walking a trap four
             // tiles away, as the manual's example places them.
             TrapKind::Trigger => 4,
+            // A guard post is never spent; one charge marks it standing.
+            TrapKind::GuardPost => 1,
         }
     }
 
-    /// Tiles from the trap at which it senses and catches intruders. Every
-    /// trap but the freeze and fear blasts waits for a foot on its own tile.
+    /// Tiles from the trap at which it senses intruders. Every trap but the
+    /// freeze and fear blasts waits for a foot on its own tile; a guard post
+    /// watches its sphere and passes the sighting to the defenders about it.
     pub fn radius(self) -> i32 {
         match self {
             TrapKind::Freeze | TrapKind::Fear => AREA_TRAP_RADIUS,
+            TrapKind::GuardPost => GUARD_POST_RADIUS,
             _ => 0,
         }
     }
@@ -1768,6 +1784,7 @@ impl TrapKind {
             TrapKind::Freeze => "freeze trap",
             TrapKind::Fear => "fear trap",
             TrapKind::Trigger => "trigger trap",
+            TrapKind::GuardPost => "guard post",
         }
     }
 
@@ -1785,6 +1802,7 @@ impl TrapKind {
             TrapKind::Freeze => 7,
             TrapKind::Fear => 8,
             TrapKind::Trigger => 9,
+            TrapKind::GuardPost => 11,
         }
     }
 
@@ -1801,6 +1819,7 @@ impl TrapKind {
             TrapKind::Freeze => "freeze",
             TrapKind::Fear => "fear",
             TrapKind::Trigger => "trigger",
+            TrapKind::GuardPost => "guardpost",
         }
     }
 
@@ -3893,6 +3912,24 @@ impl World {
             .filter(|(x, y)| grid.get(*x, *y) == Some(Tile::GuardRoom))
             .collect();
 
+        // A guard post rouses the defenders about it: a creature of its owner
+        // inside its sphere goes after an intruder the post has spotted, even
+        // from beyond its usual reach. The manual describes only the alarm,
+        // so the creature traces the sighting itself rather than the post
+        // ordering it anywhere.
+        let watch_posts: Vec<(i32, i32)> = self
+            .traps
+            .iter()
+            .filter(|trap| trap.kind == TrapKind::GuardPost && trap.owner == keeper)
+            .filter(|trap| {
+                self.heroes.iter().any(|hero| {
+                    (hero.at.0 - trap.at.0).abs() + (hero.at.1 - trap.at.1).abs()
+                        <= GUARD_POST_RADIUS
+                })
+            })
+            .map(|trap| trap.at)
+            .collect();
+
         for creature in creatures.iter_mut() {
             if creature.cooldown > 0 {
                 creature.cooldown -= 1;
@@ -3942,7 +3979,14 @@ impl World {
                 } else {
                     6
                 };
-                if distance <= aggro {
+                // A guard post's sighting reaches its owner's defenders
+                // wherever the normal aggro would not.
+                let alerted = creature.kind != CreatureKind::Imp
+                    && watch_posts.iter().any(|post| {
+                        (post.0 - creature.at.0).abs() + (post.1 - creature.at.1).abs()
+                            <= GUARD_POST_RADIUS
+                    });
+                if distance <= aggro || alerted {
                     fighting = true;
                     creature.job = Job::Fight;
                     if distance <= creature.kind.range() {
@@ -4223,6 +4267,29 @@ impl World {
                 traps[index].charges -= 1;
                 continue;
             }
+            // A guard post never fires: it watches its sphere and warns the
+            // defenders, who answer in `run_creatures`.
+            if kind == TrapKind::GuardPost {
+                if traps[index].cooldown > 0 {
+                    continue;
+                }
+                let spotted = if owner == keeper {
+                    heroes.iter().any(|hero| {
+                        (hero.at.0 - at.0).abs() + (hero.at.1 - at.1).abs() <= GUARD_POST_RADIUS
+                    })
+                } else {
+                    creatures.iter().any(|creature| {
+                        (creature.at.0 - at.0).abs() + (creature.at.1 - at.1).abs()
+                            <= GUARD_POST_RADIUS
+                    })
+                };
+                if !spotted {
+                    continue;
+                }
+                logs.push("A guard post spots an intruder and raises the alarm.");
+                traps[index].cooldown = GUARD_POST_ALERT_TIME;
+                continue;
+            }
             // A trigger has no effect of its own: it sets off the trap on the
             // next tile, as the manual describes, and that trap may be another
             // trigger, so a line of them walks the chain along.
@@ -4272,6 +4339,12 @@ impl World {
                         logs.push("A sentry bolt cracks out.");
                     }
                     traps[index].cooldown = SENTRY_COOLDOWN;
+                }
+                TrapKind::GuardPost => {
+                    // A guard post never fires; a trigger beside one merely
+                    // rouses it early.
+                    traps[index].cooldown = 0;
+                    continue;
                 }
                 _ => {
                     // A triggered trap fires at the intruder the trigger
@@ -5713,8 +5786,8 @@ fn fire_trap_effect(
             }
             logs.push("A wave of dread sends the intruders fleeing.");
         }
-        // Both are resolved by their own branches in `run_traps`.
-        TrapKind::Sentry | TrapKind::Trigger => return false,
+        // These are resolved by their own branches in `run_traps`.
+        TrapKind::Sentry | TrapKind::Trigger | TrapKind::GuardPost => return false,
     }
     true
 }
@@ -6500,6 +6573,53 @@ mod tests {
         assert_eq!(TrapKind::Freeze.cost(), 1500);
         assert_eq!(TrapKind::Fear.cost(), 750);
         assert_eq!(TrapKind::Trigger.cost(), 300);
+        assert_eq!(TrapKind::GuardPost.cost(), 300);
+    }
+
+    #[test]
+    fn a_guard_post_sends_the_defenders_after_what_it_spots() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        // Eight tiles apart, so the hero is outside the creature's usual six
+        // and the two only meet through the post's sighting between them.
+        world.spawn_creature(CreatureKind::Troll, (5, 15));
+        world.heroes.push(Hero {
+            id: 84,
+            kind: HeroKind::Knight,
+            at: (5, 7),
+            hp: 500,
+            max_hp: 500,
+            boss: false,
+            damage: 40,
+            bounty: 0,
+            cooldown: 999,
+            move_cooldown: 999,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        let before = world.creatures[0].at;
+        world.step();
+        assert_eq!(world.creatures[0].at, before, "the hero is out of reach");
+
+        let keeper = world.keeper_id();
+        world.traps.push(Trap {
+            at: (5, 11),
+            kind: TrapKind::GuardPost,
+            charges: 1,
+            owner: keeper,
+            cooldown: 0,
+        });
+        world.step();
+        assert_ne!(world.creatures[0].at, before, "the alarm sends it in");
+        assert_eq!(world.creatures[0].job, Job::Fight);
+        assert_eq!(world.traps[0].charges, 1, "a guard post is never spent");
+        assert_eq!(world.traps[0].cooldown, GUARD_POST_ALERT_TIME);
+
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.traps[0].kind, TrapKind::GuardPost);
     }
 
     #[test]
