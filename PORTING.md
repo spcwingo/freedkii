@@ -349,6 +349,16 @@ freeze, fear, trigger), which the core does not model. Level 6a alone stages
 six wooden doors for its Keeper; the campaign's three barricades there remain
 authored-but-unstaged.
 
+The skip matters: across all 56 maps, 240 doors whose row the core models are
+authored for the other side (219 wooden, 14 magic, 7 steel), along with 86
+modelled traps (16 gas, 11 boulder, 2 alarm, 30 lightning, 27 spike) and the
+unmodelled sentry, freeze, fear, trigger and guard-post rows. They are the
+heroes' and the rival players' defences. Staging them faithfully needs doors
+and traps that know which side owns them, so a hero passes its own barricade
+while the Keeper's creatures do not; the core's single-Keeper model has none
+yet, so those records stay recorded-but-unstaged rather than acting as a
+Keeper's and turning on their owners.
+
 Creature ids are `Creatures.kwd` ids, recovered from the `id` byte at record
 offset `0x0F4B`: 1 Imp, 2 Prince Tristran, 3 Bile Demon, 4 Mistress, 5 Warlock,
 6 Dark Elf, 7 Goblin, 8 Vampire, 9 Skeleton, 10 Troll, 11 Salamander, 12
@@ -588,6 +598,16 @@ Widescreen Mode`, 42 `Make Objective`, 43 `Zoom To`, 44 `Set Creature Moods`,
 50 `Set Slaps Limit` and 51 `Set Timer Speech` — model player-global, camera
 path, gem or viewport state the core has no entity for, and are recorded in
 `ScriptState::ignored` rather than guessed at.
+
+The split realms make `Set Alliance` (action 18) reachable for the first
+time: realm 11's `b` and `c` maps carry thirteen of them. Its decompiled
+handler (`0x50c980`, `case 0x12`) reads the first four parameter bytes as
+player A, player B and a mode byte, and writes the same alliance byte into
+both players' manager records (`+0x1ae + other * 0x1029`): mode 0 makes them
+allies, any other mode clears it. The shipped records use players 4–7 and
+mostly mode 0, with one `7,5,1` that dissolves an alliance. The core has no
+player entities or inter-player combat for 4–7 to ally, so 18 stays recorded;
+the handler's symmetry is now established for whenever it does.
 
 What a 1:1 replacement still has to close: 10, 12, 13 and 73, condition 44
 (the original compares the party's roster with the things still in the level;
