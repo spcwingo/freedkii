@@ -307,6 +307,17 @@ in `level1`, 117 in `Level10` — so that one word cannot be the entry of every
 chain; whether it names the chain to run or a tag is still open, which is why
 the core starts from every root rather than guessing.
 
+## Verified: three condition kinds the executable never reports
+
+The top condition layer (`FUN_00491c50`) groups kinds 3 through 16, 50, 54,
+55, 63 and 65 into one `return 0` arm: it answers "false" for them itself
+instead of passing them down, so a walk entering at the top never reports a
+creature claimed (10), afraid (12) or stealing (13) — the three rows the port
+used to mark `not modelled`. Chains entered lower still reach 50, which the
+middle layer handles, so the core's creature-entered counting is right.
+Condition 73 is handled by no layer and falls to the base's unhandled default,
+which also returns 0.
+
 ## Verified: the fourth evaluator, an action point's own walk
 
 The evaluator that handles conditions 39, 40, 41, 42, 62, 69 and 70 is

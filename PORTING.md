@@ -517,9 +517,9 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 6 `Creature Attacked` | 158 | event hook |
 | 8 `Creature Tortured` | 88 | event hook |
 | 16 `Creature Dying` | 32 | event hook |
-| 10 `Creature Claimed` | 2 | not modelled |
-| 12 `Creature Afraid` | 2 | not modelled |
-| 13 `Creature Steals` | 4 | not modelled |
+| 10 `Creature Claimed` | 2 | the original returns 0 |
+| 12 `Creature Afraid` | 2 | the original returns 0 |
+| 13 `Creature Steals` | 4 | the original returns 0 |
 | 19 `Player Creatures` | 183 | modelled |
 | 20 `Player Happy Creatures` | 2 | morale 70 |
 | 22 `Player Creatures Killed` | 32 | modelled |
@@ -554,7 +554,7 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 70 `Possessed Creature Enters` | 6 | action point walk: possession |
 | 71 `Player Slaps` | 2 | modelled |
 | 72 `GUI Transition Ends` | 137 | front-end briefing screen |
-| 73 `Player Creatures Grouped` | 1 | not modelled |
+| 73 `Player Creatures Grouped` | 1 | nobody handles it; unhandled returns 0 |
 
 Every use of 3, 4, 5, 6, 8, 16, 29, 47, 58..60 and 65 leaves its parameters
 at zero: those are bare event hooks that return a value instead of resolving
