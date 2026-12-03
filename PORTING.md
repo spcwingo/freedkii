@@ -358,10 +358,23 @@ field, and the first map of every campaign realm together places 77 piles
 worth 43,700 gold (all 56 shipped maps place 81 worth 46,802). A pile lies
 on the floor tile the author painted until an imp reaches it; the whole
 amount then goes to the treasury, as if the imp had carried it in. Other
-object rows — spell books, trap and door crates, and the `Special [...]`
-pickups 117-129 — are decoded but not staged: their effects need magnitudes
-the executable hardcodes, which are not recovered, and guessing would put
-unverifiable gold or spells into a realm.
+object rows — spell books and the `Special [...]` pickups 117-129 — are
+decoded but not staged: their effects need magnitudes the executable
+hardcodes, which are not recovered, and guessing would put unverifiable gold
+or spells into a realm.
+
+The crate rows are staged, because the row itself says what the crate holds:
+`Crate Spike` (43), `Crate Gas` (40), `Crate Fear` (37) and `Crate Sentry`
+(42) are the ones the maps use, with alarm (5), boulder (36), fireburst (38),
+freeze (39), lightning (41) and trigger (44) mapping the same way, and the
+door crates wooden (52), steel (53), braced (54), magic (55), barricade (56)
+and secret (57). The first map of every realm places 49 crates (all 56
+shipped maps place 87). A crate lies on the floor until an imp reaches it,
+then waits in the workshop as one free placement: `place_trap` and
+`place_door` spend a hauled crate before they charge gold. The original's
+own delivery path is not recovered; this reuses the imp abstraction the
+loose gold uses, but the contents come from the row's name, not from an
+invented magnitude.
 
 Trap costs are the manual's table: 600 gas, 1500 boulder, 1000 sentry, 500
 alarm, 6000 fireburst, 3000 lightning, 750 spike, 1500 freeze, 750 fear,

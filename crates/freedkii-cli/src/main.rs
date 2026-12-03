@@ -834,6 +834,10 @@ fn render(world: &World, plain: bool) -> String {
                 out.push_str(&paint(plain, "1;33", '$'));
                 continue;
             }
+            if world.crates.iter().any(|loose| loose.at == at) {
+                out.push_str(&paint(plain, "1;33", '&'));
+                continue;
+            }
             if world.traps.iter().any(|trap| trap.at == at) {
                 out.push_str(&paint(plain, "1;31", '!'));
                 continue;
@@ -853,7 +857,7 @@ fn render(world: &World, plain: bool) -> String {
     out.push_str(
         "        a salamander  v vampire  b bile demon  k black knight  n dark angel  Z Horny\n",
     );
-    out.push_str("        W hero  c chicken  ! trap  H heart  G gate  $ gold  * gems\n");
+    out.push_str("        W hero  c chicken  ! trap  H heart  G gate  $ gold  & crate  * gems\n");
     out.push_str("rooms:  T treasury  L lair  X training  F hatchery  Y library  D guard\n");
     out.push_str(
         "        K workshop  C casino  M temple  P prison  V combat pit  A graveyard  Q torture\n",
@@ -894,6 +898,8 @@ fn render_tiles(world: &World) -> String {
                 (creature.kind.glyph(), [colour[0], colour[1], colour[2]])
             } else if world.gold_piles.iter().any(|pile| pile.at == at) {
                 ('$', [255, 214, 96])
+            } else if world.crates.iter().any(|loose| loose.at == at) {
+                ('&', [188, 136, 72])
             } else if world.traps.iter().any(|trap| trap.at == at) {
                 ('!', [255, 116, 108])
             } else if world.doors.iter().any(|door| door.at == at) {

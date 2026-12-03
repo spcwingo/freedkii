@@ -154,6 +154,13 @@ pub fn render(world: &World) -> Framebuffer {
         frame.diamond(cx, cy, 3, [214, 176, 64, 255]);
         frame.put(cx, cy - 1, [246, 220, 120, 255]);
     }
+    for loose in &world.crates {
+        let cx = loose.at.0 * CELL as i32 + 8;
+        let cy = loose.at.1 * CELL as i32 + 8;
+        frame.diamond(cx, cy, 4, [188, 136, 72, 255]);
+        frame.outline_diamond(cx, cy, 4, [96, 64, 32, 255]);
+        frame.put(cx, cy, [96, 64, 32, 255]);
+    }
     for trap in &world.traps {
         draw_trap(&mut frame, trap);
     }

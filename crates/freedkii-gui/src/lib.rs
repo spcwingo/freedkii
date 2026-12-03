@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use font8x8::{UnicodeFonts, BASIC_FONTS};
 use freedkii_audio::Cue;
 use freedkii_core::{
-    Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, GoldPile, Hero, HeroKind,
+    Crate, Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, GoldPile, Hero, HeroKind,
     Outcome, Prisoner, RoomKind, Spell, Tile, Trap, TrapKind, World,
 };
 use freedkii_render::Framebuffer;
@@ -1830,6 +1830,7 @@ impl Game {
 
         enum Actor<'a> {
             Gold(&'a GoldPile),
+            Crate(&'a Crate),
             Trap(&'a Trap),
             Door(&'a Door),
             Prisoner(&'a Prisoner),
@@ -1841,6 +1842,9 @@ impl Game {
         let mut actors: Vec<(i32, u8, Actor)> = Vec::new();
         for pile in &self.world.gold_piles {
             actors.push((pile.at.0 + pile.at.1, 0, Actor::Gold(pile)));
+        }
+        for loose in &self.world.crates {
+            actors.push((loose.at.0 + loose.at.1, 0, Actor::Crate(loose)));
         }
         for trap in &self.world.traps {
             actors.push((trap.at.0 + trap.at.1, 0, Actor::Trap(trap)));
@@ -1895,6 +1899,14 @@ impl Game {
                         2 * half_w / 15,
                         gold,
                     );
+                }
+                Actor::Crate(loose) => {
+                    let (cx, cy) = self.tile_centre(loose.at.0, loose.at.1);
+                    let wood = [188, 136, 72, 255];
+                    let dark = [96, 64, 32, 255];
+                    canvas.diamond(cx, cy + half_w / 3, 7 * half_w / 15, 3 * half_w / 15, dark);
+                    canvas.diamond(cx, cy, 6 * half_w / 15, 6 * half_w / 15, wood);
+                    canvas.line(cx - 4 * half_w / 15, cy, cx + 4 * half_w / 15, cy, dark);
                 }
                 Actor::Trap(trap) => {
                     let (cx, cy) = self.tile_centre(trap.at.0, trap.at.1);

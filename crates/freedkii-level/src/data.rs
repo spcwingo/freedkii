@@ -273,7 +273,8 @@ pub struct ObjectThing {
     /// Gold carried by the object.
     pub money: i32,
     /// `Objects.kwd` id. Rows 1-3 (`Gold`, `Gold Bag`, `Gold Pile 1`) are
-    /// staged as loose gold; other rows are decoded and left for a later
+    /// staged as loose gold, the crate rows as trap and door crates an imp
+    /// hauls to the workshop; other rows are decoded and left for a later
     /// pass.
     pub object_id: u8,
     /// Owning player id.

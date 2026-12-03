@@ -2262,6 +2262,11 @@ pub struct World {
     pub doors: Vec<Door>,
     /// Loose gold piles, each waiting for an imp to haul it in.
     pub gold_piles: Vec<GoldPile>,
+    /// Trap and door crates, each waiting for an imp to haul it to the
+    /// workshop.
+    pub crates: Vec<Crate>,
+    /// Crates an imp has hauled in, each one free placement of what it holds.
+    pub spares: Vec<CrateKind>,
     /// Captured heroes.
     pub prisoners: Vec<Prisoner>,
     /// Where the heart is.
@@ -2364,6 +2369,58 @@ pub struct GoldPile {
     pub amount: u32,
 }
 
+/// A trap or door the level author left in a crate.
+///
+/// `Things.kld` records the `Objects.kwd` crate rows — `Crate Spike`, `Crate
+/// Gas`, `Crate Sentry`, `Crate Fear` and their siblings, plus the `Crate ...
+/// Door` and `Crate Barricade` rows — with no other payload: the row itself
+/// says what the crate holds. It lies where it was painted until an imp hauls
+/// it to the workshop, where it becomes one free placement of that trap or
+/// door.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Crate {
+    /// Tile.
+    pub at: (i32, i32),
+    /// What the crate holds.
+    pub contents: CrateKind,
+}
+
+/// The trap or door inside a crate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CrateKind {
+    /// A trap crate.
+    Trap(TrapKind),
+    /// A door crate.
+    Door(DoorKind),
+}
+
+impl CrateKind {
+    /// Display name of what the crate holds.
+    pub fn name(self) -> &'static str {
+        match self {
+            CrateKind::Trap(kind) => kind.name(),
+            CrateKind::Door(kind) => kind.name(),
+        }
+    }
+
+    /// The two save words naming the contents: `trap spike`, `door wooden`.
+    pub fn save_words(self) -> (&'static str, &'static str) {
+        match self {
+            CrateKind::Trap(kind) => ("trap", kind.token()),
+            CrateKind::Door(kind) => ("door", kind.token()),
+        }
+    }
+
+    /// Parse the two save words back.
+    pub fn parse(kind: &str, token: &str) -> Option<CrateKind> {
+        match kind {
+            "trap" => TrapKind::parse(token).map(CrateKind::Trap),
+            "door" => DoorKind::parse(token).map(CrateKind::Door),
+            _ => None,
+        }
+    }
+}
+
 /// The starting state a real level file supplies.
 ///
 /// `Things.kld` and `Players.kld` carry the placed creatures, the placed
@@ -2387,6 +2444,8 @@ pub struct Scenario {
     pub traps: Vec<PlacedTrap>,
     /// Loose gold lying on the floor, waiting for an imp.
     pub gold_piles: Vec<GoldPile>,
+    /// Trap and door crates lying on the floor, waiting for an imp.
+    pub crates: Vec<Crate>,
 }
 
 impl World {
@@ -2502,6 +2561,8 @@ impl World {
             traps: Vec::new(),
             doors: Vec::new(),
             gold_piles: Vec::new(),
+            crates: Vec::new(),
+            spares: Vec::new(),
             prisoners: Vec::new(),
             heart_at,
             gate_at,
@@ -2598,6 +2659,18 @@ impl World {
             }
             if world.grid.get(pile.at.0, pile.at.1).map(Tile::is_walkable) == Some(true) {
                 world.gold_piles.push(*pile);
+            }
+        }
+        // A crate lies where the author painted it, on open ground only, for
+        // the same reason a pile does.
+        for loose in &scenario.crates {
+            if world
+                .grid
+                .get(loose.at.0, loose.at.1)
+                .map(Tile::is_walkable)
+                == Some(true)
+            {
+                world.crates.push(*loose);
             }
         }
 
@@ -3097,7 +3170,12 @@ impl World {
         {
             return Err(format!("({x}, {y}) is already trapped or doored"));
         }
-        if self.gold < kind.cost() {
+        // A crate an imp hauled in supplies this trap instead of gold.
+        let spare = self
+            .spares
+            .iter()
+            .position(|spare| *spare == CrateKind::Trap(kind));
+        if spare.is_none() && self.gold < kind.cost() {
             return Err(format!(
                 "{} costs {} gold, you have {}",
                 kind.name(),
@@ -3105,7 +3183,11 @@ impl World {
                 self.gold
             ));
         }
-        self.gold -= kind.cost();
+        if let Some(index) = spare {
+            self.spares.remove(index);
+        } else {
+            self.gold -= kind.cost();
+        }
         self.traps.push(Trap {
             at: (x, y),
             kind,
@@ -3113,7 +3195,14 @@ impl World {
             owner: self.keeper_id(),
             cooldown: 0,
         });
-        self.log(format!("Placed a {} at ({x}, {y}).", kind.name()));
+        if spare.is_some() {
+            self.log(format!(
+                "Placed a {} at ({x}, {y}) from its crate.",
+                kind.name()
+            ));
+        } else {
+            self.log(format!("Placed a {} at ({x}, {y}).", kind.name()));
+        }
         self.event(GameEvent::Build);
         Ok(())
     }
@@ -3132,7 +3221,12 @@ impl World {
         {
             return Err(format!("({x}, {y}) is already trapped or doored"));
         }
-        if self.gold < kind.cost() {
+        // A crate an imp hauled in supplies this door instead of gold.
+        let spare = self
+            .spares
+            .iter()
+            .position(|spare| *spare == CrateKind::Door(kind));
+        if spare.is_none() && self.gold < kind.cost() {
             return Err(format!(
                 "{} costs {} gold, you have {}",
                 kind.name(),
@@ -3140,7 +3234,11 @@ impl World {
                 self.gold
             ));
         }
-        self.gold -= kind.cost();
+        if let Some(index) = spare {
+            self.spares.remove(index);
+        } else {
+            self.gold -= kind.cost();
+        }
         self.grid.set(x, y, Tile::Door);
         self.grid.set_owner(x, y, self.keeper_id());
         self.doors.push(Door {
@@ -3844,6 +3942,7 @@ impl World {
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut grid = std::mem::take(&mut self.grid);
         let mut piles = std::mem::take(&mut self.gold_piles);
+        let mut crates = std::mem::take(&mut self.crates);
         let keeper = self.keeper_id();
 
         for creature in creatures.iter_mut() {
@@ -3863,6 +3962,19 @@ impl World {
                 self.log(format!(
                     "Imps collect {} gold at ({}, {}).",
                     pile.amount, pile.at.0, pile.at.1
+                ));
+                creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                continue;
+            }
+            // A crate is hauled to the workshop the same way: standing on it
+            // takes it in, where it waits as a free placement.
+            if let Some(index) = crates.iter().position(|loose| loose.at == creature.at) {
+                let hauled = crates.remove(index);
+                self.spares.push(hauled.contents);
+                self.event(GameEvent::Build);
+                self.log(format!(
+                    "Imps haul a crate of {} into the workshop.",
+                    hauled.contents.name()
                 ));
                 creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                 continue;
@@ -3918,16 +4030,29 @@ impl World {
                 continue;
             }
 
-            // With nothing to dig, imps haul the nearest loose gold home.
-            if let Some(pile) = piles
+            // With nothing to dig, imps haul the nearest loose gold or crate
+            // home.
+            let distance =
+                |at: (i32, i32)| (at.0 - creature.at.0).abs() + (at.1 - creature.at.1).abs();
+            let nearest_pile = piles
                 .iter()
-                .min_by_key(|pile| {
-                    (pile.at.0 - creature.at.0).abs() + (pile.at.1 - creature.at.1).abs()
-                })
-                .copied()
-            {
+                .map(|pile| pile.at)
+                .min_by_key(|at| distance(*at));
+            let nearest_crate = crates
+                .iter()
+                .map(|loose| loose.at)
+                .min_by_key(|at| distance(*at));
+            let haul = match (nearest_pile, nearest_crate) {
+                (Some(pile), Some(loose)) => Some(if distance(loose) < distance(pile) {
+                    loose
+                } else {
+                    pile
+                }),
+                (pile, loose) => pile.or(loose),
+            };
+            if let Some(target) = haul {
                 if creature.move_cooldown == 0 {
-                    creature.at = burrow_step(&mut grid, creature.at, pile.at);
+                    creature.at = burrow_step(&mut grid, creature.at, target);
                     creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                 }
                 continue;
@@ -3956,6 +4081,7 @@ impl World {
         self.grid = grid;
         self.creatures = creatures;
         self.gold_piles = piles;
+        self.crates = crates;
     }
 
     /// Creatures fight nearby heroes, then see to their own needs. Imps only
@@ -4692,6 +4818,24 @@ impl World {
             mix(pile.at.1 as u64);
             mix(pile.amount as u64);
         }
+        for loose in &self.crates {
+            mix(loose.at.0 as u64);
+            mix(loose.at.1 as u64);
+            let (slot, kind) = match loose.contents {
+                CrateKind::Trap(kind) => (1u64, kind as u64),
+                CrateKind::Door(kind) => (2u64, kind as u64),
+            };
+            mix(slot);
+            mix(kind);
+        }
+        for spare in &self.spares {
+            let (slot, kind) = match spare {
+                CrateKind::Trap(kind) => (1u64, *kind as u64),
+                CrateKind::Door(kind) => (2u64, *kind as u64),
+            };
+            mix(slot);
+            mix(kind);
+        }
         for prisoner in &self.prisoners {
             mix(prisoner.kind as u64);
             mix(prisoner.at.0 as u64);
@@ -4708,7 +4852,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 22\n");
+        out.push_str("freedkii-save 23\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
         if let Some(code) = &self.level_code {
@@ -4937,6 +5081,17 @@ impl World {
                 pile.at.0, pile.at.1, pile.amount
             ));
         }
+        for loose in &self.crates {
+            let (kind, token) = loose.contents.save_words();
+            out.push_str(&format!(
+                "crate {} {} {} {}\n",
+                loose.at.0, loose.at.1, kind, token
+            ));
+        }
+        for spare in &self.spares {
+            let (kind, token) = spare.save_words();
+            out.push_str(&format!("spare {kind} {token}\n"));
+        }
         for (x, y) in &self.dig_orders {
             out.push_str(&format!("dig {x} {y}\n"));
         }
@@ -4971,6 +5126,7 @@ impl World {
                 | "freedkii-save 20"
                 | "freedkii-save 21"
                 | "freedkii-save 22"
+                | "freedkii-save 23"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -5049,6 +5205,8 @@ impl World {
         let mut doors = Vec::new();
         let mut prisoners = Vec::new();
         let mut gold_piles = Vec::new();
+        let mut crates = Vec::new();
+        let mut spares = Vec::new();
         let mut dig_orders = Vec::new();
 
         let mut rest = lines.peekable();
@@ -5489,6 +5647,24 @@ impl World {
                     let amount = take_num(&mut parts, key)?;
                     gold_piles.push(GoldPile { at, amount });
                 }
+                "crate" => {
+                    let at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                    let kind = parts.next().ok_or("crate: missing contents kind")?;
+                    let token = parts.next().ok_or("crate: missing contents")?;
+                    let contents = CrateKind::parse(kind, token)
+                        .ok_or_else(|| format!("crate: unknown contents '{kind} {token}'"))?;
+                    crates.push(Crate { at, contents });
+                }
+                "spare" => {
+                    let kind = parts.next().ok_or("spare: missing contents kind")?;
+                    let token = parts.next().ok_or("spare: missing contents")?;
+                    let contents = CrateKind::parse(kind, token)
+                        .ok_or_else(|| format!("spare: unknown contents '{kind} {token}'"))?;
+                    spares.push(contents);
+                }
                 "dig" => {
                     dig_orders.push((
                         take_num(&mut parts, key)? as i32,
@@ -5571,6 +5747,8 @@ impl World {
             traps,
             doors,
             gold_piles,
+            crates,
+            spares,
             prisoners,
             heart_at,
             gate_at,
@@ -6456,6 +6634,70 @@ mod tests {
     }
 
     #[test]
+    fn a_crate_waits_for_an_imp_and_places_for_free() {
+        let mut grid = Grid::filled(7, 3, Tile::Floor);
+        // A workshop lets the trap and door be placed.
+        grid.set(0, 2, Tile::Workshop);
+        grid.set(1, 2, Tile::Workshop);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            creatures: vec![PlacedCreature {
+                kind: CreatureKind::Imp,
+                level: 1,
+                at: (1, 1),
+                health_percent: 100,
+            }],
+            crates: vec![
+                Crate {
+                    at: (3, 1),
+                    contents: CrateKind::Trap(TrapKind::Spike),
+                },
+                Crate {
+                    at: (6, 1),
+                    contents: CrateKind::Door(DoorKind::Wooden),
+                },
+            ],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(0, 1, Difficulty::Normal, grid, (0, 1), (6, 2), scenario);
+        assert_eq!(world.crates.len(), 2);
+        let saved = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(
+            saved.crates, world.crates,
+            "a save keeps the crates where they lie"
+        );
+        assert!(saved.spares.is_empty());
+
+        for _ in 0..200 {
+            world.step();
+        }
+        assert!(
+            world.crates.is_empty(),
+            "the imps should have hauled both crates in"
+        );
+        assert_eq!(world.spares.len(), 2, "both crates wait in the workshop");
+        assert_eq!(world.gold, 0, "hauling a crate pays nothing");
+
+        world
+            .place_trap(4, 1, TrapKind::Spike)
+            .expect("the crate supplies the spike trap");
+        assert_eq!(world.gold, 0, "a crate's trap costs no gold");
+        assert_eq!(world.spares.len(), 1);
+        world
+            .place_door(5, 1, DoorKind::Wooden)
+            .expect("the crate supplies the wooden door");
+        assert_eq!(world.gold, 0, "a crate's door costs no gold");
+        assert!(world.spares.is_empty());
+        assert_eq!(world.traps.len(), 1);
+        assert_eq!(world.doors.len(), 1);
+        assert!(
+            world.place_trap(4, 2, TrapKind::Spike).is_err(),
+            "with no crate left the trap costs its gold again"
+        );
+    }
+
+    #[test]
     fn doors_open_only_for_the_side_that_owns_them() {
         let mut corridor = Grid::filled(5, 3, Tile::Rock);
         for x in 0..5 {
@@ -6993,7 +7235,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replace("freedkii-save 22", "freedkii-save 17");
+            .replace("freedkii-save 23", "freedkii-save 17");
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();

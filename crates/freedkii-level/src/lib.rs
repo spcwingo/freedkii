@@ -73,8 +73,8 @@ pub use triggers::{
 pub use variables::{VariablesError, VariablesFile};
 
 use freedkii_core::{
-    Difficulty, DoorKind, GoldPile, Grid, PlacedCreature, PlacedDoor, PlacedHero, PlacedTrap,
-    Scenario, Tile, TrapKind, World, MANA_MAX, PAYDAY_INTERVAL, TICKS_PER_SECOND,
+    Crate, CrateKind, Difficulty, DoorKind, GoldPile, Grid, PlacedCreature, PlacedDoor, PlacedHero,
+    PlacedTrap, Scenario, Tile, TrapKind, World, MANA_MAX, PAYDAY_INTERVAL, TICKS_PER_SECOND,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -568,6 +568,32 @@ fn door_kind(index: u8) -> Option<DoorKind> {
         .find(|kind| kind.kwd_index() == index)
 }
 
+/// What an `Objects.kwd` crate row holds, keyed by the id `Things.kld`
+/// stores. The record names it: `Crate Spike` is a spike trap and `Crate
+/// Wooden Door` a wooden door, so the row alone says what an imp hauls in.
+/// Every other object row returns `None`.
+fn crate_contents(object_id: u8) -> Option<CrateKind> {
+    Some(match object_id {
+        5 => CrateKind::Trap(TrapKind::Alarm),
+        36 => CrateKind::Trap(TrapKind::Boulder),
+        37 => CrateKind::Trap(TrapKind::Fear),
+        38 => CrateKind::Trap(TrapKind::Fireburst),
+        39 => CrateKind::Trap(TrapKind::Freeze),
+        40 => CrateKind::Trap(TrapKind::Gas),
+        41 => CrateKind::Trap(TrapKind::Lightning),
+        42 => CrateKind::Trap(TrapKind::Sentry),
+        43 => CrateKind::Trap(TrapKind::Spike),
+        44 => CrateKind::Trap(TrapKind::Trigger),
+        52 => CrateKind::Door(DoorKind::Wooden),
+        53 => CrateKind::Door(DoorKind::Steel),
+        54 => CrateKind::Door(DoorKind::Braced),
+        55 => CrateKind::Door(DoorKind::Magic),
+        56 => CrateKind::Door(DoorKind::Barricade),
+        57 => CrateKind::Door(DoorKind::Secret),
+        _ => return None,
+    })
+}
+
 /// The trap whose 1-based `Traps.kwd` record is `index`, if the core models
 /// that row. Gas, boulder, sentry, alarm, fireburst, lightning, spike, freeze,
 /// fear, trigger and the guard post (11) are modelled, so every authored trap
@@ -712,8 +738,9 @@ impl LoadedLevel {
             // outside them is left for a later pass rather than approximated.
             //
             // Loose gold is `Objects.kwd` rows 1-3, whose money field holds
-            // the pile's gold. Other objects (spell books, trap crates, the
-            // special pickups) still need effects the core does not model.
+            // the pile's gold, and the crate rows say in their name what
+            // they hold. Other objects (spell books, the special pickups)
+            // still need effects the core does not model.
             for thing in &things.things {
                 match thing {
                     Thing::Door {
@@ -749,6 +776,12 @@ impl LoadedLevel {
                             scenario.gold_piles.push(GoldPile {
                                 at: object.at,
                                 amount: object.money as u32,
+                            });
+                        }
+                        if let Some(contents) = crate_contents(object.object_id) {
+                            scenario.crates.push(Crate {
+                                at: object.at,
+                                contents,
                             });
                         }
                     }

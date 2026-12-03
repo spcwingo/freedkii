@@ -187,6 +187,7 @@ fn retail_levels_bring_their_own_starting_state() {
     let mut placed_heroes = 0usize;
     let mut loose_gold = 0usize;
     let mut loose_gold_amount = 0u32;
+    let mut loose_crates = 0usize;
     for level in 0..20u32 {
         let loaded = load(&dir, level).unwrap_or_else(|e| panic!("level {}: {e}", level + 1));
         assert!(
@@ -226,6 +227,21 @@ fn retail_levels_bring_their_own_starting_state() {
             .iter()
             .map(|pile| pile.amount)
             .sum::<u32>();
+        loose_crates += scenario.crates.len();
+        if level == 5 {
+            assert_eq!(
+                scenario.crates.len(),
+                11,
+                "level 6a ships 11 trap and door crates"
+            );
+        }
+        if level == 15 {
+            assert_eq!(
+                scenario.crates.len(),
+                9,
+                "level 16 ships 9 secret-door crates"
+            );
+        }
         if level == 15 {
             assert_eq!(
                 scenario.gold_piles.len(),
@@ -293,6 +309,12 @@ fn retail_levels_bring_their_own_starting_state() {
     assert_eq!(
         loose_gold_amount, 43_700,
         "those piles' money fields total 43700 gold"
+    );
+    // The crates need only their `Objects.kwd` name: level 6a's eleven are
+    // fear, sentry and barricade crates, and level 16's nine are secret doors.
+    assert_eq!(
+        loose_crates, 49,
+        "the first map of every realm places 49 trap and door crates"
     );
 }
 
