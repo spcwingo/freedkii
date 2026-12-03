@@ -841,6 +841,16 @@ carry the authored codes and the owners (format 16), and a save written
 before owners were stored rebuilds them from the tile types it could have
 claimed.
 
+Mana vaults used to be folded into plain floor, which let rooms be built on
+them and gave no mana. Both `Mana Vault` 31 and `Claimed Vault` 32 are now
+`Tile::ManaVault`: walkable, refused by `World::build` as the manual's "may
+not be built upon" (7.8), and counted for the Keeper's mana supply when the
+tile's stored owner is the Keeper — the handwritten terrain is the claim
+(10.1.1.3). The exe's per-vault rate was not recovered, so each claimed
+vault adds 500 to the bar per income tick, in the same hundreds-scale the
+treasury contribution already uses; that amount is FreeDKII's own and is
+marked here rather than presented as the original's.
+
 Format 17 adds the map's identity: `level_code` (such as `11c`) and
 `map_part`. Format 18 adds the owning player beside every saved door and
 trap. Format 19 adds a magic door's remaining recharge; older saves load it

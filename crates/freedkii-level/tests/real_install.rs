@@ -58,6 +58,47 @@ fn every_shipped_terrain_map_parses() {
 }
 
 #[test]
+fn authored_mana_vaults_keep_their_own_tile() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let mut vaults = 0u32;
+    let mut claimed = 0u32;
+    for entry in std::fs::read_dir(&dir)
+        .expect("read maps directory")
+        .flatten()
+    {
+        let path = entry.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.to_ascii_lowercase().ends_with("map.kld") {
+            continue;
+        }
+        let bytes = std::fs::read(&path).expect("read map");
+        let map = LevelMap::parse(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        for tile in map.tiles() {
+            if tile.terrain == 31 || tile.terrain == 32 {
+                vaults += 1;
+                assert_eq!(
+                    freedkii_core::tile_for(tile.terrain),
+                    Tile::ManaVault,
+                    "{name}: vault terrain {} folded into another tile",
+                    tile.terrain
+                );
+                if tile.terrain == 32 {
+                    claimed += 1;
+                    assert_ne!(tile.flags, 2, "{name}: a claimed vault has no owner");
+                }
+            }
+        }
+    }
+    // The shipped maps place 182 reservoir tiles between them; 129 are
+    // authored as already claimed by a player and supply mana.
+    assert_eq!(vaults, 182, "shipped mana vault tiles");
+    assert_eq!(claimed, 129, "shipped claimed vault tiles");
+}
+
+#[test]
 fn campaign_briefings_decode_the_authored_titles() {
     let Some(dir) = maps_dir() else {
         eprintln!("skipping: set DK2_DATA to the Data directory");

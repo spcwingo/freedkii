@@ -135,6 +135,9 @@ pub enum Tile {
     Portal,
     /// A portal claimed by the Keeper; creatures arrive here.
     ClaimedPortal,
+    /// Natural mana reservoir (manual 7.8, 10.1.1.3). Walkable but never
+    /// buildable; a claimed vault feeds the Keeper's mana.
+    ManaVault,
     /// Gold storage and mana income.
     Treasury,
     /// Heals creatures.
@@ -167,17 +170,20 @@ pub enum Tile {
 ///
 /// A terrain code is the `Terrain.kwd` record index plus one. Water becomes
 /// walkable dirt and lava becomes solid rock: FreeDKII has no hazard tiles, and
-/// both choices keep the map connected exactly once. Vaults and police-scan
-/// tiles become plain floor so they neither block nor pay income. Everything
-/// the original uses to build a dungeon — heart, portal, hero gate, every room,
-/// gold and gems — maps exactly.
+/// both choices keep the map connected exactly once. Police-scan tiles become
+/// plain floor so they neither block nor pay income. Mana vaults stay distinct
+/// because the manual forbids building on them and a claimed vault supplies
+/// mana (7.8, 10.1.1.3); the per-tile owner says whether it is claimed.
+/// Everything the original uses to build a dungeon — heart, portal, hero gate,
+/// every room, gold and gems — maps exactly.
 pub fn tile_for(terrain: u8) -> Tile {
     match terrain {
         1 | 2 | 5 | 9 | 27 | 30 | 34 => Tile::Rock,
         3 | 4 | 35 | 38 => Tile::Dirt,
         6 => Tile::Gold,
         7 => Tile::Gems,
-        8 | 17 | 26 | 31 | 32 | 36 => Tile::Floor,
+        8 | 17 | 26 | 36 => Tile::Floor,
+        31 | 32 => Tile::ManaVault,
         10 => Tile::Treasury,
         11 => Tile::Lair,
         12 => Tile::Portal,
@@ -225,6 +231,7 @@ impl Tile {
             Tile::Gold => 6,
             Tile::Gems => 7,
             Tile::Floor | Tile::Door => 8,
+            Tile::ManaVault => 32,
             Tile::Treasury => 10,
             Tile::Lair => 11,
             Tile::Portal | Tile::ClaimedPortal => 12,
@@ -254,7 +261,7 @@ impl Tile {
         self.room().is_some()
             || matches!(
                 self,
-                Tile::Floor | Tile::Door | Tile::Heart | Tile::ClaimedPortal
+                Tile::Floor | Tile::Door | Tile::Heart | Tile::ClaimedPortal | Tile::ManaVault
             )
     }
 
@@ -291,6 +298,7 @@ impl Tile {
             Tile::HeroGate => 'G',
             Tile::Portal => 'O',
             Tile::ClaimedPortal => 'o',
+            Tile::ManaVault => 'v',
             Tile::Treasury => 'T',
             Tile::Lair => 'L',
             Tile::TrainingRoom => 'X',
@@ -325,6 +333,7 @@ impl Tile {
             'G' => Tile::HeroGate,
             'O' => Tile::Portal,
             'o' => Tile::ClaimedPortal,
+            'v' => Tile::ManaVault,
             'T' => Tile::Treasury,
             'L' => Tile::Lair,
             'X' => Tile::TrainingRoom,
@@ -356,6 +365,7 @@ pub fn tile_name(tile: Tile) -> &'static str {
         Tile::HeroGate => "the hero gate",
         Tile::Portal => "an unclaimed portal",
         Tile::ClaimedPortal => "your portal",
+        Tile::ManaVault => "a mana vault",
         Tile::Treasury => "a treasury",
         Tile::Lair => "a lair",
         Tile::TrainingRoom => "a training room",
@@ -3696,6 +3706,20 @@ impl World {
         self.check_outcome();
     }
 
+    /// Claimed mana vault tiles, which feed the mana bar every income tick.
+    fn claimed_mana_vaults(&self) -> u32 {
+        let keeper = self.keeper_id();
+        let mut vaults = 0;
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                if self.grid.get(x, y) == Some(Tile::ManaVault) && self.grid.owner(x, y) == keeper {
+                    vaults += 1;
+                }
+            }
+        }
+        vaults
+    }
+
     /// Total wages owed by the current army at the next payday.
     pub fn wages_due(&self) -> u32 {
         self.creatures.iter().fold(0u32, |total, creature| {
@@ -3838,7 +3862,12 @@ impl World {
             let treasuries = self.room_count(RoomKind::Treasury) as u32;
             // The mana bar is configured from the level variables, so a treasury
             // feeds it in hundreds rather than units.
-            self.mana = (self.mana + 100 * (1 + treasuries)).min(self.mana_max);
+            let vaults = self.claimed_mana_vaults();
+            // Manual 7.8: a vault generates far more mana than a regular tile.
+            // The exe's per-vault rate is not recovered, so each claimed vault
+            // adds five hundred to the bar per income tick, again in hundreds
+            // rather than units.
+            self.mana = (self.mana + 100 * (1 + treasuries) + 500 * vaults).min(self.mana_max);
         }
         if self.tick % 40 == 0 {
             let libraries = self.room_count(RoomKind::Library) as u32;
@@ -7921,6 +7950,38 @@ mod tests {
             "the treasury is not asked for a prepaid wage"
         );
         assert!(creature.morale >= morale, "a treat does not upset it");
+    }
+
+    #[test]
+    fn a_claimed_vault_fills_the_mana_bar() {
+        assert_eq!(tile_for(31), Tile::ManaVault);
+        assert_eq!(tile_for(32), Tile::ManaVault);
+        assert_eq!(Tile::ManaVault.terrain_code(), 32);
+
+        let mut world = open_world();
+        world.mana = 0;
+        world.set_available_rooms(&[RoomKind::Lair]);
+        let keeper = world.keeper_id();
+        let (x, y) = world.heart_at;
+        let vault = (x + 1, y);
+        world.grid.set(vault.0, vault.1, Tile::ManaVault);
+        world.grid.set_owner(vault.0, vault.1, keeper);
+
+        let refused = world
+            .build(vault.0, vault.1, 1, 1, RoomKind::Lair)
+            .expect_err("the manual forbids building on a vault");
+        assert!(refused.contains("mana vault"), "{refused}");
+
+        world.tick = 9;
+        world.step();
+        assert!(
+            world.mana >= 500,
+            "a claimed vault supplies mana: {}",
+            world.mana
+        );
+
+        let loaded = World::load_text(&world.save_text()).expect("a readable save");
+        assert_eq!(loaded.grid.get(vault.0, vault.1), Some(Tile::ManaVault));
     }
 
     #[test]

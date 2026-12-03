@@ -767,6 +767,7 @@ fn tile_colour(tile: Tile) -> &'static str {
         Tile::HeroGate => "1;35",
         Tile::Portal => "1;35",
         Tile::ClaimedPortal => "1;36",
+        Tile::ManaVault => "1;34",
         Tile::Treasury => "1;33",
         Tile::Lair => "32",
         Tile::TrainingRoom => "1;36",
