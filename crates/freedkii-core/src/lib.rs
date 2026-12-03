@@ -4207,6 +4207,16 @@ impl World {
                 grid.set_owner(creature.at.0, creature.at.1, keeper);
                 continue;
             }
+            // A reservoir is claimed by the first Keeper whose imp reaches it
+            // (manual 10.1.1.3); the tile itself stays unbuildable.
+            if grid.get(creature.at.0, creature.at.1) == Some(Tile::ManaVault)
+                && grid.owner(creature.at.0, creature.at.1) == 0
+            {
+                grid.set_owner(creature.at.0, creature.at.1, keeper);
+                self.log("An imp claims a mana vault.");
+                self.event(GameEvent::Build);
+                continue;
+            }
             if let Some(dirt) = grid.find_nearest(creature.at, Tile::Dirt) {
                 if creature.move_cooldown == 0 {
                     creature.at = burrow_step(&mut grid, creature.at, dirt);
@@ -7950,6 +7960,34 @@ mod tests {
             "the treasury is not asked for a prepaid wage"
         );
         assert!(creature.morale >= morale, "a treat does not upset it");
+    }
+
+    #[test]
+    fn an_imp_claims_a_neutral_vault() {
+        let mut world = open_world();
+        world.configure_imps(0, 100_000);
+        world.creatures.clear();
+        let keeper = world.keeper_id();
+        let vault = world.heart_at;
+        world.grid.set(vault.0, vault.1, Tile::ManaVault);
+        world.grid.set_owner(vault.0, vault.1, 0);
+        let imp = world.spawn_creature(CreatureKind::Imp, vault);
+        assert_eq!(world.grid.owner(vault.0, vault.1), 0);
+        world.step();
+        assert!(
+            world.creatures.iter().any(|creature| creature.id == imp),
+            "the imp stays"
+        );
+        assert_eq!(
+            world.grid.owner(vault.0, vault.1),
+            keeper,
+            "standing on a neutral vault claims it"
+        );
+        assert_eq!(world.grid.get(vault.0, vault.1), Some(Tile::ManaVault));
+        assert!(world
+            .log
+            .iter()
+            .any(|line| line.contains("claims a mana vault")));
     }
 
     #[test]

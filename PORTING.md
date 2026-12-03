@@ -849,7 +849,10 @@ tile's stored owner is the Keeper — the handwritten terrain is the claim
 (10.1.1.3). The exe's per-vault rate was not recovered, so each claimed
 vault adds 500 to the bar per income tick, in the same hundreds-scale the
 treasury contribution already uses; that amount is FreeDKII's own and is
-marked here rather than presented as the original's.
+marked here rather than presented as the original's. An imp that stands on
+an unowned vault claims it (owner written, tile unchanged), which is the
+only route the 53 authored unclaimed reservoirs have to a first Keeper;
+vaults already owned by a player cannot be taken this way.
 
 Format 17 adds the map's identity: `level_code` (such as `11c`) and
 `map_part`. Format 18 adds the owning player beside every saved door and
