@@ -42,12 +42,13 @@ pub const CONDITION: u32 = 213;
 /// Node tag of an action.
 pub const ACTION: u32 = 214;
 
-/// Level flags the original keeps (`Flags[100]`).
 /// Level flags: the `0x80` bytes at `Level+0x2ff0`. Id `0x80` is not one
 /// of them, it is the level score (`Level+0x6322`).
 pub const FLAGS: usize = 128;
-/// Level timers the original keeps.
-pub const TIMERS: usize = 8;
+/// Level timers: the `0x10` words at `Level+0xc1c` (byte `0x3070`).
+/// A timer is a stopwatch, not a countdown: the slot holds the level time
+/// the timer started at.
+pub const TIMERS: usize = 16;
 
 /// One condition or action record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -249,7 +250,7 @@ impl Script {
 pub struct ScriptState {
     /// Level flags.
     pub flags: [u32; FLAGS],
-    /// Timer seconds remaining.
+    /// The level time each timer started at; a zero slot is not running.
     pub timers: [u32; TIMERS],
     /// How often each node has fired.
     pub fired: BTreeMap<u16, u32>,
@@ -341,7 +342,7 @@ impl ScriptState {
         self.flags.get(id as usize).copied().unwrap_or(0)
     }
 
-    /// A timer's remaining seconds.
+    /// The level time a timer started at, or 0 when it is not running.
     pub fn timer(&self, id: u8) -> u32 {
         self.timers.get(id as usize).copied().unwrap_or(0)
     }
@@ -421,15 +422,17 @@ impl World {
         self.script_state.objective_line()
     }
 
+    /// The level time in whole seconds, the clock the trigger timers keep.
+    fn level_seconds(&self) -> u32 {
+        (self.tick / TICKS_PER_SECOND as u64) as u32
+    }
+
     /// Run one tick of the script tree.
     pub(crate) fn run_script(&mut self) {
         if self.script.is_none() {
             return;
         }
         if self.tick % TICKS_PER_SECOND as u64 == 0 {
-            for timer in &mut self.script_state.timers {
-                *timer = timer.saturating_sub(1);
-            }
             if let Some(limit) = self.script_state.time_limit {
                 let left = limit.saturating_sub(1);
                 self.script_state.time_limit = Some(left);
@@ -614,10 +617,23 @@ impl World {
                 return compare(got, op, want);
             }
             // Timer, in seconds remaining.
+            // Timer: the slot is the level time the timer started at, and a
+            // zero slot is a timer that never ran (the level clock starts
+            // at zero, so its first second cannot start one either — the
+            // original's own quirk). Bit 0 of byte 2 compares the clock
+            // with the start plus the value; without it the condition
+            // compares the slot with the timer byte 3 names. Timer `0x10`
+            // asks a different getter (`vtable+0x348`), not a slot.
             2 => {
-                let id = node.param_u8(1);
-                self.script_state
-                    .timer(id.saturating_sub(1).min((TIMERS - 1) as u8))
+                let started = self.script_state.timer(node.param_u8(1));
+                if started == 0 {
+                    return false;
+                }
+                if node.param_u8(2) & 1 == 0 {
+                    let other = self.script_state.timer(node.param_u8(3));
+                    return compare(started, op, other);
+                }
+                return compare(self.level_seconds(), op, started + want);
             }
             // Creature created. The authored node is a bare event hook, so it
             // carries no comparison or value: it holds once one exists.
@@ -699,7 +715,7 @@ impl World {
             // Player destroys: heroes slain.
             33 => self.heroes_slain,
             // Level time in seconds.
-            34 => (self.tick / TICKS_PER_SECOND as u64) as u32,
+            34 => self.level_seconds(),
             // Every creature on the level.
             35 => (self.creatures.len() + self.heroes.len()) as u32,
             // The most wounded creature's hit points.
@@ -922,10 +938,14 @@ impl World {
                 }
             }
             8 => {
-                // Initialize timer.
-                let id = node.param_u8(0).wrapping_add(1);
-                if let Some(timer) = self.script_state.timers.get_mut(id as usize - 1) {
-                    *timer = node.value();
+                // Initialize a timer: the slot keeps the level time it
+                // started at and no duration (`DKII.exe` 0x50cfb0 reads the
+                // clock, 0x50cfbf writes the slot, and the other bytes are
+                // never read).
+                let id = node.param_u8(0);
+                let started = self.level_seconds();
+                if let Some(timer) = self.script_state.timers.get_mut(id as usize) {
+                    *timer = started;
                 }
             }
             9 => {
@@ -1315,18 +1335,36 @@ mod tests {
         let mut world = world();
         let mut script = Script::new();
         script.texts = vec!["Keep digging.".to_string()];
-        // Always true: set flag 2 = 7, start timer 1 at 3 seconds.
+        // Always true: set flag 2 = 7, start timer 5 at 42 seconds.
         script.add(node(1, CONDITION, 34, 2, [5, 0, 0, 0, 0, 0, 0, 0]));
         let mut flag = node(2, ACTION, 7, 0, [2, 12, 0, 0, 7, 0, 0, 0]);
         flag.next = 3;
         script.add(flag);
-        script.add(node(3, ACTION, 8, 0, [0, 0, 0, 0, 3, 0, 0, 0]));
+        script.add(node(3, ACTION, 8, 0, [5, 0, 0, 0, 0, 0, 0, 0]));
         script.finish();
+        world.tick = 42 * TICKS_PER_SECOND as u64;
         world.install_script(script);
         world.step();
         assert_eq!(world.script_state.flag(2), 7);
-        assert_eq!(world.script_state.timer(0), 3);
+        assert_eq!(world.script_state.timer(5), 42);
         assert!(world.script_state.fired.contains_key(&1));
+    }
+
+    #[test]
+    fn a_timer_condition_measures_seconds_since_it_started() {
+        let mut world = world();
+        world.tick = 17 * TICKS_PER_SECOND as u64;
+        // Timer 3 started at 10 s: `>= 8` holds from 18 s on.
+        world.script_state.timers[3] = 10;
+        assert!(!world.script_holds(&node(1, CONDITION, 2, 0, [5, 3, 1, 0, 8, 0, 0, 0])));
+        world.tick = 18 * TICKS_PER_SECOND as u64;
+        assert!(world.script_holds(&node(2, CONDITION, 2, 0, [5, 3, 1, 0, 8, 0, 0, 0])));
+        // A slot that never started is not running.
+        assert!(!world.script_holds(&node(3, CONDITION, 2, 0, [5, 4, 1, 0, 0, 0, 0, 0])));
+        // Bit 0 of byte 2 clear compares the slot with timer 6 instead.
+        world.script_state.timers[6] = 12;
+        assert!(!world.script_holds(&node(4, CONDITION, 2, 0, [4, 3, 0, 6, 0, 0, 0, 0])));
+        assert!(world.script_holds(&node(5, CONDITION, 2, 0, [1, 3, 0, 6, 0, 0, 0, 0])));
     }
 
     #[test]

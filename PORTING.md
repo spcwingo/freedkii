@@ -454,6 +454,33 @@ Keeper is player 3. For rooms, `id` is a 1-based `Rooms.kwd` record:
 campaign uses `Make` sparingly (for example Temple in level 15a). FreeDKII
 performs the room case and records the others.
 
+## Verified: trigger timers are stopwatches
+
+`Level+0xc1c` (byte `Level+0x3070`) holds sixteen 32-bit timers, and the world
+dump prints them as `TriggerTimer %d = %d`. `Initialize Timer` (action 8)
+stores the level clock there: `DKII.exe` 0x50cfb0 calls the clock getter
+`FUN_0050b3c0`, 0x50cfbf writes it to `Level+0x3070 + 4 * params[0]`, and the
+action's other seven bytes are never read — a timer has no duration.
+
+The `Timer` condition therefore asks how long a timer has run: `params[1]` is
+the 0-based slot, a zero slot is not running and the condition is false, and
+with bit 0 of `params[2]` set it compares the level clock with `slot +
+params[4..7]`. With the bit clear it compares the slot with the timer named by
+`params[3]` instead. Condition 34 (`Level Time`) reads the same clock, and the
+map values confirm seconds: level times reach 3,600 and timer values 2,400.
+
+The core used to keep eight countdown timers, add one to the action's slot and
+subtract one from the condition's. Both are wrong: the campaign addresses
+slots 0–15 in both places, and level 1 opens with `Timer 15 >= 8` after
+starting timer 15. Timer `0x10` is not a slot either — it calls a different
+getter (`vtable+0x348`) — and the six shipped records that use it all ask
+`== 0` in secret levels. The getter is not identified, so the core leaves
+`0x10` unread.
+
+One quirk is the original's: the clock starts at zero and a zero slot means
+not running, so a timer started in the level's first second never runs. The
+core keeps that rather than papering over it.
+
 ## Verified: room availability comes from the level variables
 
 A level's `Variables.kld` `AVAILABILITY` rows (variable id 2) name an object
@@ -477,7 +504,7 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | condition | records | core |
 | --- | --- | --- |
 | 1 `Flag` | 1,314 | flag |
-| 2 `Timer` | 298 | seconds left |
+| 2 `Timer` | 298 | stopwatch |
 | 3 `Creature Created` | 22 | event hook |
 | 4 `Creature Killed` | 33 | event hook |
 | 6 `Creature Attacked` | 158 | event hook |
