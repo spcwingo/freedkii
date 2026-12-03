@@ -559,10 +559,10 @@ impl LevelMap {
 }
 
 /// The door whose 1-based `Doors.kwd` record is `index`, if the core models
-/// that row. Wooden, steel and magic are modelled; braced, secret, the
-/// barricades and the hero portcullis are not.
+/// that row. All eight shipped rows are modelled, including the two the maps
+/// author for the heroes.
 fn door_kind(index: u8) -> Option<DoorKind> {
-    DoorKind::ALL
+    DoorKind::ALL_ROWS
         .iter()
         .copied()
         .find(|kind| kind.kwd_index() == index)

@@ -339,30 +339,44 @@ creature 24, good creature 32, Keeper creature 28, hero party 555, dead body
 | 205 | camera | bookmark only |
 
 Every authored door and trap the core models becomes world state, keeping the
-player that owns it. A door record whose door id the core models (1 wooden,
-2 steel, 4 magic) is hung on its floor tile with its `player` byte as owner;
-a modelled trap record (1 gas, 2 boulder, 4 alarm, 5 fireburst, 6 lightning,
-10 spike) is laid with the `shots` byte as its charges and the same owner.
-Door ids 3, 5–8 (braced, secret, barricades, hero portcullis) and trap ids
-3, 7–9 (sentry, freeze, fear, trigger) remain authored-but-unstaged because
-the core does not model them; the campaign's three barricades on level 6a are
-among them.
+player that owns it. All eight `Doors.kwd` rows are modelled: wooden (1),
+steel (2), braced (3), magic (4), secret (5), barricade (6), hero barricade
+(7) and hero portcullis (8). A modelled trap record (1 gas, 2 boulder, 4
+alarm, 5 fireburst, 6 lightning, 10 spike) is laid with the `shots` byte as
+its charges and the same owner; trap rows 3, 7–9 (sentry, freeze, fear,
+trigger) remain authored-but-unstaged because the core has no model for
+them. Across all 56 maps this stages 566 doors (237 wooden, 71 steel, 49
+braced, 15 magic, 4 secret, 41 barricade, 112 hero barricade, 37 hero
+portcullis) and 167 traps (57 gas, 34 boulder, 2 alarm, 1 fireburst, 33
+lightning, 40 spike).
+
+Door costs are shipped data: a `Doors.kwd` record holds a 16.16 fixed-point
+cost at `0x22C` — 500 wooden, 1000 braced, 1500 steel, 6000 magic, 3000
+secret, 400 barricade, 1500 for each hero row — and the six workshop prices
+match the official guide. Health is not in the table; the guide's door table
+gives 200 wooden, 600 braced, 800 steel, 1200 magic and 300 secret and
+barricade, and the heroes' barricade and portcullis use 300 and 800. The
+record's `0x234` field is manufacturing points in tenths (300, 600, 900,
+1200, 900, 150), not health.
 
 The owner decides the side. A door opens for the player that owns it and for
 no one else, so the good player's heroes walk through their own portcullis
 while the Keeper's creatures must break it, and the Keeper's creatures pass
-its own doors while heroes must break them. A trap fires for every side but
-its owner's: the Keeper's traps are set against heroes, and every other
-player's — including a rival Keeper's — against the Keeper's creatures. An
-alarm alerts the good side whoever laid it. Across all 56 maps that stages
-240 doors the core models for players other than the Keeper (219 wooden, 14
-magic, 7 steel) and 86 modelled traps (16 gas, 11 boulder, 2 alarm, 30
-lightning, 27 spike), most of them the good player's own defences. Condition
-records 27 and 28 (`Player Doors`, `Player Traps`) still count only the human
-Keeper's, since the core keeps no per-player tally for the others.
+its own doors while heroes must break them. A barricade is a fence rather
+than a gate: it blocks every land creature, its owner's included, and any
+side may break it. A trap fires for every side but its owner's: the Keeper's
+traps are set against heroes, and every other player's — including a rival
+Keeper's — against the Keeper's creatures. An alarm alerts the good side
+whoever laid it. Condition records 27 and 28 (`Player Doors`, `Player Traps`)
+still count only the human Keeper's, since the core keeps no per-player tally
+for the others.
 
 A save from before format 18 carries no owner beside a door or trap; those
 records were the human Keeper's, so loading them assigns player 3.
+
+One door behaviour is still absent: the magic door does not fire its
+retaliatory fireball at attackers. It has the guide's 1200 health and breaks
+like any other door, but nothing burns the creature or hero hitting it.
 
 A creature blocked by a door of another side breaks it the way a hero does:
 the creature takes a step toward the nearest enemy door when the path with

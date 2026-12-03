@@ -469,7 +469,12 @@ impl UiArt {
             .map(|door| match door {
                 DoorKind::Wooden => "GUI\\Doors\\wood_door.png",
                 DoorKind::Steel => "steel_door.png",
+                DoorKind::Braced => "braced.png",
                 DoorKind::Magic => "magic_door.png",
+                DoorKind::Secret => "secret_door.png",
+                DoorKind::Barricade => "barricade.png",
+                DoorKind::HeroBarricade => "barricade.png",
+                DoorKind::HeroPortcullis => "steel_door.png",
             })
             .collect();
         Some(UiArt {
@@ -2972,7 +2977,11 @@ fn draw_door_icon(canvas: &mut Canvas, door: DoorKind, cx: i32, cy: i32) {
     let colour = match door {
         DoorKind::Wooden => [132, 92, 54, 255],
         DoorKind::Steel => [152, 158, 168, 255],
+        DoorKind::Braced => [104, 76, 48, 255],
         DoorKind::Magic => [112, 90, 172, 255],
+        DoorKind::Secret => [96, 92, 84, 255],
+        DoorKind::Barricade | DoorKind::HeroBarricade => [150, 118, 70, 255],
+        DoorKind::HeroPortcullis => [140, 146, 156, 255],
     };
     canvas.rect(cx - 8, cy - 8, 16, 17, colour);
     canvas.frame_rect(cx - 8, cy - 8, 16, 17, 2, shade(colour, 36));
@@ -3359,7 +3368,11 @@ fn draw_door(canvas: &mut Canvas, door: &Door, cx: i32, cy: i32, half_w: i32) {
     let base = match door.kind {
         DoorKind::Wooden => [122, 84, 48, 255],
         DoorKind::Steel => [120, 128, 140, 255],
+        DoorKind::Braced => [100, 74, 46, 255],
         DoorKind::Magic => [108, 84, 180, 255],
+        DoorKind::Secret => [88, 84, 76, 255],
+        DoorKind::Barricade | DoorKind::HeroBarricade => [138, 108, 64, 255],
+        DoorKind::HeroPortcullis => [128, 134, 144, 255],
     };
     canvas.rect(
         cx - (12.0 * s) as i32,

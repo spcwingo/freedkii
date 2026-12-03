@@ -435,16 +435,32 @@ fn the_levels_own_doors_are_staged_in_the_world() {
         return;
     };
     // Level 6a's author gives the Keeper six wooden doors and three
-    // barricades; only the modelled kind is staged.
+    // barricades; every shipped door row is modelled.
     let loaded = load(&dir, 5).expect("level 6a");
     let world = loaded
         .to_world(5, 1, Difficulty::Normal)
         .expect("level 6a world");
     let keepers: Vec<_> = world.doors.iter().filter(|door| door.owner == 3).collect();
-    assert_eq!(keepers.len(), 6, "the Keeper's six authored doors stand");
-    assert!(
-        keepers.iter().all(|door| door.kind == DoorKind::Wooden),
+    assert_eq!(
+        keepers.len(),
+        9,
+        "the Keeper's six doors and three barricades stand"
+    );
+    assert_eq!(
+        keepers
+            .iter()
+            .filter(|door| door.kind == DoorKind::Wooden)
+            .count(),
+        6,
         "the Keeper's authored doors are wooden"
+    );
+    assert_eq!(
+        keepers
+            .iter()
+            .filter(|door| door.kind == DoorKind::Barricade)
+            .count(),
+        3,
+        "the Keeper's authored barricades stand"
     );
     for door in &world.doors {
         assert_eq!(
@@ -480,10 +496,7 @@ fn the_other_players_doors_and_traps_are_staged_with_their_owner() {
                     heroes += 1;
                 }
                 assert!(
-                    matches!(
-                        door.kind,
-                        DoorKind::Wooden | DoorKind::Steel | DoorKind::Magic
-                    ),
+                    DoorKind::ALL_ROWS.contains(&door.kind),
                     "every staged door is a modelled kind"
                 );
             }

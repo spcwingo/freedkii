@@ -562,7 +562,7 @@ pub fn path_step_for(
             return tile.is_walkable();
         }
         match doors.iter().find(|door| door.at == at) {
-            Some(door) => door.owner == side,
+            Some(door) => door.owner == side && !door.kind.blocks_everyone(),
             None => true,
         }
     })
@@ -1745,37 +1745,90 @@ impl TrapKind {
     }
 }
 
-/// A door the Keeper can place. Heroes must break it down.
+/// A door the Keeper can place, or one the maps author for another player.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DoorKind {
     /// Cheap and fragile.
     Wooden,
-    /// Tougher.
+    /// Very tough.
     Steel,
-    /// Toughest.
+    /// Reinforced wood.
+    Braced,
+    /// Toughest, and spits fireballs at attackers.
     Magic,
+    /// Looks like wall until its owner passes.
+    Secret,
+    /// A fence, not a gate: blocks every land creature.
+    Barricade,
+    /// The heroes' barricade; only the maps place it.
+    HeroBarricade,
+    /// The heroes' portcullis; only the maps place it.
+    HeroPortcullis,
 }
 
 impl DoorKind {
-    /// Every door.
-    pub const ALL: [DoorKind; 3] = [DoorKind::Wooden, DoorKind::Steel, DoorKind::Magic];
+    /// The doors a workshop can make, in palette order.
+    pub const ALL: [DoorKind; 6] = [
+        DoorKind::Wooden,
+        DoorKind::Steel,
+        DoorKind::Braced,
+        DoorKind::Magic,
+        DoorKind::Secret,
+        DoorKind::Barricade,
+    ];
 
-    /// Gold cost.
+    /// Every `Doors.kwd` row the core models, including the heroes' own.
+    /// The maps author all eight; only [`DoorKind::ALL`] can be built.
+    pub const ALL_ROWS: [DoorKind; 8] = [
+        DoorKind::Wooden,
+        DoorKind::Steel,
+        DoorKind::Braced,
+        DoorKind::Magic,
+        DoorKind::Secret,
+        DoorKind::Barricade,
+        DoorKind::HeroBarricade,
+        DoorKind::HeroPortcullis,
+    ];
+
+    /// Whether the Keeper's workshop can make this door.
+    pub fn buildable(self) -> bool {
+        Self::ALL.contains(&self)
+    }
+
+    /// Gold cost, as the shipped `Doors.kwd` record holds it at offset
+    /// `0x22C`: a 16.16 fixed-point number. The six buildable rows read 500,
+    /// 1500, 1000, 6000, 3000 and 400; the heroes' rows read 1500.
     pub fn cost(self) -> u32 {
         match self {
-            DoorKind::Wooden => 100,
-            DoorKind::Steel => 200,
-            DoorKind::Magic => 300,
+            DoorKind::Wooden => 500,
+            DoorKind::Steel => 1500,
+            DoorKind::Braced => 1000,
+            DoorKind::Magic => 6000,
+            DoorKind::Secret => 3000,
+            DoorKind::Barricade => 400,
+            DoorKind::HeroBarricade | DoorKind::HeroPortcullis => 1500,
         }
     }
 
-    /// Hit points.
+    /// Hit points, from the Prima strategy guide's door table. The shipped
+    /// records hold manufacturing points at `0x234` (300, 600, 900, 1200,
+    /// 900, 150), not health.
     pub fn hp(self) -> i32 {
         match self {
-            DoorKind::Wooden => 120,
-            DoorKind::Steel => 240,
-            DoorKind::Magic => 360,
+            DoorKind::Wooden => 200,
+            DoorKind::Steel => 800,
+            DoorKind::Braced => 600,
+            DoorKind::Magic => 1200,
+            DoorKind::Secret => 300,
+            DoorKind::Barricade | DoorKind::HeroBarricade => 300,
+            DoorKind::HeroPortcullis => 800,
         }
+    }
+
+    /// Whether this door stops its owner too. A barricade blocks every land
+    /// creature, so its owner must break it down to pass.
+    pub fn blocks_everyone(self) -> bool {
+        matches!(self, DoorKind::Barricade | DoorKind::HeroBarricade)
     }
 
     /// Display name.
@@ -1783,7 +1836,12 @@ impl DoorKind {
         match self {
             DoorKind::Wooden => "wooden door",
             DoorKind::Steel => "steel door",
+            DoorKind::Braced => "braced door",
             DoorKind::Magic => "magic door",
+            DoorKind::Secret => "secret door",
+            DoorKind::Barricade => "barricade",
+            DoorKind::HeroBarricade => "hero barricade",
+            DoorKind::HeroPortcullis => "hero portcullis",
         }
     }
 
@@ -1793,7 +1851,12 @@ impl DoorKind {
         match self {
             DoorKind::Wooden => 1,
             DoorKind::Steel => 2,
+            DoorKind::Braced => 3,
             DoorKind::Magic => 4,
+            DoorKind::Secret => 5,
+            DoorKind::Barricade => 6,
+            DoorKind::HeroBarricade => 7,
+            DoorKind::HeroPortcullis => 8,
         }
     }
 
@@ -1802,18 +1865,24 @@ impl DoorKind {
         match self {
             DoorKind::Wooden => "wooden",
             DoorKind::Steel => "steel",
+            DoorKind::Braced => "braced",
             DoorKind::Magic => "magic",
+            DoorKind::Secret => "secret",
+            DoorKind::Barricade => "barricade",
+            DoorKind::HeroBarricade => "herobarricade",
+            DoorKind::HeroPortcullis => "heroportcullis",
         }
     }
 
-    /// Parse a door name.
+    /// Parse a door name. The heroes' rows parse so saves round-trip, but
+    /// [`World::place_door`] refuses to build them.
     pub fn parse(text: &str) -> Option<DoorKind> {
         let key: String = text
             .chars()
             .filter(|c| !matches!(c, ' ' | '_' | '-' | '\t'))
             .collect::<String>()
             .to_ascii_lowercase();
-        DoorKind::ALL.iter().copied().find(|door| {
+        DoorKind::ALL_ROWS.iter().copied().find(|door| {
             door.token() == key
                 || door.name().replace(' ', "") == key
                 || format!("{}door", door.token()) == key
@@ -2919,6 +2988,9 @@ impl World {
 
     /// Place a door on floor. Requires a workshop.
     pub fn place_door(&mut self, x: i32, y: i32, kind: DoorKind) -> Result<(), String> {
+        if !kind.buildable() {
+            return Err(format!("the workshop cannot make a {}", kind.name()));
+        }
         self.check_floor(x, y, "a door")?;
         if self.room_count(RoomKind::Workshop) == 0 {
             return Err("doors need a workshop first".to_string());
@@ -2980,7 +3052,7 @@ impl World {
             return Err("solid rock blocks the way".to_string());
         }
         if let Some(door) = self.doors.iter().find(|door| door.at == target) {
-            if door.owner != self.keeper_id() {
+            if door.owner != self.keeper_id() || door.kind.blocks_everyone() {
                 return Err("a door of another side blocks the way".to_string());
             }
         }
@@ -5247,7 +5319,7 @@ fn break_blocking_door(
     let Some(index) = doors
         .iter()
         .enumerate()
-        .filter(|(_, door)| door.owner != side)
+        .filter(|(_, door)| door.kind.blocks_everyone() || door.owner != side)
         .min_by_key(|(_, door)| {
             (door.at.0 - creature.at.0).abs() + (door.at.1 - creature.at.1).abs()
         })
@@ -5289,7 +5361,7 @@ fn nearest_door_index(doors: &[Door], from: (i32, i32), side: u8) -> Option<usiz
     doors
         .iter()
         .enumerate()
-        .filter(|(_, door)| door.owner != side)
+        .filter(|(_, door)| door.kind.blocks_everyone() || door.owner != side)
         .min_by_key(|(_, door)| (door.at.0 - from.0).abs() + (door.at.1 - from.1).abs())
         .map(|(index, _)| index)
 }
@@ -5893,6 +5965,57 @@ mod tests {
     }
 
     #[test]
+    fn the_shipped_door_rows_match_the_documented_stats() {
+        assert_eq!(DoorKind::Wooden.cost(), 500);
+        assert_eq!(DoorKind::Steel.cost(), 1500);
+        assert_eq!(DoorKind::Braced.cost(), 1000);
+        assert_eq!(DoorKind::Magic.cost(), 6000);
+        assert_eq!(DoorKind::Secret.cost(), 3000);
+        assert_eq!(DoorKind::Barricade.cost(), 400);
+        assert_eq!(DoorKind::HeroBarricade.kwd_index(), 7);
+        assert_eq!(DoorKind::HeroPortcullis.kwd_index(), 8);
+        for door in DoorKind::ALL_ROWS {
+            assert_eq!(
+                DoorKind::parse(door.token()),
+                Some(door),
+                "{door:?} round-trips through its token"
+            );
+        }
+        let mut world = open_world();
+        assert!(
+            world.place_door(19, 8, DoorKind::HeroPortcullis).is_err(),
+            "the workshop cannot make the heroes' portcullis"
+        );
+    }
+
+    #[test]
+    fn a_barricade_stops_its_owner_too() {
+        let mut grid = Grid::filled(5, 3, Tile::Rock);
+        for x in 0..5 {
+            grid.set(x, 1, Tile::Floor);
+        }
+        grid.set(2, 1, Tile::Door);
+        let wooden = [Door {
+            at: (2, 1),
+            kind: DoorKind::Wooden,
+            hp: DoorKind::Wooden.hp(),
+            owner: 3,
+        }];
+        assert!(path_step_for(&grid, &wooden, 3, (0, 1), (4, 1)).is_some());
+        let barricade = [Door {
+            at: (2, 1),
+            kind: DoorKind::Barricade,
+            hp: DoorKind::Barricade.hp(),
+            owner: 3,
+        }];
+        assert!(
+            path_step_for(&grid, &barricade, 3, (0, 1), (4, 1)).is_none(),
+            "the owner must break its own barricade"
+        );
+        assert!(path_step_for(&grid, &barricade, GOOD_PLAYER, (0, 1), (4, 1)).is_none());
+    }
+
+    #[test]
     fn a_hero_owned_trap_hurts_keeper_creatures() {
         let mut world = open_world();
         world.heroes.clear();
@@ -5917,7 +6040,7 @@ mod tests {
     #[test]
     fn saves_keep_who_owns_each_door_and_trap() {
         let mut world = open_world();
-        world.gold += 1000;
+        world.gold += 5000;
         world.build(20, 5, 1, 1, RoomKind::Workshop).unwrap();
         world.place_trap(20, 6, TrapKind::Spike).unwrap();
         world.place_door(19, 8, DoorKind::Steel).unwrap();
@@ -5977,6 +6100,7 @@ mod tests {
 
         // A sealed heart with a single doored entrance: the hero must break in.
         let mut world = open_world();
+        world.gold += 1000;
         world.creatures.clear();
         world.build(22, 4, 1, 1, RoomKind::Workshop).unwrap();
         for y in 10..=13 {
