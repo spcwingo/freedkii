@@ -396,6 +396,39 @@ fn carrying_into_a_later_level_keeps_its_retail_script() {
 }
 
 #[test]
+fn split_realms_keep_every_map_part() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    // Realm 6 is two missions, realm 11 is three; each map is played.
+    let six = freedkii_level::parts(&dir, 5);
+    assert_eq!(six.len(), 2, "level 6 ships 6a and 6b");
+    assert!(six[0]
+        .to_str()
+        .unwrap()
+        .to_ascii_lowercase()
+        .ends_with("level6amap.kld"));
+    assert!(six[1]
+        .to_str()
+        .unwrap()
+        .to_ascii_lowercase()
+        .ends_with("level6bmap.kld"));
+    assert_eq!(
+        freedkii_level::part_count(&dir, 10),
+        3,
+        "level 11 ships 11a-c"
+    );
+    let second = freedkii_level::load_part(&dir, 5, 1).expect("level 6b");
+    assert_eq!(second.code().as_deref(), Some("6b"));
+    assert_eq!(second.part, 1);
+    let world = second
+        .to_world(5, 1, Difficulty::Normal)
+        .expect("level 6b world");
+    assert_eq!(world.map_part, 1, "the world knows which map it is playing");
+}
+
+#[test]
 fn the_levels_own_doors_are_staged_in_the_world() {
     let Some(dir) = maps_dir() else {
         eprintln!("skipping: set DK2_DATA to the Data directory");

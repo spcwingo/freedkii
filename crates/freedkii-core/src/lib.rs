@@ -2000,6 +2000,10 @@ pub struct World {
     /// The retail map's own code — `20`, `11c`, `6a` — once the level was read
     /// from `Data/editor/maps`, for the install's high-score table.
     pub level_code: Option<String>,
+    /// Which part of a split campaign level this map is: 0 for the first and
+    /// unsuffixed map, 1 for `b`, 2 for `c`. The original's realm 6 is two
+    /// maps, 11 is three and 15 is two; every part is a mission of its own.
+    pub map_part: u8,
     /// Whether this is a campaign game.
     pub campaign: bool,
     /// Difficulty setting.
@@ -2234,6 +2238,7 @@ impl World {
         let mut world = World {
             level,
             level_code: None,
+            map_part: 0,
             campaign: true,
             difficulty,
             seed,
@@ -4225,8 +4230,12 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 16\n");
+        out.push_str("freedkii-save 17\n");
         out.push_str(&format!("level {}\n", self.level));
+        out.push_str(&format!("map_part {}\n", self.map_part));
+        if let Some(code) = &self.level_code {
+            out.push_str(&format!("level_code {code}\n"));
+        }
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
         out.push_str(&format!("score {}\n", self.score));
@@ -4465,11 +4474,14 @@ impl World {
                 | "freedkii-save 14"
                 | "freedkii-save 15"
                 | "freedkii-save 16"
+                | "freedkii-save 17"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
 
         let mut level = 0u32;
+        let mut map_part = 0u8;
+        let mut level_code: Option<String> = None;
         let mut campaign = true;
         let mut difficulty = Difficulty::Normal;
         let mut score = 0u32;
@@ -4565,6 +4577,8 @@ impl World {
             let key = parts.next().unwrap_or("");
             match key {
                 "level" => level = take_num(&mut parts, key)?,
+                "map_part" => map_part = take_num(&mut parts, key)? as u8,
+                "level_code" => level_code = parts.next().map(str::to_string),
                 "campaign" => campaign = take_num(&mut parts, key)? != 0,
                 "difficulty" => {
                     let value = parts.next().ok_or("difficulty: missing value")?;
@@ -4948,7 +4962,8 @@ impl World {
         }
         let world = World {
             level,
-            level_code: None,
+            level_code,
+            map_part,
             campaign,
             difficulty,
             seed,
@@ -5537,6 +5552,16 @@ mod tests {
         assert_eq!(world.creatures[index].level(), 3);
         assert!(world.creatures[index].damage() > before);
         assert!(world.creatures[index].max_hp() > CreatureKind::Troll.base_hp());
+    }
+
+    #[test]
+    fn saves_keep_the_retail_map_identity() {
+        let mut world = World::start_with(1, 0, Difficulty::Normal);
+        world.level_code = Some("11c".to_string());
+        world.map_part = 2;
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.level_code.as_deref(), Some("11c"));
+        assert_eq!(loaded.map_part, 2);
     }
 
     #[test]

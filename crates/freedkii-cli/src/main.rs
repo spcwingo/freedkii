@@ -332,6 +332,7 @@ fn gui(args: &[String]) -> Result<(), String> {
     freedkii_gui::run(freedkii_gui::GuiOptions {
         seed,
         level,
+        part: 0,
         difficulty,
         sound,
         screenshot,

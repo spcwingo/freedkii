@@ -621,6 +621,9 @@ fn farthest_walkable(grid: &Grid, from: (i32, i32)) -> Option<(i32, i32)> {
 pub struct LoadedLevel {
     /// The `.kld` file that was read.
     pub path: PathBuf,
+    /// Which part of a split campaign level this is: 0 for the first map,
+    /// 1 for `b`, 2 for `c`.
+    pub part: u8,
     /// Its terrain.
     pub map: LevelMap,
     /// Placed creatures, heroes, rooms and objects, when the install ships
@@ -877,6 +880,7 @@ impl LoadedLevel {
             world.install_script(script);
         }
         world.level_code = self.code();
+        world.map_part = self.part;
         Ok(world)
     }
 }
@@ -916,9 +920,22 @@ pub fn record_score(maps: &Path, score: u32, name: &str, code: &str) -> Option<u
 /// level 6 is `Level6a` and level 11 is `level11A`. Matching is
 /// case-insensitive because the install mixes both spellings.
 pub fn find(dir: &Path, level: u32) -> Option<PathBuf> {
+    parts(dir, level).into_iter().next()
+}
+
+/// Every map part of campaign level `level`, in play order.
+///
+/// A realm the original splits over several missions ships one map per part:
+/// `Level6a`/`Level6b`, `level11A`/`level11B`/`level11C` and
+/// `Level15a`/`level15b`. An unsuffixed map is the first part, then `a`, `b`,
+/// `c`. Matching is case-insensitive because the install mixes both
+/// spellings.
+pub fn parts(dir: &Path, level: u32) -> Vec<PathBuf> {
     let want = format!("level{}", level + 1);
-    let entries = std::fs::read_dir(dir).ok()?;
-    let mut best: Option<(u8, PathBuf)> = None;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(u8, PathBuf)> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
@@ -932,28 +949,53 @@ pub fn find(dir: &Path, level: u32) -> Option<PathBuf> {
         let Some(part) = rest.strip_suffix("map") else {
             continue;
         };
-        let candidate = match part.chars().next() {
+        let rank = match part.chars().next() {
             None => 0,
             Some(letter) if part.len() == 1 && letter.is_ascii_alphabetic() => {
                 letter as u8 - b'a' + 1
             }
             _ => continue,
         };
-        if best
-            .as_ref()
-            .map(|(rank, _)| candidate < *rank)
-            .unwrap_or(true)
-        {
-            best = Some((candidate, path));
-        }
+        found.push((rank, path));
     }
-    best.map(|(_, path)| path)
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, path)| path).collect()
+}
+
+/// How many maps the campaign level is split over. Zero when the install has
+/// no map for it.
+pub fn part_count(dir: &Path, level: u32) -> u8 {
+    parts(dir, level).len().min(u8::MAX as usize) as u8
 }
 
 /// Read one campaign level from `Data/editor/maps`.
 pub fn load(dir: &Path, level: u32) -> Result<LoadedLevel, String> {
     let path = find(dir, level)
         .ok_or_else(|| format!("no map file for level {} in {}", level + 1, dir.display()))?;
+    read_level(path, 0)
+}
+
+/// Read one part of a split campaign level: part 0 is the first map the level
+/// ships, 1 the next, and so on.
+pub fn load_part(dir: &Path, level: u32, part: u8) -> Result<LoadedLevel, String> {
+    let path = parts(dir, level)
+        .into_iter()
+        .nth(part as usize)
+        .ok_or_else(|| {
+            format!(
+                "level {} has no part {} in {}",
+                level + 1,
+                part,
+                dir.display()
+            )
+        })?;
+    read_level(path, part)
+}
+
+fn read_level(path: PathBuf, part: u8) -> Result<LoadedLevel, String> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| format!("{}: not inside a directory", path.display()))?;
     let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let map = LevelMap::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
 
@@ -1007,6 +1049,7 @@ pub fn load(dir: &Path, level: u32) -> Result<LoadedLevel, String> {
     let briefing = text::briefing_strings(dir, &text_prefix);
     Ok(LoadedLevel {
         path,
+        part,
         map,
         things,
         players,

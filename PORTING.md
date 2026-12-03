@@ -705,6 +705,15 @@ carry the authored codes and the owners (format 16), and a save written
 before owners were stored rebuilds them from the tile types it could have
 claimed.
 
+Format 17 adds the map's identity: `level_code` (such as `11c`) and
+`map_part`. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
+over `level11A`/`level11B`/`level11C` and realm 15 over
+`Level15a`/`level15b`; each map ships its own `_BRIEFING.str`, `LEVEL*.str`
+and speech bank, so each is a mission. `parts()` orders them (`a`, `b`, `c`)
+and FreeDKII plays every part before the next realm, carrying the surviving
+army over as it does between realms. A save reloads the script of
+the part it was written in rather than the realm's first map.
+
 ## Recovered: room furniture counts the room's furniture objects
 
 Condition 68 (`Player Room Furniture`) is polled by the big evaluator's

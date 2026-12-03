@@ -76,6 +76,8 @@ pub struct GuiOptions {
     pub seed: u64,
     /// Campaign level, 0-based.
     pub level: u32,
+    /// Which map part of a split level to open: 0 for the first, 1 for `b`.
+    pub part: u8,
     /// Difficulty.
     pub difficulty: Difficulty,
     /// Whether to play event cues.
@@ -764,7 +766,7 @@ impl Game {
     /// Start a level, on the original map when one is available.
     pub fn new(options: &GuiOptions) -> Game {
         let loaded = options.maps.as_deref().and_then(|dir| {
-            let level = freedkii_level::load(dir, options.level).ok()?;
+            let level = freedkii_level::load_part(dir, options.level, options.part).ok()?;
             let briefing = level
                 .briefing
                 .as_ref()
@@ -832,19 +834,20 @@ impl Game {
     }
 
     /// Build a level world from the player's install, when it is available.
-    fn retail_world(&self, level: u32) -> Option<World> {
+    fn retail_world(&self, level: u32, part: u8) -> Option<World> {
         let dir = self.maps.as_deref()?;
-        let loaded = freedkii_level::load(dir, level).ok()?;
+        let loaded = freedkii_level::load_part(dir, level, part).ok()?;
         loaded
             .to_world(level, self.world.seed, self.world.difficulty)
             .ok()
     }
 
-    /// The authored briefing lines for a level, when the install ships them.
-    fn retail_briefing(&self, level: u32) -> Vec<String> {
+    /// The authored briefing lines for a level part, when the install ships
+    /// them.
+    fn retail_briefing(&self, level: u32, part: u8) -> Vec<String> {
         self.maps
             .as_deref()
-            .and_then(|dir| freedkii_level::load(dir, level).ok())
+            .and_then(|dir| freedkii_level::load_part(dir, level, part).ok())
             .and_then(|level| level.briefing)
             .map(|briefing| briefing.strings)
             .unwrap_or_default()
@@ -1524,10 +1527,11 @@ impl Game {
     /// Restart the current level.
     pub fn restart(&mut self) {
         let (seed, level, difficulty) = (self.world.seed, self.world.level, self.world.difficulty);
+        let part = self.world.map_part;
         self.world = self
-            .retail_world(level)
+            .retail_world(level, part)
             .unwrap_or_else(|| World::start_with(seed, level, difficulty));
-        self.briefing = self.retail_briefing(level);
+        self.briefing = self.retail_briefing(level, part);
         self.world.script_state.transition_ended = false;
         self.accumulator = 0.0;
         self.paused = false;
@@ -1546,15 +1550,24 @@ impl Game {
             self.toast = Some(("You must win this level first.".to_string(), Instant::now()));
             return;
         }
-        let level = self.world.level + 1;
-        let next = match self.retail_world(level) {
+        // The original splits some realms over several maps; every part is a
+        // mission, so the next one is played before the next realm.
+        let (level, part) = match self.maps.as_deref() {
+            Some(dir)
+                if freedkii_level::part_count(dir, self.world.level) > self.world.map_part + 1 =>
+            {
+                (self.world.level, self.world.map_part + 1)
+            }
+            _ => (self.world.level + 1, 0),
+        };
+        let next = match self.retail_world(level, part) {
             Some(retail) => Some(self.world.carry_into(retail)),
             None => self.world.next_level().ok(),
         };
         match next {
             Some(next) => {
                 self.world = next;
-                self.briefing = self.retail_briefing(level);
+                self.briefing = self.retail_briefing(level, part);
                 self.world.script_state.transition_ended = false;
                 self.accumulator = 0.0;
                 self.paused = false;
@@ -1603,7 +1616,9 @@ impl Game {
                 if let Some(script) = self
                     .maps
                     .as_deref()
-                    .and_then(|dir| freedkii_level::load(dir, world.level).ok())
+                    .and_then(|dir| {
+                        freedkii_level::load_part(dir, world.level, world.map_part).ok()
+                    })
                     .and_then(|level| level.script())
                 {
                     world.reattach_script(script);
@@ -3652,6 +3667,7 @@ mod tests {
         GuiOptions {
             seed: 3,
             level: 0,
+            part: 0,
             difficulty: Difficulty::Normal,
             sound: false,
             screenshot: None,
