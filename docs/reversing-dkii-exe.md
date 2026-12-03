@@ -145,9 +145,12 @@ the recovered structures belong.
   levels pass `0` alongside real ids, so nothing special-cases it in the
   switch. The roster is the level's sixteen-member hero-party thing (Things
   record 201), so a party reports its missing members even before its spawn
-  action runs. Which list holds corpses, prisoners and held creatures is still
-  unidentified, so the core counts the fates it observed — killed for 44,
-  killed or captured for 64 — instead of subtracting present things.
+  action runs. The core does the same subtraction for 64, using the roster it
+  already loads and the heroes its spawn action recorded, and counts deaths for
+  44. Which list holds corpses, prisoners and held creatures is still
+  unidentified, so the split between the two conditions is not modelled beyond
+  that: a corpse the original still lists, or a `Turncoat` convert that keeps
+  its party byte, can disagree.
 * **The import table** (12 DLLs, 229 imports): `weanetr.dll` (a sealed
   `MLDPlay` DirectPlay wrapper), `KERNEL32`, `USER32`, `ADVAPI32`, `ole32`,
   `DDRAW`, `WINMM`, `QMIXER` (FMOD's mixer), `WSOCK32` (ordinals only),

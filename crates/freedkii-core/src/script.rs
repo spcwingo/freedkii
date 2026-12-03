@@ -362,7 +362,8 @@ impl ScriptState {
         count_party(&self.party_captures, party)
     }
 
-    /// Members of one party no longer in play, killed or captured.
+    /// Members of one party the simulation watched leave play, killed or
+    /// captured. Falls back to this when a level authors no roster.
     pub fn party_casualties(&self, party: u8) -> u32 {
         self.party_kills(party) + self.party_captures(party)
     }
@@ -867,7 +868,7 @@ impl World {
             // member counts once it is down, killed or captured. The core has
             // no corpse or prisoner things to subtract, so it counts the two
             // fates it observed.
-            64 => self.script_state.party_casualties(node.param_u8(1)),
+            64 => self.party_incapacitated(node.param_u8(1)),
             // A possessed creature entered.
             70 => 0,
             // The player's slap count. The human Keeper is player 3 in
@@ -1175,6 +1176,37 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Members of one party the original counts as incapacitated: the
+    /// authored roster minus the members still in play. Party zero sums every
+    /// authored party. A party with no authored roster falls back to the
+    /// fates the simulation recorded.
+    fn party_incapacitated(&self, party: u8) -> u32 {
+        let Some(script) = self.script.as_ref() else {
+            return self.script_state.party_casualties(party);
+        };
+        if party == 0 {
+            return script
+                .parties
+                .keys()
+                .map(|id| self.party_incapacitated(*id))
+                .sum();
+        }
+        let Some(members) = script.parties.get(&party) else {
+            return self.script_state.party_casualties(party);
+        };
+        let live = self
+            .script_state
+            .party_members
+            .get(&party)
+            .map(|ids| {
+                ids.iter()
+                    .filter(|id| self.heroes.iter().any(|hero| hero.id == **id))
+                    .count()
+            })
+            .unwrap_or(0) as u32;
+        (members.len() as u32).saturating_sub(live)
     }
 
     fn spawn_party(&mut self, node: ScriptNode) {
@@ -1667,6 +1699,38 @@ mod tests {
         assert!(!world.script_holds(&installed(&world, 1)));
         world.script_state.creatures_killed = 3;
         assert!(world.script_holds(&installed(&world, 1)));
+    }
+
+    #[test]
+    fn party_incapacitation_starts_from_the_authored_roster() {
+        let mut world = world();
+        let mut script = Script::new();
+        // Party 1's three authored members are all down; party zero is the sum.
+        script.add(node(1, CONDITION, 64, 0, [3, 1, 0, 0, 3, 0, 0, 0]));
+        script.add(node(2, CONDITION, 64, 0, [3, 0, 0, 0, 3, 0, 0, 0]));
+        script.parties.insert(
+            1,
+            (0..3)
+                .map(|index| ScriptHero {
+                    kind: HeroKind::Guard,
+                    level: 1,
+                    health_percent: 100,
+                    at: (4 + index, 4),
+                    boss: false,
+                })
+                .collect(),
+        );
+        script.finish();
+        world.install_script(script);
+
+        assert!(
+            world.script_holds(&installed(&world, 1)),
+            "before the spawn action no member is in play, so the whole roster counts"
+        );
+        assert!(
+            world.script_holds(&installed(&world, 2)),
+            "party zero sums the authored rosters"
+        );
     }
 
     #[test]

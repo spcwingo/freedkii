@@ -547,7 +547,7 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 58 `Player Creature Picked Up` | 1 | modelled |
 | 60 `Player Creature Slapped` | 1 | modelled |
 | 62 `AP Tag Part Of` | 32 | not modelled |
-| 64 `Party Members Incapacitated` | 35 | killed plus captured |
+| 64 `Party Members Incapacitated` | 35 | authored roster minus survivors |
 | 65 `Creature Picked Up` | 1 | modelled |
 | 68 `Player Room Furniture` | 5 | `room+0x64` per kind |
 | 69 `AP Tag All Of` | 5 | not modelled |
@@ -571,10 +571,12 @@ all of them, including the room case of `Make` and the level-score case of
 `Flag`.
 
 What a 1:1 replacement still has to close: 10, 12, 13, 62, 69, 70 and 73,
-the party conditions 44 and 64 (the original compares the party's authored
-roster with the members still present, so the value is nonzero before the
-party spawns; the core counts the fates it saw for the heroes it spawned,
-and 44 leaves captured members to 64), condition 68 built twice for one
+condition 44 (the original compares the party's roster with the things still
+in the level; the core counts deaths, so a member the original still sees as
+present — a corpse between death and removal, a `Turncoat` convert that keeps
+its party byte — can differ) and the turncoat case of 64 (its roster, spawn
+and survivor counts are the original's, but the core treats a converted member
+as gone), condition 68 built twice for one
 kind (the core has no room identity, so two libraries report one `+1`
 between them, and it cannot see furniture that failed to place or a tile
 held by a creature), the exact timing of 72, and the per-event identity of
