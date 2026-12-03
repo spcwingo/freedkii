@@ -123,24 +123,73 @@ packed as four dwords followed by a state word:
 
 The rows are filled by `FUN_004fd060` (conditions) and `FUN_004fd250` (actions)
 from the 44-byte and 40-byte in-memory trigger records the layer callbacks
-build. `FUN_0050c120` evaluates one condition row and `FUN_0050c980` performs
-one action row; both switch on the type byte at `+0x0e` through a byte table
-that folds types onto a small set of jump targets.
+build.
 
-**Conditions.** 0x50c82c maps types 1..0x43 onto eleven targets. The handled
-types are **1** flag (`Level+0x2ff0`, 0x80 bytes), **2** timer (`Level+0xc1c`,
-16 words), **34** level time, **35** level creature count, **43**, **44**, **45**,
-**46** payday, **64** and **67**. Every other type in 3..0x43 — and every type
-above 0x43, which includes 69 — jumps to 0x50c7d9, which logs
-`Unhandled Trigger When [ Type %d, Index %d ]` and returns false. So the
-per-tick walk does not evaluate conditions 62/69 at all: they must be raised by
-the code that handles a tag.
+Three walks each walk the same tree, and each has its own pair of layer
+functions. Every layer adds cases and delegates the rest down the chain, so an
+id is handled if any layer on the walk's chain claims it:
 
-**Actions.** 0x50d76c maps types 1..51. The cases Ghidra resolves are 14, 16,
-17, 18, 22, 23, 25, 32, 39, 40, 41, 44, 45, 46, 47, 48, 49 and 51; types 1, 2,
-4, 5, 6, 7, 8, 9 and 31 have targets Ghidra folds away, and the rest reach
-0x50d6d0 and log `Unhandled Trigger Action [ Type %d, Index %d ]`. Two of those
-settle shipped behaviour:
+```text
+conditions                       actions
+FUN_00491c50  (top)              FUN_00491e30  (top: 15, 20, 21)
+  default -> FUN_004bdbb0         default -> FUN_004be6b0  (10, 11, 24, 25,
+                default -> FUN_0050c120        26, 37, 38, 42, 50)
+                                                default -> FUN_0050c980  (base)
+```
+
+| walk | caller | enters at |
+| --- | --- | --- |
+| `FUN_00491b30(id, once)` | 0x4829ab | top |
+| `FUN_004bda30(id, once)` | player tick, with `player+0xfe2` (0x4b0a92) | middle |
+| `FUN_0050c000(id, once)` | level tick (0x4ff3d7) | base |
+
+The three walks are otherwise identical: look a negative id up in the action
+array (falling back to the array's first row when the id is unknown), test state
+bit 0 at `+0x10`, perform the row, clear that bit when `once` is 1, and recurse
+into the row's `child`; a positive id is evaluated as a condition and its
+`child` chain run when it holds. The base evaluator logs
+`Unhandled Trigger When` and the base performer logs `Unhandled Trigger Action`
+for whatever reaches them unclaimed.
+
+**Conditions.** `FUN_0050c120` (byte table 0x50c82c) handles **1** flag
+(`Level+0x2ff0`, 0x80 bytes), **2** timer (`Level+0xc1c`, 16 words), **34**
+level time, **35** level creature count, **43**, **44**, **45**, **46** payday,
+**64** and **67**; everything else in 3..0x43 and everything above 0x43 jumps to
+0x50c7d9, which logs `Unhandled Trigger When [ Type %d, Index %d ]` and returns
+false. `FUN_004bdbb0` covers the player-facing half — 19..33 (creatures, happy
+and angry counts, kills, gold, mana, rooms, slabs), 47, 48, 52, 53, 56..61, 68
+and 71..74 — and resolves the comparison through `FUN_0050d7c0(value, op,
+target)`, which is `1 <`, `2 <=`, `3 ==`, `4 >`, `5 >=`, `6 !=`, anything else
+false. FreeDKII's `compare` matches it exactly.
+
+Neither evaluator has a case for **62** or **69**: both fall through to the
+false default. They are raised (state bit set, id queued) by the tagging code
+rather than polled, and that site is still unfound.
+
+**Actions.** The base performer `FUN_0050c980` (byte table 0x50d76c) covers
+types 1..51; its cases are 14, 16, 17, 18, 22, 23, 25, 32, 39, 40, 41, 44, 45,
+46, 47, 48, 49 and 51 with 1, 2, 4, 5, 6, 7, 8, 9 and 31 folded by Ghidra, and
+the rest reach 0x50d6d0 and log `Unhandled Trigger Action`. Before that, the
+player performer `FUN_004be6b0` handles:
+
+| type | action | evidence in `FUN_004be6b0` |
+| --- | --- | --- |
+| 10 | Win Game | `FUN_004b5020(2)` |
+| 11 | Lose Game | `FUN_004b5020(3)` |
+| 24 | Play Speech | `FUN_004ba8e0(0x14, player, params[0], 0, params[1] == 0)` |
+| 25 | Display Text String | calls the current-player getter and returns |
+| 26 | Zoom To Action Point | centres the camera on the AP rect at `+0x38..0x3e` |
+| 37 | Set Portal Status | sets or clears bit 0x400 at player `+0x76` |
+| 38 | Set Widescreen Mode | current-player check, then `FUN_00503000` |
+| 42 | Make Objective | fills the first free of six slots with `params[0..1]` |
+| 50 | Set Slaps Limit | applies `params[1]` to the slaps-limit setter |
+
+That table is why the earlier note that "speech and win/lose are unhandled" was
+wrong: those types are unhandled only by the **base** performer that the
+level/global walk calls. `FUN_00491e30` adds 15 (`Set Objective`), 20 and 21 on
+top of `FUN_004be6b0`.
+
+Two of the base cases settle shipped behaviour:
 
 * **Type 4** (`Display Objective`) is the handler at 0x50cdb6: it reads a text
   id from `params[0..1]` and an action-point byte from `params[4]`, then writes

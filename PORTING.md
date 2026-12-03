@@ -494,14 +494,13 @@ players table has two non-AI keepers; the value is the authored threshold. Level
 caves, and type 69 is authored with no comparison at all
 (`00 03 00 00 00 00 00 00`).
 
-What the count is measured over is still not pinned down. The retail polling
-dispatcher (`DKII.exe` 0x50c120, reached from the per-tick trigger walk) handles
-types 1, 2, 34, 35, 43, 44, 45, 46, 64 and 67 and sends every other type,
-including 62 and 69, to its "Unhandled Trigger When" branch, which returns
-false. Those two must therefore be raised by the tagging code itself rather
-than polled, and that call site has not been found yet. The conditions still
-evaluate false instead of guessing at whether the count is tagged tiles,
-untagged tiles, or tiles inside the player's objective action point.
+What the count is measured over is still not pinned down; neither condition
+evaluator has a case for 62 or 69, so both fall through to the false default
+(see "two trigger walks" below). Those two must be raised by the tagging code
+itself rather than polled, and that call site has not been found yet. The
+conditions still evaluate false instead of guessing at whether the count is
+tagged tiles, untagged tiles, or tiles inside the player's objective action
+point.
 
 ## Recovered: flashing an area for the player
 
@@ -531,6 +530,56 @@ player, as in `Keeper Spell` casts, which the campaign encodes as player 3),
 and the fifth the count; byte 2 is a mode the shipped records always leave at
 one. `World::slap` already counted slaps for conditions 5 and 60, so condition
 71 compares that number with the authored value.
+
+## Recovered: three trigger walks over chained layers
+
+The trigger tree is walked by three near-identical routines, each entering the
+same pair of layer chains at a different depth:
+
+```text
+conditions:  FUN_00491c50 -> FUN_004bdbb0 -> FUN_0050c120
+actions:     FUN_00491e30 -> FUN_004be6b0 -> FUN_0050c980
+
+FUN_00491b30(id, once)  called from 0x4829ab             enters at the top
+FUN_004bda30(id, once)  player tick, player+0xfe2         enters at the middle
+                        (0x4b0a92)
+FUN_0050c000(id, once)  level tick (0x4ff3d7)             enters at the base
+```
+
+Each layer handles its own types and delegates the rest down the chain, so a
+type is performed if any layer on the walk's chain claims it. All three walks
+look a negative id up in the action array, test state bit 0, perform the row,
+clear the bit when asked and recurse into the row's `child`; an id that is not
+in the array falls back to the array's first row.
+
+Every layer's `default` is the next layer down (`FUN_00491c50` calls
+`FUN_004bdbb0`, which calls `FUN_0050c120`; likewise for actions), so the base
+pair is the schema and the upper pairs are the extra cases.
+
+The middle action layer is what gives the table its remaining entries: 10
+`Win Game` (`FUN_004b5020(2)`), 11 `Lose Game` (`FUN_004b5020(3)`), 24
+`Play Speech` (`FUN_004ba8e0(0x14, player, params[0], 0, params[1] == 0)`), 25,
+26 `Zoom To Action Point`, 37 `Set Portal Status`, 38 `Set Widescreen Mode`,
+42 `Make Objective` and 50 `Set Slaps Limit`. The base performer it wraps covers
+22 `Alter Terrain Type` and the rest of the visible-state actions, and logs
+`Unhandled Trigger Action` for everything neither layer claims.
+
+Action 15 (`Set Objective`) is used 554 times in the campaign and is handled
+only by the top layer: `FUN_00491e30` case 0xf takes a creature kind from
+`params[1]` and a player index from `params[0]` for the local player and calls
+`FUN_00484360(kind, value, kind)`. That is the shape FreeDKII already acts on,
+so the creature-order behaviour stays; the earlier plan to delete it came from
+seeing only the base performer.
+
+The campaign uses 38 of the 51 action types — 3, 5, 12, 13, 19, 25, 29, 36, 39,
+40, 41, 46 and 48 never appear — and 45 of the 75 numbered condition targets,
+so the editor-only surface that no shipped map exercises is small.
+
+That last point corrects an earlier note: speech, win and lose are unhandled
+only by the **base** performer, which is what the level/global walk calls. They
+are real actions, so FreeDKII keeps performing them and its `compare` matches
+the shared comparison helper `FUN_0050d7c0` (`1 <`, `2 <=`, `3 ==`, `4 >`,
+`5 >=`, `6 !=`, otherwise false) instruction for instruction.
 
 ## Recovered: the terrain action writes one tile
 
