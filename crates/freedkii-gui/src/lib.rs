@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use font8x8::{UnicodeFonts, BASIC_FONTS};
 use freedkii_audio::Cue;
 use freedkii_core::{
-    Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, Hero, HeroKind, Outcome,
-    Prisoner, RoomKind, Spell, Tile, Trap, TrapKind, World,
+    Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, GoldPile, Hero, HeroKind,
+    Outcome, Prisoner, RoomKind, Spell, Tile, Trap, TrapKind, World,
 };
 use freedkii_render::Framebuffer;
 use freedkii_render::{creature_colour, room_colour};
@@ -1829,6 +1829,7 @@ impl Game {
         }
 
         enum Actor<'a> {
+            Gold(&'a GoldPile),
             Trap(&'a Trap),
             Door(&'a Door),
             Prisoner(&'a Prisoner),
@@ -1838,6 +1839,9 @@ impl Game {
         }
 
         let mut actors: Vec<(i32, u8, Actor)> = Vec::new();
+        for pile in &self.world.gold_piles {
+            actors.push((pile.at.0 + pile.at.1, 0, Actor::Gold(pile)));
+        }
         for trap in &self.world.traps {
             actors.push((trap.at.0 + trap.at.1, 0, Actor::Trap(trap)));
         }
@@ -1862,6 +1866,36 @@ impl Game {
 
         for (_, _, actor) in actors {
             match actor {
+                Actor::Gold(pile) => {
+                    let (cx, cy) = self.tile_centre(pile.at.0, pile.at.1);
+                    let gold = [214, 176, 64, 255];
+                    canvas.ellipse(
+                        cx,
+                        cy + 5 * half_w / 15,
+                        6 * half_w / 15,
+                        2 * half_w / 15,
+                        [92, 66, 24, 255],
+                    );
+                    canvas.ellipse(
+                        cx,
+                        cy + 4 * half_w / 15,
+                        5 * half_w / 15,
+                        2 * half_w / 15,
+                        gold,
+                    );
+                    canvas.circle(
+                        cx - 2 * half_w / 15,
+                        cy + 2 * half_w / 15,
+                        2 * half_w / 15,
+                        shade(gold, 26),
+                    );
+                    canvas.circle(
+                        cx + 2 * half_w / 15,
+                        cy + 3 * half_w / 15,
+                        2 * half_w / 15,
+                        gold,
+                    );
+                }
                 Actor::Trap(trap) => {
                     let (cx, cy) = self.tile_centre(trap.at.0, trap.at.1);
                     draw_trap(canvas, trap, cx, cy, half_w);

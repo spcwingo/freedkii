@@ -185,6 +185,8 @@ fn retail_levels_bring_their_own_starting_state() {
 
     let mut placed_creatures = 0usize;
     let mut placed_heroes = 0usize;
+    let mut loose_gold = 0usize;
+    let mut loose_gold_amount = 0u32;
     for level in 0..20u32 {
         let loaded = load(&dir, level).unwrap_or_else(|e| panic!("level {}: {e}", level + 1));
         assert!(
@@ -218,6 +220,31 @@ fn retail_levels_bring_their_own_starting_state() {
         let scenario = loaded.scenario();
         placed_creatures += scenario.creatures.len();
         placed_heroes += scenario.heroes.len();
+        loose_gold += scenario.gold_piles.len();
+        loose_gold_amount += scenario
+            .gold_piles
+            .iter()
+            .map(|pile| pile.amount)
+            .sum::<u32>();
+        if level == 15 {
+            assert_eq!(
+                scenario.gold_piles.len(),
+                21,
+                "level 16 ships 21 loose gold piles"
+            );
+        }
+        if level == 19 {
+            assert_eq!(scenario.gold_piles.len(), 3, "level 20 ships 3 loose piles");
+            assert_eq!(
+                scenario
+                    .gold_piles
+                    .iter()
+                    .map(|pile| pile.amount)
+                    .sum::<u32>(),
+                15_000,
+                "level 20's loose gold totals the author's 15000"
+            );
+        }
         let mut world = loaded
             .to_world(level, 1, Difficulty::Normal)
             .unwrap_or_else(|e| panic!("level {}: {e}", level + 1));
@@ -256,6 +283,16 @@ fn retail_levels_bring_their_own_starting_state() {
     assert!(
         placed_heroes > 50,
         "the campaign should place many heroes, got {placed_heroes}"
+    );
+    // This loop plays each realm's first map. Realm 6's second map
+    // (`Level6b`) authors four more piles worth 3102 gold.
+    assert_eq!(
+        loose_gold, 77,
+        "the first map of every realm places 77 loose gold piles"
+    );
+    assert_eq!(
+        loose_gold_amount, 43_700,
+        "those piles' money fields total 43700 gold"
     );
 }
 

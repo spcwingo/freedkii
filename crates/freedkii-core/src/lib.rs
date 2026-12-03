@@ -2260,6 +2260,8 @@ pub struct World {
     pub traps: Vec<Trap>,
     /// Doors.
     pub doors: Vec<Door>,
+    /// Loose gold piles, each waiting for an imp to haul it in.
+    pub gold_piles: Vec<GoldPile>,
     /// Captured heroes.
     pub prisoners: Vec<Prisoner>,
     /// Where the heart is.
@@ -2348,6 +2350,20 @@ pub struct PlacedTrap {
     pub owner: u8,
 }
 
+/// A pile of loose gold the level author placed.
+///
+/// `Things.kld` records the `Objects.kwd` rows `Gold`, `Gold Bag` and
+/// `Gold Pile 1` (ids 1 to 3) with the pile's gold in the record's money
+/// field. The pile lies where it was painted until an imp carries it to the
+/// treasury.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GoldPile {
+    /// Tile.
+    pub at: (i32, i32),
+    /// Gold in the pile.
+    pub amount: u32,
+}
+
 /// The starting state a real level file supplies.
 ///
 /// `Things.kld` and `Players.kld` carry the placed creatures, the placed
@@ -2369,6 +2385,8 @@ pub struct Scenario {
     pub doors: Vec<PlacedDoor>,
     /// Traps already laid, each keeping the player that owns it.
     pub traps: Vec<PlacedTrap>,
+    /// Loose gold lying on the floor, waiting for an imp.
+    pub gold_piles: Vec<GoldPile>,
 }
 
 impl World {
@@ -2483,6 +2501,7 @@ impl World {
             heroes: Vec::new(),
             traps: Vec::new(),
             doors: Vec::new(),
+            gold_piles: Vec::new(),
             prisoners: Vec::new(),
             heart_at,
             gate_at,
@@ -2568,6 +2587,17 @@ impl World {
                     owner: placed.owner,
                     cooldown: 0,
                 });
+            }
+        }
+        // Loose gold lies on the tile the author painted. A record on rock or
+        // off the map would be unreachable, so it is left out rather than
+        // moved somewhere the author did not name.
+        for pile in &scenario.gold_piles {
+            if pile.amount == 0 {
+                continue;
+            }
+            if world.grid.get(pile.at.0, pile.at.1).map(Tile::is_walkable) == Some(true) {
+                world.gold_piles.push(*pile);
             }
         }
 
@@ -3813,6 +3843,7 @@ impl World {
     fn run_workers(&mut self) {
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut grid = std::mem::take(&mut self.grid);
+        let mut piles = std::mem::take(&mut self.gold_piles);
         let keeper = self.keeper_id();
 
         for creature in creatures.iter_mut() {
@@ -3821,6 +3852,20 @@ impl World {
             }
             if creature.move_cooldown > 0 {
                 creature.move_cooldown -= 1;
+            }
+
+            // An imp standing on loose gold carries it straight to the
+            // treasury, the way it banks the gold it digs out.
+            if let Some(index) = piles.iter().position(|pile| pile.at == creature.at) {
+                let pile = piles.remove(index);
+                self.gold = self.gold.saturating_add(pile.amount);
+                self.event(GameEvent::Mined);
+                self.log(format!(
+                    "Imps collect {} gold at ({}, {}).",
+                    pile.amount, pile.at.0, pile.at.1
+                ));
+                creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                continue;
             }
 
             if let Some(target) = self.dig_orders.first().copied() {
@@ -3873,6 +3918,21 @@ impl World {
                 continue;
             }
 
+            // With nothing to dig, imps haul the nearest loose gold home.
+            if let Some(pile) = piles
+                .iter()
+                .min_by_key(|pile| {
+                    (pile.at.0 - creature.at.0).abs() + (pile.at.1 - creature.at.1).abs()
+                })
+                .copied()
+            {
+                if creature.move_cooldown == 0 {
+                    creature.at = burrow_step(&mut grid, creature.at, pile.at);
+                    creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                }
+                continue;
+            }
+
             if grid.get(creature.at.0, creature.at.1) == Some(Tile::Portal) {
                 grid.set(creature.at.0, creature.at.1, Tile::ClaimedPortal);
                 grid.set_owner(creature.at.0, creature.at.1, keeper);
@@ -3895,6 +3955,7 @@ impl World {
 
         self.grid = grid;
         self.creatures = creatures;
+        self.gold_piles = piles;
     }
 
     /// Creatures fight nearby heroes, then see to their own needs. Imps only
@@ -4626,6 +4687,11 @@ impl World {
             mix(door.owner as u64);
             mix(door.retaliate as u64);
         }
+        for pile in &self.gold_piles {
+            mix(pile.at.0 as u64);
+            mix(pile.at.1 as u64);
+            mix(pile.amount as u64);
+        }
         for prisoner in &self.prisoners {
             mix(prisoner.kind as u64);
             mix(prisoner.at.0 as u64);
@@ -4642,7 +4708,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 21\n");
+        out.push_str("freedkii-save 22\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
         if let Some(code) = &self.level_code {
@@ -4865,6 +4931,12 @@ impl World {
                 prisoner.progress
             ));
         }
+        for pile in &self.gold_piles {
+            out.push_str(&format!(
+                "goldpile {} {} {}\n",
+                pile.at.0, pile.at.1, pile.amount
+            ));
+        }
         for (x, y) in &self.dig_orders {
             out.push_str(&format!("dig {x} {y}\n"));
         }
@@ -4898,6 +4970,7 @@ impl World {
                 | "freedkii-save 19"
                 | "freedkii-save 20"
                 | "freedkii-save 21"
+                | "freedkii-save 22"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -4975,6 +5048,7 @@ impl World {
         let mut traps = Vec::new();
         let mut doors = Vec::new();
         let mut prisoners = Vec::new();
+        let mut gold_piles = Vec::new();
         let mut dig_orders = Vec::new();
 
         let mut rest = lines.peekable();
@@ -5407,6 +5481,14 @@ impl World {
                     let progress = take_num(&mut parts, key)? as u8;
                     prisoners.push(Prisoner { kind, at, progress });
                 }
+                "goldpile" => {
+                    let at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                    let amount = take_num(&mut parts, key)?;
+                    gold_piles.push(GoldPile { at, amount });
+                }
                 "dig" => {
                     dig_orders.push((
                         take_num(&mut parts, key)? as i32,
@@ -5488,6 +5570,7 @@ impl World {
             heroes,
             traps,
             doors,
+            gold_piles,
             prisoners,
             heart_at,
             gate_at,
@@ -6338,6 +6421,41 @@ mod tests {
     }
 
     #[test]
+    fn loose_gold_lies_until_an_imp_hauls_it_in() {
+        let grid = Grid::filled(7, 3, Tile::Floor);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            creatures: vec![PlacedCreature {
+                kind: CreatureKind::Imp,
+                level: 1,
+                at: (1, 1),
+                health_percent: 100,
+            }],
+            gold_piles: vec![GoldPile {
+                at: (3, 1),
+                amount: 500,
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(0, 1, Difficulty::Normal, grid, (0, 1), (6, 1), scenario);
+        assert_eq!(world.gold_piles.len(), 1);
+        assert_eq!(
+            World::load_text(&world.save_text()).unwrap().gold_piles,
+            world.gold_piles,
+            "a save keeps the piles where they lie"
+        );
+        for _ in 0..40 {
+            world.step();
+        }
+        assert!(
+            world.gold_piles.is_empty(),
+            "the imp should have hauled the pile in"
+        );
+        assert_eq!(world.gold, 500, "the whole pile goes to the treasury");
+    }
+
+    #[test]
     fn doors_open_only_for_the_side_that_owns_them() {
         let mut corridor = Grid::filled(5, 3, Tile::Rock);
         for x in 0..5 {
@@ -6875,7 +6993,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replace("freedkii-save 21", "freedkii-save 17");
+            .replace("freedkii-save 22", "freedkii-save 17");
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();

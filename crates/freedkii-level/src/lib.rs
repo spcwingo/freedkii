@@ -73,8 +73,8 @@ pub use triggers::{
 pub use variables::{VariablesError, VariablesFile};
 
 use freedkii_core::{
-    Difficulty, DoorKind, Grid, PlacedCreature, PlacedDoor, PlacedHero, PlacedTrap, Scenario, Tile,
-    TrapKind, World, MANA_MAX, PAYDAY_INTERVAL, TICKS_PER_SECOND,
+    Difficulty, DoorKind, GoldPile, Grid, PlacedCreature, PlacedDoor, PlacedHero, PlacedTrap,
+    Scenario, Tile, TrapKind, World, MANA_MAX, PAYDAY_INTERVAL, TICKS_PER_SECOND,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -710,6 +710,10 @@ impl LoadedLevel {
             // its owner's side and a trap fires for the other side. The core
             // models only some of those rows; an author-placed door or trap
             // outside them is left for a later pass rather than approximated.
+            //
+            // Loose gold is `Objects.kwd` rows 1-3, whose money field holds
+            // the pile's gold. Other objects (spell books, trap crates, the
+            // special pickups) still need effects the core does not model.
             for thing in &things.things {
                 match thing {
                     Thing::Door {
@@ -737,6 +741,14 @@ impl LoadedLevel {
                                 kind,
                                 charges: *shots,
                                 owner: *owner,
+                            });
+                        }
+                    }
+                    Thing::Object(object) => {
+                        if matches!(object.object_id, 1..=3) && object.money > 0 {
+                            scenario.gold_piles.push(GoldPile {
+                                at: object.at,
+                                amount: object.money as u32,
                             });
                         }
                     }

@@ -386,7 +386,7 @@ approximate.
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |
 | Creature health / damage / pay from those tables | **working** — offsets 0x0F0C, 0x0F14, 0x0F1C, verified |
 | Room costs and Keeper spell mana costs from those tables | **working** — `Rooms.kwd` 0x0378, `KeeperSpells.kwd` 0x011C |
-| `.kld` `Things` and `Players` layers | **working** — placed creatures, hero parties, rooms, objects, traps, doors, starting gold and mana for all 20 levels |
+| `.kld` `Things` and `Players` layers | **working** — placed creatures, hero parties, loose gold piles an imp hauls in, traps, doors, starting gold and mana for all 20 levels |
 | `.kld` `Variables` layer and `GlobalVariables.kwd` | **working** — every shipped scalar, pool, availability, research, sacrifice, stat and alliance record; mana ceiling and pay period now drive the game |
 | `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature attacked/killed/captured/dropped events, Keeper spell casts, GUI palette presses, objectives, speeches, hero parties, creature orders, room availability, portals, terrain, time limits, win/lose |
 | `Data/Text` string tables | **working** — `BFST` tables decoded through the shipped `MBToUni.dat` glyph map; level objectives and speech subtitles are the original English |

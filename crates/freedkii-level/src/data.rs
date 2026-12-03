@@ -272,7 +272,9 @@ pub struct ObjectThing {
     pub keeper_spell_id: i32,
     /// Gold carried by the object.
     pub money: i32,
-    /// `Objects.kwd` id.
+    /// `Objects.kwd` id. Rows 1-3 (`Gold`, `Gold Bag`, `Gold Pile 1`) are
+    /// staged as loose gold; other rows are decoded and left for a later
+    /// pass.
     pub object_id: u8,
     /// Owning player id.
     pub player_id: u8,

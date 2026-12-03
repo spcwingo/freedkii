@@ -830,6 +830,10 @@ fn render(world: &World, plain: bool) -> String {
                 ));
                 continue;
             }
+            if world.gold_piles.iter().any(|pile| pile.at == at) {
+                out.push_str(&paint(plain, "1;33", '$'));
+                continue;
+            }
             if world.traps.iter().any(|trap| trap.at == at) {
                 out.push_str(&paint(plain, "1;31", '!'));
                 continue;
@@ -888,6 +892,8 @@ fn render_tiles(world: &World) -> String {
             {
                 let colour = freedkii_render::creature_colour(creature.kind);
                 (creature.kind.glyph(), [colour[0], colour[1], colour[2]])
+            } else if world.gold_piles.iter().any(|pile| pile.at == at) {
+                ('$', [255, 214, 96])
             } else if world.traps.iter().any(|trap| trap.at == at) {
                 ('!', [255, 116, 108])
             } else if world.doors.iter().any(|door| door.at == at) {

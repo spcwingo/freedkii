@@ -352,6 +352,17 @@ barricade, 37 hero portcullis) and 573 traps: 57 gas, 34 boulder, 319
 sentry, 14 alarm, 1 fireburst, 33 lightning, 40 spike, 37 freeze, 25 fear,
 9 trigger and 4 guard post records.
 
+The `Things` layer also places loose gold. `Objects.kwd` rows 1-3 (`Gold`,
+`Gold Bag`, `Gold Pile 1`) store the pile's gold in the record's money
+field, and the first map of every campaign realm together places 77 piles
+worth 43,700 gold (all 56 shipped maps place 81 worth 46,802). A pile lies
+on the floor tile the author painted until an imp reaches it; the whole
+amount then goes to the treasury, as if the imp had carried it in. Other
+object rows — spell books, trap and door crates, and the `Special [...]`
+pickups 117-129 — are decoded but not staged: their effects need magnitudes
+the executable hardcodes, which are not recovered, and guessing would put
+unverifiable gold or spells into a realm.
+
 Trap costs are the manual's table: 600 gas, 1500 boulder, 1000 sentry, 500
 alarm, 6000 fireburst, 3000 lightning, 750 spike, 1500 freeze, 750 fear,
 300 trigger and 300 guard post. The

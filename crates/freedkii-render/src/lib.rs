@@ -147,6 +147,13 @@ pub fn render(world: &World) -> Framebuffer {
         }
     }
 
+    for pile in &world.gold_piles {
+        let cx = pile.at.0 * CELL as i32 + 8;
+        let cy = pile.at.1 * CELL as i32 + 8;
+        frame.diamond(cx, cy + 1, 4, [92, 66, 24, 255]);
+        frame.diamond(cx, cy, 3, [214, 176, 64, 255]);
+        frame.put(cx, cy - 1, [246, 220, 120, 255]);
+    }
     for trap in &world.traps {
         draw_trap(&mut frame, trap);
     }
