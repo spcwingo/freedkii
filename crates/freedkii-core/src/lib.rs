@@ -1653,7 +1653,7 @@ impl Spell {
             Spell::Heal => "restore 40% of every creature's health",
             Spell::Tremor => "25 damage to every hero",
             Spell::Chicken => "turn the nearest hero into a chicken",
-            Spell::CreateGold => "conjure 300 gold",
+            Spell::CreateGold => "conjure a 300-gold pile",
             Spell::Inferno => "65 damage to every hero",
             Spell::Turncoat => "the nearest hero joins you",
             Spell::SummonHorny => "summon the Horned Reaper",
@@ -3493,8 +3493,13 @@ impl World {
             Spell::SummonHorny => return self.summon(CreatureKind::Horny),
             Spell::CreateGold => {
                 self.mana -= spell.cost();
-                self.gold = self.gold.saturating_add(300);
-                self.log("Mana hardens into 300 gold.");
+                // The manual (10.2.11): the spell "dumps a pile of wealth in
+                // the spot where it is cast", which the Hand or an imp then
+                // banks. FreeDKII has no spell targeting yet, so the pile
+                // lands beside the heart and the imps haul it in.
+                let at = self.free_spot(self.heart_at);
+                self.add_gold_pile(at, 300);
+                self.log("Mana hardens into a pile of 300 gold.");
             }
             Spell::Thunderbolt | Spell::OneShotReaper => {
                 let Some(index) = self.nearest_hero_index() else {
@@ -3581,6 +3586,18 @@ impl World {
         self.note_keeper_spell(spell.kwd_index());
         self.event(GameEvent::Cast);
         Ok(())
+    }
+
+    /// Add gold to the pile at `at`, merging with one already there.
+    fn add_gold_pile(&mut self, at: (i32, i32), amount: u32) {
+        if amount == 0 {
+            return;
+        }
+        if let Some(pile) = self.gold_piles.iter_mut().find(|pile| pile.at == at) {
+            pile.amount = pile.amount.saturating_add(amount);
+        } else {
+            self.gold_piles.push(GoldPile { at, amount });
+        }
     }
 
     fn nearest_hero_index(&self) -> Option<usize> {
@@ -6668,6 +6685,39 @@ mod tests {
             before + bounty,
             "slaying the hero collects its authored purse"
         );
+    }
+
+    #[test]
+    fn create_gold_leaves_a_pile_for_the_imps() {
+        let grid = Grid::filled(7, 3, Tile::Floor);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            creatures: vec![PlacedCreature {
+                kind: CreatureKind::Imp,
+                level: 1,
+                at: (1, 1),
+                health_percent: 100,
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(0, 1, Difficulty::Normal, grid, (0, 1), (6, 1), scenario);
+        world.mana = 100_000;
+        let before = world.gold;
+        world.cast(Spell::CreateGold).unwrap();
+        assert_eq!(
+            world.gold, before,
+            "the manual's Create Gold leaves a pile rather than banking it"
+        );
+        assert_eq!(
+            world.gold_piles.iter().map(|pile| pile.amount).sum::<u32>(),
+            300
+        );
+        for _ in 0..80 {
+            world.step();
+        }
+        assert!(world.gold_piles.is_empty(), "an imp hauls the pile in");
+        assert_eq!(world.gold, before + 300);
     }
 
     #[test]

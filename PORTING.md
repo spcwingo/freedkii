@@ -533,6 +533,12 @@ Create Gold 15000 and OneShotReaper 0. The core therefore keeps mana on the
 original's 0..200000 bar (`MAXIMUM_MANA_THRESHOLD` in the variables), and a
 level's `startMana` replaces the difficulty default.
 
+Create Gold follows manual 10.2.11: the spell "dumps a pile of wealth in the
+spot where it is cast", which the Hand or an imp then banks, so it leaves a
+300-gold pile on the ground instead of crediting the treasury. FreeDKII has
+no spell targeting yet, so the pile lands beside the heart; repeated casts
+merge into the pile already there and the imps haul it in.
+
 ## Verified: action 6 `Make` opens rooms, action 7 is `Flag`
 
 An earlier note here read action 7 as a room type. It is not: `ACTION_NAMES[7]`
