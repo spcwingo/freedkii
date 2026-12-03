@@ -1390,7 +1390,7 @@ impl Game {
         };
         let (id, at, kind) = (creature.id, creature.at, creature.kind);
         self.possessed = Some(id);
-        self.world.note_possession();
+        self.world.note_possession(id);
         self.cam_x = at.0 as f64;
         self.cam_y = at.1 as f64;
         self.toast = Some((

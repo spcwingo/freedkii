@@ -396,6 +396,36 @@ fn carrying_into_a_later_level_keeps_its_retail_script() {
 }
 
 #[test]
+fn action_points_run_their_own_trigger_chains() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let loaded = load(&dir, 0).expect("load level 1");
+    let script = loaded.script().expect("level 1 ships a trigger tree");
+    assert_eq!(script.human_player, 3, "the campaign's player is id 3");
+    let area = |id: u8| {
+        script
+            .action_points
+            .get(&id)
+            .map(|(start, end)| ((end.0 - start.0).abs() + 1) * ((end.1 - start.1).abs() + 1))
+    };
+    // The two authored points level 1's script counts tiles in.
+    assert_eq!(area(20), Some(15));
+    assert_eq!(area(21), Some(9));
+    for (id, trigger) in &script.action_point_triggers {
+        assert!(
+            script.get(*trigger).is_some(),
+            "action point {id} names missing trigger {trigger}"
+        );
+        assert!(
+            script.action_point_nodes.contains(trigger),
+            "action point {id}'s chain is part of its own walk"
+        );
+    }
+}
+
+#[test]
 fn the_shipped_high_score_table_reads_as_ten_rows() {
     let Some(dir) = maps_dir() else {
         eprintln!("skipping: set DK2_DATA to the Data directory");

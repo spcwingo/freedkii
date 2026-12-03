@@ -666,12 +666,20 @@ impl LoadedLevel {
                 params: node.params,
             });
         }
-        script.finish();
         if let Some(things) = &self.things {
             for thing in &things.things {
                 match thing {
-                    Thing::ActionPoint { start, end, id, .. } => {
+                    Thing::ActionPoint {
+                        start,
+                        end,
+                        id,
+                        trigger,
+                        ..
+                    } => {
                         script.action_points.insert(*id, (*start, *end));
+                        if *trigger != 0 {
+                            script.action_point_triggers.insert(*id, *trigger);
+                        }
                     }
                     Thing::HeroParty { id, members, .. } => {
                         let party: Vec<freedkii_core::script::ScriptHero> = members
@@ -695,6 +703,13 @@ impl LoadedLevel {
                 }
             }
         }
+        script.human_player = self
+            .players
+            .as_ref()
+            .and_then(PlayersFile::human)
+            .map(|player| player.id as u8)
+            .unwrap_or(3);
+        script.finish();
         for id in 0..=255u8 {
             script.creature_kinds[id as usize] = keeper_creature(id);
         }

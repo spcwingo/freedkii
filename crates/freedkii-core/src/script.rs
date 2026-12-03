@@ -15,8 +15,8 @@
 //! level reader: a script reacts to gold, mana, rooms, time and creatures.
 //!
 //! The conditions the retail levels actually use are implemented: flags,
-//! timers, level time, gold, mana, room counts, creature counts, action-point
-//! occupancy and slab counts, paydays, defeat, the GUI-transition marker and
+//! timers, level time, gold, mana, room counts, creature counts, paydays,
+//! defeat, the GUI-transition marker and
 //! the bare creature event hooks (a creature created, hit, dying, slapped or
 //! tortured, and a creature picked up or put down by the hand). Party
 //! conditions count the members each spawned party brought in and what became
@@ -29,12 +29,18 @@
 //! hero parties, creature objectives, portal state, terrain, room
 //! availability, win/lose — are performed; camera and effect actions are
 //! recorded and ignored.
+//!
+//! Action points have a second, private walk of their own: the original runs
+//! each point's trigger chain every tick with the point as the subject, and
+//! its conditions 39..42, 62, 69 and 70 count the point's own tiles. Those
+//! kinds are false in the level's walk, exactly as the original's level
+//! evaluators (which have no case for them) behave.
 
 use std::collections::BTreeMap;
 
 use crate::{
-    Creature, CreatureKind, Hero, HeroKind, Outcome, RoomKind, World, CAMPAIGN_LEVELS, MAX_LEVEL,
-    TICKS_PER_SECOND,
+    Creature, CreatureKind, Hero, HeroKind, Outcome, RoomKind, Tile, World, CAMPAIGN_LEVELS,
+    MAX_LEVEL, TICKS_PER_SECOND,
 };
 
 /// Node tag of a condition.
@@ -141,6 +147,20 @@ pub struct Script {
     pub roots: Vec<u16>,
     /// Action points by authored id, as inclusive tile boxes.
     pub action_points: BTreeMap<u8, ((i32, i32), (i32, i32))>,
+    /// Trigger chain each action point runs every tick, by authored id.
+    ///
+    /// The original gives an action point its own walk over this chain with
+    /// the point itself as the subject, so its conditions ask about the
+    /// point's own tiles. `Level+0x12b4` names the level's chain, not these.
+    pub action_point_triggers: BTreeMap<u8, u16>,
+    /// Nodes reachable from an action point's trigger chain.
+    ///
+    /// They belong to the point's walk, so the level's walk skips them (the
+    /// original starts the two at different entries).
+    pub action_point_nodes: std::collections::BTreeSet<u16>,
+    /// `Players.kld` id of the human Keeper, the owner the action point
+    /// conditions test.
+    pub human_player: u8,
     /// Hero parties by authored id.
     pub parties: BTreeMap<u8, Vec<ScriptHero>>,
     /// `Things.kld` creature id to core kind.
@@ -169,7 +189,24 @@ impl Script {
     }
 
     /// Work out the chain heads: nodes no other node links to.
+    ///
+    /// Action point chains are cut out of the level's list: the original runs
+    /// them from the point's own walk, and running them twice would fire
+    /// their actions twice.
     pub fn finish(&mut self) {
+        self.action_point_nodes.clear();
+        for trigger in self.action_point_triggers.values().copied() {
+            let mut stack = vec![trigger];
+            while let Some(id) = stack.pop() {
+                if id == 0 || !self.action_point_nodes.insert(id) {
+                    continue;
+                }
+                if let Some(node) = self.nodes.get(&id) {
+                    stack.push(node.next);
+                    stack.push(node.child);
+                }
+            }
+        }
         let mut referenced = std::collections::BTreeSet::new();
         for node in self.nodes.values() {
             if node.next != 0 {
@@ -184,6 +221,7 @@ impl Script {
             .keys()
             .copied()
             .filter(|id| !referenced.contains(id))
+            .filter(|id| !self.action_point_nodes.contains(id))
             .collect();
     }
 
@@ -461,28 +499,21 @@ impl World {
         let mut actions: Vec<ScriptNode> = Vec::new();
         let mut fired: Vec<u16> = Vec::new();
         if let Some(script) = &self.script {
-            for root in &script.roots {
-                let mut id = *root;
-                let mut guard = 0;
-                while id != 0 && guard < 4096 {
-                    guard += 1;
-                    let Some(node) = script.get(id) else { break };
-                    if node.is_action() {
-                        if self.script_may_fire(node) {
-                            actions.push(*node);
-                            fired.push(node.id);
-                        }
-                        id = node.next;
-                        continue;
-                    }
-                    if self.script_may_fire(node) && self.script_holds(node) {
-                        fired.push(node.id);
-                        if node.child != 0 {
-                            self.script_children(node.child, 0, &mut actions, &mut fired);
-                        }
-                    }
-                    id = node.next;
-                }
+            let roots = script.roots.clone();
+            for root in roots {
+                self.walk_chain(root, None, &mut actions, &mut fired);
+            }
+            // Each action point runs its own chain with itself as the
+            // subject: the point's tiles are what its conditions count.
+            let points: Vec<(u16, ((i32, i32), (i32, i32)))> = script
+                .action_point_triggers
+                .iter()
+                .filter_map(|(id, trigger)| {
+                    script.action_points.get(id).map(|rect| (*trigger, *rect))
+                })
+                .collect();
+            for (trigger, rect) in points {
+                self.walk_chain(trigger, Some(rect), &mut actions, &mut fired);
             }
         }
 
@@ -495,6 +526,42 @@ impl World {
         }
     }
 
+    /// Walk one chain from `start`, collecting the actions whose conditions
+    /// hold. `ap` is the action point the chain belongs to, when it is the
+    /// point's own walk.
+    fn walk_chain(
+        &self,
+        start: u16,
+        ap: Option<((i32, i32), (i32, i32))>,
+        actions: &mut Vec<ScriptNode>,
+        fired: &mut Vec<u16>,
+    ) {
+        let Some(script) = &self.script else {
+            return;
+        };
+        let mut id = start;
+        let mut guard = 0;
+        while id != 0 && guard < 4096 {
+            guard += 1;
+            let Some(node) = script.get(id) else { break };
+            if node.is_action() {
+                if self.script_may_fire(node) {
+                    actions.push(*node);
+                    fired.push(node.id);
+                }
+                id = node.next;
+                continue;
+            }
+            if self.script_may_fire(node) && self.script_holds_at(node, ap) {
+                fired.push(node.id);
+                if node.child != 0 {
+                    self.script_children(node.child, 0, ap, actions, fired);
+                }
+            }
+            id = node.next;
+        }
+    }
+
     /// Walk one child list: actions are collected, and a nested condition's
     /// own children run only while it holds. This is the authored AND: the
     /// retail files chain a trigger's conditions through `child`, ending in
@@ -503,6 +570,7 @@ impl World {
         &self,
         start: u16,
         depth: usize,
+        ap: Option<((i32, i32), (i32, i32))>,
         actions: &mut Vec<ScriptNode>,
         fired: &mut Vec<u16>,
     ) {
@@ -521,10 +589,13 @@ impl World {
             };
             if node.is_action() {
                 actions.push(*node);
-            } else if node.is_condition() && self.script_may_fire(node) && self.script_holds(node) {
+            } else if node.is_condition()
+                && self.script_may_fire(node)
+                && self.script_holds_at(node, ap)
+            {
                 fired.push(node.id);
                 if node.child != 0 {
-                    self.script_children(node.child, depth + 1, actions, fired);
+                    self.script_children(node.child, depth + 1, ap, actions, fired);
                 }
             }
             id = node.next;
@@ -560,43 +631,185 @@ impl World {
             .count()
     }
 
-    /// Count dug-out tiles inside an action point.
-    fn claimed_in(&self, id: u8) -> usize {
-        let Some((start, end)) = self
-            .script
+    /// Whether a condition node's target holds now, in the level's walk.
+    pub fn script_holds(&self, node: &ScriptNode) -> bool {
+        self.script_holds_at(node, None)
+    }
+
+    /// Whether a condition holds, with `ap` as its subject when the chain is
+    /// an action point's own.
+    pub(crate) fn script_holds_at(
+        &self,
+        node: &ScriptNode,
+        ap: Option<((i32, i32), (i32, i32))>,
+    ) -> bool {
+        if let Some(rect) = ap {
+            if let Some(holds) = self.action_point_holds(node, rect) {
+                return holds;
+            }
+        }
+        self.script_holds_global(node)
+    }
+
+    /// The human Keeper's `Players.kld` id, the owner the action point
+    /// conditions compare against.
+    fn human_player(&self) -> u8 {
+        self.script
             .as_ref()
-            .and_then(|script| script.action_point(id))
-        else {
+            .map(|script| script.human_player)
+            .filter(|id| *id != 0)
+            .unwrap_or(3)
+    }
+
+    fn in_rect(rect: ((i32, i32), (i32, i32)), at: (i32, i32)) -> bool {
+        let (x0, x1) = (rect.0 .0.min(rect.1 .0), rect.0 .0.max(rect.1 .0));
+        let (y0, y1) = (rect.0 .1.min(rect.1 .1), rect.0 .1.max(rect.1 .1));
+        at.0 >= x0 && at.0 <= x1 && at.1 >= y0 && at.1 <= y1
+    }
+
+    /// The conditions the original evaluates only from an action point's own
+    /// walk (`FUN_004a78e0`). `None` means the node is not one of them and the
+    /// level's evaluator decides.
+    fn action_point_holds(
+        &self,
+        node: &ScriptNode,
+        rect: ((i32, i32), (i32, i32)),
+    ) -> Option<bool> {
+        let op = node.comparison();
+        let want = node.value();
+        match node.kind {
+            // AP Creature Count: the point's creatures, filtered by owner
+            // (`params[1]`), creature kind (`params[2]`) and category
+            // (`params[3]`, 6 selects the good creatures, everything else the
+            // Keeper's).
+            39 => Some(compare(
+                self.creatures_in_rect(
+                    rect,
+                    node.param_u8(1),
+                    node.param_u8(2),
+                    node.param_u8(3) == 6,
+                ),
+                op,
+                want,
+            )),
+            // AP Claim Part Of and AP Slab Types are one routine in the
+            // original: the point's tiles that are room slabs, optionally of
+            // one kind (`params[2]`) and owner (`params[1]`).
+            40 | 42 => Some(compare(
+                self.slabs_in_rect(rect, node.param_u8(1), node.param_u8(2)),
+                op,
+                want,
+            )),
+            // AP Claim All Of: the same count against the point's own area,
+            // with the comparison the original hard-codes to `==`; the
+            // record's operator and value are never read.
+            41 => {
+                let area = (rect.0 .0 - rect.1 .0).abs().saturating_add(1) as u32
+                    * (rect.0 .1 - rect.1 .1).abs().saturating_add(1) as u32;
+                Some(self.slabs_in_rect(rect, node.param_u8(1), node.param_u8(2)) == area)
+            }
+            // AP Tag Part Of: how many of the point's tiles the player has
+            // tagged for the imps.
+            62 => Some(compare(self.tagged_in_rect(rect), op, want)),
+            // AP Tag All Of: every tile the terrain lets the player tag is
+            // tagged. The original compares with a fixed `>=` and ignores the
+            // record's operator and value.
+            69 => Some(self.tagged_in_rect(rect) >= self.taggable_in_rect(rect)),
+            // A possessed creature entered: a bare event, returned without a
+            // comparison.
+            70 => Some(self.possessed_in_rect(rect, node.param_u8(1), node.param_u8(2))),
+            _ => None,
+        }
+    }
+
+    fn creatures_in_rect(
+        &self,
+        rect: ((i32, i32), (i32, i32)),
+        player: u8,
+        kind: u8,
+        heroes: bool,
+    ) -> u32 {
+        if player != 0 && player != self.human_player() {
             return 0;
+        }
+        if heroes {
+            // `params[2]` names a hero party in the good-creature record; the
+            // core keeps no party on a hero, so only zero (any hero) can be
+            // answered.
+            if kind != 0 {
+                return 0;
+            }
+            return self
+                .heroes
+                .iter()
+                .filter(|hero| Self::in_rect(rect, hero.at))
+                .count() as u32;
+        }
+        let kind = if kind == 0 {
+            None
+        } else {
+            match self
+                .script
+                .as_ref()
+                .and_then(|script| script.creature_kind(kind))
+            {
+                Some(kind) => Some(kind),
+                None => return 0,
+            }
         };
-        let (x0, x1) = (start.0.min(end.0), start.0.max(end.0));
-        let (y0, y1) = (start.1.min(end.1), start.1.max(end.1));
-        let mut dug = 0;
+        self.creatures
+            .iter()
+            .filter(|creature| Self::in_rect(rect, creature.at))
+            .filter(|creature| kind.map(|kind| creature.kind == kind).unwrap_or(true))
+            .count() as u32
+    }
+
+    fn slabs_in_rect(&self, rect: ((i32, i32), (i32, i32)), player: u8, kind: u8) -> u32 {
+        if player != 0 && player != self.human_player() {
+            return 0;
+        }
+        let kind = if kind == 0 {
+            None
+        } else {
+            match RoomKind::from_kwd_index(kind as u32) {
+                Some(kind) => Some(kind),
+                None => return 0,
+            }
+        };
+        let (x0, x1) = (rect.0 .0.min(rect.1 .0), rect.0 .0.max(rect.1 .0));
+        let (y0, y1) = (rect.0 .1.min(rect.1 .1), rect.0 .1.max(rect.1 .1));
+        let mut slabs = 0;
         for y in y0..=y1 {
             for x in x0..=x1 {
-                if matches!(self.grid.get(x, y), Some(tile) if tile.is_walkable()) {
-                    dug += 1;
+                if let Some(room) = self.grid.get(x, y).and_then(|tile| tile.room()) {
+                    if kind.map(|kind| kind == room).unwrap_or(true) {
+                        slabs += 1;
+                    }
                 }
             }
         }
-        dug
+        slabs
     }
 
-    /// Count room tiles inside an action point.
-    fn room_tiles_in(&self, id: u8) -> usize {
-        let Some((start, end)) = self
-            .script
-            .as_ref()
-            .and_then(|script| script.action_point(id))
-        else {
-            return 0;
-        };
-        let (x0, x1) = (start.0.min(end.0), start.0.max(end.0));
-        let (y0, y1) = (start.1.min(end.1), start.1.max(end.1));
+    fn tagged_in_rect(&self, rect: ((i32, i32), (i32, i32))) -> u32 {
+        self.dig_orders
+            .iter()
+            .filter(|at| Self::in_rect(rect, **at))
+            .count() as u32
+    }
+
+    fn taggable_in_rect(&self, rect: ((i32, i32), (i32, i32))) -> u32 {
+        // The original asks the terrain definition's own tag flag; the core's
+        // dig order accepts exactly the tiles a single dig would.
+        let (x0, x1) = (rect.0 .0.min(rect.1 .0), rect.0 .0.max(rect.1 .0));
+        let (y0, y1) = (rect.0 .1.min(rect.1 .1), rect.0 .1.max(rect.1 .1));
         let mut tiles = 0;
         for y in y0..=y1 {
             for x in x0..=x1 {
-                if matches!(self.grid.get(x, y), Some(tile) if tile.room().is_some()) {
+                if matches!(
+                    self.grid.get(x, y),
+                    Some(Tile::Rock | Tile::Gold | Tile::Gems | Tile::Portal)
+                ) {
                     tiles += 1;
                 }
             }
@@ -604,8 +817,34 @@ impl World {
         tiles
     }
 
-    /// Whether a condition node's target holds now.
-    pub fn script_holds(&self, node: &ScriptNode) -> bool {
+    fn possessed_in_rect(&self, rect: ((i32, i32), (i32, i32)), player: u8, kind: u8) -> bool {
+        if player != 0 && player != self.human_player() {
+            return false;
+        }
+        let Some(id) = self.possessed else {
+            return false;
+        };
+        let Some(creature) = self.creatures.iter().find(|creature| creature.id == id) else {
+            return false;
+        };
+        if !Self::in_rect(rect, creature.at) {
+            return false;
+        }
+        if kind == 0 {
+            return true;
+        }
+        self.script
+            .as_ref()
+            .and_then(|script| script.creature_kind(kind))
+            .map(|kind| kind == creature.kind)
+            .unwrap_or(false)
+    }
+
+    /// Whether a condition holds in the level's walk. Conditions 39..42 and
+    /// 62, 69 and 70 are absent from every level evaluator's switch: the
+    /// original reaches them only through `FUN_004a78e0`, so they are false
+    /// here.
+    fn script_holds_global(&self, node: &ScriptNode) -> bool {
         let op = node.comparison();
         let want = node.value();
         let got = match node.kind {
@@ -749,30 +988,9 @@ impl World {
                 .unwrap_or(0),
             // Creature gold held: not modelled.
             37 => return false,
-            // Action points: how many creatures are inside, in the original.
-            39 => self.creatures_in(node.param_u8(1)) as u32,
-            // Claim part of an action point.
-            40 => self.claimed_in(node.param_u8(1)) as u32,
-            // Claim all of an action point.
-            41 => {
-                let id = node.param_u8(1);
-                let dug = self.claimed_in(id);
-                let total = self
-                    .script
-                    .as_ref()
-                    .and_then(|script| script.action_point(id))
-                    .map(|(start, end)| {
-                        ((end.0 - start.0).abs() + 1) as usize
-                            * ((end.1 - start.1).abs() + 1) as usize
-                    })
-                    .unwrap_or(0);
-                if total == 0 {
-                    return false;
-                }
-                return compare(dug as u32, op, total as u32);
-            }
-            // Slab types inside an action point.
-            42 => self.room_tiles_in(node.param_u8(1)) as u32,
+            // Action point occupancy, claim and tag counts belong to the
+            // point's own walk; the level's evaluator has no case for them.
+            39..=42 | 62 | 69 => return false,
             // Party created.
             43 => self.script_state.parties_spawned.len() as u32,
             // Party members killed, optionally of one authored party.
@@ -797,7 +1015,7 @@ impl World {
             }
             // Portal gems, creature experience events, sacking, introduction,
             // grouping and the remaining GUI hooks: not modelled.
-            48 | 49 | 51 | 54 | 55 | 61 | 63 | 66 | 69 | 73..=75 => {
+            48 | 49 | 51 | 54 | 55 | 61 | 63 | 66 | 73..=75 => {
                 return false;
             }
             // Creatures at a given experience level, optionally of one type.
@@ -825,8 +1043,8 @@ impl World {
             57 => return false,
             // A creature entered an action point.
             50 => self.creatures_in(node.param_u8(1)) as u32,
-            // Tagging, grouping and gem counters: not modelled.
-            62 | 67 => return false,
+            // Grouping and gem counters: not modelled.
+            67 => return false,
             // The player's room furniture of one kind. The big evaluator
             // walks the same room list condition 26 reads — the local
             // player's rooms at `Level+0x36`, each linking to the next at
@@ -875,8 +1093,8 @@ impl World {
             // no corpse or prisoner things to subtract, so it counts the two
             // fates it observed.
             64 => self.party_incapacitated(node.param_u8(1)),
-            // A possessed creature entered.
-            70 => 0,
+            // A possessed creature entered: the point's own walk owns it.
+            70 => return false,
             // The player's slap count. The human Keeper is player 3 in
             // `Players.kld`; the shipped records leave the player byte zero
             // for the local player. Secret level 1 loses the realm at exactly
@@ -1868,6 +2086,127 @@ mod tests {
         assert!(world.script_holds(&furniture(3, 11, 0xffff)));
         world.grid.set(12, 12, crate::Tile::Temple);
         assert!(world.script_holds(&furniture(3, 13, 0)));
+    }
+
+    /// An action point `(6, 6)..(7, 6)` whose chain tests one condition and,
+    /// when it holds, turns tile `(7, 20)` into rock.
+    fn action_point_script(kind: u8, params: [u8; 8]) -> Script {
+        let mut script = Script::new();
+        script.action_points.insert(1, ((6, 6), (7, 6)));
+        script.action_point_triggers.insert(1, 10);
+        let mut condition = node(10, CONDITION, kind, 11, params);
+        condition.repeats = 255;
+        script.add(condition);
+        script.add(node(11, ACTION, 22, 0, [2, 3, 0, 0, 7, 0, 20, 0]));
+        script.finish();
+        script
+    }
+
+    #[test]
+    fn tagged_tiles_are_counted_inside_the_action_point() {
+        let mut world = world();
+        world.grid.set(7, 20, crate::Tile::Floor);
+        world.grid.set(6, 6, crate::Tile::Rock);
+        world.grid.set(7, 6, crate::Tile::Rock);
+        // AP Tag Part Of: two tagged tiles, and nothing is tagged yet.
+        world.install_script(action_point_script(62, [3, 0, 0, 0, 2, 0, 0, 0]));
+        world.run_script();
+        assert_eq!(world.grid.get(7, 20), Some(crate::Tile::Floor));
+        world.dig_orders.push((6, 6));
+        world.run_script();
+        assert_eq!(
+            world.grid.get(7, 20),
+            Some(crate::Tile::Floor),
+            "one of two"
+        );
+        world.dig_orders.push((7, 6));
+        world.run_script();
+        assert_eq!(world.grid.get(7, 20), Some(crate::Tile::Rock));
+        // The same condition in the level's walk is not handled by the
+        // original at all, so it stays false even though both tiles are
+        // tagged.
+        assert!(!world.script_holds(&node(20, CONDITION, 62, 0, [3, 0, 0, 0, 2, 0, 0, 0])));
+    }
+
+    #[test]
+    fn tag_all_needs_every_taggable_tile_in_the_point() {
+        let mut world = world();
+        world.grid.set(7, 20, crate::Tile::Floor);
+        world.grid.set(6, 6, crate::Tile::Rock);
+        world.grid.set(7, 6, crate::Tile::Rock);
+        // The record says "less than 99"; the original compares a fixed
+        // `tagged >= taggable` and never reads the operator or value.
+        world.install_script(action_point_script(69, [0, 0, 0, 0, 99, 0, 0, 0]));
+        world.dig_orders.push((6, 6));
+        world.run_script();
+        assert_eq!(
+            world.grid.get(7, 20),
+            Some(crate::Tile::Floor),
+            "one of two"
+        );
+        world.dig_orders.push((7, 6));
+        world.run_script();
+        assert_eq!(world.grid.get(7, 20), Some(crate::Tile::Rock));
+    }
+
+    #[test]
+    fn claim_all_ignores_the_record_comparison() {
+        let mut world = world();
+        world.grid.set(7, 20, crate::Tile::Floor);
+        world.grid.set(6, 6, crate::Tile::Workshop);
+        world.grid.set(7, 6, crate::Tile::Workshop);
+        // AP Claim All Of: "less than 99" is never read; both tiles of the
+        // point are claimed, so the condition holds.
+        world.install_script(action_point_script(41, [0, 0, 0, 0, 99, 0, 0, 0]));
+        world.run_script();
+        assert_eq!(world.grid.get(7, 20), Some(crate::Tile::Rock));
+    }
+
+    #[test]
+    fn claim_part_counts_room_slabs_of_one_kind() {
+        let mut world = world();
+        world.grid.set(7, 20, crate::Tile::Floor);
+        world.grid.set(6, 6, crate::Tile::Workshop);
+        world.grid.set(7, 6, crate::Tile::Workshop);
+        // AP Claim Part Of: one Workshop tile asked for, two claimed.
+        world.install_script(action_point_script(40, [3, 0, 10, 0, 1, 0, 0, 0]));
+        world.run_script();
+        assert_eq!(world.grid.get(7, 20), Some(crate::Tile::Floor));
+        // Ask for two and it holds.
+        world.install_script(action_point_script(40, [3, 0, 10, 0, 2, 0, 0, 0]));
+        world.run_script();
+        assert_eq!(world.grid.get(7, 20), Some(crate::Tile::Rock));
+    }
+
+    #[test]
+    fn a_possessed_creature_inside_the_point_fires_it() {
+        let mut world = world();
+        world.grid.set(7, 20, crate::Tile::Floor);
+        world
+            .creatures
+            .push(Creature::new(1, CreatureKind::Imp, (6, 8)));
+        world.note_possession(1);
+        world.install_script(action_point_script(70, [0, 3, 0, 0, 0, 0, 0, 0]));
+        world.run_script();
+        assert_eq!(
+            world.grid.get(7, 20),
+            Some(crate::Tile::Floor),
+            "the possessed creature is outside the point"
+        );
+        world.creatures[0].at = (6, 6);
+        world.run_script();
+        assert_eq!(world.grid.get(7, 20), Some(crate::Tile::Rock));
+    }
+
+    #[test]
+    fn an_action_point_chain_is_not_run_by_the_level_walk() {
+        let mut script = action_point_script(34, [5, 0, 0, 0, 0, 0, 0, 0]);
+        script.add(node(1, ACTION, 10, 0, [0; 8]));
+        script.finish();
+        assert!(script.action_point_nodes.contains(&10));
+        assert!(script.action_point_nodes.contains(&11));
+        assert!(!script.roots.contains(&10));
+        assert_eq!(script.roots.iter().copied().collect::<Vec<_>>(), vec![1]);
     }
 
     #[test]

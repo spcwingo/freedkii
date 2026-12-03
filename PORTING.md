@@ -534,10 +534,10 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 32 `Player Mana` | 1 | modelled |
 | 34 `Level Time` | 278 | seconds |
 | 36 `Creature Health` | 40 | worst percentage |
-| 39 `AP Creature Count` | 181 | modelled |
-| 40 `AP Claim Part Of` | 77 | modelled |
-| 41 `AP Claim All Of` | 53 | modelled |
-| 42 `AP Slab Types` | 87 | modelled |
+| 39 `AP Creature Count` | 181 | action point walk: owner, kind, category |
+| 40 `AP Claim Part Of` | 77 | action point walk: slab count |
+| 41 `AP Claim All Of` | 53 | action point walk: slabs == area |
+| 42 `AP Slab Types` | 87 | same routine as 40 |
 | 44 `Party Members Killed` | 13 | event total |
 | 46 `Level Pay Day` | 1 | periodic tick |
 | 47 `Player Killed` | 72 | defeat |
@@ -546,12 +546,12 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 56 `Player Dungeon Breached` | 1 | modelled |
 | 58 `Player Creature Picked Up` | 1 | modelled |
 | 60 `Player Creature Slapped` | 1 | modelled |
-| 62 `AP Tag Part Of` | 32 | not modelled |
+| 62 `AP Tag Part Of` | 32 | action point walk: tagged count |
 | 64 `Party Members Incapacitated` | 35 | authored roster minus survivors |
 | 65 `Creature Picked Up` | 1 | modelled |
 | 68 `Player Room Furniture` | 5 | `room+0x64` per kind |
-| 69 `AP Tag All Of` | 5 | not modelled |
-| 70 `Possessed Creature Enters` | 6 | not modelled |
+| 69 `AP Tag All Of` | 5 | action point walk: tagged >= taggable |
+| 70 `Possessed Creature Enters` | 6 | action point walk: possession |
 | 71 `Player Slaps` | 2 | modelled |
 | 72 `GUI Transition Ends` | 137 | front-end briefing screen |
 | 73 `Player Creatures Grouped` | 1 | not modelled |
@@ -570,19 +570,18 @@ Action Point` 209, `Alter Terrain Type` 166 and so on); the core performs
 all of them, including the room case of `Make` and the level-score case of
 `Flag`.
 
-What a 1:1 replacement still has to close: 10, 12, 13, 62, 69, 70 and 73,
-condition 44 (the original compares the party's roster with the things still
-in the level; the core counts deaths, so a member the original still sees as
-present — a corpse between death and removal, a `Turncoat` convert that keeps
-its party byte — can differ) and the turncoat case of 64 (its roster, spawn
-and survivor counts are the original's, but the core treats a converted member
-as gone), condition 68 built twice for one
-kind (the core has no room identity, so two libraries report one `+1`
-between them, and it cannot see furniture that failed to place or a tile
-held by a creature), and the per-event identity of
-the bare hooks. Tagging (62 and 69) is the one to
-chase first: level 1 polls `AP 3 Tag Part Of` to write its "tagged" flag, so
-the original's tag input drives level scripts, not just the editor.
+What a 1:1 replacement still has to close: 10, 12, 13 and 73, condition 44
+(the original compares the party's roster with the things still in the level;
+the core counts deaths, so a member the original still sees as present — a
+corpse between death and removal, a `Turncoat` convert that keeps its party
+byte — can differ) and the turncoat case of 64 (its roster, spawn and survivor
+counts are the original's, but the core treats a converted member as gone),
+condition 68 built twice for one kind (the core has no room identity, so two
+libraries report one `+1` between them, and it cannot see furniture that
+failed to place or a tile held by a creature), and the per-event identity of
+the bare hooks. The action point conditions (39..42, 62, 69 and 70) are now
+implemented in the point's own walk; the hero-party kind byte of 39 is still
+open (see "the action point's own trigger walk" below).
 
 ## Recovered event records
 
@@ -627,24 +626,47 @@ players table has two non-AI keepers; the value is the authored threshold. Level
 caves, and type 69 is authored with no comparison at all
 (`00 03 00 00 00 00 00 00`).
 
-What the count is measured over is still not pinned down; neither condition
-evaluator has a case for 62 or 69, so both fall through to the false default
-(see "two trigger walks" below). Those two must be raised by the tagging code
-itself rather than polled, and that call site has not been found yet. The
-conditions still evaluate false instead of guessing at whether the count is
-tagged tiles, untagged tiles, or tiles inside the player's objective action
-point.
+The count is measured inside the point that raised the condition: 62 counts
+the point's tiles that are in the imp task lists (task types 1 and 2), and 69
+compares that count with the point's tiles whose terrain can be tagged. Both
+live in the action point's own trigger walk, not the level's (see "the action
+point's own trigger walk" below).
 
-The runtime side is now mapped (see `docs/reversing-dkii-exe.md`, "the runtime
-trigger tables and the node state word"): both walkers index the nodes by
-signed id in two 0x14-byte tables, skip entries whose state bit 0 is clear, and
-obey the repeats byte as a countdown. Every switch over the kind byte has been
-enumerated — 0x3E and 0x45 occur in none of them, and no instruction compares a
-byte against either value — which confirms these two are registrations the
-tagging path consumes rather than conditions the walk can poll. The repeats
-model the core already implements was checked against the same code: a node
-with repeats 0 is created disabled, one fires `n` times, 255 is effectively
-forever.
+The repeats model the core implements was checked against the same code: a
+node with repeats 0 is created disabled, one fires `n` times, 255 is
+effectively forever; the walkers index the nodes by signed id in two 0x14-byte
+tables, skip entries whose state bit 0 is clear, and obey the repeats byte as a
+countdown.
+
+## Recovered: the action point's own trigger walk
+
+An action point is not only a place the level's conditions ask about: it runs
+its own chain. `UndefinedFunction_004a7150` (the point's per-tick update,
+reached through its vtable slot `0x65e750`) reads `AP+0x34` as a `u16` trigger
+id and, when it is not zero, calls `FUN_004a7830(id, *(byte *)(AP+0x36))`.
+That walk follows positive ids through `FUN_0050bf40` and negative ones through
+`FUN_0050bfa0`, evaluates conditions with `FUN_004a78e0` (`in_ECX` = the point's
+Thing) and performs actions with the base performer `FUN_0050c980` only, then
+clears node state with `FUN_004fd0a0`.
+
+`FUN_004a78e0` switches on the kind byte and falls through to the level's
+`FUN_0050c120` for every kind it does not name; its cases are 39, 40, 41, 42,
+62, 69 and 70, and they read the point's inclusive rectangle as `u16`s at
+`AP+0x38/0x3a` (start) and `AP+0x3c/0x3e` (end). The semantics are in
+`docs/reversing-dkii-exe.md`; `FreeDKII` reads the `u16` at `Things.kld`
+payload `+20` as the trigger id and gives every point its own walk in
+`World::run_script`. The level's walk skips the nodes the point chains reach,
+because the original's level evaluators have no case for any of the seven
+kinds and would otherwise run their actions twice.
+
+Level 1 pins it: AP 20 is a 15-tile cave that tags `<15`, claims all of
+itself and checks Lair/Portal slabs, and AP 21 is its 9-tile neighbour that
+tags `<9`. Every one of the 972 shipped action points names an existing node.
+Condition 39's good-creature byte names a hero party (`Secret1Triggers.kld`
+uses 74 with category 6) that the executable reads from `thing+0x12b`; the
+core keeps no party on a hero, so those three records count zero for now.
+Condition 42 with slab kind 3 asks for portal slabs, which a portal does not
+have in the core because it is terrain, not a room.
 
 ## Recovered: room furniture counts the room's furniture objects
 
@@ -869,9 +891,9 @@ The name written is `Player`, the campaign's own name for the human Keeper in
    DLLs, 229 imports: DirectPlay through `weanetr.dll`, FMOD's `QMIXER` and
    DirectSound, no Miles), and the executable now opens in Ghidra; the recipe
    and what it has settled are in `docs/reversing-dkii-exe.md`. The trigger
-   dispatchers are decoded, which settled action 22; conditions 62/69 are not
-   polled at all and their event site is still missing. The real simulation
-   constants are still unrecovered.
+   dispatchers are decoded, which settled action 22 and the action point
+   conditions 39..42, 62, 69 and 70. The real simulation constants are still
+   unrecovered.
 7. Whether the original used Miles Sound System for `.sdt` playback; the
    install ships `SFMAN32.DLL`, `QMIXER.DLL` and `dplayerx.dll`.
 

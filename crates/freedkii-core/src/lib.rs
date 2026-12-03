@@ -1960,6 +1960,8 @@ pub struct World {
     pub events: Vec<GameEvent>,
     /// Tiles imps have been told to dig, in order.
     pub dig_orders: Vec<(i32, i32)>,
+    /// The creature the player is possessing, while possession lasts.
+    possessed: Option<u32>,
     next_id: u32,
     rng: Rng,
 }
@@ -2111,6 +2113,7 @@ impl World {
             free_imp_interval: FREE_IMP_INTERVAL,
             script: None,
             script_state: script::ScriptState::default(),
+            possessed: None,
             research: 0,
             available_rooms: RoomKind::ALL.to_vec(),
             heart_hp: HEART_HP + level as i32 * 300,
@@ -2369,8 +2372,16 @@ impl World {
 
     /// Record that the player possessed a creature. Possession is record 2 in
     /// `KeeperSpells.kwd`; its GUI path is separate from [`World::cast`].
-    pub fn note_possession(&mut self) {
+    /// The id is the possessed creature, which the action point condition
+    /// asks about.
+    pub fn note_possession(&mut self, creature_id: u32) {
+        self.possessed = Some(creature_id);
         self.note_keeper_spell(2);
+    }
+
+    /// The possessed creature, while possession lasts.
+    pub fn possessed_creature(&self) -> Option<u32> {
+        self.possessed
     }
 
     /// Record a pressed GUI palette button. `kind` is 1 room, 2 creature,
@@ -4741,6 +4752,7 @@ impl World {
             score,
             events: Vec::new(),
             dig_orders,
+            possessed: None,
             next_id,
             rng: Rng(rng_state),
         };

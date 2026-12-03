@@ -324,6 +324,8 @@ pub enum Thing {
         end: (i32, i32),
         /// Action point id.
         id: u8,
+        /// Trigger chain the point runs every tick, or 0 for none.
+        trigger: u16,
         /// Flag byte.
         flags: u8,
         /// Author-facing name.
@@ -490,6 +492,7 @@ fn decode(kind: u32, body: &[u8]) -> Thing {
                 start: at(body),
                 end: (i32_at(body, 8).unwrap_or(0), i32_at(body, 12).unwrap_or(0)),
                 flags: body[18],
+                trigger: u16_at(body, 20).unwrap_or(0),
                 id: body[22],
                 name: String::from_utf8_lossy(&body[24..24 + name_end]).into_owned(),
             }

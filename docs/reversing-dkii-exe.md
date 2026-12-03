@@ -94,10 +94,11 @@ the recovered structures belong.
 * **`ObjectiveActionPointId`.** The per-level state dump at `0x691f80` names it
   directly after `NumberOfThingsInHand`, reading it as a **byte at `+0x1be`**,
   before `HeartPlugRemoved`, `DungeonHeartIsInvulne[rable]`, `Ally:`,
-  `CreaturesKilled:` and `ObjectiveTextId`. So the original does keep **one**
-  action point per level state and calls it the objective's — the missing half
-  of conditions 62/69. What is still unproven is that those two conditions read
-  it: that needs the condition switch itself, not a field name.
+  `CreaturesKilled:` and `ObjectiveTextId`. So the original keeps **one**
+  action point per level state and calls it the objective's. It is not what
+  62/69 read: they count tiles of the point whose own chain raises them (see
+  "the fourth evaluator" below), and the objective field is only written by
+  `Display Objective` and the player method at 0x4af170.
 * **Condition 72 `GUI Transition Ends`.** The condition polls the front
   end's screen object rather than the level: its three state words at
   `+0xdd8`, `+0xdfa` and `+0xe20` are zero and the screen id at `+0xda8` is
@@ -306,18 +307,66 @@ in `level1`, 117 in `Level10` — so that one word cannot be the entry of every
 chain; whether it names the chain to run or a tag is still open, which is why
 the core starts from every root rather than guessing.
 
+## Verified: the fourth evaluator, an action point's own walk
+
+The evaluator that handles conditions 39, 40, 41, 42, 62, 69 and 70 is
+`FUN_004a78e0`. It is not part of the level's walk; it is the condition
+handler of each action point's private trigger chain. The point's per-tick
+update `UndefinedFunction_004a7150` (reached through its vtable slot at
+`0x65e750`) reads a `u16` trigger id at `AP+0x34` and, when it is not zero,
+calls `FUN_004a7830(id, *(byte *)(AP+0x36))`. That walk follows positive ids
+through `FUN_0050bf40` and negative ones through `FUN_0050bfa0`, performs
+actions with the base performer `FUN_0050c980` only, and clears node state
+with `FUN_004fd0a0`. Every kind `FUN_004a78e0` does not name falls through to
+the base evaluator `FUN_0050c120`, so the level's three switches are still the
+authority for all other kinds.
+
+The evaluator reads the point's rectangle from `in_ECX`, as `u16`s at
+`AP+0x38/0x3a` (start) and `AP+0x3c/0x3e` (end), both inclusive. Its cases:
+
+- 39 `AP Creature Count` (`FUN_004a7190` + `FUN_004a75f0(thing, player,
+  kind)`): parameters `[op][player][creature kind][category][value]`. The
+  category is 2 only when byte 3 is 6 (good creatures) and 0 otherwise
+  (Keeper creatures); the owner is `thing+0x2a + 0x1000` against the player
+  byte; creature kind 0 means any. Compared with the operator and value.
+- 40 `AP Claim Part Of` and 42 `AP Slab Types` are one routine
+  (`FUN_004a7350(player, slab kind)`): the point's tiles whose room/slab byte
+  equals `params[2]` (0 = any), filtered by owner; with both zero every tile
+  of the point counts. Compared with the operator and value.
+- 41 `AP Claim All Of`: the same count against the point's own area, with the
+  comparison hard-coded to `==`; the record's operator and value are never
+  read.
+- 62 `AP Tag Part Of` (`FUN_004a74d0`, byte 1 unused): the point's tiles whose
+  task list (`FUN_004fcd00`, task types 1 and 2) contains them. Compared with
+  the operator and value.
+- 69 `AP Tag All Of`: the same count `>=` the number of the point's tiles
+  whose terrain flags carry bit 8 (`FUN_004a7570`); fixed `>=`, the record's
+  operator and value are never read.
+- 70 `Possessed Creature Enters` (`FUN_004a7240`): true when a thing whose
+  `thing+0x12` equals the category and whose possession bit `0x80` at
+  `thing+0x3e5` is set (the good-creature branch tests `thing+0x145 & 8`)
+  stands inside the point after the owner/kind filters. Parameters
+  `[0][player][kind][category][0]`; no comparison.
+
+The shipped data agrees with all of it. All 972 action points have a `+0x34`
+trigger id that resolves to an existing node (the `u16` at payload `+20`), the
+`u16` at `+22` is the authored point id and `+18` its flags. Action point
+chains use condition kinds {1, 2, 34, 39, 40, 41, 42, 62, 69, 70} and action
+kinds {1, 7, 8, 14, 22, 32}, all of which the base performer handles. Only 143
+of the 181 condition-39 records (59/77 of 40, 43/53 of 41, 77/87 of 42) are
+inside action point chains; the rest are in global chains, where the original
+has no case and returns false; 62, 69 and 70 occur only inside action point
+chains. Level 1 exercises the semantics directly: AP 20 is 15 tiles with a
+`<15` tag count, a claim-all and Lair/Portal slab checks, AP 21 is 9 tiles
+with a `<9` tag count, and its single-tile points pair `==1` and `==0`.
+
 ## Still open
 
-Conditions 62/69 (`AP Tag Part Of`, `AP Tag All Of`) are raised somewhere in the
-tagging path rather than by the per-tick walk. They are absent from all three
-evaluator switches (`FUN_0050c120`, `FUN_00491c50`, `FUN_004bdbb0`), and no
-`CMP reg8, 0x3e`/`0x45` exists anywhere in the image, so they are not tested as
-booleans at all: the shipped records (`[comparison][tag][0][0][value]`, always
-tag 3 on level 1 and 2) look like editor-side tag registrations that turn into
-event dispatch, not conditions. The walkers above are the only consumers of
-the node tables; the tag dispatch that would call them on an action point's
-behalf has not been found. The route that is left: find the code that consumes
-a click-and-drag tag (the player's dig order) and see how it counts tiles
-against an action point. Searching the condition array's displacement
-(`88630000`) finds only the trigger module; the tag code will have to be found
-from the order/tag side instead.
+Condition 39's good-creature kind byte names a hero party, not a creature
+kind: the shipped records pair category 6 with kind 74 in
+`Secret1Triggers.kld` (nodes 2, 4 and 5, all `== 1`), and the executable reads
+the party from a hero field at `thing+0x12b` that the core does not keep, so
+those three records count zero instead of a party. Condition 42 with slab kind
+3 asks for portal slabs, which the core does not build because a portal is
+terrain; those records therefore count zero. Everything else in the action
+point walk is implemented and tested against the shipped level 1.
