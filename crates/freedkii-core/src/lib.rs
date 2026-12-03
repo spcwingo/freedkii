@@ -3052,8 +3052,15 @@ impl World {
     }
 
     /// Sell one tile of a room, a trap or a door for half its cost.
+    ///
+    /// Only the Keeper's own traps and doors can be sold; the maps stage
+    /// other players' defences, and those are not the Keeper's to cash in.
     pub fn sell(&mut self, x: i32, y: i32) -> Result<(), String> {
+        let keeper = self.keeper_id();
         if let Some(index) = self.traps.iter().position(|trap| trap.at == (x, y)) {
+            if self.traps[index].owner != keeper {
+                return Err("that trap belongs to another player".to_string());
+            }
             let trap = self.traps.remove(index);
             let refund = trap.kind.cost() / 2;
             self.gold = self.gold.saturating_add(refund);
@@ -3064,6 +3071,9 @@ impl World {
             return Ok(());
         }
         if let Some(index) = self.doors.iter().position(|door| door.at == (x, y)) {
+            if self.doors[index].owner != keeper {
+                return Err("that door belongs to another player".to_string());
+            }
             let door = self.doors.remove(index);
             let refund = door.kind.cost() / 2;
             self.gold = self.gold.saturating_add(refund);
@@ -5829,6 +5839,27 @@ mod tests {
             path_step_for(&corridor, &doors, 3, (0, 1), (2, 1)).is_some(),
             "a walker can step up to a door it means to break"
         );
+    }
+
+    #[test]
+    fn only_the_keepers_own_defences_can_be_sold() {
+        let mut world = open_world();
+        world.gold += 1000;
+        world.build(20, 5, 1, 1, RoomKind::Workshop).unwrap();
+        world.place_door(19, 8, DoorKind::Wooden).unwrap();
+        world.doors[0].owner = GOOD_PLAYER;
+        let before = world.gold;
+        assert!(world.sell(19, 8).is_err(), "a hero door is not for sale");
+        assert_eq!(world.gold, before);
+        assert_eq!(world.doors.len(), 1, "the hero door still stands");
+        let keeper = world.keeper_id();
+        world.doors[0].owner = keeper;
+        assert!(
+            world.sell(19, 8).is_ok(),
+            "the Keeper may sell its own door"
+        );
+        assert_eq!(world.gold, before + DoorKind::Wooden.cost() / 2);
+        assert!(world.doors.is_empty());
     }
 
     #[test]
