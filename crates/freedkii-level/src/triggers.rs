@@ -456,8 +456,11 @@ impl TriggerNode {
         self.param_u8(0)
     }
 
-    /// The operator a `FLAG` action uses: `0x0C` set, `0x14` add, `0x24`
-    /// subtract.
+    /// The operator a `FLAG` action uses. Bit 3 assigns, bit 4 adds and
+    /// otherwise it subtracts; bit 1 takes the immediate value instead of
+    /// the flag `params[4]` names. The campaign stores `0x0A` (assign),
+    /// `0x12` (add), `0x0C` (assign another flag) and `0x14` (add another
+    /// flag).
     pub fn action_flag_op(&self) -> u8 {
         self.param_u8(1)
     }

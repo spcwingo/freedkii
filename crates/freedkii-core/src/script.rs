@@ -914,27 +914,39 @@ impl World {
             }
             7 => {
                 // Flag arithmetic: `[flag][operator][0][0][value]`. The
-                // operators the campaign stores are 10 subtract, 12 set, 18
-                // add and 20 double (the flag added to itself), and the
-                // engine works on the byte and lets it wrap (`DKII.exe`
-                // 0x50ceb5); level 1 opens with flag 0 minus one. Id `0x80`
-                // is not a flag but the level score (`Level+0x6322`,
-                // "LevelScore" in the world dump), so it drives the
-                // campaign score.
+                // operator's bits choose both the operation and the
+                // operand (`DKII.exe` 0x50cf1a for the flags, 0x50ceb5 for
+                // the score): bit 3 assigns, else bit 4 adds, else
+                // subtracts, and bit 1 takes the immediate in `params[4..7]`
+                // instead of the byte value of the flag `params[4]` names.
+                // The shipped records use 0x0A assign (1,118), 0x12 add
+                // (218), 0x0C assign another flag (2) and 0x14 add another
+                // flag (2) — adding a flag to itself is the double. Id
+                // `0x80` is not a flag but the level score
+                // (`Level+0x6322`, "LevelScore" in the world dump), so the
+                // same bits move the 32-bit score instead.
                 let id = node.param_u8(0);
                 let operator = node.param_u8(1);
-                let value = node.param_u8(4) as u32;
+                let operand = if operator & 0x02 != 0 {
+                    if id == 0x80 {
+                        node.value()
+                    } else {
+                        node.param_u8(4) as u32
+                    }
+                } else {
+                    self.script_state.flag(node.param_u8(4))
+                };
                 let current = if id == 0x80 {
                     self.score
                 } else {
                     self.script_state.flag(id)
                 };
-                let result = match operator {
-                    10 => current.wrapping_sub(value),
-                    12 => value,
-                    18 => current.wrapping_add(value),
-                    20 => current.wrapping_mul(2),
-                    _ => current,
+                let result = if operator & 0x08 != 0 {
+                    operand
+                } else if operator & 0x10 != 0 {
+                    current.wrapping_add(operand)
+                } else {
+                    current.wrapping_sub(operand)
                 };
                 if id == 0x80 {
                     self.score = result;
@@ -1342,7 +1354,7 @@ mod tests {
         script.texts = vec!["Keep digging.".to_string()];
         // Always true: set flag 2 = 7, start timer 5 at 42 seconds.
         script.add(node(1, CONDITION, 34, 2, [5, 0, 0, 0, 0, 0, 0, 0]));
-        let mut flag = node(2, ACTION, 7, 0, [2, 12, 0, 0, 7, 0, 0, 0]);
+        let mut flag = node(2, ACTION, 7, 0, [2, 0x0a, 0, 0, 7, 0, 0, 0]);
         flag.next = 3;
         script.add(flag);
         script.add(node(3, ACTION, 8, 0, [5, 0, 0, 0, 0, 0, 0, 0]));
@@ -1396,36 +1408,38 @@ mod tests {
     #[test]
     fn flag_arithmetic_uses_the_shipped_operators() {
         let mut world = world();
-        // 12 set, 10 subtract, 18 add and 20 double: the four codes every
-        // shipped `Flag` record uses. Level 1 opens with flag 0 minus one.
+        // 0x0A assign, 0x12 add, 0x0C assign another flag, 0x14 add another
+        // flag: the four codes the campaign's `Flag` records use.
         let at = |world: &mut World, op: u8, value: u8| {
             world.script_perform(node(1, ACTION, 7, 0, [3, op, 0, 0, value, 0, 0, 0]));
         };
-        at(&mut world, 12, 10);
+        at(&mut world, 0x0a, 10);
         assert_eq!(world.script_state.flag(3), 10);
-        at(&mut world, 10, 4);
-        assert_eq!(world.script_state.flag(3), 6);
-        at(&mut world, 18, 6);
+        at(&mut world, 0x12, 6);
+        assert_eq!(world.script_state.flag(3), 16);
+        world.script_state.flags[4] = 9;
+        at(&mut world, 0x0c, 4);
+        assert_eq!(world.script_state.flag(3), 9);
+        at(&mut world, 0x14, 3);
+        assert_eq!(world.script_state.flag(3), 18, "adding itself doubles");
+        // A flag is a byte and wraps; the engine keeps 128 of them.
+        at(&mut world, 0x12, 250);
         assert_eq!(world.script_state.flag(3), 12);
-        at(&mut world, 20, 0);
-        assert_eq!(world.script_state.flag(3), 24);
-        // The engine keeps 128 flags, and a flag is a byte that wraps.
-        world.script_perform(node(2, ACTION, 7, 0, [120, 12, 0, 0, 5, 0, 0, 0]));
-        assert_eq!(world.script_state.flag(120), 5);
-        world.script_perform(node(3, ACTION, 7, 0, [120, 10, 0, 0, 6, 0, 0, 0]));
-        assert_eq!(world.script_state.flag(120), 255);
+        world.script_perform(node(2, ACTION, 7, 0, [120, 0x0a, 0, 0, 6, 0, 0, 0]));
+        assert_eq!(world.script_state.flag(120), 6);
     }
 
     #[test]
     fn flag_128_is_the_level_score() {
         let mut world = world();
-        // Scores start at zero for the campaign; the record sets, adds,
-        // subtracts and doubles `Level+0x6322` instead of a flag.
-        world.script_perform(node(1, ACTION, 7, 0, [128, 12, 0, 0, 250, 0, 0, 0]));
+        // Scores start at zero for the campaign; the record assigns, adds
+        // and subtracts `Level+0x6322` instead of a flag.
+        world.script_perform(node(1, ACTION, 7, 0, [128, 0x0a, 0, 0, 250, 0, 0, 0]));
         assert_eq!(world.score, 250);
-        world.script_perform(node(2, ACTION, 7, 0, [128, 18, 0, 0, 50, 0, 0, 0]));
+        world.script_perform(node(2, ACTION, 7, 0, [128, 0x12, 0, 0, 50, 0, 0, 0]));
         assert_eq!(world.score, 300);
-        world.script_perform(node(3, ACTION, 7, 0, [128, 10, 0, 0, 100, 0, 0, 0]));
+        // No assign or add bit: the score subtracts, in full words.
+        world.script_perform(node(3, ACTION, 7, 0, [128, 0x02, 0, 0, 100, 0, 0, 0]));
         assert_eq!(world.score, 200);
         assert_eq!(
             world.script_state.flag(128),

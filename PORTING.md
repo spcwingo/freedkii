@@ -422,16 +422,21 @@ level's `startMana` replaces the difficulty default.
 An earlier note here read action 7 as a room type. It is not: `ACTION_NAMES[7]`
 is `Flag`, and action 7's payload is `[flag id][operator][00 00][value]`.
 
-The operators are the engine's own four: the case at `DKII.exe` 0x50ceb5 tests
-bit 3 of the operator byte for assign, bit 4 for add and otherwise subtracts,
-so `0x0A` subtracts, `0x0C` sets, `0x12` adds and `0x14` doubles (it adds the
-flag to itself). Those are the only four bytes the campaign stores, and an
-earlier note here treated `0x14` as add and everything else as assign — which
-silently turned every subtract and add in the game into an assignment. The
-flags are the 0x80 bytes at `Level+0x2ff0` and work on a byte that wraps;
-level 1 opens with flag 0 minus one. Id `0x80` is not a flag: it is the level
-score at `Level+0x6322` ("LevelScore" in the world dump, with a set marker at
-`+0x6326`), so the core routes it to the campaign score instead.
+The operators are the engine's own: the cases at `DKII.exe` 0x50ceb5 (score)
+and 0x50cf1a (flags) test bit 3 of the operator byte for assign, bit 4 for
+add and otherwise subtract, and bit 1 for taking the immediate in
+`params[4..7]` instead of the value of the flag `params[4]` names. So `0x0A`
+assigns the immediate (1,118 records — the campaign's ordinary "set a flag"),
+`0x12` adds it (218), `0x0C` assigns another flag's value (2) and `0x14` adds
+another flag's value (2), which is a double when a flag is added to itself.
+No shipped record subtracts, though the engine does. An earlier note here
+read the rule correctly and then labelled the bytes wrongly as 10 subtract,
+12 set, 18 add and 20 double; acting on that inverted every "set a tag"
+script in the game, so the bit rule above is the one to trust. The flags are
+the 0x80 bytes at `Level+0x2ff0` and work on a byte that wraps. Id `0x80` is
+not a flag: it is the level score at `Level+0x6322` ("LevelScore" in the
+world dump, with a set marker at `+0x6326`), so the core routes it to the
+campaign score instead and moves it in full words.
 
 Condition 1 is `[comparison][flag][1][0][value]`: the id is `params[1]` and the
 value is `params[4..7]`, and bit 0 of `params[2]` (0x10000 of the first word)
