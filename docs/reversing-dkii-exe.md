@@ -337,7 +337,11 @@ The evaluator reads the point's rectangle from `in_ECX`, as `u16`s at
   `terrainDef+0x17b`) and the tile's slab word (`u16` at `tile+8`, low 12
   bits) to equal the player record's field at `+4`; with a terrain it compares
   the byte at `tile+10`, which is the terrain code. Both filters are
-  `AND`ed. Compared with the operator and value.
+  `AND`ed. Compared with the operator and value. The shipped maps pin the
+  owner field: a `Map.kld` tile is four bytes and the second is its owner —
+  level 1's heart stands on terrain 14 with owner 3 and the Good Player's
+  rooms stand on owner 1, while its claimed-path tiles are 14 owned by 1 and
+  four owned by 3 — so the player field at `+4` holds the player id itself.
 - 41 `AP Claim All Of`: the same count against the point's own area, with the
   comparison hard-coded to `==`; the record's operator and value are never
   read, which is also why a point naming neither owner nor terrain passes.

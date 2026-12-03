@@ -671,7 +671,10 @@ zero, as the original does for an id that cannot exist. The remaining gap in
 42 is that the core collapses several terrains into one tile (all rock
 variants report Rock 2, all earth variants Dirt Path 3), so a check on one of
 the collapsed codes — Reinforced Wall 9, Stone Bridge 26 — counts only the
-group's first code, and ownership is all-or-nothing for the human Keeper.
+group's first code. Ownership is all-or-nothing for the human Keeper because
+the core derives it from the tile rather than storing it, even though the
+authored maps do carry it: a `Map.kld` tile's second byte is the owner, and
+level 1 ships 14 Good Player claimed-path tiles beside four of the human's.
 
 ## Recovered: room furniture counts the room's furniture objects
 
