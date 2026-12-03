@@ -569,9 +569,16 @@ fn door_kind(index: u8) -> Option<DoorKind> {
 }
 
 /// The trap whose 1-based `Traps.kwd` record is `index`, if the core models
-/// that row. Gas, boulder, sentry, alarm, fireburst, lightning and spike are
-/// modelled; freeze, fear and trigger are not.
+/// that row. Gas, boulder, sentry, alarm, fireburst, lightning, spike, freeze,
+/// fear and trigger are modelled; only the guard post (row 11) is still not.
+/// The good side's own sentry (14) and alarm (15) are the same devices under
+/// another owner, so they stage as the modelled kinds and fire at the Keeper.
 fn trap_kind(index: u8) -> Option<TrapKind> {
+    match index {
+        14 => return Some(TrapKind::Sentry),
+        15 => return Some(TrapKind::Alarm),
+        _ => {}
+    }
     TrapKind::ALL
         .iter()
         .copied()

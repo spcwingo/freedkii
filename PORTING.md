@@ -49,8 +49,8 @@ What is implemented and verified:
   the Gem on the guardian's death; twenty realms named in the original order;
 - 11 Keeper spells, including single-target, area, transformation, conversion
   and gold-generation effects;
-- 6 traps and 3 doors; heroes break doors down when they are the only route to
-  the heart;
+- 10 traps and 8 doors (six buildable in a workshop); heroes break doors down
+  when they are the only route to the heart;
 - captured heroes convert into skeletons instead of dying;
 - twenty campaign levels with up to ten waves each, a widening hero pool,
   scaled hero stats, a per-level heart maximum and a guardian-held Portal Gem;
@@ -342,18 +342,18 @@ Every authored door and trap the core models becomes world state, keeping the
 player that owns it. All eight `Doors.kwd` rows are modelled: wooden (1),
 steel (2), braced (3), magic (4), secret (5), barricade (6), hero barricade
 (7) and hero portcullis (8). A modelled trap record (1 gas, 2 boulder, 3 sentry, 4 alarm, 5 fireburst, 6
-lightning, 10 spike) is laid with the `shots` byte as its charges and the
-same owner; trap rows 7–9 (freeze, fear, trigger) remain authored-but-
-unstaged because the core has no model for them. Across the campaign's maps
-this stages 566 doors (237 wooden, 71 steel, 49 braced, 15 magic, 4 secret,
-41 barricade, 112 hero barricade, 37 hero portcullis) and the traps the
-modelled rows author: 57 gas, 34 boulder, 2 alarm, 1 fireburst, 33
-lightning, 40 spike and 107 sentry records. Freeze, fear and trigger author
-37, 25 and 9 records respectively and still wait for a model.
+lightning, 7 freeze, 8 fear, 9 trigger, 10 spike) is laid with the `shots`
+byte as its charges and the same owner; rows 14 and 15 are the good side's
+own sentry and alarm and stage as those models under its ownership. Only
+trap row 11 (the guard post) still has no model and is left unstaged. Across
+the campaign's maps this stages 566 doors (237 wooden, 71 steel, 49 braced,
+15 magic, 4 secret, 41 barricade, 112 hero barricade, 37 hero portcullis) and
+569 traps: 57 gas, 34 boulder, 319 sentry, 14 alarm, 1 fireburst, 33
+lightning, 40 spike, 37 freeze, 25 fear and 9 trigger records.
 
 Trap costs are the manual's table: 600 gas, 1500 boulder, 1000 sentry, 500
-alarm, 6000 fireburst, 3000 lightning and 750 spike; the rows still waiting
-for a model are 1500 freeze, 750 fear, 300 trigger and 300 guard post. The
+alarm, 6000 fireburst, 3000 lightning, 750 spike, 1500 freeze, 750 fear and
+300 trigger; only the guard post (300) still waits for a model. The
 shipped `Traps.kwd` gold field carries the same numbers, so the workshop
 charges the manual's prices rather than FreeDKII's first placeholder scale.
 A sentry sees three tiles (Manhattan), fires one bolt at the nearest
@@ -361,6 +361,17 @@ intruder for 10 damage, and needs a second between shots; its `shots` byte
 gives it eight charges. The other trap damages remain FreeDKII's combat
 scale, as the manual describes them only as small, average, substantial or
 devastating.
+
+A freeze trap senses intruders within one tile and catches everyone in that
+3x3 blast for ten seconds: they can neither move nor fight, and an intruder
+already at or below a quarter of its health shatters outright. A fear trap
+covers the same blast and sends intruders running for home for ten seconds.
+The manual gives neither a radius nor a duration, so both are FreeDKII's own
+scale, like the trap damages. A trigger trap fires the trap on the next tile
+(the four orthogonal neighbours of the same owner) at the intruder that
+stepped on it, and a trigger that is set off passes the chain on, matching
+the manual's line of four triggers walking a trap four tiles away. Each
+activation spends a charge of the trigger and of the trap it fires.
 
 Door costs are shipped data: a `Doors.kwd` record holds a 16.16 fixed-point
 cost at `0x22C` — 500 wooden, 1000 braced, 1500 steel, 6000 magic, 3000
@@ -767,7 +778,8 @@ claimed.
 Format 17 adds the map's identity: `level_code` (such as `11c`) and
 `map_part`. Format 18 adds the owning player beside every saved door and
 trap. Format 19 adds a magic door's remaining recharge; older saves load it
-as ready. Format 20 adds a sentry's recharge beside each saved trap. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
+as ready. Format 20 adds a sentry's recharge beside each saved trap. Format
+21 adds a creature's fear timer and a hero's frozen and fear timers. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
 over `level11A`/`level11B`/`level11C` and realm 15 over
 `Level15a`/`level15b`; each map ships its own `_BRIEFING.str`, `LEVEL*.str`
 and speech bank, so each is a mission. `parts()` orders them (`a`, `b`, `c`)

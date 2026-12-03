@@ -1559,6 +1559,8 @@ impl World {
                 move_cooldown: 0,
                 enraged: 0,
                 poison: 0,
+                frozen: 0,
+                fear: 0,
             });
         }
         self.log(format!("Hero party {party_id} enters the realm."));

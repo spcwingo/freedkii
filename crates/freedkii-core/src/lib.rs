@@ -44,6 +44,17 @@ pub const SENTRY_COOLDOWN: u32 = TICKS_PER_SECOND;
 pub const SENTRY_DAMAGE: i32 = 10;
 /// Tiles a sentry can see, in Manhattan distance.
 pub const SENTRY_RANGE: i32 = 3;
+/// Tiles a freeze or fear trap reaches, in Manhattan distance. The manual
+/// gives only "within range"; one tile makes the 3x3 blast its blast.
+pub const AREA_TRAP_RADIUS: i32 = 1;
+/// Ticks an intruder stays frozen. FreeDKII's own scale, like the trap
+/// damages; the shipped records carry no duration.
+pub const FREEZE_DURATION: u32 = 10 * TICKS_PER_SECOND;
+/// A creature at or below this percent of its health shatters when the icy
+/// blast catches it, as the manual describes.
+pub const FREEZE_SHATTER_PERCENT: i32 = 25;
+/// Ticks an intruder keeps fleeing after a fear trap. FreeDKII's own scale.
+pub const FEAR_DURATION: u32 = 10 * TICKS_PER_SECOND;
 /// Ticks a creature needs per tile of movement.
 pub const CREATURE_MOVE_COOLDOWN: u32 = 8;
 /// Ticks a hero needs per tile of movement.
@@ -1001,13 +1012,16 @@ pub struct Creature {
     pub fatigue: u8,
     /// Current autonomous job.
     pub job: Job,
-    /// Ticks left stunned after being dropped; imps are never stunned.
+    /// Ticks left stunned after being dropped or frozen; imps are never
+    /// stunned when dropped.
     pub stun: u8,
     /// Where the level script has ordered this creature to go.
     pub objective: Option<(i32, i32)>,
     /// Loyalty, 0 to 100. Unpaid paydays drive it down; a creature at zero
     /// morale leaves the dungeon.
     pub morale: u8,
+    /// Ticks left fleeing from a fear trap.
+    pub fear: u32,
 }
 
 impl Creature {
@@ -1045,6 +1059,7 @@ impl Creature {
             stun: 0,
             objective: None,
             morale: STARTING_MORALE,
+            fear: 0,
         }
     }
 
@@ -1256,6 +1271,10 @@ pub struct Hero {
     pub enraged: u32,
     /// Ticks of poison remaining.
     pub poison: u32,
+    /// Ticks left frozen by a freeze trap.
+    pub frozen: u32,
+    /// Ticks left fleeing from a fear trap.
+    pub fear: u32,
 }
 
 impl Hero {
@@ -1669,11 +1688,17 @@ pub enum TrapKind {
     Alarm,
     /// Fires a bolt at the nearest intruder within range.
     Sentry,
+    /// Paralyses intruders in an icy blast; the weak shatter.
+    Freeze,
+    /// Sends intruders fleeing in dread.
+    Fear,
+    /// Sets off the trap on the next tile.
+    Trigger,
 }
 
 impl TrapKind {
     /// Every trap.
-    pub const ALL: [TrapKind; 7] = [
+    pub const ALL: [TrapKind; 10] = [
         TrapKind::Spike,
         TrapKind::Lightning,
         TrapKind::Gas,
@@ -1681,6 +1706,9 @@ impl TrapKind {
         TrapKind::Boulder,
         TrapKind::Alarm,
         TrapKind::Sentry,
+        TrapKind::Freeze,
+        TrapKind::Fear,
+        TrapKind::Trigger,
     ];
 
     /// Gold cost, from the manual's trap table: 750 spike, 3000 lightning,
@@ -1694,6 +1722,9 @@ impl TrapKind {
             TrapKind::Boulder => 1500,
             TrapKind::Alarm => 500,
             TrapKind::Sentry => 1000,
+            TrapKind::Freeze => 1500,
+            TrapKind::Fear => 750,
+            TrapKind::Trigger => 300,
         }
     }
 
@@ -1707,6 +1738,20 @@ impl TrapKind {
             TrapKind::Boulder => 2,
             TrapKind::Alarm => 3,
             TrapKind::Sentry => 8,
+            TrapKind::Freeze => 3,
+            TrapKind::Fear => 3,
+            // Four uses, like a line of four triggers walking a trap four
+            // tiles away, as the manual's example places them.
+            TrapKind::Trigger => 4,
+        }
+    }
+
+    /// Tiles from the trap at which it senses and catches intruders. Every
+    /// trap but the freeze and fear blasts waits for a foot on its own tile.
+    pub fn radius(self) -> i32 {
+        match self {
+            TrapKind::Freeze | TrapKind::Fear => AREA_TRAP_RADIUS,
+            _ => 0,
         }
     }
 
@@ -1720,6 +1765,9 @@ impl TrapKind {
             TrapKind::Boulder => "boulder trap",
             TrapKind::Alarm => "alarm trap",
             TrapKind::Sentry => "sentry trap",
+            TrapKind::Freeze => "freeze trap",
+            TrapKind::Fear => "fear trap",
+            TrapKind::Trigger => "trigger trap",
         }
     }
 
@@ -1734,6 +1782,9 @@ impl TrapKind {
             TrapKind::Boulder => 2,
             TrapKind::Alarm => 4,
             TrapKind::Sentry => 3,
+            TrapKind::Freeze => 7,
+            TrapKind::Fear => 8,
+            TrapKind::Trigger => 9,
         }
     }
 
@@ -1747,6 +1798,9 @@ impl TrapKind {
             TrapKind::Boulder => "boulder",
             TrapKind::Alarm => "alarm",
             TrapKind::Sentry => "sentry",
+            TrapKind::Freeze => "freeze",
+            TrapKind::Fear => "fear",
+            TrapKind::Trigger => "trigger",
         }
     }
 
@@ -2465,6 +2519,8 @@ impl World {
                 move_cooldown: 0,
                 enraged: 0,
                 poison: 0,
+                frozen: 0,
+                fear: 0,
             });
         }
 
@@ -3704,6 +3760,8 @@ impl World {
                 move_cooldown: 0,
                 enraged: 0,
                 poison: 0,
+                frozen: 0,
+                fear: 0,
             });
         }
 
@@ -3844,6 +3902,19 @@ impl World {
             }
             if creature.stun > 0 {
                 creature.stun -= 1;
+                continue;
+            }
+            // A feared creature runs for home instead of working or fighting.
+            if creature.fear > 0 {
+                creature.fear -= 1;
+                if creature.move_cooldown == 0 {
+                    if let Some(step) =
+                        path_step_for(&grid, &doors, keeper, creature.at, self.heart_at)
+                    {
+                        creature.at = step;
+                        creature.move_cooldown = creature.kind.move_cooldown();
+                    }
+                }
                 continue;
             }
             if creature.kind != CreatureKind::Imp {
@@ -4021,6 +4092,24 @@ impl World {
                 hero.poison -= 1;
                 hero.hp -= 2;
             }
+            // Frozen heroes cannot move or fight; fearful heroes fall back on
+            // their gate.
+            if hero.frozen > 0 {
+                hero.frozen -= 1;
+                continue;
+            }
+            if hero.fear > 0 {
+                hero.fear -= 1;
+                if hero.move_cooldown == 0 {
+                    if let Some(step) =
+                        path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, self.gate_at)
+                    {
+                        hero.at = step;
+                        hero.move_cooldown = hero.kind.move_cooldown();
+                    }
+                }
+                continue;
+            }
 
             let adjacent = creatures.iter().position(|creature| {
                 (creature.at.0 - hero.at.0).abs() + (creature.at.1 - hero.at.1).abs() <= 1
@@ -4104,152 +4193,109 @@ impl World {
         }
         let keeper = self.keeper_id();
         let mut traps = std::mem::take(&mut self.traps);
-        let mut spent = Vec::new();
+        let mut heroes = std::mem::take(&mut self.heroes);
+        let mut creatures = std::mem::take(&mut self.creatures);
+        let mut logs = Vec::new();
+        // Traps a trigger has set off, by index in `traps`, and the tile the
+        // trigger caught its intruder on. Every trap in the chain fires at
+        // that target, as the manual describes.
+        let mut pending: Vec<(usize, (i32, i32))> = Vec::new();
 
-        for (index, trap) in traps.iter_mut().enumerate() {
-            if trap.charges == 0 {
-                spent.push(index);
+        for index in 0..traps.len() {
+            if traps[index].charges == 0 {
                 continue;
             }
+            let kind = traps[index].kind;
+            let at = traps[index].at;
+            let owner = traps[index].owner;
             // A sentry shoots the nearest intruder in range rather than
             // waiting for it to step on the trap, and then needs to recharge
             // before it can fire again.
-            if trap.kind == TrapKind::Sentry {
-                if trap.cooldown > 0 {
+            if kind == TrapKind::Sentry {
+                if traps[index].cooldown > 0 {
                     continue;
                 }
-                let distance = |at: (i32, i32)| (at.0 - trap.at.0).abs() + (at.1 - trap.at.1).abs();
-                let hero_target = if trap.owner != GOOD_PLAYER {
-                    self.heroes
-                        .iter()
-                        .filter(|hero| distance(hero.at) <= SENTRY_RANGE)
-                        .min_by_key(|hero| distance(hero.at))
-                        .map(|hero| hero.at)
-                } else {
-                    None
-                };
-                let creature_target = if trap.owner != keeper {
-                    self.creatures
-                        .iter()
-                        .filter(|creature| distance(creature.at) <= SENTRY_RANGE)
-                        .min_by_key(|creature| distance(creature.at))
-                        .map(|creature| creature.at)
-                } else {
-                    None
-                };
-                if hero_target.is_none() && creature_target.is_none() {
+                if !fire_sentry(at, owner, keeper, &mut heroes, &mut creatures) {
                     continue;
                 }
-                if let Some(at) = hero_target {
-                    self.damage_hero_at(at, SENTRY_DAMAGE);
+                logs.push("A sentry bolt cracks out.");
+                traps[index].cooldown = SENTRY_COOLDOWN;
+                traps[index].charges -= 1;
+                continue;
+            }
+            // A trigger has no effect of its own: it sets off the trap on the
+            // next tile, as the manual describes, and that trap may be another
+            // trigger, so a line of them walks the chain along.
+            if kind == TrapKind::Trigger {
+                let Some(target) = intruder_at(at, owner, keeper, &heroes, &creatures) else {
+                    continue;
+                };
+                if activate_neighbours(&traps, index, owner, target, &mut pending) == 0 {
+                    continue;
                 }
-                if let Some(at) = creature_target {
-                    self.damage_creature_at(at, SENTRY_DAMAGE);
-                }
-                self.log("A sentry bolt cracks out.");
-                trap.cooldown = SENTRY_COOLDOWN;
-                trap.charges -= 1;
-                if trap.charges == 0 {
-                    spent.push(index);
-                }
+                logs.push("A trigger trap sets off the trap beside it.");
+                traps[index].charges -= 1;
                 continue;
             }
             // A trap fires only for the other side: the Keeper's traps are set
             // against heroes, and every other player's against the Keeper's
             // creatures. A rival Keeper's trap fires for both.
-            let hits_heroes =
-                trap.owner != GOOD_PLAYER && self.heroes.iter().any(|hero| hero.at == trap.at);
-            let hits_creatures = trap.owner != keeper
-                && self.creatures.iter().any(|creature| creature.at == trap.at);
-            if !hits_heroes && !hits_creatures {
+            if fire_trap_effect(
+                kind,
+                at,
+                owner,
+                keeper,
+                &mut heroes,
+                &mut creatures,
+                &mut logs,
+            ) {
+                traps[index].charges -= 1;
+            }
+        }
+
+        // A trigger's chain. Each activation spends a charge, so the walk
+        // always ends even when two triggers face each other.
+        while let Some((index, target)) = pending.pop() {
+            if traps[index].charges == 0 {
                 continue;
             }
-            match trap.kind {
-                TrapKind::Spike => {
-                    if hits_heroes {
-                        self.damage_hero_at(trap.at, 30);
-                    }
-                    if hits_creatures {
-                        self.damage_creature_at(trap.at, 30);
-                    }
-                    self.log("Spikes erupt from the floor.");
+            let kind = traps[index].kind;
+            let at = traps[index].at;
+            let owner = traps[index].owner;
+            match kind {
+                TrapKind::Trigger => {
+                    activate_neighbours(&traps, index, owner, target, &mut pending);
+                    logs.push("A trigger trap sets off the trap beside it.");
                 }
-                TrapKind::Lightning => {
-                    if hits_heroes {
-                        self.damage_hero_at(trap.at, 55);
+                TrapKind::Sentry => {
+                    if fire_sentry(at, owner, keeper, &mut heroes, &mut creatures) {
+                        logs.push("A sentry bolt cracks out.");
                     }
-                    if hits_creatures {
-                        self.damage_creature_at(trap.at, 55);
-                    }
-                    self.log("A lightning trap discharges.");
+                    traps[index].cooldown = SENTRY_COOLDOWN;
                 }
-                TrapKind::Gas => {
-                    if hits_heroes {
-                        self.damage_hero_at(trap.at, 12);
-                        for hero in &mut self.heroes {
-                            if hero.at == trap.at {
-                                hero.poison = 14;
-                            }
-                        }
-                    }
-                    if hits_creatures {
-                        self.damage_creature_at(trap.at, 12);
-                    }
-                    self.log("Poison gas floods the corridor.");
+                _ => {
+                    // A triggered trap fires at the intruder the trigger
+                    // caught, not at its own empty tile.
+                    fire_trap_effect(
+                        kind,
+                        target,
+                        owner,
+                        keeper,
+                        &mut heroes,
+                        &mut creatures,
+                        &mut logs,
+                    );
                 }
-                TrapKind::Fireburst => {
-                    if hits_heroes {
-                        self.damage_hero_at(trap.at, 40);
-                    }
-                    if hits_creatures {
-                        self.damage_creature_at(trap.at, 40);
-                    }
-                    self.log("A fireburst trap detonates.");
-                }
-                TrapKind::Boulder => {
-                    if hits_heroes {
-                        self.damage_hero_at(trap.at, 45);
-                    }
-                    if hits_creatures {
-                        self.damage_creature_at(trap.at, 45);
-                    }
-                    self.log("A boulder rolls through the ranks.");
-                }
-                TrapKind::Alarm => {
-                    // An alarm alerts the good side, whoever laid it.
-                    for hero in &mut self.heroes {
-                        hero.enraged = 200;
-                    }
-                    self.log("An alarm trap shrieks; the heroes fly into a rage.");
-                }
-                // Handled above, before the on-tile check.
-                TrapKind::Sentry => {}
             }
-            trap.charges -= 1;
-            if trap.charges == 0 {
-                spent.push(index);
-            }
+            traps[index].charges -= 1;
         }
 
-        for index in spent.into_iter().rev() {
-            traps.remove(index);
-        }
+        traps.retain(|trap| trap.charges > 0);
+        self.heroes = heroes;
+        self.creatures = creatures;
         self.traps = traps;
-    }
-
-    fn damage_hero_at(&mut self, at: (i32, i32), damage: i32) {
-        for hero in &mut self.heroes {
-            if hero.at == at {
-                hero.hp -= damage;
-            }
-        }
-    }
-
-    fn damage_creature_at(&mut self, at: (i32, i32), damage: i32) {
-        for creature in &mut self.creatures {
-            if creature.at == at {
-                creature.hp -= damage;
-            }
+        for line in logs {
+            self.log(line);
         }
     }
 
@@ -4475,6 +4521,7 @@ impl World {
             mix(creature.job as u64);
             mix(creature.stun as u64);
             mix(creature.morale as u64);
+            mix(creature.fear as u64);
         }
         for hero in &self.heroes {
             mix(hero.id as u64);
@@ -4487,6 +4534,8 @@ impl World {
             mix(hero.damage as u64);
             mix(hero.enraged as u64);
             mix(hero.poison as u64);
+            mix(hero.frozen as u64);
+            mix(hero.fear as u64);
         }
         for trap in &self.traps {
             mix(trap.at.0 as u64);
@@ -4520,7 +4569,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 20\n");
+        out.push_str("freedkii-save 21\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
         if let Some(code) = &self.level_code {
@@ -4672,7 +4721,7 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -4688,12 +4737,13 @@ impl World {
                 creature.stun,
                 creature.morale,
                 creature.objective.map(|at| at.0).unwrap_or(-1),
-                creature.objective.map(|at| at.1).unwrap_or(-1)
+                creature.objective.map(|at| at.1).unwrap_or(-1),
+                creature.fear
             ));
         }
         for hero in &self.heroes {
             out.push_str(&format!(
-                "hero {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "hero {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 hero.id,
                 hero.kind.token(),
                 hero.at.0,
@@ -4706,7 +4756,9 @@ impl World {
                 hero.enraged,
                 hero.poison,
                 hero.max_hp,
-                hero.boss as u8
+                hero.boss as u8,
+                hero.frozen,
+                hero.fear
             ));
         }
         for trap in &self.traps {
@@ -4772,6 +4824,7 @@ impl World {
                 | "freedkii-save 18"
                 | "freedkii-save 19"
                 | "freedkii-save 20"
+                | "freedkii-save 21"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -5141,6 +5194,11 @@ impl World {
                         (Some(x), Some(y)) if x >= 0 && y >= 0 => Some((x, y)),
                         _ => None,
                     };
+                    // Appended in v21; older saves leave the creature unafraid.
+                    let fear = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     creatures.push(Creature {
                         id,
                         kind,
@@ -5156,6 +5214,7 @@ impl World {
                         stun,
                         objective,
                         morale,
+                        fear,
                     });
                 }
                 "hero" => {
@@ -5184,6 +5243,15 @@ impl World {
                         .and_then(|value| value.parse().ok())
                         .map(|value: u32| value != 0)
                         .unwrap_or(false);
+                    // Appended in v21; older saves carry neither timer.
+                    let frozen = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let fear = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     heroes.push(Hero {
                         id,
                         kind,
@@ -5197,6 +5265,8 @@ impl World {
                         move_cooldown,
                         enraged,
                         poison,
+                        frozen,
+                        fear,
                     });
                 }
                 "trap" => {
@@ -5450,6 +5520,201 @@ fn break_blocking_door(
             creature.at = step;
             creature.move_cooldown = creature.kind.move_cooldown();
         }
+    }
+    true
+}
+
+/// The tile of the first intruder of `owner`'s opposite side standing on `at`.
+fn intruder_at(
+    at: (i32, i32),
+    owner: u8,
+    keeper: u8,
+    heroes: &[Hero],
+    creatures: &[Creature],
+) -> Option<(i32, i32)> {
+    if owner != GOOD_PLAYER {
+        if let Some(hero) = heroes.iter().find(|hero| hero.at == at) {
+            return Some(hero.at);
+        }
+    }
+    if owner != keeper {
+        if let Some(creature) = creatures.iter().find(|creature| creature.at == at) {
+            return Some(creature.at);
+        }
+    }
+    None
+}
+
+/// Queue every trap of `owner` on a tile next to `index`, returning how many.
+fn activate_neighbours(
+    traps: &[Trap],
+    index: usize,
+    owner: u8,
+    target: (i32, i32),
+    pending: &mut Vec<(usize, (i32, i32))>,
+) -> usize {
+    let at = traps[index].at;
+    let mut queued = 0;
+    for (other, trap) in traps.iter().enumerate() {
+        if other == index || trap.charges == 0 || trap.owner != owner {
+            continue;
+        }
+        if (trap.at.0 - at.0).abs() + (trap.at.1 - at.1).abs() == 1 {
+            pending.push((other, target));
+            queued += 1;
+        }
+    }
+    queued
+}
+
+/// One sentry volley: the nearest intruder in range takes a bolt.
+fn fire_sentry(
+    at: (i32, i32),
+    owner: u8,
+    keeper: u8,
+    heroes: &mut [Hero],
+    creatures: &mut [Creature],
+) -> bool {
+    let distance = |pos: (i32, i32)| (pos.0 - at.0).abs() + (pos.1 - at.1).abs();
+    let hero_target = if owner != GOOD_PLAYER {
+        heroes
+            .iter()
+            .filter(|hero| distance(hero.at) <= SENTRY_RANGE)
+            .min_by_key(|hero| distance(hero.at))
+            .map(|hero| hero.at)
+    } else {
+        None
+    };
+    let creature_target = if owner != keeper {
+        creatures
+            .iter()
+            .filter(|creature| distance(creature.at) <= SENTRY_RANGE)
+            .min_by_key(|creature| distance(creature.at))
+            .map(|creature| creature.at)
+    } else {
+        None
+    };
+    if hero_target.is_none() && creature_target.is_none() {
+        return false;
+    }
+    if let Some(target) = hero_target {
+        for hero in heroes.iter_mut().filter(|hero| hero.at == target) {
+            hero.hp -= SENTRY_DAMAGE;
+        }
+    }
+    if let Some(target) = creature_target {
+        for creature in creatures
+            .iter_mut()
+            .filter(|creature| creature.at == target)
+        {
+            creature.hp -= SENTRY_DAMAGE;
+        }
+    }
+    true
+}
+
+/// Resolve one trap's effect on the intruders in its reach. Returns whether it
+/// found anyone to affect, which is when a charge is spent.
+fn fire_trap_effect(
+    kind: TrapKind,
+    at: (i32, i32),
+    owner: u8,
+    keeper: u8,
+    heroes: &mut Vec<Hero>,
+    creatures: &mut Vec<Creature>,
+    logs: &mut Vec<&'static str>,
+) -> bool {
+    let radius = kind.radius();
+    let within = |pos: (i32, i32)| (pos.0 - at.0).abs() + (pos.1 - at.1).abs() <= radius;
+    let hits_heroes = owner != GOOD_PLAYER && heroes.iter().any(|hero| within(hero.at));
+    let hits_creatures = owner != keeper && creatures.iter().any(|creature| within(creature.at));
+    if !hits_heroes && !hits_creatures {
+        return false;
+    }
+    match kind {
+        TrapKind::Spike => {
+            for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+                hero.hp -= 30;
+            }
+            for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+                creature.hp -= 30;
+            }
+            logs.push("Spikes erupt from the floor.");
+        }
+        TrapKind::Lightning => {
+            for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+                hero.hp -= 55;
+            }
+            for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+                creature.hp -= 55;
+            }
+            logs.push("A lightning trap discharges.");
+        }
+        TrapKind::Gas => {
+            for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+                hero.hp -= 12;
+                hero.poison = 14;
+            }
+            for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+                creature.hp -= 12;
+            }
+            logs.push("Poison gas floods the corridor.");
+        }
+        TrapKind::Fireburst => {
+            for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+                hero.hp -= 40;
+            }
+            for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+                creature.hp -= 40;
+            }
+            logs.push("A fireburst trap detonates.");
+        }
+        TrapKind::Boulder => {
+            for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+                hero.hp -= 45;
+            }
+            for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+                creature.hp -= 45;
+            }
+            logs.push("A boulder rolls through the ranks.");
+        }
+        TrapKind::Alarm => {
+            // An alarm alerts the good side, whoever laid it.
+            for hero in heroes.iter_mut() {
+                hero.enraged = 200;
+            }
+            logs.push("An alarm trap shrieks; the heroes fly into a rage.");
+        }
+        TrapKind::Freeze => {
+            for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+                // A weak intruder shatters in the ice instead of thawing.
+                if hero.hp * 100 <= hero.max_hp * FREEZE_SHATTER_PERCENT {
+                    hero.hp = 0;
+                } else {
+                    hero.frozen = hero.frozen.max(FREEZE_DURATION);
+                }
+            }
+            for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+                if creature.hp * 100 <= creature.max_hp() * FREEZE_SHATTER_PERCENT {
+                    creature.hp = 0;
+                } else {
+                    let duration = FREEZE_DURATION.min(u8::MAX as u32) as u8;
+                    creature.stun = creature.stun.max(duration);
+                }
+            }
+            logs.push("An icy blast freezes the intruders solid.");
+        }
+        TrapKind::Fear => {
+            for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+                hero.fear = hero.fear.max(FEAR_DURATION);
+            }
+            for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+                creature.fear = creature.fear.max(FEAR_DURATION);
+            }
+            logs.push("A wave of dread sends the intruders fleeing.");
+        }
+        // Both are resolved by their own branches in `run_traps`.
+        TrapKind::Sentry | TrapKind::Trigger => return false,
     }
     true
 }
@@ -5799,6 +6064,8 @@ mod tests {
             move_cooldown: 0,
             enraged: 0,
             poison: 0,
+            frozen: 0,
+            fear: 0,
         });
         world.script_state.party_members.insert(2, vec![id]);
         world.step();
@@ -6130,6 +6397,8 @@ mod tests {
             move_cooldown: 0,
             enraged: 0,
             poison: 0,
+            frozen: 0,
+            fear: 0,
         });
         // The hero walks to the door, then needs its move cooldown to run out
         // before it swings.
@@ -6228,6 +6497,9 @@ mod tests {
         assert_eq!(TrapKind::Boulder.cost(), 1500);
         assert_eq!(TrapKind::Alarm.cost(), 500);
         assert_eq!(TrapKind::Sentry.cost(), 1000);
+        assert_eq!(TrapKind::Freeze.cost(), 1500);
+        assert_eq!(TrapKind::Fear.cost(), 750);
+        assert_eq!(TrapKind::Trigger.cost(), 300);
     }
 
     #[test]
@@ -6248,6 +6520,8 @@ mod tests {
             move_cooldown: 999,
             enraged: 0,
             poison: 0,
+            frozen: 0,
+            fear: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -6270,6 +6544,175 @@ mod tests {
     }
 
     #[test]
+    fn a_freeze_trap_paralyses_its_blast_and_shatters_the_weak() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.heroes.push(Hero {
+            id: 80,
+            kind: HeroKind::Knight,
+            at: (20, 11),
+            hp: 500,
+            max_hp: 500,
+            boss: false,
+            damage: 40,
+            bounty: 0,
+            cooldown: 999,
+            move_cooldown: 999,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        let keeper = world.keeper_id();
+        world.traps.push(Trap {
+            at: (20, 10),
+            kind: TrapKind::Freeze,
+            charges: 2,
+            owner: keeper,
+            cooldown: 0,
+        });
+        world.step();
+        assert_eq!(world.heroes[0].frozen, FREEZE_DURATION);
+        assert_eq!(world.traps[0].charges, 1);
+
+        let mut weak = open_world();
+        weak.creatures.clear();
+        weak.heroes.clear();
+        weak.heroes.push(Hero {
+            id: 81,
+            kind: HeroKind::Guard,
+            at: (20, 11),
+            hp: 10,
+            max_hp: 100,
+            boss: false,
+            damage: 5,
+            bounty: 0,
+            cooldown: 999,
+            move_cooldown: 999,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        let keeper = weak.keeper_id();
+        weak.traps.push(Trap {
+            at: (20, 11),
+            kind: TrapKind::Freeze,
+            charges: 1,
+            owner: keeper,
+            cooldown: 0,
+        });
+        weak.step();
+        assert!(
+            weak.heroes.is_empty() || weak.heroes[0].hp <= 0,
+            "a weak intruder shatters in the ice"
+        );
+    }
+
+    #[test]
+    fn a_good_freeze_trap_paralyses_your_creatures() {
+        let mut world = open_world();
+        world.heroes.clear();
+        world.creatures.clear();
+        let mut goblin = Creature::new(90, CreatureKind::Goblin, (20, 11));
+        goblin.move_cooldown = 999;
+        world.creatures.push(goblin);
+        world.traps.push(Trap {
+            at: (20, 11),
+            kind: TrapKind::Freeze,
+            charges: 1,
+            owner: GOOD_PLAYER,
+            cooldown: 0,
+        });
+        world.step();
+        assert_eq!(world.creatures[0].stun, FREEZE_DURATION as u8);
+    }
+
+    #[test]
+    fn a_fear_trap_sends_intruders_running() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.heroes.push(Hero {
+            id: 82,
+            kind: HeroKind::Knight,
+            at: (20, 11),
+            hp: 500,
+            max_hp: 500,
+            boss: false,
+            damage: 40,
+            bounty: 0,
+            cooldown: 999,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        let keeper = world.keeper_id();
+        world.traps.push(Trap {
+            at: (20, 11),
+            kind: TrapKind::Fear,
+            charges: 1,
+            owner: keeper,
+            cooldown: 0,
+        });
+        world.step();
+        assert_eq!(world.heroes[0].fear, FEAR_DURATION);
+        let before = world.heroes[0].at;
+        world.step();
+        assert_ne!(world.heroes[0].at, before, "the hero runs for the gate");
+        assert!(world.heroes[0].fear < FEAR_DURATION);
+    }
+
+    #[test]
+    fn a_trigger_trap_fires_the_trap_beside_it_at_its_target() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.heroes.push(Hero {
+            id: 83,
+            kind: HeroKind::Guard,
+            at: (20, 11),
+            hp: 100,
+            max_hp: 100,
+            boss: false,
+            damage: 5,
+            bounty: 0,
+            cooldown: 999,
+            move_cooldown: 999,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        let keeper = world.keeper_id();
+        world.traps.push(Trap {
+            at: (20, 11),
+            kind: TrapKind::Trigger,
+            charges: 4,
+            owner: keeper,
+            cooldown: 0,
+        });
+        world.traps.push(Trap {
+            at: (20, 10),
+            kind: TrapKind::Spike,
+            charges: 4,
+            owner: keeper,
+            cooldown: 0,
+        });
+        world.step();
+        assert_eq!(
+            world.heroes[0].hp, 70,
+            "the spike fires at the trigger's target"
+        );
+        assert_eq!(world.traps.len(), 2);
+        assert_eq!(world.traps[0].charges, 3);
+        assert_eq!(world.traps[1].charges, 3);
+    }
+
+    #[test]
     fn saves_keep_who_owns_each_door_and_trap() {
         let mut world = open_world();
         world.gold += 5000;
@@ -6280,11 +6723,31 @@ mod tests {
         world.traps[0].cooldown = 5;
         world.doors[0].owner = 7;
         world.doors[0].retaliate = 7;
+        world.creatures[0].fear = 5;
+        world.heroes.push(Hero {
+            id: 70,
+            kind: HeroKind::Guard,
+            at: (20, 8),
+            hp: 100,
+            max_hp: 100,
+            boss: false,
+            damage: 5,
+            bounty: 10,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 11,
+            fear: 12,
+        });
         let loaded = World::load_text(&world.save_text()).unwrap();
         assert_eq!(loaded.traps[0].owner, GOOD_PLAYER);
         assert_eq!(loaded.traps[0].cooldown, 5);
         assert_eq!(loaded.doors[0].owner, 7);
         assert_eq!(loaded.doors[0].retaliate, 7);
+        assert_eq!(loaded.creatures[0].fear, 5);
+        assert_eq!(loaded.heroes[0].frozen, 11);
+        assert_eq!(loaded.heroes[0].fear, 12);
     }
 
     #[test]
@@ -6292,7 +6755,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replace("freedkii-save 20", "freedkii-save 17");
+            .replace("freedkii-save 21", "freedkii-save 17");
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -6319,6 +6782,8 @@ mod tests {
             move_cooldown: 0,
             enraged: 0,
             poison: 0,
+            frozen: 0,
+            fear: 0,
         });
         world.step();
         assert!(world.heroes[0].hp < 100);
@@ -6365,6 +6830,8 @@ mod tests {
             move_cooldown: 0,
             enraged: 0,
             poison: 0,
+            frozen: 0,
+            fear: 0,
         });
         for _ in 0..400 {
             if world.grid.get(19, 10) != Some(Tile::Door) {
