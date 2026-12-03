@@ -697,18 +697,24 @@ impl LoadedLevel {
                 });
             }
             // Doors and traps carry the record id the editor writes, which is
-            // the 1-based `Doors.kwd` / `Traps.kwd` row. The core models only
-            // some of those rows; an author-placed door or trap outside them
-            // is left for a later pass rather than approximated.
+            // the 1-based `Doors.kwd` / `Traps.kwd` row, and the player that
+            // owns them. Every player's record is staged: a door opens for
+            // its owner's side and a trap fires for the other side. The core
+            // models only some of those rows; an author-placed door or trap
+            // outside them is left for a later pass rather than approximated.
             for thing in &things.things {
                 match thing {
                     Thing::Door {
                         at,
                         door_id,
                         player_id: owner,
-                    } if *owner as i8 == player_id => {
+                    } => {
                         if let Some(kind) = door_kind(*door_id) {
-                            scenario.doors.push(PlacedDoor { at: *at, kind });
+                            scenario.doors.push(PlacedDoor {
+                                at: *at,
+                                kind,
+                                owner: *owner,
+                            });
                         }
                     }
                     Thing::Trap {
@@ -716,12 +722,13 @@ impl LoadedLevel {
                         shots,
                         trap_id,
                         player_id: owner,
-                    } if *owner as i8 == player_id => {
+                    } => {
                         if let Some(kind) = trap_kind(*trap_id) {
                             scenario.traps.push(PlacedTrap {
                                 at: *at,
                                 kind,
                                 charges: *shots,
+                                owner: *owner,
                             });
                         }
                     }

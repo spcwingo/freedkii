@@ -949,9 +949,23 @@ impl World {
                 .map(|(_, tiles)| *tiles as u32)
                 .max()
                 .unwrap_or(0),
-            // Doors and traps.
-            27 => self.doors.len() as u32,
-            28 => self.traps.len() as u32,
+            // Doors and traps. The record names a player, but the core keeps
+            // only its own Keeper's count; the other players' authored
+            // defences stand in the world without counting as the Keeper's.
+            27 => {
+                let keeper = self.keeper_id();
+                self.doors
+                    .iter()
+                    .filter(|door| door.owner == keeper)
+                    .count() as u32
+            }
+            28 => {
+                let keeper = self.keeper_id();
+                self.traps
+                    .iter()
+                    .filter(|trap| trap.owner == keeper)
+                    .count() as u32
+            }
             // Keeper spell cast: a bare event hook. The authored record is
             // 1-based in `KeeperSpells.kwd`; a zero player byte means any
             // player, and the campaign's human Keeper is player 3.
@@ -1587,7 +1601,9 @@ impl World {
             return;
         }
         if creature.move_cooldown == 0 {
-            if let Some(step) = crate::path_step(grid, creature.at, target, true) {
+            if let Some(step) =
+                crate::path_step_for(grid, &self.doors, self.keeper_id(), creature.at, target)
+            {
                 creature.at = step;
                 creature.move_cooldown = creature.kind.move_cooldown();
             }

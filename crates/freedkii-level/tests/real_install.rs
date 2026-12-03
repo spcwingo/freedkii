@@ -440,10 +440,11 @@ fn the_levels_own_doors_are_staged_in_the_world() {
     let world = loaded
         .to_world(5, 1, Difficulty::Normal)
         .expect("level 6a world");
-    assert_eq!(world.doors.len(), 6);
+    let keepers: Vec<_> = world.doors.iter().filter(|door| door.owner == 3).collect();
+    assert_eq!(keepers.len(), 6, "the Keeper's six authored doors stand");
     assert!(
-        world.doors.iter().all(|door| door.kind == DoorKind::Wooden),
-        "the authored doors are wooden"
+        keepers.iter().all(|door| door.kind == DoorKind::Wooden),
+        "the Keeper's authored doors are wooden"
     );
     for door in &world.doors {
         assert_eq!(
@@ -452,6 +453,50 @@ fn the_levels_own_doors_are_staged_in_the_world() {
             "a staged door stands on its own tile"
         );
     }
+}
+
+#[test]
+fn the_other_players_doors_and_traps_are_staged_with_their_owner() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let mut others = 0;
+    let mut heroes = 0;
+    for level in 0..freedkii_core::CAMPAIGN_LEVELS {
+        for part in 0..freedkii_level::part_count(&dir, level) {
+            let Ok(loaded) = freedkii_level::load_part(&dir, level, part) else {
+                continue;
+            };
+            let Ok(world) = loaded.to_world(level, 1, Difficulty::Normal) else {
+                continue;
+            };
+            for door in &world.doors {
+                if door.owner == 3 {
+                    continue;
+                }
+                others += 1;
+                if door.owner == freedkii_core::GOOD_PLAYER {
+                    heroes += 1;
+                }
+                assert!(
+                    matches!(
+                        door.kind,
+                        DoorKind::Wooden | DoorKind::Steel | DoorKind::Magic
+                    ),
+                    "every staged door is a modelled kind"
+                );
+            }
+            for trap in &world.traps {
+                if trap.owner != 3 {
+                    others += 1;
+                    assert!(trap.charges >= 1, "a staged trap keeps its charges");
+                }
+            }
+        }
+    }
+    assert!(others > 0, "the maps author defences for other players");
+    assert!(heroes > 0, "the good player's doors are among them");
 }
 
 #[test]

@@ -338,26 +338,38 @@ creature 24, good creature 32, Keeper creature 28, hero party 555, dead body
 | 204 | room | x, y, unused[2], width/height words, health, room type, player id |
 | 205 | camera | bookmark only |
 
-The human Keeper's authored doors and traps become world state: a door record
-whose player byte is the human player's id and whose door id the core models
-(1 wooden, 2 steel, 4 magic) is hung on its floor tile, and a modelled trap
-record (1 gas, 2 boulder, 4 alarm, 5 fireburst, 6 lightning, 10 spike) is laid
-with the `shots` byte as its charges. Records for other players are skipped
-because FreeDKII's doors and traps act as a Keeper's; so are door ids 3, 5–8
-(braced, secret, barricades, hero portcullis) and trap ids 3, 7–9 (sentry,
-freeze, fear, trigger), which the core does not model. Level 6a alone stages
-six wooden doors for its Keeper; the campaign's three barricades there remain
-authored-but-unstaged.
+Every authored door and trap the core models becomes world state, keeping the
+player that owns it. A door record whose door id the core models (1 wooden,
+2 steel, 4 magic) is hung on its floor tile with its `player` byte as owner;
+a modelled trap record (1 gas, 2 boulder, 4 alarm, 5 fireburst, 6 lightning,
+10 spike) is laid with the `shots` byte as its charges and the same owner.
+Door ids 3, 5–8 (braced, secret, barricades, hero portcullis) and trap ids
+3, 7–9 (sentry, freeze, fear, trigger) remain authored-but-unstaged because
+the core does not model them; the campaign's three barricades on level 6a are
+among them.
 
-The skip matters: across all 56 maps, 240 doors whose row the core models are
-authored for the other side (219 wooden, 14 magic, 7 steel), along with 86
-modelled traps (16 gas, 11 boulder, 2 alarm, 30 lightning, 27 spike) and the
-unmodelled sentry, freeze, fear, trigger and guard-post rows. They are the
-heroes' and the rival players' defences. Staging them faithfully needs doors
-and traps that know which side owns them, so a hero passes its own barricade
-while the Keeper's creatures do not; the core's single-Keeper model has none
-yet, so those records stay recorded-but-unstaged rather than acting as a
-Keeper's and turning on their owners.
+The owner decides the side. A door opens for the player that owns it and for
+no one else, so the good player's heroes walk through their own portcullis
+while the Keeper's creatures must break it, and the Keeper's creatures pass
+its own doors while heroes must break them. A trap fires for every side but
+its owner's: the Keeper's traps are set against heroes, and every other
+player's — including a rival Keeper's — against the Keeper's creatures. An
+alarm alerts the good side whoever laid it. Across all 56 maps that stages
+240 doors the core models for players other than the Keeper (219 wooden, 14
+magic, 7 steel) and 86 modelled traps (16 gas, 11 boulder, 2 alarm, 30
+lightning, 27 spike), most of them the good player's own defences. Condition
+records 27 and 28 (`Player Doors`, `Player Traps`) still count only the human
+Keeper's, since the core keeps no per-player tally for the others.
+
+A save from before format 18 carries no owner beside a door or trap; those
+records were the human Keeper's, so loading them assigns player 3.
+
+One deviation remains: a Keeper creature whose step is blocked by another
+side's door stops there. The original's creatures attack such a door; the
+core gives only heroes a door-breaking turn, so a creature's path or scripted
+objective behind an enemy door waits until the heroes there are dealt with.
+The shipped campaign puts those doors around hero holdings rather than across
+the Keeper's own routes, so no authored objective currently depends on it.
 
 Creature ids are `Creatures.kwd` ids, recovered from the `id` byte at record
 offset `0x0F4B`: 1 Imp, 2 Prince Tristran, 3 Bile Demon, 4 Mistress, 5 Warlock,
@@ -726,7 +738,8 @@ before owners were stored rebuilds them from the tile types it could have
 claimed.
 
 Format 17 adds the map's identity: `level_code` (such as `11c`) and
-`map_part`. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
+`map_part`. Format 18 adds the owning player beside every saved door and
+trap. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
 over `level11A`/`level11B`/`level11C` and realm 15 over
 `Level15a`/`level15b`; each map ships its own `_BRIEFING.str`, `LEVEL*.str`
 and speech bank, so each is a mission. `parts()` orders them (`a`, `b`, `c`)

@@ -532,6 +532,48 @@ pub fn path_step(
     to: (i32, i32),
     allow_doors: bool,
 ) -> Option<(i32, i32)> {
+    path_step_where(grid, from, to, |at| match grid.get(at.0, at.1) {
+        Some(tile) if allow_doors => tile.is_walkable(),
+        Some(tile) => tile.is_walkable_by_hero(),
+        None => false,
+    })
+}
+
+/// One step from `from` toward `to` for a walker of `side`.
+///
+/// A door is passable when `side` owns it and a wall otherwise, so the good
+/// player's heroes walk through their own portcullis while the Keeper's
+/// creatures cannot, and the Keeper's creatures pass its doors while heroes
+/// must break them. A door with no record is left passable. The tile `to` is
+/// always enterable, so a walker can take a step toward a door it means to
+/// break down.
+pub fn path_step_for(
+    grid: &Grid,
+    doors: &[Door],
+    side: u8,
+    from: (i32, i32),
+    to: (i32, i32),
+) -> Option<(i32, i32)> {
+    path_step_where(grid, from, to, |at| {
+        let Some(tile) = grid.get(at.0, at.1) else {
+            return false;
+        };
+        if tile != Tile::Door {
+            return tile.is_walkable();
+        }
+        match doors.iter().find(|door| door.at == at) {
+            Some(door) => door.owner == side,
+            None => true,
+        }
+    })
+}
+
+fn path_step_where(
+    grid: &Grid,
+    from: (i32, i32),
+    to: (i32, i32),
+    passable: impl Fn((i32, i32)) -> bool,
+) -> Option<(i32, i32)> {
     if from == to {
         return None;
     }
@@ -566,12 +608,7 @@ pub fn path_step(
             if seen[index] {
                 continue;
             }
-            let reachable = match grid.get(next.0, next.1) {
-                Some(tile) if allow_doors => tile.is_walkable(),
-                Some(tile) => tile.is_walkable_by_hero(),
-                None => false,
-            };
-            if !reachable {
+            if next != to && !passable(next) {
                 continue;
             }
             seen[index] = true;
@@ -1600,6 +1637,10 @@ impl Spell {
     }
 }
 
+/// The campaign's good player. Heroes fight for it, and its authored doors
+/// and traps are set against the Keeper.
+pub const GOOD_PLAYER: u8 = 1;
+
 /// A trap the Keeper can place on floor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TrapKind {
@@ -1789,6 +1830,8 @@ pub struct Trap {
     pub kind: TrapKind,
     /// Uses left.
     pub charges: u8,
+    /// The player whose side it defends. A trap fires for the other side.
+    pub owner: u8,
 }
 
 /// A placed door.
@@ -1800,6 +1843,9 @@ pub struct Door {
     pub kind: DoorKind,
     /// Hit points left.
     pub hp: i32,
+    /// The player whose side passes through it; every other side must break
+    /// it down.
+    pub owner: u8,
 }
 
 /// A captured hero waiting in a prison.
@@ -2112,16 +2158,18 @@ pub struct PlacedHero {
     pub boss: bool,
 }
 
-/// A door the level author placed for the human Keeper.
+/// A door the level author placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlacedDoor {
     /// Tile.
     pub at: (i32, i32),
     /// Door type, from the `Doors.kwd` record the map stores.
     pub kind: DoorKind,
+    /// The player the record names as its owner.
+    pub owner: u8,
 }
 
-/// A trap the level author placed for the human Keeper.
+/// A trap the level author placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlacedTrap {
     /// Tile.
@@ -2130,6 +2178,8 @@ pub struct PlacedTrap {
     pub kind: TrapKind,
     /// Uses the author gave it, `Things.kld`'s shots byte.
     pub charges: u8,
+    /// The player the record names as its owner.
+    pub owner: u8,
 }
 
 /// The starting state a real level file supplies.
@@ -2149,9 +2199,9 @@ pub struct Scenario {
     pub creatures: Vec<PlacedCreature>,
     /// Heroes standing in the dungeon when the level begins.
     pub heroes: Vec<PlacedHero>,
-    /// Doors already hung for the human player.
+    /// Doors already hung, each keeping the player that owns it.
     pub doors: Vec<PlacedDoor>,
-    /// Traps already laid for the human player.
+    /// Traps already laid, each keeping the player that owns it.
     pub traps: Vec<PlacedTrap>,
 }
 
@@ -2325,10 +2375,10 @@ impl World {
             });
         }
 
-        // The level author's own doors and traps stand on the floor tiles
-        // they were painted over. The loader keeps only the human player's,
-        // because FreeDKII's traps and doors act as a Keeper's: a good
-        // player's own portcullis would be turned against it.
+        // The level author's doors and traps stand on the floor tiles they
+        // were painted over, each keeping the player that owns it. A door
+        // opens for its owner's side and blocks everyone else; a trap fires
+        // for every side but its owner's.
         for placed in &scenario.doors {
             if world.grid.get(placed.at.0, placed.at.1) == Some(Tile::Floor) {
                 world.grid.set(placed.at.0, placed.at.1, Tile::Door);
@@ -2336,6 +2386,7 @@ impl World {
                     at: placed.at,
                     kind: placed.kind,
                     hp: placed.kind.hp(),
+                    owner: placed.owner,
                 });
             }
         }
@@ -2345,6 +2396,7 @@ impl World {
                     at: placed.at,
                     kind: placed.kind,
                     charges: placed.charges.max(1),
+                    owner: placed.owner,
                 });
             }
         }
@@ -2858,6 +2910,7 @@ impl World {
             at: (x, y),
             kind,
             charges: kind.charges(),
+            owner: self.keeper_id(),
         });
         self.log(format!("Placed a {} at ({x}, {y}).", kind.name()));
         self.event(GameEvent::Build);
@@ -2890,6 +2943,7 @@ impl World {
             at: (x, y),
             kind,
             hp: kind.hp(),
+            owner: self.keeper_id(),
         });
         self.log(format!("Hung a {} at ({x}, {y}).", kind.name()));
         self.event(GameEvent::Build);
@@ -2924,6 +2978,11 @@ impl World {
         }
         if !matches!(self.grid.get(target.0, target.1), Some(tile) if tile.is_walkable()) {
             return Err("solid rock blocks the way".to_string());
+        }
+        if let Some(door) = self.doors.iter().find(|door| door.at == target) {
+            if door.owner != self.keeper_id() {
+                return Err("a door of another side blocks the way".to_string());
+            }
         }
         if self.creatures.iter().any(|creature| creature.at == target)
             || self.heroes.iter().any(|hero| hero.at == target)
@@ -3651,6 +3710,7 @@ impl World {
         let mut creatures = std::mem::take(&mut self.creatures);
         let grid = std::mem::take(&mut self.grid);
         let tick = self.tick;
+        let keeper = self.keeper_id();
 
         // A guard room steels every defender within five tiles of it.
         let guard_posts: Vec<(i32, i32)> = (0..grid.height())
@@ -3721,7 +3781,9 @@ impl World {
                             }
                         }
                     } else if creature.kind != CreatureKind::Imp && creature.move_cooldown == 0 {
-                        if let Some(step) = path_step(&grid, creature.at, target, true) {
+                        if let Some(step) =
+                            path_step_for(&grid, &self.doors, keeper, creature.at, target)
+                        {
                             creature.at = step;
                             creature.move_cooldown = creature.kind.move_cooldown();
                         }
@@ -3765,7 +3827,7 @@ impl World {
             if creature.hunger >= HUNGER_LIMIT {
                 if let Some(target) = grid.find_nearest(creature.at, Tile::Hatchery) {
                     creature.job = Job::Eat;
-                    step_creature(creature, &grid, target);
+                    step_creature(creature, &grid, &self.doors, keeper, target);
                 } else {
                     creature.job = Job::Idle;
                 }
@@ -3774,7 +3836,7 @@ impl World {
             if creature.fatigue >= FATIGUE_LIMIT {
                 if let Some(target) = grid.find_nearest(creature.at, Tile::Lair) {
                     creature.job = Job::Sleep;
-                    step_creature(creature, &grid, target);
+                    step_creature(creature, &grid, &self.doors, keeper, target);
                 } else {
                     creature.job = Job::Idle;
                 }
@@ -3798,7 +3860,7 @@ impl World {
                         creature.xp = creature.xp.saturating_add(1);
                     }
                 } else {
-                    step_creature(creature, &grid, target);
+                    step_creature(creature, &grid, &self.doors, keeper, target);
                 }
             } else {
                 creature.job = Job::Idle;
@@ -3869,10 +3931,12 @@ impl World {
             }
 
             if hero.move_cooldown == 0 {
-                if let Some(step) = path_step(&grid, hero.at, self.heart_at, false) {
+                if let Some(step) =
+                    path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, self.heart_at)
+                {
                     hero.at = step;
                     hero.move_cooldown = hero.kind.move_cooldown();
-                } else if let Some(index) = nearest_door_index(&doors, hero.at) {
+                } else if let Some(index) = nearest_door_index(&doors, hero.at, GOOD_PLAYER) {
                     let door_at = doors[index].at;
                     let distance = (door_at.0 - hero.at.0).abs() + (door_at.1 - hero.at.1).abs();
                     if distance <= 1 {
@@ -3884,7 +3948,9 @@ impl World {
                                 self.log("A door splinters.");
                             }
                         }
-                    } else if let Some(step) = path_step(&grid, hero.at, door_at, true) {
+                    } else if let Some(step) =
+                        path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, door_at)
+                    {
                         hero.at = step;
                         hero.move_cooldown = hero.kind.move_cooldown();
                     }
@@ -3900,9 +3966,10 @@ impl World {
     }
 
     fn run_traps(&mut self) {
-        if self.traps.is_empty() || self.heroes.is_empty() {
+        if self.traps.is_empty() {
             return;
         }
+        let keeper = self.keeper_id();
         let mut traps = std::mem::take(&mut self.traps);
         let mut spent = Vec::new();
 
@@ -3911,36 +3978,69 @@ impl World {
                 spent.push(index);
                 continue;
             }
-            if !self.heroes.iter().any(|hero| hero.at == trap.at) {
+            // A trap fires only for the other side: the Keeper's traps are set
+            // against heroes, and every other player's against the Keeper's
+            // creatures. A rival Keeper's trap fires for both.
+            let hits_heroes =
+                trap.owner != GOOD_PLAYER && self.heroes.iter().any(|hero| hero.at == trap.at);
+            let hits_creatures = trap.owner != keeper
+                && self.creatures.iter().any(|creature| creature.at == trap.at);
+            if !hits_heroes && !hits_creatures {
                 continue;
             }
             match trap.kind {
                 TrapKind::Spike => {
-                    self.damage_hero_at(trap.at, 30);
+                    if hits_heroes {
+                        self.damage_hero_at(trap.at, 30);
+                    }
+                    if hits_creatures {
+                        self.damage_creature_at(trap.at, 30);
+                    }
                     self.log("Spikes erupt from the floor.");
                 }
                 TrapKind::Lightning => {
-                    self.damage_hero_at(trap.at, 55);
+                    if hits_heroes {
+                        self.damage_hero_at(trap.at, 55);
+                    }
+                    if hits_creatures {
+                        self.damage_creature_at(trap.at, 55);
+                    }
                     self.log("A lightning trap discharges.");
                 }
                 TrapKind::Gas => {
-                    self.damage_hero_at(trap.at, 12);
-                    for hero in &mut self.heroes {
-                        if hero.at == trap.at {
-                            hero.poison = 14;
+                    if hits_heroes {
+                        self.damage_hero_at(trap.at, 12);
+                        for hero in &mut self.heroes {
+                            if hero.at == trap.at {
+                                hero.poison = 14;
+                            }
                         }
+                    }
+                    if hits_creatures {
+                        self.damage_creature_at(trap.at, 12);
                     }
                     self.log("Poison gas floods the corridor.");
                 }
                 TrapKind::Fireburst => {
-                    self.damage_hero_at(trap.at, 40);
+                    if hits_heroes {
+                        self.damage_hero_at(trap.at, 40);
+                    }
+                    if hits_creatures {
+                        self.damage_creature_at(trap.at, 40);
+                    }
                     self.log("A fireburst trap detonates.");
                 }
                 TrapKind::Boulder => {
-                    self.damage_hero_at(trap.at, 45);
+                    if hits_heroes {
+                        self.damage_hero_at(trap.at, 45);
+                    }
+                    if hits_creatures {
+                        self.damage_creature_at(trap.at, 45);
+                    }
                     self.log("A boulder rolls through the ranks.");
                 }
                 TrapKind::Alarm => {
+                    // An alarm alerts the good side, whoever laid it.
                     for hero in &mut self.heroes {
                         hero.enraged = 200;
                     }
@@ -3963,6 +4063,14 @@ impl World {
         for hero in &mut self.heroes {
             if hero.at == at {
                 hero.hp -= damage;
+            }
+        }
+    }
+
+    fn damage_creature_at(&mut self, at: (i32, i32), damage: i32) {
+        for creature in &mut self.creatures {
+            if creature.at == at {
+                creature.hp -= damage;
             }
         }
     }
@@ -4207,12 +4315,14 @@ impl World {
             mix(trap.at.1 as u64);
             mix(trap.kind as u64);
             mix(trap.charges as u64);
+            mix(trap.owner as u64);
         }
         for door in &self.doors {
             mix(door.at.0 as u64);
             mix(door.at.1 as u64);
             mix(door.kind as u64);
             mix(door.hp as u64);
+            mix(door.owner as u64);
         }
         for prisoner in &self.prisoners {
             mix(prisoner.kind as u64);
@@ -4230,7 +4340,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 17\n");
+        out.push_str("freedkii-save 18\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
         if let Some(code) = &self.level_code {
@@ -4421,20 +4531,22 @@ impl World {
         }
         for trap in &self.traps {
             out.push_str(&format!(
-                "trap {} {} {} {}\n",
+                "trap {} {} {} {} {}\n",
                 trap.at.0,
                 trap.at.1,
                 trap.kind.token(),
-                trap.charges
+                trap.charges,
+                trap.owner
             ));
         }
         for door in &self.doors {
             out.push_str(&format!(
-                "door {} {} {} {}\n",
+                "door {} {} {} {} {}\n",
                 door.at.0,
                 door.at.1,
                 door.kind.token(),
-                door.hp
+                door.hp,
+                door.owner
             ));
         }
         for prisoner in &self.prisoners {
@@ -4475,9 +4587,19 @@ impl World {
                 | "freedkii-save 15"
                 | "freedkii-save 16"
                 | "freedkii-save 17"
+                | "freedkii-save 18"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
+        // Saves from before format 18 wrote no owner beside a door or trap;
+        // everything they staged was the human Keeper's, whose campaign id
+        // is 3.
+        let version: u32 = header
+            .trim()
+            .rsplit(' ')
+            .next()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0);
 
         let mut level = 0u32;
         let mut map_part = 0u8;
@@ -4902,7 +5024,17 @@ impl World {
                     let kind = TrapKind::parse(kind)
                         .ok_or_else(|| format!("trap: unknown kind '{kind}'"))?;
                     let charges = take_num(&mut parts, key)? as u8;
-                    traps.push(Trap { at, kind, charges });
+                    let owner = if version >= 18 {
+                        take_num(&mut parts, key)? as u8
+                    } else {
+                        3
+                    };
+                    traps.push(Trap {
+                        at,
+                        kind,
+                        charges,
+                        owner,
+                    });
                 }
                 "door" => {
                     let at = (
@@ -4913,7 +5045,17 @@ impl World {
                     let kind = DoorKind::parse(kind)
                         .ok_or_else(|| format!("door: unknown kind '{kind}'"))?;
                     let hp = take_num(&mut parts, key)? as i32;
-                    doors.push(Door { at, kind, hp });
+                    let owner = if version >= 18 {
+                        take_num(&mut parts, key)? as u8
+                    } else {
+                        3
+                    };
+                    doors.push(Door {
+                        at,
+                        kind,
+                        hp,
+                        owner,
+                    });
                 }
                 "prisoner" => {
                     let kind = parts.next().ok_or("prisoner: missing kind")?;
@@ -5046,11 +5188,17 @@ fn take_num<'a>(parts: &mut impl Iterator<Item = &'a str>, key: &str) -> Result<
         .map_err(|_| format!("{key}: bad number"))
 }
 
-fn step_creature(creature: &mut Creature, grid: &Grid, target: (i32, i32)) {
+fn step_creature(
+    creature: &mut Creature,
+    grid: &Grid,
+    doors: &[Door],
+    side: u8,
+    target: (i32, i32),
+) {
     if creature.move_cooldown > 0 || creature.at == target {
         return;
     }
-    if let Some(step) = path_step(grid, creature.at, target, true) {
+    if let Some(step) = path_step_for(grid, doors, side, creature.at, target) {
         creature.at = step;
         creature.move_cooldown = creature.kind.move_cooldown();
     }
@@ -5064,10 +5212,11 @@ fn nearest_hero(heroes: &[Hero], from: (i32, i32)) -> Option<usize> {
         .map(|(index, _)| index)
 }
 
-fn nearest_door_index(doors: &[Door], from: (i32, i32)) -> Option<usize> {
+fn nearest_door_index(doors: &[Door], from: (i32, i32), side: u8) -> Option<usize> {
     doors
         .iter()
         .enumerate()
+        .filter(|(_, door)| door.owner != side)
         .min_by_key(|(_, door)| (door.at.0 - from.0).abs() + (door.at.1 - from.1).abs())
         .map(|(index, _)| index)
 }
@@ -5571,11 +5720,13 @@ mod tests {
             doors: vec![PlacedDoor {
                 at: (20, 6),
                 kind: DoorKind::Steel,
+                owner: 3,
             }],
             traps: vec![PlacedTrap {
                 at: (21, 6),
                 kind: TrapKind::Boulder,
                 charges: 2,
+                owner: GOOD_PLAYER,
             }],
             ..Scenario::default()
         };
@@ -5593,6 +5744,77 @@ mod tests {
         assert_eq!(world.doors[0].hp, DoorKind::Steel.hp());
         assert_eq!(world.traps.len(), 1);
         assert_eq!(world.traps[0].charges, 2);
+        assert_eq!(world.traps[0].owner, GOOD_PLAYER);
+    }
+
+    #[test]
+    fn doors_open_only_for_the_side_that_owns_them() {
+        let mut corridor = Grid::filled(5, 3, Tile::Rock);
+        for x in 0..5 {
+            corridor.set(x, 1, Tile::Floor);
+        }
+        corridor.set(2, 1, Tile::Door);
+        let doors = vec![Door {
+            at: (2, 1),
+            kind: DoorKind::Wooden,
+            hp: DoorKind::Wooden.hp(),
+            owner: GOOD_PLAYER,
+        }];
+        assert!(path_step_for(&corridor, &doors, GOOD_PLAYER, (0, 1), (4, 1)).is_some());
+        assert!(path_step_for(&corridor, &doors, 3, (0, 1), (4, 1)).is_none());
+        assert!(
+            path_step_for(&corridor, &doors, 3, (0, 1), (2, 1)).is_some(),
+            "a walker can step up to a door it means to break"
+        );
+    }
+
+    #[test]
+    fn a_hero_owned_trap_hurts_keeper_creatures() {
+        let mut world = open_world();
+        world.heroes.clear();
+        world.creatures.clear();
+        world.spawn_creature(CreatureKind::Troll, (20, 6));
+        // Keep the creature still so the trap, not its own wanderlust,
+        // decides the result.
+        world.creatures[0].move_cooldown = 99;
+        let at = world.creatures[0].at;
+        let before = world.creatures[0].hp;
+        world.traps.push(Trap {
+            at,
+            kind: TrapKind::Spike,
+            charges: 1,
+            owner: GOOD_PLAYER,
+        });
+        world.step();
+        assert!(world.traps.is_empty(), "the trap spent its only charge");
+        assert!(world.creatures.iter().all(|creature| creature.hp < before));
+    }
+
+    #[test]
+    fn saves_keep_who_owns_each_door_and_trap() {
+        let mut world = open_world();
+        world.gold += 1000;
+        world.build(20, 5, 1, 1, RoomKind::Workshop).unwrap();
+        world.place_trap(20, 6, TrapKind::Spike).unwrap();
+        world.place_door(19, 8, DoorKind::Steel).unwrap();
+        world.traps[0].owner = GOOD_PLAYER;
+        world.doors[0].owner = 7;
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.traps[0].owner, GOOD_PLAYER);
+        assert_eq!(loaded.doors[0].owner, 7);
+    }
+
+    #[test]
+    fn old_saves_treat_their_doors_as_the_keepers() {
+        let world = open_world();
+        let mut text = world
+            .save_text()
+            .replace("freedkii-save 18", "freedkii-save 17");
+        let end = text.rfind("end\n").expect("a save ends");
+        text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
+        let loaded = World::load_text(&text).unwrap();
+        assert_eq!(loaded.doors[0].owner, 3);
+        assert_eq!(loaded.traps[0].owner, 3);
     }
 
     #[test]
