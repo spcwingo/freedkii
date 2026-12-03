@@ -648,11 +648,7 @@ impl World {
     /// The human Keeper's `Players.kld` id, the owner the action point
     /// conditions compare against.
     fn human_player(&self) -> u8 {
-        self.script
-            .as_ref()
-            .map(|script| script.human_player)
-            .filter(|id| *id != 0)
-            .unwrap_or(3)
+        self.keeper_id()
     }
 
     fn in_rect(rect: ((i32, i32), (i32, i32)), at: (i32, i32)) -> bool {
@@ -764,18 +760,14 @@ impl World {
     /// Byte 1 is the owner (0 = any) and byte 2 the `Terrain.kwd` code (0 =
     /// any). With both zero the routine returns the point's area outright,
     /// which is what makes Claim All Of pass on a point that names neither.
-    /// With an owner it requires an owned tile, and with a terrain it compares
-    /// the tile's code.
+    /// With an owner it requires a tile the map or the Keeper has marked for
+    /// that player, and with a terrain it compares the tile's code.
     fn terrain_in_rect(&self, rect: ((i32, i32), (i32, i32)), player: u8, terrain: u8) -> u32 {
         let (x0, x1) = (rect.0 .0.min(rect.1 .0), rect.0 .0.max(rect.1 .0));
         let (y0, y1) = (rect.0 .1.min(rect.1 .1), rect.0 .1.max(rect.1 .1));
         let area = (x1 - x0 + 1) as u32 * (y1 - y0 + 1) as u32;
         if player == 0 && terrain == 0 {
             return area;
-        }
-        if player != 0 && player != self.human_player() {
-            // Only the human Keeper owns tiles in the core.
-            return 0;
         }
         let mut tiles = 0;
         for y in y0..=y1 {
@@ -786,7 +778,7 @@ impl World {
                 if terrain != 0 && tile.terrain_code() != terrain {
                     continue;
                 }
-                if player != 0 && !tile.claimed_by_keeper() {
+                if player != 0 && self.grid.owner(x, y) != player {
                     continue;
                 }
                 tiles += 1;
@@ -1321,6 +1313,10 @@ impl World {
                 let y = node.param_u16(6) as i32;
                 if self.grid.get(x, y).is_some() {
                     self.grid.set(x, y, crate::tile_for(terrain));
+                    // Player 2 is the maps' neutral slot; the rest are real
+                    // players, and the tile becomes theirs.
+                    self.grid
+                        .set_owner(x, y, if player == 2 { 0 } else { player });
                 }
                 self.log(format!(
                     "The script sets the terrain at ({x}, {y}) to {terrain} for player {player}."
@@ -2171,6 +2167,7 @@ mod tests {
         let mut first = world();
         first.grid.set(7, 20, crate::Tile::Floor);
         first.grid.set(6, 6, crate::Tile::Floor);
+        first.grid.set_owner(6, 6, 3);
         first.grid.set(7, 6, crate::Tile::Rock);
         // AP Claim Part Of: one of the point's two tiles is the player's.
         first.install_script(action_point_script(40, [3, 3, 0, 0, 1, 0, 0, 0]));
@@ -2181,6 +2178,8 @@ mod tests {
         other.grid.set(7, 20, crate::Tile::Floor);
         other.grid.set(6, 6, crate::Tile::Floor);
         other.grid.set(7, 6, crate::Tile::Floor);
+        other.grid.set_owner(6, 6, 3);
+        other.grid.set_owner(7, 6, 3);
         other.install_script(action_point_script(40, [3, 2, 0, 0, 1, 0, 0, 0]));
         other.run_script();
         assert_eq!(other.grid.get(7, 20), Some(crate::Tile::Floor));
@@ -2191,6 +2190,7 @@ mod tests {
         let mut world = world();
         world.grid.set(7, 20, crate::Tile::Floor);
         world.grid.set(6, 6, crate::Tile::Floor);
+        world.grid.set_owner(6, 6, 3);
         world.grid.set(7, 6, crate::Tile::Rock);
         // The record's comparison and value are never read: the original
         // fixes the test to the point's own area.
@@ -2202,6 +2202,7 @@ mod tests {
             "one tile is still unclaimed"
         );
         world.grid.set(7, 6, crate::Tile::Floor);
+        world.grid.set_owner(7, 6, 3);
         world.run_script();
         assert_eq!(world.grid.get(7, 20), Some(crate::Tile::Rock));
     }
@@ -2231,6 +2232,7 @@ mod tests {
         third.grid.set(7, 20, crate::Tile::Floor);
         third.grid.set(6, 6, crate::Tile::Gold);
         third.grid.set(7, 6, crate::Tile::Floor);
+        third.grid.set_owner(7, 6, 3);
         third.install_script(action_point_script(42, [3, 3, 8, 0, 1, 0, 0, 0]));
         third.run_script();
         assert_eq!(third.grid.get(7, 20), Some(crate::Tile::Rock));

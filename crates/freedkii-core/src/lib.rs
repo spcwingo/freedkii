@@ -214,11 +214,12 @@ impl Tile {
         }
     }
 
-    /// Whether the human Keeper owns this tile: the ground its imps have
-    /// claimed and the rooms it has built.
+    /// Whether this is a tile type the human Keeper claims: the ground its
+    /// imps have walked and the rooms it has built.
     ///
-    /// The original stores an owner id on the tile; FreeDKII has one Keeper,
-    /// so ownership is all-or-nothing and the AI keepers own nothing.
+    /// Real ownership is stored per tile in [`Grid::owner`]; this is the
+    /// fallback for a save written before owners were stored, which had no
+    /// per-tile record to restore.
     pub fn claimed_by_keeper(self) -> bool {
         self.room().is_some()
             || matches!(
@@ -347,6 +348,10 @@ pub struct Grid {
     width: i32,
     height: i32,
     tiles: Vec<Tile>,
+    /// The player id on each tile, row-major, or 0 when unowned. The original
+    /// keeps this on the map tile; `.kld` maps author it and the Keeper writes
+    /// it as imps claim ground and rooms go up.
+    owners: Vec<u8>,
 }
 
 impl Default for Grid {
@@ -355,6 +360,7 @@ impl Default for Grid {
             width: 0,
             height: 0,
             tiles: Vec::new(),
+            owners: Vec::new(),
         }
     }
 }
@@ -366,6 +372,7 @@ impl Grid {
             width,
             height,
             tiles: vec![fill; (width * height) as usize],
+            owners: vec![0; (width * height) as usize],
         }
     }
 
@@ -374,10 +381,12 @@ impl Grid {
         if width <= 0 || height <= 0 || tiles.len() != (width * height) as usize {
             return None;
         }
+        let owned = tiles.len();
         Some(Grid {
             width,
             height,
             tiles,
+            owners: vec![0; owned],
         })
     }
 
@@ -394,6 +403,11 @@ impl Grid {
     /// Tiles in row-major order.
     pub fn tiles(&self) -> &[Tile] {
         &self.tiles
+    }
+
+    /// Tile owners in row-major order; 0 is unowned.
+    pub fn owners(&self) -> &[u8] {
+        &self.owners
     }
 
     fn index(&self, x: i32, y: i32) -> Option<usize> {
@@ -414,6 +428,22 @@ impl Grid {
         match self.index(x, y) {
             Some(i) => {
                 self.tiles[i] = tile;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The player that owns `(x, y)`, or 0 when no one does.
+    pub fn owner(&self, x: i32, y: i32) -> u8 {
+        self.index(x, y).map(|i| self.owners[i]).unwrap_or(0)
+    }
+
+    /// Write a tile's owner; `false` when off the map. Zero clears it.
+    pub fn set_owner(&mut self, x: i32, y: i32, owner: u8) -> bool {
+        match self.index(x, y) {
+            Some(i) => {
+                self.owners[i] = owner;
                 true
             }
             None => false,
@@ -2697,9 +2727,11 @@ impl World {
         }
 
         self.gold -= cost;
+        let keeper = self.keeper_id();
         for dy in 0..h {
             for dx in 0..w {
                 self.grid.set(x + dx, y + dy, room.tile());
+                self.grid.set_owner(x + dx, y + dy, keeper);
             }
         }
         self.log(format!(
@@ -2762,6 +2794,7 @@ impl World {
         }
         self.gold -= kind.cost();
         self.grid.set(x, y, Tile::Door);
+        self.grid.set_owner(x, y, self.keeper_id());
         self.doors.push(Door {
             at: (x, y),
             kind,
@@ -3420,10 +3453,24 @@ impl World {
         }
     }
 
+    /// The human Keeper's `Players.kld` id, written as the owner of every
+    /// slab it claims or builds.
+    ///
+    /// The level's script carries the id `Players.kld` gives its human; a
+    /// world with no script is the campaign's, whose human is player 3.
+    pub fn keeper_id(&self) -> u8 {
+        self.script
+            .as_ref()
+            .map(|script| script.human_player)
+            .filter(|id| *id != 0)
+            .unwrap_or(3)
+    }
+
     /// Imps dig ordered tiles, then claim dirt into floor.
     fn run_workers(&mut self) {
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut grid = std::mem::take(&mut self.grid);
+        let keeper = self.keeper_id();
 
         for creature in creatures.iter_mut() {
             if creature.kind != CreatureKind::Imp {
@@ -3468,6 +3515,7 @@ impl World {
                         }
                         Some(Tile::Portal) => {
                             grid.set(target.0, target.1, Tile::ClaimedPortal);
+                            grid.set_owner(target.0, target.1, keeper);
                             self.dig_orders.remove(0);
                             self.log("An imp claims a portal. Creatures may now answer your call.");
                             self.event(GameEvent::Build);
@@ -3484,12 +3532,14 @@ impl World {
 
             if grid.get(creature.at.0, creature.at.1) == Some(Tile::Portal) {
                 grid.set(creature.at.0, creature.at.1, Tile::ClaimedPortal);
+                grid.set_owner(creature.at.0, creature.at.1, keeper);
                 self.log("An imp claims a portal. Creatures may now answer your call.");
                 self.event(GameEvent::Build);
                 continue;
             }
             if grid.get(creature.at.0, creature.at.1) == Some(Tile::Dirt) {
                 grid.set(creature.at.0, creature.at.1, Tile::Floor);
+                grid.set_owner(creature.at.0, creature.at.1, keeper);
                 continue;
             }
             if let Some(dirt) = grid.find_nearest(creature.at, Tile::Dirt) {
@@ -4089,7 +4139,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 14\n");
+        out.push_str("freedkii-save 15\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
@@ -4207,6 +4257,16 @@ impl World {
             "campaign_complete {}\n",
             self.campaign_complete as u8
         ));
+        out.push_str("owners");
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                let owner = self.grid.owner(x, y);
+                if owner != 0 {
+                    out.push_str(&format!(" {x} {y} {owner}"));
+                }
+            }
+        }
+        out.push('\n');
         out.push_str("grid\n");
         for y in 0..self.grid.height() {
             for x in 0..self.grid.width() {
@@ -4306,6 +4366,7 @@ impl World {
                 | "freedkii-save 12"
                 | "freedkii-save 13"
                 | "freedkii-save 14"
+                | "freedkii-save 15"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -4360,6 +4421,9 @@ impl World {
         let mut outcome = None;
         let mut campaign_complete = false;
         let mut grid: Option<Grid> = None;
+        // `None` when the save predates stored owners; those rebuild them from
+        // the tiles, which is the only ownership they ever had.
+        let mut owners: Option<Vec<(i32, i32, u8)>> = None;
         let (mut map_w, mut map_h) = (MAP_WIDTH, MAP_HEIGHT);
         let mut creatures = Vec::new();
         let mut heroes = Vec::new();
@@ -4575,6 +4639,23 @@ impl World {
                         return Err("size: map dimensions out of range".to_string());
                     }
                 }
+                "owners" => {
+                    let mut rows = Vec::new();
+                    loop {
+                        let (Some(x), Some(y), Some(owner)) =
+                            (parts.next(), parts.next(), parts.next())
+                        else {
+                            break;
+                        };
+                        let (Ok(x), Ok(y), Ok(owner)) =
+                            (x.parse::<i32>(), y.parse::<i32>(), owner.parse::<u8>())
+                        else {
+                            return Err("owners: bad coordinate or owner".to_string());
+                        };
+                        rows.push((x, y, owner));
+                    }
+                    owners = Some(rows);
+                }
                 "outcome" => {
                     outcome = match parts.next().unwrap_or("none") {
                         "none" => None,
@@ -4737,7 +4818,26 @@ impl World {
             }
         }
 
-        let grid = grid.ok_or("save has no map")?;
+        let mut grid = grid.ok_or("save has no map")?;
+        match owners {
+            Some(rows) => {
+                for (x, y, owner) in rows {
+                    grid.set_owner(x, y, owner);
+                }
+            }
+            None => {
+                // Saves written before v15 stored no owner at all. The tiles
+                // those saves could claim are floor, rooms and the heart, and
+                // all of them were the human Keeper's.
+                for y in 0..grid.height() {
+                    for x in 0..grid.width() {
+                        if grid.get(x, y).map(Tile::claimed_by_keeper) == Some(true) {
+                            grid.set_owner(x, y, 3);
+                        }
+                    }
+                }
+            }
+        }
         let world = World {
             level,
             level_code: None,

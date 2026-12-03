@@ -671,10 +671,17 @@ zero, as the original does for an id that cannot exist. The remaining gap in
 42 is that the core collapses several terrains into one tile (all rock
 variants report Rock 2, all earth variants Dirt Path 3), so a check on one of
 the collapsed codes — Reinforced Wall 9, Stone Bridge 26 — counts only the
-group's first code. Ownership is all-or-nothing for the human Keeper because
-the core derives it from the tile rather than storing it, even though the
-authored maps do carry it: a `Map.kld` tile's second byte is the owner, and
-level 1 ships 14 Good Player claimed-path tiles beside four of the human's.
+group's first code.
+
+Ownership is stored per tile, as the original stores it. A `Map.kld` tile's
+second byte is its owner; the loader copies it for the terrain that can be a
+slab (codes 8–26, plus Claimed Vault 32 and Hero Stone Bridge 36) and treats
+the editor's neutral slot 2 as no owner, so level 1's heart and reinforced
+walls stay player 3's and its Good Player tiles stay player 1's. The Keeper
+writes its own id as imps claim path and a portal, rooms go up and a door is
+hung; selling returns the tile to floor without dropping the claim. Saves
+carry an `owners` section (format 15) and a save written before it rebuilds
+its owners from the tile types it could have claimed.
 
 ## Recovered: room furniture counts the room's furniture objects
 

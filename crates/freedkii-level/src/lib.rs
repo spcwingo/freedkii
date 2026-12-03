@@ -460,15 +460,25 @@ impl LevelMap {
         path
     }
 
-    /// Convert the terrain layer into the core's grid.
+    /// Convert the terrain layer into the core's grid, with the owner each
+    /// tile records.
     pub fn to_grid(&self) -> Grid {
         let tiles: Vec<Tile> = self
             .tiles
             .iter()
             .map(|tile| tile_for(tile.terrain))
             .collect();
-        Grid::new(self.width as i32, self.height as i32, tiles)
-            .expect("LevelMap always holds exactly width * height tiles")
+        let mut grid = Grid::new(self.width as i32, self.height as i32, tiles)
+            .expect("LevelMap always holds exactly width * height tiles");
+        for (index, tile) in self.tiles.iter().enumerate() {
+            let owner = slab_owner(*tile);
+            if owner != 0 {
+                let x = (index % self.width as usize) as i32;
+                let y = (index / self.width as usize) as i32;
+                grid.set_owner(x, y, owner);
+            }
+        }
+        grid
     }
 
     /// A one-line summary: size, heart, gate and how many portals and seams
@@ -542,6 +552,23 @@ impl LevelMap {
         }
         grid.set(gate.0, gate.1, Tile::HeroGate);
         Ok((grid, heart, gate))
+    }
+}
+
+/// The player a `.kld` tile records as its owner, or 0 when it records none.
+///
+/// Byte 1 of a tile is its owner. Every shipped map writes 2 on terrain no
+/// player owns — the editor's neutral slot — so that value means no owner
+/// here. Only terrain that can be a claimed slab carries an owner: rock,
+/// earth, water, seams, fog and the gate variants do not.
+fn slab_owner(tile: LevelTile) -> u8 {
+    let owner = tile.flags;
+    if owner == 0 || owner == 2 {
+        return 0;
+    }
+    match tile.terrain {
+        8..=26 | 32 | 36 => owner,
+        _ => 0,
     }
 }
 
@@ -1055,6 +1082,28 @@ mod tests {
         assert_eq!(map.tiles().len(), 12);
         assert_eq!(map.get(3, 2).unwrap().terrain, 2);
         assert_eq!(map.get(4, 0), None);
+    }
+
+    #[test]
+    fn map_owners_become_grid_owners() {
+        let mut bytes = build(4, 1, 9);
+        let tiles = &mut bytes[HEADER_SIZE..];
+        // Rock owned by player 3 is not a slab and carries no owner.
+        tiles[0] = 2;
+        tiles[1] = 3;
+        // Reinforced wall owned by player 3.
+        tiles[4] = 9;
+        tiles[5] = 3;
+        // Claimed path owned by the editor's neutral slot, then by player 1.
+        tiles[8] = 8;
+        tiles[9] = 2;
+        tiles[12] = 8;
+        tiles[13] = 1;
+        let grid = LevelMap::parse(&bytes).unwrap().to_grid();
+        assert_eq!(grid.owner(0, 0), 0);
+        assert_eq!(grid.owner(1, 0), 3);
+        assert_eq!(grid.owner(2, 0), 0);
+        assert_eq!(grid.owner(3, 0), 1);
     }
 
     #[test]

@@ -423,6 +423,15 @@ fn action_points_run_their_own_trigger_chains() {
             "action point {id}'s chain is part of its own walk"
         );
     }
+    // The map's owner byte reaches the grid: AP 20's three reinforced-wall
+    // tiles are player 3's, and its twelve rock tiles are neutral.
+    let grid = loaded.map.to_grid();
+    let owned = (26..=30)
+        .flat_map(|y| (8..=10).map(move |x| (x, y)))
+        .filter(|&(x, y)| grid.owner(x, y) == 3)
+        .count();
+    assert_eq!(owned, 3, "AP 20's reinforced wall is player 3's");
+
     // AP 20 is the tutorial's cave: tag less than all 15 tiles, then require
     // all 15 to be the Keeper's, while watching for a Hatchery on them.
     let mut chain = Vec::new();

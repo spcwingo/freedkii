@@ -395,6 +395,10 @@ for it. The core keeps the hero's `HeroKind`, so a record naming a real hero
 species would count it while an id the core folds into a kind (Rogue → Thief)
 would over-count; no shipped record does. Conditions 40..42 cannot see the
 terrain variants the core folds together (Reinforced Wall 9 becomes Rock, the
-bridges 17/26 become Floor), and ownership exists only for the human Keeper.
+bridges 17/26 become Floor). Ownership itself is now kept per tile: the loader
+copies the owner byte of slab terrain from the map (neutral 2 becomes none),
+the Keeper writes its id on claimed path, portals, rooms and doors, and the
+save format carries the owners. A record naming an owner on terrain the
+loader excludes from slabs will still differ from the original.
 Everything else in the action point walk is implemented and tested against the
 shipped level 1.
