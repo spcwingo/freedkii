@@ -462,6 +462,7 @@ impl UiArt {
                 TrapKind::Fireburst => "fireburst.png",
                 TrapKind::Boulder => "boulder.png",
                 TrapKind::Alarm => "alarm.png",
+                TrapKind::Sentry => "sentry.png",
             })
             .collect();
         let door_names: Vec<&str> = DoorKind::ALL
@@ -2970,6 +2971,11 @@ fn draw_trap_icon(canvas: &mut Canvas, trap: TrapKind, cx: i32, cy: i32) {
             canvas.circle(cx, cy - 1, 6, [174, 158, 96, 255]);
             canvas.line(cx - 4, cy + 7, cx + 4, cy + 7, colour);
         }
+        TrapKind::Sentry => {
+            canvas.rect(cx - 6, cy + 3, 12, 4, [150, 154, 162, 255]);
+            canvas.circle(cx, cy - 2, 6, [150, 154, 162, 255]);
+            canvas.line(cx, cy - 2, cx + 7, cy - 7, colour);
+        }
     }
 }
 
@@ -3355,6 +3361,7 @@ fn draw_trap(canvas: &mut Canvas, trap: &Trap, cx: i32, cy: i32, half_w: i32) {
         TrapKind::Fireburst => [250, 140, 60, 255],
         TrapKind::Boulder => [164, 146, 120, 255],
         TrapKind::Alarm => [240, 200, 90, 255],
+        TrapKind::Sentry => [196, 202, 212, 255],
     };
     for i in -1..=1 {
         let x = cx + (i as f64 * 6.0 * s) as i32;

@@ -569,8 +569,8 @@ fn door_kind(index: u8) -> Option<DoorKind> {
 }
 
 /// The trap whose 1-based `Traps.kwd` record is `index`, if the core models
-/// that row. Gas, boulder, alarm, fireburst, lightning and spike are
-/// modelled; sentry, freeze, fear and trigger are not.
+/// that row. Gas, boulder, sentry, alarm, fireburst, lightning and spike are
+/// modelled; freeze, fear and trigger are not.
 fn trap_kind(index: u8) -> Option<TrapKind> {
     TrapKind::ALL
         .iter()

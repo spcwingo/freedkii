@@ -341,14 +341,26 @@ creature 24, good creature 32, Keeper creature 28, hero party 555, dead body
 Every authored door and trap the core models becomes world state, keeping the
 player that owns it. All eight `Doors.kwd` rows are modelled: wooden (1),
 steel (2), braced (3), magic (4), secret (5), barricade (6), hero barricade
-(7) and hero portcullis (8). A modelled trap record (1 gas, 2 boulder, 4
-alarm, 5 fireburst, 6 lightning, 10 spike) is laid with the `shots` byte as
-its charges and the same owner; trap rows 3, 7–9 (sentry, freeze, fear,
-trigger) remain authored-but-unstaged because the core has no model for
-them. Across all 56 maps this stages 566 doors (237 wooden, 71 steel, 49
-braced, 15 magic, 4 secret, 41 barricade, 112 hero barricade, 37 hero
-portcullis) and 167 traps (57 gas, 34 boulder, 2 alarm, 1 fireburst, 33
-lightning, 40 spike).
+(7) and hero portcullis (8). A modelled trap record (1 gas, 2 boulder, 3 sentry, 4 alarm, 5 fireburst, 6
+lightning, 10 spike) is laid with the `shots` byte as its charges and the
+same owner; trap rows 7–9 (freeze, fear, trigger) remain authored-but-
+unstaged because the core has no model for them. Across the campaign's maps
+this stages 566 doors (237 wooden, 71 steel, 49 braced, 15 magic, 4 secret,
+41 barricade, 112 hero barricade, 37 hero portcullis) and the traps the
+modelled rows author: 57 gas, 34 boulder, 2 alarm, 1 fireburst, 33
+lightning, 40 spike and 107 sentry records. Freeze, fear and trigger author
+37, 25 and 9 records respectively and still wait for a model.
+
+Trap costs are the manual's table: 600 gas, 1500 boulder, 1000 sentry, 500
+alarm, 6000 fireburst, 3000 lightning and 750 spike; the rows still waiting
+for a model are 1500 freeze, 750 fear, 300 trigger and 300 guard post. The
+shipped `Traps.kwd` gold field carries the same numbers, so the workshop
+charges the manual's prices rather than FreeDKII's first placeholder scale.
+A sentry sees three tiles (Manhattan), fires one bolt at the nearest
+intruder for 10 damage, and needs a second between shots; its `shots` byte
+gives it eight charges. The other trap damages remain FreeDKII's combat
+scale, as the manual describes them only as small, average, substantial or
+devastating.
 
 Door costs are shipped data: a `Doors.kwd` record holds a 16.16 fixed-point
 cost at `0x22C` — 500 wooden, 1000 braced, 1500 steel, 6000 magic, 3000
@@ -755,7 +767,7 @@ claimed.
 Format 17 adds the map's identity: `level_code` (such as `11c`) and
 `map_part`. Format 18 adds the owning player beside every saved door and
 trap. Format 19 adds a magic door's remaining recharge; older saves load it
-as ready. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
+as ready. Format 20 adds a sentry's recharge beside each saved trap. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
 over `level11A`/`level11B`/`level11C` and realm 15 over
 `Level15a`/`level15b`; each map ships its own `_BRIEFING.str`, `LEVEL*.str`
 and speech bank, so each is a mission. `parts()` orders them (`a`, `b`, `c`)

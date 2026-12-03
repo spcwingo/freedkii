@@ -38,6 +38,12 @@ pub const MAGIC_DOOR_RECHARGE: u32 = 8 * TICKS_PER_SECOND;
 /// Damage a magic door's fireball deals. FreeDKII's own combat scale, like
 /// the trap damages.
 pub const MAGIC_DOOR_DAMAGE: i32 = 30;
+/// Ticks between a sentry trap's bolts.
+pub const SENTRY_COOLDOWN: u32 = TICKS_PER_SECOND;
+/// Damage one sentry bolt deals: the manual's "minimal".
+pub const SENTRY_DAMAGE: i32 = 10;
+/// Tiles a sentry can see, in Manhattan distance.
+pub const SENTRY_RANGE: i32 = 3;
 /// Ticks a creature needs per tile of movement.
 pub const CREATURE_MOVE_COOLDOWN: u32 = 8;
 /// Ticks a hero needs per tile of movement.
@@ -1661,28 +1667,33 @@ pub enum TrapKind {
     Boulder,
     /// Warns the dungeon; enrages heroes but does no damage.
     Alarm,
+    /// Fires a bolt at the nearest intruder within range.
+    Sentry,
 }
 
 impl TrapKind {
     /// Every trap.
-    pub const ALL: [TrapKind; 6] = [
+    pub const ALL: [TrapKind; 7] = [
         TrapKind::Spike,
         TrapKind::Lightning,
         TrapKind::Gas,
         TrapKind::Fireburst,
         TrapKind::Boulder,
         TrapKind::Alarm,
+        TrapKind::Sentry,
     ];
 
-    /// Gold cost.
+    /// Gold cost, from the manual's trap table: 750 spike, 3000 lightning,
+    /// 600 gas, 6000 fireburst, 1500 boulder, 500 alarm and 1000 sentry.
     pub fn cost(self) -> u32 {
         match self {
-            TrapKind::Spike => 120,
-            TrapKind::Lightning => 200,
-            TrapKind::Gas => 150,
-            TrapKind::Fireburst => 180,
-            TrapKind::Boulder => 160,
-            TrapKind::Alarm => 90,
+            TrapKind::Spike => 750,
+            TrapKind::Lightning => 3000,
+            TrapKind::Gas => 600,
+            TrapKind::Fireburst => 6000,
+            TrapKind::Boulder => 1500,
+            TrapKind::Alarm => 500,
+            TrapKind::Sentry => 1000,
         }
     }
 
@@ -1695,6 +1706,7 @@ impl TrapKind {
             TrapKind::Fireburst => 3,
             TrapKind::Boulder => 2,
             TrapKind::Alarm => 3,
+            TrapKind::Sentry => 8,
         }
     }
 
@@ -1707,6 +1719,7 @@ impl TrapKind {
             TrapKind::Fireburst => "fireburst trap",
             TrapKind::Boulder => "boulder trap",
             TrapKind::Alarm => "alarm trap",
+            TrapKind::Sentry => "sentry trap",
         }
     }
 
@@ -1720,6 +1733,7 @@ impl TrapKind {
             TrapKind::Fireburst => 5,
             TrapKind::Boulder => 2,
             TrapKind::Alarm => 4,
+            TrapKind::Sentry => 3,
         }
     }
 
@@ -1732,6 +1746,7 @@ impl TrapKind {
             TrapKind::Fireburst => "fireburst",
             TrapKind::Boulder => "boulder",
             TrapKind::Alarm => "alarm",
+            TrapKind::Sentry => "sentry",
         }
     }
 
@@ -1906,6 +1921,8 @@ pub struct Trap {
     pub charges: u8,
     /// The player whose side it defends. A trap fires for the other side.
     pub owner: u8,
+    /// Ticks until a sentry can fire again; 0 when ready.
+    pub cooldown: u32,
 }
 
 /// A placed door.
@@ -2474,6 +2491,7 @@ impl World {
                     kind: placed.kind,
                     charges: placed.charges.max(1),
                     owner: placed.owner,
+                    cooldown: 0,
                 });
             }
         }
@@ -2988,6 +3006,7 @@ impl World {
             kind,
             charges: kind.charges(),
             owner: self.keeper_id(),
+            cooldown: 0,
         });
         self.log(format!("Placed a {} at ({x}, {y}).", kind.name()));
         self.event(GameEvent::Build);
@@ -3373,6 +3392,9 @@ impl World {
         self.tick += 1;
         for door in &mut self.doors {
             door.retaliate = door.retaliate.saturating_sub(1);
+        }
+        for trap in &mut self.traps {
+            trap.cooldown = trap.cooldown.saturating_sub(1);
         }
         self.run_script();
 
@@ -4089,6 +4111,49 @@ impl World {
                 spent.push(index);
                 continue;
             }
+            // A sentry shoots the nearest intruder in range rather than
+            // waiting for it to step on the trap, and then needs to recharge
+            // before it can fire again.
+            if trap.kind == TrapKind::Sentry {
+                if trap.cooldown > 0 {
+                    continue;
+                }
+                let distance = |at: (i32, i32)| (at.0 - trap.at.0).abs() + (at.1 - trap.at.1).abs();
+                let hero_target = if trap.owner != GOOD_PLAYER {
+                    self.heroes
+                        .iter()
+                        .filter(|hero| distance(hero.at) <= SENTRY_RANGE)
+                        .min_by_key(|hero| distance(hero.at))
+                        .map(|hero| hero.at)
+                } else {
+                    None
+                };
+                let creature_target = if trap.owner != keeper {
+                    self.creatures
+                        .iter()
+                        .filter(|creature| distance(creature.at) <= SENTRY_RANGE)
+                        .min_by_key(|creature| distance(creature.at))
+                        .map(|creature| creature.at)
+                } else {
+                    None
+                };
+                if hero_target.is_none() && creature_target.is_none() {
+                    continue;
+                }
+                if let Some(at) = hero_target {
+                    self.damage_hero_at(at, SENTRY_DAMAGE);
+                }
+                if let Some(at) = creature_target {
+                    self.damage_creature_at(at, SENTRY_DAMAGE);
+                }
+                self.log("A sentry bolt cracks out.");
+                trap.cooldown = SENTRY_COOLDOWN;
+                trap.charges -= 1;
+                if trap.charges == 0 {
+                    spent.push(index);
+                }
+                continue;
+            }
             // A trap fires only for the other side: the Keeper's traps are set
             // against heroes, and every other player's against the Keeper's
             // creatures. A rival Keeper's trap fires for both.
@@ -4157,6 +4222,8 @@ impl World {
                     }
                     self.log("An alarm trap shrieks; the heroes fly into a rage.");
                 }
+                // Handled above, before the on-tile check.
+                TrapKind::Sentry => {}
             }
             trap.charges -= 1;
             if trap.charges == 0 {
@@ -4427,6 +4494,7 @@ impl World {
             mix(trap.kind as u64);
             mix(trap.charges as u64);
             mix(trap.owner as u64);
+            mix(trap.cooldown as u64);
         }
         for door in &self.doors {
             mix(door.at.0 as u64);
@@ -4452,7 +4520,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 19\n");
+        out.push_str("freedkii-save 20\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
         if let Some(code) = &self.level_code {
@@ -4643,12 +4711,13 @@ impl World {
         }
         for trap in &self.traps {
             out.push_str(&format!(
-                "trap {} {} {} {} {}\n",
+                "trap {} {} {} {} {} {}\n",
                 trap.at.0,
                 trap.at.1,
                 trap.kind.token(),
                 trap.charges,
-                trap.owner
+                trap.owner,
+                trap.cooldown
             ));
         }
         for door in &self.doors {
@@ -4702,6 +4771,7 @@ impl World {
                 | "freedkii-save 17"
                 | "freedkii-save 18"
                 | "freedkii-save 19"
+                | "freedkii-save 20"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -5143,11 +5213,17 @@ impl World {
                     } else {
                         3
                     };
+                    let cooldown = if version >= 20 {
+                        take_num(&mut parts, key)? as u32
+                    } else {
+                        0
+                    };
                     traps.push(Trap {
                         at,
                         kind,
                         charges,
                         owner,
+                        cooldown,
                     });
                 }
                 "door" => {
@@ -6136,10 +6212,61 @@ mod tests {
             kind: TrapKind::Spike,
             charges: 1,
             owner: GOOD_PLAYER,
+            cooldown: 0,
         });
         world.step();
         assert!(world.traps.is_empty(), "the trap spent its only charge");
         assert!(world.creatures.iter().all(|creature| creature.hp < before));
+    }
+
+    #[test]
+    fn the_manual_trap_prices_are_what_the_workshop_charges() {
+        assert_eq!(TrapKind::Spike.cost(), 750);
+        assert_eq!(TrapKind::Lightning.cost(), 3000);
+        assert_eq!(TrapKind::Gas.cost(), 600);
+        assert_eq!(TrapKind::Fireburst.cost(), 6000);
+        assert_eq!(TrapKind::Boulder.cost(), 1500);
+        assert_eq!(TrapKind::Alarm.cost(), 500);
+        assert_eq!(TrapKind::Sentry.cost(), 1000);
+    }
+
+    #[test]
+    fn a_sentry_fires_at_the_nearest_intruder_in_range() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.heroes.push(Hero {
+            id: 78,
+            kind: HeroKind::Knight,
+            at: (20, 8),
+            hp: 500,
+            max_hp: 500,
+            boss: false,
+            damage: 40,
+            bounty: 0,
+            cooldown: 999,
+            move_cooldown: 999,
+            enraged: 0,
+            poison: 0,
+        });
+        let keeper = world.keeper_id();
+        world.traps.push(Trap {
+            at: (20, 11),
+            kind: TrapKind::Sentry,
+            charges: 2,
+            owner: keeper,
+            cooldown: 0,
+        });
+        world.step();
+        assert_eq!(world.heroes[0].hp, 500 - SENTRY_DAMAGE);
+        assert_eq!(world.traps[0].charges, 1);
+        world.step();
+        assert_eq!(world.heroes[0].hp, 500 - SENTRY_DAMAGE, "still recharging");
+        for _ in 0..SENTRY_COOLDOWN {
+            world.step();
+        }
+        assert_eq!(world.heroes[0].hp, 500 - 2 * SENTRY_DAMAGE);
+        assert!(world.traps.is_empty(), "the last bolt spent the sentry");
     }
 
     #[test]
@@ -6150,10 +6277,12 @@ mod tests {
         world.place_trap(20, 6, TrapKind::Spike).unwrap();
         world.place_door(19, 8, DoorKind::Steel).unwrap();
         world.traps[0].owner = GOOD_PLAYER;
+        world.traps[0].cooldown = 5;
         world.doors[0].owner = 7;
         world.doors[0].retaliate = 7;
         let loaded = World::load_text(&world.save_text()).unwrap();
         assert_eq!(loaded.traps[0].owner, GOOD_PLAYER);
+        assert_eq!(loaded.traps[0].cooldown, 5);
         assert_eq!(loaded.doors[0].owner, 7);
         assert_eq!(loaded.doors[0].retaliate, 7);
     }
@@ -6163,7 +6292,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replace("freedkii-save 19", "freedkii-save 17");
+            .replace("freedkii-save 20", "freedkii-save 17");
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -6174,6 +6303,7 @@ mod tests {
     #[test]
     fn traps_damage_heroes() {
         let mut world = open_world();
+        world.gold += 5000;
         world.build(20, 5, 1, 1, RoomKind::Workshop).unwrap();
         world.place_trap(20, 6, TrapKind::Spike).unwrap();
         world.heroes.push(Hero {
