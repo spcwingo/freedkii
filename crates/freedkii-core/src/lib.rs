@@ -1029,6 +1029,10 @@ pub struct Creature {
     pub morale: u8,
     /// Ticks left fleeing from a fear trap.
     pub fear: u32,
+    /// Gold dropped on it as a treat. It pays its own wage out of this
+    /// before the treasury is asked, which is the manual's "paid in
+    /// advance" (7.6.2.3).
+    pub purse: u32,
 }
 
 impl Creature {
@@ -1067,6 +1071,7 @@ impl Creature {
             objective: None,
             morale: STARTING_MORALE,
             fear: 0,
+            purse: 0,
         }
     }
 
@@ -2873,11 +2878,20 @@ impl World {
     /// Put carried gold back down.
     ///
     /// Dropped on a treasury tile or the dungeon heart it is banked, as the
-    /// manual describes for a pile the Hand deposits. Dropped on other open
-    /// ground it becomes a loose pile again, waiting for an imp. Rock, water
-    /// and the map edge refuse it.
+    /// manual describes for a pile the Hand deposits. Dropped on a Keeper
+    /// creature it is a treat: the creature keeps the gold and pays its own
+    /// wage from it (manual 7.6.2.3). Dropped on other open ground it becomes
+    /// a loose pile again, waiting for an imp. Rock, water and the map edge
+    /// refuse it.
     pub fn drop_gold(&mut self, at: (i32, i32), amount: u32) -> Result<(), String> {
         if amount == 0 {
+            return Ok(());
+        }
+        if let Some(creature) = self.creatures.iter_mut().find(|creature| creature.at == at) {
+            creature.purse = creature.purse.saturating_add(amount);
+            creature.morale = creature.morale.saturating_add(5).min(100);
+            let name = creature.kind.name();
+            self.log(format!("A {name} takes {amount} gold as a treat."));
             return Ok(());
         }
         match self.grid.get(at.0, at.1) {
@@ -3760,20 +3774,47 @@ impl World {
         if due == 0 {
             return;
         }
-        if self.gold >= due {
-            self.gold -= due;
+        // A creature that was given gold pays from its own purse first; that
+        // is a treat's "paid in advance" (manual 7.6.2.3). Only the wage it
+        // cannot cover comes out of the treasury, and only that creature is
+        // unhappy when the treasury runs short.
+        let mut owed = 0u32;
+        let mut unpaid = Vec::new();
+        for creature in &mut self.creatures {
+            let wage = creature.kind.pay();
+            if wage == 0 {
+                continue;
+            }
+            let from_purse = creature.purse.min(wage);
+            creature.purse -= from_purse;
+            let rest = wage - from_purse;
+            if rest == 0 {
+                creature.morale = creature.morale.saturating_add(5).min(100);
+            } else {
+                owed += rest;
+                unpaid.push(creature.id);
+            }
+        }
+        if owed == 0 {
+            self.log(format!(
+                "Payday: {due} gold paid from the creatures' own purses."
+            ));
+            return;
+        }
+        if self.gold >= owed {
+            self.gold -= owed;
             for creature in &mut self.creatures {
                 if creature.kind.pay() > 0 {
                     creature.morale = creature.morale.saturating_add(5).min(100);
                 }
             }
-            self.log(format!("Payday: {due} gold paid in wages."));
+            self.log(format!("Payday: {owed} gold paid in wages."));
             return;
         }
 
         let mut leaving = Vec::new();
         for creature in &mut self.creatures {
-            if creature.kind.pay() > 0 {
+            if unpaid.contains(&creature.id) {
                 creature.morale = creature.morale.saturating_sub(25);
                 if creature.morale == 0 {
                     leaving.push((creature.id, creature.kind.name()));
@@ -3785,7 +3826,7 @@ impl World {
                 .retain(|creature| !leaving.iter().any(|(id, _)| *id == creature.id));
         }
         self.log(format!(
-            "Payday: {due} gold is owed and the treasury is short. Morale falls."
+            "Payday: {owed} gold is owed and the treasury is short. Morale falls."
         ));
         for (_, name) in leaving {
             self.log(format!("A {name} gives up and leaves your dungeon."));
@@ -4849,6 +4890,7 @@ impl World {
             mix(creature.stun as u64);
             mix(creature.morale as u64);
             mix(creature.fear as u64);
+            mix(creature.purse as u64);
         }
         for hero in &self.heroes {
             mix(hero.id as u64);
@@ -4919,7 +4961,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 23\n");
+        out.push_str("freedkii-save 24\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
         if let Some(code) = &self.level_code {
@@ -5071,7 +5113,7 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -5088,7 +5130,8 @@ impl World {
                 creature.morale,
                 creature.objective.map(|at| at.0).unwrap_or(-1),
                 creature.objective.map(|at| at.1).unwrap_or(-1),
-                creature.fear
+                creature.fear,
+                creature.purse
             ));
         }
         for hero in &self.heroes {
@@ -5194,6 +5237,7 @@ impl World {
                 | "freedkii-save 21"
                 | "freedkii-save 22"
                 | "freedkii-save 23"
+                | "freedkii-save 24"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -5571,6 +5615,11 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    // Appended in v24; older saves carry no treat gold.
+                    let purse = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     creatures.push(Creature {
                         id,
                         kind,
@@ -5587,6 +5636,7 @@ impl World {
                         objective,
                         morale,
                         fear,
+                        purse,
                     });
                 }
                 "hero" => {
@@ -6748,10 +6798,10 @@ mod tests {
             World::from_scenario(0, 1, Difficulty::Normal, grid, (5, 1), (6, 1), scenario);
         assert_eq!(world.pick_up_gold((1, 1)), Some(500));
         assert!(world.gold_piles.is_empty(), "the Hand takes the pile");
-        world.drop_gold((5, 1), 500).unwrap();
-        assert_eq!(world.gold_piles[0].at, (5, 1));
+        world.drop_gold((4, 1), 500).unwrap();
+        assert_eq!(world.gold_piles[0].at, (4, 1));
         assert_eq!(world.gold, 0, "dropping on the floor banks nothing yet");
-        assert_eq!(world.pick_up_gold((5, 1)), Some(500));
+        assert_eq!(world.pick_up_gold((4, 1)), Some(500));
         world.drop_gold((3, 1), 500).unwrap();
         assert_eq!(world.gold, 500, "a treasury banks the pile");
         assert!(world.gold_piles.is_empty());
@@ -7393,7 +7443,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replace("freedkii-save 23", "freedkii-save 17");
+            .replace("freedkii-save 24", "freedkii-save 17");
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -7840,6 +7890,52 @@ mod tests {
         world.step();
         assert!(world.creatures.is_empty(), "unpaid creature should leave");
         assert!(world.log.iter().any(|line| line.contains("gives up")));
+    }
+
+    #[test]
+    fn a_treat_prepays_the_wages() {
+        let mut world = open_world();
+        world.configure_imps(4, 100_000);
+        world.creatures.clear();
+        world.gold = 0;
+        let goblin = world.spawn_creature(CreatureKind::Goblin, world.heart_at);
+        world.drop_gold(world.heart_at, 700).unwrap();
+        let creature = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == goblin)
+            .expect("the goblin");
+        assert_eq!(creature.purse, 700, "the creature keeps the treat");
+        let morale = creature.morale;
+
+        world.tick = PAYDAY_INTERVAL - 1;
+        world.step();
+        let creature = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == goblin)
+            .expect("a paid creature stays");
+        assert_eq!(creature.purse, 200, "its wage comes out of the treat");
+        assert_eq!(
+            world.gold, 0,
+            "the treasury is not asked for a prepaid wage"
+        );
+        assert!(creature.morale >= morale, "a treat does not upset it");
+    }
+
+    #[test]
+    fn a_treat_survives_a_save() {
+        let mut world = open_world();
+        world.creatures.clear();
+        let goblin = world.spawn_creature(CreatureKind::Goblin, world.heart_at);
+        world.drop_gold(world.heart_at, 700).unwrap();
+        let loaded = World::load_text(&world.save_text()).expect("a readable save");
+        let creature = loaded
+            .creatures
+            .iter()
+            .find(|creature| creature.id == goblin)
+            .expect("the goblin");
+        assert_eq!(creature.purse, 700);
     }
 
     #[test]

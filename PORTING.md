@@ -544,10 +544,15 @@ Hand picks up and drops objects, 10.2.11 says a Create Gold pile is grabbed
 and deposited in the Treasury, and 7.6.1.4 Hero Bounty means scattered cash
 is worth collecting, so a click or `H` lifts a whole pile, and dropping it on
 a Treasury tile or the heart banks it while any other open ground turns it
-back into a loose pile for the imps. Treats (7.6.2.3) are still missing:
-the original pays a creature in advance and raises its mood when a pile is
-dropped on it, which needs a per-creature prepaid payday the core does not
-keep yet.
+back into a loose pile for the imps. Dropped on a Keeper creature it is a
+*treat* (7.6.2.3): the creature keeps the gold in `Creature::purse`, its
+morale rises, and at the next payday its own wage comes out of that purse
+before the treasury is asked, which is the manual's "paid in advance and
+do not stop working to collect their wages". A creature whose purse covers
+its wage is not upset by a short treasury; only the ones still owed lose
+heart. The purse is saved from v24. The exact morale step has not been
+recovered from the exe, so it uses the same +5 as a paid payday and a
+shortfall still costs 25.
 
 ## Verified: action 6 `Make` opens rooms, action 7 is `Flag`
 

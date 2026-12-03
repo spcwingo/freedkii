@@ -56,7 +56,7 @@ cycles 1x, 2x and 4x speed.
 | `Z` / `X`, mouse wheel | zoom out / in |
 | `C` or `Home` | centre the camera on the dungeon heart |
 | `V` | possess the creature under the cursor, or release it |
-| `H` | pick up the gold pile or creature under the cursor, or drop what is carried; a dropped creature is stunned, and a pile dropped on a treasury or the heart is banked |
+| `H` | pick up the gold pile or creature under the cursor, or drop what is carried; a dropped creature is stunned, a pile dropped on a treasury or the heart is banked, and a pile dropped on a creature is a treat that prepays its next wage |
 | `B` | slap the creature under the cursor |
 | `Space` | pause and resume |
 | `F` | cycle speed |
