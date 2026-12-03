@@ -2108,12 +2108,33 @@ pub struct PlacedHero {
     pub boss: bool,
 }
 
+/// A door the level author placed for the human Keeper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedDoor {
+    /// Tile.
+    pub at: (i32, i32),
+    /// Door type, from the `Doors.kwd` record the map stores.
+    pub kind: DoorKind,
+}
+
+/// A trap the level author placed for the human Keeper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedTrap {
+    /// Tile.
+    pub at: (i32, i32),
+    /// Trap type, from the `Traps.kwd` record the map stores.
+    pub kind: TrapKind,
+    /// Uses the author gave it, `Things.kld`'s shots byte.
+    pub charges: u8,
+}
+
 /// The starting state a real level file supplies.
 ///
 /// `Things.kld` and `Players.kld` carry the placed creatures, the placed
-/// heroes and the human player's starting gold. A [`Scenario`] hands those to
-/// the core instead of the generated starter army, so a retail level begins
-/// with exactly the creatures its author placed.
+/// heroes, the human player's starting gold and the doors and traps its
+/// author placed. A [`Scenario`] hands those to the core instead of the
+/// generated starter army, so a retail level begins with exactly the
+/// creatures its author placed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scenario {
     /// Starting treasury, when the level file names it.
@@ -2124,6 +2145,10 @@ pub struct Scenario {
     pub creatures: Vec<PlacedCreature>,
     /// Heroes standing in the dungeon when the level begins.
     pub heroes: Vec<PlacedHero>,
+    /// Doors already hung for the human player.
+    pub doors: Vec<PlacedDoor>,
+    /// Traps already laid for the human player.
+    pub traps: Vec<PlacedTrap>,
 }
 
 impl World {
@@ -2293,6 +2318,30 @@ impl World {
                 enraged: 0,
                 poison: 0,
             });
+        }
+
+        // The level author's own doors and traps stand on the floor tiles
+        // they were painted over. The loader keeps only the human player's,
+        // because FreeDKII's traps and doors act as a Keeper's: a good
+        // player's own portcullis would be turned against it.
+        for placed in &scenario.doors {
+            if world.grid.get(placed.at.0, placed.at.1) == Some(Tile::Floor) {
+                world.grid.set(placed.at.0, placed.at.1, Tile::Door);
+                world.doors.push(Door {
+                    at: placed.at,
+                    kind: placed.kind,
+                    hp: placed.kind.hp(),
+                });
+            }
+        }
+        for placed in &scenario.traps {
+            if world.grid.get(placed.at.0, placed.at.1) == Some(Tile::Floor) {
+                world.traps.push(Trap {
+                    at: placed.at,
+                    kind: placed.kind,
+                    charges: placed.charges.max(1),
+                });
+            }
         }
 
         if world.creatures.is_empty() {
@@ -5488,6 +5537,37 @@ mod tests {
         assert_eq!(world.creatures[index].level(), 3);
         assert!(world.creatures[index].damage() > before);
         assert!(world.creatures[index].max_hp() > CreatureKind::Troll.base_hp());
+    }
+
+    #[test]
+    fn a_levels_own_doors_and_traps_are_staged() {
+        let base = open_world();
+        let scenario = Scenario {
+            doors: vec![PlacedDoor {
+                at: (20, 6),
+                kind: DoorKind::Steel,
+            }],
+            traps: vec![PlacedTrap {
+                at: (21, 6),
+                kind: TrapKind::Boulder,
+                charges: 2,
+            }],
+            ..Scenario::default()
+        };
+        let world = World::from_scenario(
+            0,
+            1,
+            Difficulty::Normal,
+            base.grid.clone(),
+            base.heart_at,
+            base.gate_at,
+            scenario,
+        );
+        assert_eq!(world.grid.get(20, 6), Some(Tile::Door));
+        assert_eq!(world.doors.len(), 1);
+        assert_eq!(world.doors[0].hp, DoorKind::Steel.hp());
+        assert_eq!(world.traps.len(), 1);
+        assert_eq!(world.traps[0].charges, 2);
     }
 
     #[test]

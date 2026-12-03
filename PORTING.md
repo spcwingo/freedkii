@@ -338,6 +338,17 @@ creature 24, good creature 32, Keeper creature 28, hero party 555, dead body
 | 204 | room | x, y, unused[2], width/height words, health, room type, player id |
 | 205 | camera | bookmark only |
 
+The human Keeper's authored doors and traps become world state: a door record
+whose player byte is the human player's id and whose door id the core models
+(1 wooden, 2 steel, 4 magic) is hung on its floor tile, and a modelled trap
+record (1 gas, 2 boulder, 4 alarm, 5 fireburst, 6 lightning, 10 spike) is laid
+with the `shots` byte as its charges. Records for other players are skipped
+because FreeDKII's doors and traps act as a Keeper's; so are door ids 3, 5–8
+(braced, secret, barricades, hero portcullis) and trap ids 3, 7–9 (sentry,
+freeze, fear, trigger), which the core does not model. Level 6a alone stages
+six wooden doors for its Keeper; the campaign's three barricades there remain
+authored-but-unstaged.
+
 Creature ids are `Creatures.kwd` ids, recovered from the `id` byte at record
 offset `0x0F4B`: 1 Imp, 2 Prince Tristran, 3 Bile Demon, 4 Mistress, 5 Warlock,
 6 Dark Elf, 7 Goblin, 8 Vampire, 9 Skeleton, 10 Troll, 11 Salamander, 12

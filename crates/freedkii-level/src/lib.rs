@@ -73,8 +73,8 @@ pub use triggers::{
 pub use variables::{VariablesError, VariablesFile};
 
 use freedkii_core::{
-    Difficulty, Grid, PlacedCreature, PlacedHero, Scenario, Tile, World, MANA_MAX, PAYDAY_INTERVAL,
-    TICKS_PER_SECOND,
+    Difficulty, DoorKind, Grid, PlacedCreature, PlacedDoor, PlacedHero, PlacedTrap, Scenario, Tile,
+    TrapKind, World, MANA_MAX, PAYDAY_INTERVAL, TICKS_PER_SECOND,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -558,6 +558,26 @@ impl LevelMap {
     }
 }
 
+/// The door whose 1-based `Doors.kwd` record is `index`, if the core models
+/// that row. Wooden, steel and magic are modelled; braced, secret, the
+/// barricades and the hero portcullis are not.
+fn door_kind(index: u8) -> Option<DoorKind> {
+    DoorKind::ALL
+        .iter()
+        .copied()
+        .find(|kind| kind.kwd_index() == index)
+}
+
+/// The trap whose 1-based `Traps.kwd` record is `index`, if the core models
+/// that row. Gas, boulder, alarm, fireburst, lightning and spike are
+/// modelled; sentry, freeze, fear and trigger are not.
+fn trap_kind(index: u8) -> Option<TrapKind> {
+    TrapKind::ALL
+        .iter()
+        .copied()
+        .find(|kind| kind.kwd_index() == index)
+}
+
 /// The player a `.kld` tile records as its owner, or 0 when it records none.
 ///
 /// Byte 1 of a tile is its owner. Every shipped map writes 2 on terrain no
@@ -672,6 +692,38 @@ impl LoadedLevel {
                     health_percent: good.creature.health.clamp(1, 100) as u32,
                     boss: is_lord(good.creature.creature_id),
                 });
+            }
+            // Doors and traps carry the record id the editor writes, which is
+            // the 1-based `Doors.kwd` / `Traps.kwd` row. The core models only
+            // some of those rows; an author-placed door or trap outside them
+            // is left for a later pass rather than approximated.
+            for thing in &things.things {
+                match thing {
+                    Thing::Door {
+                        at,
+                        door_id,
+                        player_id: owner,
+                    } if *owner as i8 == player_id => {
+                        if let Some(kind) = door_kind(*door_id) {
+                            scenario.doors.push(PlacedDoor { at: *at, kind });
+                        }
+                    }
+                    Thing::Trap {
+                        at,
+                        shots,
+                        trap_id,
+                        player_id: owner,
+                    } if *owner as i8 == player_id => {
+                        if let Some(kind) = trap_kind(*trap_id) {
+                            scenario.traps.push(PlacedTrap {
+                                at: *at,
+                                kind,
+                                charges: *shots,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
             }
         }
         scenario

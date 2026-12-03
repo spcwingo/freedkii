@@ -3,7 +3,7 @@
 //! Set `DK2_DATA` to the game's `Data` directory. Without it these tests
 //! print a skip line and return; they never pass silently.
 
-use freedkii_core::{CreatureKind, Difficulty, World};
+use freedkii_core::{CreatureKind, Difficulty, DoorKind, Tile, World};
 use freedkii_level::{load, LevelMap};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -393,6 +393,32 @@ fn carrying_into_a_later_level_keeps_its_retail_script() {
         carried.has_script(),
         "carrying the army must not drop the new level's script"
     );
+}
+
+#[test]
+fn the_levels_own_doors_are_staged_in_the_world() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    // Level 6a's author gives the Keeper six wooden doors and three
+    // barricades; only the modelled kind is staged.
+    let loaded = load(&dir, 5).expect("level 6a");
+    let world = loaded
+        .to_world(5, 1, Difficulty::Normal)
+        .expect("level 6a world");
+    assert_eq!(world.doors.len(), 6);
+    assert!(
+        world.doors.iter().all(|door| door.kind == DoorKind::Wooden),
+        "the authored doors are wooden"
+    );
+    for door in &world.doors {
+        assert_eq!(
+            world.grid.get(door.at.0, door.at.1),
+            Some(Tile::Door),
+            "a staged door stands on its own tile"
+        );
+    }
 }
 
 #[test]
