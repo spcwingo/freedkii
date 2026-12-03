@@ -33,6 +33,11 @@ pub const WAVE_INTERVAL: u64 = 400;
 pub const ATTACK_COOLDOWN: u32 = 18;
 /// Ticks between creature attacks; creatures strike faster than heroes.
 pub const CREATURE_ATTACK_COOLDOWN: u32 = 14;
+/// Ticks between a magic door's retaliatory fireballs: the guide's 8 seconds.
+pub const MAGIC_DOOR_RECHARGE: u32 = 8 * TICKS_PER_SECOND;
+/// Damage a magic door's fireball deals. FreeDKII's own combat scale, like
+/// the trap damages.
+pub const MAGIC_DOOR_DAMAGE: i32 = 30;
 /// Ticks a creature needs per tile of movement.
 pub const CREATURE_MOVE_COOLDOWN: u32 = 8;
 /// Ticks a hero needs per tile of movement.
@@ -1915,6 +1920,8 @@ pub struct Door {
     /// The player whose side passes through it; every other side must break
     /// it down.
     pub owner: u8,
+    /// Ticks until a magic door can spit another fireball; 0 when ready.
+    pub retaliate: u32,
 }
 
 /// A captured hero waiting in a prison.
@@ -2456,6 +2463,7 @@ impl World {
                     kind: placed.kind,
                     hp: placed.kind.hp(),
                     owner: placed.owner,
+                    retaliate: 0,
                 });
             }
         }
@@ -3016,6 +3024,7 @@ impl World {
             kind,
             hp: kind.hp(),
             owner: self.keeper_id(),
+            retaliate: 0,
         });
         self.log(format!("Hung a {} at ({x}, {y}).", kind.name()));
         self.event(GameEvent::Build);
@@ -3362,6 +3371,9 @@ impl World {
             return;
         }
         self.tick += 1;
+        for door in &mut self.doors {
+            door.retaliate = door.retaliate.saturating_sub(1);
+        }
         self.run_script();
 
         self.income();
@@ -4038,6 +4050,10 @@ impl World {
                         if hero.cooldown == 0 {
                             doors[index].hp -= hero.damage_now().max(5);
                             hero.cooldown = ATTACK_COOLDOWN;
+                            if doors[index].kind == DoorKind::Magic && doors[index].retaliate == 0 {
+                                hero.hp -= MAGIC_DOOR_DAMAGE;
+                                doors[index].retaliate = MAGIC_DOOR_RECHARGE;
+                            }
                             if doors[index].hp <= 0 {
                                 grid.set(door_at.0, door_at.1, Tile::Floor);
                                 self.log("A door splinters.");
@@ -4418,6 +4434,7 @@ impl World {
             mix(door.kind as u64);
             mix(door.hp as u64);
             mix(door.owner as u64);
+            mix(door.retaliate as u64);
         }
         for prisoner in &self.prisoners {
             mix(prisoner.kind as u64);
@@ -4435,7 +4452,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 18\n");
+        out.push_str("freedkii-save 19\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
         if let Some(code) = &self.level_code {
@@ -4636,12 +4653,13 @@ impl World {
         }
         for door in &self.doors {
             out.push_str(&format!(
-                "door {} {} {} {} {}\n",
+                "door {} {} {} {} {} {}\n",
                 door.at.0,
                 door.at.1,
                 door.kind.token(),
                 door.hp,
-                door.owner
+                door.owner,
+                door.retaliate
             ));
         }
         for prisoner in &self.prisoners {
@@ -4683,6 +4701,7 @@ impl World {
                 | "freedkii-save 16"
                 | "freedkii-save 17"
                 | "freedkii-save 18"
+                | "freedkii-save 19"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -5145,11 +5164,17 @@ impl World {
                     } else {
                         3
                     };
+                    let retaliate = if version >= 19 {
+                        take_num(&mut parts, key)? as u32
+                    } else {
+                        0
+                    };
                     doors.push(Door {
                         at,
                         kind,
                         hp,
                         owner,
+                        retaliate,
                     });
                 }
                 "prisoner" => {
@@ -5335,6 +5360,10 @@ fn break_blocking_door(
         }
         doors[index].hp -= creature.damage();
         creature.cooldown = CREATURE_ATTACK_COOLDOWN;
+        if doors[index].kind == DoorKind::Magic && doors[index].retaliate == 0 {
+            creature.hp -= MAGIC_DOOR_DAMAGE;
+            doors[index].retaliate = MAGIC_DOOR_RECHARGE;
+        }
         if doors[index].hp <= 0 {
             grid.set(door_at.0, door_at.1, Tile::Floor);
         }
@@ -5904,6 +5933,7 @@ mod tests {
             kind: DoorKind::Wooden,
             hp: DoorKind::Wooden.hp(),
             owner: GOOD_PLAYER,
+            retaliate: 0,
         }];
         assert!(path_step_for(&corridor, &doors, GOOD_PLAYER, (0, 1), (4, 1)).is_some());
         assert!(path_step_for(&corridor, &doors, 3, (0, 1), (4, 1)).is_none());
@@ -5946,6 +5976,7 @@ mod tests {
             kind: DoorKind::Wooden,
             hp: DoorKind::Wooden.hp(),
             owner: GOOD_PLAYER,
+            retaliate: 0,
         }];
         let mut creature = Creature::new(1, CreatureKind::Troll, (0, 1));
         for _ in 0..400 {
@@ -5961,6 +5992,78 @@ mod tests {
         assert!(
             path_step_for(&grid, &doors, 3, creature.at, (4, 1)).is_some(),
             "the way is now open"
+        );
+    }
+
+    #[test]
+    fn a_magic_door_burns_whoever_hits_it() {
+        let mut grid = Grid::filled(5, 3, Tile::Rock);
+        for x in 0..5 {
+            grid.set(x, 1, Tile::Floor);
+        }
+        grid.set(2, 1, Tile::Door);
+        let mut doors = vec![Door {
+            at: (2, 1),
+            kind: DoorKind::Magic,
+            hp: DoorKind::Magic.hp(),
+            owner: GOOD_PLAYER,
+            retaliate: 0,
+        }];
+        let mut creature = Creature::new(1, CreatureKind::Troll, (1, 1));
+        let before = creature.hp;
+        break_blocking_door(&mut creature, &mut grid, &mut doors, 3, (4, 1));
+        assert_eq!(creature.hp, before - MAGIC_DOOR_DAMAGE);
+        assert_eq!(doors[0].retaliate, MAGIC_DOOR_RECHARGE);
+        // Still hot: a second blow before the recharge draws no fire.
+        creature.cooldown = 0;
+        break_blocking_door(&mut creature, &mut grid, &mut doors, 3, (4, 1));
+        assert_eq!(creature.hp, before - MAGIC_DOOR_DAMAGE);
+    }
+
+    #[test]
+    fn a_magic_door_burns_the_hero_breaking_it() {
+        let mut world = open_world();
+        world.creatures.clear();
+        for y in 10..=13 {
+            for x in 17..=21 {
+                let inside_heart = (18..=20).contains(&x) && (11..=12).contains(&y);
+                if !inside_heart {
+                    world.grid.set(x, y, Tile::Rock);
+                }
+            }
+        }
+        world.grid.set(19, 10, Tile::Door);
+        let keeper = world.keeper_id();
+        world.doors.push(Door {
+            at: (19, 10),
+            kind: DoorKind::Magic,
+            hp: DoorKind::Magic.hp(),
+            owner: keeper,
+            retaliate: 0,
+        });
+        world.heroes.push(Hero {
+            id: 77,
+            kind: HeroKind::Knight,
+            at: (19, 8),
+            hp: 500,
+            max_hp: 500,
+            boss: false,
+            damage: 40,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+        });
+        // The hero walks to the door, then needs its move cooldown to run out
+        // before it swings.
+        for _ in 0..8 {
+            world.step();
+        }
+        assert_eq!(world.heroes[0].hp, 500 - MAGIC_DOOR_DAMAGE);
+        assert!(
+            world.doors[0].retaliate > 0,
+            "the door is recharging after its fireball"
         );
     }
 
@@ -6000,6 +6103,7 @@ mod tests {
             kind: DoorKind::Wooden,
             hp: DoorKind::Wooden.hp(),
             owner: 3,
+            retaliate: 0,
         }];
         assert!(path_step_for(&grid, &wooden, 3, (0, 1), (4, 1)).is_some());
         let barricade = [Door {
@@ -6007,6 +6111,7 @@ mod tests {
             kind: DoorKind::Barricade,
             hp: DoorKind::Barricade.hp(),
             owner: 3,
+            retaliate: 0,
         }];
         assert!(
             path_step_for(&grid, &barricade, 3, (0, 1), (4, 1)).is_none(),
@@ -6046,9 +6151,11 @@ mod tests {
         world.place_door(19, 8, DoorKind::Steel).unwrap();
         world.traps[0].owner = GOOD_PLAYER;
         world.doors[0].owner = 7;
+        world.doors[0].retaliate = 7;
         let loaded = World::load_text(&world.save_text()).unwrap();
         assert_eq!(loaded.traps[0].owner, GOOD_PLAYER);
         assert_eq!(loaded.doors[0].owner, 7);
+        assert_eq!(loaded.doors[0].retaliate, 7);
     }
 
     #[test]
@@ -6056,7 +6163,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replace("freedkii-save 18", "freedkii-save 17");
+            .replace("freedkii-save 19", "freedkii-save 17");
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();

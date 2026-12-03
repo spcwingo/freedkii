@@ -374,9 +374,10 @@ for the others.
 A save from before format 18 carries no owner beside a door or trap; those
 records were the human Keeper's, so loading them assigns player 3.
 
-One door behaviour is still absent: the magic door does not fire its
-retaliatory fireball at attackers. It has the guide's 1200 health and breaks
-like any other door, but nothing burns the creature or hero hitting it.
+The magic door fires back: a creature or hero that lands a blow on one takes
+30 damage and cannot be burned again for 8 seconds (96 ticks), the guide's
+recharge. The shot's power is FreeDKII's own combat scale, like the trap
+damages; the guide gives the effect only as a magnitude of 2.0.
 
 A creature blocked by a door of another side breaks it the way a hero does:
 the creature takes a step toward the nearest enemy door when the path with
@@ -753,7 +754,8 @@ claimed.
 
 Format 17 adds the map's identity: `level_code` (such as `11c`) and
 `map_part`. Format 18 adds the owning player beside every saved door and
-trap. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
+trap. Format 19 adds a magic door's remaining recharge; older saves load it
+as ready. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
 over `level11A`/`level11B`/`level11C` and realm 15 over
 `Level15a`/`level15b`; each map ships its own `_BRIEFING.str`, `LEVEL*.str`
 and speech bank, so each is a mission. `parts()` orders them (`a`, `b`, `c`)
