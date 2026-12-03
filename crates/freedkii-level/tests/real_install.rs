@@ -431,6 +431,11 @@ fn action_points_run_their_own_trigger_chains() {
         .filter(|&(x, y)| grid.owner(x, y) == 3)
         .count();
     assert_eq!(owned, 3, "AP 20's reinforced wall is player 3's");
+    let walls = (26..=30)
+        .flat_map(|y| (8..=10).map(move |x| (x, y)))
+        .filter(|&(x, y)| grid.terrain_code(x, y) == 9)
+        .count();
+    assert_eq!(walls, 3, "AP 20 keeps its Reinforced Wall code 9");
 
     // AP 20 is the tutorial's cave: tag less than all 15 tiles, then require
     // all 15 to be the Keeper's, while watching for a Hatchery on them.

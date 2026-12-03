@@ -471,10 +471,13 @@ impl LevelMap {
         let mut grid = Grid::new(self.width as i32, self.height as i32, tiles)
             .expect("LevelMap always holds exactly width * height tiles");
         for (index, tile) in self.tiles.iter().enumerate() {
+            let x = (index % self.width as usize) as i32;
+            let y = (index / self.width as usize) as i32;
+            // Keep the authored variant: Reinforced Wall 9 and the bridges
+            // 17/26 all share a tile type but not a terrain code.
+            grid.set_terrain_code(x, y, tile.terrain);
             let owner = slab_owner(*tile);
             if owner != 0 {
-                let x = (index % self.width as usize) as i32;
-                let y = (index / self.width as usize) as i32;
                 grid.set_owner(x, y, owner);
             }
         }

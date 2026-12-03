@@ -667,11 +667,13 @@ and `tag <9` pair. Every one of the 972 shipped action points names an
 existing node. Condition 39's good-creature byte names a hero creature id
 (`Secret1Triggers.kld` uses 74 with category 6, which matches no shipped
 creature); the core counts heroes by their kind, so those two records count
-zero, as the original does for an id that cannot exist. The remaining gap in
-42 is that the core collapses several terrains into one tile (all rock
-variants report Rock 2, all earth variants Dirt Path 3), so a check on one of
-the collapsed codes — Reinforced Wall 9, Stone Bridge 26 — counts only the
-group's first code.
+zero, as the original does for an id that cannot exist. Condition 42 also
+keeps the terrain the map authors: `Grid` stores the authored `Terrain.kwd`
+code beside the tile type, so Reinforced Wall 9 and the bridges 17/26 answer
+with their own code even though the simulation folds them into `Rock` and
+`Floor`. The loader copies the map's code, a dig, claim or build writes the
+canonical code of the tile it makes, and an Alter Terrain action writes the
+code it names.
 
 Ownership is stored per tile, as the original stores it. A `Map.kld` tile's
 second byte is its owner; the loader copies it for the terrain that can be a
@@ -680,8 +682,9 @@ the editor's neutral slot 2 as no owner, so level 1's heart and reinforced
 walls stay player 3's and its Good Player tiles stay player 1's. The Keeper
 writes its own id as imps claim path and a portal, rooms go up and a door is
 hung; selling returns the tile to floor without dropping the claim. Saves
-carry an `owners` section (format 15) and a save written before it rebuilds
-its owners from the tile types it could have claimed.
+carry the authored codes and the owners (format 16), and a save written
+before owners were stored rebuilds them from the tile types it could have
+claimed.
 
 ## Recovered: room furniture counts the room's furniture objects
 

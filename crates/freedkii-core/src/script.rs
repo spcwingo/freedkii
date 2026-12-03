@@ -772,10 +772,10 @@ impl World {
         let mut tiles = 0;
         for y in y0..=y1 {
             for x in x0..=x1 {
-                let Some(tile) = self.grid.get(x, y) else {
+                if self.grid.get(x, y).is_none() {
                     continue;
-                };
-                if terrain != 0 && tile.terrain_code() != terrain {
+                }
+                if terrain != 0 && self.grid.terrain_code(x, y) != terrain {
                     continue;
                 }
                 if player != 0 && self.grid.owner(x, y) != player {
@@ -1313,6 +1313,7 @@ impl World {
                 let y = node.param_u16(6) as i32;
                 if self.grid.get(x, y).is_some() {
                     self.grid.set(x, y, crate::tile_for(terrain));
+                    self.grid.set_terrain_code(x, y, terrain);
                     // Player 2 is the maps' neutral slot; the rest are real
                     // players, and the tile becomes theirs.
                     self.grid
@@ -2236,6 +2237,20 @@ mod tests {
         third.install_script(action_point_script(42, [3, 3, 8, 0, 1, 0, 0, 0]));
         third.run_script();
         assert_eq!(third.grid.get(7, 20), Some(crate::Tile::Rock));
+    }
+
+    #[test]
+    fn slab_types_read_the_authored_terrain_code() {
+        let mut world = world();
+        world.grid.set(7, 20, crate::Tile::Floor);
+        world.grid.set(6, 6, crate::Tile::Rock);
+        world.grid.set_terrain_code(6, 6, 9);
+        world.grid.set(7, 6, crate::Tile::Rock);
+        // One Reinforced Wall 9 in the point: it folds to Rock but keeps the
+        // code the map authored, so the terrain-9 check counts it.
+        world.install_script(action_point_script(42, [3, 0, 9, 0, 1, 0, 0, 0]));
+        world.run_script();
+        assert_eq!(world.grid.get(7, 20), Some(crate::Tile::Rock));
     }
 
     #[test]

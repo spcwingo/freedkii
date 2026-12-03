@@ -186,8 +186,9 @@ impl Tile {
     /// [`tile_for`] is not one-to-one: every rock variant (Impenetrable Rock,
     /// Reinforced Wall, Edge of Map, the vaults, the scan) is [`Tile::Rock`]
     /// and every earth variant (Dirt Path, Water, Hero Lair) is
-    /// [`Tile::Dirt`], so those tiles report the first code of their group.
-    /// The action point conditions that name a terrain compare this code.
+    /// [`Tile::Dirt`], so this is the first code of their group. A [`Grid`]
+    /// keeps the authored code of each map tile beside its type, and the
+    /// action point conditions that name a terrain compare that code.
     pub fn terrain_code(self) -> u8 {
         match self {
             Tile::Rock => 2,
@@ -352,6 +353,12 @@ pub struct Grid {
     /// keeps this on the map tile; `.kld` maps author it and the Keeper writes
     /// it as imps claim ground and rooms go up.
     owners: Vec<u8>,
+    /// The authored `Terrain.kwd` code on each tile, row-major. It is usually
+    /// the tile type's canonical code ([`Tile::terrain_code`]), but a `.kld`
+    /// map distinguishes variants — Reinforced Wall 9, the bridges 17/26 —
+    /// that [`tile_for`] folds into one tile, and the action point terrain
+    /// checks count the authored code.
+    codes: Vec<u8>,
 }
 
 impl Default for Grid {
@@ -361,6 +368,7 @@ impl Default for Grid {
             height: 0,
             tiles: Vec::new(),
             owners: Vec::new(),
+            codes: Vec::new(),
         }
     }
 }
@@ -373,6 +381,7 @@ impl Grid {
             height,
             tiles: vec![fill; (width * height) as usize],
             owners: vec![0; (width * height) as usize],
+            codes: vec![fill.terrain_code(); (width * height) as usize],
         }
     }
 
@@ -382,11 +391,13 @@ impl Grid {
             return None;
         }
         let owned = tiles.len();
+        let codes = tiles.iter().map(|tile| tile.terrain_code()).collect();
         Some(Grid {
             width,
             height,
             tiles,
             owners: vec![0; owned],
+            codes,
         })
     }
 
@@ -410,6 +421,11 @@ impl Grid {
         &self.owners
     }
 
+    /// Authored terrain codes in row-major order.
+    pub fn codes(&self) -> &[u8] {
+        &self.codes
+    }
+
     fn index(&self, x: i32, y: i32) -> Option<usize> {
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
             None
@@ -424,10 +440,31 @@ impl Grid {
     }
 
     /// Write a tile; `false` when off the map.
+    ///
+    /// The tile's authored code becomes the type's canonical code; a caller
+    /// that knows a variant code overrides it with [`Grid::set_terrain_code`].
     pub fn set(&mut self, x: i32, y: i32, tile: Tile) -> bool {
         match self.index(x, y) {
             Some(i) => {
                 self.tiles[i] = tile;
+                self.codes[i] = tile.terrain_code();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The authored `Terrain.kwd` code at `(x, y)`, or 0 off the map.
+    pub fn terrain_code(&self, x: i32, y: i32) -> u8 {
+        self.index(x, y).map(|i| self.codes[i]).unwrap_or(0)
+    }
+
+    /// Write a tile's authored code without changing its type; `false` when
+    /// off the map.
+    pub fn set_terrain_code(&mut self, x: i32, y: i32, code: u8) -> bool {
+        match self.index(x, y) {
+            Some(i) => {
+                self.codes[i] = code;
                 true
             }
             None => false,
@@ -4139,7 +4176,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 15\n");
+        out.push_str("freedkii-save 16\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
@@ -4257,6 +4294,17 @@ impl World {
             "campaign_complete {}\n",
             self.campaign_complete as u8
         ));
+        out.push_str("codes");
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                let code = self.grid.terrain_code(x, y);
+                let canonical = self.grid.get(x, y).unwrap_or(Tile::Rock).terrain_code();
+                if code != 0 && code != canonical {
+                    out.push_str(&format!(" {x} {y} {code}"));
+                }
+            }
+        }
+        out.push('\n');
         out.push_str("owners");
         for y in 0..self.grid.height() {
             for x in 0..self.grid.width() {
@@ -4367,6 +4415,7 @@ impl World {
                 | "freedkii-save 13"
                 | "freedkii-save 14"
                 | "freedkii-save 15"
+                | "freedkii-save 16"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -4424,6 +4473,9 @@ impl World {
         // `None` when the save predates stored owners; those rebuild them from
         // the tiles, which is the only ownership they ever had.
         let mut owners: Option<Vec<(i32, i32, u8)>> = None;
+        // Only codes that differ from the tile type's canonical code are
+        // written, so an older save has none and starts canonical.
+        let mut codes: Vec<(i32, i32, u8)> = Vec::new();
         let (mut map_w, mut map_h) = (MAP_WIDTH, MAP_HEIGHT);
         let mut creatures = Vec::new();
         let mut heroes = Vec::new();
@@ -4639,22 +4691,26 @@ impl World {
                         return Err("size: map dimensions out of range".to_string());
                     }
                 }
-                "owners" => {
+                "codes" | "owners" => {
                     let mut rows = Vec::new();
                     loop {
-                        let (Some(x), Some(y), Some(owner)) =
+                        let (Some(x), Some(y), Some(value)) =
                             (parts.next(), parts.next(), parts.next())
                         else {
                             break;
                         };
-                        let (Ok(x), Ok(y), Ok(owner)) =
-                            (x.parse::<i32>(), y.parse::<i32>(), owner.parse::<u8>())
+                        let (Ok(x), Ok(y), Ok(value)) =
+                            (x.parse::<i32>(), y.parse::<i32>(), value.parse::<u8>())
                         else {
-                            return Err("owners: bad coordinate or owner".to_string());
+                            return Err(format!("{key}: bad coordinate or value"));
                         };
-                        rows.push((x, y, owner));
+                        rows.push((x, y, value));
                     }
-                    owners = Some(rows);
+                    if key == "owners" {
+                        owners = Some(rows);
+                    } else {
+                        codes = rows;
+                    }
                 }
                 "outcome" => {
                     outcome = match parts.next().unwrap_or("none") {
@@ -4819,6 +4875,9 @@ impl World {
         }
 
         let mut grid = grid.ok_or("save has no map")?;
+        for (x, y, code) in codes {
+            grid.set_terrain_code(x, y, code);
+        }
         match owners {
             Some(rows) => {
                 for (x, y, owner) in rows {
@@ -5224,6 +5283,24 @@ mod tests {
         assert_eq!(loaded.script_state.gui_button_presses(1, 2), 3);
         assert_eq!(loaded.script_state.revealed, vec![21]);
         assert_eq!(loaded.script_state.flashed_buttons, vec![(1, 2)]);
+        assert_eq!(text, loaded.save_text());
+    }
+
+    #[test]
+    fn saves_keep_authored_codes_and_owners() {
+        let mut world = World::campaign(1);
+        // A map's Reinforced Wall and a Good Player floor tile.
+        world.grid.set(3, 3, Tile::Rock);
+        world.grid.set_terrain_code(3, 3, 9);
+        world.grid.set_owner(3, 3, 3);
+        world.grid.set(4, 3, Tile::Floor);
+        world.grid.set_owner(4, 3, 1);
+        let text = world.save_text();
+        let loaded = World::load_text(&text).unwrap();
+        assert_eq!(loaded.grid.get(3, 3), Some(Tile::Rock));
+        assert_eq!(loaded.grid.terrain_code(3, 3), 9);
+        assert_eq!(loaded.grid.owner(3, 3), 3);
+        assert_eq!(loaded.grid.owner(4, 3), 1);
         assert_eq!(text, loaded.save_text());
     }
 
