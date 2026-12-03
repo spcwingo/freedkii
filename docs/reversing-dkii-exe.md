@@ -210,11 +210,50 @@ this executable, not a claim that those actions do nothing in the game — the
 front end and other subsystems may drive them — so it is recorded rather than
 used to delete behaviour.
 
+## Verified: the runtime trigger tables and the node state word
+
+A level runs its script from the runtime copies of the nodes, not from the
+file. Two tables hold them, allocated by `FUN_005152d0` (arrays at
+`Level+0x6388` and `+0x638c`, capacities at `+0x6392`/`+0x6396`, counts at
+`+0x6394`/`+0x6398`). Each entry is 0x14 bytes and is the record itself plus
+runtime state: `params` at `+0`, `id` at `+8`, `next` at `+0xa`, `child` at
+`+0xc`, `kind` at `+0xe`, repeats at `+0xf` and the state word at `+0x10`.
+
+Bit 0 of the state word is *enabled*. `FUN_004fd060` copies a loaded entry and
+sets the word to 3 when the repeats byte is non-zero and 2 when it is zero, so
+a node with `repeats == 0` never runs. `FUN_004fd0a0` decrements the repeats
+byte at each firing and clears bit 0 when it reaches zero; a count of 255
+(223 shipped records) is effectively forever. This is the model the core
+already implements: 0 never fires, `n` fires `n` times, 255 always. (The core
+keeps its own count rather than mutating the node, which is equivalent because
+nothing else reads the byte.)
+
+Two walkers run the chains: `FUN_0050c000(tag, mode)` evaluates generic nodes
+with `FUN_0050c120` and performs actions with `FUN_0050c980`, while
+`FUN_004bda30` is the same walk over `FUN_004bdbb0`/`FUN_004be6b0` for the
+other entry point. Both look a node up by signed id — non-negative ids in the
+first table, negative ids in the action table — skip entries whose state bit 0
+is clear, follow `next` when the test fails and `child` when it holds, and
+pass the node's repeats byte down as the mode. The per-tick entry is the word
+at `Level+0x12b4`: `FUN_005123a0` copies it to `+0x6390`, and the tick calls
+`FUN_0050c000` with it and with the repeats byte of whatever node that id
+resolves to (`+0x639a`). The trigger files have many unreferenced roots — 27
+in `level1`, 117 in `Level10` — so that one word cannot be the entry of every
+chain; whether it names the chain to run or a tag is still open, which is why
+the core starts from every root rather than guessing.
+
 ## Still open
 
 Conditions 62/69 (`AP Tag Part Of`, `AP Tag All Of`) are raised somewhere in the
-tagging path rather than by the per-tick walk. The route that is left: find the
-code that consumes a click-and-drag tag (the player's dig order) and see how it
-counts tiles against an action point. Searching the condition array's
-displacement (`88630000`) finds only the trigger module; the tag code will have
-to be found from the order/tag side instead.
+tagging path rather than by the per-tick walk. They are absent from all three
+evaluator switches (`FUN_0050c120`, `FUN_00491c50`, `FUN_004bdbb0`), and no
+`CMP reg8, 0x3e`/`0x45` exists anywhere in the image, so they are not tested as
+booleans at all: the shipped records (`[comparison][tag][0][0][value]`, always
+tag 3 on level 1 and 2) look like editor-side tag registrations that turn into
+event dispatch, not conditions. The walkers above are the only consumers of
+the node tables; the tag dispatch that would call them on an action point's
+behalf has not been found. The route that is left: find the code that consumes
+a click-and-drag tag (the player's dig order) and see how it counts tiles
+against an action point. Searching the condition array's displacement
+(`88630000`) finds only the trigger module; the tag code will have to be found
+from the order/tag side instead.

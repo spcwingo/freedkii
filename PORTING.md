@@ -628,6 +628,17 @@ conditions still evaluate false instead of guessing at whether the count is
 tagged tiles, untagged tiles, or tiles inside the player's objective action
 point.
 
+The runtime side is now mapped (see `docs/reversing-dkii-exe.md`, "the runtime
+trigger tables and the node state word"): both walkers index the nodes by
+signed id in two 0x14-byte tables, skip entries whose state bit 0 is clear, and
+obey the repeats byte as a countdown. Every switch over the kind byte has been
+enumerated — 0x3E and 0x45 occur in none of them, and no instruction compares a
+byte against either value — which confirms these two are registrations the
+tagging path consumes rather than conditions the walk can poll. The repeats
+model the core already implements was checked against the same code: a node
+with repeats 0 is created disabled, one fires `n` times, 255 is effectively
+forever.
+
 ## Recovered: flashing an area for the player
 
 `FlashAP` (action 16) names one action point in its first parameter and
