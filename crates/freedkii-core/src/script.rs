@@ -850,14 +850,13 @@ impl World {
             68 => {
                 let kind = node.param_u8(1);
                 if kind == 0 {
-                    self.grid
-                        .tiles()
+                    RoomKind::ALL
                         .iter()
-                        .filter(|tile| tile.room().is_some())
-                        .count() as u32
+                        .map(|room| self.room_furniture(*room))
+                        .sum()
                 } else {
                     RoomKind::from_kwd_index(kind as u32)
-                        .map(|room| self.room_count(room) as u32)
+                        .map(|room| self.room_furniture(room))
                         .unwrap_or(0)
                 }
             }
@@ -1743,16 +1742,19 @@ mod tests {
         world.grid.set(6, 4, crate::Tile::TrainingRoom);
 
         assert!(world.script_holds(&furniture(5, 6, 1)));
-        assert!(world.script_holds(&furniture(3, 6, 2)), "two library tiles");
-        assert!(!world.script_holds(&furniture(3, 6, 1)));
-        assert!(world.script_holds(&furniture(5, 7, 1)));
         assert!(
-            !world.script_holds(&furniture(5, 7, 2)),
-            "one training tile is not two"
+            world.script_holds(&furniture(3, 6, 3)),
+            "two library shelves and the room's own +1"
+        );
+        assert!(!world.script_holds(&furniture(3, 6, 2)));
+        assert!(world.script_holds(&furniture(3, 7, 2)));
+        assert!(
+            !world.script_holds(&furniture(5, 7, 3)),
+            "one training shelf is not two"
         );
         assert!(
-            world.script_holds(&furniture(5, 0, 3)),
-            "kind zero counts every room"
+            world.script_holds(&furniture(3, 0, 5)),
+            "kind zero sums the rooms, three for the library and two for training"
         );
         // A portal is a kind the evaluator reports as zero even when the
         // tile exists, and it is the one kind the core can build that the
@@ -1764,6 +1766,23 @@ mod tests {
             world.script_holds(&furniture(3, 5, 0)),
             "a kind the core does not build as a room counts nothing"
         );
+
+        // A workshop furnishes one parity of tiles, anchored at its leftmost
+        // free tile, and adds one to the count.
+        world.grid.set(10, 10, crate::Tile::Workshop);
+        world.grid.set(11, 10, crate::Tile::Workshop);
+        world.grid.set(10, 11, crate::Tile::Workshop);
+        world.grid.set(11, 11, crate::Tile::Workshop);
+        assert!(
+            world.script_holds(&furniture(3, 10, 3)),
+            "two alternate tiles and the +1"
+        );
+        // The prison reports the original's sentinel, and a temple rejects
+        // every tile, so its count stays zero.
+        world.grid.set(12, 10, crate::Tile::Prison);
+        assert!(world.script_holds(&furniture(3, 11, 0xffff)));
+        world.grid.set(12, 12, crate::Tile::Temple);
+        assert!(world.script_holds(&furniture(3, 13, 0)));
     }
 
     #[test]

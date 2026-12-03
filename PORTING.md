@@ -549,7 +549,7 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 62 `AP Tag Part Of` | 32 | not modelled |
 | 64 `Party Members Incapacitated` | 35 | killed plus captured |
 | 65 `Creature Picked Up` | 1 | modelled |
-| 68 `Player Room Furniture` | 5 | furniture objects, tiles stand in |
+| 68 `Player Room Furniture` | 5 | `room+0x64` per kind |
 | 69 `AP Tag All Of` | 5 | not modelled |
 | 70 `Possessed Creature Enters` | 6 | not modelled |
 | 71 `Player Slaps` | 2 | modelled |
@@ -574,10 +574,11 @@ What a 1:1 replacement still has to close: 10, 12, 13, 62, 69, 70 and 73,
 the party conditions 44 and 64 (the original compares the party's authored
 roster with the members still present, so the value is nonzero before the
 party spawns; the core counts the fates it saw for the heroes it spawned,
-and 44 leaves captured members to 64), condition 68 above one
-furniture object (the core counts room tiles, so a one-tile Workshop or
-Casino can disagree and higher values lose the `+1` and the alternate-tile
-rule), the exact timing of 72, and the per-event identity of the bare hooks. Tagging (62 and 69) is the one to
+and 44 leaves captured members to 64), condition 68 built twice for one
+kind (the core has no room identity, so two libraries report one `+1`
+between them, and it cannot see furniture that failed to place or a tile
+held by a creature), the exact timing of 72, and the per-event identity of
+the bare hooks. Tagging (62 and 69) is the one to
 chase first: level 1 polls `AP 3 Tag Part Of` to write its "tagged" flag, so
 the original's tag input drives level scripts, not just the editor.
 

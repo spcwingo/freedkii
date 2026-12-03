@@ -2435,6 +2435,69 @@ impl World {
             .count()
     }
 
+    /// A room kind's furniture count: the value the original keeps at
+    /// `room+0x64` and condition 68 sums over the player's rooms of the kind.
+    ///
+    /// `FUN_004d8fc0` recomputes it per room. The Portal reports zero; the
+    /// Prison `0xffff`; the Temple and Combat Pit the number of tiles that
+    /// cannot take furniture, which is zero for a healthy room because
+    /// `FUN_0044cc60` accepts every tile; the Library, Training Room, Workshop
+    /// and Casino one more than their furniture objects; and the Torture
+    /// Chamber, Graveyard and every other kind their tiles (the Guard Room,
+    /// Hatchery, Heart and bridges report `room+0xa4`). Furniture goes on the
+    /// tiles the gate accepts, which for the Workshop and Casino is the half
+    /// whose `(x + y) & 1` matches `room+0x7d`; `FUN_004e43c0` sets that byte
+    /// to the parity of the room's leftmost free tile.
+    ///
+    /// The core has no furniture objects and no per-room identity: it groups a
+    /// kind's tiles as one room and treats every tile as free, so a kind built
+    /// twice reports one `+ 1` rather than one per room, and a tile holding a
+    /// creature still counts as a spot.
+    pub fn room_furniture(&self, room: RoomKind) -> u32 {
+        let mut tiles = Vec::new();
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                if self.grid.get(x, y).and_then(Tile::room) == Some(room) {
+                    tiles.push((x, y));
+                }
+            }
+        }
+        let count = tiles.len() as u32;
+        match room {
+            RoomKind::Prison => {
+                if count == 0 {
+                    0
+                } else {
+                    0xffff
+                }
+            }
+            RoomKind::Temple | RoomKind::CombatPit => 0,
+            RoomKind::Library | RoomKind::TrainingRoom => {
+                if count == 0 {
+                    0
+                } else {
+                    count + 1
+                }
+            }
+            RoomKind::Workshop | RoomKind::Casino => {
+                let Some((ax, ay)) = tiles.iter().copied().min() else {
+                    return 0;
+                };
+                let parity = (ax + ay) & 1;
+                let spots = tiles
+                    .iter()
+                    .filter(|&&(x, y)| (x + y) & 1 == parity)
+                    .count() as u32;
+                if spots == 0 {
+                    0
+                } else {
+                    spots + 1
+                }
+            }
+            _ => count,
+        }
+    }
+
     /// Every built room with its tile count.
     pub fn built_rooms(&self) -> Vec<(RoomKind, usize)> {
         RoomKind::ALL

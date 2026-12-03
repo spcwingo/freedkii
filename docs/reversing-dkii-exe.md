@@ -120,7 +120,17 @@ the recovered structures belong.
   object per qualifying tile, with Guard Rooms, Workshops and Casinos using
   alternate tiles (`(x + y + room+0x7d) & 1 == 0`), the Graveyard skipping a
   tile that already holds a type-`'K'` thing, and the Portal, Heart and both
-  bridges never wanting any.
+  bridges never wanting any. The gate itself switches on the room kind byte:
+  kinds 3, 5, 8 and 0x11 (Portal, Heart, Wooden Bridge, Stone Bridge) never
+  want furniture; kinds 9, 10 and 0xf (Guard Room, Workshop, Casino) want the
+  tiles whose `(x + y + room+0x7d) & 1 == 0`; kind 0xe (Graveyard) wants a
+  tile until a type-`'K'` thing already sits on it; every other kind wants
+  every free tile. A tile is free when its room id is nonzero and its thing
+  byte at `tile+0xc` is `-1`. `room+0x7d` has two writers: the room constructor
+  zeroes it, and `FUN_004e43c0` sets it, for kinds 9, 10 and 0xf only, to the
+  parity of the room's leftmost free tile — it scans the room's tile chain
+  (`room+0x2d`/`room+0x2e`) and keeps the first tile with the smallest x, which
+  makes the alternate-tile pattern start at the room's left edge.
 * **Party conditions 44, 45 and 64.** `FUN_004bdbb0` cases `0x2c`, `0x2d` and
   `0x40` start from the same roster: sixteen 8-byte slots at
   `Level + party*0x82 + 0xc35`, a slot counting when its first byte is nonzero,
