@@ -738,6 +738,15 @@ fn restart_button(outcome: Outcome) -> Rect {
 // Game state
 // ---------------------------------------------------------------------------
 
+/// What the Hand of Evil is holding.
+#[derive(Clone, Debug)]
+enum Carried {
+    /// A creature picked up from the dungeon.
+    Creature(Creature),
+    /// A loose gold pile the Hand lifted, worth this many coins.
+    Gold(u32),
+}
+
 /// One GUI session: world, camera, interaction state and frame timing.
 pub struct Game {
     /// The simulation.
@@ -755,7 +764,7 @@ pub struct Game {
     hover: Option<(i32, i32)>,
     drag: Option<(i32, i32)>,
     possessed: Option<u32>,
-    carried: Option<Creature>,
+    carried: Option<Carried>,
     cam_x: f64,
     cam_y: f64,
     zoom: usize,
@@ -1132,6 +1141,10 @@ impl Game {
             }
             return;
         }
+        if button == Click::Left && self.world.gold_piles.iter().any(|pile| pile.at == (tx, ty)) {
+            self.pick_up_gold((tx, ty));
+            return;
+        }
         if self.possessed.is_some() && button == Click::Left {
             self.possessed_attack();
             return;
@@ -1386,7 +1399,7 @@ impl Game {
         }
         if self.carried.is_some() {
             self.toast = Some((
-                "Drop the carried creature before possessing another.".to_string(),
+                "Drop what you are carrying before possessing another.".to_string(),
                 Instant::now(),
             ));
             return;
@@ -1444,11 +1457,15 @@ impl Game {
         }
         let Some(at) = self.hover else {
             self.toast = Some((
-                "Hover a creature, then press H to pick it up.".to_string(),
+                "Hover a pile or a creature, then press H to pick it up.".to_string(),
                 Instant::now(),
             ));
             return;
         };
+        if self.world.gold_piles.iter().any(|pile| pile.at == at) {
+            self.pick_up_gold(at);
+            return;
+        }
         let Some(index) = self
             .world
             .creatures
@@ -1462,7 +1479,7 @@ impl Game {
             return;
         };
         let creature = self.world.creatures.remove(index);
-        self.carried = Some(creature);
+        self.carried = Some(Carried::Creature(creature));
         self.world.note_creature_picked_up();
         self.drag = None;
         self.toast = Some((
@@ -1472,12 +1489,29 @@ impl Game {
     }
 
     fn drop_carried(&mut self, at: (i32, i32)) {
+        let Some(carried) = self.carried.take() else {
+            return;
+        };
+        let mut creature = match carried {
+            Carried::Creature(creature) => creature,
+            Carried::Gold(amount) => {
+                match self.world.drop_gold(at, amount) {
+                    Ok(()) => self.toast = None,
+                    Err(message) => {
+                        self.carried = Some(Carried::Gold(amount));
+                        self.toast = Some((message, Instant::now()));
+                    }
+                }
+                return;
+            }
+        };
         if at.0 < 0
             || at.1 < 0
             || at.0 >= self.map_w()
             || at.1 >= self.map_h()
             || !matches!(self.world.grid.get(at.0, at.1), Some(tile) if tile.is_walkable())
         {
+            self.carried = Some(Carried::Creature(creature));
             self.toast = Some((
                 "A creature can only be dropped on open ground.".to_string(),
                 Instant::now(),
@@ -1487,20 +1521,31 @@ impl Game {
         if self.world.creature_at(at).is_some()
             || self.world.heroes.iter().any(|hero| hero.at == at)
         {
+            self.carried = Some(Carried::Creature(creature));
             self.toast = Some((
                 "Something is already standing there.".to_string(),
                 Instant::now(),
             ));
             return;
         }
-        let Some(mut creature) = self.carried.take() else {
-            return;
-        };
         creature.at = at;
         creature.drop_stun();
         self.world.creatures.push(creature);
         self.world.note_creature_dropped();
         self.toast = None;
+    }
+
+    /// Lift the gold pile under `at` with the Hand of Evil.
+    fn pick_up_gold(&mut self, at: (i32, i32)) {
+        let Some(amount) = self.world.pick_up_gold(at) else {
+            return;
+        };
+        self.carried = Some(Carried::Gold(amount));
+        self.drag = None;
+        self.toast = Some((
+            format!("Carrying {amount} gold. Click a treasury or floor tile, or press H."),
+            Instant::now(),
+        ));
     }
 
     fn possessed_attack(&mut self) {
@@ -1603,7 +1648,7 @@ impl Game {
     pub fn quicksave(&mut self) {
         if self.carried.is_some() {
             self.toast = Some((
-                "Drop the carried creature before saving.".to_string(),
+                "Drop what you are carrying before saving.".to_string(),
                 Instant::now(),
             ));
             return;
@@ -2122,17 +2167,23 @@ impl Game {
                 let (cx, cy) = self.tile_centre(x, y);
                 let top = cy - self.tile_height(tile);
                 canvas.outline_diamond(cx, top, half_w, half_h, GOLD);
-                draw_unit(
-                    canvas,
-                    cx,
-                    cy - 42,
-                    creature_colour(carried.kind),
-                    9 * half_w / 15,
-                    carried.hp,
-                    carried.max_hp(),
-                    false,
-                    half_w,
-                );
+                match carried {
+                    Carried::Creature(creature) => draw_unit(
+                        canvas,
+                        cx,
+                        cy - 42,
+                        creature_colour(creature.kind),
+                        9 * half_w / 15,
+                        creature.hp,
+                        creature.max_hp(),
+                        false,
+                        half_w,
+                    ),
+                    Carried::Gold(amount) => {
+                        canvas.ellipse(cx, cy - 10, 7 * half_w / 15, 3 * half_w / 15, GOLD);
+                        canvas.text(cx - 12, cy - 26, &format!("{amount}"), 1, PARCHMENT);
+                    }
+                }
             }
         } else if let Some((x, y)) = self.hover {
             self.draw_tooltip(canvas, x, y);
@@ -2569,34 +2620,42 @@ impl Game {
     }
 
     fn draw_details(&self, canvas: &mut Canvas) {
-        if let Some(creature) = &self.carried {
-            canvas.text(
-                950,
-                598,
-                &fit(
-                    &format!(
-                        "CARRYING {}  LV {}",
-                        creature.kind.name().to_ascii_uppercase(),
-                        creature.level()
-                    ),
-                    39,
-                ),
-                1,
-                GOLD,
-            );
-            canvas.text(
-                950,
-                614,
-                &format!(
-                    "{} HP  {}  HUNGER {}  FATIGUE {}",
-                    creature.hp.max(0),
-                    creature.job.name().to_ascii_uppercase(),
-                    creature.hunger,
-                    creature.fatigue
-                ),
-                1,
-                PARCHMENT,
-            );
+        if let Some(carried) = &self.carried {
+            match carried {
+                Carried::Creature(creature) => {
+                    canvas.text(
+                        950,
+                        598,
+                        &fit(
+                            &format!(
+                                "CARRYING {}  LV {}",
+                                creature.kind.name().to_ascii_uppercase(),
+                                creature.level()
+                            ),
+                            39,
+                        ),
+                        1,
+                        GOLD,
+                    );
+                    canvas.text(
+                        950,
+                        614,
+                        &format!(
+                            "{} HP  {}  HUNGER {}  FATIGUE {}",
+                            creature.hp.max(0),
+                            creature.job.name().to_ascii_uppercase(),
+                            creature.hunger,
+                            creature.fatigue
+                        ),
+                        1,
+                        PARCHMENT,
+                    );
+                }
+                Carried::Gold(amount) => {
+                    canvas.text(950, 598, &format!("CARRYING {amount} GOLD"), 1, GOLD);
+                    canvas.text(950, 614, "THE HAND OF EVIL HOLDS A PILE", 1, DIM);
+                }
+            }
             canvas.text(950, 632, "CLICK A FLOOR TILE TO DROP", 1, DIM);
             canvas.text(950, 648, "H OR CLICK TO DROP", 1, DIM);
             return;
@@ -3856,6 +3915,49 @@ mod tests {
         // The isometric heart room is visible in the middle of the view.
         let unique = frame.pixels.iter().filter(|pixel| **pixel != VOID).count();
         assert!(unique > LOGICAL_W as usize * 200);
+    }
+
+    #[test]
+    fn gold_can_be_carried_and_banked() {
+        let mut game = game();
+        let (hx, hy) = game.world.heart_at;
+        let at = [(hx + 1, hy), (hx - 1, hy), (hx, hy + 1), (hx, hy - 1)]
+            .into_iter()
+            .find(|(x, y)| matches!(game.world.grid.get(*x, *y), Some(tile) if tile.is_walkable()))
+            .expect("a walkable tile beside the heart");
+        game.world.gold_piles.push(GoldPile { at, amount: 500 });
+        game.hover = Some(at);
+        assert!(game.key("h"));
+        assert!(
+            matches!(game.carried, Some(Carried::Gold(500))),
+            "the Hand lifts the whole pile"
+        );
+        assert!(game.world.gold_piles.is_empty());
+
+        let target = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .into_iter()
+            .map(|(dx, dy)| (at.0 + dx, at.1 + dy))
+            .find(|(x, y)| matches!(game.world.grid.get(*x, *y), Some(tile) if tile.is_walkable()))
+            .expect("a free tile beside the pile");
+        game.hover = Some(target);
+        assert!(game.key("h"));
+        assert!(game.carried.is_none());
+        assert!(
+            game.world
+                .gold_piles
+                .iter()
+                .any(|pile| pile.at == target && pile.amount == 500),
+            "dropping it on the floor leaves a pile"
+        );
+
+        let before = game.world.gold;
+        game.hover = Some(target);
+        assert!(game.key("h"));
+        game.world.grid.set(target.0, target.1, Tile::Treasury);
+        game.hover = Some(target);
+        assert!(game.key("h"));
+        assert_eq!(game.world.gold, before + 500, "a treasury banks the pile");
+        assert!(game.world.gold_piles.is_empty());
     }
 
     #[test]

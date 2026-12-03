@@ -2856,6 +2856,50 @@ impl World {
         self.script_state.creatures_dropped = self.script_state.creatures_dropped.saturating_add(1);
     }
 
+    /// Lift the loose gold at `at`, returning how much the pile held.
+    ///
+    /// The Hand of Evil picks up a whole pile (manual 3.7.1.1); the caller
+    /// carries the amount and gives it back with [`World::drop_gold`].
+    pub fn pick_up_gold(&mut self, at: (i32, i32)) -> Option<u32> {
+        let index = self.gold_piles.iter().position(|pile| pile.at == at)?;
+        let pile = self.gold_piles.remove(index);
+        self.log(format!(
+            "The Hand lifts {} gold at ({}, {}).",
+            pile.amount, at.0, at.1
+        ));
+        Some(pile.amount)
+    }
+
+    /// Put carried gold back down.
+    ///
+    /// Dropped on a treasury tile or the dungeon heart it is banked, as the
+    /// manual describes for a pile the Hand deposits. Dropped on other open
+    /// ground it becomes a loose pile again, waiting for an imp. Rock, water
+    /// and the map edge refuse it.
+    pub fn drop_gold(&mut self, at: (i32, i32), amount: u32) -> Result<(), String> {
+        if amount == 0 {
+            return Ok(());
+        }
+        match self.grid.get(at.0, at.1) {
+            Some(Tile::Treasury) | Some(Tile::Heart) => {
+                self.gold = self.gold.saturating_add(amount);
+                self.log(format!("{amount} gold is banked at ({}, {}).", at.0, at.1));
+                Ok(())
+            }
+            Some(tile) if tile.is_walkable() => {
+                self.add_gold_pile(at, amount);
+                self.log(format!(
+                    "{amount} gold is set down at ({}, {}).",
+                    at.0, at.1
+                ));
+                Ok(())
+            }
+            _ => {
+                Err("gold can only be dropped on open ground, a treasury or the heart".to_string())
+            }
+        }
+    }
+
     /// Record a Keeper spell by its 1-based `KeeperSpells.kwd` record.
     fn note_keeper_spell(&mut self, record: u8) {
         if record == 0 {
@@ -6685,6 +6729,33 @@ mod tests {
             before + bounty,
             "slaying the hero collects its authored purse"
         );
+    }
+
+    #[test]
+    fn the_hand_lifts_and_banks_a_pile() {
+        let mut grid = Grid::filled(7, 3, Tile::Floor);
+        grid.set(3, 1, Tile::Treasury);
+        grid.set(0, 0, Tile::Rock);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            gold_piles: vec![GoldPile {
+                at: (1, 1),
+                amount: 500,
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(0, 1, Difficulty::Normal, grid, (5, 1), (6, 1), scenario);
+        assert_eq!(world.pick_up_gold((1, 1)), Some(500));
+        assert!(world.gold_piles.is_empty(), "the Hand takes the pile");
+        world.drop_gold((5, 1), 500).unwrap();
+        assert_eq!(world.gold_piles[0].at, (5, 1));
+        assert_eq!(world.gold, 0, "dropping on the floor banks nothing yet");
+        assert_eq!(world.pick_up_gold((5, 1)), Some(500));
+        world.drop_gold((3, 1), 500).unwrap();
+        assert_eq!(world.gold, 500, "a treasury banks the pile");
+        assert!(world.gold_piles.is_empty());
+        assert!(world.drop_gold((0, 0), 100).is_err(), "rock refuses a pile");
     }
 
     #[test]

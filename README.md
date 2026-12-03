@@ -47,7 +47,7 @@ cycles 1x, 2x and 4x speed.
 
 | Input | Action |
 | --- | --- |
-| left click | act with the current mode; drag to build a room rectangle, or to tag an area for digging in Dig mode; drop a carried creature |
+| left click | act with the current mode; drag to build a room rectangle, or to tag an area for digging in Dig mode; pick up a gold pile; drop what the Hand carries |
 | right click | sell the tile under the cursor |
 | `1`–`4` | Creatures, Rooms, Spells, Workshop tabs |
 | `5` / `6` | sell tool / dig tool |
@@ -56,7 +56,7 @@ cycles 1x, 2x and 4x speed.
 | `Z` / `X`, mouse wheel | zoom out / in |
 | `C` or `Home` | centre the camera on the dungeon heart |
 | `V` | possess the creature under the cursor, or release it |
-| `H` | pick up the creature under the cursor, or drop the carried one; drops stun non-imps |
+| `H` | pick up the gold pile or creature under the cursor, or drop what is carried; a dropped creature is stunned, and a pile dropped on a treasury or the heart is banked |
 | `B` | slap the creature under the cursor |
 | `Space` | pause and resume |
 | `F` | cycle speed |

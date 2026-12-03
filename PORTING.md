@@ -539,6 +539,16 @@ spot where it is cast", which the Hand or an imp then banks, so it leaves a
 no spell targeting yet, so the pile lands beside the heart; repeated casts
 merge into the pile already there and the imps haul it in.
 
+The Hand of Evil carries gold as well as creatures. Manual 3.7.1.1 says the
+Hand picks up and drops objects, 10.2.11 says a Create Gold pile is grabbed
+and deposited in the Treasury, and 7.6.1.4 Hero Bounty means scattered cash
+is worth collecting, so a click or `H` lifts a whole pile, and dropping it on
+a Treasury tile or the heart banks it while any other open ground turns it
+back into a loose pile for the imps. Treats (7.6.2.3) are still missing:
+the original pays a creature in advance and raises its mood when a pile is
+dropped on it, which needs a per-creature prepaid payday the core does not
+keep yet.
+
 ## Verified: action 6 `Make` opens rooms, action 7 is `Flag`
 
 An earlier note here read action 7 as a room type. It is not: `ACTION_NAMES[7]`
