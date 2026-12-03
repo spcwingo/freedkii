@@ -622,9 +622,14 @@ impl World {
             // at zero, so its first second cannot start one either — the
             // original's own quirk). Bit 0 of byte 2 compares the clock
             // with the start plus the value; without it the condition
-            // compares the slot with the timer byte 3 names. Timer `0x10`
-            // asks a different getter (`vtable+0x348`), not a slot.
+            // compares the slot with the timer byte 3 names. Id `0x10` is
+            // not a slot: the base evaluator calls `vtable+0x348`, which is
+            // `FUN_004fe0a0`, a plain load of the time limit at
+            // `Level+0x632a`, so it compares the seconds left on the limit.
             2 => {
+                if node.param_u8(1) == 0x10 {
+                    return compare(self.script_state.time_limit.unwrap_or(0), op, want);
+                }
                 let started = self.script_state.timer(node.param_u8(1));
                 if started == 0 {
                     return false;
@@ -1365,6 +1370,12 @@ mod tests {
         world.script_state.timers[6] = 12;
         assert!(!world.script_holds(&node(4, CONDITION, 2, 0, [4, 3, 0, 6, 0, 0, 0, 0])));
         assert!(world.script_holds(&node(5, CONDITION, 2, 0, [1, 3, 0, 6, 0, 0, 0, 0])));
+        // Timer 0x10 is the time limit, which the secret levels ask for as 0.
+        world.script_state.time_limit = None;
+        assert!(world.script_holds(&node(6, CONDITION, 2, 0, [3, 16, 1, 0, 0, 0, 0, 0])));
+        world.script_state.time_limit = Some(45);
+        assert!(!world.script_holds(&node(7, CONDITION, 2, 0, [3, 16, 1, 0, 0, 0, 0, 0])));
+        assert!(world.script_holds(&node(8, CONDITION, 2, 0, [5, 16, 1, 0, 30, 0, 0, 0])));
     }
 
     #[test]

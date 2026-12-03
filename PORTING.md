@@ -472,10 +472,12 @@ map values confirm seconds: level times reach 3,600 and timer values 2,400.
 The core used to keep eight countdown timers, add one to the action's slot and
 subtract one from the condition's. Both are wrong: the campaign addresses
 slots 0–15 in both places, and level 1 opens with `Timer 15 >= 8` after
-starting timer 15. Timer `0x10` is not a slot either — it calls a different
-getter (`vtable+0x348`) — and the six shipped records that use it all ask
-`== 0` in secret levels. The getter is not identified, so the core leaves
-`0x10` unread.
+starting timer 15. Timer `0x10` is not a slot either: the
+evaluator calls `vtable+0x348`, and that slot holds `FUN_004fe0a0`, a plain
+`return Level+0x632a` — the **time limit** (`LevelTimeLimit` in the world
+dump). The six shipped records that use it all ask `== 0`, so the secret
+levels gate on having no time limit; the core compares the remaining seconds
+of its own limit and treats an unset one as 0.
 
 One quirk is the original's: the clock starts at zero and a zero slot means
 not running, so a timer started in the level's first second never runs. The
