@@ -364,12 +364,12 @@ Keeper's, since the core keeps no per-player tally for the others.
 A save from before format 18 carries no owner beside a door or trap; those
 records were the human Keeper's, so loading them assigns player 3.
 
-One deviation remains: a Keeper creature whose step is blocked by another
-side's door stops there. The original's creatures attack such a door; the
-core gives only heroes a door-breaking turn, so a creature's path or scripted
-objective behind an enemy door waits until the heroes there are dealt with.
-The shipped campaign puts those doors around hero holdings rather than across
-the Keeper's own routes, so no authored objective currently depends on it.
+A creature blocked by a door of another side breaks it the way a hero does:
+the creature takes a step toward the nearest enemy door when the path with
+all doors open exists, and hits it for its own damage on the same cooldown as
+its attacks. The target check keeps a creature from chewing on a door when
+its goal is simply walled off by rock. Imps are excluded, as they are from
+fighting; they dig and claim instead.
 
 Creature ids are `Creatures.kwd` ids, recovered from the `id` byte at record
 offset `0x0F4B`: 1 Imp, 2 Prince Tristran, 3 Bile Demon, 4 Mistress, 5 Warlock,

@@ -3708,7 +3708,8 @@ impl World {
     /// fight in self-defence; the rest eat, sleep and train between battles.
     fn run_creatures(&mut self) {
         let mut creatures = std::mem::take(&mut self.creatures);
-        let grid = std::mem::take(&mut self.grid);
+        let mut doors = std::mem::take(&mut self.doors);
+        let mut grid = std::mem::take(&mut self.grid);
         let tick = self.tick;
         let keeper = self.keeper_id();
 
@@ -3782,10 +3783,12 @@ impl World {
                         }
                     } else if creature.kind != CreatureKind::Imp && creature.move_cooldown == 0 {
                         if let Some(step) =
-                            path_step_for(&grid, &self.doors, keeper, creature.at, target)
+                            path_step_for(&grid, &doors, keeper, creature.at, target)
                         {
                             creature.at = step;
                             creature.move_cooldown = creature.kind.move_cooldown();
+                        } else {
+                            break_blocking_door(creature, &mut grid, &mut doors, keeper, target);
                         }
                     }
                 }
@@ -3793,8 +3796,12 @@ impl World {
             if fighting || creature.kind == CreatureKind::Imp {
                 continue;
             }
-            if creature.objective.is_some() {
-                self.step_objective(creature, &grid);
+            if let Some(target) = creature.objective {
+                let before = creature.at;
+                self.step_objective(creature, &grid, &doors);
+                if creature.at == before && creature.objective.is_some() {
+                    break_blocking_door(creature, &mut grid, &mut doors, keeper, target);
+                }
                 continue;
             }
 
@@ -3827,7 +3834,7 @@ impl World {
             if creature.hunger >= HUNGER_LIMIT {
                 if let Some(target) = grid.find_nearest(creature.at, Tile::Hatchery) {
                     creature.job = Job::Eat;
-                    step_creature(creature, &grid, &self.doors, keeper, target);
+                    step_creature(creature, &mut grid, &mut doors, keeper, target);
                 } else {
                     creature.job = Job::Idle;
                 }
@@ -3836,7 +3843,7 @@ impl World {
             if creature.fatigue >= FATIGUE_LIMIT {
                 if let Some(target) = grid.find_nearest(creature.at, Tile::Lair) {
                     creature.job = Job::Sleep;
-                    step_creature(creature, &grid, &self.doors, keeper, target);
+                    step_creature(creature, &mut grid, &mut doors, keeper, target);
                 } else {
                     creature.job = Job::Idle;
                 }
@@ -3860,14 +3867,20 @@ impl World {
                         creature.xp = creature.xp.saturating_add(1);
                     }
                 } else {
-                    step_creature(creature, &grid, &self.doors, keeper, target);
+                    step_creature(creature, &mut grid, &mut doors, keeper, target);
                 }
             } else {
                 creature.job = Job::Idle;
             }
         }
 
+        let standing = doors.len();
+        doors.retain(|door| door.hp > 0);
+        if doors.len() < standing {
+            self.log("A door splinters under your creatures' blows.");
+        }
         self.grid = grid;
+        self.doors = doors;
         self.creatures = creatures;
     }
 
@@ -5190,8 +5203,8 @@ fn take_num<'a>(parts: &mut impl Iterator<Item = &'a str>, key: &str) -> Result<
 
 fn step_creature(
     creature: &mut Creature,
-    grid: &Grid,
-    doors: &[Door],
+    grid: &mut Grid,
+    doors: &mut [Door],
     side: u8,
     target: (i32, i32),
 ) {
@@ -5201,7 +5214,57 @@ fn step_creature(
     if let Some(step) = path_step_for(grid, doors, side, creature.at, target) {
         creature.at = step;
         creature.move_cooldown = creature.kind.move_cooldown();
+    } else {
+        break_blocking_door(creature, grid, doors, side, target);
     }
+}
+
+/// One creature's turn against a door of another side that is in its way:
+/// break it when adjacent, otherwise take a step toward it.
+///
+/// Only a door that is actually the obstruction is attacked. If the target is
+/// unreachable even with every door open, the creature stays where it is.
+fn break_blocking_door(
+    creature: &mut Creature,
+    grid: &mut Grid,
+    doors: &mut [Door],
+    side: u8,
+    target: (i32, i32),
+) -> bool {
+    if creature.stun > 0 || path_step(grid, creature.at, target, true).is_none() {
+        return false;
+    }
+    let Some(index) = doors
+        .iter()
+        .enumerate()
+        .filter(|(_, door)| door.owner != side)
+        .min_by_key(|(_, door)| {
+            (door.at.0 - creature.at.0).abs() + (door.at.1 - creature.at.1).abs()
+        })
+        .map(|(index, _)| index)
+    else {
+        return false;
+    };
+    let door_at = doors[index].at;
+    let distance = (door_at.0 - creature.at.0).abs() + (door_at.1 - creature.at.1).abs();
+    if distance <= 1 {
+        if creature.cooldown > 0 {
+            return true;
+        }
+        doors[index].hp -= creature.damage();
+        creature.cooldown = CREATURE_ATTACK_COOLDOWN;
+        if doors[index].hp <= 0 {
+            grid.set(door_at.0, door_at.1, Tile::Floor);
+        }
+        return true;
+    }
+    if creature.move_cooldown == 0 {
+        if let Some(step) = path_step_for(grid, doors, side, creature.at, door_at) {
+            creature.at = step;
+            creature.move_cooldown = creature.kind.move_cooldown();
+        }
+    }
+    true
 }
 
 fn nearest_hero(heroes: &[Hero], from: (i32, i32)) -> Option<usize> {
@@ -5765,6 +5828,36 @@ mod tests {
         assert!(
             path_step_for(&corridor, &doors, 3, (0, 1), (2, 1)).is_some(),
             "a walker can step up to a door it means to break"
+        );
+    }
+
+    #[test]
+    fn a_creature_breaks_a_door_of_another_side_in_its_way() {
+        let mut grid = Grid::filled(5, 3, Tile::Rock);
+        for x in 0..5 {
+            grid.set(x, 1, Tile::Floor);
+        }
+        grid.set(2, 1, Tile::Door);
+        let mut doors = vec![Door {
+            at: (2, 1),
+            kind: DoorKind::Wooden,
+            hp: DoorKind::Wooden.hp(),
+            owner: GOOD_PLAYER,
+        }];
+        let mut creature = Creature::new(1, CreatureKind::Troll, (0, 1));
+        for _ in 0..400 {
+            creature.cooldown = 0;
+            creature.move_cooldown = 0;
+            break_blocking_door(&mut creature, &mut grid, &mut doors, 3, (4, 1));
+            if grid.get(2, 1) == Some(Tile::Floor) {
+                break;
+            }
+        }
+        assert_eq!(grid.get(2, 1), Some(Tile::Floor), "the door gave way");
+        assert!(doors[0].hp <= 0);
+        assert!(
+            path_step_for(&grid, &doors, 3, creature.at, (4, 1)).is_some(),
+            "the way is now open"
         );
     }
 

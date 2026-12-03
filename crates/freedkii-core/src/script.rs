@@ -1592,7 +1592,12 @@ impl World {
     }
 
     /// Move one creature toward its scripted objective.
-    pub(crate) fn step_objective(&self, creature: &mut Creature, grid: &crate::Grid) {
+    pub(crate) fn step_objective(
+        &self,
+        creature: &mut Creature,
+        grid: &crate::Grid,
+        doors: &[crate::Door],
+    ) {
         let Some(target) = creature.objective else {
             return;
         };
@@ -1602,7 +1607,7 @@ impl World {
         }
         if creature.move_cooldown == 0 {
             if let Some(step) =
-                crate::path_step_for(grid, &self.doors, self.keeper_id(), creature.at, target)
+                crate::path_step_for(grid, doors, self.keeper_id(), creature.at, target)
             {
                 creature.at = step;
                 creature.move_cooldown = creature.kind.move_cooldown();
