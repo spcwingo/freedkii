@@ -822,11 +822,26 @@ impl World {
             // matches `params[1]` (zero keeps every room) and sums the
             // furniture counter at `room+0x64`. Condition 26 reads the same
             // list's size field at `room+0xa4`, which pins the list and the
-            // filter. A room is furnished as soon as it exists — a bookcase
-            // per Library tile, a target per Training Room tile — so the
-            // room's tiles stand in for the counter, whose writer has not
-            // been found. The five shipped records all compare the sum with
-            // one, where tiles and furniture agree.
+            // filter.
+            //
+            // `room+0x64` is a furniture count. `Room::Update`
+            // (`FUN_004d9550`), the per-tile handler `FUN_004e1dc0` and the
+            // level update `FUN_00500220` all run it through
+            // `FUN_004d8fc0`, whose switch on `room+0x18 - 3` stores: one
+            // more than the furniture objects in the room's own list
+            // (`room+0xe`, type at `thing+0x12b`) for Library, Training
+            // Room, Workshop and Casino; the objects alone for the Torture
+            // Chamber; zero for the Portal; `0xffff` for the Prison; counts
+            // of tiles passing the placement gate `FUN_0044cc60` for the
+            // Graveyard, Temple and Combat Pit; and the room's tiles for
+            // Hatchery, Heart, both bridges, Guard Room and every kind above
+            // Combat Pit. The gate gives each qualifying room tile one
+            // furniture object (alternate tiles in Guard Rooms, Workshops
+            // and Casinos), so tiles stand in for the object count. All five
+            // shipped records compare with one and the two agree there; only
+            // a single-tile Workshop or Casino on the unfurnished parity
+            // would differ. Kinds the core does not build as rooms report
+            // zero.
             68 => {
                 let kind = node.param_u8(1);
                 if kind == 0 {
@@ -1716,9 +1731,15 @@ mod tests {
             world.script_holds(&furniture(5, 0, 3)),
             "kind zero counts every room"
         );
+        // A portal is a kind the evaluator reports as zero even when the
+        // tile exists, and it is the one kind the core can build that the
+        // original also reports zero for.
+        world.grid.set(7, 7, crate::Tile::Portal);
+        assert!(world.script_holds(&furniture(3, 3, 0)), "a portal has none");
+        assert!(!world.script_holds(&furniture(5, 3, 1)));
         assert!(
             world.script_holds(&furniture(3, 5, 0)),
-            "a kind with no room in the table counts nothing"
+            "a kind the core does not build as a room counts nothing"
         );
     }
 

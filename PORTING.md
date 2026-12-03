@@ -549,7 +549,7 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 62 `AP Tag Part Of` | 32 | not modelled |
 | 64 `Party Members Incapacitated` | 35 | capture total |
 | 65 `Creature Picked Up` | 1 | modelled |
-| 68 `Player Room Furniture` | 5 | room tiles |
+| 68 `Player Room Furniture` | 5 | furniture objects, tiles stand in |
 | 69 `AP Tag All Of` | 5 | not modelled |
 | 70 `Possessed Creature Enters` | 6 | not modelled |
 | 71 `Player Slaps` | 2 | modelled |
@@ -572,8 +572,10 @@ all of them, including the room case of `Make` and the level-score case of
 
 What a 1:1 replacement still has to close: 10, 12, 13, 62, 69, 70 and 73,
 the party conditions 44 and 64 (the original counts the party's live slots
-minus survivors, the core counts event totals), the exact timing of 72, and
-the per-event identity of the bare hooks. Tagging (62 and 69) is the one to
+minus survivors, the core counts event totals), condition 68 above one
+furniture object (the core counts room tiles, so a one-tile Workshop or
+Casino can disagree and higher values lose the `+1` and the alternate-tile
+rule), the exact timing of 72, and the per-event identity of the bare hooks. Tagging (62 and 69) is the one to
 chase first: level 1 polls `AP 3 Tag Part Of` to write its "tagged" flag, so
 the original's tag input drives level scripts, not just the editor.
 
@@ -639,7 +641,7 @@ model the core already implements was checked against the same code: a node
 with repeats 0 is created disabled, one fires `n` times, 255 is effectively
 forever.
 
-## Verified: room furniture is a room's tiles
+## Recovered: room furniture counts the room's furniture objects
 
 Condition 68 (`Player Room Furniture`) is polled by the big evaluator's
 `case 0x44`, and it walks the same list condition 26 (`Player Room Size`)
@@ -654,19 +656,54 @@ for (room = rooms(Level + 0x36); room; room = rooms(room + 8))
 Condition 26 takes the maximum of the same rooms' `room+0xa4` with the same
 filter, which pins both the list and the filter: `params[1]` is a `Rooms.kwd`
 record (zero keeps every room), not a player — the player is the level's own,
-whose room list `Level+0x36` is. The five shipped records name rooms 6, 7 and
-10 — Library, Training Room and Workshop — and compare the sum with one, so
-they only ask whether the room exists: `>= 1` in level 2 and level 3, `< 1`
-before the tutorial room is built.
+whose room list `Level+0x36` is.
 
-`room+0x64` is a per-room counter that the room machinery fills in; its writer
-has not been found. A DK2 room is furnished as it exists — a bookcase per
-Library tile, a training target per Training Room tile, which is what the
-level's own lines say ("Every bookcase in your Library will attract another
-Warlock"; build the Training Room four by four "so that there'll be targets")
-— so the core counts the room's tiles. That agrees with every shipped record,
-all of which compare against one; a record that compared against a larger
-furniture count would need the writer to settle it.
+`room+0x64` is a furniture count, not a tile count. `Room::Update`
+(`FUN_004d9550`) recomputes it through `FUN_004d8fc0` every tick, and the
+per-tile change handler `FUN_004e1dc0` and the level update `FUN_00500220`
+call the same function, so the field is always current. `FUN_004d8fc0`
+switches on `room+0x18 - 3` through the jump table at `0x4d93b0` and stores
+one measure per kind:
+
+| `Rooms.kwd` | room | stored value |
+| --- | --- | --- |
+| 3 | Portal | 0 |
+| 6, 7, 15 | Library, Training Room, Casino | 1 + furniture objects |
+| 10 | Workshop | 1 + furniture objects, and `3 ×` the rejected tiles in `room+0x59` |
+| 12 | Torture Chamber | furniture objects |
+| 11 | Prison | `0xffff` |
+| 14 | Graveyard | tiles where the placement gate returns nonzero |
+| 13, 16 | Temple, Combat Pit | tiles where it returns zero |
+| 4, 5, 8, 9, 17+ | Hatchery, Heart, Wooden Bridge, Guard Room, Stone Bridge, hero gates | the room's tiles (`room+0xa4`) |
+
+A furniture object is an entry in the room's own list at `room+0xe`; entries
+link on at `thing+0x129`, carry their type at `thing+0x12b`, and count when
+that byte is one of the six at the room definition's `+0x431`. The placement
+gate `FUN_0044cc60` explains the counts: it reports a room tile that still
+wants furniture, which is a tile with a room and no thing on it, except that
+Portal, Heart and both bridge kinds never want any, Guard Rooms, Workshops
+and Casinos only want them when `(x + y + room+0x7d) & 1 == 0` (alternate
+tiles), and a Graveyard declines a tile that already holds a type-`'K'`
+thing. Furniture therefore lands one object per qualifying tile — the same
+one-per-tile the level's own lines promise ("Every bookcase in your Library
+will attract another Warlock"; build the Training Room four by four "so that
+there'll be targets").
+
+The five shipped records name rooms 6, 7 and 10 — Library, Training Room and
+Workshop — and compare the sum with one, so they only ask whether the room
+exists: `>= 1` in level 2 and level 3, `< 1` before the tutorial room is
+built. The core counts the room's tiles, which agrees at that boundary, since
+a built Library or Training Room holds a furniture object on every tile. Two
+gaps remain. A single-tile Workshop or Casino on the unfurnished side of the
+parity stores 0 in the original and 1 here, so level 3's `>= 1` Workshop
+check would wait one more tile there. And values above one part company: the
+four object kinds carry the extra `+1`, Workshop and Casino furnish only
+every other tile, the Prison reports `0xffff`, the Graveyard counts the tiles
+the gate still reports as free (the opposite of the Temple's), and the
+Temple, Combat Pit and Graveyard report tile subsets. The core also does not
+build the Heart, bridges or hero gates as rooms, so it reports 0 for their
+kinds where the original would report their tiles. No shipped record reads
+any of those.
 
 ## Recovered: flashing an area for the player
 

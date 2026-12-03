@@ -104,8 +104,23 @@ the recovered structures belong.
   `params[1]` (zero keeps every room) and sums the per-room ushort at
   `room+0x64`. Condition 26 (`Player Room Size`, case `0x1a`) walks the same
   list with the same filter and reads `room+0xa4`, so the two conditions
-  differ only in the field they report. The writer of `room+0x64` is still
-  unfound.
+  differ only in the field they report. `room+0x64` is a furniture count,
+  maintained by `FUN_004d8fc0`, which `Room::Update` (`FUN_004d9550`), the
+  per-tile handler `FUN_004e1dc0` and the level update `FUN_00500220` all
+  call. Its switch on `room+0x18 - 3` (jump table `0x4d93b0`) stores: 0 for
+  the Portal; the room's tiles (`room+0xa4`) for Hatchery, Heart, Wooden
+  Bridge, Guard Room, Stone Bridge and every kind above Combat Pit; one more
+  than the furniture objects in the room's list at `room+0xe` (next at
+  `thing+0x129`, type at `thing+0x12b`, matched against the six bytes at
+  `room_type+0x431`) for Library, Training Room, Workshop and Casino; the
+  objects without the `+1` for the Torture Chamber; `0xffff` for the Prison;
+  and counts of tiles passing `FUN_0044cc60` for the Graveyard (nonzero) and
+  the Temple and Combat Pit (zero). `FUN_0044cc60` is the placement gate: it
+  reports a room tile that still wants furniture, so furniture ends up one
+  object per qualifying tile, with Guard Rooms, Workshops and Casinos using
+  alternate tiles (`(x + y + room+0x7d) & 1 == 0`), the Graveyard skipping a
+  tile that already holds a type-`'K'` thing, and the Portal, Heart and both
+  bridges never wanting any.
 * **The import table** (12 DLLs, 229 imports): `weanetr.dll` (a sealed
   `MLDPlay` DirectPlay wrapper), `KERNEL32`, `USER32`, `ADVAPI32`, `ole32`,
   `DDRAW`, `WINMM`, `QMIXER` (FMOD's mixer), `WSOCK32` (ordinals only),
