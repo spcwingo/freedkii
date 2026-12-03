@@ -420,10 +420,24 @@ level's `startMana` replaces the difficulty default.
 ## Verified: action 6 `Make` opens rooms, action 7 is `Flag`
 
 An earlier note here read action 7 as a room type. It is not: `ACTION_NAMES[7]`
-is `Flag`, and action 7's payload is `[flag id][operator][00 00][value]`. Across
-the campaign the flag ids run 0–17 (one record uses 124) and the operators are
-`0x0A`, `0x0C`, `0x12` and `0x14`; the core treats `0x14` as add and the rest
-as set.
+is `Flag`, and action 7's payload is `[flag id][operator][00 00][value]`.
+
+The operators are the engine's own four: the case at `DKII.exe` 0x50ceb5 tests
+bit 3 of the operator byte for assign, bit 4 for add and otherwise subtracts,
+so `0x0A` subtracts, `0x0C` sets, `0x12` adds and `0x14` doubles (it adds the
+flag to itself). Those are the only four bytes the campaign stores, and an
+earlier note here treated `0x14` as add and everything else as assign — which
+silently turned every subtract and add in the game into an assignment. The
+flags are the 0x80 bytes at `Level+0x2ff0` and work on a byte that wraps;
+level 1 opens with flag 0 minus one. Id `0x80` is not a flag: it is the level
+score at `Level+0x6322` ("LevelScore" in the world dump, with a set marker at
+`+0x6326`), so the core routes it to the campaign score instead.
+
+Condition 1 is `[comparison][flag][1][0][value]`: the id is `params[1]` and the
+value is `params[4..7]`, and bit 0 of `params[2]` (0x10000 of the first word)
+selects between comparing that value and comparing another flag named by
+`params[3]`. The shipped conditions always set the bit, so the core's reading
+matches them.
 
 The action that opens content is `MAKE` (6), with payload
 `[player][kind][id][flag]`. `kind` is 1 room, 2 creature, 3 trap, 4 door or
