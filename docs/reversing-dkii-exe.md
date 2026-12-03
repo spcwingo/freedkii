@@ -98,6 +98,14 @@ the recovered structures belong.
   action point per level state and calls it the objective's — the missing half
   of conditions 62/69. What is still unproven is that those two conditions read
   it: that needs the condition switch itself, not a field name.
+* **Condition 68 `Player Room Furniture`.** `FUN_004bdbb0` case `0x44` walks
+  the local player's room list (`Level+0x36`, each room linking to the next at
+  `room+8`), keeps the rooms whose kind byte at `room+0x18` matches
+  `params[1]` (zero keeps every room) and sums the per-room ushort at
+  `room+0x64`. Condition 26 (`Player Room Size`, case `0x1a`) walks the same
+  list with the same filter and reads `room+0xa4`, so the two conditions
+  differ only in the field they report. The writer of `room+0x64` is still
+  unfound.
 * **The import table** (12 DLLs, 229 imports): `weanetr.dll` (a sealed
   `MLDPlay` DirectPlay wrapper), `KERNEL32`, `USER32`, `ADVAPI32`, `ole32`,
   `DDRAW`, `WINMM`, `QMIXER` (FMOD's mixer), `WSOCK32` (ordinals only),

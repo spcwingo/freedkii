@@ -549,7 +549,7 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 62 `AP Tag Part Of` | 32 | not modelled |
 | 64 `Party Members Incapacitated` | 35 | capture total |
 | 65 `Creature Picked Up` | 1 | modelled |
-| 68 `Player Room Furniture` | 5 | not modelled |
+| 68 `Player Room Furniture` | 5 | room tiles |
 | 69 `AP Tag All Of` | 5 | not modelled |
 | 70 `Possessed Creature Enters` | 6 | not modelled |
 | 71 `Player Slaps` | 2 | modelled |
@@ -570,12 +570,12 @@ Action Point` 209, `Alter Terrain Type` 166 and so on); the core performs
 all of them, including the room case of `Make` and the level-score case of
 `Flag`.
 
-What a 1:1 replacement still has to close: 10, 12, 13, 62, 68, 69, 70 and
-73, the party conditions 44 and 64 (the original counts the party's live
-slots minus survivors, the core counts event totals), the exact timing of
-72, and the per-event identity of the bare hooks. Tagging (62 and 69) is the
-one to chase first: level 1 polls `AP 3 Tag Part Of` to write its "tagged"
-flag, so the original's tag input drives level scripts, not just the editor.
+What a 1:1 replacement still has to close: 10, 12, 13, 62, 69, 70 and 73,
+the party conditions 44 and 64 (the original counts the party's live slots
+minus survivors, the core counts event totals), the exact timing of 72, and
+the per-event identity of the bare hooks. Tagging (62 and 69) is the one to
+chase first: level 1 polls `AP 3 Tag Part Of` to write its "tagged" flag, so
+the original's tag input drives level scripts, not just the editor.
 
 ## Recovered event records
 
@@ -638,6 +638,35 @@ tagging path consumes rather than conditions the walk can poll. The repeats
 model the core already implements was checked against the same code: a node
 with repeats 0 is created disabled, one fires `n` times, 255 is effectively
 forever.
+
+## Verified: room furniture is a room's tiles
+
+Condition 68 (`Player Room Furniture`) is polled by the big evaluator's
+`case 0x44`, and it walks the same list condition 26 (`Player Room Size`)
+does:
+
+```c
+for (room = rooms(Level + 0x36); room; room = rooms(room + 8))
+    if (params[1] == 0 || params[1] == *(char *)(room + 0x18))
+        sum += *(ushort *)(room + 0x64);
+```
+
+Condition 26 takes the maximum of the same rooms' `room+0xa4` with the same
+filter, which pins both the list and the filter: `params[1]` is a `Rooms.kwd`
+record (zero keeps every room), not a player — the player is the level's own,
+whose room list `Level+0x36` is. The five shipped records name rooms 6, 7 and
+10 — Library, Training Room and Workshop — and compare the sum with one, so
+they only ask whether the room exists: `>= 1` in level 2 and level 3, `< 1`
+before the tutorial room is built.
+
+`room+0x64` is a per-room counter that the room machinery fills in; its writer
+has not been found. A DK2 room is furnished as it exists — a bookcase per
+Library tile, a training target per Training Room tile, which is what the
+level's own lines say ("Every bookcase in your Library will attract another
+Warlock"; build the Training Room four by four "so that there'll be targets")
+— so the core counts the room's tiles. That agrees with every shipped record,
+all of which compare against one; a record that compared against a larger
+furniture count would need the writer to settle it.
 
 ## Recovered: flashing an area for the player
 

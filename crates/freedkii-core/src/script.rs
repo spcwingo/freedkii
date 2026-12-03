@@ -814,7 +814,33 @@ impl World {
             // A creature entered an action point.
             50 => self.creatures_in(node.param_u8(1)) as u32,
             // Tagging, grouping and gem counters: not modelled.
-            62 | 67 | 68 => return false,
+            62 | 67 => return false,
+            // The player's room furniture of one kind. The big evaluator
+            // walks the same room list condition 26 reads — the local
+            // player's rooms at `Level+0x36`, each linking to the next at
+            // `room+8` — keeps the rooms whose kind byte at `room+0x18`
+            // matches `params[1]` (zero keeps every room) and sums the
+            // furniture counter at `room+0x64`. Condition 26 reads the same
+            // list's size field at `room+0xa4`, which pins the list and the
+            // filter. A room is furnished as soon as it exists — a bookcase
+            // per Library tile, a target per Training Room tile — so the
+            // room's tiles stand in for the counter, whose writer has not
+            // been found. The five shipped records all compare the sum with
+            // one, where tiles and furniture agree.
+            68 => {
+                let kind = node.param_u8(1);
+                if kind == 0 {
+                    self.grid
+                        .tiles()
+                        .iter()
+                        .filter(|tile| tile.room().is_some())
+                        .count() as u32
+                } else {
+                    RoomKind::from_kwd_index(kind as u32)
+                        .map(|room| self.room_count(room) as u32)
+                        .unwrap_or(0)
+                }
+            }
             // A party member is down: the original counts captured members as
             // incapacitated, the only way this simulation takes one alive.
             64 => self.script_state.party_captures(node.param_u8(1)),
@@ -1644,6 +1670,56 @@ mod tests {
         assert!(world.script_holds(&installed(&world, 3)));
         world.script_state.parties_spawned.push(1);
         assert!(world.script_holds(&installed(&world, 4)));
+    }
+
+    #[test]
+    fn room_furniture_counts_the_players_rooms_of_one_kind() {
+        let mut world = world();
+        let furniture = |comparison: u8, kind: u8, value: u32| {
+            node(
+                1,
+                CONDITION,
+                68,
+                0,
+                [
+                    comparison,
+                    kind,
+                    1,
+                    0,
+                    value as u8,
+                    (value >> 8) as u8,
+                    0,
+                    0,
+                ],
+            )
+        };
+
+        // With no room of that kind, "at least one" fails and "fewer than
+        // one" holds, which is what level 2 tests before the tutorial room
+        // exists.
+        assert!(!world.script_holds(&furniture(5, 6, 1)));
+        assert!(world.script_holds(&furniture(1, 6, 1)));
+
+        world.grid.set(4, 4, crate::Tile::Library);
+        world.grid.set(5, 4, crate::Tile::Library);
+        world.grid.set(6, 4, crate::Tile::TrainingRoom);
+
+        assert!(world.script_holds(&furniture(5, 6, 1)));
+        assert!(world.script_holds(&furniture(3, 6, 2)), "two library tiles");
+        assert!(!world.script_holds(&furniture(3, 6, 1)));
+        assert!(world.script_holds(&furniture(5, 7, 1)));
+        assert!(
+            !world.script_holds(&furniture(5, 7, 2)),
+            "one training tile is not two"
+        );
+        assert!(
+            world.script_holds(&furniture(5, 0, 3)),
+            "kind zero counts every room"
+        );
+        assert!(
+            world.script_holds(&furniture(3, 5, 0)),
+            "a kind with no room in the table counts nothing"
+        );
     }
 
     #[test]
