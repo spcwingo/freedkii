@@ -594,8 +594,25 @@ impl World {
         let op = node.comparison();
         let want = node.value();
         let got = match node.kind {
-            // Flag.
-            1 => self.script_state.flag(node.param_u8(1)),
+            // Flag. Id `0x80` is the level score, not a flag: the base
+            // evaluator calls the level's score getter (`vtable+0x33c`)
+            // instead of reading `Level+0x2ff0`. Bit 0 of byte 2 also
+            // selects the immediate value at `params[4..7]` (set) or another
+            // flag named by `params[3]` (clear).
+            1 => {
+                let id = node.param_u8(1);
+                let got = if id == 0x80 {
+                    self.score
+                } else {
+                    self.script_state.flag(id)
+                };
+                let want = if node.param_u8(2) & 1 == 0 {
+                    self.script_state.flag(node.param_u8(3))
+                } else {
+                    want
+                };
+                return compare(got, op, want);
+            }
             // Timer, in seconds remaining.
             2 => {
                 let id = node.param_u8(1);
@@ -1310,6 +1327,21 @@ mod tests {
         assert_eq!(world.script_state.flag(2), 7);
         assert_eq!(world.script_state.timer(0), 3);
         assert!(world.script_state.fired.contains_key(&1));
+    }
+
+    #[test]
+    fn a_flag_condition_compares_the_level_score_or_another_flag() {
+        let mut world = world();
+        world.score = 100;
+        // `[>=][128][1][0][100]`: id 128 is the level score.
+        assert!(world.script_holds(&node(1, CONDITION, 1, 0, [5, 128, 1, 0, 100, 0, 0, 0])));
+        assert!(!world.script_holds(&node(2, CONDITION, 1, 0, [4, 128, 1, 0, 100, 0, 0, 0])));
+        // `[>][3][2][4][0]`: bit 0 of byte 2 clear compares flag 4.
+        world.script_state.flags[3] = 5;
+        world.script_state.flags[4] = 2;
+        assert!(world.script_holds(&node(3, CONDITION, 1, 0, [4, 3, 2, 4, 0, 0, 0, 0])));
+        world.script_state.flags[4] = 7;
+        assert!(!world.script_holds(&node(4, CONDITION, 1, 0, [4, 3, 2, 4, 0, 0, 0, 0])));
     }
 
     #[test]

@@ -436,8 +436,12 @@ score at `Level+0x6322` ("LevelScore" in the world dump, with a set marker at
 Condition 1 is `[comparison][flag][1][0][value]`: the id is `params[1]` and the
 value is `params[4..7]`, and bit 0 of `params[2]` (0x10000 of the first word)
 selects between comparing that value and comparing another flag named by
-`params[3]`. The shipped conditions always set the bit, so the core's reading
-matches them.
+`params[3]`. One shipped record takes the flag form (`level3`, `flag 3 > flag
+4`), so the core reads it. Id `0x80` is the level score rather than a flag:
+the base evaluator calls the level's score getter (`vtable+0x33c`) and never
+touches `Level+0x2ff0`, and six records in the multiplayer maps compare it
+(`>= 78928`, `>= 80080` and similar). The comparisons are signed 32-bit, so
+the core compares released values with `compare`.
 
 The action that opens content is `MAKE` (6), with payload
 `[player][kind][id][flag]`. `kind` is 1 room, 2 creature, 3 trap, 4 door or
