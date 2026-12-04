@@ -366,9 +366,10 @@ registration block gives special variables their own setter — variable 65 is
 the per-level percentage-grid writer at `0x511960` — while variables 18..50
 share `0x510af0`, which switches on the same id (`-3`, 237 entries at
 `0x511478`) and stores the value into the matching settings word (`0x6dd5d8`,
-`0x6dd614`, ...). Ids outside the table reach `0x51146e` and do nothing, which
-is why `GlobalVariables.kwd` record 65 never changes the grid when no map sets
-it.
+`0x6dd614`, ...). Ids outside the table reach `0x51146e` and do nothing. The
+callback is the variables-file section reader, not a trigger path, so the
+id-65 cells of `GlobalVariables.kwd` and of a level's own `Variables.kld` are
+each applied once as the file is loaded.
 
 So `0x510af0` is not a trigger action dispatcher. The absence of shipped
 actions 20, 21, 30, 31, 35, 38, 42, 43 and 50 from `FUN_0050c980` is not
@@ -1290,18 +1291,16 @@ tag-232 block of 9728 bytes: **608 sixteen-byte cells**, each
 levels 2..10. The three rows the readers care about are:
 
 ```text
-row 1  health     100 at every level
+row 1  health     125 150 175 200 225 250 300 400 600   (levels 2..10)
 row 5  damage     105 110 115 120 130 140 150 180 250   (levels 2..10)
 row 13 experience 130 180 250 350 470 600 720 850 1000  (levels 2..10)
 ```
 
-So levelling **does** change attack damage and the experience needed for the
-next level in the shipped game: a level-10 creature hits for two and a half
-times its table damage, and its last level costs 1000 % of the definition's
-`+0x6b5` instead of 100 %. Maximum health stays at the definition's `+0x692`
-because row 1 is flat, but a level's own `Variables.kld` may override any cell.
-FreeDKII applies all three rows (`LevelCurves`), including to heroes placed at
-a level.
+So levelling **does** change all three stats in the shipped game: a level-10
+creature has six times the hit points and two and a half times the damage of a
+level-1 one, and its last level costs 1000 % of the definition's `+0x6b5`
+instead of 100 %. A level's own `Variables.kld` may override any cell. FreeDKII
+applies all three rows (`LevelCurves`), including to heroes placed at a level.
 
 The grant itself scales the same way: `FUN_004501b0` computes the level's
 threshold as `def + 0x6b5` at level 1 and as `def + 0x6b5 * needed / 100`
@@ -1364,15 +1363,18 @@ uses:
    stepping `0x12` bytes until `0x6dd8eb` - **32 tables of nine words, all
    100** - while writing one more word of 100 to `0x6dd8eb + 2*i`, 32 of them.
 
-The read-only region is therefore `0x6dd6ab..0x6dd92a`, and the property setters
-cannot reach it: the fields they write run `0x6dd5d8..0x6dd6a5` and then resume
-at `0x6dd92f..0x6dda71`, the 646-byte gap covering exactly those tables. Health's
+The region is therefore `0x6dd6ab..0x6dd92a`, and the property setters cannot
+reach it: the fields they write run `0x6dd5d8..0x6dd6a5` and then resume at
+`0x6dd92f..0x6dda71`, the 646-byte gap covering exactly those tables. Health's
 array (`+0xe1` = `0x6dd6b9`) and experience's (`+0x1b9` = `0x6dd791`) are twelve
 tables apart (216 = 12 x 18), consistent with them being two of the 32 nine-word
-tables. Both read 100 at every level, and nothing writes them after
-initialisation; the base pointer itself is written only twice in the whole
-image, to `0x6dd5d8` at startup and to NULL in the shutdown destructor, so the
-tables are never repointed at level data.
+tables. Health is row 1: the variable-65 setter's base, `0x6dd6a7 + 2*(stat +
+9*level)`, puts stat 1 level 2 at `0x6dd6bd`, exactly where the health reader's
+`0x6dd6b9 + 2*2` looks, and the same identity holds at level 10. Every cell
+starts at 100, and the only writer afterwards is that setter, reached from the
+variables loader (`FUN_00515170`); the base pointer itself is written only
+twice in the whole image, to `0x6dd5d8` at startup and to NULL in the shutdown
+destructor.
 
 The 32 tables have the dimensions of the shipped creature-stat table, which
 strengthens that reading without proving it.
@@ -1382,11 +1384,15 @@ strengthens that reading without proving it.
 `GlobalVariables.kwd` record id 65 is a 32-by-9 table of level multipliers: one
 row per creature stat, one column per level 2..10, with level 1 implicitly 100.
 Stat 0 is flat 100 at every level. Stats 1..4 run 125, 150, 175, 200, 225, 250,
-300, 400 and then 600, 500, 500, 600 at level 10; stat 13 reaches 1000; stats 17
-and 18 reach 700; the rest move between 100 and 250. The runtime never reads it:
-the grid the readers use is filled with 100 and only trigger action 65 can
-change a cell (see above), which no shipped map uses. FreeDKII parses the table
-(`VariablesFile::creature_stats`) but does not apply it, matching the executable.
+300, 400 and then 600, 500, 500, 600 at level 10; stat 5 is the damage row
+(105..250), stat 13 the experience row (130..1000), stats 17 and 18 reach 700
+and the rest move between 100 and 250. The runtime **does** read it: the
+variables loader's section callback `FUN_00515170` dispatches every id-65 record
+to `0x511960`, which writes the record's stat, value and level into the settings
+grid (see the tables above), and the health, damage and experience readers then
+multiply their definition values by rows 1, 5 and 13. FreeDKII parses the table
+(`VariablesFile::creature_stats`) and applies those three rows through
+`LevelCurves`, matching the loader.
 
 A keeper spell names its shot in `KeeperSpells.kwd`. The table has thirteen
 records of 406 bytes, and the byte at `+0xF0` is the only column that lines up

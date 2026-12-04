@@ -1559,16 +1559,19 @@ table.
    id at 241 and calls `*(Level + 0x1ed4 + id*16)` for **every** record it
    reads. Shipped `GlobalVariables.kwd` tag 231 names 608 cells of 16 bytes
    (`[id][stat][value][level]`) in its tag-232 block; 288 carry id 65 and give
-   rows 1, 5 and 13 at levels 2..10. Damage rises 105, 110, 115, 120, 130,
-   140, 150, 180, 250 and the threshold 130, 180, 250, 350, 470, 600, 720,
-   850, 1000; health stays 100. FreeDKII applies all three rows (`LevelCurves`),
-   carried in the world and in each creature, and in the text save.
+   rows 1, 5 and 13 at levels 2..10. Health rises 125, 150, 175, 200, 225, 250,
+   300, 400, 600, damage 105, 110, 115, 120, 130, 140, 150, 180, 250 and the
+   threshold 130, 180, 250, 350, 470, 600, 720, 850, 1000. FreeDKII applies all
+   three rows (`LevelCurves`), carried in the world and in each creature, and in
+   the text save.
 10. Which creature stat is which. The file's `stat` field is the grid row:
    1 health (`+0xe1`, `0x407bb5`), 5 damage (`+0x129`, `FUN_00483bc0`) and 13
-   experience (`+0x1b9`, `FUN_004501b0`). Shipped row 1 is 100 at every level,
-   so maximum health stays at `def + 0x692`; row 5 and row 13 grow as above.
-   Level 1 is special-cased to the definition's own value by each reader, so
-   the port treats level 1 as 100 % regardless of the cell. A level's own
+   experience (`+0x1b9`, `FUN_004501b0`). The setter's base `0x6dd6a7 +
+   2*(stat + 9*level)` and the readers' `+0xe1`, `+0x129`, `+0x1b9` plus
+   `2*level` address the same words, so the row mapping is arithmetic, not
+   inferred. All three rows grow as above. Level 1 is special-cased to the
+   definition's own value by each reader, so the port treats level 1 as 100 %
+   regardless of the cell. A level's own
    `Variables.kld` may override cells, and `VariablesFile::over` already merges
    those rows over the globals before the world is built.
 11. How creature-event conditions are raised. Neither level evaluator claims

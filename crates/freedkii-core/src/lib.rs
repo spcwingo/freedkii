@@ -138,10 +138,10 @@ pub const XP_PER_LEVEL: u32 = 3000;
 /// row 13 (`+0x1b9`, `FUN_004501b0`). Level 1 is special-cased by each reader
 /// to the definition's own value, so only 2..=10 ever consult a cell.
 ///
-/// The shipped rows are not flat: health stays at 100 (so maximum hit points
-/// do not move), while damage rises 105, 110, 115, 120, 130, 140, 150, 180,
-/// 250 and the experience threshold rises 130, 180, 250, 350, 470, 600, 720,
-/// 850, 1000 for levels 2..=10.
+/// The shipped rows are not flat: for levels 2..=10 health rises 125, 150, 175,
+/// 200, 225, 250, 300, 400, 600, damage rises 105, 110, 115, 120, 130, 140,
+/// 150, 180, 250 and the experience threshold rises 130, 180, 250, 350, 470,
+/// 600, 720, 850, 1000.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LevelCurves {
     health: [u16; MAX_LEVEL as usize + 1],
@@ -1283,8 +1283,9 @@ impl Creature {
     /// Level 1 is the definition's health (`def + 0x692`, e.g. `0x407b9c`);
     /// every higher level multiplies it by the percentage at
     /// `settings + 0xe1 + 2 * level` and divides by 100 (`0x407bb5`). The
-    /// shipped row 1 of `GlobalVariables.kwd` is 100 at every level, so
-    /// maximum hit points do not move, but a level file may override a cell.
+    /// shipped row 1 of `GlobalVariables.kwd` climbs from 125 % at level 2 to
+    /// 600 % at level 10, so a creature's maximum hit points grow with it;
+    /// a level file may override any cell.
     pub fn max_hp_at(&self, level: u32) -> i32 {
         (self.kind.base_hp() * self.curves.health_percent(level) as i32 / 100).max(1)
     }
@@ -3431,6 +3432,9 @@ impl World {
         let mut creature = Creature::new(id, kind, at);
         creature.curves = self.curves;
         creature.xp = self.curves.total_xp_for(level.max(1) as u32);
+        // The original raises the creature level by level and each level-up
+        // heals the increase, so an authored level arrives at full health.
+        creature.hp = creature.max_hp();
         self.creatures.push(creature);
         self.script_state.creatures_created = self.script_state.creatures_created.saturating_add(1);
         id
@@ -8159,6 +8163,12 @@ mod tests {
         {
             assert!(curves.set(13, offset as i32 + 2, value));
         }
+        for (offset, value) in [125, 150, 175, 200, 225, 250, 300, 400, 600]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(curves.set(1, offset as i32 + 2, value));
+        }
         let mut world = open_world();
         world.curves = curves;
         world.spawn_creature(CreatureKind::Troll, world.heart_at);
@@ -8177,9 +8187,10 @@ mod tests {
         );
         assert_eq!(
             world.creatures[index].max_hp(),
-            base_hp,
-            "shipped health row 1 is 100 at every level"
+            base_hp * 150 / 100,
+            "level 3 reads health row 1's 150 %"
         );
+        assert_eq!(curves.health_percent(10), 600);
         // 3000, then 3900 and 5400: the shipped experience row.
         assert_eq!(curves.total_xp_for(4), 12_300);
         assert_eq!(curves.xp_to_next_level(2), 3900);
@@ -8891,12 +8902,14 @@ mod tests {
     #[test]
     fn a_level_up_keeps_the_health_fraction() {
         let mut troll = Creature::new(1, CreatureKind::Troll, (2, 2));
+        // The shipped health row gives level 2 125 % of the definition's.
+        assert!(troll.curves.set(1, 2, 125));
         troll.hp = troll.max_hp() / 2;
         let before = troll.max_hp();
         let ratio = ((troll.hp as i64) << 12) / before as i64;
         assert_eq!(troll.add_xp(XP_PER_LEVEL), 1);
         assert_eq!(troll.level(), 2);
-        assert_eq!(troll.max_hp(), before, "health is flat across levels");
+        assert_eq!(troll.max_hp(), before * 125 / 100);
         assert_eq!(troll.hp, ((ratio * troll.max_hp() as i64) >> 12) as i32);
     }
 
