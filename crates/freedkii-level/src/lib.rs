@@ -904,11 +904,31 @@ impl LoadedLevel {
         None
     }
 
+    /// The level's per-level percentage curves, from `GlobalVariables.kwd`
+    /// (variable id 65) overlaid with the level's own `Variables.kld`.
+    pub fn level_curves(&self) -> freedkii_core::LevelCurves {
+        let mut curves = freedkii_core::LevelCurves::default();
+        if let Some(variables) = &self.variables {
+            for stat in &variables.creature_stats {
+                curves.set(stat.stat, stat.level, stat.value);
+            }
+        }
+        curves
+    }
+
     /// Read, decode and turn this level into a world.
     pub fn to_world(&self, level: u32, seed: u64, difficulty: Difficulty) -> Result<World, String> {
         let (grid, heart, gate) = self.map.layout()?;
-        let mut world =
-            World::from_scenario(level, seed, difficulty, grid, heart, gate, self.scenario());
+        let mut world = World::from_scenario_curves(
+            level,
+            seed,
+            difficulty,
+            grid,
+            heart,
+            gate,
+            self.scenario(),
+            self.level_curves(),
+        );
         if let Some(variables) = &self.variables {
             // The original's ceiling and pay cycle, not FreeDKII's guess.
             let mana_max = variables

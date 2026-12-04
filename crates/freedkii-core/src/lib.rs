@@ -114,20 +114,129 @@ pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
 /// the port keeps the training-room rule. The companion penalty variable
 /// (id 132, `0x6dd98c`) is 0 in the same table.
 pub const XP_PER_TRAINING_TICK: u32 = 8;
-/// Experience needed per level.
+/// Base experience needed per level.
 ///
 /// Every one of the 44 shipped `Creatures.kwd` rows carries 3000 at `0x0F00`,
 /// the settings filler copies it to `0x12f0` (`0x55f45b`) and the copier
 /// `FUN_0048a150` lands it in the definition's `+0x6b5` (`0x48b593`), which is
-/// the threshold `0x4501b0` compares against. The per-level multiplier at
-/// `+0x1b9` lives in the same 0x6dd5d8 block as health's `+0xe1` and is
-/// initialised to 100 by `0x4fe54f`; no writer of a real curve was found, so
-/// 3000 per level is the evidenced value — and if that table does carry a
-/// curve, the experience threshold and the health cap move together. The
-/// *sources* are settled: only the work-room handlers of the action table pay
-/// (see [`XP_PER_TRAINING_TICK`]), so damaging or killing never levels a
-/// creature here either.
+/// the threshold `0x4501b0` compares against. The row-13 percentage in
+/// [`LevelCurves`] multiplies it (130 % at level 2 up to 1000 % at level 10),
+/// so "per level" here is the base, not the final cost. The *sources* are
+/// settled: only the work-room handlers of the action table pay (see
+/// [`XP_PER_TRAINING_TICK`]), so damaging or killing never levels a creature
+/// here either.
 pub const XP_PER_LEVEL: u32 = 3000;
+
+/// The shipped per-level percentage curves.
+///
+/// `GlobalVariables.kwd` carries them as variable id 65 records
+/// `[stat][value][level]` (288 of them, levels 2..=10), and the level's own
+/// `Variables.kld` may override single cells. The executable writes them
+/// through `0x511972` into the settings grid at `0x6dd6a7 + 2*(stat + 9*level)`
+/// and reads three rows back: health at row 1 (`settings + 0xe1`, `0x407bb5`),
+/// damage at row 5 (`+0x129`, `FUN_00483bc0`) and the experience threshold at
+/// row 13 (`+0x1b9`, `FUN_004501b0`). Level 1 is special-cased by each reader
+/// to the definition's own value, so only 2..=10 ever consult a cell.
+///
+/// The shipped rows are not flat: health stays at 100 (so maximum hit points
+/// do not move), while damage rises 105, 110, 115, 120, 130, 140, 150, 180,
+/// 250 and the experience threshold rises 130, 180, 250, 350, 470, 600, 720,
+/// 850, 1000 for levels 2..=10.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LevelCurves {
+    health: [u16; MAX_LEVEL as usize + 1],
+    damage: [u16; MAX_LEVEL as usize + 1],
+    experience: [u16; MAX_LEVEL as usize + 1],
+}
+
+impl Default for LevelCurves {
+    fn default() -> LevelCurves {
+        LevelCurves {
+            health: [100; MAX_LEVEL as usize + 1],
+            damage: [100; MAX_LEVEL as usize + 1],
+            experience: [100; MAX_LEVEL as usize + 1],
+        }
+    }
+}
+
+impl LevelCurves {
+    /// Apply one `GlobalVariables.kwd`/`Variables.kld` creature-stat row.
+    ///
+    /// Returns false for a stat this port does not read (the grid has 32 rows;
+    /// only health, damage and experience matter) or a level outside 1..=10.
+    pub fn set(&mut self, stat: i32, level: i32, value: i32) -> bool {
+        if !(1..=MAX_LEVEL as i32).contains(&level) {
+            return false;
+        }
+        let slot = level as usize;
+        let value = value.clamp(0, u16::MAX as i32) as u16;
+        let row = match stat {
+            1 => &mut self.health,
+            5 => &mut self.damage,
+            13 => &mut self.experience,
+            _ => return false,
+        };
+        row[slot] = value;
+        true
+    }
+
+    /// Health percentage at `level` (row 1).
+    pub fn health_percent(&self, level: u32) -> u32 {
+        u32::from(self.health[level.min(MAX_LEVEL) as usize])
+    }
+
+    /// Damage percentage at `level` (row 5).
+    pub fn damage_percent(&self, level: u32) -> u32 {
+        u32::from(self.damage[level.min(MAX_LEVEL) as usize])
+    }
+
+    /// Experience-threshold percentage that applies at `level` (row 13).
+    pub fn experience_percent(&self, level: u32) -> u32 {
+        u32::from(self.experience[level.min(MAX_LEVEL) as usize])
+    }
+
+    /// Experience needed to leave `level`, given the creature's definition
+    /// threshold in [`XP_PER_LEVEL`].
+    pub fn xp_to_next_level(&self, level: u32) -> u32 {
+        (XP_PER_LEVEL * self.experience_percent(level) / 100).max(1)
+    }
+
+    /// Total experience for a creature that is exactly `level`.
+    pub fn total_xp_for(&self, level: u32) -> u32 {
+        let level = level.clamp(1, MAX_LEVEL);
+        (1..level).map(|l| self.xp_to_next_level(l)).sum()
+    }
+
+    /// The 30 percentages in save order: health, damage and experience for
+    /// levels 1..=10.
+    pub fn save_words(&self) -> String {
+        let mut out = String::new();
+        for row in [&self.health, &self.damage, &self.experience] {
+            for level in 1..=MAX_LEVEL as usize {
+                out.push_str(&format!(" {}", row[level]));
+            }
+        }
+        out
+    }
+
+    /// Read [`LevelCurves::save_words`] back.
+    pub fn set_save_words(&mut self, words: &[u16]) -> bool {
+        let width = MAX_LEVEL as usize;
+        if words.len() < 3 * width {
+            return false;
+        }
+        for (row, slot) in [&mut self.health, &mut self.damage, &mut self.experience]
+            .into_iter()
+            .enumerate()
+        {
+            for level in 1..=width {
+                slot[level] = words[row * width + level - 1];
+            }
+        }
+        true
+    }
+}
+
 /// Imps the free-imp rule keeps in the dungeon, from the shipped `MINIMUM_IMP_THRESHOLD`.
 pub const MINIMUM_IMPS: u32 = 4;
 /// Ticks between free imps while the dungeon is short of workers, from the
@@ -1113,6 +1222,8 @@ pub struct Creature {
     pub hp: i32,
     /// Experience; level is derived from it.
     pub xp: u32,
+    /// The level's percentage curves, copied at spawn.
+    pub curves: LevelCurves,
     /// Heroes this creature has killed.
     pub kills: u32,
     /// Ticks until the next attack.
@@ -1155,7 +1266,11 @@ impl Creature {
     /// Ten is the original's ceiling too: the level-up method at `0x483630`
     /// compares the level byte with 10 and returns without touching it.
     pub fn level(&self) -> u32 {
-        1 + (self.xp / XP_PER_LEVEL).min(MAX_LEVEL - 1)
+        let mut level = 1;
+        while level < MAX_LEVEL && self.xp >= self.curves.total_xp_for(level + 1) {
+            level += 1;
+        }
+        level
     }
 
     /// Maximum hit points at the current level.
@@ -1167,14 +1282,11 @@ impl Creature {
     ///
     /// Level 1 is the definition's health (`def + 0x692`, e.g. `0x407b9c`);
     /// every higher level multiplies it by the percentage at
-    /// `settings + 0xe1 + 2 * level` and divides by 100 (`0x407bb5`). That row
-    /// is one of the 32 nine-word tables the settings block initialises to 100
-    /// (`0x4fe566`), and the grid's only writer is trigger action 65
-    /// (`0x511972`, descriptor id `0x41` at `0x697964`) - which no shipped
-    /// `Triggers.kld` uses. So shipped creatures have the same maximum hit
-    /// points at every level.
-    pub fn max_hp_at(&self, _level: u32) -> i32 {
-        self.kind.base_hp()
+    /// `settings + 0xe1 + 2 * level` and divides by 100 (`0x407bb5`). The
+    /// shipped row 1 of `GlobalVariables.kwd` is 100 at every level, so
+    /// maximum hit points do not move, but a level file may override a cell.
+    pub fn max_hp_at(&self, level: u32) -> i32 {
+        (self.kind.base_hp() * self.curves.health_percent(level) as i32 / 100).max(1)
     }
 
     /// Add experience, the way `0x4501b0` does.
@@ -1196,7 +1308,7 @@ impl Creature {
             return 0;
         }
         let level = (before + 1).min(MAX_LEVEL);
-        self.xp = (level - 1) * XP_PER_LEVEL;
+        self.xp = self.curves.total_xp_for(level);
         let old_max = self.max_hp_at(before);
         if old_max > 0 && self.hp > 0 {
             let ratio = ((self.hp as i64) << 12) / old_max as i64;
@@ -1207,14 +1319,13 @@ impl Creature {
 
     /// Damage per attack.
     ///
-    /// `FUN_00483bc0` scales the definition's `+0x69a` by a per-level
-    /// percentage read from `settings + 0x129 + 2 * level`, and the only code
-    /// that writes that table fills every entry with 100 (`0x4fe566`, the
-    /// settings reset). No other writer exists in the image, so a creature
-    /// deals its table damage at every level; levelling buys hit points, not
-    /// attack power.
+    /// `FUN_00483bc0` scales the definition's `+0x69a` by the percentage at
+    /// `settings + 0x129 + 2 * level`. Shipped row 5 of `GlobalVariables.kwd`
+    /// climbs from 100 at level 1 to 105, 110, 115, 120, 130, 140, 150, 180 and
+    /// 250, so a level-10 creature hits for two and a half times its table
+    /// damage.
     pub fn damage(&self) -> i32 {
-        self.kind.base_damage()
+        (self.kind.base_damage() * self.curves.damage_percent(self.level()) as i32 / 100).max(1)
     }
 
     /// Call a creature new: level 1, full health.
@@ -1225,6 +1336,7 @@ impl Creature {
             at,
             hp: kind.base_hp(),
             xp: 0,
+            curves: LevelCurves::default(),
             kills: 0,
             cooldown: 0,
             move_cooldown: 0,
@@ -2699,6 +2811,8 @@ pub struct World {
     pub heart_at: (i32, i32),
     /// Where heroes arrive.
     pub gate_at: (i32, i32),
+    /// The level's per-level percentage curves.
+    pub curves: LevelCurves,
     /// Waves released so far.
     pub waves_spawned: u32,
     /// Waves this level sends in total.
@@ -2955,6 +3069,29 @@ impl World {
         gate_at: (i32, i32),
         scenario: Scenario,
     ) -> World {
+        World::from_scenario_curves(
+            level,
+            seed,
+            difficulty,
+            grid,
+            heart_at,
+            gate_at,
+            scenario,
+            LevelCurves::default(),
+        )
+    }
+
+    /// Build the world with the level's own [`LevelCurves`].
+    pub fn from_scenario_curves(
+        level: u32,
+        seed: u64,
+        difficulty: Difficulty,
+        grid: Grid,
+        heart_at: (i32, i32),
+        gate_at: (i32, i32),
+        scenario: Scenario,
+        curves: LevelCurves,
+    ) -> World {
         let level = level.min(CAMPAIGN_LEVELS - 1);
         let mut rng = Rng(seed
             .wrapping_mul(0x9E37_79B9_7F4A_7C15)
@@ -3007,6 +3144,7 @@ impl World {
             prisoners: Vec::new(),
             heart_at,
             gate_at,
+            curves,
             waves_spawned: 0,
             waves_total: (5 + level).min(10),
             log: Vec::new(),
@@ -3028,7 +3166,8 @@ impl World {
             world.next_id += 1;
             let at = world.free_spot(placed.at);
             let mut creature = Creature::new(id, placed.kind, at);
-            creature.xp = placed.level.saturating_sub(1).min(MAX_LEVEL - 1) * XP_PER_LEVEL;
+            creature.curves = curves;
+            creature.xp = curves.total_xp_for(placed.level.min(MAX_LEVEL));
             let max = creature.max_hp();
             creature.hp = (max * placed.health_percent.min(100) as i32 / 100).clamp(1, max);
             world.creatures.push(creature);
@@ -3038,12 +3177,17 @@ impl World {
             let id = world.next_id;
             world.next_id += 1;
             let at = world.free_spot(placed.at);
-            // Neither health nor damage depends on level: both percentage
-            // tables (`settings + 0xe1` and `+0x129`) are initialised to 100
-            // and their only writer is trigger action 65, unused by shipped
-            // maps.
-            let max_hp = (placed.kind.base_hp() * difficulty.hero_hp_percent() / 100).max(1);
-            let damage = (placed.kind.damage() * difficulty.hero_damage_percent() / 100).max(1);
+            // Heroes read the same two rows as Keeper creatures, at the level
+            // their scenario gives them.
+            let level = placed.level.min(MAX_LEVEL);
+            let max_hp = (placed.kind.base_hp() * curves.health_percent(level) as i32 / 100
+                * difficulty.hero_hp_percent()
+                / 100)
+                .max(1);
+            let damage = (placed.kind.damage() * curves.damage_percent(level) as i32 / 100
+                * difficulty.hero_damage_percent()
+                / 100)
+                .max(1);
             let hp = (max_hp * placed.health_percent.min(100) as i32 / 100).clamp(1, max_hp);
             world.heroes.push(Hero {
                 id,
@@ -3285,7 +3429,8 @@ impl World {
         self.next_id += 1;
         let at = self.free_spot(at);
         let mut creature = Creature::new(id, kind, at);
-        creature.xp = (level.max(1) as u32 - 1).min(MAX_LEVEL - 1) * XP_PER_LEVEL;
+        creature.curves = self.curves;
+        creature.xp = self.curves.total_xp_for(level.max(1) as u32);
         self.creatures.push(creature);
         self.script_state.creatures_created = self.script_state.creatures_created.saturating_add(1);
         id
@@ -6006,7 +6151,8 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 27\n");
+        out.push_str("freedkii-save 28\n");
+        out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
         if let Some(code) = &self.level_code {
@@ -6333,6 +6479,7 @@ impl World {
                 | "freedkii-save 25"
                 | "freedkii-save 26"
                 | "freedkii-save 27"
+                | "freedkii-save 28"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -6354,6 +6501,7 @@ impl World {
         let mut score = 0u32;
         let mut seed = 1u64;
         let mut tick = 0u64;
+        let mut curves = LevelCurves::default();
         let mut gold = STARTING_GOLD;
         let mut gold_mined = 0u32;
         let mut mana = STARTING_MANA;
@@ -6829,6 +6977,7 @@ impl World {
                         purse,
                         sacrificing,
                         frozen,
+                        curves: LevelCurves::default(),
                     });
                 }
                 "hero" => {
@@ -6948,6 +7097,18 @@ impl World {
                     let progress = take_num(&mut parts, key)? as u8;
                     prisoners.push(Prisoner { kind, at, progress });
                 }
+                "curves" => {
+                    let mut words = Vec::new();
+                    while let Some(word) = parts.next() {
+                        words.push(
+                            word.parse::<u16>()
+                                .map_err(|_| "curves: bad number".to_string())?,
+                        );
+                    }
+                    if !curves.set_save_words(&words) {
+                        return Err("curves: wrong number of values".to_string());
+                    }
+                }
                 "goldpile" => {
                     let at = (
                         take_num(&mut parts, key)? as i32,
@@ -7008,7 +7169,7 @@ impl World {
                 }
             }
         }
-        let world = World {
+        let mut world = World {
             level,
             level_code,
             map_part,
@@ -7070,6 +7231,7 @@ impl World {
             prisoners,
             heart_at,
             gate_at,
+            curves,
             waves_spawned,
             waves_total,
             log: vec!["Game resumed.".to_string()],
@@ -7086,6 +7248,10 @@ impl World {
             next_id,
             rng: Rng(rng_state),
         };
+        let curves = world.curves;
+        for creature in &mut world.creatures {
+            creature.curves = curves;
+        }
         Ok(world)
     }
 }
@@ -7977,23 +8143,47 @@ mod tests {
     }
 
     #[test]
-    fn levelling_changes_neither_damage_nor_health() {
+    fn the_shipped_curves_drive_level_stats() {
+        // The shipped cells: damage row 5 and experience row 13 climb, health
+        // row 1 stays flat.
+        let mut curves = LevelCurves::default();
+        for (offset, value) in [105, 110, 115, 120, 130, 140, 150, 180, 250]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(curves.set(5, offset as i32 + 2, value));
+        }
+        for (offset, value) in [130, 180, 250, 350, 470, 600, 720, 850, 1000]
+            .into_iter()
+            .enumerate()
+        {
+            assert!(curves.set(13, offset as i32 + 2, value));
+        }
         let mut world = open_world();
+        world.curves = curves;
         world.spawn_creature(CreatureKind::Troll, world.heart_at);
         let index = world.creatures.len() - 1;
-        let damage = world.creatures[index].damage();
-        world.creatures[index].xp = XP_PER_LEVEL * 2;
+        let base_damage = CreatureKind::Troll.base_damage();
+        let base_hp = CreatureKind::Troll.base_hp();
+        assert_eq!(world.creatures[index].level(), 1);
+        assert_eq!(world.creatures[index].damage(), base_damage);
+
+        world.creatures[index].xp = curves.total_xp_for(3);
         assert_eq!(world.creatures[index].level(), 3);
         assert_eq!(
             world.creatures[index].damage(),
-            damage,
-            "the level damage percentage is initialised to 100 and never changed"
+            base_damage * 110 / 100,
+            "level 3 reads damage row 5's 110 %"
         );
         assert_eq!(
             world.creatures[index].max_hp(),
-            CreatureKind::Troll.base_hp(),
-            "the level health percentage is initialised to 100 and never changed"
+            base_hp,
+            "shipped health row 1 is 100 at every level"
         );
+        // 3000, then 3900 and 5400: the shipped experience row.
+        assert_eq!(curves.total_xp_for(4), 12_300);
+        assert_eq!(curves.xp_to_next_level(2), 3900);
+        assert_eq!(curves.xp_to_next_level(10), 30_000);
     }
 
     #[test]
@@ -8914,7 +9104,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 27", "freedkii-save 17", 1);
+            .replacen("freedkii-save 28", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();

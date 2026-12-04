@@ -1547,25 +1547,30 @@ table.
    not in the shipped data; the port keeps its training-room (plus uncapped
    combat-pit) rule until a source names the flagged rooms, rather than guessing
    that every work room pays.
-9. Whether the per-level tables carry a real curve. Settled: they do not.
-   Health reads `word[DAT_006cf048 + 0xe1 + level*2]`, damage `+0x129` and
-   experience `+0x1b9` out of the same 0x6dd5d8 block. The initialiser's layout
-   is exact: 298 dwords zeroed, then 32 nine-word tables at `0x6dd6ab` (stride
-   `0x12`) and 32 single words after them, all filled with 100, and the block's
-   base pointer is written only once, to `0x6dd5d8`. The grid's only writer is
-   trigger action 65 (`0x511972`, descriptor `0x697960`, id `0x41`), which sets
-   one cell from three action parameters; no shipped `Triggers.kld` uses it (the
-   largest action id in the campaign is 51), and `GlobalVariables.kwd` record 65
-   reaches no setter (id 65 maps to the `0x51146e` default in the `0x511478`
-   jump table). The shipped game therefore has flat damage, flat maximum health
-   and a flat 3000 experience threshold; FreeDKII matches, and the record-65
-   table is parsed but deliberately unapplied.
-10. Which creature stat health is. The health reader indexes the grid at
-   `+0xe1` (`0x6dd6b9`), row 1 of the 32-table block, and `GlobalVariables.kwd`
-   record 65's stat 1 is one of the growing rows (125 % at level 2). Nothing
-   copies that record into the grid and no shipped map uses action 65, so the
-   row stays 100 and the shipped game has flat health. FreeDKII applies none of
-   these stats, matching the executable.
+9. Whether the per-level tables carry a real curve. Settled: they do, and the
+   loader applies them. Health reads `word[DAT_006cf048 + 0xe1 + level*2]`,
+   damage `+0x129` and experience `+0x1b9` out of the same 0x6dd5d8 block, rows
+   1, 5 and 13 of the grid at `+0xcf` (`0x6dd6a7`, indexed `stat + 9*level`).
+   The initialiser fills every cell with 100 (`0x4fe566`), but the grid's only
+   writer is the handler for **global variable 65**, `0x511960`, which stores
+   `record[+0x18]` at `[0x6dd6a7 + 2*(record[+0x14] + 9*record[+0x1c])]`. It is
+   reached through `FUN_00515170`, the variables-file record callback installed
+   at `0x511ea7` (parse driven by `0x562ca0`): that callback bounds the record
+   id at 241 and calls `*(Level + 0x1ed4 + id*16)` for **every** record it
+   reads. Shipped `GlobalVariables.kwd` tag 231 names 608 cells of 16 bytes
+   (`[id][stat][value][level]`) in its tag-232 block; 288 carry id 65 and give
+   rows 1, 5 and 13 at levels 2..10. Damage rises 105, 110, 115, 120, 130,
+   140, 150, 180, 250 and the threshold 130, 180, 250, 350, 470, 600, 720,
+   850, 1000; health stays 100. FreeDKII applies all three rows (`LevelCurves`),
+   carried in the world and in each creature, and in the text save.
+10. Which creature stat is which. The file's `stat` field is the grid row:
+   1 health (`+0xe1`, `0x407bb5`), 5 damage (`+0x129`, `FUN_00483bc0`) and 13
+   experience (`+0x1b9`, `FUN_004501b0`). Shipped row 1 is 100 at every level,
+   so maximum health stays at `def + 0x692`; row 5 and row 13 grow as above.
+   Level 1 is special-cased to the definition's own value by each reader, so
+   the port treats level 1 as 100 % regardless of the cell. A level's own
+   `Variables.kld` may override cells, and `VariablesFile::over` already merges
+   those rows over the globals before the world is built.
 11. How creature-event conditions are raised. Neither level evaluator claims
     kinds 3..16: `FUN_00491c50` returns 0 for them and `FUN_004bdbb0` starts at
     19, so they are not polled like the counted conditions. The port models

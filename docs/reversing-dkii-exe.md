@@ -1256,36 +1256,52 @@ needed   = word[settings + 0x1b9 + 2 * level]     FUN_004501b0
 ```
 
 `DAT_006cf048` is a pointer to the block at `0x6dd5d8`; the only other write to
-it is a teardown that stores 0 (`0x4fedfa`). All three are nine-entry per-level
-arrays — level 1 is special-cased in each reader (health uses `def + 0x692` at
+it is a teardown that stores 0 (`0x4fedfa`). All three are nine-word per-level
+rows — level 1 is special-cased in each reader (health uses `def + 0x692` at
 `0x407b9c`, damage and experience divide by 100) — and `settings + 0xe1`,
-`+0x129` and `+0x1b9` are rows 1, 5 and 13 of the nine-word grid the block
-starts at `+0xCF` (`0x6dd6a7`).
+`+0x129` and `+0x1b9` are rows 1, 5 and 13 of the grid the block starts at
+`+0xCF` (`0x6dd6a7`, indexed as `row + 9*level`).
 
 Every entry of that grid is **100** after the settings object is constructed:
 `0x4fe566` walks 32 rows of 18 bytes writing `0x00640064` dwords and a trailing
 100. The grid has exactly one writer in the image, `0x511972`:
 
 ```text
-mov word [6dd6a7 + 2*(action[+0x1c] + 9*action[+0x14])], action[+0x18]
+mov word [6dd6a7 + 2*(record[+0x14] + 9*record[+0x1c])], record[+0x18]
+mov eax, 1 / ret 4
 ```
 
-That is trigger action **65**: its descriptor lives at `0x697960`, with id
-`0x41` at `0x697964` and handler `0x511960`, installed by the action-table
-initialiser at `0x50f16a`. It sets one grid cell from three action parameters,
-so a map *could* override a curve. The shipped campaign does not: across the 56
-`Triggers.kld` files under `Data/editor/maps` the largest action id used is 51,
-and none contains action 65. `GlobalVariables.kwd` record 65 is a 32-by-9 table
-of the same shape, but nothing applies it either — the variable-setter jump
-table at `0x511478` has no entry for id 65 (it points at the `0x51146e`
-default), and no other instruction stores into the table region.
+That is the handler for **global variable 65**, whose descriptor lives at
+`0x697960` (id `0x41` at `0x697964`, installed by the initialiser at
+`0x50f087`), and it reads the record it is handed: `+0x14` is the stat, `+0x18`
+the percentage and `+0x1c` the creature level. `FUN_00515170` is the loader
+callback that feeds it: it reads a record id at `+0x10`, bounds it at 241
+(`0xf1`), and calls `*(Level + 0x1ed4 + id*16)` with the record pointer. That
+callback is installed in the variables-file section table at `0x511ea7` and the
+parse itself is driven by `0x562ca0` at `0x511f3f`, so **every id-65 record in
+a loaded variables file is applied to the grid**. It is not a trigger action:
+no trigger path reaches `0x511960`, and the campaign's largest action id is 51.
 
-So, as shipped, levelling changes neither attack damage, nor maximum hit
-points, nor the experience needed for the next level: a creature deals its
-definition's `+0x69a` and has `def + 0x692` hit points at every level, and every
-level costs `def + 0x6b5` = 3000. `Creature::damage`, `Creature::max_hp_at` and
-the experience threshold in the port are all flat accordingly, including for
-heroes placed at a level.
+The shipped `Data/editor/GlobalVariables.kwd` is therefore not empty of
+curves. Its tag-231 record opens
+`[608][1][0][0][0x07cf0000][0x018e0608][0x011a2b0a]` and is followed by a
+tag-232 block of 9728 bytes: **608 sixteen-byte cells**, each
+`[id][stat][value][level]`. 288 of them carry id 65, covering rows 0..31 at
+levels 2..10. The three rows the readers care about are:
+
+```text
+row 1  health     100 at every level
+row 5  damage     105 110 115 120 130 140 150 180 250   (levels 2..10)
+row 13 experience 130 180 250 350 470 600 720 850 1000  (levels 2..10)
+```
+
+So levelling **does** change attack damage and the experience needed for the
+next level in the shipped game: a level-10 creature hits for two and a half
+times its table damage, and its last level costs 1000 % of the definition's
+`+0x6b5` instead of 100 %. Maximum health stays at the definition's `+0x692`
+because row 1 is flat, but a level's own `Variables.kld` may override any cell.
+FreeDKII applies all three rows (`LevelCurves`), including to heroes placed at
+a level.
 
 The grant itself scales the same way: `FUN_004501b0` computes the level's
 threshold as `def + 0x6b5` at level 1 and as `def + 0x6b5 * needed / 100`
