@@ -8283,6 +8283,34 @@ mod tests {
     }
 
     #[test]
+    fn a_format_28_save_loads_with_the_research_default() {
+        let mut world = open_world();
+        assert!(world.curves.set(1, 2, 125));
+        assert!(world.curves.set(17, 10, 700));
+        let text = world.save_text();
+        let mut legacy = String::new();
+        for line in text.lines() {
+            if let Some(words) = line.strip_prefix("curves") {
+                let words: Vec<&str> = words.split_whitespace().collect();
+                assert_eq!(words.len(), 40, "four rows of ten levels");
+                legacy.push_str("curves");
+                for word in &words[..30] {
+                    legacy.push(' ');
+                    legacy.push_str(word);
+                }
+                legacy.push('\n');
+            } else {
+                legacy.push_str(line);
+                legacy.push('\n');
+            }
+        }
+        let legacy = legacy.replacen("freedkii-save 29", "freedkii-save 28", 1);
+        let loaded = World::load_text(&legacy).unwrap();
+        assert_eq!(loaded.curves.health_percent(2), 125);
+        assert_eq!(loaded.curves.research_percent(10), 100, "old saves default");
+    }
+
+    #[test]
     fn saves_keep_the_retail_map_identity() {
         let mut world = World::start_with(1, 0, Difficulty::Normal);
         world.level_code = Some("11c".to_string());

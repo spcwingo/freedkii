@@ -1694,6 +1694,11 @@ The id table, as decompiled:
 | 10 | `+0x6a2` | 0x16 | `+0x5b8` | | |
 | | | 0x17 | `+0x68e` | | |
 
+One of the ids is also traced back to a shipped record field: id `0x13`
+(`+0x6bf`) is filled from `Creatures.kwd` `+0xF22` through settings `+0x1312`
+(`0x55f61c`..`0x55f629`, then `0x48b678`..`0x48b67f`), and the shipped values
+are 200 for most creatures, 500/5000 for the Dark Angel and 0 for the undead.
+
 Ids `0x15`, `0x16` and `0x17` divide the value by `game+0x40` (the level
 cadence, 4 in every shipped level) before storing, so they are
 per-tick rates rather than totals. `0x11` lands on `+0x6bb`, the research
