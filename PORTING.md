@@ -327,9 +327,14 @@ level-down `0x4834b0` recomputes its ratio against the old maximum, cancels, and
 leaves health where it was. Experience follows `0x4501b0`: the counter at
 `+0x3fe` levels the creature **once** when it reaches the definition's `+0x6b5`
 threshold (scaled by a second table at block `+0x1b9`) and is then zeroed, so
-surplus is discarded and a big grant is never worth two levels; the port keeps a
-flat 50-experience threshold in place of `+0x6b5` but reproduces the one-shot
-rule and the zeroing,
+surplus is discarded and a big grant is never worth two levels. The threshold is
+shipped data, not a stand-in: every `Creatures.kwd` row carries 3000 at `0x0F00`,
+which the copier `FUN_0048a150` lands in `+0x6b5`, and the level multiplier at
+block `+0x1b9` is 100, so it is 3000 at every level — the port uses that value.
+The *grants* are the remaining gap: the original's only positive source is the
+settings word `DAT_006dd9e4._2_2_` per tick, and damaging or killing never adds
+experience at all, while the port still hands out its own amounts on damage and
+per kill because the settings block is unread,
 and every hit that reaches one — a hero's blow, a sentry
 bolt, a trap's blast, a magic door's fireball, hunger and a slap — now goes
 through it, as the exe's 72 call sites funnel into the one function. What the
@@ -1492,6 +1497,16 @@ table.
    unrecovered.
 7. Whether the original used Miles Sound System for `.sdt` playback; the
    install ships `SFMAN32.DLL`, `QMIXER.DLL` and `dplayerx.dll`.
+8. How much experience the original grants, and when. The threshold is settled
+   (3000 per level, `Creatures.kwd` row word `0x0F00` through the copier
+   `FUN_0048a150`), but the *amounts* come from the runtime settings block, whose
+   fields start as zeros in `.data`: the only positive source is
+   `DAT_006dd9e4._2_2_` per tick granted by `0x48eb10`, and the only other
+   caller of the experience function passes a negative `-DAT_006dd98c` as a
+   penalty. Damaging and killing add nothing, which contradicts the port's own
+   damage- and kill-based grants. `GlobalVariables.kwd` is the likely table —
+   it is not a fixed-stride file, so it needs a format of its own before those
+   values can be read and the port's grants replaced.
 
 ## Milestones
 

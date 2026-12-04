@@ -94,7 +94,16 @@ pub const TICKS_PER_SECOND: u32 = 12;
 /// Highest creature level.
 pub const MAX_LEVEL: u32 = 10;
 /// Experience needed per level.
-pub const XP_PER_LEVEL: u32 = 50;
+///
+/// Every one of the 44 shipped `Creatures.kwd` rows carries 3000 at `0x0F00`,
+/// the settings filler copies it to `0x12f0` (`0x55f45b`) and the copier
+/// `FUN_0048a150` lands it in the definition's `+0x6b5` (`0x48b593`), which is
+/// the threshold `0x4501b0` compares against. The level table at block
+/// `+0x1b9` is 100 at every level, so the threshold never varies: 3000 per
+/// level, for every creature, at every level. FreeDKII's own experience
+/// *grants* are still placeholders (the original's come from the runtime
+/// settings block), so see `docs/reversing-dkii-exe.md` before changing them.
+pub const XP_PER_LEVEL: u32 = 3000;
 /// Imps the free-imp rule keeps in the dungeon, from the shipped `MINIMUM_IMP_THRESHOLD`.
 pub const MINIMUM_IMPS: u32 = 4;
 /// Ticks between free imps while the dungeon is short of workers, from the
