@@ -1201,10 +1201,16 @@ impl Creature {
         level - before
     }
 
-    /// Damage per attack at the current level.
+    /// Damage per attack.
+    ///
+    /// `FUN_00483bc0` scales the definition's `+0x69a` by a per-level
+    /// percentage read from `settings + 0x129 + 2 * level`, and the only code
+    /// that writes that table fills every entry with 100 (`0x4fe566`, the
+    /// settings reset). No other writer exists in the image, so a creature
+    /// deals its table damage at every level; levelling buys hit points, not
+    /// attack power.
     pub fn damage(&self) -> i32 {
-        let bonus = (self.level() - 1) as i32;
-        self.kind.base_damage() * (10 + bonus * 2) / 10
+        self.kind.base_damage()
     }
 
     /// Call a creature new: level 1, full health.
@@ -3032,9 +3038,10 @@ impl World {
             let max_hp = (placed.kind.base_hp() * level_bonus / 100 * difficulty.hero_hp_percent()
                 / 100)
                 .max(1);
-            let damage =
-                (placed.kind.damage() * level_bonus / 100 * difficulty.hero_damage_percent() / 100)
-                    .max(1);
+            // Level buys hit points, not attack power: the level damage
+            // percentage (`FUN_00483bc0`, settings `+0x129`) is initialised to
+            // 100 and never written.
+            let damage = (placed.kind.damage() * difficulty.hero_damage_percent() / 100).max(1);
             let hp = (max_hp * placed.health_percent.min(100) as i32 / 100).clamp(1, max_hp);
             world.heroes.push(Hero {
                 id,
@@ -7975,7 +7982,11 @@ mod tests {
         let before = world.creatures[index].damage();
         world.creatures[index].xp = XP_PER_LEVEL * 2;
         assert_eq!(world.creatures[index].level(), 3);
-        assert!(world.creatures[index].damage() > before);
+        assert_eq!(
+            world.creatures[index].damage(),
+            before,
+            "the level damage percentage is initialised to 100 and never changed"
+        );
         assert!(world.creatures[index].max_hp() > CreatureKind::Troll.base_hp());
     }
 

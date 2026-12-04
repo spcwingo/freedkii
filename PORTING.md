@@ -322,7 +322,11 @@ by the freeze trap instead of the old reuse of `stun`), a creature already at
 zero takes nothing, the result is clamped at zero so overkill is not carried,
 and the positive cap is the one gap left: the exe multiplies the definition's
 health by a level table that initialises to 100 for every level, while
-`Creature::max_hp` still grows 12.5% per level as a stand-in, while the level-up
+`Creature::max_hp` still grows 12.5% per level as a stand-in. Damage is settled
+the other way: `FUN_00483bc0` scales `def+0x69a` by `settings+0x129+2*level`, and
+that table is 100 at every level in the shipped code, so `Creature::damage` is
+now flat - a level buys hit points, not attack power, including for heroes placed
+at a level, whose `level_bonus` now applies to health only. The level-up
 now keeps the health fraction the way `0x483630` does — `Creature::add_xp` takes
 `floor(hp * 4096 / max_hp_at(level))` and repays it against the new level's
 maximum, truncating again — and demotion needs nothing, because the exe's own
@@ -1552,9 +1556,12 @@ table.
    `0x6dd5d8`. The property setters jump the whole table region
    (`0x6dd6ab..0x6dd92a`), so nothing writes a real curve into it. Taken at face
    value every creature has the same maximum hit points at level 10 as at level
-   1. FreeDKII grows health 12.5 % per level and holds experience flat, which
-   cannot both follow the original's table. One runtime read of the block after
-   loading a level would settle it.
+   1. Damage and experience are now settled from the same block: their rows
+   (5 and 13) are 100, and nothing writes a curve into them, so the port deals
+   flat damage and charges 3000 experience per level. Health is the only place
+   that still disagrees with a flat table — FreeDKII grows it 12.5 % per level
+   as a stand-in. One runtime read of the block after loading a level would
+   settle it.
 10. Which creature stat health is. `GlobalVariables.kwd` record 65 is a shipped
    32-by-9 table of level multipliers (levels 2..10). Its stat 0 is flat 100
    while stats 1..4 climb to 500-600 %, so the table's `+0xe1` array is flat

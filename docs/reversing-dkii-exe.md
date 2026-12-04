@@ -1177,6 +1177,47 @@ cycle**, not one per tick: the AI has to re-establish the action before the
 creature is paid again. Any fixed tick interval is therefore a stand-in for how
 often the original re-issues the action, not for the grant itself.
 
+#### The two per-level percentage tables
+
+Both the damage a creature deals and the experience it needs read a per-level
+percentage, and both percentages come from the same settings block:
+
+```text
+settings = DAT_006cf048            (set once, to 0x6dd5d8, at 0x4fe595)
+damage%  = word[settings + 0x129 + 2 * level]     FUN_00483bc0
+needed   = word[settings + 0x1b9 + 2 * level]     FUN_004501b0
+```
+
+`DAT_006cf048` is a pointer to the block at `0x6dd5d8`; the only other write to
+it is a teardown that stores 0 (`0x4fedfa`). Both arrays are nine-entry
+per-level tables — level 1 is special-cased in each reader, which divides by
+100 — and `settings + 0x129` is row 5 and `settings + 0x1b9` row 13 of the
+nine-word grid the block starts at `+0xCF` (`0x6dd6a7`), the same grid the
+editor's property handler writes with `word[grid + 2*(col + 9*row)]`
+(`0x511960`).
+
+Every entry of that grid is **100** after the settings object is constructed:
+`0x4fe566` walks 32 rows of 18 bytes writing `0x00640064` dwords and a trailing
+100, and no other instruction in the image stores into the block's table region
+with a computed index. So, as shipped, levelling changes neither attack damage
+nor the experience needed for the next level: a creature deals its definition's
+`+0x69a` at every level, and every level costs `def + 0x6b5` = 3000.
+
+The real curves, if any, would have to be loaded from the 32-by-9 multiplier
+table in `GlobalVariables.kwd` (record 65) — the port has not found the writer
+that would copy it into the block, so it holds the shipped 100 % behaviour
+rather than guessing a curve. `Creature::damage` therefore no longer grows with
+level, and heroes placed at a level get their hit points scaled but not their
+damage.
+
+The grant itself scales the same way: `FUN_004501b0` computes the level's
+threshold as `def + 0x6b5` at level 1 and as `def + 0x6b5 * needed / 100`
+otherwise, adds the amount, calls the level-up at `0x483630` when the total
+reaches it, and then stores **0** back into `+0x3fe` — surplus is discarded and
+one call can only ever gain one level. It also returns immediately, adding
+nothing, when the creature's `+0x3e5` flag word has bit 15 set and its level has
+reached the settings byte at `0x6dd9fc + 2`.
+
 **Where the flag values are, and where they are not.** `Rooms.kwd` ships 23 rows
 of 1055 bytes. Row offset `0x378` carries the cost word the port already uses
 (200 Treasury, 500 Training Room, 3000 Temple ...), so the record area is the

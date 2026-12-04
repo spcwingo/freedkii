@@ -1665,10 +1665,9 @@ impl World {
                 * self.difficulty.hero_hp_percent()
                 / 100)
                 .max(1);
-            let damage = (member.kind.damage() * level_bonus / 100
-                * self.difficulty.hero_damage_percent()
-                / 100)
-                .max(1);
+            // A level multiplies hit points only; the game's per-level damage
+            // percentage is initialised to 100 (`FUN_00483bc0`).
+            let damage = (member.kind.damage() * self.difficulty.hero_damage_percent() / 100).max(1);
             let hp = (max_hp * member.health_percent.min(100) as i32 / 100).clamp(1, max_hp);
             self.heroes.push(Hero {
                 id,
