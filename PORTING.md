@@ -291,17 +291,21 @@ probably strength.
 
 The port's spell damage now comes from the shipped tables. `KeeperSpells.kwd`
 byte `+0xF0` names the shot each keeper spell casts (Thunderbolt 21, Tremor 24,
-Inferno 15, OneShotReaper 46), and the cast writes the spell's own power, the
-dword at `+0xD0`, into the shot's `Data1` — so the number that reaches
-`FUN_004a33f0` and is subtracted through `FUN_004a98b0` is the spell's, not the
-shot table's. `FUN_004a98b0` scales it by a factor over 128 — armour halves
-it, freeze raises it, being possessed halves it. So Thunderbolt, Tremor, Inferno
-and OneShotReaper use 150, 5, 100 and 99 instead of the older manual 40/25/65
-and 110. `Heal`'s 16000 is the proof: the impact applies it as `-16000`, a
-heal, while its `Modify Health` shot says 0 in the shot table. The shot table's
-own `+0x98` column still holds the damage a shot spawned without a keeper spell
-applies (Fireball 50, Arrow 100). The two words at `+0xac`/`+0xae` are a
-different thing entirely and nothing reads them at runtime.
+Inferno 15, OneShotReaper 46), and the cast writes the spell's own amount into
+the shot's `Data1` — so the number that reaches `FUN_004a33f0` and is
+subtracted through `FUN_004a98b0` is the spell's, not the shot table's. The
+table carries two pairs: `+0xD0` for a bare cast and `+0x114` when the click
+names a creature. Thunderbolt is therefore 200 against a target (150 bare),
+while Tremor and Inferno land on the floor and keep 5 and 100. OneShotReaper's
+targeted pair is 0 because the original never offers the row, so the port keeps
+its own 99. `Heal` uses the targeted 25000 and refuses while every creature is
+already full — `FUN_004b2a40`'s guard for a health-modifying shot. The impact
+always passes `-Data1`, so a heal does not travel through it; the port heals
+the whole dungeon rather than one target, its own simplification. The shot
+table's own `+0x98` column still holds the damage a shot spawned without a
+keeper spell applies (Fireball 50, Arrow 100). The two words at
+`+0xac`/`+0xae` are a different thing entirely and nothing reads them at
+runtime.
 
 The creature health entrance is ported too. `Creature::take_damage` is
 `FUN_004a98b0` for a creature: the amount is scaled by 128/128 and by 160/128

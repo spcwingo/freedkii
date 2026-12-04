@@ -179,9 +179,11 @@ fn the_cast_uses_the_spells_own_damage() {
     };
     let spells = Table::parse(&spells).unwrap();
 
-    // `CastSpell` writes `+0xD0` into the shot's Data1, and Heal's 16000 is
-    // only meaningful as a heal (`-Data1`), so this is the column the impact
-    // applies. The `+0x114` column is the targeted pair (Thunderbolt 200).
+    // `CastSpell` writes the chosen pair into the shot's Data1: `+0xD0` for a
+    // bare cast and `+0x114` when a creature is picked (Thunderbolt 200 against
+    // 150). Heal's 16000/25000 is a positive health-modifying amount, refused
+    // by the cast while the target is already at its level-scaled health;
+    // `FUN_004a33f0` only ever passes `-Data1`, so the heal lands elsewhere.
     let expected = [
         ("Thunderbolt", 150, 200),
         ("Tremor", 5, 7),

@@ -553,12 +553,13 @@ FIFO at `+0x58` (head, `0xff` when empty), `+0x59`, `+0x5a`, with effect
 counters at `+0x5b`–`+0x5d`; `FUN_004e6020` gives the slotted creatures job
 `0x6b`. `PORTING.md` lists the sixteen recipes and which ones FreeDKII plays.
 
-## Lead: the numeric block in `KeeperSpells.kwd`
+## Recovered: the two amount pairs in `KeeperSpells.kwd`
 
-Each 406-byte record has a run of numbers between `+0xD0` and `+0x118` that
-no code in FreeDKII reads yet. The values are too tidy to be padding and look
-like two tiers of one effect, `(kind, amount)` at `+0xD0`/`+0xD4` and again at
-`+0x114`/`+0x118`:
+Each 406-byte record has a run of numbers between `+0xD0` and `+0x118`. They
+are two `(kind, amount)` pairs, `+0xD0`/`+0xD4` and again at `+0x114`/`+0x118`;
+`FUN_004ec8b0` copies both into the runtime spell at `+0x43`/`+0x47` and
+`+0x4C`/`+0x50`, and `FUN_004b2a40` picks the second pair when the cast names
+a target:
 
 | record | `+0xD0` | `+0xD4` | `+0x114` | `+0x118` |
 | --- | --- | --- | --- | --- |
@@ -575,12 +576,12 @@ like two tiers of one effect, `(kind, amount)` at `+0xD0`/`+0xD4` and again at
 
 The `+0xDC` word (4, 8, 16, 20 or 0 per row) may be an effect code, and
 `+0x11C` is the shop price already pinned by `freedkii-kwd`'s `spell_costs`.
-This is a lead, not a finding: nothing establishes which of these the cast
-handler reads, and the core's `Create Gold` conjures a 300-gold pile, its own
-number. The next probe is the cast path that spends `+0x11C`, since the effect
-read should sit beside it; the stride is not a code immediate (no `imul` by
-0x196 in `.text`), so find it through the loader's stride or the table's base
-rather than by scanning for 406.
+The cast's choice between the pairs is now pinned (the shot section below has
+the disassembly); what the *second* word of each pair means is not — Create
+Gold's 1000/2000 and Tremor's 3/3 are the only hints, and the core's `Create
+Gold` conjures a 300-gold pile, its own number. The stride is not a code
+immediate (no `imul` by 0x196 in `.text`), so find it through the loader's
+stride or the table's base rather than by scanning for 406.
 
 ## Open: the `Special [ ... ]` objects' effects
 
@@ -934,17 +935,27 @@ records of 406 bytes, and the byte at `+0xF0` is the only column that lines up
 with `Shots.kwd`'s 1-based ids: Thunderbolt 21, Tremor 24, Inferno 15,
 OneShotReaper 46, each the shot of that name.
 
-The keeper spell's own power is the dword at `+0xD0`, and the cast **overrides
-the shot's damage with it**. `CPlayer::CastSpell` (`FUN_004b2a40`) reads the
-spell's `+0xD0` and writes it into the new shot's `Data1` (`+0x13c`), so what
-`FUN_004a33f0` subtracts is the spell's number, not the shot table's:
-Thunderbolt 150, Tremor 5, Inferno 100, Turncoat 25, Chicken 60, OneShotReaper
-99. `Heal` proves it: its only amount anywhere is `+0xD0` = 16000, which the
-impact applies as `-16000` — a heal, not damage — while its shot (`Modify
-Health`) says 0 in the shot table. The `+0x114` column is the same pair again
-(Thunderbolt 200, Inferno 125, Heal 25000), selected in place of `+0xD0` when
-the spell targets a creature, and like `+0x114` it is copied to the runtime
-spell's `+0x4C`/`+0x43` by `FUN_004ec8b0`.
+The keeper spell's own amounts are the pairs at `+0xD0`/`+0xD4` and
+`+0x114`/`+0x118`, and the cast **overrides the shot's damage with one of
+them**. `CPlayer::CastSpell` (`FUN_004b2a40`) asks `FUN_004b1b00` whether the
+click named a thing: with none it reads the runtime spell's `+0x42`/`+0x43`
+(record `+0xD0`), and with a target it reads `+0x4B`/`+0x4C` (record
+`+0x114`). It writes the shot id (`+0x42` or `+0x4B`) as the shot's type and
+the amount into both `Data1` (`+0x13c`) and `Data2` (`+0x140`), so what
+`FUN_004a33f0` subtracts is the spell's number, not the shot table's.
+Thunderbolt is therefore 200 thrown at a creature and 150 on a bare cast;
+Tremor and Inferno are cast on the floor and use 5 and 100.
+
+`FUN_004a33f0` only ever calls `FUN_004a98b0(-amount, ...)`, so a positive
+amount cannot heal through the damage path. The cast refuses instead: when
+the shot's category byte (`+0x6C`; record `+0xC6`, 3 for `Modify Health`) is 3
+and the amount is positive, `FUN_004b2a40` computes the target's level-scaled
+health and returns without casting while the target is already at it. That is
+`Heal`'s "nothing to mend" guard. Its amount is the same pair — 16000 on a
+bare cast, 25000 at a creature — and the `Modify Health` shot's own effect
+path, not the impact, is where that number is added; that handler is not yet
+located. `OneShotReaper`'s targeted pair is 0 because the row is unfinished
+and the original never offers the spell.
 
 ## Verified: the creature's runtime fields, from its own dump
 

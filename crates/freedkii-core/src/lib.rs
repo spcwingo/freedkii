@@ -1789,9 +1789,9 @@ impl Spell {
         match self {
             Spell::SightOfEvil => "scout the next wave",
             Spell::CallToArms => "pull every creature to the heart",
-            Spell::Thunderbolt => "150 damage to the nearest hero",
+            Spell::Thunderbolt => "200 damage to the nearest hero",
             Spell::OneShotReaper => "99 damage to the nearest hero",
-            Spell::Heal => "restore 40% of every creature's health",
+            Spell::Heal => "restore every creature's health",
             Spell::Tremor => "5 damage to every hero",
             Spell::Chicken => "turn the nearest hero into a chicken",
             Spell::CreateGold => "conjure a 300-gold pile",
@@ -4409,11 +4409,14 @@ impl World {
                     return Err("there is no hero to strike".to_string());
                 };
                 self.mana -= spell.cost();
-                // The cast writes its own amount into the shot's Data1: the
-                // keeper spell's dword at +0xd0 (Thunderbolt 150, OneShotReaper
-                // 99) overrides the shot table's +0x98, and `FUN_004a33f0`
-                // subtracts exactly that.
-                let damage = if spell == Spell::Thunderbolt { 150 } else { 99 };
+                // `FUN_004b2a40` picks the runtime spell's pair by whether a
+                // thing was clicked: +0x4B/+0x4C (record +0x114) with a target,
+                // +0x42/+0x43 (record +0xD0) without. Thunderbolt is 200 against
+                // a creature, 150 on a bare cast, and this path always names
+                // one. OneShotReaper's targeted column is 0 because its row is
+                // unfinished and the original never offers it, so the port
+                // keeps its own untargeted 99 rather than a spell that misses.
+                let damage = if spell == Spell::Thunderbolt { 200 } else { 99 };
                 self.heroes[index].hp -= damage;
                 self.log(format!(
                     "{} hits a {} for {damage}.",
@@ -4422,11 +4425,22 @@ impl World {
                 ));
             }
             Spell::Heal => {
+                // A positive health-modifying cast is refused while the target
+                // already sits at its level-scaled health (`FUN_004b2a40`), so
+                // a Heal with nothing to mend spends no mana. FreeDKII heals
+                // the whole dungeon rather than one target; the shipped 25000
+                // (the `+0x114` column) fills any creature.
+                if self
+                    .creatures
+                    .iter()
+                    .all(|creature| creature.hp >= creature.max_hp())
+                {
+                    return Err("every creature is already at full health".to_string());
+                }
                 self.mana -= spell.cost();
                 for creature in &mut self.creatures {
                     let max = creature.max_hp();
-                    let amount = (max * 4 / 10).max(1);
-                    creature.hp = (creature.hp + amount).min(max);
+                    creature.hp = (creature.hp + 25_000).min(max);
                 }
                 self.log("Your creatures are healed.");
             }
@@ -8489,6 +8503,57 @@ mod tests {
         troll.hp = 0;
         assert_eq!(troll.take_damage(40), 0);
         assert_eq!(troll.hp, 0);
+    }
+
+    #[test]
+    fn the_thunderbolt_uses_the_targeted_power() {
+        let mut world = open_world();
+        world.mana = 100_000;
+        world.research = 100;
+        world.set_available_spells(&[Spell::Thunderbolt, Spell::Heal]);
+        world.creatures.clear();
+        world.heroes.clear();
+        world.heroes.push(Hero {
+            id: 40,
+            kind: HeroKind::Guard,
+            at: world.heart_at,
+            hp: 1000,
+            max_hp: 1000,
+            boss: false,
+            damage: 5,
+            bounty: 10,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        world.cast(Spell::Thunderbolt).unwrap();
+        assert_eq!(
+            world.heroes[0].hp, 800,
+            "a targeted cast reads the spell's +0x114 pair, not +0xD0"
+        );
+    }
+
+    #[test]
+    fn a_heal_needs_a_wounded_creature() {
+        let mut world = open_world();
+        world.mana = 100_000;
+        world.research = 100;
+        world.set_available_spells(&[Spell::Heal]);
+        world.creatures.clear();
+        let mut troll = Creature::new(1, CreatureKind::Troll, (20, 11));
+        troll.hp = 10;
+        world.creatures.push(troll);
+
+        world.cast(Spell::Heal).unwrap();
+        assert_eq!(world.creatures[0].hp, world.creatures[0].max_hp());
+
+        let mana = world.mana;
+        let error = world.cast(Spell::Heal).unwrap_err();
+        assert!(error.contains("full health"), "{error}");
+        assert_eq!(world.mana, mana, "a refused cast spends nothing");
     }
 
     #[test]
