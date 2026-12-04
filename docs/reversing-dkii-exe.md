@@ -225,6 +225,25 @@ the recovered structures belong.
   `0x48c8de` and a copy at `0x51354f`) reads a data record, so a shipped
   default, if one exists, arrives by a path not yet found and the value stays
   open.
+
+  The copier's caller at `0x512ea0` shows the shape of the settings: it walks
+  the 0x897-byte keeper states from `this+0x15c4` (count at `+0x15c8`, current
+  at `+0x15cc`) and calls `FUN_0048a150(settings, this, callback)` with the
+  same settings block for each, so one level-wide block drives every keeper and
+  the per-keeper difference is only the percentage the library tick applies.
+  The constructor at `0x489eb5..0x489f00` stores one register into every rate
+  field (`+0x6b5` through `+0x6cb`) after zeroing it, so a level that sets no
+  rate leaves zero there. `FUN_004b9080` banks rather than adds a constant: it
+  only adds on frames where `FUN_0050b3c0()` is an exact multiple of
+  `DAT_006dd618`, adds a percentage while `room+0x20d` is set and another while
+  `FUN_004e6ee0(*(room+0x28))` returns nonzero, keeps the fraction in
+  `room+0x20f`, and completes a step when `FUN_004fbae0(progress, room+0x213)`
+  passes, incrementing the level's count at `+0x17b`.
+
+  Two candidate containers for the block are ruled out: a `map.kld` head (its
+  bytes at those offsets are tile data, with constant `0x01010002` words where
+  the flags would be) and a per-level `.kwd` head (Alcatraz through Caverns
+  are zero at `+0x124`).
 * **The import table** (12 DLLs, 229 imports): `weanetr.dll` (a sealed
   `MLDPlay` DirectPlay wrapper), `KERNEL32`, `USER32`, `ADVAPI32`, `ole32`,
   `DDRAW`, `WINMM`, `QMIXER` (FMOD's mixer), `WSOCK32` (ordinals only),

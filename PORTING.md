@@ -748,6 +748,20 @@ override it with the `Set Room Attribute` action (`0x511a30`, setter
 so FreeDKII banks one point per library per second and keeps the shipped
 requirement and order.
 
+Banking is more than an accumulator: `FUN_004b9080` only adds on the frames
+where the game clock (`FUN_0050b3c0`) is an exact multiple of the pacing
+divisor `DAT_006dd618`, adds one percentage bonus while `room+0x20d` is set
+and another while `FUN_004e6ee0(*room+0x28)` holds, keeps the fraction in
+`room+0x20f`, and completes a step when `FUN_004fbae0(progress, room+0x213)`
+passes, which increments the level's completed count at `+0x17b` and picks
+the next target. The level's settings are a single 0x1939-byte block applied
+to every keeper: the loop at `0x512ea0` walks the 0x897-byte keeper states at
+`this+0x15c4` (count `+0x15c8`) and calls `FUN_0048a150` with that same block
+each time, so the rate is one level-wide setting scaled per keeper. That
+block is neither a `map.kld` head (those bytes there are tile data) nor a
+per-level `.kwd` head (Alcatraz's is zero at `+0x124`), so the shipped value
+stays open.
+
 On the shipped campaign the queue is mostly spells: level 1's rows hide all
 twelve, level 2 leaves Thunderbolt, level 7 Sight of Evil and Call to Arms,
 level 10 Tremor, level 13 Turncoat, level 16 One Shot Reaper and level 18
