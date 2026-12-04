@@ -8200,6 +8200,26 @@ mod tests {
     }
 
     #[test]
+    fn saves_keep_the_level_curves() {
+        let mut world = open_world();
+        assert!(world.curves.set(5, 10, 250));
+        assert!(world.curves.set(1, 2, 125));
+        world.spawn_creature(CreatureKind::Troll, world.heart_at);
+        let damage = world.creatures.last().expect("a creature").damage();
+        let max_hp = world.creatures.last().expect("a creature").max_hp();
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.curves, world.curves);
+        assert_eq!(
+            loaded.creatures.last().expect("a creature").damage(),
+            damage
+        );
+        assert_eq!(
+            loaded.creatures.last().expect("a creature").max_hp(),
+            max_hp
+        );
+    }
+
+    #[test]
     fn saves_keep_the_retail_map_identity() {
         let mut world = World::start_with(1, 0, Difficulty::Normal);
         world.level_code = Some("11c".to_string());

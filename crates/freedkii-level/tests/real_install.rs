@@ -21,6 +21,29 @@ fn maps_dir() -> Option<PathBuf> {
     }
 }
 
+/// `GlobalVariables.kwd`'s id-65 cells are real curves, and the loader must
+/// hand them to the world (and to every creature it places).
+#[test]
+fn shipped_level_curves_drive_the_world() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let loaded = load(&dir, 0).expect("level 1");
+    let curves = loaded.level_curves();
+    assert_eq!(curves.health_percent(10), 600, "health row 1 at level 10");
+    assert_eq!(curves.damage_percent(10), 250, "damage row 5 at level 10");
+    assert_eq!(curves.experience_percent(2), 130, "experience row 13");
+    assert_eq!(curves.xp_to_next_level(2), 3900);
+    let world = loaded
+        .to_world(0, 1, Difficulty::Normal)
+        .expect("build the world");
+    assert_eq!(world.curves, curves);
+    for creature in &world.creatures {
+        assert_eq!(creature.curves, curves, "placed creatures carry the curves");
+    }
+}
+
 #[test]
 fn every_shipped_terrain_map_parses() {
     let Some(dir) = maps_dir() else {
