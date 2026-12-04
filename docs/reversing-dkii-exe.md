@@ -350,6 +350,12 @@ Three of the base cases settle shipped behaviour:
   starts the byte at 7 (`mov cl,[esi+0x6321]; or cl,7; mov [esi+0x6321],cl`
   at 0x4fe7cf), so all three toggles are on by default. The core keeps the
   same byte in `ScriptState::toggles`.
+* **Type 2** (`Create Portal Gem`) is a thing creator too, at 0x50c9e4-ish in
+  the same switch: the record is `[object type][player][0][0][x u16][y u16]`,
+  it converts the tile to a centre with `+0x800`, resolves it through
+  `FUN_0047e1a0`/`FUN_0044d110`, and calls
+  `FUN_004ae5f0(type, player record, tile, …)`. All five shipped records place
+  `Objects.kwd` 28 (Portal Gem) for the Good Player.
 * **Type 1** (`Create Creature`) is the case at 0x50c9c0: the record is
   `[Creatures.kwd id][player][level][flags][x u16][y u16]`. It looks the
   player's record up at `Level + (params[1] - 1) * 0x1029` and passes that

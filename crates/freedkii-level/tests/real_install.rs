@@ -6,7 +6,7 @@
 use freedkii_core::{
     CreatureKind, Difficulty, DoorKind, ResearchStep, ResearchTarget, RoomKind, Spell, Tile, World,
 };
-use freedkii_level::{load, LevelMap};
+use freedkii_level::{load, LevelMap, TriggersFile};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
@@ -963,4 +963,80 @@ fn the_temple_ships_the_realms_sacrifice_recipes() {
         .sacrifices
         .iter()
         .any(|recipe| recipe.reward == 2 && recipe.is_playable()));
+}
+
+#[test]
+fn the_campaign_uses_exactly_these_action_kinds() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let mut used: std::collections::BTreeMap<u8, usize> = std::collections::BTreeMap::new();
+    let mut files = 0;
+    for entry in std::fs::read_dir(&dir)
+        .expect("read maps directory")
+        .flatten()
+    {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.to_ascii_lowercase().ends_with("triggers.kld") {
+            continue;
+        }
+        let bytes = std::fs::read(entry.path()).expect("read triggers");
+        let triggers = TriggersFile::parse(&bytes).unwrap_or_else(|e| panic!("{name}: {e}"));
+        for node in triggers.nodes.values() {
+            if node.is_action() {
+                *used.entry(node.kind).or_insert(0) += 1;
+            }
+        }
+        files += 1;
+    }
+    assert_eq!(files, 56, "every shipped map has a trigger file");
+
+    // 38 kinds, in id order. The other thirteen of the table's 51 never
+    // appear. `Create Portal Gem` is one of the eleven whose state the core
+    // does not model; see `PORTING.md`.
+    let kinds: Vec<u8> = used.keys().copied().collect();
+    assert_eq!(
+        kinds,
+        vec![
+            1, 2, 4, 6, 7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 20, 21, 22, 23, 24, 26, 27, 28, 30,
+            31, 32, 33, 34, 35, 37, 38, 42, 43, 44, 45, 47, 49, 50, 51
+        ]
+    );
+    assert_eq!(
+        used.values().sum::<usize>(),
+        5025,
+        "the campaign's action records"
+    );
+
+    // The five `Create Portal Gem` records all place a Portal Gem (Objects.kwd
+    // record 28) for the Good Player, so they are map furniture, not the
+    // Keeper's campaign gem.
+    let portal_gem = |bytes: &[u8]| {
+        let triggers = TriggersFile::parse(bytes).expect("parse triggers");
+        triggers
+            .nodes
+            .values()
+            .filter(|node| node.is_action() && node.kind == 2)
+            .map(|node| (node.param_u8(0), node.param_u8(1)))
+            .collect::<Vec<_>>()
+    };
+    let mut records = Vec::new();
+    for map in [
+        "Level15aTriggers.kld",
+        "Level19Triggers.kld",
+        "Level20Triggers.kld",
+        "level18Triggers.kld",
+    ] {
+        let bytes = std::fs::read(dir.join(map)).expect("read triggers");
+        records.extend(portal_gem(&bytes));
+    }
+    assert_eq!(records.len(), 5);
+    assert!(
+        records
+            .iter()
+            .all(|&(kind, player)| kind == 28 && player == 1),
+        "{records:?}"
+    );
 }
