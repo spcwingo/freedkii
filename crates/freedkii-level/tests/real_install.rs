@@ -852,6 +852,14 @@ fn availability_rows_open_the_menu_each_level_teaches() {
         vec![CreatureKind::Goblin],
         "level 1 brings only Goblins"
     );
+    // Its base rows mark every trap, door and spell researchable and its own
+    // rows hide them, so the workshop and the spell book start empty.
+    assert!(first.available_traps.is_empty(), "level 1 offers no traps");
+    assert!(first.available_doors.is_empty(), "level 1 offers no doors");
+    assert!(
+        first.available_spells.is_empty(),
+        "level 1 offers no spells"
+    );
 
     // Level 2 adds the Training Room and keeps the base Lair, while its own
     // row still hides the Treasury.
@@ -867,4 +875,12 @@ fn availability_rows_open_the_menu_each_level_teaches() {
     assert!(eighth.available_rooms.contains(&RoomKind::TortureChamber));
     assert!(eighth.available_rooms.contains(&RoomKind::Treasury));
     assert!(eighth.available_creatures.contains(&CreatureKind::Mistress));
+    assert!(
+        !eighth.available_traps.is_empty(),
+        "level 8 opens some of its traps"
+    );
+    assert!(
+        !eighth.available_spells.is_empty(),
+        "level 8 opens some of its spells"
+    );
 }

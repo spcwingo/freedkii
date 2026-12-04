@@ -1350,6 +1350,29 @@ impl Game {
         }
     }
 
+    /// Whether the realm offers the palette slot under `index`.
+    fn palette_open(&self, index: usize) -> bool {
+        match self.mode {
+            Mode::Rooms => RoomKind::ALL
+                .get(index)
+                .map(|room| self.world.room_available(*room))
+                .unwrap_or(false),
+            Mode::Spells => Spell::ALL
+                .get(index)
+                .map(|spell| self.world.spell_available(*spell))
+                .unwrap_or(false),
+            Mode::Workshop if index < TrapKind::ALL.len() => TrapKind::ALL
+                .get(index)
+                .map(|trap| self.world.trap_available(*trap))
+                .unwrap_or(false),
+            Mode::Workshop => DoorKind::ALL
+                .get(index - TrapKind::ALL.len())
+                .map(|door| self.world.door_available(*door))
+                .unwrap_or(false),
+            Mode::Creatures | Mode::Dig | Mode::Sell => true,
+        }
+    }
+
     fn palette_len(&self) -> usize {
         match self.mode {
             Mode::Rooms => RoomKind::ALL.len(),
@@ -2515,9 +2538,10 @@ impl Game {
         for index in 0..self.palette_len() {
             let rect = palette_rect(index);
             let chosen = selected_index == Some(index);
-            // A room the realm has not opened yet stays visible but greyed,
-            // so the player can see it exists without being able to build it.
-            let open = self.mode != Mode::Rooms || self.world.room_available(RoomKind::ALL[index]);
+            // An object the realm has not opened yet stays visible but
+            // greyed, so the player can see it exists without being able to
+            // build or cast it.
+            let open = self.palette_open(index);
             canvas.rect(
                 rect.x,
                 rect.y,
@@ -2734,9 +2758,14 @@ impl Game {
                 let spell = Spell::ALL[self.spell_index.min(Spell::ALL.len() - 1)];
                 (
                     format!(
-                        "{}  {} MANA",
+                        "{}  {} MANA{}",
                         spell.name().to_ascii_uppercase(),
-                        spell.cost()
+                        spell.cost(),
+                        if self.world.spell_available(spell) {
+                            ""
+                        } else {
+                            "  NOT OFFERED HERE"
+                        }
                     ),
                     spell.effect().to_string(),
                 )
@@ -2745,7 +2774,16 @@ impl Game {
                 if self.workshop_index < TrapKind::ALL.len() {
                     let trap = TrapKind::ALL[self.workshop_index.min(TrapKind::ALL.len() - 1)];
                     (
-                        format!("{}  {} GOLD", trap.name().to_ascii_uppercase(), trap.cost()),
+                        format!(
+                            "{}  {} GOLD{}",
+                            trap.name().to_ascii_uppercase(),
+                            trap.cost(),
+                            if self.world.trap_available(trap) {
+                                ""
+                            } else {
+                                "  NOT OFFERED HERE"
+                            }
+                        ),
                         format!("{} charges   needs a workshop", trap.charges()),
                     )
                 } else {
@@ -2753,7 +2791,16 @@ impl Game {
                         (self.workshop_index - TrapKind::ALL.len()).min(DoorKind::ALL.len() - 1);
                     let door = DoorKind::ALL[index];
                     (
-                        format!("{}  {} GOLD", door.name().to_ascii_uppercase(), door.cost()),
+                        format!(
+                            "{}  {} GOLD{}",
+                            door.name().to_ascii_uppercase(),
+                            door.cost(),
+                            if self.world.door_available(door) {
+                                ""
+                            } else {
+                                "  NOT OFFERED HERE"
+                            }
+                        ),
                         format!("{} hit points   needs a workshop", door.hp()),
                     )
                 }

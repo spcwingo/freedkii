@@ -656,10 +656,17 @@ the world, restricts portal arrivals to the creatures the rows grant,
 performs later `Make` actions, saves the resulting lists and greys out rooms
 the realm has not opened.
 
-The core used to start from every room and from its own hardcoded portal
-pool, which offered level 1 a Torture Chamber and Bile Demons. Trap, door and
-spell rows are parsed but not yet consulted: the build menu and the spell
-book still offer everything.
+Trap, door and spell rows use the same merge: level 1's base rows mark all of
+them researchable and its own rows hide them, so its workshop and spell book
+start empty, while level 8 grants some of each. FreeDKII keeps the workshop's
+traps and doors and the spell book to the granted records, through the same
+menu, `place_trap`, `place_door` and `cast` paths.
+
+The core used to start from every room, from its own hardcoded portal pool
+and from every trap, door and spell, which offered level 1 a Torture Chamber,
+Bile Demons and the whole spell book. State 2 (researchable) is parsed but has
+no effect yet: FreeDKII's research is its own counter rather than a library
+queue, so a trap or spell a level only makes researchable is not offered.
 
 ## Verified: what the campaign's triggers actually use
 

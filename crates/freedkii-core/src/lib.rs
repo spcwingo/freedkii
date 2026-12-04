@@ -2263,6 +2263,12 @@ pub struct World {
     pub available_rooms: Vec<RoomKind>,
     /// Creatures a claimed portal may recruit in this realm.
     pub available_creatures: Vec<CreatureKind>,
+    /// Traps the realm's workshop may make.
+    pub available_traps: Vec<TrapKind>,
+    /// Doors the realm's workshop may make.
+    pub available_doors: Vec<DoorKind>,
+    /// Spells the realm's spell book offers.
+    pub available_spells: Vec<Spell>,
     /// Dungeon heart hit points.
     pub heart_hp: i32,
     /// Dungeon heart maximum; later levels have a tougher heart.
@@ -2577,6 +2583,9 @@ impl World {
             research: 0,
             available_rooms: RoomKind::ALL.to_vec(),
             available_creatures: CreatureKind::ALL.to_vec(),
+            available_traps: TrapKind::ALL.to_vec(),
+            available_doors: DoorKind::ALL.to_vec(),
+            available_spells: Spell::ALL.to_vec(),
             heart_hp: HEART_HP + level as i32 * 300,
             heart_max: HEART_HP + level as i32 * 300,
             grid,
@@ -3294,6 +3303,48 @@ impl World {
             .collect();
     }
 
+    /// Whether the realm's workshop may make this trap.
+    pub fn trap_available(&self, kind: TrapKind) -> bool {
+        self.available_traps.contains(&kind)
+    }
+
+    /// Whether the realm's workshop may make this door.
+    pub fn door_available(&self, kind: DoorKind) -> bool {
+        self.available_doors.contains(&kind)
+    }
+
+    /// Whether the realm's spell book offers this spell.
+    pub fn spell_available(&self, spell: Spell) -> bool {
+        self.available_spells.contains(&spell)
+    }
+
+    /// Replace the realm's trap list, keeping table order.
+    pub fn set_available_traps(&mut self, traps: &[TrapKind]) {
+        self.available_traps = TrapKind::ALL
+            .iter()
+            .copied()
+            .filter(|kind| traps.contains(kind))
+            .collect();
+    }
+
+    /// Replace the realm's door list, keeping palette order.
+    pub fn set_available_doors(&mut self, doors: &[DoorKind]) {
+        self.available_doors = DoorKind::ALL
+            .iter()
+            .copied()
+            .filter(|kind| doors.contains(kind))
+            .collect();
+    }
+
+    /// Replace the realm's spell list, keeping menu order.
+    pub fn set_available_spells(&mut self, spells: &[Spell]) {
+        self.available_spells = Spell::ALL
+            .iter()
+            .copied()
+            .filter(|spell| spells.contains(spell))
+            .collect();
+    }
+
     /// Replace the realm's build list, keeping menu order.
     pub fn set_available_rooms(&mut self, rooms: &[RoomKind]) {
         self.available_rooms = RoomKind::ALL
@@ -3368,6 +3419,9 @@ impl World {
     /// Place a trap on floor. Requires a workshop.
     pub fn place_trap(&mut self, x: i32, y: i32, kind: TrapKind) -> Result<(), String> {
         self.check_floor(x, y, "a trap")?;
+        if !self.trap_available(kind) {
+            return Err(format!("the {} is not offered in this realm", kind.name()));
+        }
         if self.room_count(RoomKind::Workshop) == 0 {
             return Err("traps need a workshop first".to_string());
         }
@@ -3419,6 +3473,9 @@ impl World {
             return Err(format!("the workshop cannot make a {}", kind.name()));
         }
         self.check_floor(x, y, "a door")?;
+        if !self.door_available(kind) {
+            return Err(format!("the {} is not offered in this realm", kind.name()));
+        }
         if self.room_count(RoomKind::Workshop) == 0 {
             return Err("doors need a workshop first".to_string());
         }
@@ -3672,6 +3729,9 @@ impl World {
 
     /// Cast a Keeper spell.
     pub fn cast(&mut self, spell: Spell) -> Result<(), String> {
+        if !self.spell_available(spell) {
+            return Err(format!("{} is not offered in this realm", spell.name()));
+        }
         if self.research < spell.research_tier() {
             return Err(format!(
                 "{} needs {} research, you have {}",
@@ -5231,6 +5291,21 @@ impl World {
             out.push_str(&format!(" {}", kind.token()));
         }
         out.push('\n');
+        out.push_str("traps");
+        for kind in &self.available_traps {
+            out.push_str(&format!(" {}", kind.token()));
+        }
+        out.push('\n');
+        out.push_str("doors");
+        for kind in &self.available_doors {
+            out.push_str(&format!(" {}", kind.token()));
+        }
+        out.push('\n');
+        out.push_str("spells");
+        for spell in &self.available_spells {
+            out.push_str(&format!(" {}", spell.token()));
+        }
+        out.push('\n');
         out.push_str(&format!("research {}\n", self.research));
         out.push_str(&format!("heart {}\n", self.heart_hp));
         out.push_str(&format!("heart_max {}\n", self.heart_max));
@@ -5451,8 +5526,11 @@ impl World {
         // A save from before the realm's build list was written offers every
         // room, which is what those versions did.
         let mut available_rooms = RoomKind::ALL.to_vec();
-        // Likewise a save from before the recruit list.
+        // Likewise a save from before the recruit list and the spell book.
         let mut available_creatures = CreatureKind::ALL.to_vec();
+        let mut available_traps = TrapKind::ALL.to_vec();
+        let mut available_doors = DoorKind::ALL.to_vec();
+        let mut available_spells = Spell::ALL.to_vec();
         let mut script_flags = [0u32; script::FLAGS];
         let mut script_timers = [0u32; script::TIMERS];
         let mut script_fired = std::collections::BTreeMap::new();
@@ -5768,6 +5846,33 @@ impl World {
                     }
                     available_creatures = creatures;
                 }
+                "traps" => {
+                    let mut traps = Vec::new();
+                    for token in parts {
+                        let kind = TrapKind::parse(token)
+                            .ok_or_else(|| format!("traps: unknown trap '{token}'"))?;
+                        traps.push(kind);
+                    }
+                    available_traps = traps;
+                }
+                "doors" => {
+                    let mut doors = Vec::new();
+                    for token in parts {
+                        let kind = DoorKind::parse(token)
+                            .ok_or_else(|| format!("doors: unknown door '{token}'"))?;
+                        doors.push(kind);
+                    }
+                    available_doors = doors;
+                }
+                "spells" => {
+                    let mut spells = Vec::new();
+                    for token in parts {
+                        let spell = Spell::parse(token)
+                            .ok_or_else(|| format!("spells: unknown spell '{token}'"))?;
+                        spells.push(spell);
+                    }
+                    available_spells = spells;
+                }
                 "creature" => {
                     let id = take_num(&mut parts, key)?;
                     let kind = parts.next().ok_or("creature: missing kind")?;
@@ -6054,6 +6159,9 @@ impl World {
             research,
             available_rooms,
             available_creatures,
+            available_traps,
+            available_doors,
+            available_spells,
             heart_hp,
             heart_max,
             grid,
@@ -7898,6 +8006,39 @@ mod tests {
         assert!(world.make_room_available(RoomKind::Treasury));
         assert!(!world.make_room_available(RoomKind::Treasury));
         world.build(22, 6, 1, 1, RoomKind::Treasury).unwrap();
+    }
+
+    #[test]
+    fn a_realm_offers_only_its_own_traps_doors_and_spells() {
+        let mut world = open_world();
+        world.set_available_traps(&[TrapKind::Spike]);
+        world.set_available_doors(&[DoorKind::Wooden]);
+        world.set_available_spells(&[Spell::Heal]);
+        assert!(world.trap_available(TrapKind::Spike));
+        assert!(!world.trap_available(TrapKind::Lightning));
+        assert!(world.door_available(DoorKind::Wooden));
+        assert!(!world.door_available(DoorKind::Steel));
+        assert!(world.spell_available(Spell::Heal));
+        assert!(!world.spell_available(Spell::Inferno));
+
+        let error = world.cast(Spell::Inferno).unwrap_err();
+        assert!(error.contains("not offered"), "{error}");
+        let at = world
+            .grid
+            .find_nearest(world.heart_at, Tile::Floor)
+            .expect("the open world has floor");
+        let error = world
+            .place_trap(at.0, at.1, TrapKind::Lightning)
+            .unwrap_err();
+        assert!(error.contains("not offered"), "{error}");
+        let error = world.place_door(at.0, at.1, DoorKind::Steel).unwrap_err();
+        assert!(error.contains("not offered"), "{error}");
+
+        // The save carries the three lists the same way it carries the rooms.
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.available_traps, vec![TrapKind::Spike]);
+        assert_eq!(loaded.available_doors, vec![DoorKind::Wooden]);
+        assert_eq!(loaded.available_spells, vec![Spell::Heal]);
     }
 
     #[test]

@@ -121,6 +121,12 @@ pub struct CreaturePool {
 pub const KIND_ROOM: i16 = 1;
 /// `AVAILABILITY` kind that names a `Creatures.kwd` record.
 pub const KIND_CREATURE: i16 = 2;
+/// `AVAILABILITY` kind that names a `Traps.kwd` record.
+pub const KIND_TRAP: i16 = 3;
+/// `AVAILABILITY` kind that names a `Doors.kwd` record.
+pub const KIND_DOOR: i16 = 4;
+/// `AVAILABILITY` kind that names a `KeeperSpells.kwd` record.
+pub const KIND_SPELL: i16 = 5;
 
 /// The `AVAILABILITY` states the original stores.
 pub mod state {
@@ -416,9 +422,22 @@ impl VariablesFile {
     /// Lair", "It is time to build a Hatchery"), which is what the merged
     /// table leaves.
     pub fn available_rooms(&self, player: u16) -> Vec<RoomKind> {
+        self.available_records(KIND_ROOM, player)
+            .into_iter()
+            .filter_map(|id| RoomKind::from_kwd_index(id as u32))
+            .collect()
+    }
+
+    /// The records of one availability kind this player has been granted.
+    ///
+    /// The rows merge as [`VariablesFile::available_rooms`] describes: player
+    /// 0 is the base, the player's own rows override it in file order, and a
+    /// record neither names is not granted. The ids are 1-based records in
+    /// the table the kind names, so the caller maps them to its own kinds.
+    pub fn available_records(&self, kind: i16, player: u16) -> Vec<i32> {
         let mut states = std::collections::BTreeMap::new();
         for row in &self.availability {
-            if row.kind != KIND_ROOM || (row.player != 0 && row.player != player) {
+            if row.kind != kind || (row.player != 0 && row.player != player) {
                 continue;
             }
             states.insert(row.type_id, row.value);
@@ -426,7 +445,7 @@ impl VariablesFile {
         states
             .into_iter()
             .filter(|(_, value)| *value == state::AVAILABLE)
-            .filter_map(|(id, _)| RoomKind::from_kwd_index(id as u32))
+            .map(|(id, _)| id)
             .collect()
     }
 
@@ -437,17 +456,9 @@ impl VariablesFile {
     /// Level 1 grants the Goblin, which is what its tutorial recruits; level 8
     /// grants the eight creatures that realm's portal offers.
     pub fn available_creatures(&self, player: u16) -> Vec<u8> {
-        let mut states = std::collections::BTreeMap::new();
-        for row in &self.availability {
-            if row.kind != KIND_CREATURE || (row.player != 0 && row.player != player) {
-                continue;
-            }
-            states.insert(row.type_id, row.value);
-        }
-        states
+        self.available_records(KIND_CREATURE, player)
             .into_iter()
-            .filter(|(_, value)| *value == state::AVAILABLE)
-            .map(|(id, _)| id as u8)
+            .map(|id| id as u8)
             .collect()
     }
 }
@@ -631,6 +642,21 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(file.available_creatures(3), vec![7]);
+
+        // Traps, doors and spells use the same merge: level 1's base rows make
+        // every trap researchable and its own rows hide trap 1, so none of
+        // the ten is granted.
+        let file = VariablesFile::parse(&build(&[
+            (2, row(KIND_TRAP, 0, 1, state::RESEARCHABLE)),
+            (2, row(KIND_TRAP, 0, 2, state::RESEARCHABLE)),
+            (2, row(KIND_TRAP, 3, 1, state::HIDDEN)),
+            (2, row(KIND_DOOR, 3, 1, state::AVAILABLE)),
+            (2, row(KIND_SPELL, 3, 10, state::AVAILABLE)),
+        ]))
+        .unwrap();
+        assert_eq!(file.available_records(KIND_TRAP, 3), Vec::<i32>::new());
+        assert_eq!(file.available_records(KIND_DOOR, 3), vec![1]);
+        assert_eq!(file.available_records(KIND_SPELL, 3), vec![10]);
     }
 
     #[test]

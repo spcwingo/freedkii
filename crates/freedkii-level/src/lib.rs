@@ -74,8 +74,8 @@ pub use variables::{VariablesError, VariablesFile};
 
 use freedkii_core::{
     Crate, CrateKind, CreatureKind, Difficulty, DoorKind, GoldPile, Grid, PlacedCreature,
-    PlacedDoor, PlacedHero, PlacedTrap, Scenario, Tile, TrapKind, World, MANA_MAX, PAYDAY_INTERVAL,
-    TICKS_PER_SECOND,
+    PlacedDoor, PlacedHero, PlacedTrap, Scenario, Spell, Tile, TrapKind, World, MANA_MAX,
+    PAYDAY_INTERVAL, TICKS_PER_SECOND,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -956,6 +956,27 @@ impl LoadedLevel {
                     .filter_map(keeper_creature)
                     .collect();
                 world.set_available_creatures(&creatures);
+                let traps = variables.available_records(variables::KIND_TRAP, keeper);
+                let traps: Vec<TrapKind> = TrapKind::ALL
+                    .iter()
+                    .copied()
+                    .filter(|kind| traps.contains(&(kind.kwd_index() as i32)))
+                    .collect();
+                world.set_available_traps(&traps);
+                let doors = variables.available_records(variables::KIND_DOOR, keeper);
+                let doors: Vec<DoorKind> = DoorKind::ALL
+                    .iter()
+                    .copied()
+                    .filter(|kind| doors.contains(&(kind.kwd_index() as i32)))
+                    .collect();
+                world.set_available_doors(&doors);
+                let spells = variables.available_records(variables::KIND_SPELL, keeper);
+                let spells: Vec<Spell> = Spell::ALL
+                    .iter()
+                    .copied()
+                    .filter(|spell| spells.contains(&(spell.kwd_index() as i32)))
+                    .collect();
+                world.set_available_spells(&spells);
             }
         }
         if let Some(script) = self.script() {
