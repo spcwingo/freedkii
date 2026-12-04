@@ -319,7 +319,8 @@ by the freeze trap instead of the old reuse of `stun`), a creature already at
 zero takes nothing, the result is clamped at zero so overkill is not carried,
 and the positive cap is the one gap left: the exe multiplies the definition's
 health by a level table that initialises to 100 for every level, while
-`Creature::max_hp` still grows 12.5% per level as a stand-in,
+`Creature::max_hp` still grows 12.5% per level as a stand-in and the level-up
+does not rescale `hp` the way `0x4834b0` does,
 and every hit that reaches one — a hero's blow, a sentry
 bolt, a trap's blast, a magic door's fireball, hunger and a slap — now goes
 through it, as the exe's 72 call sites funnel into the one function. What the

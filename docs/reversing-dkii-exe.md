@@ -962,6 +962,18 @@ then fills 100s across `+0xd3` to `+0x313`, so every level starts at 100% and
 any growth has to come from something that rewrites an entry afterwards. The
 port's `+12.5%` per level is a stand-in, not a recovery.
 
+Health is also recomputed when the level changes. The function at `0x4834b0`
+takes the old maximum the same way (level 1 → `def+0x692`, anything else the
+`+0xe1` lookup), shifts it and the creature's current health (`+0x40`) up by
+twelve bits, and divides: `FUN_0043ab00` is `out = (this << 12) / divisor` in
+fixed point. It writes the level byte at `+0x402` twice around that — one
+temporarily decremented as the old maximum is read, then the new level as the
+second maximum is read — and lands the result back on the creature. FreeDKII's
+level-up only changes `max_hp()`; it leaves `hp` untouched, so a levelled
+creature's health fraction falls where the original keeps it. That ratio is
+the next piece to port, once the divide's rounding and the trigger list are
+read.
+
 A keeper spell names its shot in `KeeperSpells.kwd`. The table has thirteen
 records of 406 bytes, and the byte at `+0xF0` is the only column that lines up
 with `Shots.kwd`'s 1-based ids: Thunderbolt 21, Tremor 24, Inferno 15,
