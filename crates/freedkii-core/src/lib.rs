@@ -93,6 +93,11 @@ pub const MANA_MAX: u32 = 200_000;
 pub const TICKS_PER_SECOND: u32 = 12;
 /// Highest creature level.
 pub const MAX_LEVEL: u32 = 10;
+/// Highest level the training room can teach, from
+/// `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL` (variable id 126), whose shipped global
+/// value is 4. Past it a creature has to use the combat pit, an
+/// experience-granting object or the Increase Level spell.
+pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
 /// Experience needed per level.
 ///
 /// Every one of the 44 shipped `Creatures.kwd` rows carries 3000 at `0x0F00`,
@@ -4808,22 +4813,6 @@ impl World {
                 }
             }
         }
-        if self.tick % 20 == 0 {
-            let training = (self.room_count(RoomKind::TrainingRoom)
-                + self.room_count(RoomKind::CombatPit) * 2) as u32;
-            if training > 0 {
-                let mut budget = training;
-                for creature in &mut self.creatures {
-                    if budget == 0 {
-                        break;
-                    }
-                    if creature.kind != CreatureKind::Imp {
-                        creature.add_xp(1);
-                        budget -= 1;
-                    }
-                }
-            }
-        }
         if self.tick % 100 == 0 {
             let temples = self.room_count(RoomKind::Temple) as i32;
             if temples > 0 && self.heart_hp < self.heart_max {
@@ -5405,7 +5394,12 @@ impl World {
             if let Some(target) = target {
                 creature.job = Job::Train;
                 if creature.at == target {
-                    if tick % 10 == 0 {
+                    // The training room stops teaching at the shipped
+                    // TRAINING_ROOM_MAX_EXPERIENCE_LEVEL; the combat pit keeps
+                    // going, which is the only way past it in the original.
+                    let capped = grid.get(creature.at.0, creature.at.1) == Some(Tile::TrainingRoom)
+                        && creature.level() >= TRAINING_ROOM_MAX_LEVEL;
+                    if !capped && tick % 10 == 0 {
                         creature.add_xp(1);
                     }
                 } else {
@@ -7787,6 +7781,57 @@ mod tests {
         // Rock cannot be built on.
         world.grid.set(0, 0, Tile::Rock);
         assert!(world.build(0, 0, 1, 1, RoomKind::Lair).is_err());
+    }
+
+    #[test]
+    fn a_training_room_stops_at_level_four() {
+        let mut world = open_world();
+        world.gold = 10_000;
+        world.build(20, 6, 2, 2, RoomKind::TrainingRoom).unwrap();
+        let mut troll = Creature::new(900, CreatureKind::Troll, (20, 6));
+        troll.xp = (TRAINING_ROOM_MAX_LEVEL - 1) * XP_PER_LEVEL;
+        let index = world.creatures.len();
+        world.creatures.push(troll);
+        assert_eq!(world.creatures[index].level(), TRAINING_ROOM_MAX_LEVEL);
+
+        let before = world.creatures[index].xp;
+        for _ in 0..40 {
+            world.step();
+        }
+        assert_eq!(
+            world.creatures[index].xp, before,
+            "the training room cannot teach past level four"
+        );
+
+        // One level lower the room still teaches.
+        let lower = (TRAINING_ROOM_MAX_LEVEL - 2) * XP_PER_LEVEL;
+        world.creatures[index].xp = lower;
+        for _ in 0..40 {
+            world.step();
+        }
+        assert!(
+            world.creatures[index].xp > lower,
+            "below the cap the room trains the creature"
+        );
+    }
+
+    #[test]
+    fn a_combat_pit_trains_past_the_training_cap() {
+        let mut world = open_world();
+        world.gold = 10_000;
+        world.build(30, 6, 2, 2, RoomKind::CombatPit).unwrap();
+        let mut troll = Creature::new(901, CreatureKind::Troll, (30, 6));
+        troll.xp = (TRAINING_ROOM_MAX_LEVEL - 1) * XP_PER_LEVEL;
+        let index = world.creatures.len();
+        world.creatures.push(troll);
+        let before = world.creatures[index].xp;
+        for _ in 0..40 {
+            world.step();
+        }
+        assert!(
+            world.creatures[index].xp > before,
+            "the combat pit keeps training at level four"
+        );
     }
 
     #[test]

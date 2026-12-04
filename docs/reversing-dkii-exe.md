@@ -1076,6 +1076,13 @@ the counter. Its two callers are:
   `DAT_006dd9e4._2_2_` while `FUN_0044c860()` is nonzero and has an Imp-only
   branch that also touches `+0x3b2` WorkEnhancement.
 
+The *cap* on levelling is shipped data, unlike the amounts:
+`TRAINING_ROOM_MAX_EXPERIENCE_LEVEL` (variable id 126) reads 4 in the global
+table, so the training room can only teach a creature as far as level 4. Levels
+above that come from the combat pit, from experience-granting objects and from
+the Increase Level special, which is why the port caps the room and leaves the
+pit uncapped.
+
 Neither amount is a shipped constant. `0x6dd9e6` is written at `0x511147` by a
 one-instruction action stub (`mov ds:0x6dd9e6,ax; mov eax,1; ret 4`), and
 `0x6dd98c` by the identical stub at `0x510f43` — part of the run of handlers at
