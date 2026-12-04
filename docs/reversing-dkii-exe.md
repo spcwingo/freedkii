@@ -588,9 +588,11 @@ The shot, creature and spell maps came from copiers. The special objects do
 not have one: `Objects.kwd` rows 116 to 128 are named `Special [ Increase
 Level ]`, `Reveal Map`, `Make Safe`, `Destroy Walls`, `Increase Gold`, `Mana
 Boost`, `Stun Imps`, `Receive Imps`, `Make Happy`, `Make Unhappy`, `Kill
-Creatures`, `Heal All` and `Locate Hidden Land`, their records carry no
-parameter (every field is identical across the thirteen), so the effect has to
-live in code keyed on the object id.
+Creatures`, `Heal All` and `Locate Hidden Land`. Their records carry no
+parameter: across the thirteen records the only differing numbers are the id
+byte, stale pointers the table always ships, and one flag word (0x201 on
+`Increase Level`, 0x200 on the other twelve), so the effect has to live in
+code keyed on the object id.
 
 The campaign does place them: 180 object records across the 56 maps, with
 Reveal Map (117) 77 times, Locate Hidden Land (128) 25, Stun Imps (122) 19,
