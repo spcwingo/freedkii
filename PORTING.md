@@ -307,6 +307,11 @@ keeper spell applies (Fireball 50, Arrow 100). The two words at
 `+0xac`/`+0xae` are a different thing entirely and nothing reads them at
 runtime.
 
+The impact's remaining rules are recorded but not modelled: the invulnerability
+word at `creature+0x444`, the Combat Pit's yield below 21% health, and the
+class-2 and class-4 skips all need state the port does not carry (the port has
+no invulnerable timer and no shot objects, only instant spells).
+
 The creature health entrance is ported too. `Creature::take_damage` is
 `FUN_004a98b0` for a creature: the amount is scaled by 128/128 and by 160/128
 while the creature is frozen (`Creature::frozen`, the port's `FreezeTimer`, set

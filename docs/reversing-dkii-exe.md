@@ -879,14 +879,24 @@ negative amount as damage. It has 72 call sites.
 
 The collision handler is `FUN_004a2d30`. It reads the compact definition's byte
 `+0x6b` (record `+0xc5`) and when it is **7** calls `FUN_004a33f0(hit, tile)`,
-the damage:
+the damage. That function is short and its whole body is now read:
 
 * the amount is the shot thing's `+0x13c` (`Data1`), **doubled when `+0x164`
-  (`SniperMode`) is set**;
-* a creature already dying is skipped, and for a thing of class 2 whose byte
-  `+0x12b` is `0x4a` the amount is quartered when the effect byte `+0x150` is 4
-  or 6 and zeroed otherwise;
-* the amount goes to `FUN_004a98b0` as `-amount`.
+  (`SniperMode`) is set**; nothing happens unless it is positive and the
+  target's virtual `+0x34` answers nonzero, the "can be hit" test that a
+  creature already dying fails;
+* a creature whose word at `+0x444` is nonzero takes nothing. That offset sits
+  between `ArmourTimer` (`+0x442`) and `FreezeTimer` (`+0x446`), the third of
+  that timer trio, and `CreatureSpells.kwd` row 15 is named `Invulnerable`;
+* when the shot definition's byte `+0x51` is 4, the target is a creature, the
+  tile record at `+0x17b` has bit 7 clear and the creature is under 21% of its
+  level-scaled health, `FUN_00486be0(10, tile)` runs before the damage — the
+  reading is the Combat Pit's yield, the loser leaving rather than dying;
+* a thing of class 2 whose byte `+0x12b` is `0x4a` has the amount quartered
+  when the shot definition's byte `+0x51` is 4 or 6 and zeroed otherwise; any
+  other class-2 thing on the impact tile is skipped;
+* a thing of class 4 on the impact tile is skipped as well;
+* the (possibly reduced) amount goes to `FUN_004a98b0` as `-amount`.
 
 `Data1` is the compact definition's dword `+0x37`, which the copier fills from
 `+0x120`, so the shipped damage column is record `+0x98`:
