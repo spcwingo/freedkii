@@ -1513,16 +1513,28 @@ table.
    damage- and kill-based grants. Neither value is in `GlobalVariables.kwd`: the
    globals are written by one-instruction action stubs (`0x511147` for the grant,
    `0x510f43` for the penalty), so a level's script chooses them and they default
-   to zero. Recovering those two action ids is what would let the port replace
-   its own grant amounts.
+   to zero. The property codes those stubs serve are now known - code 179 is
+   the grant, 132 the penalty, both reachable from a level's action list - so
+   the amounts can be recovered without waiting on the action ids themselves.
 9. Whether the per-level tables carry a real curve. Health reads
    `word[DAT_006cf048 + 0xe1 + level*2]` and experience
-   `word[DAT_006cf048 + 0x1b9 + level*2]` out of the same 0x6dd5d8 block, which
-   `0x4fe54f` initialises to 100 everywhere; no writer of a real curve was
-   found, but every creature would then have the same maximum hit points at
-   level 10 as at level 1. FreeDKII currently grows health 12.5 % per level and
-   holds experience flat, which cannot both follow the original's table. One
-   runtime read of the block settles both curves at once.
+   `word[DAT_006cf048 + 0x1b9 + level*2]` out of the same 0x6dd5d8 block. The
+   initialiser's layout is now exact: 298 dwords zeroed, then 32 nine-word
+   tables at `0x6dd6ab` (stride `0x12`) and 32 single words after them, all
+   filled with 100, and the block's base pointer is written only once, to
+   `0x6dd5d8`. The property setters jump the whole table region
+   (`0x6dd6ab..0x6dd92a`), so nothing writes a real curve into it. Taken at face
+   value every creature has the same maximum hit points at level 10 as at level
+   1. FreeDKII grows health 12.5 % per level and holds experience flat, which
+   cannot both follow the original's table. One runtime read of the block after
+   loading a level would settle it.
+10. Which creature stat health is. `GlobalVariables.kwd` record 65 is a shipped
+   32-by-9 table of level multipliers (levels 2..10). Its stat 0 is flat 100
+   while stats 1..4 climb to 500-600 %, so the table's `+0xe1` array is flat
+   only if health is stat 0; if health is one of the growing stats then the
+   engine must fill the block from this table somewhere not yet found, and the
+   port's direction is right while its 12.5 % curve is not. FreeDKII applies
+   none of these stats today.
 
 ## Milestones
 

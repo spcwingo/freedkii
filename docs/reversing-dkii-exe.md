@@ -1097,6 +1097,60 @@ port keeps its own grant amounts on damage and per kill; the threshold now
 matches the shipped 3000, the grants do not, which is why the port still trains
 far slower than it fights.
 
+### The action descriptor table and the property setters
+
+Every script action resolves through a static descriptor table: 20-byte entries,
+handler at `+0x8` and id at `+0x4`, filled by the initialiser at
+`0x50e860..0x50eaad`. The layout is verified against the one entry the port
+already knew: action 66's handler, `0x5119b0`, sits at `0x69797c` with 66 in the
+word before it.
+
+Most actions are not bespoke. **116 of the 192 entries share the handler at
+`0x510af0`**, the generic "set an engine property" action. It reads the property
+code from the action at `+0x10` and the value at `+0x14`, subtracts 3 and jumps
+through the 237-entry table at `0x511478` (`cmp ecx,0xec; ja default` guards it,
+so codes 3..239 are valid). Each target is a one-instruction stub that stores
+the value into a dword of the `0x6dd5d8` block and returns 1, so a level script
+reaches the block's fields by code rather than by address:
+
+- code **179** stores into `0x6dd9e6`, the experience-per-tick grant;
+- code **132** stores into `0x6dd98c`, the experience penalty.
+
+The action ids that carry those codes are still unknown, but the codes are the
+shorter path to the same answer: a level's action list can be read for 179/132.
+
+### What the block actually contains, and what it does not
+
+`0x4fe54f` builds the block in two steps, which pins its layout:
+
+1. `rep stosd` zeroes 298 dwords, `0x6dd5d8..0x6dda7f`;
+2. a loop starting at `0x6dd6ab` writes nine words of 100 per iteration,
+   stepping `0x12` bytes until `0x6dd8eb` - **32 tables of nine words, all
+   100** - while writing one more word of 100 to `0x6dd8eb + 2*i`, 32 of them.
+
+The read-only region is therefore `0x6dd6ab..0x6dd92a`, and the property setters
+cannot reach it: the fields they write run `0x6dd5d8..0x6dd6a5` and then resume
+at `0x6dd92f..0x6dda71`, the 646-byte gap covering exactly those tables. Health's
+array (`+0xe1` = `0x6dd6b9`) and experience's (`+0x1b9` = `0x6dd791`) are twelve
+tables apart (216 = 12 x 18), consistent with them being two of the 32 nine-word
+tables. Both read 100 at every level, and nothing writes them after
+initialisation; the base pointer itself is written only twice in the whole
+image, to `0x6dd5d8` at startup and to NULL in the shutdown destructor, so the
+tables are never repointed at level data.
+
+The 32 tables have the dimensions of the shipped creature-stat table, which
+strengthens that reading without proving it.
+
+### The shipped creature-stat table
+
+`GlobalVariables.kwd` record id 65 is a 32-by-9 table of level multipliers: one
+row per creature stat, one column per level 2..10, with level 1 implicitly 100.
+Stat 0 is flat 100 at every level. Stats 1..4 run 125, 150, 175, 200, 225, 250,
+300, 400 and then 600, 500, 500, 600 at level 10; stat 13 reaches 1000; stats 17
+and 18 reach 700; the rest move between 100 and 250. FreeDKII parses the table
+(`VariablesFile::creature_stats`) but nothing in the port applies it, so the
+growth it describes is unimplemented.
+
 A keeper spell names its shot in `KeeperSpells.kwd`. The table has thirteen
 records of 406 bytes, and the byte at `+0xF0` is the only column that lines up
 with `Shots.kwd`'s 1-based ids: Thunderbolt 21, Tremor 24, Inferno 15,
