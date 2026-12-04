@@ -1566,6 +1566,18 @@ table.
    copies that record into the grid and no shipped map uses action 65, so the
    row stays 100 and the shipped game has flat health. FreeDKII applies none of
    these stats, matching the executable.
+11. How creature-event conditions are raised. Neither level evaluator claims
+    kinds 3..16: `FUN_00491c50` returns 0 for them and `FUN_004bdbb0` starts at
+    19, so they are not polled like the counted conditions. The port models
+    them as counters incremented by the simulation (`creatures_created`,
+    `creatures_killed`, ...) and treats a non-zero counter as the event. Three
+    of them have no source in the port because the simulation has no such
+    event: **10** `Creature Claimed` (2 nodes, 2 maps), **12** `Creature Afraid`
+    (2 nodes, 1 map) and **13** `Creature Steals` (4 nodes, 1 map). The code
+    that raises a condition row is still unfound; `0x4fd0a0`, `0x4fd0c0` and
+    `0x4fd280` only toggle or clear the row's state, and their sole caller is
+    the node lookup at `0x50d860`. Until the raiser is traced, the port must
+    not invent claimed/afraid/steal events.
 
 ## Milestones
 
