@@ -105,11 +105,14 @@ pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
 /// `0x457650`, so training shares the amount with every other work room that
 /// pays out. Each granter returns 0 after paying, which makes the dispatcher
 /// `0x48e7d0` clear the creature's action block, so the original grants once per
-/// action cycle and the AI's re-issue paces it; the port's ten-tick interval
-/// stands in for that rate. Which rooms pay depends on a room-definition flag
-/// (`DAT_006cd1a0[type] + 0x17b` bit 0 set, bit 1 clear) whose values are not in
-/// the shipped `Rooms.kwd` rows, so the port keeps the training-room rule. The
-/// companion penalty variable (id 132, `0x6dd98c`) is 0 in the same table.
+/// action cycle; the table's initialiser at `0x48ce30` gives all nine of those
+/// actions a duration of **0** (ids 20 and 25, which do not pay, carry 8 and 4),
+/// so the cycle is untimed and the AI re-issues it on the next update. The port
+/// therefore pays every tick while a creature works, not on a timer. Which rooms
+/// pay depends on a room-definition flag (`DAT_006cd1a0[type] + 0x17b` bit 0
+/// set, bit 1 clear) whose values are not in the shipped `Rooms.kwd` rows, so
+/// the port keeps the training-room rule. The companion penalty variable
+/// (id 132, `0x6dd98c`) is 0 in the same table.
 pub const XP_PER_TRAINING_TICK: u32 = 8;
 /// Experience needed per level.
 ///
@@ -5412,12 +5415,13 @@ impl World {
                     // The training room stops teaching at the shipped
                     // TRAINING_ROOM_MAX_EXPERIENCE_LEVEL; the combat pit keeps
                     // going, which is the only way past it in the original.
-                    // The original pays once per completed action cycle through
-                    // the table at 0x6cf088; the ten-tick interval below stands
-                    // in for the AI re-issuing that action.
+                    // The original pays once per action cycle through the table
+                    // at 0x6cf088, and those nine cycles are untimed (duration
+                    // 0), so the AI re-issues one every update: a working
+                    // creature is paid each tick.
                     let capped = grid.get(creature.at.0, creature.at.1) == Some(Tile::TrainingRoom)
                         && creature.level() >= TRAINING_ROOM_MAX_LEVEL;
-                    if !capped && tick % 10 == 0 {
+                    if !capped {
                         creature.add_xp(XP_PER_TRAINING_TICK);
                     }
                 } else {
@@ -7830,6 +7834,29 @@ mod tests {
         assert!(
             world.creatures[index].xp > lower,
             "below the cap the room trains the creature"
+        );
+    }
+
+    #[test]
+    fn a_training_room_pays_every_tick() {
+        let mut world = open_world();
+        world.gold = 10_000;
+        world.build(20, 6, 2, 2, RoomKind::TrainingRoom).unwrap();
+        let troll = Creature::new(902, CreatureKind::Troll, (20, 6));
+        let index = world.creatures.len();
+        world.creatures.push(troll);
+        let mut gained = Vec::new();
+        for _ in 0..12 {
+            let before = world.creatures[index].xp;
+            world.step();
+            if world.creatures[index].job == Job::Train && world.creatures[index].at == (20, 6) {
+                gained.push(world.creatures[index].xp - before);
+            }
+        }
+        assert!(!gained.is_empty(), "the creature trains in the room");
+        assert!(
+            gained.iter().all(|delta| *delta == XP_PER_TRAINING_TICK),
+            "an untimed action is paid on every update: {gained:?}"
         );
     }
 

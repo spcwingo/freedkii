@@ -341,9 +341,10 @@ The *grants* now follow the evidence instead of the port's own numbers. The
 original's only positive source is the settings word the nine work-room handlers
 hand to `0x4501b0`; damaging or killing a creature never touches `+0x3fe`, and
 the penalty variable is 0, so nothing else pays. FreeDKII therefore grants
-experience only from work rooms — eight per cycle, standing in for the original's
-per-action cycle — and pays **nothing** for a hit or a kill; the damage- and
-kill-based amounts it used to add are gone. Combat itself is ported: every hit
+experience only from work rooms — eight per tick, because the action table's
+initialiser gives all nine paying actions a duration of 0 while the actions that
+do not pay carry real durations — and pays **nothing** for a hit or a kill; the
+damage- and kill-based amounts it used to add are gone. Combat itself is ported: every hit
 that reaches a creature — a hero's blow, a sentry bolt, a trap's blast, a magic
 door's fireball, hunger and a slap — goes through `take_damage`, as the exe's 72
 call sites funnel into the one function. What the port still cannot apply is the
@@ -1517,14 +1518,16 @@ table.
    settings `+0x10e2` and the row filler from `Creatures.kwd` row `0x0cf2`, and
    all 44 rows carry 0 there. Damaging and killing add nothing — `0x4501b0` has
    one writer and its positive callers are the nine work handlers — so the port
-   dropped its damage- and kill-based grants. The cadence is no longer a mystery,
-   but it is still not a timer: all nine granters are entries **1, 2, 4, 5, 7, 8, 10, 11 and 12** of the
-   per-action table at `0x6cf088` (29-byte entries, handler at `+0x00`,
-   this-offset at `+0x04`), reached from the per-creature dispatcher `0x48e7d0`.
-   Each grants, re-tests `FUN_0044c860` and returns 0, which makes the dispatcher
-   clear the creature's action block at `+0x38c..+0x3ad` - so the original pays
-   **once per action cycle** and the AI re-issuing the action is what paces it.
-   The port's ten-tick interval stands in for that re-issue rate.
+      dropped its damage- and kill-based grants. The cadence is settled too: all
+   nine granters are entries **1, 2, 4, 5, 7, 8, 10, 11 and 12** of the per-action
+   table at `0x6cf088` (29-byte entries, handler at `+0x00`, this-offset at
+   `+0x04`), reached from the per-creature dispatcher `0x48e7d0`. Each grants,
+   re-tests `FUN_0044c860` and returns 0, which makes the dispatcher clear the
+   creature's action block at `+0x38c..+0x3ad` — so the original pays **once per
+   action cycle** — and the initialiser at `0x48ce30` writes a duration of **0**
+   into `+0x1b` for all nine, against 8 for action 20 and 4 for action 25, so
+   those cycles are untimed and the AI re-issues one every update. The port now
+   pays every tick a creature works, instead of its old ten-tick interval.
 
    Which rooms pay is still open, and deliberately so. The gate is
    `DAT_006cd1a0[type] + 0x17b` bit 0 set / bit 1 clear, but the shipped

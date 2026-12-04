@@ -1160,6 +1160,12 @@ single dispatcher:
   ids 6 (`0x48f4e0`) and 9 (`0x490890`) grant nothing, so "work" alone does not
   imply experience: the room-definition flag decides, per room.
 
+The initialiser at `0x48ce30` writes every entry field by field, so the table is
+fully known: ids 1..18 have handlers, ids 0 and 19 and above are zeroed, and the
+nine XP actions are exactly the ids listed above. Their `+0x1b` duration byte is
+**0**, while actions that do not pay carry real durations - id 20 has 8, id 25
+has 4 - so 0 means "untimed", not "instant". That is what sets the rate below.
+
 Each of the nine follows the same two-step shape, and the second step is what
 sets the rate. It calls `FUN_0044c860()` first - the `+0x17b` bit 0 / bit 1 test
 recovered above, whose decompilation is literally those two masks over
