@@ -821,13 +821,28 @@ Action Point` 209, `Alter Terrain Type` 166 and so on). The core performs 25
 of them, including all five cases of `Make`, the level-score case of `Flag`,
 and 26/27 `Zoom To Action Point`/`Rotate Around Action Point` (it sets the
 viewport's camera request) and 49 `Change Room Owner` (it walks the room's
-contiguous same-kind tiles). The other thirteen — 18 `Set Alliance`, 20
-`Attach Portal Gem`, 21 `Force First Person`, 30 `Show Health Flower`, 31
-`Follow Camera Path`, 33 `Alter Speed`, 35 `Remove From Map`, 38 `Set
-Widescreen Mode`, 42 `Make Objective`, 43 `Zoom To`, 44 `Set Creature Moods`,
-50 `Set Slaps Limit` and 51 `Set Timer Speech` — model player-global, camera
-path, gem or viewport state the core has no entity for, and are recorded in
-`ScriptState::ignored` rather than guessed at.
+contiguous same-kind tiles).
+
+`Set Creature Moods`, the system-message toggle and `Set Timer Speech` are not
+their own state: they are three bits of one level byte at `Level + 0x6321`, and
+`FUN_0050c980` cases 0x2c, 0x2d and 0x33 each write `(params[0] == 1) << bit`
+for bits 0, 1 and 2. The core keeps that byte in `ScriptState::toggles` and
+reads it through `creature_moods()`, `messages_enabled()` and
+`timer_speech()`; a first parameter other than one clears its bit, which the
+earlier `!= 0` test had wrong.
+
+The other eleven the core does not perform split in two. Seven are handled by
+one of the three walks but only touch front-end or entity plumbing: 18 `Set
+Alliance` writes a symmetric pair of flags into the players' 0x1029-stride
+records (nothing in the core reads alliances), 20 `Attach Portal Gem` and 21
+`Force First Person` live in the top layer, 31 `Follow Camera Path` is a base
+case, 38 `Set Widescreen Mode` posts `FUN_00503000` message 0x74, 42 `Make
+Objective` fills the first free of six slots with the level's current thing id
+at `Level + 4`, and 50 `Set Slaps Limit` is one call through the level's
+vtable at `+0x36c`. The other four — 30 `Show Health Flower`, 33 `Alter Speed`,
+35 `Remove From Map` and 43 `Zoom To` — have no case in any of the three
+walks, so the original logs `Unhandled Trigger Action` for them and recording
+them in `ScriptState::ignored` is already parity.
 
 `Create Creature` (action 1) is the one creator that names a place, and the
 core had it wrong. `FUN_0050c980` case 1 reads the record as

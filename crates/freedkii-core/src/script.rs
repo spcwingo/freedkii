@@ -340,8 +340,11 @@ pub struct ScriptState {
     pub music_level: u8,
     /// Seconds left when the script set a time limit.
     pub time_limit: Option<u32>,
-    /// Whether the script wants system messages shown.
-    pub messages_enabled: bool,
+    /// The script's three per-level toggles, the byte the original keeps at
+    /// `Level + 0x6321`: bit 0 the creature moods, bit 1 the system messages
+    /// and bit 2 the timer speech. Each is set from an action's first
+    /// parameter being exactly one.
+    pub toggles: u8,
     /// Actions the interpreter saw but does not model.
     pub ignored: Vec<u8>,
 }
@@ -375,7 +378,7 @@ impl Default for ScriptState {
             transition_ended: true,
             music_level: 0,
             time_limit: None,
-            messages_enabled: true,
+            toggles: 0b10,
             ignored: Vec::new(),
         }
     }
@@ -395,6 +398,21 @@ impl ScriptState {
     /// The newest objective line.
     pub fn objective_line(&self) -> Option<&str> {
         self.objective.last().map(String::as_str)
+    }
+
+    /// Whether the script wants system messages shown.
+    pub fn messages_enabled(&self) -> bool {
+        self.toggles & 0b10 != 0
+    }
+
+    /// Whether the script wants creatures to show their moods.
+    pub fn creature_moods(&self) -> bool {
+        self.toggles & 0b01 != 0
+    }
+
+    /// Whether the countdown timer speaks as it runs.
+    pub fn timer_speech(&self) -> bool {
+        self.toggles & 0b100 != 0
     }
 
     /// Members of one party killed, or of every party when `party` is zero.
@@ -1484,10 +1502,14 @@ impl World {
                     }
                 }
             }
-            45 => {
-                // System messages on or off: front ends may read this.
-                self.script_state.messages_enabled = node.param_u8(0) != 0;
-            }
+            // Creature moods, system messages and timer speech are the three
+            // bits the original keeps in one level byte (`Level + 0x6321`,
+            // `FUN_0050c980` cases 0x2c, 0x2d and 0x33). Each case writes
+            // `(params[0] == 1) << bit` into that byte, so a first parameter
+            // of two clears its bit rather than setting it.
+            44 => self.set_toggle(0, node.param_u8(0)),
+            45 => self.set_toggle(1, node.param_u8(0)),
+            51 => self.set_toggle(2, node.param_u8(0)),
             47 => {
                 self.log(format!(
                     "The script points at the next room type, {}.",
@@ -1511,6 +1533,17 @@ impl World {
                     self.script_state.ignored.push(other);
                 }
             }
+        }
+    }
+
+    /// Set one of the level's three script toggles from an action's first
+    /// parameter.
+    fn set_toggle(&mut self, bit: u8, on: u8) {
+        let mask = 1u8 << bit;
+        if on == 1 {
+            self.script_state.toggles |= mask;
+        } else {
+            self.script_state.toggles &= !mask;
         }
     }
 
@@ -2223,6 +2256,44 @@ mod tests {
             world.spell_available(Spell::Thunderbolt),
             "class 5 names spells"
         );
+    }
+
+    #[test]
+    fn the_three_level_toggles_are_bits_of_one_byte() {
+        let mut world = world();
+        assert!(!world.script_state.creature_moods());
+        assert!(world.script_state.messages_enabled());
+        assert!(!world.script_state.timer_speech());
+
+        let mut script = Script::new();
+        let action = |id: u16, kind: u8, next: u16, params: [u8; 8]| ScriptNode {
+            id,
+            next,
+            child: 0,
+            repeats: 1,
+            tag: ACTION,
+            kind,
+            params,
+        };
+        script.add(node(1, CONDITION, 34, 2, [5, 0, 0, 0, 0, 0, 0, 0]));
+        // Moods and timer speech on, system messages off: the original
+        // compares each parameter with one, so two clears the bit.
+        script.add(action(2, 44, 3, [1, 0, 0, 0, 0, 0, 0, 0]));
+        script.add(action(3, 51, 4, [1, 0, 0, 0, 0, 0, 0, 0]));
+        script.add(action(4, 45, 0, [2, 0, 0, 0, 0, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+        world.step();
+
+        assert!(world.script_state.creature_moods());
+        assert!(world.script_state.timer_speech());
+        assert!(
+            !world.script_state.messages_enabled(),
+            "a parameter of two is not one, so the bit is cleared"
+        );
+        assert_eq!(world.script_state.toggles, 0b101);
+        assert!(!world.script_state.ignored.contains(&44));
+        assert!(!world.script_state.ignored.contains(&51));
     }
 
     #[test]

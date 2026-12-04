@@ -316,7 +316,7 @@ wrong: those types are unhandled only by the **base** performer that the
 level/global walk calls. `FUN_00491e30` adds 15 (`Set Objective`), 20 and 21 on
 top of `FUN_004be6b0`.
 
-Two of the base cases settle shipped behaviour:
+Three of the base cases settle shipped behaviour:
 
 * **Type 4** (`Display Objective`) is the handler at 0x50cdb6: it reads a text
   id from `params[0..1]` and an action-point byte from `params[4]`, then writes
@@ -325,6 +325,11 @@ Two of the base cases settle shipped behaviour:
   action point other than the player method at 0x4af170, and the field is read
   only by the world dump at 0x4b3990 — so it is not what conditions 62/69
   consult.
+* **Types 44, 45 and 51** (`Set Creature Moods`, the system-message toggle and
+  `Set Timer Speech`) are three bits of one level byte at `+0x6321`: cases
+  0x2c, 0x2d and 0x33 each write `(params[0] == 1) << bit` for bits 0, 1 and 2,
+  so a first parameter other than one clears its bit. The core keeps the same
+  byte in `ScriptState::toggles`.
 * **Type 1** (`Create Creature`) is the case at 0x50c9c0: the record is
   `[Creatures.kwd id][player][level][flags][x u16][y u16]`. It looks the
   player's record up at `Level + (params[1] - 1) * 0x1029` and passes that
