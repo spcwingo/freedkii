@@ -636,7 +636,8 @@ where traps are 3 and doors 4: the shipped realms ask class 3 for ids 1..6
 and class 4 for ids 1..11, and only doors (six buildable `Doors.kwd` rows)
 before traps (eleven buildable `Traps.kwd` rows) fits those ranges. So the
 class byte reads 1 room, 2 creature, 3 door, 4 trap, 5 spell, and `id` is the
-1-based record in that table. The campaign's human Keeper is player 3, and
+1-based record in that table. Condition 53's GUI button kinds use the same
+order, which is a second witness to it. The campaign's human Keeper is player 3, and
 the action names it in `params[0]`; FreeDKII asks its own `keeper_id`, which
 `Players.kld` supplies.
 

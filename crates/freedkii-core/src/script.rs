@@ -1205,9 +1205,10 @@ impl World {
                 // byte is not the availability variable's kind, where traps
                 // are 3 and doors 4: the shipped realms ask class 3 for ids
                 // 1..6 and class 4 for ids 1..11, and only doors (six
-                // buildable rows) before traps (eleven) fits that. Room ids
-                // are raw `Rooms.kwd` records, so the portal, heart and
-                // bridges arrive here too and are not buildable.
+                // buildable rows) before traps (eleven) fits that, and the
+                // GUI button kinds condition 53 reads agree. Room ids are
+                // raw `Rooms.kwd` records, so the portal, heart and bridges
+                // arrive here too and are not buildable.
                 let player = node.param_u8(0);
                 let class = node.param_u8(1);
                 let id = node.param_u8(2);
