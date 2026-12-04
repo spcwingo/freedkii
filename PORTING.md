@@ -1503,19 +1503,16 @@ table.
    unrecovered.
 7. Whether the original used Miles Sound System for `.sdt` playback; the
    install ships `SFMAN32.DLL`, `QMIXER.DLL` and `dplayerx.dll`.
-8. How much experience the original grants, and when. The threshold is settled
-   (3000 per level, `Creatures.kwd` row word `0x0F00` through the copier
-   `FUN_0048a150`), but the *amounts* come from the runtime settings block, whose
-   fields start as zeros in `.data`: the only positive source is
-   `DAT_006dd9e4._2_2_` per tick granted by `0x48eb10`, and the only other
-   caller of the experience function passes a negative `-DAT_006dd98c` as a
-   penalty. Damaging and killing add nothing, which contradicts the port's own
-   damage- and kill-based grants. Neither value is in `GlobalVariables.kwd`: the
-   globals are written by one-instruction action stubs (`0x511147` for the grant,
-   `0x510f43` for the penalty), so a level's script chooses them and they default
-   to zero. The property codes those stubs serve are now known - code 179 is
-   the grant, 132 the penalty, both reachable from a level's action list - so
-   the amounts can be recovered without waiting on the action ids themselves.
+8. How much experience the original grants, and when. Settled for the training
+   path: the threshold is 3000 per level (`Creatures.kwd` row word `0x0F00`
+   through the copier `FUN_0048a150`), and the per-tick grant is **8**, because
+   `GlobalVariables.kwd` variable 179 is 8 and that variable's setter
+   (`0x511147`) stores into `0x6dd9e6`, the word `0x48eb10` passes to the
+   experience function. The penalty variable, 132, is 0, so the removal path
+   never subtracts. Damaging and killing add nothing, which contradicts the
+   port's own damage- and kill-based grants; those remain the port's own until a
+   source is found. The tick cadence (how often `0x48eb10` runs during training)
+   is still the port's ten-tick interval.
 9. Whether the per-level tables carry a real curve. Health reads
    `word[DAT_006cf048 + 0xe1 + level*2]` and experience
    `word[DAT_006cf048 + 0x1b9 + level*2]` out of the same 0x6dd5d8 block. The

@@ -98,6 +98,11 @@ pub const MAX_LEVEL: u32 = 10;
 /// value is 4. Past it a creature has to use the combat pit, an
 /// experience-granting object or the Increase Level spell.
 pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
+/// Experience one training tick grants. Shipped data: `GlobalVariables.kwd`
+/// record 179 is 8, and that variable stores into `0x6dd9e6`, the word the
+/// per-tick training path hands to `0x457650`. The companion penalty variable
+/// (id 132, `0x6dd98c`) is 0 in the same table.
+pub const XP_PER_TRAINING_TICK: u32 = 8;
 /// Experience needed per level.
 ///
 /// Every one of the 44 shipped `Creatures.kwd` rows carries 3000 at `0x0F00`,
@@ -5400,7 +5405,7 @@ impl World {
                     let capped = grid.get(creature.at.0, creature.at.1) == Some(Tile::TrainingRoom)
                         && creature.level() >= TRAINING_ROOM_MAX_LEVEL;
                     if !capped && tick % 10 == 0 {
-                        creature.add_xp(1);
+                        creature.add_xp(XP_PER_TRAINING_TICK);
                     }
                 } else {
                     step_creature(creature, &mut grid, &mut doors, keeper, target);

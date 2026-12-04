@@ -1083,19 +1083,21 @@ above that come from the combat pit, from experience-granting objects and from
 the Increase Level special, which is why the port caps the room and leaves the
 pit uncapped.
 
-Neither amount is a shipped constant. `0x6dd9e6` is written at `0x511147` by a
-one-instruction action stub (`mov ds:0x6dd9e6,ax; mov eax,1; ret 4`), and
-`0x6dd98c` by the identical stub at `0x510f43` — part of the run of handlers at
-`0x5110xx..0x5115xx` that each store their action argument into a `0x6dd9xx`
-global. So both the experience-per-tick grant and the experience penalty are
-chosen by a level's script, and the globals sit at zero until one sets them; the
-handlers are reached through the action descriptor table, so recovering the ids
-is the next step rather than a lookup in `GlobalVariables.kwd` (which FreeDKII
-does parse — that table holds the ids the port already reads, such as
-`MINIMUM_IMP_THRESHOLD`, but not these two). Until the action ids are known the
-port keeps its own grant amounts on damage and per kill; the threshold now
-matches the shipped 3000, the grants do not, which is why the port still trains
-far slower than it fights.
+Both amounts **are** shipped data, in the variable table rather than in code.
+`0x6dd9e6` is written by the one-instruction stub at `0x511147` and `0x6dd98c`
+by the identical stub at `0x510f43`, and those two stubs are entries 176 and 129
+of the `0x511478` jump table — so they serve variable ids 179 and 132. The
+shipped table answers both directly:
+
+- id **179** = **8**: eight experience per training tick, the value `0x48eb10`
+  passes to `0x457650`;
+- id **132** = **0**: the penalty never subtracts anything in the campaign.
+
+No shipped level's action list uses an unknown action type or carries these ids
+as parameters, so nothing overrides the global table. FreeDKII now grants the
+eight per tick, and the earlier reading that these globals "sit at zero until a
+script sets them" was wrong: they sit at the table's values, which the loader
+applies at startup like any other scalar.
 
 ### The action descriptor table and the property setters
 
@@ -1105,19 +1107,18 @@ handler at `+0x8` and id at `+0x4`, filled by the initialiser at
 already knew: action 66's handler, `0x5119b0`, sits at `0x69797c` with 66 in the
 word before it.
 
-Most actions are not bespoke. **116 of the 192 entries share the handler at
-`0x510af0`**, the generic "set an engine property" action. It reads the property
-code from the action at `+0x10` and the value at `+0x14`, subtracts 3 and jumps
-through the 237-entry table at `0x511478` (`cmp ecx,0xec; ja default` guards it,
-so codes 3..239 are valid). Each target is a one-instruction stub that stores
-the value into a dword of the `0x6dd5d8` block and returns 1, so a level script
-reaches the block's fields by code rather than by address:
+The 237-entry table at `0x511478` is a jump table of **variable setters**: the
+dispatcher at `0x510af0` reads a variable id from the action at `+0x10` and a
+value from `+0x14`, subtracts 3 and jumps (`cmp ecx,0xec; ja default` guards it,
+so ids 3..239 are valid). Each target is a one-instruction stub that stores the
+value into a dword of the `0x6dd5d8` block and returns 1. In the descriptor table
+the same dispatcher is registered for many action ids, so a single generic
+action carries the id and value; which ids those actions use was not recovered,
+and it does not matter, because the id space is the one `GlobalVariables.kwd`
+uses:
 
-- code **179** stores into `0x6dd9e6`, the experience-per-tick grant;
-- code **132** stores into `0x6dd98c`, the experience penalty.
-
-The action ids that carry those codes are still unknown, but the codes are the
-shorter path to the same answer: a level's action list can be read for 179/132.
+- variable **179** stores into `0x6dd9e6`, the experience-per-tick grant;
+- variable **132** stores into `0x6dd98c`, the experience penalty.
 
 ### What the block actually contains, and what it does not
 

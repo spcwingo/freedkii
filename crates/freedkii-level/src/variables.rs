@@ -76,6 +76,13 @@ pub mod id {
     pub const TIME_BEFORE_FREE_IMP_GENERATED_SECONDS: u16 = 95;
     /// Highest training-room level. Global 4.
     pub const TRAINING_ROOM_MAX_EXPERIENCE_LEVEL: u16 = 126;
+    /// Experience the training path grants per tick. Global 8. The variable's
+    /// setter (`0x511147`) stores into `0x6dd9e6`, the word `0x48eb10` hands to
+    /// the experience function.
+    pub const EXPERIENCE_INCREASE_TRAINING: u16 = 179;
+    /// Experience a removal costs. Global 0, so the shipped penalty path never
+    /// subtracts. Setter `0x510f43` stores into `0x6dd98c`.
+    pub const EXPERIENCE_PENALTY: u16 = 132;
     /// Mana a heart holds. Global 32000.
     pub const DUNGEON_HEART_MAX_MANA_INCREASE: u16 = 166;
     /// Mana a heart generates per second. Global 30.
