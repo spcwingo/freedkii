@@ -456,8 +456,12 @@ Three of the base cases settle shipped behaviour:
   creature from `params[0]`, counts it at `thing + 0x4d`, and raises it with
   `FUN_00483630` until it reaches `params[1]`. So `params[1]` is an experience
   level, not a player: the ten shipped records name `Creatures.kwd` 3, 5, 7,
-  10, 12 and 24 with level 1 or 3. The core now reads both fields that way and
-  spawns at its gate stand-in, since the thing walk is not modelled.
+  10, 12 and 24 with level 1 or 3. The thing is the portal: `FUN_004d1de0`
+  reads its tile from `+0x2d/+0x2e`, its species from `+0x1d` and posts the
+  creature-arrived messages 0xc/0xd, and `FUN_004d1d30` brackets the spawn
+  with player `+0x76` bit 0x400 — the flag action 37 sets. The core spawns at
+  the claimed portal nearest the heart instead of the hero gate, falling back
+  to the gate only when a map has no claimed portal.
 * **Type 22** (`Alter Terrain Type`) is the handler at 0x50d278: it compares the
   terrain byte of the tile at `(params[4..5] - 1, params[6..7] - 1)` with
   `params[0]` and writes that terrain when they differ; `params[1]` is a 1-based

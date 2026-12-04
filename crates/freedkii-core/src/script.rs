@@ -1482,13 +1482,15 @@ impl World {
             28 => {
                 // Generate a creature: `[Creatures.kwd id][level]`. The
                 // player performer (`DKII.exe` 0x4be6b0 case 0x1c) calls
-                // `FUN_004d1d30(params[0], params[1])`, which spawns one
-                // creature from the player's own generator (a thing of type 3
-                // hanging off the player) and then raises it with
-                // `FUN_00483630` until it reaches the authored level. The ten
-                // shipped nodes name records 3, 5, 7, 10, 12 and 24 and level
-                // 1 or 3, so the second byte is the experience level, not the
-                // player this arm used to read it as.
+                // `FUN_004d1d30(params[0], params[1])`, which walks the chain
+                // of things owned by the player for one whose type byte is 3
+                // (the portal: its tile is at `+0x2d/+0x2e` and its species at
+                // `+0x1d`), spawns one creature there with `FUN_004d1de0` and
+                // raises it with `FUN_00483630` until it reaches the authored
+                // level. `FUN_004d1d30` brackets the call with player `+0x76`
+                // bit 0x400, the same portal flag action 37 writes. The ten
+                // shipped nodes name records 3, 5, 7, 10, 12 and 24 with level
+                // 1 or 3, so the second byte is the experience level.
                 let creature = node.param_u8(0);
                 let level = node.param_u8(1).max(1);
                 if let Some(kind) = self
@@ -1496,7 +1498,12 @@ impl World {
                     .as_ref()
                     .and_then(|script| script.creature_kind(creature))
                 {
-                    let at = self.gate_at;
+                    // A map with no claimed portal falls back to the gate the
+                    // way the rest of the core does.
+                    let at = self
+                        .grid
+                        .find_nearest(self.heart_at, crate::Tile::ClaimedPortal)
+                        .unwrap_or(self.gate_at);
                     self.spawn_creature_at(kind, at, level);
                 }
             }
