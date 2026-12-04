@@ -1140,27 +1140,32 @@ impl Creature {
         self.kind.base_hp() + bonus * self.kind.base_hp() / 8
     }
 
-    /// Add experience, scaling health the way the original's level-up does.
+    /// Add experience, the way `0x4501b0` does.
     ///
-    /// `0x483630` keeps the creature's *fraction* of the health bar: it takes
-    /// `floor(health * 4096 / max_hp_at(level))` as a 12-bit ratio
-    /// (`FUN_0043ab00` is `(this << 12) / divisor`), then multiplies the new
-    /// level's maximum by it and truncates again (`FUN_0042f650` is
-    /// `(a * b) >> 12`), applying the difference through the health entrance.
-    /// A creature that levels therefore keeps its share of the bar instead of
-    /// falling behind it. Returns the number of levels gained.
+    /// That function adds to the creature's ExperiencePoints (`+0x3fe`) and,
+    /// when the total reaches the threshold for its level, levels it up **once**
+    /// and then zeroes the counter — so a single grant is never worth two
+    /// levels and the surplus above the threshold is thrown away. The level-up
+    /// itself (`0x483630`) keeps the creature's *fraction* of the health bar:
+    /// it takes `floor(health * 4096 / max_hp_at(level))` as a 12-bit ratio
+    /// (`FUN_0043ab00` is `(this << 12) / divisor`), multiplies the new level's
+    /// maximum by it and truncates again (`FUN_0042f650` is `(a * b) >> 12`),
+    /// applying the difference through the health entrance. Returns the number
+    /// of levels gained, which is never more than one.
     pub fn add_xp(&mut self, amount: u32) -> u32 {
         let before = self.level();
         self.xp = self.xp.saturating_add(amount);
-        let after = self.level();
-        for level in before + 1..=after {
-            let old_max = self.max_hp_at(level - 1);
-            if old_max > 0 && self.hp > 0 {
-                let ratio = ((self.hp as i64) << 12) / old_max as i64;
-                self.hp = ((ratio * self.max_hp_at(level) as i64) >> 12) as i32;
-            }
+        if self.level() <= before {
+            return 0;
         }
-        after - before
+        let level = (before + 1).min(MAX_LEVEL);
+        self.xp = (level - 1) * XP_PER_LEVEL;
+        let old_max = self.max_hp_at(before);
+        if old_max > 0 && self.hp > 0 {
+            let ratio = ((self.hp as i64) << 12) / old_max as i64;
+            self.hp = ((ratio * self.max_hp_at(level) as i64) >> 12) as i32;
+        }
+        level - before
     }
 
     /// Damage per attack at the current level.
@@ -8549,6 +8554,14 @@ mod tests {
         assert_eq!(troll.level(), 2);
         assert_eq!(troll.hp, ((ratio * troll.max_hp() as i64) >> 12) as i32);
         assert!(troll.hp > before / 2, "the bar grows with the creature");
+    }
+
+    #[test]
+    fn one_experience_grant_is_worth_one_level() {
+        let mut troll = Creature::new(1, CreatureKind::Troll, (2, 2));
+        assert_eq!(troll.add_xp(XP_PER_LEVEL * 5), 1);
+        assert_eq!(troll.level(), 2, "0x4501b0 levels once per grant");
+        assert_eq!(troll.xp, XP_PER_LEVEL, "and zeroes the counter after it");
     }
 
     #[test]

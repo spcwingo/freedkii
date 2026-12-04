@@ -324,7 +324,12 @@ now keeps the health fraction the way `0x483630` does — `Creature::add_xp` tak
 `floor(hp * 4096 / max_hp_at(level))` and repays it against the new level's
 maximum, truncating again — and demotion needs nothing, because the exe's own
 level-down `0x4834b0` recomputes its ratio against the old maximum, cancels, and
-leaves health where it was,
+leaves health where it was. Experience follows `0x4501b0`: the counter at
+`+0x3fe` levels the creature **once** when it reaches the definition's `+0x6b5`
+threshold (scaled by a second table at block `+0x1b9`) and is then zeroed, so
+surplus is discarded and a big grant is never worth two levels; the port keeps a
+flat 50-experience threshold in place of `+0x6b5` but reproduces the one-shot
+rule and the zeroing,
 and every hit that reaches one — a hero's blow, a sentry
 bolt, a trap's blast, a magic door's fireball, hunger and a slap — now goes
 through it, as the exe's 72 call sites funnel into the one function. What the
