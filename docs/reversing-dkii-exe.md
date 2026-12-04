@@ -864,6 +864,196 @@ offsets are shot-only, and other 16-KByte classes keep different data there —
 `0x6d95c8`, so any candidate has to be confirmed by its own class before the
 amount it passes is read as damage.
 
+## Verified: the creature's runtime fields, from its own dump
+
+`FUN_00488270` (`0x488270`..`0x4894fa`, 4747 bytes) is the executable's own
+creature-state printer. It walks one creature and calls
+`FUN_00550f00(log, format, value)` once per field: a shipped format string names
+the field, and the argument reads a fixed offset in the creature. Both halves are
+shipped — the strings are in `.rdata` and the code indexes them — so the pairs are
+authority for what lives where.
+
+It names 164 fields. Two of them are dwords of flags and the executable itself
+breaks those into bits, so they become two tables after the main one. The width
+column is the cast the dump uses.
+
+| offset | width | field |
+| --- | --- | --- |
+| `+0x235`, `+0x237` | u16 x2 | RoomNode |
+| `+0x239`, `+0x23b` | u16 x2 | PlayerTorturedCreatureTypeListNode |
+| `+0x23d`, `+0x23f` | u16 x2 | BattleNode |
+| `+0x249`, `+0x24b` | u16 x2 | FreeNode (%d,%d) |
+| `+0x36e` | u8 | TypeId |
+| `+0x379` | u32 | IsInBattleFlag |
+| `+0x37d` | u32 | CanLeaveBattleAt |
+| `+0x3ae` | u32 | WorkModifier |
+| `+0x3b2` | u32 | WorkEnhancement |
+| `+0x3b6` | u16 | LairId |
+| `+0x3b8` | u16 | RoomId |
+| `+0x3ba` | u32 | MovementMode |
+| `+0x3be` | u32 | ReloadSpeed |
+| `+0x3c2` | u16 | CarryingId |
+| `+0x3c4` | u16 | DraggingId |
+| `+0x3c6` | u32 | BeingDragged |
+| `+0x3ca` | u16 | PrisonOwner |
+| `+0x3cc` | u32 | SkipScaleSetting |
+| `+0x3d0` | u32 | Idle |
+| `+0x3d4` | u16 | ReportingTo |
+| `+0x3d6` | u32 | FearlessUntil |
+| `+0x3da` | u32 | MovementEnd |
+| `+0x3de` | u16 | MyLeadersId |
+| `+0x3e0` | u8 | PositionInParty |
+| `+0x3e1` | u32 | GetPaid |
+| `+0x3ed` | u32 | NextPossessionInfluenceTick |
+| `+0x3f1` | u16 | CasinoBigWinnerGameTickRemaining |
+| `+0x3f3` | u16 | CasinoBigWinnerWinnings |
+| `+0x3f5` | u8 | CasinoBigWinnerSlappedCount |
+| `+0x3f6` | u16 | HighPriorityBody |
+| `+0x3f8` | u16 | AttackingId |
+| `+0x3fa` | u32 | GoldHeld |
+| `+0x3fe` | u32 | ExperiencePoints |
+| `+0x402` | u8 | Level |
+| `+0x403` | u16 | CreatedAtMapX |
+| `+0x405` | u16 | CreatedAtMapY |
+| `+0x407` | u8 | KillsInCombatPit |
+| `+0x408` | u32 | GoodJob |
+| `+0x40c` | u16 | GoodAttackPlayerId |
+| `+0x40e` | u32 | GoodJobData |
+| `+0x412` | u32 | GoodTimeDelay |
+| `+0x416` | u8 | PartyId |
+| `+0x417` | u8 | WanderRadius |
+| `+0x418` | s16 | TriggerRoot |
+| `+0x41a` | u32 | TimeLastFiredSpell |
+| `+0x426` | u32 | TimeLastUsedMelee |
+| `+0x42a` | u32 | RebelDelay |
+| `+0x42e` | u16 | RebelTag |
+| `+0x430` | u32 | RebelPos |
+| `+0x434` | u32 | NumberOfFollowers |
+| `+0x438`, `+0x43a` | u16 x2 | AlarmPosition |
+| `+0x43c` | u16 | TrapTagId |
+| `+0x43e` | u32 | DurationUntilAttemptingAnotherTrapDisarm |
+| `+0x442` | u16 | ArmourTimer |
+| `+0x444` | u16 | InvulnerableTimer |
+| `+0x446` | u16 | FreezeTimer |
+| `+0x448` | u16 | ConcealedTimer |
+| `+0x44a` | u16 | ChickenTimer |
+| `+0x44c` | u16 | ScapegoatTimer |
+| `+0x44e` | u16 | InvisibleTimer |
+| `+0x450` | u16 | ObedientTimer |
+| `+0x452` | u16 | TurncoatTimer |
+| `+0x454` | u16 | TurncoatPlayer |
+| `+0x456` | u16 | AngrySpecialTimer |
+| `+0x458` | u16 | SpeedChangeTimer |
+| `+0x45a` | u16 | CreatureAlertTimer |
+| `+0x45c` | u16 | OnFireCounter |
+| `+0x45e` | u16 | OnFirePlayerId |
+| `+0x460` | u16 | LastDroppedCounter |
+| `+0x462` | u8 | Flags |
+| `+0x463` | u32 | PaymentNeeded |
+| `+0x467` | u8 | PaymentAttempts |
+| `+0x46b` | u8 | NBloodFootprints |
+| `+0x46c` | u8 | NWaterFootprints |
+| `+0x46d` | s16 | FlyingHeightModifier |
+| `+0x46f` | u16 | MoveFromWorkCounter |
+| `+0x471` | u32 | FollowingPossessedDelay |
+| `+0x475` | u16 | PossessedCreatureFollowing |
+| `+0x477` | u32 | FollowingPossessedPos |
+| `+0x47b` | u32 | PossessedNumberOfFollowers |
+| `+0x47f` | u8 | PossessedMovementFlags |
+| `+0x480` | u16 | ThrownDirection |
+| `+0x482` | u32 | DamageFromWallHit |
+| `+0x486` | u32 | WallHitFlipIt |
+| `+0x48a`, `+0x48e`, `+0x492` | u32 x3 | OldForceVelocity |
+| `+0x496` | u16 | SneakingAs |
+| `+0x498` | u16 | SkeletonCreationTime |
+| `+0x49a` | u16 | HypnotisedCreature |
+| `+0x49c` | u16 | HypnotisedPrevOwner |
+| `+0x4a6` | u32 | CountDownStartTick |
+| `+0x4ae` | u32 | LastSlapTick |
+| `+0x4b2` | u32 | PickupTick |
+| `+0x4b6` | u32 | LastReactionTime |
+| `+0x4ba` | u16 | LastReactionTarget |
+| `+0x4bc` | u32 | HornyTick |
+| `+0x4c0` | u8 | CurrentElectrocuteArtDescriptorIndex |
+| `+0x4c1` | u16 | DrunkenTimer |
+| `+0x4c3` | u16 | PossessedTargetTag |
+| `+0x4c5` | u32 | PossessedTargetAttackTime |
+| `+0x4c9` | u8 | SuckedByInferno |
+| `+0x4ca` | u16 | WorkFasterTimer |
+| `+0x4cc` | u16 | AttackCreatureHits |
+| `+0x4ce` | u16 | NHypnotisedAttacks |
+| `+0x4d0` | u16 | SpeedBlurTimer |
+| `+0x4d2` | u32 | Scale |
+| `+0x4d6` | u16 | LightningTimer |
+| `+0x4d8` | u32 | LastHelloTime |
+| `+0x4dc` | u16 | ReaperTimer |
+| `+0x4de` | u16 | PortalGeneratedFromId |
+| `+0x4e0` | u16 | NameIndex |
+| `+0x4e2` | u8 | BloodGroupIndex |
+| `+0x4e3` | u32 | CasinoBigWinGameTick |
+| `+0x4e7` | u16 | CasinoGamblingDuration |
+| `+0x4e9` | u16 | TorturedDuration |
+| `+0x4eb` | u8 | NotUsed |
+| `+0x4ec` | u8 | TriggerRootRepeatCount |
+| `+0x4ed` | u32 | GameTickInitialised |
+
+`+0x3e5` is a flag dword, one bit per field:
+
+| bit | field |
+| --- | --- |
+| 0 | InHand |
+| 1 | ContributesToPortalLimit |
+| 2 | AttackAbnormalTargets |
+| 3 | RebelActive |
+| 4 | RebelLeader |
+| 5 | DeadBodyOnDestroy |
+| 6 | LeaveNoTrace |
+| 7 | Possessed |
+| 8 | HeldByPossessed |
+| 9 | ThrownByPossessed |
+| 10 | BeingElectrocuted |
+| 11 | VampireIsBat |
+| 12 | Creeping |
+| 13 | Praying |
+| 14 | Leaving |
+| 15 | CombatPitFighter |
+| 16 | CannotLeaveHealthLoss |
+| 17 | IgnoringDoors |
+| 18 | IgnoringLockedRegion |
+| 19 | CheckingAllDoors |
+| 20 | CallToArmsOn |
+| 21 | CreatureDying |
+| 22..25 | FightProcessCounter |
+| 26 | WasLastDroppedOnARoom |
+| 27 | ShouldDelayGetUp |
+| 28 | FlyingCreatureMovingUp |
+| 29 | LeavingLava |
+| 30 | SkeletonFromSkeletonArmy |
+| 31 | SniperMode |
+
+`+0x3e9` is a flag dword, one bit per field:
+
+| bit | field |
+| --- | --- |
+| 0 | IsHypnotised |
+| 1 | AnimBackwards |
+| 2 | CantBeResurrected |
+| 3 | InfluencedByPossessed |
+| 4 | HasBeenConverted |
+| 5 | SkipNextPayment |
+| 6 | IsAttackable |
+| 7 | DestroysRooms |
+| 8 | IsTool |
+| 9 | DieInstantly |
+| 10 | PlayInstanceAnimation |
+| 11 | CasinoGamblingFearless |
+| 12 | TortureVoluntary |
+| 13 | IsHasted |
+| 14 | IsSlowed |
+| 16 | IsOneShotReaper |
+| 17 | ReaperComplete |
+| 18 | Fleeing |
+
 ## Verified: `Create Creature`'s fourth parameter is a flag byte
 
 Action 1's handler (`0x50c980`, case 1) unpacks `*param_1` as
@@ -883,7 +1073,10 @@ flips one bit of the new thing's state.
 
 Bit 1 is not read. The same setters serve the single-flag actions
 (`FUN_00486040` is `Set Fight Flag`, action 36), so a created creature can
-arrive with authority flags already set. The meaning of the individual bits is
+arrive with authority flags already set. The two `+0x3e9` bits the byte reaches are now
+named: bit 7 is `DestroysRooms` and bit 9 is `DieInstantly` in the creature dump
+above, so `Create Creature`'s parameter bit 0 sets `DestroysRooms` and its bit 2
+sets `DieInstantly`. The meaning of the individual bits is
 not established, so the core spawns the creature without them; the comment at
 `script_perform` now says that instead of calling the byte an attribute list.
 

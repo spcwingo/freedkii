@@ -289,6 +289,17 @@ caps a heal with `min(+0xF0E, missing health)`. `+0xF0A` (50 for the bile
 demon, 150 for the giant) is copied to `creature+0x11d` at spawn and is
 probably strength.
 
+The runtime creature's own fields are named as well: `FUN_00488270` prints 164 of
+them and the executable ships the format strings that name each one, so the block
+from `+0x235` to `+0x4ed` is no longer anonymous. Two of the fields are flag
+dwords (`+0x3e5`, `+0x3e9`) broken out bit by bit, and the rest are values —
+`+0x402` Level, `+0x3fe` ExperiencePoints, `+0x3fa` GoldHeld, `+0x3f8`
+AttackingId, `+0x458` SpeedChangeTimer and the timers around it, `+0x462` Flags,
+`+0x4d2` Scale. The reversing notes carry the whole table. It also names bits the
+script actions already write: the flags byte of `Create Creature` sets
+`+0x3e9` bit 7 (`DestroysRooms`) and bit 9 (`DieInstantly`) through its own
+two setters, so those two bits of the parameter are no longer opaque.
+
 The same fixed layout covers the good creatures, so the heroes take their base
 statistics from their own records with no new field mapping:
 
