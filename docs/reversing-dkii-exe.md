@@ -625,22 +625,34 @@ that path is followed the names in `Objects.kwd` are the only evidence of what
 each effect does, and the port keeps the objects inert rather than inventing
 the effects.
 
-The drain side is now partly found. `FUN_00493430` reads the same byte,
-`thing+0x12b`, and dispatches an effect thing's own behaviour on it, which is
-where the queued constants land: `0x0a` sets a facing and plays a sound,
-`0x4a` ('J') writes a position and rotation into `+0x149`/`+0x14d`, and
-`0x82` — one of the three constants the queue can carry — **walks the
-player's creature list and drives each owned creature's level**. The list head
-is `DAT_006d95c8[*(u16 *)(DAT_006cfee0 + 2)]`, the chain runs through each
-creature's `+8`, and the filter is `+0x3e9 & 0x100` (in the dungeon). The
-target level is `(byte at thing+0x149 + 9) % 10 + 1`, and the loop reaches it
-with the two helpers this section's neighbours describe: `0x483630` steps the
-level up and returns at once from level 10, its ceiling (called nine times when
-the creature sits at level 1, so the decrement path below can always converge),
-and `0x4834b0` steps it down while rescaling health.
-Which `Objects.kwd` row the effect at `0x82` belongs to is the next question:
-the queue builds it for id 130, not for `Increase Level` (116), whose constant
-is `0x7c`.
+The drain side is now partly found, and it lives in the **player**, not in the
+object. The carrying/dropping state machine is `FUN_00406a30`, a `CPlayer`
+method that keeps its drag state at `+0x1398`, and it names the constants
+plainly: a carried thing whose type is 117-126, 128 or 129 queues the constant
+`0x58`, type 127 (`Heal All`) is handled inline (state 5, the type and the tile
+stored at `+0x13a7`/`+0x13a5`), and the earlier branch queues `0x71` for type
+95, `0x7c` for type 116 (`Increase Level`) and `0x82` for type 130.
+
+`FUN_00493430` is the other half: another `CPlayer` method (no static callers,
+so it is virtual) that dispatches on `player+0x12b` and does the effect.
+`0x0a` sets a facing and plays a sound, `0x4a` ('J') writes a position and
+rotation into `+0x149`/`+0x14d`, and `0x82` **walks the player's creature list
+and drives each owned creature's level** to `(byte at +0x149 + 9) % 10 + 1`.
+The list head is `DAT_006d95c8[*(u16 *)(DAT_006cfee0 + 2)]`, the chain runs
+through each creature's `+8`, and the filter is `+0x3e9 & 0x100` (in the
+dungeon). The loop reaches the target with the two helpers beside this
+section: `0x483630` steps the level up and returns at once from level 10, its
+ceiling (called nine times when the creature sits at level 1, so the decrement
+path below can always converge), and `0x4834b0` steps it down while rescaling
+health.
+
+One contradiction stays open: the queue builds `0x82` for object type 130, and
+`Objects.kwd` row 130 is `3D Front End Gem Holder`, a menu prop that has no
+business raising creature levels, while the row that does read plausibly
+(`Increase Level`, 116) carries `0x7c`. Either the ids in `Things.kld` are row
+index + 1 for the front-end rows, or `player+0x12b` is a UI mode rather than
+the queued constant; settling that needs one run of the retail game with a
+breakpoint on `0x4936e6`, which is where the `0x82` branch starts.
 
 ## Recovered: the keeper spell definition map
 
