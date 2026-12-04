@@ -916,6 +916,19 @@ and damage is refused outright while the creature is held (`+0x3e5` bit 0),
 dying (`+0x3e5` bit 21), invulnerable through its definition, or has no health
 left to take.
 
+The port applies that scale. `Creature::take_damage` multiplies by 128/128 and
+by 160/128 while the creature is frozen (`Creature::frozen`, its
+`FreezeTimer`), and a creature already at zero takes nothing. Only a creature
+is scaled: the function's own test is `*(int *)(thing + 0x12) != 0`, which
+jumps straight to `health += amount` for everything else. The `+0x402` test in
+the cap is the Level field the creature dump names, so at level 1 the cap is
+the definition's own health (`+0x692`) and above it the percent table at
+`DAT_006cf048 + 0xe1` scales that health. Armour and possession (the same
+`-64`), the trap victim's `+128` (`FUN_00487360` accepts four values at
+`creature+0x25d` — `0xce`, `0xfc`, `0xfd`, `0xfe`, none identified) and the
+Combat Pit shift have no port state to read, so the port records them and
+applies none.
+
 A keeper spell names its shot in `KeeperSpells.kwd`. The table has thirteen
 records of 406 bytes, and the byte at `+0xF0` is the only column that lines up
 with `Shots.kwd`'s 1-based ids: Thunderbolt 21, Tremor 24, Inferno 15,

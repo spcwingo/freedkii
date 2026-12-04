@@ -53,6 +53,12 @@ pub const FREEZE_DURATION: u32 = 10 * TICKS_PER_SECOND;
 /// A creature at or below this percent of its health shatters when the icy
 /// blast catches it, as the manual describes.
 pub const FREEZE_SHATTER_PERCENT: i32 = 25;
+/// The divisor `FUN_004a98b0` scales an amount by before it lands: the base
+/// factor over 128.
+pub const DAMAGE_SCALE: i32 = 128;
+/// A frozen creature's scale. `FreezeTimer` (`+0x446`) raises the base 128 to
+/// 160, so the blast that froze it also leaves it taking a quarter more.
+pub const FROZEN_DAMAGE_SCALE: i32 = 160;
 /// Ticks an intruder keeps fleeing after a fear trap. FreeDKII's own scale.
 pub const FEAR_DURATION: u32 = 10 * TICKS_PER_SECOND;
 /// Tiles from a guard post at which it spots an intruder and rouses the
@@ -1086,9 +1092,12 @@ pub struct Creature {
     pub fatigue: u8,
     /// Current autonomous job.
     pub job: Job,
-    /// Ticks left stunned after being dropped or frozen; imps are never
-    /// stunned when dropped.
+    /// Ticks left stunned after being dropped; imps are never stunned when
+    /// dropped.
     pub stun: u8,
+    /// Ticks left frozen by a freeze trap (`FreezeTimer`, `+0x446`). A frozen
+    /// creature neither moves nor fights, and takes a quarter more damage.
+    pub frozen: u32,
     /// Where the level script has ordered this creature to go.
     pub objective: Option<(i32, i32)>,
     /// Loyalty, 0 to 100. Unpaid paydays drive it down; a creature at zero
@@ -1140,6 +1149,7 @@ impl Creature {
             fatigue: 10,
             job: Job::Idle,
             stun: 0,
+            frozen: 0,
             objective: None,
             morale: STARTING_MORALE,
             fear: 0,
@@ -1161,6 +1171,27 @@ impl Creature {
         self.job = Job::Idle;
         self.cooldown = self.stun as u32;
         self.move_cooldown = self.stun as u32;
+    }
+
+    /// Take damage, the way `FUN_004a98b0` applies a negative amount.
+    ///
+    /// Only creatures scale: the amount is multiplied by a factor over 128
+    /// ([`DAMAGE_SCALE`]), and a frozen creature uses
+    /// [`FROZEN_DAMAGE_SCALE`] instead. The exe also halves an armoured or
+    /// possessed creature's damage and shifts a Combat Pit fighter's, which
+    /// FreeDKII has no state for yet, so those stay recorded rather than
+    /// guessed here. A creature that is already down takes nothing more.
+    pub fn take_damage(&mut self, amount: i32) -> i32 {
+        if amount <= 0 || self.hp <= 0 {
+            return self.hp;
+        }
+        let scale = if self.frozen > 0 {
+            FROZEN_DAMAGE_SCALE
+        } else {
+            DAMAGE_SCALE
+        };
+        self.hp -= scale * amount / DAMAGE_SCALE;
+        self.hp
     }
 }
 
@@ -3073,6 +3104,7 @@ impl World {
             creature.fatigue = 10;
             creature.job = Job::Idle;
             creature.stun = 0;
+            creature.frozen = 0;
             next.creatures.push(creature);
         }
         if carried_count > 0 {
@@ -4136,6 +4168,9 @@ impl World {
         if self.creatures[index].stun > 0 {
             return Err("the creature is still stunned from the drop".to_string());
         }
+        if self.creatures[index].frozen > 0 {
+            return Err("the creature is frozen solid".to_string());
+        }
         let target = (
             self.creatures[index].at.0 + dx,
             self.creatures[index].at.1 + dy,
@@ -4176,6 +4211,9 @@ impl World {
         if self.creatures[index].stun > 0 {
             return Err("the creature is still stunned from the drop".to_string());
         }
+        if self.creatures[index].frozen > 0 {
+            return Err("the creature is frozen solid".to_string());
+        }
         let Some(hero_index) = nearest_hero(&self.heroes, self.creatures[index].at) else {
             return Err("there is no hero nearby".to_string());
         };
@@ -4211,7 +4249,7 @@ impl World {
         if self.creatures[index].hp <= 1 {
             return Err("the creature is too weak to be slapped".to_string());
         }
-        self.creatures[index].hp -= 1;
+        self.creatures[index].take_damage(1);
         self.creatures[index].move_cooldown = 0;
         self.creatures[index].cooldown = 0;
         self.script_state.slaps = self.script_state.slaps.saturating_add(1);
@@ -4736,7 +4774,7 @@ impl World {
             if mouths > fed {
                 for creature in &mut self.creatures {
                     if creature.kind != CreatureKind::Imp && creature.hp > 1 {
-                        creature.hp -= 1;
+                        creature.take_damage(1);
                     }
                 }
                 if self.tick % 500 == 0 {
@@ -5115,6 +5153,10 @@ impl World {
                 creature.stun -= 1;
                 continue;
             }
+            if creature.frozen > 0 {
+                creature.frozen -= 1;
+                continue;
+            }
             // A creature offered to the temple kneels there until the recipe
             // completes or the player lifts it back out.
             if creature.sacrificing {
@@ -5141,7 +5183,7 @@ impl World {
                     creature.fatigue = (creature.fatigue + 1).min(100);
                 }
                 if creature.hunger >= 100 && tick % 30 == 0 && creature.hp > 1 {
-                    creature.hp -= 1;
+                    creature.take_damage(1);
                 }
             }
 
@@ -5364,7 +5406,7 @@ impl World {
             });
             if let Some(index) = adjacent {
                 if hero.cooldown == 0 {
-                    creatures[index].hp -= hero.damage_now();
+                    creatures[index].take_damage(hero.damage_now());
                     hero.cooldown = ATTACK_COOLDOWN;
                     self.script_state.creatures_attacked =
                         self.script_state.creatures_attacked.saturating_add(1);
@@ -5379,7 +5421,7 @@ impl World {
                 });
                 if let Some(index) = in_range {
                     if hero.cooldown == 0 {
-                        creatures[index].hp -= hero.damage_now();
+                        creatures[index].take_damage(hero.damage_now());
                         hero.cooldown = ATTACK_COOLDOWN;
                     }
                     continue;
@@ -5799,6 +5841,7 @@ impl World {
             mix(creature.fatigue as u64);
             mix(creature.job as u64);
             mix(creature.stun as u64);
+            mix(creature.frozen as u64);
             mix(creature.morale as u64);
             mix(creature.fear as u64);
             mix(creature.purse as u64);
@@ -5873,7 +5916,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 26\n");
+        out.push_str("freedkii-save 27\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
         if let Some(code) = &self.level_code {
@@ -6070,7 +6113,7 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -6089,7 +6132,8 @@ impl World {
                 creature.objective.map(|at| at.1).unwrap_or(-1),
                 creature.fear,
                 creature.purse,
-                creature.sacrificing as u8
+                creature.sacrificing as u8,
+                creature.frozen
             ));
         }
         for hero in &self.heroes {
@@ -6198,6 +6242,7 @@ impl World {
                 | "freedkii-save 24"
                 | "freedkii-save 25"
                 | "freedkii-save 26"
+                | "freedkii-save 27"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -6670,6 +6715,11 @@ impl World {
                         .and_then(|value| value.parse::<u8>().ok())
                         .map(|value| value != 0)
                         .unwrap_or(false);
+                    // Appended in v27; older saves carry no freeze.
+                    let frozen = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     creatures.push(Creature {
                         id,
                         kind,
@@ -6688,6 +6738,7 @@ impl World {
                         fear,
                         purse,
                         sacrificing,
+                        frozen,
                     });
                 }
                 "hero" => {
@@ -6995,7 +7046,10 @@ fn break_blocking_door(
     side: u8,
     target: (i32, i32),
 ) -> bool {
-    if creature.stun > 0 || path_step(grid, creature.at, target, true).is_none() {
+    if creature.stun > 0
+        || creature.frozen > 0
+        || path_step(grid, creature.at, target, true).is_none()
+    {
         return false;
     }
     let Some(index) = doors
@@ -7018,7 +7072,7 @@ fn break_blocking_door(
         doors[index].hp -= creature.damage();
         creature.cooldown = CREATURE_ATTACK_COOLDOWN;
         if doors[index].kind == DoorKind::Magic && doors[index].retaliate == 0 {
-            creature.hp -= MAGIC_DOOR_DAMAGE;
+            creature.take_damage(MAGIC_DOOR_DAMAGE);
             doors[index].retaliate = MAGIC_DOOR_RECHARGE;
         }
         if doors[index].hp <= 0 {
@@ -7118,7 +7172,7 @@ fn fire_sentry(
             .iter_mut()
             .filter(|creature| creature.at == target)
         {
-            creature.hp -= SENTRY_DAMAGE;
+            creature.take_damage(SENTRY_DAMAGE);
         }
     }
     true
@@ -7148,7 +7202,7 @@ fn fire_trap_effect(
                 hero.hp -= 30;
             }
             for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
-                creature.hp -= 30;
+                creature.take_damage(30);
             }
             logs.push("Spikes erupt from the floor.");
         }
@@ -7157,7 +7211,7 @@ fn fire_trap_effect(
                 hero.hp -= 55;
             }
             for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
-                creature.hp -= 55;
+                creature.take_damage(55);
             }
             logs.push("A lightning trap discharges.");
         }
@@ -7167,7 +7221,7 @@ fn fire_trap_effect(
                 hero.poison = 14;
             }
             for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
-                creature.hp -= 12;
+                creature.take_damage(12);
             }
             logs.push("Poison gas floods the corridor.");
         }
@@ -7176,7 +7230,7 @@ fn fire_trap_effect(
                 hero.hp -= 40;
             }
             for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
-                creature.hp -= 40;
+                creature.take_damage(40);
             }
             logs.push("A fireburst trap detonates.");
         }
@@ -7185,7 +7239,7 @@ fn fire_trap_effect(
                 hero.hp -= 45;
             }
             for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
-                creature.hp -= 45;
+                creature.take_damage(45);
             }
             logs.push("A boulder rolls through the ranks.");
         }
@@ -7209,8 +7263,7 @@ fn fire_trap_effect(
                 if creature.hp * 100 <= creature.max_hp() * FREEZE_SHATTER_PERCENT {
                     creature.hp = 0;
                 } else {
-                    let duration = FREEZE_DURATION.min(u8::MAX as u32) as u8;
-                    creature.stun = creature.stun.max(duration);
+                    creature.frozen = creature.frozen.max(FREEZE_DURATION);
                 }
             }
             logs.push("An icy blast freezes the intruders solid.");
@@ -8414,7 +8467,28 @@ mod tests {
             cooldown: 0,
         });
         world.step();
-        assert_eq!(world.creatures[0].stun, FREEZE_DURATION as u8);
+        assert_eq!(world.creatures[0].frozen, FREEZE_DURATION);
+    }
+
+    #[test]
+    fn a_frozen_creature_takes_a_quarter_more_damage() {
+        let mut troll = Creature::new(1, CreatureKind::Troll, (2, 2));
+        let before = troll.hp;
+        troll.take_damage(40);
+        assert_eq!(troll.hp, before - 40, "a thawed creature takes the amount");
+
+        troll.frozen = 1;
+        let before = troll.hp;
+        troll.take_damage(40);
+        assert_eq!(troll.hp, before - 50, "the icy blast leaves it brittle");
+    }
+
+    #[test]
+    fn a_creature_that_is_down_takes_no_more_damage() {
+        let mut troll = Creature::new(1, CreatureKind::Troll, (2, 2));
+        troll.hp = 0;
+        assert_eq!(troll.take_damage(40), 0);
+        assert_eq!(troll.hp, 0);
     }
 
     #[test]
@@ -8543,7 +8617,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 26", "freedkii-save 17", 1);
+            .replacen("freedkii-save 27", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();

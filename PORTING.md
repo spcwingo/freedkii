@@ -303,6 +303,17 @@ own `+0x98` column still holds the damage a shot spawned without a keeper spell
 applies (Fireball 50, Arrow 100). The two words at `+0xac`/`+0xae` are a
 different thing entirely and nothing reads them at runtime.
 
+The creature health entrance is ported too. `Creature::take_damage` is
+`FUN_004a98b0` for a creature: the amount is scaled by 128/128 and by 160/128
+while the creature is frozen (`Creature::frozen`, the port's `FreezeTimer`, set
+by the freeze trap instead of the old reuse of `stun`), a creature already at
+zero takes nothing, and every hit that reaches one — a hero's blow, a sentry
+bolt, a trap's blast, a magic door's fireball, hunger and a slap — now goes
+through it, as the exe's 72 call sites funnel into the one function. What the
+port still cannot apply is the half of the factor that needs state it lacks:
+armour, possession, the trap victim's doubling and the Combat Pit shift. The
+level-scaled heal cap is the creature's own `max_hp()`.
+
 The runtime creature's own fields are named as well: `FUN_00488270` prints 164 of
 them and the executable ships the format strings that name each one, so the block
 from `+0x235` to `+0x4ed` is no longer anonymous. Two of the fields are flag
