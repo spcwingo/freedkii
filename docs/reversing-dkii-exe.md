@@ -935,10 +935,20 @@ jumps straight to `health += amount` for everything else. The `+0x402` test in
 the cap is the Level field the creature dump names, so at level 1 the cap is
 the definition's own health (`+0x692`) and above it the percent table at
 `DAT_006cf048 + 0xe1` scales that health. Armour and possession (the same
-`-64`), the trap victim's `+128` (`FUN_00487360` accepts four values at
-`creature+0x25d` — `0xce`, `0xfc`, `0xfd`, `0xfe`, none identified) and the
-Combat Pit shift have no port state to read, so the port records them and
-applies none.
+`-64`), the trap victim's `+128` and the Combat Pit shift have no port state to
+read, so the port records them and applies none.
+
+The trap victim's test is `FUN_00487360`, twelve bytes of work: it reads the
+dword at `creature+0x25d` and answers yes for `0xce`, `0xfc`, `0xfd` and
+`0xfe`. That field is an id into a runtime table, not a thing type. It is the
+`+0x10` of the sub-object embedded at `creature+0x24d`, and `FUN_004712f0`
+indexes the same table the same way, `DAT_006cd5be + id * 25`, rejecting an id
+whose record byte 0 is 1 or whose byte 1 is 2. The table sits in `.data`'s
+zero-filled tail, so it is built at run time, and `FUN_004712f0` also compares
+the id with `0xcf`, `0x104` and `0x105` — values past 255, so the field is a
+full dword. What the four ids denote is still open; the next probe is the
+sub-object's own state setter, which is the only writer, since no instruction
+stores to `[thing+0x25d]` directly.
 
 A keeper spell names its shot in `KeeperSpells.kwd`. The table has thirteen
 records of 406 bytes, and the byte at `+0xF0` is the only column that lines up

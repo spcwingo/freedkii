@@ -1180,7 +1180,8 @@ impl Creature {
     /// [`FROZEN_DAMAGE_SCALE`] instead. The exe also halves an armoured or
     /// possessed creature's damage and shifts a Combat Pit fighter's, which
     /// FreeDKII has no state for yet, so those stay recorded rather than
-    /// guessed here. A creature that is already down takes nothing more.
+    /// guessed here. A creature that is already down takes nothing more, and
+    /// the result is clamped at zero instead of carrying the overkill.
     pub fn take_damage(&mut self, amount: i32) -> i32 {
         if amount <= 0 || self.hp <= 0 {
             return self.hp;
@@ -1190,7 +1191,7 @@ impl Creature {
         } else {
             DAMAGE_SCALE
         };
-        self.hp -= scale * amount / DAMAGE_SCALE;
+        self.hp = (self.hp - scale * amount / DAMAGE_SCALE).max(0);
         self.hp
     }
 }
@@ -8502,6 +8503,18 @@ mod tests {
         let mut troll = Creature::new(1, CreatureKind::Troll, (2, 2));
         troll.hp = 0;
         assert_eq!(troll.take_damage(40), 0);
+        assert_eq!(troll.hp, 0);
+    }
+
+    #[test]
+    fn overkill_floors_a_creature_at_zero() {
+        let mut troll = Creature::new(1, CreatureKind::Troll, (2, 2));
+        troll.hp = 5;
+        assert_eq!(
+            troll.take_damage(400),
+            0,
+            "FUN_004a98b0 clamps the result rather than carrying it over"
+        );
         assert_eq!(troll.hp, 0);
     }
 

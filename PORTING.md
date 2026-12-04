@@ -316,7 +316,8 @@ The creature health entrance is ported too. `Creature::take_damage` is
 `FUN_004a98b0` for a creature: the amount is scaled by 128/128 and by 160/128
 while the creature is frozen (`Creature::frozen`, the port's `FreezeTimer`, set
 by the freeze trap instead of the old reuse of `stun`), a creature already at
-zero takes nothing, and every hit that reaches one — a hero's blow, a sentry
+zero takes nothing, the result is clamped at zero so overkill is not carried,
+and every hit that reaches one — a hero's blow, a sentry
 bolt, a trap's blast, a magic door's fireball, hunger and a slap — now goes
 through it, as the exe's 72 call sites funnel into the one function. What the
 port still cannot apply is the half of the factor that needs state it lacks:
