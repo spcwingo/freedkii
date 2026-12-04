@@ -250,10 +250,18 @@ with the definition. Nothing reads it for movement pacing, so
 directions with no facing to turn, and a turn rate has nothing to act on until
 facing exists.
 
-Two more whole-value fields have no recovered meaning: `+0xF0E` reads 200 for
-the bile demon, 125 for the warlock, 375 for the goblin and 0 for the vampire
-and skeleton, and `+0xF0A` is 50 for the bile demon and 60 for the troll and 0
-for the other Keeper creatures. Neither is used by the core.
+Three more fields have a proven chain but no name. `+0xF0E`, `+0xF10` and
+`+0xF12` are copied to definition `+0x694`, `+0x696` and `+0x698`
+(`0x55f227`..`0x55f25c`, then `0x48a251`..`0x48a288`), and `+0xF1E` to
+`+0x69c` — the same field family the executable's own attribute setter
+`FUN_0048c7e0` writes, where ids 2, 3 and 6 are `+0x696`, `+0x698` and
+`+0x69c`, and id 1 (health) and 5 (pay) land on the fields the core already
+decodes. So they are creature statistics the original's `Set Creature
+Attribute` action can overwrite, but no attribute-name list survives in the
+executable or in `Data/Text`, so what the editor calls 2, 3 and 6 is unknown
+and the core keeps its own armour figure instead of guessing from the order.
+`+0xF0A`, 50 for the bile demon and 60 for the troll and 0 elsewhere, has no
+reader in the recovered chain at all. None of the four is used by the core.
 
 The same fixed layout covers the good creatures, so the heroes take their base
 statistics from their own records with no new field mapping:
@@ -913,8 +921,11 @@ raises Salamanders at level 2 inside the Keeper's own heart room and
 Mistresses and Goblins inside the enemy keepers' rooms, and level 15's records
 name heroes (13, 14, 19 and 20) for the Good Player, ids the Keeper creature
 table does not map. The core now creates the human's records on their tile and
-at their authored level, leaves the other players' records to the keeper AI it
-does not have yet, and records the `params[3]` attributes it has no field for.
+at their authored level and leaves the other players' records to the keeper AI
+it does not have yet. `params[3]` is not an attribute list: case 1 copies its
+bits into the creature's behaviour state (`thing+0x462` bits 0, 3, 4, 5, 6 and
+7, `thing+0x3e9` bits 7 and 9), bit 1 unread. What those bits mean is not
+established, so the core spawns the creature defaulted.
 It used to read `params[1]` — the player — as the creature, which turned every
 authored army into the same creature, at the heart.
 

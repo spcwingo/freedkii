@@ -582,6 +582,85 @@ read should sit beside it; the stride is not a code immediate (no `imul` by
 0x196 in `.text`), so find it through the loader's stride or the table's base
 rather than by scanning for 406.
 
+## Verified: `Create Creature`'s fourth parameter is a flag byte
+
+Action 1's handler (`0x50c980`, case 1) unpacks `*param_1` as
+`[creature][player][level][flags]`. The flags byte is not a list of attributes:
+the case shifts it bit by bit into eight one-argument setters, each of which
+flips one bit of the new thing's state.
+
+| flags bit | setter | target |
+| --- | --- | --- |
+| 0 | `0x486040` and `0x4861c0` | `thing+0x462` bit 0, `thing+0x3e9` bit 7 |
+| 2 | `0x486200` | `thing+0x3e9` bit 9 |
+| 3 | `0x4860d0` | `thing+0x462` bit 3 |
+| 4 | `0x486190` | `thing+0x462` bit 4 |
+| 5 | `0x486100` | `thing+0x462` bit 5 |
+| 6 | `0x486130` | `thing+0x462` bit 6 |
+| 7 | `0x486160` | `thing+0x462` bit 7 |
+
+Bit 1 is not read. The same setters serve the single-flag actions
+(`FUN_00486040` is `Set Fight Flag`, action 36), so a created creature can
+arrive with authority flags already set. The meaning of the individual bits is
+not established, so the core spawns the creature without them; the comment at
+`script_perform` now says that instead of calling the byte an attribute list.
+
+## Verified: the definition-attribute setter
+
+`FUN_0048c7e0(attr, value)` is a two-argument setter on a creature
+definition (`this` in `ECX`) that switches on the attribute id and writes the
+matching definition field. Its only caller is `0x511a4f`, inside the handler
+at `0x5119b0`: it takes the definition from a virtual call (`*0xc0`) on the
+thing at `[action+0x14]`, then passes `[action+0x18]` as the attribute and
+`[action+0x1c]` as the value. That handler is registered as action id 66 in
+the descriptor table filled from `0x50f000` on (`0x697974` base, id at `+4`,
+handler at `+8`), so the pair is the executable's own "set creature attribute"
+action. No shipped script uses a 66, which is why the core never needed it.
+
+The id table, as decompiled:
+
+| id | field | id | field | id | field |
+| --- | --- | --- | --- | --- | --- |
+| 0 | `+0x648` | 0xc | `+0x787` (byte) | 0x18 | `+0x76c` (byte) |
+| 1 | `+0x692` | 0xd | `+0x6b5` | 0x19 | `+0x75c` |
+| 2 | `+0x696` | 0xf | `+0x6b7` | 0x1a | `+0x760` |
+| 3 | `+0x698` | 0x10 | `+0x6b9` | 0x1b | `+0x764` |
+| 4 | `+0x5c4` | 0x11 | `+0x6bb` | 0x1c | `+0x6a6` |
+| 5 | `+0x69a` | 0x12 | `+0x6bd` | 0x1d | `+0x626` |
+| 6 | `+0x69c` | 0x13 | `+0x6bf` | 0x1e | `+0x77f` |
+| 7 | `+0x69e` | 0x14 | `+0x5e0` (byte) | 0x1f | `+0x5c6` |
+| 9 | `+0x66d` (byte) | 0x15 | `+0x5b4` | | |
+| 10 | `+0x6a2` | 0x16 | `+0x5b8` | | |
+| | | 0x17 | `+0x68e` | | |
+
+Ids `0x15`, `0x16` and `0x17` divide the value by `game+0x40` (the level
+cadence, 4 in every shipped level) before storing, so they are
+per-tick rates rather than totals. `0x11` lands on `+0x6bb`, the research
+skill proven above, and `9` lands on `+0x66d`, the definition byte that
+`Make Hungry` (action 29) scales, so the list is the same field family the
+rest of the executable reads rather than a setter-only enum.
+
+The two definition copiers pin five of those ids to shipped
+`Creatures.kwd` fields:
+
+| record | block | definition | attribute |
+| --- | --- | --- | --- |
+| `+0xF0C` | `+0x12fc` | `+0x692` | 1 |
+| `+0xF0E` | `+0x12fe` | `+0x694` | — |
+| `+0xF10` | `+0x1300` | `+0x696` | 2 |
+| `+0xF12` | `+0x1302` | `+0x698` | 3 |
+| `+0xF1C` | `+0x130c` | `+0x69a` | 5 |
+| `+0xF1E` | `+0x130e` | `+0x69c` | 6 |
+
+(`0x55f213..0x55f284` load the record words, `0x48a239..0x48a2d0` store them
+into the definition behind their flags`.)` `+0xF0C` is the health the core
+already reads and `+0xF1C` the pay it already reads, so attributes 1 and 5 are
+health and pay. The names of 2, 3 and 6 — the fields behind `+0xF10`,
+`+0xF12` and `+0xF1E` — are **not** established: no attribute-name list
+survives in the executable or in `Data/Text`, so what the original's editor
+calls them is unknown, and the core keeps its own numbers for armour and the
+rest rather than guess from the id order.
+
 ## Still open
 
 Condition 39's good-creature kind byte is compared with the good creature's

@@ -1175,8 +1175,14 @@ impl World {
                 // levels the new creature once per point in `params[2]`
                 // (`FUN_00483630`) and hands `params[4..7]`'s tile to
                 // `FUN_0050d960`, so the creature appears where the author
-                // drew it, not at the heart. The byte in `params[3]` is a set
-                // of creature attributes the core has no field for. Records
+                // drew it, not at the heart. The byte in `params[3]` is not a
+                // list of attributes: case 1 shifts it bit by bit into the
+                // behaviour setters `FUN_00486040`/`4860d0`/`486100`/`486130`/
+                // `486160`/`486190`, which drive bits of the thing's byte at
+                // `+0x462`, and into `FUN_004861c0`/`486200`, which drive bits
+                // 7 and 9 of the word at `+0x3e9`; bit 1 is not read. What
+                // each bit means is not established, so the core spawns the
+                // creature without them. Records
                 // for other players are an enemy keeper's creatures, and
                 // FreeDKII has no keeper AI to give them to.
                 let creature = node.param_u8(0);
