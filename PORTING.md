@@ -686,9 +686,17 @@ is 2 (`FUN_004b9450`); entries already granted or hidden are passed over for
 free. Granting is the research book's own act: `FUN_004d6460` sets the record's
 availability to 3 (`FUN_004b15c0` room, `FUN_004b1770` creature,
 `FUN_004b18d0` trap, `FUN_004b1a30` spell), and a book removed before it
-finishes sets it back to 2 (`FUN_004d6710`). The rate itself is read from a
-room field this port does not model, so FreeDKII banks one point per library
-per second and keeps the shipped requirement and order.
+finishes sets it back to 2 (`FUN_004d6710`). The rate itself is the library's room attribute 0x11, `room+0x6bb` of its
+definition. The library's tick (`0x475ce0`) reads it, multiplies it by the
+player's signed percentage at `game+0x201+2*player` (player 1 uses it
+unscaled) and clamps the product to `0xFFFE` before handing it to
+`FUN_004b9080`. That attribute comes from the level's room-settings template
+(`FUN_0048a150` copies source `+0xf08` into the runtime definition, divided by
+the game's scale at `+0x40` and clamped to at least 1) and a level can
+override it with the `Set Room Attribute` action (`0x511a30`, setter
+`FUN_0048c7e0` case 0x11). The shipped template's value is not recovered yet,
+so FreeDKII banks one point per library per second and keeps the shipped
+requirement and order.
 
 On the shipped campaign the queue is mostly spells: level 1's rows hide all
 twelve, level 2 leaves Thunderbolt, level 7 Sight of Evil and Call to Arms,

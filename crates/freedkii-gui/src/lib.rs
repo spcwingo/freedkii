@@ -22,7 +22,7 @@ use font8x8::{UnicodeFonts, BASIC_FONTS};
 use freedkii_audio::Cue;
 use freedkii_core::{
     Crate, Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, GoldPile, Hero, HeroKind,
-    Outcome, Prisoner, RoomKind, Spell, Tile, Trap, TrapKind, World,
+    Outcome, Prisoner, ResearchTarget, RoomKind, Spell, Tile, Trap, TrapKind, World,
 };
 use freedkii_render::Framebuffer;
 use freedkii_render::{creature_colour, room_colour};
@@ -1218,6 +1218,14 @@ impl Game {
                     if let Some((kind, id)) = button {
                         self.world.note_gui_button(kind, id);
                     }
+                    if !self.palette_open(index) {
+                        let note = self
+                            .palette_target(index)
+                            .map(|target| self.withheld(target).trim().to_string());
+                        if let Some(note) = note {
+                            self.toast = Some((note, Instant::now()));
+                        }
+                    }
                     return;
                 }
             }
@@ -1370,6 +1378,38 @@ impl Game {
                 .map(|door| self.world.door_available(*door))
                 .unwrap_or(false),
             Mode::Creatures | Mode::Dig | Mode::Sell => true,
+        }
+    }
+
+    /// The research target a palette slot would unlock, if it is one.
+    fn palette_target(&self, index: usize) -> Option<ResearchTarget> {
+        match self.mode {
+            Mode::Rooms => RoomKind::ALL
+                .get(index)
+                .map(|room| ResearchTarget::Room(*room)),
+            Mode::Creatures => CreatureKind::ALL
+                .get(index)
+                .map(|kind| ResearchTarget::Creature(*kind)),
+            Mode::Spells => Spell::ALL
+                .get(index)
+                .map(|spell| ResearchTarget::Spell(*spell)),
+            Mode::Workshop => TrapKind::ALL
+                .get(index)
+                .map(|trap| ResearchTarget::Trap(*trap)),
+            Mode::Dig | Mode::Sell => None,
+        }
+    }
+
+    /// Why the realm withholds `target`, as the details line spells it out.
+    ///
+    /// The original shows a researchable object greyed out and studies it in
+    /// order, so the slot says how far the library has got rather than only
+    /// that the realm has not opened it.
+    fn withheld(&self, target: ResearchTarget) -> String {
+        match self.world.research_queue_position(target) {
+            Some(1) => format!("  RESEARCH {}%", self.world.research_percent()),
+            Some(_) => "  RESEARCH QUEUED".to_string(),
+            None => "  NOT OFFERED HERE".to_string(),
         }
     }
 
@@ -2608,6 +2648,23 @@ impl Game {
                     [110, 80, 74, 255]
                 },
             );
+            // A researchable slot carries the library's progress along its
+            // bottom edge, like the original's studying icon.
+            if let Some(position) = self
+                .palette_target(index)
+                .and_then(|target| self.world.research_queue_position(target))
+            {
+                let track = rect.w - 8;
+                let done = if position == 1 {
+                    track * self.world.research_percent() as i32 / 100
+                } else {
+                    0
+                };
+                canvas.rect(rect.x + 4, rect.y + rect.h - 5, track, 3, [46, 40, 34, 255]);
+                if done > 0 {
+                    canvas.rect(rect.x + 4, rect.y + rect.h - 5, done, 3, GOLD);
+                }
+            }
             if flashed == Some((self.mode, index)) {
                 canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, flash);
             }
@@ -2732,7 +2789,11 @@ impl Game {
                         "{}  {} GOLD/TILE{}",
                         room.name().to_ascii_uppercase(),
                         room.cost(),
-                        if open { "" } else { "  NOT OFFERED HERE" }
+                        if open {
+                            String::new()
+                        } else {
+                            self.withheld(ResearchTarget::Room(room))
+                        }
                     ),
                     room.effect().to_string(),
                 )
@@ -2741,9 +2802,19 @@ impl Game {
                 let kind = CreatureKind::ALL[self.creature_index.min(CreatureKind::ALL.len() - 1)];
                 (
                     format!(
-                        "{}  {} MANA",
+                        "{}  {} MANA{}",
                         kind.name().to_ascii_uppercase(),
-                        kind.mana_cost()
+                        kind.mana_cost(),
+                        match self
+                            .world
+                            .research_queue_position(ResearchTarget::Creature(kind))
+                        {
+                            Some(1) => {
+                                format!("  PORTAL RESEARCH {}%", self.world.research_percent())
+                            }
+                            Some(_) => "  PORTAL RESEARCH QUEUED".to_string(),
+                            None => String::new(),
+                        }
                     ),
                     format!(
                         "{} HP   {} DAMAGE   WAGE {}   TIER {}",
@@ -2762,9 +2833,9 @@ impl Game {
                         spell.name().to_ascii_uppercase(),
                         spell.cost(),
                         if self.world.spell_available(spell) {
-                            ""
+                            String::new()
                         } else {
-                            "  NOT OFFERED HERE"
+                            self.withheld(ResearchTarget::Spell(spell))
                         }
                     ),
                     spell.effect().to_string(),
@@ -2779,9 +2850,9 @@ impl Game {
                             trap.name().to_ascii_uppercase(),
                             trap.cost(),
                             if self.world.trap_available(trap) {
-                                ""
+                                String::new()
                             } else {
-                                "  NOT OFFERED HERE"
+                                self.withheld(ResearchTarget::Trap(trap))
                             }
                         ),
                         format!("{} charges   needs a workshop", trap.charges()),
@@ -3864,6 +3935,7 @@ impl ApplicationHandler for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freedkii_core::ResearchStep;
 
     fn options() -> GuiOptions {
         GuiOptions {
@@ -4064,6 +4136,37 @@ mod tests {
         assert_eq!((game.cam_x, game.cam_y), (at.0 as f64, at.1 as f64));
         assert!(game.release_possession());
         assert_eq!(game.possessed, None);
+    }
+
+    #[test]
+    fn a_researchable_slot_reports_the_librarys_progress() {
+        let mut game = game();
+        game.world.set_available_spells(&[]);
+        game.world.set_available_traps(&[]);
+        game.world.set_research_order(vec![
+            ResearchStep {
+                target: ResearchTarget::Spell(Spell::Heal),
+                points: 20,
+            },
+            ResearchStep {
+                target: ResearchTarget::Trap(TrapKind::Spike),
+                points: 40,
+            },
+        ]);
+        game.world.add_research_points(5);
+        assert_eq!(
+            game.withheld(ResearchTarget::Spell(Spell::Heal)),
+            "  RESEARCH 25%"
+        );
+        assert_eq!(
+            game.withheld(ResearchTarget::Trap(TrapKind::Spike)),
+            "  RESEARCH QUEUED"
+        );
+        assert_eq!(
+            game.withheld(ResearchTarget::Room(RoomKind::Library)),
+            "  NOT OFFERED HERE",
+            "a room the realm hides is not research"
+        );
     }
 
     #[test]

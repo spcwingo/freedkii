@@ -196,9 +196,19 @@ the recovered structures belong.
   library with `FUN_004bcd70(6, player, &room)` and calls `FUN_004d5a60`,
   which spawns the research-book thing (`+0x149` type, `+0x14d` id); the
   book's own finish, `FUN_004d6460`, sets availability 3 through the setters,
-  and `FUN_004d6710` returns a removed book to 2. The library passes its rate
-  once a second from a field the dump does not name (`0x475ce0` reads it from
-  the room and scales it by the player's percentage at `DAT_006cf048+0x201`).
+  and `FUN_004d6710` returns a removed book to 2. The library's tick is
+  `0x475ce0`: it reads a `u16` at `room definition+0x6bb`, and unless the room
+  belongs to player 1, multiplies it by the signed percentage at
+  `game+0x201+2*player` and divides by 100, clamping the result to
+  `[0, 0xFFFE]`; it then calls `FUN_004b9080(rate, room)`. `+0x6bb` is the
+  definition's attribute 0x11, written by the `Set Room Attribute` trigger
+  action (`0x511a30` calls `FUN_0048c7e0` case 0x11) and copied into the
+  definition by `FUN_0048a150` from the level's room-settings template: source
+  `+0xf08`, divided by the game scale at `game+0x40`, raised to 1 when the
+  source is nonzero and the quotient is zero. `FUN_0055f178` copies a room's
+  whole template (source `+0xc44..+0xf52`) into the level object at
+  `+0x128c..+0x1342`, each value paired with a 4-byte presence flag at
+  `+0x100..+0x230`; the shipped templates' `+0xf08` value is still open.
 * **The import table** (12 DLLs, 229 imports): `weanetr.dll` (a sealed
   `MLDPlay` DirectPlay wrapper), `KERNEL32`, `USER32`, `ADVAPI32`, `ole32`,
   `DDRAW`, `WINMM`, `QMIXER` (FMOD's mixer), `WSOCK32` (ordinals only),

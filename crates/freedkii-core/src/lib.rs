@@ -3420,6 +3420,23 @@ impl World {
         }
     }
 
+    /// This target's place in the library's remaining queue: 1 for the step
+    /// it studies now, 2 for the next, and so on.
+    ///
+    /// `None` means the realm already offers the object, or its rows never
+    /// made it researchable, so the library will never study it.
+    pub fn research_queue_position(&self, target: ResearchTarget) -> Option<usize> {
+        if self.research_target_available(target) {
+            return None;
+        }
+        self.research_order
+            .get(self.research_step..)
+            .unwrap_or(&[])
+            .iter()
+            .position(|step| step.target == target)
+            .map(|offset| offset + 1)
+    }
+
     /// Bank research the realm's libraries produced.
     ///
     /// The original spends the points on the first unreached step of its
@@ -8252,6 +8269,14 @@ mod tests {
             world.research_target().map(|step| step.target),
             Some(ResearchTarget::Spell(Spell::Heal))
         );
+        assert_eq!(
+            world.research_queue_position(ResearchTarget::Spell(Spell::Heal)),
+            Some(1)
+        );
+        assert_eq!(
+            world.research_queue_position(ResearchTarget::Trap(TrapKind::Spike)),
+            Some(2)
+        );
 
         // A step only grants its object once the shipped requirement is met.
         world.add_research_points(23);
@@ -8270,6 +8295,11 @@ mod tests {
         world.add_research_points(1);
         assert!(world.trap_available(TrapKind::Spike));
         assert!(world.research_target().is_none());
+        assert_eq!(
+            world.research_queue_position(ResearchTarget::Trap(TrapKind::Spike)),
+            None,
+            "a granted step is no longer queued"
+        );
 
         // The order and its progress travel in the save.
         let loaded = World::load_text(&world.save_text()).unwrap();
