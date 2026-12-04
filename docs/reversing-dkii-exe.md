@@ -1043,13 +1043,40 @@ The rest of the function is one-shot by design:
   at `DAT_006dd9fc._2_1_` is skipped entirely, so that flag marks a kind that
   stops gaining experience at some level.
 
-FreeDKII keeps a flat 50-experience threshold as a stand-in for `+0x6b5`, but
-the one-shot rule and the zeroing are implemented, since neither depends on the
-threshold's value. The definition field is not yet tied to a `Creatures.kwd`
-offset: the runtime block's other fields sit 0x87A above the file record (health
-`+0x692` ↔ `0x0F0C`, damage `+0x69A` ↔ `0x0F14`), and the word at `0x0F2F` that
-shift would predict holds fixed-point rates (46.0, 4.0, 0.25), not experience
-totals, so that mapping needs the loader to confirm it before it is used.
+The threshold is real shipped data. `FUN_0048a150` copies a 0x1939-byte
+settings block into the definition one field at a time, each behind its own
+"present" dword: `source+0x12fc` to `+0x692` (health), `source+0x130c` to
+`+0x69a` (damage), `source+0x12f0` to `+0x6b5` (this threshold), and so on. The
+filler at `0x55f1xx..0x55f4xx` fills that block straight from the `Creatures.kwd`
+row - `0x0F00` to `0x12f0`, `0x0F04` to `0x12f4`, `0x0F06` to `0x12f6`, `0x0F08`
+to `0x12f8`, `0x0F0C` to `0x12fc`, `0x0F1C` to `0x130c` - so the threshold is the
+row word at `0x0F00`. All 44 shipped rows carry **3000** there, and with the
+level table at block `+0x1b9` holding 100, the threshold is 3000 at every level
+for every creature. An earlier reading of this document tied definition fields
+to the row with a fixed 0x87A shift; that shift happens to hold for health and
+damage, but the copier re-orders the row, so the shift is retracted - the word it
+predicted for `+0x6b5` (`0x0F2F`) is a rate, as are `0x0F5D` and `0x1011`.
+
+Experience sources are much narrower than the port assumed. `0x4501b0` is the
+**only** function that adds to `+0x3fe`; the other three writers zero it (the
+respawn reset at `0x47f8cf`, and the level-down helper) or seed it from settings
+(`0x48acd6`, inside the copier). Damaging or killing a creature never touches
+the counter. Its two callers are:
+
+- `0x457650(amount)`, which caps a grant so it can never overrun a level: if
+  `amount + xp` exceeds the threshold it passes exactly `threshold - xp`. Its own
+  caller `0x457620` passes `-DAT_006dd98c`, an experience *penalty*, whenever
+  `FUN_00472f30()` is not `0xd`, and the cap is what stops a large penalty from
+  draining past the level;
+- `0x48eb10`, reached through a vtable, which grants the settings word
+  `DAT_006dd9e4._2_2_` while `FUN_0044c860()` is nonzero and has an Imp-only
+  branch that also touches `+0x3b2` WorkEnhancement.
+
+Both amounts live in the runtime settings block, which sits as zeros in `.data`
+and is filled when the game starts (`GlobalVariables.kwd` is still unparsed by
+FreeDKII), so the port keeps its own grant amounts on damage and per kill. The
+threshold now matches the shipped 3000; the grants do not, which is why the port
+still trains far slower than it fights.
 
 A keeper spell names its shot in `KeeperSpells.kwd`. The table has thirteen
 records of 406 bytes, and the byte at `+0xF0` is the only column that lines up
