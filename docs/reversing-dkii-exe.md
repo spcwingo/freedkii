@@ -846,6 +846,24 @@ The slot's field map, from that constructor:
 resource table (`(**(code **)(*resources + 0x40))(name, ...)`) and stores the
 resulting id at `+0x72`, which is the handle the rest of the shot code compares.
 
+
+The shot thing has its own dump, `FUN_004a2ac0`, and it names the fields that
+`FUN_004a1c60` fills:
+
+| shot thing | field | shot thing | field |
+| --- | --- | --- | --- |
+| `+0x123` (byte) | TypeId | `+0x144` | CastByThingId |
+| `+0x12c` | Age | `+0x146` | TargetThing |
+| `+0x130`, `+0x134`, `+0x138` | TargetPosition x, y, z | `+0x148` | ProcessedAtStart |
+| `+0x13c` | Data1 | `+0x14c` | ForceCollision |
+| `+0x140` | Data2 | `+0x150` | CastByPosessed |
+| `+0x154` | MaxRange | `+0x164` | SniperMode |
+| `+0x158`, `+0x15c`, `+0x160` | StartPosition x, y, z | `+0x168` | SightOfEvilProcessed |
+| | | `+0x16c` | CastBy |
+
+`Data1` and `Data2` are the thing's copy of the effect amounts, which is the
+executable's own word for them: they are data on the cast, not a damage column.
+
 `FUN_004a1c60(record, facing)` then builds the thing from a slot: the thing's
 health at `+0x40` is the slot's `+0x47` (record `+0xbc` of `Shots.kwd`, so a
 shot has 1 to 128 there and the Fireball 60), `+0x4f`/`+0x50` take the slot's
