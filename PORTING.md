@@ -1576,8 +1576,15 @@ table.
     (2 nodes, 1 map) and **13** `Creature Steals` (4 nodes, 1 map). The code
     that raises a condition row is still unfound; `0x4fd0a0`, `0x4fd0c0` and
     `0x4fd280` only toggle or clear the row's state, and their sole caller is
-    the node lookup at `0x50d860`. Until the raiser is traced, the port must
-    not invent claimed/afraid/steal events.
+    the node lookup at `0x50d860`. Until the raiser is traced, the port     must not invent claimed/afraid/steal events.
+12. Which handler registry the trigger layer consults. `0x507640` copies two
+    descriptor lists (`0x696d48`, `0x6974c8`) into the level, and the second
+    one maps ids 18..50 to `0x510af0`, a 237-entry jump on `action+0x10` that
+    writes the settings block. That is the variable-setter family, not an
+    unhandled stub, so a shipped action like 35 (`Remove From Map`) or 43
+    (`Zoom To`) may either reach a variable write or a real handler. Until the
+    consumer is traced the core keeps ignoring those types (they are recorded
+    in `ScriptState::ignored`), which is what the base performer does.
 
 ## Milestones
 

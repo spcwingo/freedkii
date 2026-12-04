@@ -338,6 +338,31 @@ player performer `FUN_004be6b0` handles:
 | 42 | Make Objective | fills the first free of six slots with `params[0..1]` |
 | 50 | Set Slaps Limit | applies `params[1]` to the slaps-limit setter |
 
+### The two handler registries
+
+Besides the three walks there are two handler tables. `0x507640`, the level
+reset, walks the lists headed by `0x696d48` and `0x6974c8` and copies each
+entry's data into the level at `+0x5a1*4` and `+0x7b5*4`; the first dword of an
+entry is the index it lands on, followed by four payload dwords. A separate
+registration block fills 20-byte descriptors in the same area, with the id at
+`+4` and a code pointer at `+8`: id 2 goes to `0x5107c0`, ids 4..16 to
+`0x5108e0`, 17 to `0x511830`, 65 to `0x511960` and 66 to `0x5119b0`, while ids
+18..50 (including 20, 21, 30, 31, 35, 38, 42, 43 and 50) go to `0x510af0`.
+
+`0x510af0` is not an unhandled stub. It reads the *second* type word at
+`action+0x10`, subtracts 3, bounds the result at 236 and jumps through the
+237-entry table at `0x511478`; the early cases store the register into the
+settings block (`0x6dd5d8`, `0x6dd614`, `0x6dd618`, ...) and out-of-range
+values reach `0x51146e`. That is the variable-setter family, and it is the same
+table that makes `GlobalVariables.kwd` record 65 a no-op when a map has no
+action 65.
+
+What is still unresolved is which registry the trigger layer consults, and so
+whether a shipped action such as 35 or 43 reaches `0x510af0`'s variable-setter
+jump or a real per-action handler. The port keeps its current behaviour (those
+types are ignored and listed in `ignored`) until that is settled, because the
+wrong reading would replace a no-op with a variable write.
+
 That table is why the earlier note that "speech and win/lose are unhandled" was
 wrong: those types are unhandled only by the **base** performer that the
 level/global walk calls. `FUN_00491e30`, the top layer, has ten cases on top of
