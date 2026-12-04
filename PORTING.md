@@ -630,20 +630,36 @@ One quirk is the original's: the clock starts at zero and a zero slot means
 not running, so a timer started in the level's first second never runs. The
 core keeps that rather than papering over it.
 
-## Verified: room availability comes from the level variables
+## Verified: availability comes from the level variables
 
 A level's `Variables.kld` `AVAILABILITY` rows (variable id 2) name an object
-and a state: `[kind i16][player u16][type_id i32][state i32]`. For rooms the
-state is 1 hidden, 2 researchable, 3 available or 4 locked; only 3 puts the
-room in the build menu. Levels store their own rows for player 3, the human
-Keeper (`Players.kld` names the human when it is not `Player`).
+and a state: `[kind i16][player u16][type_id i32][state i32]`. The kinds are
+1 room, 2 creature, 3 trap, 4 door and 5 spell, `type_id` is the 1-based
+record in that table, and the states are 1 hidden, 2 researchable, 3
+available and 4 locked; only 3 opens the object. Rows with player 0 are the
+level's base state and the human Keeper's own rows (player 3 in the campaign;
+`Players.kld` names the human when it is not `Player`) override them in file
+order. An object neither names is not offered.
 
-Level 1, for instance, marks the treasury and library hidden and the portal
-locked, while the lair and hatchery stay available; level 20 marks every
-room available. A room the tables never mention stays available, so levels
-written before a row existed keep their whole menu. FreeDKII reads these rows
-when it builds the world, performs later `Make` actions, saves the resulting
-list and greys out rooms the realm has not opened.
+The shipped maps pin every part of that. Every campaign level's base rows
+open exactly Treasury, Lair, Portal, Hatchery and Library — the Portal is a
+room record but not buildable — and mark every trap, door and spell
+researchable; the level's own rows then add, hide or lock on top. Level 1 is
+the clearest: its rows hide the Treasury and the Library and lock the Portal,
+leaving the Lair and the Hatchery, and its script teaches exactly that pair
+("Your Goblins need a Lair", "It is time to build a Hatchery"). It also
+grants the Goblin as its only creature. Level 2 adds the Training Room;
+level 5 adds the Training, Guard and Workshop rooms and marks the Prison
+locked; level 8 opens the Prison, Torture Chamber, Casino and both bridges
+and grants eight creatures. FreeDKII merges the rows that way when it builds
+the world, restricts portal arrivals to the creatures the rows grant,
+performs later `Make` actions, saves the resulting lists and greys out rooms
+the realm has not opened.
+
+The core used to start from every room and from its own hardcoded portal
+pool, which offered level 1 a Torture Chamber and Bile Demons. Trap, door and
+spell rows are parsed but not yet consulted: the build menu and the spell
+book still offer everything.
 
 ## Verified: what the campaign's triggers actually use
 

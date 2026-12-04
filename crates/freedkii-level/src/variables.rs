@@ -119,6 +119,8 @@ pub struct CreaturePool {
 
 /// `AVAILABILITY` kind that names a room record.
 pub const KIND_ROOM: i16 = 1;
+/// `AVAILABILITY` kind that names a `Creatures.kwd` record.
+pub const KIND_CREATURE: i16 = 2;
 
 /// The `AVAILABILITY` states the original stores.
 pub mod state {
@@ -403,27 +405,50 @@ impl VariablesFile {
     /// The rooms this table opens to `player`.
     ///
     /// A room row names a 1-based `Rooms.kwd` record and a state: 1 hidden,
-    /// 2 researchable, 3 available or 4 locked. Only 3 opens the room. A room
-    /// the table never mentions stays available, so a level written before a
-    /// row existed keeps its whole build menu.
+    /// 2 researchable, 3 available or 4 locked. Only 3 opens the room. Rows
+    /// with player 0 are the level's base state and the player's own rows
+    /// override them in file order; a room neither names is not offered.
+    ///
+    /// Level 1 pins both halves. Its base rows open exactly Treasury, Lair,
+    /// Portal, Hatchery and Library, and its player-3 rows then hide the
+    /// Treasury and the Library and lock the Portal; the level's own script
+    /// only ever teaches the Lair and the Hatchery ("Your Goblins need a
+    /// Lair", "It is time to build a Hatchery"), which is what the merged
+    /// table leaves.
     pub fn available_rooms(&self, player: u16) -> Vec<RoomKind> {
-        let mut rooms = RoomKind::ALL.to_vec();
+        let mut states = std::collections::BTreeMap::new();
         for row in &self.availability {
-            if row.kind != KIND_ROOM || row.player != player {
+            if row.kind != KIND_ROOM || (row.player != 0 && row.player != player) {
                 continue;
             }
-            let Some(room) = RoomKind::from_kwd_index(row.type_id as u32) else {
-                continue;
-            };
-            if row.value == state::AVAILABLE {
-                if !rooms.contains(&room) {
-                    rooms.push(room);
-                }
-            } else {
-                rooms.retain(|open| *open != room);
-            }
+            states.insert(row.type_id, row.value);
         }
-        rooms
+        states
+            .into_iter()
+            .filter(|(_, value)| *value == state::AVAILABLE)
+            .filter_map(|(id, _)| RoomKind::from_kwd_index(id as u32))
+            .collect()
+    }
+
+    /// The `Creatures.kwd` records this player may recruit from a portal.
+    ///
+    /// Creature rows work like the room ones: player 0 is the level's base
+    /// and the player's own rows override it, and only state 3 is granted.
+    /// Level 1 grants the Goblin, which is what its tutorial recruits; level 8
+    /// grants the eight creatures that realm's portal offers.
+    pub fn available_creatures(&self, player: u16) -> Vec<u8> {
+        let mut states = std::collections::BTreeMap::new();
+        for row in &self.availability {
+            if row.kind != KIND_CREATURE || (row.player != 0 && row.player != player) {
+                continue;
+            }
+            states.insert(row.type_id, row.value);
+        }
+        states
+            .into_iter()
+            .filter(|(_, value)| *value == state::AVAILABLE)
+            .map(|(id, _)| id as u8)
+            .collect()
     }
 }
 
@@ -567,18 +592,45 @@ mod tests {
             payload[8..12].copy_from_slice(&value.to_le_bytes());
             payload
         };
-        // Level 1's own rows: treasury hidden, portal locked, library hidden.
+        // Level 1: the base rows open treasury, lair, portal, hatchery and
+        // library, then the human's own rows hide the treasury and the
+        // library and lock the portal. The script only teaches Lair and
+        // Hatchery, so that is the whole menu.
         let file = VariablesFile::parse(&build(&[
+            (2, row(KIND_ROOM, 0, 1, state::AVAILABLE)),
+            (2, row(KIND_ROOM, 0, 2, state::AVAILABLE)),
+            (2, row(KIND_ROOM, 0, 3, state::AVAILABLE)),
+            (2, row(KIND_ROOM, 0, 4, state::AVAILABLE)),
+            (2, row(KIND_ROOM, 0, 6, state::AVAILABLE)),
             (2, row(KIND_ROOM, 3, 1, state::HIDDEN)),
             (2, row(KIND_ROOM, 3, 3, state::LOCKED)),
             (2, row(KIND_ROOM, 3, 6, state::HIDDEN)),
         ]))
         .unwrap();
-        let rooms = file.available_rooms(3);
-        assert!(!rooms.contains(&RoomKind::Treasury));
-        assert!(!rooms.contains(&RoomKind::Library));
-        assert!(rooms.contains(&RoomKind::Lair));
-        assert!(rooms.contains(&RoomKind::Hatchery));
+        assert_eq!(
+            file.available_rooms(3),
+            vec![RoomKind::Lair, RoomKind::Hatchery],
+            "the base rows open five rooms and the human's rows close three"
+        );
+        // Level 2 grants the Training Room on top of the base set.
+        let file = VariablesFile::parse(&build(&[
+            (2, row(KIND_ROOM, 0, 2, state::AVAILABLE)),
+            (2, row(KIND_ROOM, 3, 7, state::AVAILABLE)),
+            (2, row(KIND_ROOM, 3, 1, state::HIDDEN)),
+        ]))
+        .unwrap();
+        assert_eq!(
+            file.available_rooms(3),
+            vec![RoomKind::Lair, RoomKind::TrainingRoom],
+            "an unmentioned room is not offered"
+        );
+        // The creature rows use the same merge: level 1 grants the Goblin.
+        let file = VariablesFile::parse(&build(&[
+            (2, row(KIND_CREATURE, 3, 7, state::AVAILABLE)),
+            (2, row(KIND_CREATURE, 3, 5, state::HIDDEN)),
+        ]))
+        .unwrap();
+        assert_eq!(file.available_creatures(3), vec![7]);
     }
 
     #[test]

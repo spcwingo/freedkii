@@ -3,7 +3,7 @@
 //! Set `DK2_DATA` to the game's `Data` directory. Without it these tests
 //! print a skip line and return; they never pass silently.
 
-use freedkii_core::{CreatureKind, Difficulty, DoorKind, Tile, World};
+use freedkii_core::{CreatureKind, Difficulty, DoorKind, RoomKind, Tile, World};
 use freedkii_level::{load, LevelMap};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -822,4 +822,49 @@ fn create_creature_records_name_a_creature_and_its_player() {
         );
     }
     assert!(seen >= 10, "level 15 raises a garrison: {seen} records");
+}
+
+#[test]
+fn availability_rows_open_the_menu_each_level_teaches() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let world = |level: u32| {
+        load(&dir, level)
+            .unwrap_or_else(|e| panic!("level {}: {e}", level + 1))
+            .to_world(level, 1, Difficulty::Normal)
+            .unwrap_or_else(|e| panic!("level {}: {e}", level + 1))
+    };
+
+    // Level 1's base rows (player 0) open Treasury, Lair, Portal, Hatchery and
+    // Library; its own rows then hide the Treasury and the Library and lock
+    // the Portal. Its script only ever teaches a Lair ("Your Goblins need a
+    // Lair") and a Hatchery, and its only granted creature is the Goblin.
+    let first = world(0);
+    assert_eq!(
+        first.available_rooms,
+        vec![RoomKind::Lair, RoomKind::Hatchery],
+        "level 1 leaves the Lair and the Hatchery"
+    );
+    assert_eq!(
+        first.available_creatures,
+        vec![CreatureKind::Goblin],
+        "level 1 brings only Goblins"
+    );
+
+    // Level 2 adds the Training Room and keeps the base Lair, while its own
+    // row still hides the Treasury.
+    let second = world(1);
+    assert!(second.available_rooms.contains(&RoomKind::TrainingRoom));
+    assert!(!second.available_rooms.contains(&RoomKind::Treasury));
+    assert!(second.available_creatures.contains(&CreatureKind::Warlock));
+
+    // Level 8 grants the Casino and the Torture Chamber on top of the base
+    // set, so the Treasury it never mentions stays buildable there.
+    let eighth = world(7);
+    assert!(eighth.available_rooms.contains(&RoomKind::Casino));
+    assert!(eighth.available_rooms.contains(&RoomKind::TortureChamber));
+    assert!(eighth.available_rooms.contains(&RoomKind::Treasury));
+    assert!(eighth.available_creatures.contains(&CreatureKind::Mistress));
 }

@@ -2261,6 +2261,8 @@ pub struct World {
     pub research: u32,
     /// Rooms the realm lets the Keeper build, in menu order.
     pub available_rooms: Vec<RoomKind>,
+    /// Creatures a claimed portal may recruit in this realm.
+    pub available_creatures: Vec<CreatureKind>,
     /// Dungeon heart hit points.
     pub heart_hp: i32,
     /// Dungeon heart maximum; later levels have a tougher heart.
@@ -2574,6 +2576,7 @@ impl World {
             possessed: None,
             research: 0,
             available_rooms: RoomKind::ALL.to_vec(),
+            available_creatures: CreatureKind::ALL.to_vec(),
             heart_hp: HEART_HP + level as i32 * 300,
             heart_max: HEART_HP + level as i32 * 300,
             grid,
@@ -3275,6 +3278,20 @@ impl World {
             .sort_by_key(|room| RoomKind::ALL.iter().position(|kind| kind == room));
         self.log(format!("The {} is now available.", room.name()));
         true
+    }
+
+    /// Whether a claimed portal may recruit this creature in this realm.
+    pub fn creature_available(&self, kind: CreatureKind) -> bool {
+        self.available_creatures.contains(&kind)
+    }
+
+    /// Replace the realm's recruit list, keeping table order.
+    pub fn set_available_creatures(&mut self, creatures: &[CreatureKind]) {
+        self.available_creatures = CreatureKind::ALL
+            .iter()
+            .copied()
+            .filter(|kind| creatures.contains(kind))
+            .collect();
     }
 
     /// Replace the realm's build list, keeping menu order.
@@ -4101,6 +4118,13 @@ impl World {
             pool.push(CreatureKind::BileDemon);
         }
 
+        // The realm's `AVAILABILITY` rows also name the creatures its portal
+        // recruits, so a room alone is not enough. Level 1 grants the Goblin
+        // alone, which is what its tutorial brings.
+        pool.retain(|kind| self.available_creatures.contains(kind));
+        if pool.is_empty() {
+            return;
+        }
         let kind = pool[self.rng.range(0, pool.len() as i32 - 1) as usize];
         self.spawn_creature(kind, portal);
         self.portal_arrivals += 1;
@@ -5202,6 +5226,11 @@ impl World {
             out.push_str(&format!(" {}", room.token()));
         }
         out.push('\n');
+        out.push_str("creatures");
+        for kind in &self.available_creatures {
+            out.push_str(&format!(" {}", kind.token()));
+        }
+        out.push('\n');
         out.push_str(&format!("research {}\n", self.research));
         out.push_str(&format!("heart {}\n", self.heart_hp));
         out.push_str(&format!("heart_max {}\n", self.heart_max));
@@ -5422,6 +5451,8 @@ impl World {
         // A save from before the realm's build list was written offers every
         // room, which is what those versions did.
         let mut available_rooms = RoomKind::ALL.to_vec();
+        // Likewise a save from before the recruit list.
+        let mut available_creatures = CreatureKind::ALL.to_vec();
         let mut script_flags = [0u32; script::FLAGS];
         let mut script_timers = [0u32; script::TIMERS];
         let mut script_fired = std::collections::BTreeMap::new();
@@ -5725,6 +5756,18 @@ impl World {
                     }
                     available_rooms = rooms;
                 }
+                "creatures" => {
+                    let mut creatures = Vec::new();
+                    for token in parts {
+                        let kind = CreatureKind::ALL
+                            .iter()
+                            .copied()
+                            .find(|kind| kind.token() == token)
+                            .ok_or_else(|| format!("creatures: unknown creature '{token}'"))?;
+                        creatures.push(kind);
+                    }
+                    available_creatures = creatures;
+                }
                 "creature" => {
                     let id = take_num(&mut parts, key)?;
                     let kind = parts.next().ok_or("creature: missing kind")?;
@@ -6010,6 +6053,7 @@ impl World {
             },
             research,
             available_rooms,
+            available_creatures,
             heart_hp,
             heart_max,
             grid,

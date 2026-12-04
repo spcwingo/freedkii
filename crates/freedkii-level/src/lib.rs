@@ -73,8 +73,9 @@ pub use triggers::{
 pub use variables::{VariablesError, VariablesFile};
 
 use freedkii_core::{
-    Crate, CrateKind, Difficulty, DoorKind, GoldPile, Grid, PlacedCreature, PlacedDoor, PlacedHero,
-    PlacedTrap, Scenario, Tile, TrapKind, World, MANA_MAX, PAYDAY_INTERVAL, TICKS_PER_SECOND,
+    Crate, CrateKind, CreatureKind, Difficulty, DoorKind, GoldPile, Grid, PlacedCreature,
+    PlacedDoor, PlacedHero, PlacedTrap, Scenario, Tile, TrapKind, World, MANA_MAX, PAYDAY_INTERVAL,
+    TICKS_PER_SECOND,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -935,8 +936,8 @@ impl LoadedLevel {
             world.configure_imps(minimum, interval);
         }
         // The level's `AVAILABILITY` rows name the rooms its human Keeper may
-        // build. Player 3 is the campaign's human; when `Players.kld` names
-        // one, use its id instead.
+        // build and the creatures its portal may recruit. Player 3 is the
+        // campaign's human; when `Players.kld` names one, use its id instead.
         let keeper = self
             .players
             .as_ref()
@@ -945,6 +946,17 @@ impl LoadedLevel {
             .unwrap_or(3);
         if let Some(variables) = &self.variables {
             world.set_available_rooms(&variables.available_rooms(keeper));
+            // A level with no availability table at all keeps the previous
+            // behaviour (every room and creature); every shipped level ships
+            // one, so its rows are the truth.
+            if !variables.availability.is_empty() {
+                let creatures: Vec<CreatureKind> = variables
+                    .available_creatures(keeper)
+                    .into_iter()
+                    .filter_map(keeper_creature)
+                    .collect();
+                world.set_available_creatures(&creatures);
+            }
         }
         if let Some(script) = self.script() {
             world.install_script(script);
