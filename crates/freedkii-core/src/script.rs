@@ -40,7 +40,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     Creature, CreatureKind, DoorKind, Hero, HeroKind, Outcome, RoomKind, Spell, Tile, TrapKind,
-    World, CAMPAIGN_LEVELS, MAX_LEVEL, TICKS_PER_SECOND,
+    World, CAMPAIGN_LEVELS, TICKS_PER_SECOND,
 };
 
 /// Node tag of a condition.
@@ -1660,13 +1660,12 @@ impl World {
                 .entry(party_id)
                 .or_default()
                 .push(id);
-            let level_bonus = 100 + (member.level.saturating_sub(1).min(MAX_LEVEL - 1) as i32) * 12;
-            let max_hp = (member.kind.base_hp() * level_bonus / 100
-                * self.difficulty.hero_hp_percent()
-                / 100)
-                .max(1);
-            // A level multiplies hit points only; the game's per-level damage
-            // percentage is initialised to 100 (`FUN_00483bc0`).
+            // Neither health nor damage depends on level: the per-level health
+            // percentage (`settings + 0xe1`) and damage percentage (`+0x129`)
+            // are initialised to 100 and only trigger action 65 writes the
+            // grid, which no shipped map uses.
+            let max_hp =
+                (member.kind.base_hp() * self.difficulty.hero_hp_percent() / 100).max(1);
             let damage = (member.kind.damage() * self.difficulty.hero_damage_percent() / 100).max(1);
             let hp = (max_hp * member.health_percent.min(100) as i32 / 100).clamp(1, max_hp);
             self.heroes.push(Hero {

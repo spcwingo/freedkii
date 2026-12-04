@@ -988,9 +988,9 @@ divide. The same block holds the fear table at `+0xf3` and the threat table at
 `+0x105`, and a second, parallel curve on the definition word `+0x6a2` at
 `+0x183` is what the function at `0x476230` uses. None of it ships in a file:
 the initialiser at `0x4fe54f` clears the block at `0x6dd5d8` (1192 bytes) and
-then fills 100s across `+0xd3` to `+0x313`, so every level starts at 100% and
-any growth has to come from something that rewrites an entry afterwards. The
-port's `+12.5%` per level is a stand-in, not a recovery.
+then fills 100s across `+0xd3` to `+0x313`, so every level starts at 100%. The
+grid's only writer is trigger action 65 (`0x511972`), which no shipped map
+uses, so health is flat across levels as shipped; FreeDKII matches.
 
 Health is also recomputed when the level changes, and the two directions are
 not symmetric. The helpers are a pair of fixed-point primitives: `0x43ab00`
@@ -1063,11 +1063,9 @@ row - `0x0F00` to `0x12f0`, `0x0F04` to `0x12f4`, `0x0F06` to `0x12f6`, `0x0F08`
 to `0x12f8`, `0x0F0C` to `0x12fc`, `0x0F1C` to `0x130c` - so the threshold is the
 row word at `0x0F00`. All 44 shipped rows carry **3000** there, and the level
 multiplier at `+0x1b9` - in the same `0x6dd5d8` block as health's `+0xe1`,
-initialised to 100 by `0x4fe54f`, with no writer of a real curve found - leaves
-the threshold at 3000 for every level of every creature. That is an evidence
-boundary, not a proof: health and experience read the same kind of table out of
-the same block, so a real curve would move both, and FreeDKII grows health
-12.5 % per level while holding experience flat. An earlier reading of this document tied definition fields
+initialised to 100 by `0x4fe54f`, with its only writer being trigger action 65 -
+leaves the threshold at 3000 for every level of every creature. Health reads
+its `+0xe1` row the same way and is flat for the same reason. An earlier reading of this document tied definition fields
 to the row with a fixed 0x87A shift; that shift happens to hold for health and
 damage, but the copier re-orders the row, so the shift is retracted - the word it
 predicted for `+0x6b5` (`0x0F2F`) is a rate, as are `0x0F5D` and `0x1011`.
@@ -1177,38 +1175,49 @@ cycle**, not one per tick: the AI has to re-establish the action before the
 creature is paid again. Any fixed tick interval is therefore a stand-in for how
 often the original re-issues the action, not for the grant itself.
 
-#### The two per-level percentage tables
+#### The three per-level percentage tables
 
-Both the damage a creature deals and the experience it needs read a per-level
-percentage, and both percentages come from the same settings block:
+The damage a creature deals, its maximum health and the experience it needs all
+read a per-level percentage from the same settings block:
 
 ```text
 settings = DAT_006cf048            (set once, to 0x6dd5d8, at 0x4fe595)
 damage%  = word[settings + 0x129 + 2 * level]     FUN_00483bc0
+health%  = word[settings + 0xe1  + 2 * level]     e.g. 0x407bb5
 needed   = word[settings + 0x1b9 + 2 * level]     FUN_004501b0
 ```
 
 `DAT_006cf048` is a pointer to the block at `0x6dd5d8`; the only other write to
-it is a teardown that stores 0 (`0x4fedfa`). Both arrays are nine-entry
-per-level tables — level 1 is special-cased in each reader, which divides by
-100 — and `settings + 0x129` is row 5 and `settings + 0x1b9` row 13 of the
-nine-word grid the block starts at `+0xCF` (`0x6dd6a7`), the same grid the
-editor's property handler writes with `word[grid + 2*(col + 9*row)]`
-(`0x511960`).
+it is a teardown that stores 0 (`0x4fedfa`). All three are nine-entry per-level
+arrays — level 1 is special-cased in each reader (health uses `def + 0x692` at
+`0x407b9c`, damage and experience divide by 100) — and `settings + 0xe1`,
+`+0x129` and `+0x1b9` are rows 1, 5 and 13 of the nine-word grid the block
+starts at `+0xCF` (`0x6dd6a7`).
 
 Every entry of that grid is **100** after the settings object is constructed:
 `0x4fe566` walks 32 rows of 18 bytes writing `0x00640064` dwords and a trailing
-100, and no other instruction in the image stores into the block's table region
-with a computed index. So, as shipped, levelling changes neither attack damage
-nor the experience needed for the next level: a creature deals its definition's
-`+0x69a` at every level, and every level costs `def + 0x6b5` = 3000.
+100. The grid has exactly one writer in the image, `0x511972`:
 
-The real curves, if any, would have to be loaded from the 32-by-9 multiplier
-table in `GlobalVariables.kwd` (record 65) — the port has not found the writer
-that would copy it into the block, so it holds the shipped 100 % behaviour
-rather than guessing a curve. `Creature::damage` therefore no longer grows with
-level, and heroes placed at a level get their hit points scaled but not their
-damage.
+```text
+mov word [6dd6a7 + 2*(action[+0x1c] + 9*action[+0x14])], action[+0x18]
+```
+
+That is trigger action **65**: its descriptor lives at `0x697960`, with id
+`0x41` at `0x697964` and handler `0x511960`, installed by the action-table
+initialiser at `0x50f16a`. It sets one grid cell from three action parameters,
+so a map *could* override a curve. The shipped campaign does not: across the 56
+`Triggers.kld` files under `Data/editor/maps` the largest action id used is 51,
+and none contains action 65. `GlobalVariables.kwd` record 65 is a 32-by-9 table
+of the same shape, but nothing applies it either — the variable-setter jump
+table at `0x511478` has no entry for id 65 (it points at the `0x51146e`
+default), and no other instruction stores into the table region.
+
+So, as shipped, levelling changes neither attack damage, nor maximum hit
+points, nor the experience needed for the next level: a creature deals its
+definition's `+0x69a` and has `def + 0x692` hit points at every level, and every
+level costs `def + 0x6b5` = 3000. `Creature::damage`, `Creature::max_hp_at` and
+the experience threshold in the port are all flat accordingly, including for
+heroes placed at a level.
 
 The grant itself scales the same way: `FUN_004501b0` computes the level's
 threshold as `def + 0x6b5` at level 1 and as `def + 0x6b5 * needed / 100`
@@ -1290,9 +1299,10 @@ strengthens that reading without proving it.
 row per creature stat, one column per level 2..10, with level 1 implicitly 100.
 Stat 0 is flat 100 at every level. Stats 1..4 run 125, 150, 175, 200, 225, 250,
 300, 400 and then 600, 500, 500, 600 at level 10; stat 13 reaches 1000; stats 17
-and 18 reach 700; the rest move between 100 and 250. FreeDKII parses the table
-(`VariablesFile::creature_stats`) but nothing in the port applies it, so the
-growth it describes is unimplemented.
+and 18 reach 700; the rest move between 100 and 250. The runtime never reads it:
+the grid the readers use is filled with 100 and only trigger action 65 can
+change a cell (see above), which no shipped map uses. FreeDKII parses the table
+(`VariablesFile::creature_stats`) but does not apply it, matching the executable.
 
 A keeper spell names its shot in `KeeperSpells.kwd`. The table has thirteen
 records of 406 bytes, and the byte at `+0xF0` is the only column that lines up

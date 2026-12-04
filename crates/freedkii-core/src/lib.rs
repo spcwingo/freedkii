@@ -1165,12 +1165,16 @@ impl Creature {
 
     /// Maximum hit points at an arbitrary level, 1 to [`MAX_LEVEL`].
     ///
-    /// The `+12.5%` per level is a stand-in: the exe reads a level table that
-    /// initialises to 100% for every level, so the real curve has to come from
-    /// something that rewrites it at run time (`docs/reversing-dkii-exe.md`).
-    pub fn max_hp_at(&self, level: u32) -> i32 {
-        let bonus = (level.clamp(1, MAX_LEVEL) - 1) as i32;
-        self.kind.base_hp() + bonus * self.kind.base_hp() / 8
+    /// Level 1 is the definition's health (`def + 0x692`, e.g. `0x407b9c`);
+    /// every higher level multiplies it by the percentage at
+    /// `settings + 0xe1 + 2 * level` and divides by 100 (`0x407bb5`). That row
+    /// is one of the 32 nine-word tables the settings block initialises to 100
+    /// (`0x4fe566`), and the grid's only writer is trigger action 65
+    /// (`0x511972`, descriptor id `0x41` at `0x697964`) - which no shipped
+    /// `Triggers.kld` uses. So shipped creatures have the same maximum hit
+    /// points at every level.
+    pub fn max_hp_at(&self, _level: u32) -> i32 {
+        self.kind.base_hp()
     }
 
     /// Add experience, the way `0x4501b0` does.
@@ -3034,13 +3038,12 @@ impl World {
             let id = world.next_id;
             world.next_id += 1;
             let at = world.free_spot(placed.at);
-            let level_bonus = 100 + (placed.level.saturating_sub(1).min(MAX_LEVEL - 1) as i32) * 12;
-            let max_hp = (placed.kind.base_hp() * level_bonus / 100 * difficulty.hero_hp_percent()
-                / 100)
-                .max(1);
-            // Level buys hit points, not attack power: the level damage
-            // percentage (`FUN_00483bc0`, settings `+0x129`) is initialised to
-            // 100 and never written.
+            // Neither health nor damage depends on level: both percentage
+            // tables (`settings + 0xe1` and `+0x129`) are initialised to 100
+            // and their only writer is trigger action 65, unused by shipped
+            // maps.
+            let max_hp =
+                (placed.kind.base_hp() * difficulty.hero_hp_percent() / 100).max(1);
             let damage = (placed.kind.damage() * difficulty.hero_damage_percent() / 100).max(1);
             let hp = (max_hp * placed.health_percent.min(100) as i32 / 100).clamp(1, max_hp);
             world.heroes.push(Hero {
@@ -7975,19 +7978,23 @@ mod tests {
     }
 
     #[test]
-    fn creatures_level_up_and_hit_harder() {
+    fn levelling_changes_neither_damage_nor_health() {
         let mut world = open_world();
         world.spawn_creature(CreatureKind::Troll, world.heart_at);
         let index = world.creatures.len() - 1;
-        let before = world.creatures[index].damage();
+        let damage = world.creatures[index].damage();
         world.creatures[index].xp = XP_PER_LEVEL * 2;
         assert_eq!(world.creatures[index].level(), 3);
         assert_eq!(
             world.creatures[index].damage(),
-            before,
+            damage,
             "the level damage percentage is initialised to 100 and never changed"
         );
-        assert!(world.creatures[index].max_hp() > CreatureKind::Troll.base_hp());
+        assert_eq!(
+            world.creatures[index].max_hp(),
+            CreatureKind::Troll.base_hp(),
+            "the level health percentage is initialised to 100 and never changed"
+        );
     }
 
     #[test]
@@ -8700,8 +8707,8 @@ mod tests {
         let ratio = ((troll.hp as i64) << 12) / before as i64;
         assert_eq!(troll.add_xp(XP_PER_LEVEL), 1);
         assert_eq!(troll.level(), 2);
+        assert_eq!(troll.max_hp(), before, "health is flat across levels");
         assert_eq!(troll.hp, ((ratio * troll.max_hp() as i64) >> 12) as i32);
-        assert!(troll.hp > before / 2, "the bar grows with the creature");
     }
 
     #[test]
