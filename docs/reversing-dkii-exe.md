@@ -209,6 +209,22 @@ the recovered structures belong.
   whole template (source `+0xc44..+0xf52`) into the level object at
   `+0x128c..+0x1342`, each value paired with a 4-byte presence flag at
   `+0x100..+0x230`; the shipped templates' `+0xf08` value is still open.
+
+  Re-checking both ends of that chain in the disassembly settles the
+  offsets but not the value. The tick is the code at `0x475ce0` (Ghidra finds
+  no function entry there): `room+0x36f` is the room's definition and the
+  `u16` at `definition+0x6bb` is the rate. `FUN_0048a150` and a second copier
+  at `0x48b5xx` write a definition from a settings block, taking the research
+  field from `block+0x12f8` behind the presence flag at `block+0x124`; the
+  block copy writes that field from `template+0xf08`. The block itself is
+  filled by `FUN_0055f170`, whose only shipped caller (`FUN_00560590`) reads
+  5449-byte records — the creature table's stride — so that path builds the
+  creature settings, not the room template, and the room template's source is
+  still unidentified. None of the five sites that write `definition+0x6bb`
+  (zeroing at `0x489ecf`, the two copiers, the `Set Room Attribute` setter at
+  `0x48c8de` and a copy at `0x51354f`) reads a data record, so a shipped
+  default, if one exists, arrives by a path not yet found and the value stays
+  open.
 * **The import table** (12 DLLs, 229 imports): `weanetr.dll` (a sealed
   `MLDPlay` DirectPlay wrapper), `KERNEL32`, `USER32`, `ADVAPI32`, `ole32`,
   `DDRAW`, `WINMM`, `QMIXER` (FMOD's mixer), `WSOCK32` (ordinals only),
