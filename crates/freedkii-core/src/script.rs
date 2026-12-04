@@ -1143,19 +1143,37 @@ impl World {
     fn script_perform(&mut self, node: ScriptNode) {
         match node.kind {
             1 => {
-                // Create creature.
-                if let Some(kind) = self
+                // Create creature: `[creature][player][level][flags][x u16]
+                // [y u16]`. `FUN_0050c980` case 1 takes a `Creatures.kwd` id
+                // from `params[0]`, the player's record from `params[1]`,
+                // levels the new creature once per point in `params[2]`
+                // (`FUN_00483630`) and hands `params[4..7]`'s tile to
+                // `FUN_0050d960`, so the creature appears where the author
+                // drew it, not at the heart. The byte in `params[3]` is a set
+                // of creature attributes the core has no field for. Records
+                // for other players are an enemy keeper's creatures, and
+                // FreeDKII has no keeper AI to give them to.
+                let creature = node.param_u8(0);
+                let player = node.param_u8(1);
+                let level = node.param_u8(2);
+                let at = (node.param_u16(4) as i32, node.param_u16(6) as i32);
+                if player != self.keeper_id() {
+                    return;
+                }
+                let Some(kind) = self
                     .script
                     .as_ref()
-                    .and_then(|script| script.creature_kind(node.param_u8(1)))
-                {
-                    let at = self.heart_at;
-                    self.spawn_creature(kind, at);
-                    self.log(format!(
-                        "The script sends a {} to your dungeon.",
-                        kind.name()
-                    ));
-                }
+                    .and_then(|script| script.creature_kind(creature))
+                else {
+                    return;
+                };
+                self.spawn_creature_at(kind, at, level);
+                self.log(format!(
+                    "The script sends a {} to ({}, {}).",
+                    kind.name(),
+                    at.0 + 1,
+                    at.1 + 1
+                ));
             }
             4 | 5 => {
                 // Display objective / information.
@@ -1851,6 +1869,42 @@ mod tests {
         // The coordinates are 1-based in the file and one tile wide: the tile
         // next door is untouched.
         assert_ne!(world.grid.get(7, 20), Some(crate::Tile::Floor));
+    }
+
+    #[test]
+    fn a_create_creature_action_places_the_authored_creature() {
+        let mut world = world();
+        for y in 19..=23 {
+            for x in 5..=7 {
+                world.grid.set(x, y, crate::Tile::Floor);
+            }
+        }
+        let mut script = Script::new();
+        script.human_player = 3;
+        script.creature_kinds[11] = Some(CreatureKind::Salamander);
+        world.install_script(script);
+        // Create Creature: [creature][player][level][flags][x][y].
+        world.script_perform(node(1, ACTION, 1, 0, [11, 3, 2, 43, 6, 0, 20, 0]));
+        let salamander = world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind == CreatureKind::Salamander)
+            .expect("the Keeper's creature is created");
+        assert_eq!(salamander.at, (6, 20), "the authored tile, not the heart");
+        assert_eq!(salamander.level(), 2, "the authored experience level");
+        // The second parameter is the player, not the creature: a record for
+        // another keeper is not the human's to receive.
+        let count = world.creatures.len();
+        world.script_perform(node(2, ACTION, 1, 0, [11, 5, 2, 43, 6, 0, 21, 0]));
+        assert_eq!(world.creatures.len(), count, "another player's creature");
+        // The first parameter names the creature in `Creatures.kwd`; record 2
+        // is a hero, which has no Keeper creature kind.
+        world.script_perform(node(3, ACTION, 1, 0, [2, 3, 1, 0, 6, 0, 22, 0]));
+        assert_eq!(world.creatures.len(), count, "not a Keeper creature");
+        assert!(
+            !world.script_state.ignored.contains(&1),
+            "the action is performed, not recorded as ignored"
+        );
     }
 
     #[test]

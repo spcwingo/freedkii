@@ -777,3 +777,49 @@ fn the_players_room_list_holds_only_its_own_rooms() {
         );
     }
 }
+
+#[test]
+fn create_creature_records_name_a_creature_and_its_player() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    // `FUN_0050c980` case 1 reads a `Creatures.kwd` id from `params[0]`, the
+    // player's record from `params[1]`, a starting level from `params[2]` and
+    // the tile from `params[4..7]`. Level 15 raises the Good Player's garrison
+    // with it, so its ids are heroes the Keeper table does not name.
+    let loaded = load(&dir, 14).expect("level 15");
+    let script = loaded.script().expect("level 15 ships a trigger tree");
+    let players = loaded.players.as_ref().expect("level 15 has players");
+    let grid = loaded.map.to_grid();
+    let mut seen = 0;
+    for node in script
+        .nodes
+        .values()
+        .filter(|node| node.tag == 214 && node.kind == 1)
+    {
+        seen += 1;
+        let creature = node.param_u8(0);
+        assert!(
+            freedkii_level::keeper_creature(creature).is_some()
+                || freedkii_level::hero_kind(creature).is_some(),
+            "params[0] {creature} names a Creatures.kwd record: {:?}",
+            node.params
+        );
+        let player = node.param_u8(1);
+        assert!(
+            players
+                .players
+                .iter()
+                .any(|record| record.id as u8 == player),
+            "params[1] {player} is a player, not the creature: {:?}",
+            node.params
+        );
+        let (x, y) = (node.param_u16(4) as i32, node.param_u16(6) as i32);
+        assert!(
+            grid.get(x, y).is_some(),
+            "the authored tile ({x}, {y}) is on the map"
+        );
+    }
+    assert!(seen >= 10, "level 15 raises a garrison: {seen} records");
+}

@@ -2851,10 +2851,22 @@ impl World {
     }
 
     fn spawn_creature(&mut self, kind: CreatureKind, near: (i32, i32)) -> u32 {
+        self.spawn_creature_at(kind, near, 1)
+    }
+
+    /// Place a creature at an authored tile and experience level.
+    ///
+    /// `FUN_0050c980` case 1 creates the creature on the tile its record names
+    /// (`FUN_0050d960(player, creature, tile)`) and then raises it one level
+    /// per point in the record's third parameter (`FUN_00483630`). Action 1 is
+    /// the only creator that names a place, so it does not use the heart.
+    fn spawn_creature_at(&mut self, kind: CreatureKind, at: (i32, i32), level: u8) -> u32 {
         let id = self.next_id;
         self.next_id += 1;
-        let at = self.free_spot(near);
-        self.creatures.push(Creature::new(id, kind, at));
+        let at = self.free_spot(at);
+        let mut creature = Creature::new(id, kind, at);
+        creature.xp = (level.max(1) as u32 - 1).min(MAX_LEVEL - 1) * XP_PER_LEVEL;
+        self.creatures.push(creature);
         self.script_state.creatures_created = self.script_state.creatures_created.saturating_add(1);
         id
     }

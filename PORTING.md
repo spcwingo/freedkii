@@ -720,6 +720,22 @@ Widescreen Mode`, 42 `Make Objective`, 43 `Zoom To`, 44 `Set Creature Moods`,
 path, gem or viewport state the core has no entity for, and are recorded in
 `ScriptState::ignored` rather than guessed at.
 
+`Create Creature` (action 1) is the one creator that names a place, and the
+core had it wrong. `FUN_0050c980` case 1 reads the record as
+`[Creatures.kwd id][player][level][flags][x u16][y u16]`: it takes the
+player's record from `params[1]`, raises the new creature once per point in
+`params[2]` (`FUN_00483630`), and hands `params[4..7]`'s tile to
+`FUN_0050d960(player, creature, tile)`, so the creature appears where the
+author drew it rather than at the heart. The shipped records agree: level 8
+raises Salamanders at level 2 inside the Keeper's own heart room and
+Mistresses and Goblins inside the enemy keepers' rooms, and level 15's records
+name heroes (13, 14, 19 and 20) for the Good Player, ids the Keeper creature
+table does not map. The core now creates the human's records on their tile and
+at their authored level, leaves the other players' records to the keeper AI it
+does not have yet, and records the `params[3]` attributes it has no field for.
+It used to read `params[1]` — the player — as the creature, which turned every
+authored army into the same creature, at the heart.
+
 The split realms make `Set Alliance` (action 18) reachable for the first
 time: realm 11's `b` and `c` maps carry thirteen of them. Its decompiled
 handler (`0x50c980`, `case 0x12`) reads the first four parameter bytes as

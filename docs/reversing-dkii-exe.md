@@ -274,6 +274,17 @@ Two of the base cases settle shipped behaviour:
   action point other than the player method at 0x4af170, and the field is read
   only by the world dump at 0x4b3990 — so it is not what conditions 62/69
   consult.
+* **Type 1** (`Create Creature`) is the case at 0x50c9c0: the record is
+  `[Creatures.kwd id][player][level][flags][x u16][y u16]`. It looks the
+  player's record up at `Level + (params[1] - 1) * 0x1029` and passes that
+  record's `+4` id to `FUN_0050d960(player id, params[0], tile, &out)`, the
+  tile coming from `params[4..7]` as `x * 0x1000 + 0x800` through
+  `FUN_0044d110`; `params[2]` levels the creature with `FUN_00483630` once per
+  point past the first, and the `params[3]` bits drive the attribute setters
+  at 0x486040..0x486200. The shipped maps confirm the roles: level 8's records
+  `[11][3][2][43][35][45]` place a Salamander at level 2 on the Keeper's own
+  heart tiles (tile 32,40 one down is rock), and level 15's name hero ids for
+  player 1.
 * **Type 22** (`Alter Terrain Type`) is the handler at 0x50d278: it compares the
   terrain byte of the tile at `(params[4..5] - 1, params[6..7] - 1)` with
   `params[0]` and writes that terrain when they differ; `params[1]` is a 1-based
