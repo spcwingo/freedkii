@@ -174,6 +174,31 @@ the recovered structures belong.
   unidentified, so the split between the two conditions is not modelled beyond
   that: a corpse the original still lists, or a `Turncoat` convert that keeps
   its party byte, can disagree.
+* **Research.** The player dump `FUN_004b3990` prints two counters that
+  `FUN_004b9080` uses: a `u32` at `+0x20f` (dumped as `ResearchCompleted`)
+  which that function compares with the current step's requirement, and a
+  `u32` at `+0x213` (dumped as `ResearchPoint`) which it uses as the current
+  order entry, zero meaning none; the dump's `ResearchProgressionObject` is
+  the `u16` at `+0xb4d`. The per-player availability tables the same dump walks are nine
+  bytes per record for rooms at `[+0x5a]` (count `+0x56`), doors at `[+0x62]`
+  (`+0x5e`) and traps at `[+0x6a]` (`+0x66`) — `[id u8][availability i32]`
+  `[upgraded i32]` — and seventeen bytes per spell at `[+0x72]` (`+0x6e`):
+  `[id u8][availability i32][last cast i32][last checked i32][upgraded i32]`.
+  A missing record reads as availability 1, and the setters
+  `FUN_004b1500/15c0/1770/18d0/1a30` are exported by the vtable the dump uses.
+  `FUN_004fbb60` dumps `CResearchOrder`: `Opened` at `+4`, `NumberOfItems` at
+  `+0x10`, `NumberOfUsedItems` at `+0x14` and an array of 12-byte
+  `[ResearchType i32][TypeId i32][ResearchRequired i32]` at `+0xc`, indexed
+  from one (`FUN_004fbb40`). `FUN_004b9450` reports an entry researchable when
+  its availability is 2; `FUN_004b9390` sets the current entry to the first
+  such one, `FUN_004fbae0`/`FUN_004fbb00` test and report the threshold, and
+  `FUN_004b9080` banks points and completes a step. Completion picks a
+  library with `FUN_004bcd70(6, player, &room)` and calls `FUN_004d5a60`,
+  which spawns the research-book thing (`+0x149` type, `+0x14d` id); the
+  book's own finish, `FUN_004d6460`, sets availability 3 through the setters,
+  and `FUN_004d6710` returns a removed book to 2. The library passes its rate
+  once a second from a field the dump does not name (`0x475ce0` reads it from
+  the room and scales it by the player's percentage at `DAT_006cf048+0x201`).
 * **The import table** (12 DLLs, 229 imports): `weanetr.dll` (a sealed
   `MLDPlay` DirectPlay wrapper), `KERNEL32`, `USER32`, `ADVAPI32`, `ole32`,
   `DDRAW`, `WINMM`, `QMIXER` (FMOD's mixer), `WSOCK32` (ordinals only),

@@ -74,8 +74,8 @@ pub use variables::{VariablesError, VariablesFile};
 
 use freedkii_core::{
     Crate, CrateKind, CreatureKind, Difficulty, DoorKind, GoldPile, Grid, PlacedCreature,
-    PlacedDoor, PlacedHero, PlacedTrap, Scenario, Spell, Tile, TrapKind, World, MANA_MAX,
-    PAYDAY_INTERVAL, TICKS_PER_SECOND,
+    PlacedDoor, PlacedHero, PlacedTrap, ResearchStep as WorldResearchStep, ResearchTarget,
+    RoomKind, Scenario, Spell, Tile, TrapKind, World, MANA_MAX, PAYDAY_INTERVAL, TICKS_PER_SECOND,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -977,6 +977,52 @@ impl LoadedLevel {
                     .filter(|spell| spells.contains(&(spell.kwd_index() as i32)))
                     .collect();
                 world.set_available_spells(&spells);
+                // The library studies the realm's `RESEARCH_ORDER` (variable
+                // id 17) one step at a time. Only the records the realm marks
+                // researchable belong in the queue; the rest are already
+                // granted (or hidden) and cost nothing. The table's kinds are
+                // 1 room, 2 creature, 3 trap and 4 spell, so its 4 is a spell
+                // while availability's 4 is a door.
+                let mut order = Vec::new();
+                for step in &variables.research_order {
+                    let target = match step.kind {
+                        1 => {
+                            RoomKind::from_kwd_index(step.type_id as u32).map(ResearchTarget::Room)
+                        }
+                        2 => keeper_creature(step.type_id as u8).map(ResearchTarget::Creature),
+                        3 => TrapKind::ALL
+                            .iter()
+                            .copied()
+                            .find(|kind| i32::from(kind.kwd_index()) == step.type_id)
+                            .map(ResearchTarget::Trap),
+                        4 => Spell::ALL
+                            .iter()
+                            .copied()
+                            .find(|spell| i32::from(spell.kwd_index()) == step.type_id)
+                            .map(ResearchTarget::Spell),
+                        _ => None,
+                    };
+                    let kind = match step.kind {
+                        1 => variables::KIND_ROOM,
+                        2 => variables::KIND_CREATURE,
+                        3 => variables::KIND_TRAP,
+                        4 => variables::KIND_SPELL,
+                        _ => continue,
+                    };
+                    if !variables
+                        .researchable_records(kind, keeper)
+                        .contains(&step.type_id)
+                    {
+                        continue;
+                    }
+                    if let Some(target) = target {
+                        order.push(WorldResearchStep {
+                            target,
+                            points: step.points.max(0) as u32,
+                        });
+                    }
+                }
+                world.set_research_order(order);
             }
         }
         if let Some(script) = self.script() {

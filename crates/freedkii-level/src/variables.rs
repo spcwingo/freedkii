@@ -435,6 +435,26 @@ impl VariablesFile {
     /// record neither names is not granted. The ids are 1-based records in
     /// the table the kind names, so the caller maps them to its own kinds.
     pub fn available_records(&self, kind: i16, player: u16) -> Vec<i32> {
+        self.records_in_state(kind, player, state::AVAILABLE)
+    }
+
+    /// The records of one availability kind this player may research.
+    ///
+    /// State 2 means the original's library can study the object: it is not
+    /// in the menu yet, but research can grant it. The shipped global table
+    /// leaves the ten traps it names researchable, and most campaign levels
+    /// leave one or more spells that way, so a level's own rows pick which
+    /// of them its library may study.
+    pub fn researchable_records(&self, kind: i16, player: u16) -> Vec<i32> {
+        self.records_in_state(kind, player, state::RESEARCHABLE)
+    }
+
+    /// The records of one availability kind left in `wanted` for this player.
+    ///
+    /// The rows merge as [`VariablesFile::available_rooms`] describes: player
+    /// 0 is the base, the player's own rows override it in file order, and a
+    /// record neither names is not listed.
+    fn records_in_state(&self, kind: i16, player: u16, wanted: i32) -> Vec<i32> {
         let mut states = std::collections::BTreeMap::new();
         for row in &self.availability {
             if row.kind != kind || (row.player != 0 && row.player != player) {
@@ -444,7 +464,7 @@ impl VariablesFile {
         }
         states
             .into_iter()
-            .filter(|(_, value)| *value == state::AVAILABLE)
+            .filter(|(_, value)| *value == wanted)
             .map(|(id, _)| id)
             .collect()
     }
@@ -657,6 +677,30 @@ mod tests {
         assert_eq!(file.available_records(KIND_TRAP, 3), Vec::<i32>::new());
         assert_eq!(file.available_records(KIND_DOOR, 3), vec![1]);
         assert_eq!(file.available_records(KIND_SPELL, 3), vec![10]);
+    }
+
+    #[test]
+    fn researchable_rows_are_the_librarys_shortlist() {
+        let row = |kind: i16, player: u16, id: i32, value: i32| {
+            let mut payload = [0u8; 12];
+            payload[0..2].copy_from_slice(&kind.to_le_bytes());
+            payload[2..4].copy_from_slice(&player.to_le_bytes());
+            payload[4..8].copy_from_slice(&id.to_le_bytes());
+            payload[8..12].copy_from_slice(&value.to_le_bytes());
+            payload
+        };
+        // The base rows leave spells 4 and 6 researchable; the human's own
+        // row then grants 6, so only 4 is left to study.
+        let file = VariablesFile::parse(&build(&[
+            (2, row(KIND_SPELL, 0, 4, state::RESEARCHABLE)),
+            (2, row(KIND_SPELL, 0, 6, state::RESEARCHABLE)),
+            (2, row(KIND_SPELL, 3, 6, state::AVAILABLE)),
+            (2, row(KIND_TRAP, 0, 1, state::RESEARCHABLE)),
+        ]))
+        .unwrap();
+        assert_eq!(file.researchable_records(KIND_SPELL, 3), vec![4]);
+        assert_eq!(file.available_records(KIND_SPELL, 3), vec![6]);
+        assert_eq!(file.researchable_records(KIND_TRAP, 3), vec![1]);
     }
 
     #[test]

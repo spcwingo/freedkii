@@ -366,8 +366,12 @@ Turncoat 20000, Inferno 50000 and Summon Horny 100000, read from
 `KeeperSpells.kwd` offset `0x011C`. A level's own `startMana` is used, including
 the zero most realms ship with.
 
-Still FreeDKII's own numbers: research tiers and rates, room effects, hero
-statistics, wave pacing and scoring. Attracting a creature with mana stands in
+The library now studies the shipped `RESEARCH_ORDER`: each realm's
+researchable records, in the table's order, at the table's 1000-point cost;
+the point rate is one per library per second because the room field the
+original reads was not recovered. Still FreeDKII's own numbers: the creature
+and spell research tiers beside that queue, room effects, hero statistics,
+wave pacing and scoring. Attracting a creature with mana stands in
 for the original's portal queues. Movement speed was not recovered and remains
 an abstraction. The world renderer is procedural and the dungeon is drawn from
 terrain rather than the original tile art; the panel icons are the original PNG
@@ -390,7 +394,7 @@ approximate.
 | Creature health / damage / pay from those tables | **working** — offsets 0x0F0C, 0x0F14, 0x0F1C, verified |
 | Room costs and Keeper spell mana costs from those tables | **working** — `Rooms.kwd` 0x0378, `KeeperSpells.kwd` 0x011C |
 | `.kld` `Things` and `Players` layers | **working** — placed creatures, hero parties with their authored purses, loose gold piles and trap/door crates an imp hauls in, traps, doors, starting gold and mana for all 20 levels |
-| `.kld` `Variables` layer and `GlobalVariables.kwd` | **working** — every shipped scalar, pool, availability, research, sacrifice, stat and alliance record; mana ceiling and pay period now drive the game |
+| `.kld` `Variables` layer and `GlobalVariables.kwd` | **working** — every shipped scalar, pool, availability, research, sacrifice, stat and alliance record; mana ceiling, pay period and the library's research order and costs now drive the game |
 | `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature attacked/killed/captured/dropped events, Keeper spell casts, GUI palette presses, objectives, speeches, hero parties, creature orders, room availability, portals, terrain, time limits, win/lose |
 | `Data/Text` string tables | **working** — `BFST` tables decoded through the shipped `MBToUni.dat` glyph map; level objectives and speech subtitles are the original English |
 | Install high-score table | **working** — `Data/Settings/HiScores.dat` is read and rewritten in the original ten 76-byte rows (score, UTF-16 name, map code), and a won realm is offered to it |

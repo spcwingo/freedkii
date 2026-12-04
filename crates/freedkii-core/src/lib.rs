@@ -2219,6 +2219,34 @@ fn guardian_name(level: u32) -> &'static str {
     }
 }
 
+/// What a library research step unlocks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResearchTarget {
+    /// A `Rooms.kwd` record.
+    Room(RoomKind),
+    /// A `Creatures.kwd` record.
+    Creature(CreatureKind),
+    /// A `Traps.kwd` record.
+    Trap(TrapKind),
+    /// A `KeeperSpells.kwd` record.
+    Spell(Spell),
+}
+
+/// One step of the realm's library research order.
+///
+/// The realm's `RESEARCH_ORDER` table (variable id 17, shipped in
+/// `GlobalVariables.kwd`; no level overrides it) stores these as
+/// `[type i32][id i32][points i32]`, where type 1 is a room, 2 a creature, 3 a
+/// trap and 4 a spell — the availability table numbers doors 4 and spells 5,
+/// so the two id spaces are not interchangeable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResearchStep {
+    /// What the step unlocks.
+    pub target: ResearchTarget,
+    /// Research points the step costs.
+    pub points: u32,
+}
+
 /// The game.
 #[derive(Clone, Debug)]
 pub struct World {
@@ -2259,6 +2287,12 @@ pub struct World {
     pub script_state: script::ScriptState,
     /// Research accumulated.
     pub research: u32,
+    /// The realm's library research order, in table order.
+    pub research_order: Vec<ResearchStep>,
+    /// Index of the step the library is working on.
+    pub research_step: usize,
+    /// Research points banked toward the current step.
+    pub research_progress: u32,
     /// Rooms the realm lets the Keeper build, in menu order.
     pub available_rooms: Vec<RoomKind>,
     /// Creatures a claimed portal may recruit in this realm.
@@ -2581,6 +2615,9 @@ impl World {
             script_state: script::ScriptState::default(),
             possessed: None,
             research: 0,
+            research_order: Vec::new(),
+            research_step: 0,
+            research_progress: 0,
             available_rooms: RoomKind::ALL.to_vec(),
             available_creatures: CreatureKind::ALL.to_vec(),
             available_traps: TrapKind::ALL.to_vec(),
@@ -3354,6 +3391,114 @@ impl World {
             .collect();
     }
 
+    /// Replace the realm's library research order.
+    ///
+    /// The level's table lists the objects its library may study, in order,
+    /// each with the points it costs. Only objects the realm marks
+    /// researchable (availability state 2) belong in it; the loader drops the
+    /// rest before handing it over.
+    pub fn set_research_order(&mut self, steps: Vec<ResearchStep>) {
+        self.research_order = steps;
+        self.research_step = 0;
+        self.research_progress = 0;
+        self.skip_researched_steps();
+    }
+
+    /// The step the library is working on, if any is left.
+    pub fn research_target(&self) -> Option<ResearchStep> {
+        self.research_order.get(self.research_step).copied()
+    }
+
+    /// Percent of the current step's points banked, 0 to 100.
+    pub fn research_percent(&self) -> u32 {
+        match self.research_target() {
+            Some(step) if step.points > 0 => {
+                ((u64::from(self.research_progress) * 100 / u64::from(step.points)) as u32).min(100)
+            }
+            Some(_) => 100,
+            None => 0,
+        }
+    }
+
+    /// Bank research the realm's libraries produced.
+    ///
+    /// The original spends the points on the first unreached step of its
+    /// order and discards anything over the requirement; a step whose object
+    /// the realm already grants costs nothing and is skipped.
+    pub fn add_research_points(&mut self, points: u32) {
+        if points == 0 {
+            return;
+        }
+        self.research_progress = self.research_progress.saturating_add(points);
+        self.advance_research();
+    }
+
+    fn advance_research(&mut self) {
+        loop {
+            self.skip_researched_steps();
+            let Some(step) = self.research_order.get(self.research_step).copied() else {
+                return;
+            };
+            if self.research_progress < step.points {
+                return;
+            }
+            self.research_progress = 0;
+            self.research_step += 1;
+            self.grant_research_target(step.target);
+        }
+    }
+
+    fn skip_researched_steps(&mut self) {
+        while let Some(step) = self.research_order.get(self.research_step).copied() {
+            if !self.research_target_available(step.target) {
+                break;
+            }
+            self.research_step += 1;
+        }
+    }
+
+    fn research_target_available(&self, target: ResearchTarget) -> bool {
+        match target {
+            ResearchTarget::Room(room) => self.room_available(room),
+            ResearchTarget::Creature(kind) => self.creature_available(kind),
+            ResearchTarget::Trap(kind) => self.trap_available(kind),
+            ResearchTarget::Spell(spell) => self.spell_available(spell),
+        }
+    }
+
+    fn grant_research_target(&mut self, target: ResearchTarget) {
+        match target {
+            ResearchTarget::Room(room) => {
+                self.make_room_available(room);
+            }
+            ResearchTarget::Creature(kind) => {
+                if !self.creature_available(kind) {
+                    self.available_creatures.push(kind);
+                    self.available_creatures.sort_by_key(|kind| {
+                        CreatureKind::ALL.iter().position(|entry| entry == kind)
+                    });
+                }
+                self.log(format!("Your portal may now attract the {}.", kind.name()));
+            }
+            ResearchTarget::Trap(kind) => {
+                if !self.trap_available(kind) {
+                    self.available_traps.push(kind);
+                    self.available_traps
+                        .sort_by_key(|kind| TrapKind::ALL.iter().position(|entry| entry == kind));
+                }
+                self.log(format!("The workshop can now make the {}.", kind.name()));
+            }
+            ResearchTarget::Spell(spell) => {
+                if !self.spell_available(spell) {
+                    self.available_spells.push(spell);
+                    self.available_spells
+                        .sort_by_key(|spell| Spell::ALL.iter().position(|entry| entry == spell));
+                }
+                self.log(format!("The spell book now holds {}.", spell.name()));
+            }
+        }
+    }
+
     /// Build a `w` x `h` room with its top-left corner at `(x, y)`.
     ///
     /// Every tile must be open ground, so a room cannot be stamped over rock,
@@ -4066,6 +4211,15 @@ impl World {
             self.research = self.research.saturating_add(libraries);
             let casinos = self.room_count(RoomKind::Casino) as u32;
             self.gold = self.gold.saturating_add(casinos);
+        }
+        // The original adds a library's research rate to the player once a
+        // second (FUN_004b9080). The rate itself lives in a room field this
+        // port does not model, so one point per library stands in for it.
+        if self.tick % TICKS_PER_SECOND as u64 == 0 {
+            let libraries = self.room_count(RoomKind::Library) as u32;
+            if libraries > 0 {
+                self.add_research_points(libraries);
+            }
         }
         if self.tick % 20 == 0 {
             let lairs = self.room_count(RoomKind::Lair) as i32;
@@ -5086,6 +5240,8 @@ impl World {
         mix(self.gold as u64);
         mix(self.mana as u64);
         mix(self.research as u64);
+        mix(self.research_step as u64);
+        mix(self.research_progress as u64);
         for room in &self.available_rooms {
             mix(*room as u64 + 1);
         }
@@ -5199,7 +5355,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 24\n");
+        out.push_str("freedkii-save 25\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
         if let Some(code) = &self.level_code {
@@ -5307,6 +5463,17 @@ impl World {
         }
         out.push('\n');
         out.push_str(&format!("research {}\n", self.research));
+        out.push_str(&format!("research_step {}\n", self.research_step));
+        out.push_str(&format!("research_progress {}\n", self.research_progress));
+        for step in &self.research_order {
+            let (kind, token) = match step.target {
+                ResearchTarget::Room(room) => ("room", room.token()),
+                ResearchTarget::Creature(kind) => ("creature", kind.token()),
+                ResearchTarget::Trap(kind) => ("trap", kind.token()),
+                ResearchTarget::Spell(spell) => ("spell", spell.token()),
+            };
+            out.push_str(&format!("research_next {} {kind} {token}\n", step.points));
+        }
         out.push_str(&format!("heart {}\n", self.heart_hp));
         out.push_str(&format!("heart_max {}\n", self.heart_max));
         out.push_str(&format!(
@@ -5496,6 +5663,7 @@ impl World {
                 | "freedkii-save 22"
                 | "freedkii-save 23"
                 | "freedkii-save 24"
+                | "freedkii-save 25"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -5523,6 +5691,11 @@ impl World {
         let mut mana_max = MANA_MAX;
         let mut payday_interval = PAYDAY_INTERVAL;
         let mut research = 0u32;
+        // The order is the level's, so a save written before it was stored
+        // restores an empty one; the level loader supplies it again.
+        let mut research_order: Vec<ResearchStep> = Vec::new();
+        let mut research_step = 0usize;
+        let mut research_progress = 0u32;
         // A save from before the realm's build list was written offers every
         // room, which is what those versions did.
         let mut available_rooms = RoomKind::ALL.to_vec();
@@ -5755,6 +5928,22 @@ impl World {
                     }
                 }
                 "research" => research = take_num(&mut parts, key)?,
+                "research_step" => research_step = take_num(&mut parts, key)? as usize,
+                "research_progress" => research_progress = take_num(&mut parts, key)?,
+                "research_next" => {
+                    let points = take_num(&mut parts, key)?;
+                    let kind = parts.next().ok_or("research_next: missing kind")?;
+                    let token = parts.next().ok_or("research_next: missing target")?;
+                    let target = match kind {
+                        "room" => RoomKind::parse(token).map(ResearchTarget::Room),
+                        "creature" => CreatureKind::parse(token).map(ResearchTarget::Creature),
+                        "trap" => TrapKind::parse(token).map(ResearchTarget::Trap),
+                        "spell" => Spell::parse(token).map(ResearchTarget::Spell),
+                        _ => None,
+                    }
+                    .ok_or_else(|| format!("research_next: unknown target '{kind} {token}'"))?;
+                    research_order.push(ResearchStep { target, points });
+                }
                 "heart" => heart_hp = take_num(&mut parts, key)? as i32,
                 "heart_max" => heart_max = take_num(&mut parts, key)? as i32,
                 "waves" => {
@@ -6157,6 +6346,9 @@ impl World {
                 ..script::ScriptState::default()
             },
             research,
+            research_order,
+            research_step,
+            research_progress,
             available_rooms,
             available_creatures,
             available_traps,
@@ -7749,7 +7941,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replace("freedkii-save 24", "freedkii-save 17");
+            .replace("freedkii-save 25", "freedkii-save 17");
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -8039,6 +8231,52 @@ mod tests {
         assert_eq!(loaded.available_traps, vec![TrapKind::Spike]);
         assert_eq!(loaded.available_doors, vec![DoorKind::Wooden]);
         assert_eq!(loaded.available_spells, vec![Spell::Heal]);
+    }
+
+    #[test]
+    fn a_library_researches_the_realms_order_in_turn() {
+        let mut world = open_world();
+        world.set_available_spells(&[]);
+        world.set_available_traps(&[]);
+        world.set_research_order(vec![
+            ResearchStep {
+                target: ResearchTarget::Spell(Spell::Heal),
+                points: 24,
+            },
+            ResearchStep {
+                target: ResearchTarget::Trap(TrapKind::Spike),
+                points: 12,
+            },
+        ]);
+        assert_eq!(
+            world.research_target().map(|step| step.target),
+            Some(ResearchTarget::Spell(Spell::Heal))
+        );
+
+        // A step only grants its object once the shipped requirement is met.
+        world.add_research_points(23);
+        assert!(!world.spell_available(Spell::Heal));
+        assert_eq!(world.research_percent(), 95);
+        world.add_research_points(1);
+        assert!(world.spell_available(Spell::Heal));
+        assert_eq!(
+            world.research_target().map(|step| step.target),
+            Some(ResearchTarget::Trap(TrapKind::Spike))
+        );
+
+        // The original discards the overflow and starts the next step at zero.
+        world.add_research_points(11);
+        assert!(!world.trap_available(TrapKind::Spike));
+        world.add_research_points(1);
+        assert!(world.trap_available(TrapKind::Spike));
+        assert!(world.research_target().is_none());
+
+        // The order and its progress travel in the save.
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert!(loaded.spell_available(Spell::Heal));
+        assert!(loaded.trap_available(TrapKind::Spike));
+        assert_eq!(loaded.research_order.len(), 2);
+        assert_eq!(loaded.research_step, 2);
     }
 
     #[test]

@@ -3,7 +3,9 @@
 //! Set `DK2_DATA` to the game's `Data` directory. Without it these tests
 //! print a skip line and return; they never pass silently.
 
-use freedkii_core::{CreatureKind, Difficulty, DoorKind, RoomKind, Tile, World};
+use freedkii_core::{
+    CreatureKind, Difficulty, DoorKind, ResearchStep, ResearchTarget, RoomKind, Spell, Tile, World,
+};
 use freedkii_level::{load, LevelMap};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -837,10 +839,11 @@ fn availability_rows_open_the_menu_each_level_teaches() {
             .unwrap_or_else(|e| panic!("level {}: {e}", level + 1))
     };
 
-    // Level 1's base rows (player 0) open Treasury, Lair, Portal, Hatchery and
-    // Library; its own rows then hide the Treasury and the Library and lock
-    // the Portal. Its script only ever teaches a Lair ("Your Goblins need a
-    // Lair") and a Hatchery, and its only granted creature is the Goblin.
+    // The global table's base rows (player 0) open Treasury, Lair, Portal,
+    // Hatchery and Library; level 1's own rows then hide the Treasury and the
+    // Library and lock the Portal. Its script only ever teaches a Lair ("Your
+    // Goblins need a Lair") and a Hatchery, and its only granted creature is
+    // the Goblin.
     let first = world(0);
     assert_eq!(
         first.available_rooms,
@@ -852,8 +855,8 @@ fn availability_rows_open_the_menu_each_level_teaches() {
         vec![CreatureKind::Goblin],
         "level 1 brings only Goblins"
     );
-    // Its base rows mark every trap, door and spell researchable and its own
-    // rows hide them, so the workshop and the spell book start empty.
+    // The global rows leave traps, doors and spells researchable and level
+    // 1's own rows hide them, so the workshop and the spell book start empty.
     assert!(first.available_traps.is_empty(), "level 1 offers no traps");
     assert!(first.available_doors.is_empty(), "level 1 offers no doors");
     assert!(
@@ -882,5 +885,38 @@ fn availability_rows_open_the_menu_each_level_teaches() {
     assert!(
         !eighth.available_spells.is_empty(),
         "level 8 opens some of its spells"
+    );
+}
+
+#[test]
+fn the_library_orders_only_what_the_realm_marks_researchable() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let world = |level: u32| {
+        load(&dir, level)
+            .unwrap_or_else(|e| panic!("level {}: {e}", level + 1))
+            .to_world(level, 1, Difficulty::Normal)
+            .unwrap_or_else(|e| panic!("level {}: {e}", level + 1))
+    };
+
+    // Level 1's own rows hide every spell, so its library has nothing on the
+    // order even though the global table marks twelve of them researchable.
+    assert!(
+        world(0).research_order.is_empty(),
+        "level 1 has no library research"
+    );
+
+    // Level 2 leaves spells 4 and 6 researchable. The order lists 4 first,
+    // but that record has no `Spell` in this port, so Thunderbolt is the
+    // single step the library can actually study; both cost the shipped 1000.
+    assert_eq!(
+        world(1).research_order,
+        vec![ResearchStep {
+            target: ResearchTarget::Spell(Spell::Thunderbolt),
+            points: 1000,
+        }],
+        "level 2's library researches Thunderbolt"
     );
 }

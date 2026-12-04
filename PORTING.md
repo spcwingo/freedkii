@@ -637,14 +637,16 @@ and a state: `[kind i16][player u16][type_id i32][state i32]`. The kinds are
 1 room, 2 creature, 3 trap, 4 door and 5 spell, `type_id` is the 1-based
 record in that table, and the states are 1 hidden, 2 researchable, 3
 available and 4 locked; only 3 opens the object. Rows with player 0 are the
-level's base state and the human Keeper's own rows (player 3 in the campaign;
+base state and the human Keeper's own rows (player 3 in the campaign;
 `Players.kld` names the human when it is not `Player`) override them in file
 order. An object neither names is not offered.
 
-The shipped maps pin every part of that. Every campaign level's base rows
-open exactly Treasury, Lair, Portal, Hatchery and Library — the Portal is a
-room record but not buildable — and mark every trap, door and spell
-researchable; the level's own rows then add, hide or lock on top. Level 1 is
+The base rows are in `GlobalVariables.kwd`, not in the level files: all 56
+shipped `*Variables.kld` carry rows for players 3 to 7 only. The global
+table's player-0 rows open exactly Treasury, Lair, Portal, Hatchery and
+Library — the Portal is a room record but not buildable — and leave ten
+traps, five doors and twelve spells researchable; every realm inherits that,
+and its own rows then add, hide or lock on top. Level 1 is
 the clearest: its rows hide the Treasury and the Library and lock the Portal,
 leaving the Lair and the Hatchery, and its script teaches exactly that pair
 ("Your Goblins need a Lair", "It is time to build a Hatchery"). It also
@@ -656,17 +658,43 @@ the world, restricts portal arrivals to the creatures the rows grant,
 performs later `Make` actions, saves the resulting lists and greys out rooms
 the realm has not opened.
 
-Trap, door and spell rows use the same merge: level 1's base rows mark all of
-them researchable and its own rows hide them, so its workshop and spell book
-start empty, while level 8 grants some of each. FreeDKII keeps the workshop's
-traps and doors and the spell book to the granted records, through the same
-menu, `place_trap`, `place_door` and `cast` paths.
+Trap, door and spell rows use the same merge: the global rows leave them
+researchable and level 1's own rows hide every one, so its workshop and spell
+book start empty, while level 8 grants some of each. FreeDKII keeps the
+workshop's traps and doors and the spell book to the granted records, through
+the same menu, `place_trap`, `place_door` and `cast` paths.
 
 The core used to start from every room, from its own hardcoded portal pool
 and from every trap, door and spell, which offered level 1 a Torture Chamber,
-Bile Demons and the whole spell book. State 2 (researchable) is parsed but has
-no effect yet: FreeDKII's research is its own counter rather than a library
-queue, so a trap or spell a level only makes researchable is not offered.
+Bile Demons and the whole spell book.
+
+## Verified: the library researches the realm's order
+
+State 2 does not mean "never offered": it is the library's shortlist.
+`RESEARCH_ORDER` (variable id 17) stores 12-byte rows `[type i32][id i32]`
+`[points i32]`, with type 1 room, 2 creature, 3 trap and 4 spell — its 4 is a
+spell even though the availability table numbers doors 4. The shipped global
+table lists 44 steps of 1000 points each: twelve spells, fifteen rooms, six
+creatures and eleven traps. No level file overrides the order.
+
+The original keeps one current step per player (`player+0x213`, zero when
+none), a point counter (`player+0x20f`) and a completed count
+(`player+0xb4d`). `FUN_004b9080` banks a library's rate once per second and,
+when the points reach the current step's requirement, grants the object, resets
+the counter and scans from the first entry for the next one whose availability
+is 2 (`FUN_004b9450`); entries already granted or hidden are passed over for
+free. Granting is the research book's own act: `FUN_004d6460` sets the record's
+availability to 3 (`FUN_004b15c0` room, `FUN_004b1770` creature,
+`FUN_004b18d0` trap, `FUN_004b1a30` spell), and a book removed before it
+finishes sets it back to 2 (`FUN_004d6710`). The rate itself is read from a
+room field this port does not model, so FreeDKII banks one point per library
+per second and keeps the shipped requirement and order.
+
+On the shipped campaign the queue is mostly spells: level 1's rows hide all
+twelve, level 2 leaves Thunderbolt, level 7 Sight of Evil and Call to Arms,
+level 10 Tremor, level 13 Turncoat, level 16 One Shot Reaper and level 18
+Inferno. The secret levels also leave traps researchable. Spell records 2 and
+4 have no `Spell` in FreeDKII, so the loader skips those order rows.
 
 ## Verified: what the campaign's triggers actually use
 
