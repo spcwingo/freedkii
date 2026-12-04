@@ -229,6 +229,28 @@ user's copy, and `freedkii-core` uses the recovered health and damage values
 for all thirteen Keeper creatures (`CreatureKind::base_hp`, `base_damage`,
 `pay`). Movement speed was not recovered; it remains an abstraction.
 
+A fifth field, the `u16` at `+0xF20`, is a rate the record dwarfs: 4096 for
+the imp, fireflies and the fairy, 2048 for the goblin, dark elf, mistress,
+salamander and the fast heroes, 1365 for the warlock, skeleton, vampire and
+most knights, 1024 for the troll, giant and guard, and 682 for the bile demon
+and stone knight — a clean 1, 1/2, 1/3, 1/4, 1/6 ladder in 12-bit fixed point,
+so the editor is scaling some rate rather than a count. The chain out of the
+record is proven: `FUN_0055f170` moves it to settings block `+0x1310`
+(`0x55f2e5`/`0x55f2f2`, presence flag `+0x14C`) and `FUN_0048a150` copies it
+to the creature definition at `+0x6a0`, divided by `game+0x40` and floored at
+1 (`0x48a3b6`..`0x48a3e1`). Its only readers are the two path-cost routines at
+`0x4a96b0` and `0x4a97e0`, which clamp it against a tile's movement cost and
+store the result in a 2048-bit per-creature tile map, plus the definition
+clone at `0x513483`; no movement timer reads it. Whether it is a capability
+(which terrain the creature may enter) or a per-tile path cost is not settled,
+so `CreatureKind::move_cooldown` stays FreeDKII's own pacing instead of being
+built on a guess.
+
+Two more whole-value fields have no recovered meaning: `+0xF0E` reads 200 for
+the bile demon, 125 for the warlock, 375 for the goblin and 0 for the vampire
+and skeleton, and `+0xF0A` is 50 for the bile demon and 60 for the troll and 0
+for the other Keeper creatures. Neither is used by the core.
+
 The same fixed layout covers the good creatures, so the heroes take their base
 statistics from their own records with no new field mapping:
 

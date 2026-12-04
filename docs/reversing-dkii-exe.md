@@ -233,6 +233,20 @@ the recovered structures belong.
   level's count at `+0x17b`. The base rate itself is added on every call, so
   the cadence gates only the bonuses; FreeDKII banks the unscaled skill once a
   second and does not model the percentage or the bonuses.
+
+  The record field beside the research skill, the `u16` at `+0xF20`, follows
+  the same chain to `definition+0x6a0`: `0x55f2e5` loads it and `0x55f2f2`
+  stores it into block `+0x1310` behind flag `+0x14C`, and `0x48a3b6` tests
+  that flag, divides by `game+0x40` and stores the quotient at `+0x6a0`, with
+  the same floor-of-one (`0x48a3d8`). Its shipped values form a 12-bit
+  reciprocal ladder — 4096 imp, firefly and fairy, 2048 goblin, dark elf,
+  mistress, salamander and the fast heroes, 1365 warlock, skeleton, vampire and
+  most knights, 1024 troll, giant and guard, 682 bile demon and stone knight —
+  so it is a rate. It is read only by the two path-cost routines at `0x4a96b0`
+  and `0x4a97e0` (which clamp it against a tile's cost and write a 2048-bit
+  per-creature tile map) and by the definition clone at `0x513483`; no
+  movement timer reads it, so whether it caps the terrain a creature may enter
+  or prices a step is still open, and the port keeps its own move pacing.
 * **The import table** (12 DLLs, 229 imports): `weanetr.dll` (a sealed
   `MLDPlay` DirectPlay wrapper), `KERNEL32`, `USER32`, `ADVAPI32`, `ole32`,
   `DDRAW`, `WINMM`, `QMIXER` (FMOD's mixer), `WSOCK32` (ordinals only),

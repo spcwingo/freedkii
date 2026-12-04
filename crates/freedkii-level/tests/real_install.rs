@@ -1040,3 +1040,44 @@ fn the_campaign_uses_exactly_these_action_kinds() {
         "{records:?}"
     );
 }
+
+/// The campaign's action vocabulary, pinned against the real maps.
+///
+/// The core performs every kind here except the eight it records as inert in
+/// `ScriptState::ignored` (2, 18, 20, 31, 35, 38, 42 and 43 — front-end,
+/// alliance and camera state the simulation has no entity for, see
+/// `PORTING.md`). Pinning the set means a map the loader starts reading
+/// differently, or support that quietly regresses, shows up here instead of
+/// in play.
+#[test]
+fn the_campaign_uses_only_the_action_kinds_the_core_accounts_for() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let mut kinds = std::collections::BTreeSet::new();
+    let mut realms = 0;
+    for level in 1..=20u32 {
+        let Ok(loaded) = load(&dir, level) else {
+            continue;
+        };
+        let Some(script) = loaded.script() else {
+            continue;
+        };
+        realms += 1;
+        for node in script.nodes.values() {
+            if node.is_action() {
+                kinds.insert(node.kind);
+            }
+        }
+    }
+    // One shipped realm has no trigger script of its own; the other 19 do.
+    assert!(realms >= 19, "only {realms} realms carried a script");
+    let expected: std::collections::BTreeSet<u8> = [
+        1, 2, 4, 6, 7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 20, 22, 23, 24, 26, 27, 28, 31, 32, 33,
+        34, 35, 37, 38, 42, 43, 44, 45, 49, 51,
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(kinds, expected, "the campaign's action kinds changed");
+}
