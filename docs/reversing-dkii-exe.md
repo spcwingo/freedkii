@@ -950,6 +950,18 @@ full dword. What the four ids denote is still open; the next probe is the
 sub-object's own state setter, which is the only writer, since no instruction
 stores to `[thing+0x25d]` directly.
 
+The cap itself is a table lookup, not a formula. `FUN_004a98b0` branches on the
+creature's Level byte (`+0x402`): level 1 takes the definition's word at
+`+0x692` unchanged, and every other level takes
+`def+0x692 × word[DAT_006cf048 + 0xe1 + level*2] / 100`, a signed truncating
+divide. The same block holds the fear table at `+0xf3` and the threat table at
+`+0x105`, and a second, parallel curve on the definition word `+0x6a2` at
+`+0x183` is what the function at `0x476230` uses. None of it ships in a file:
+the initialiser at `0x4fe54f` clears the block at `0x6dd5d8` (1192 bytes) and
+then fills 100s across `+0xd3` to `+0x313`, so every level starts at 100% and
+any growth has to come from something that rewrites an entry afterwards. The
+port's `+12.5%` per level is a stand-in, not a recovery.
+
 A keeper spell names its shot in `KeeperSpells.kwd`. The table has thirteen
 records of 406 bytes, and the byte at `+0xF0` is the only column that lines up
 with `Shots.kwd`'s 1-based ids: Thunderbolt 21, Tremor 24, Inferno 15,
