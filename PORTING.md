@@ -817,7 +817,7 @@ after the first one rather than on the event's own tick.
 The campaign performs 38 of the 51 action kinds, each with hundreds of uses
 (`Flag` 1,340, `Play Speech` 762, `Set Objective` 554, `Initialize Timer`
 286, `Create Creature` 274, `Make` 250, `Create Hero Party` 225, `Reveal
-Action Point` 209, `Alter Terrain Type` 166 and so on). The core performs 27
+Action Point` 209, `Alter Terrain Type` 166 and so on). The core performs 28
 of them, including all five cases of `Make`, the level-score case of `Flag`,
 and 26/27 `Zoom To Action Point`/`Rotate Around Action Point` (it sets the
 viewport's camera request) and 49 `Change Room Owner` (it walks the room's
@@ -833,18 +833,28 @@ reads it through `creature_moods()`, `messages_enabled()` and
 `timer_speech()`; a first parameter other than one clears its bit, which the
 earlier `!= 0` test had wrong.
 
-The other eleven the core does not perform split in two. Seven are handled by
-one of the three walks but only touch front-end or entity plumbing: 18 `Set
-Alliance` writes a symmetric pair of flags into the players' 0x1029-stride
-records (nothing in the core reads alliances), 20 `Attach Portal Gem` and 21
-`Force First Person` live in the top layer, 31 `Follow Camera Path` is a base
-case, 38 `Set Widescreen Mode` posts `FUN_00503000` message 0x74, 42 `Make
-Objective` fills the first free of six slots with the level's current thing id
-at `Level + 4`, and 50 `Set Slaps Limit` is one call through the level's
-vtable at `+0x36c`. The other four — 30 `Show Health Flower`, 33 `Alter Speed`,
-35 `Remove From Map` and 43 `Zoom To` — have no case in any of the three
-walks, so the original logs `Unhandled Trigger Action` for them and recording
-them in `ScriptState::ignored` is already parity.
+The other eleven are all handled by one of the three walks, so the original
+never logs them as `Unhandled Trigger Action`; the core records them in
+`ScriptState::ignored` because what they change belongs to the front end or to
+a field it has no entity for. 33 `Alter Speed` is the one with a simulation
+effect, so the core performs it: `FUN_00491e30` case 0x21 calls
+`FUN_00480ce0(params[0] != 0, 0)`, which stores the mode at `Level + 0x3ba`
+and asks the renderer for the level's rate at `+0x5b4`/`+0x5b8`, so a trigger
+can only ask for normal or fast. `ScriptState::speed` carries that request and
+the GUI applies it to its own speed button. The remaining ten: 18 `Set
+Alliance` writes a symmetric pair into the players' 0x1029-stride records
+(nothing in the core reads alliances); 20 `Attach Portal Gem` creates object 28
+and sets a bit at `player+0x92`; 21 `Force First Person` toggles possession
+through `FUN_00485fd0`/`FUN_004b4a80`; 30 `Show Health Flower` stores a
+timestamp at `player+0x4aa`; 31 `Follow Camera Path` is a base case; 35
+`Remove From Map` toggles bits at `Level + 0x3e5` and calls the level's
+vtable; 38 `Set Widescreen Mode` posts `FUN_00503000` message 0x74; 42 `Make
+Objective` fills the first free of six slots with the level's current thing at
+`Level + 4` and a type byte; 43 `Zoom To` posts the camera tile through
+`FUN_00503000`; and 50 `Set Slaps Limit` is one call through the level's
+vtable at `+0x36c`. The same top layer also has 29 `Make Hungry` (scales
+`definition+0x66d` by the player's percentage and calls `FUN_00472a10`) and 36
+`Set Fight Flag` (`FUN_00486040`), which the core does not perform either.
 
 `Create Creature` (action 1) is the one creator that names a place, and the
 core had it wrong. `FUN_0050c980` case 1 reads the record as
@@ -1173,7 +1183,11 @@ The middle action layer is what gives the table its remaining entries: 10
 26 `Zoom To Action Point`, 37 `Set Portal Status`, 38 `Set Widescreen Mode`,
 42 `Make Objective` and 50 `Set Slaps Limit`. The base performer it wraps covers
 22 `Alter Terrain Type` and the rest of the visible-state actions, and logs
-`Unhandled Trigger Action` for everything neither layer claims.
+`Unhandled Trigger Action` for everything no layer claims. The top layer
+`FUN_00491e30` adds ten: 15 `Set Objective`, 20 `Attach Portal Gem`, 21 `Force
+First Person`, 29 `Make Hungry`, 30 `Show Health Flower`, 33 `Alter Speed`, 35
+`Remove From Map`, 36 `Set Fight Flag`, 42 `Make Objective` and 43 `Zoom To`.
+No action kind the campaign performs is unhandled by all three.
 
 Action 15 (`Set Objective`) is used 554 times in the campaign and is handled
 only by the top layer: `FUN_00491e30` case 0xf takes a creature kind from

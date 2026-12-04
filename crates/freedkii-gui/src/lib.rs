@@ -987,6 +987,9 @@ impl Game {
             self.cam_x = x as f64;
             self.cam_y = y as f64;
         }
+        if let Some(mode) = self.world.script_state.speed.take() {
+            self.speed_index = usize::from(mode).min(2);
+        }
         if let Some(id) = self.possessed {
             match self
                 .world
@@ -4380,6 +4383,15 @@ mod tests {
         game.update(0.2);
         assert_eq!((game.cam_x, game.cam_y), (7.0, 9.0));
         assert_eq!(game.world.script_state.camera_target, None);
+    }
+
+    #[test]
+    fn a_script_speed_change_sets_the_speed_button_once() {
+        let mut game = game();
+        game.world.script_state.speed = Some(1);
+        game.update(0.2);
+        assert_eq!(game.speed_index, 1);
+        assert_eq!(game.world.script_state.speed, None);
     }
 
     #[test]

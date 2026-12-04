@@ -327,6 +327,12 @@ pub struct ScriptState {
     /// Where the script last asked the viewport to look, in tiles. A front
     /// end takes it once and clears it.
     pub camera_target: Option<(i32, i32)>,
+    /// The simulation speed a script asked for: 0 normal, 1 fast. A front end
+    /// takes it once and clears it. Action 33 asks for 0 when its parameter is
+    /// zero and 1 for anything else (`FUN_00491e30` case 0x21 hands
+    /// `params[0] != 0` to `FUN_00480ce0`), so the action never picks a third
+    /// rate even though the level's definition carries one.
+    pub speed: Option<u8>,
     /// Palette buttons the script flashed, as `(object kind, 1-based record)`.
     pub flashed_buttons: Vec<(u8, u8)>,
     /// Parties already spawned.
@@ -374,6 +380,7 @@ impl Default for ScriptState {
             speeches: Vec::new(),
             revealed: Vec::new(),
             camera_target: None,
+            speed: None,
             flashed_buttons: Vec::new(),
             parties_spawned: Vec::new(),
             transition_ended: true,
@@ -1503,6 +1510,14 @@ impl World {
                     }
                 }
             }
+            // Alter Speed: `FUN_00491e30` case 0x21 calls
+            // `FUN_00480ce0(params[0] != 0, 0)`, which stores the mode at
+            // `Level + 0x3ba` and asks the renderer for the level's matching
+            // rate (`+0x5b4`/`+0x5b8` in its definition). The action only
+            // ever asks for normal or fast.
+            33 => {
+                self.script_state.speed = Some(u8::from(node.param_u8(0) != 0));
+            }
             // Creature moods, system messages and timer speech are the three
             // bits the original keeps in one level byte (`Level + 0x6321`,
             // `FUN_0050c980` cases 0x2c, 0x2d and 0x33). Each case writes
@@ -2256,6 +2271,20 @@ mod tests {
         assert!(
             world.spell_available(Spell::Thunderbolt),
             "class 5 names spells"
+        );
+    }
+
+    #[test]
+    fn alter_speed_asks_for_normal_or_fast() {
+        let mut world = world();
+        assert_eq!(world.script_state.speed, None);
+        world.script_perform(node(1, ACTION, 33, 0, [0, 0, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(world.script_state.speed, Some(0));
+        world.script_perform(node(2, ACTION, 33, 0, [3, 0, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(
+            world.script_state.speed,
+            Some(1),
+            "any nonzero parameter is the fast mode"
         );
     }
 

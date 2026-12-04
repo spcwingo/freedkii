@@ -313,8 +313,26 @@ player performer `FUN_004be6b0` handles:
 
 That table is why the earlier note that "speech and win/lose are unhandled" was
 wrong: those types are unhandled only by the **base** performer that the
-level/global walk calls. `FUN_00491e30` adds 15 (`Set Objective`), 20 and 21 on
-top of `FUN_004be6b0`.
+level/global walk calls. `FUN_00491e30`, the top layer, has ten cases on top of
+`FUN_004be6b0`:
+
+| type | action | evidence in `FUN_00491e30` |
+| --- | --- | --- |
+| 15 | Set Objective | `FUN_00484360(kind, value, params[1])`, then `FUN_00483240(1)` |
+| 20 | Attach Portal Gem | `FUN_004ae5f0(0x1c, player, Level+0x1a, …)`, then bit 2 at `player+0x92` |
+| 21 | Force First Person | `FUN_00485fd0(1)`, possession bit at `player+0x76`, `FUN_004b4a80` 1/0, message 0xb/0xc |
+| 29 | Make Hungry | `definition+0x66d` scaled by the player's percentage, `FUN_00472a10` |
+| 30 | Show Health Flower | `player+0x4aa = now + params[0]*DAT_006dd618` |
+| 33 | Alter Speed | `FUN_00480ce0(params[0] != 0, 0)` |
+| 35 | Remove From Map | clears 0x20 and sets 0x40 at `Level+0x3e5` and calls vtable slot 0x20, or `FUN_00458ec0()` |
+| 36 | Set Fight Flag | `FUN_00486040(params[0] == 1)` |
+| 42 | Make Objective | six slots; add with `(Level+4, params[0])`, clear when `params[0]` is zero |
+| 43 | Zoom To | `FUN_00503000` message 4 carrying the camera tile and `Level+4` |
+
+`FUN_00480ce0(mode, 0)` itself stores the mode at `Level + 0x3ba` and asks the
+renderer for the rate at `definition + 0x5b4/0x5b8/0x5bc`, so the level's
+definition carries three rates while action 33 only ever selects the first
+two.
 
 Three of the base cases settle shipped behaviour:
 
@@ -501,6 +519,35 @@ u8 id)` slots at `+00/05/0a`, the count at `+0f`, the reward at `+13` and its
 FIFO at `+0x58` (head, `0xff` when empty), `+0x59`, `+0x5a`, with effect
 counters at `+0x5b`–`+0x5d`; `FUN_004e6020` gives the slotted creatures job
 `0x6b`. `PORTING.md` lists the sixteen recipes and which ones FreeDKII plays.
+
+## Lead: the numeric block in `KeeperSpells.kwd`
+
+Each 406-byte record has a run of numbers between `+0xD0` and `+0x118` that
+no code in FreeDKII reads yet. The values are too tidy to be padding and look
+like two tiers of one effect, `(kind, amount)` at `+0xD0`/`+0xD4` and again at
+`+0x114`/`+0x118`:
+
+| record | `+0xD0` | `+0xD4` | `+0x114` | `+0x118` |
+| --- | --- | --- | --- | --- |
+| 1 Sight of Evil | 5 | 0 | 7 | 0 |
+| 3 Call to Arms | 10 | 0 | 10 | 0 |
+| 4 Create Imp | 1 | 1 | 1 | 4 |
+| 6 Thunderbolt | 150 | 0 | 200 | 0 |
+| 7 Turncoat | 25 | 0 | 40 | 0 |
+| 8 Tremor | 5 | 3 | 7 | 3 |
+| 9 Inferno | 100 | 1 | 125 | 1 |
+| 10 Heal | 16000 | 0 | 25000 | 0 |
+| 11 Chicken | 60 | 0 | 90 | 0 |
+| 12 Create Gold | 1 | 1000 | 1 | 2000 |
+
+The `+0xDC` word (4, 8, 16, 20 or 0 per row) may be an effect code, and
+`+0x11C` is the shop price already pinned by `freedkii-kwd`'s `spell_costs`.
+This is a lead, not a finding: nothing establishes which of these the cast
+handler reads, and the core's `Create Gold` conjures a 300-gold pile, its own
+number. The next probe is the cast path that spends `+0x11C`, since the effect
+read should sit beside it; the stride is not a code immediate (no `imul` by
+0x196 in `.text`), so find it through the loader's stride or the table's base
+rather than by scanning for 406.
 
 ## Still open
 
