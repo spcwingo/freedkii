@@ -582,6 +582,46 @@ read should sit beside it; the stride is not a code immediate (no `imul` by
 0x196 in `.text`), so find it through the loader's stride or the table's base
 rather than by scanning for 406.
 
+## Open: the `Special [ ... ]` objects' effects
+
+The shot, creature and spell maps came from copiers. The special objects do
+not have one: `Objects.kwd` rows 116 to 128 are named `Special [ Increase
+Level ]`, `Reveal Map`, `Make Safe`, `Destroy Walls`, `Increase Gold`, `Mana
+Boost`, `Stun Imps`, `Receive Imps`, `Make Happy`, `Make Unhappy`, `Kill
+Creatures`, `Heal All` and `Locate Hidden Land`, their records carry no
+parameter (every field is identical across the thirteen), so the effect has to
+live in code keyed on the object id.
+
+The campaign does place them: 180 object records across the 56 maps, with
+Reveal Map (117) 77 times, Locate Hidden Land (128) 25, Stun Imps (122) 19,
+Make Unhappy (125) 18, Destroy Walls (119) 14, Mana Boost (121) 12, Make Happy
+(124) 9, Make Safe (118) 9, Increase Gold (120) 4, Receive Imps (123) 1 and
+Kill Creatures (126) 1, alongside Hero Gate 2x2 (113) 53 times and the MPD
+markers (129/130). FreeDKII decodes those records but stages nothing for them,
+so every one of those tiles is inert.
+
+The exe does dispatch on the id: `FUN_00406a30` loads the object id from
+`definition+0x12b`, subtracts 8, refuses anything above 0x79, and jumps
+through a byte index table at `0x4080f4` (0x7a entries) into the jump table at
+`0x4080e0`. Both tables are in the file, so the mapping is exact: ids 117 to
+126 and 128 to 129 all share one target (0x406fb9), 127 has its own
+(0x406ffa), and 116 falls through with the ordinary objects.
+
+The shared target does not apply an effect itself; it queues something. It
+fills an 18-byte record (tile, two cleared dwords, the constant 0x58, a tile)
+and passes it to `FUN_0042d8a0` → `FUN_0051ac30`, which stores it in a
+32-entry ring: count at `this+0x240`, next slot at `this+0x248`, one entry
+every `0x12` bytes, wrapping after 32. `Heal All` (127) instead writes a 5 and
+a tile into `thing+0x1398`/`+0x13a5`. A second path runs when a flag in
+`definition+0x12c`'s target is clear: it compare-chains ids 95, 116 and 130 and
+queues the constants 0x71, 0x7c and 0x82 instead. Just before the dispatch the
+function calls the object's own method through `vtable+0x74`, so the effect
+lives in that object method or in whatever drains the ring; the constants'
+meaning (message id or spawned object id) is not established either. Until
+that path is followed the names in `Objects.kwd` are the only evidence of what
+each effect does, and the port keeps the objects inert rather than inventing
+the effects.
+
 ## Recovered: the keeper spell definition map
 
 The Keeper Spells registration (`push $0x196`, same `FUN_005a8dc0` block) is
