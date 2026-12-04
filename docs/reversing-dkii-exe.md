@@ -425,6 +425,15 @@ Three of the base cases settle shipped behaviour:
   `[11][3][2][43][35][45]` place a Salamander at level 2 on the Keeper's own
   heart tiles (tile 32,40 one down is rock), and level 15's name hero ids for
   player 1.
+* **Types 39, 40 and 41** are labelled `Unknown 39`/`40`/`41` by the editor's
+  name table, but Ghidra's switch for this function has explicit `case 0x27`,
+  `case 0x28` and `case 0x29` bodies. 39 and 40 create a level thing the same
+  way type 2 does — thing type in `params[0]`, player in `params[1]`, tile from
+  `params[4..7]` — through `FUN_004ae6b0` (39) and `FUN_004ae770` (40); 41
+  resolves the tile and forwards to the level's vtable at `+0x364`. No shipped
+  map uses any of the three, so the core keeps recording them as ignored, but
+  the names are stale. The default branch is still the
+  `Unhandled Trigger Action` log at `0x50d6d0`.
 * **Type 28** (`Generate Creature`) has no case in this switch, so its handler
   is still unfound. The ten shipped records pin its layout anyway: `params[0]`
   is a `Creatures.kwd` id (3, 5, 7, 10, 12 and 24 all appear) and `params[1]`
