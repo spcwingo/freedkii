@@ -582,6 +582,62 @@ read should sit beside it; the stride is not a code immediate (no `imul` by
 0x196 in `.text`), so find it through the loader's stride or the table's base
 rather than by scanning for 406.
 
+## Recovered: the shot definition map
+
+Every `.kwd` table is registered with `FUN_005a8dc0(dest, name, stride, cb)`,
+which is how the strides can be labelled without guessing: the registrations
+run Creatures `0x1549`, Creature Spells `0x10a`, `0x268`, `0xf6`, `0xb6`,
+Keeper Spells `0x196`, `0x6453`, `0x37e`, Rooms `0x41f`, Shots `0xef`, Doors
+`0x228`, Traps `0x243`. The Shots registration is followed by
+`FUN_00564990(record)`, the copier that turns a 239-byte `Shots.kwd` record
+into the shot definition, so its moves are the field map:
+
+| record | definition | record | definition |
+| --- | --- | --- | --- |
+| `+0x8c` | `+0x114` | `+0xb4` | `+0x13c` |
+| `+0x90` | `+0x118` | `+0xb6` | `+0x13e` |
+| `+0x94` | `+0x11c` | `+0xb8` | `+0x140` |
+| `+0x98` | `+0x120` | `+0xba` | `+0x142` |
+| `+0x9c` | `+0x124` | `+0xbc` | `+0x144` |
+| `+0xa0` | `+0x128` (or'd) | `+0xbe` | `+0x146` (byte) |
+| `+0xa4` | `+0x12c` | `+0xbf` | `+0x147` (byte) |
+| `+0xa8` | `+0x130` (or'd) | `+0xc0` | `+0x148` (byte) |
+| `+0xac` | `+0x134` | `+0xc1` | `+0x149` (byte) |
+| `+0xae` | `+0x136` | `+0xc2` | `+0x14a` (byte) |
+| `+0xb0` | `+0x138` | `+0xc3` | `+0x14b` (byte) |
+| `+0xb2` | `+0x13a` | `+0xc4..0xc8` | `+0x14c`..`+0x150` (bytes) |
+| | | `+0xc9` | `+0x151` (name, 0x20) |
+| | | `+0xe9` / `+0xeb` | `+0x171` / `+0x173` |
+
+The dword runs are copied wholesale: record `+0x20` (21 dwords) to definition
+`+0xa8`, record `+0x74` (6 dwords) to `+0xfc`.
+
+Three fields are identified from the records alone:
+
+* `+0x94` is the shot's **speed**, in 1/1024 tile per tick. The shipped values
+  are truncations of decimal speeds — 3.6 → 3686, 4.8 → 4915, 1.2 → 1228,
+  1.6 → 1638, 2.8 → 2867, 3.2 → 3276, 2.0 → 2048, 1.0 → 1024 — and the shots
+  that never travel (Spike and the trap clouds) carry 0.
+* `+0xbe` is the record's **1-based id**: the sixty records hold 1 through 60
+  in order, so a shot can be named from its definition without the table.
+* `+0xbf` is the **follow-up shot** spawned on impact, and only the records
+  that need one carry it: Grenade 19 (`Grenade Explosion`), Firebomb 34
+  (`Fire Bomb Explosion`), Gas Missile 55 (`Gas Missile Cloud`),
+  `Hail Storm Instant Hit` 17, `Heal Instant Shot` 4, `Skeleton Army Shot` 2.
+  The other fifty-four carry 0.
+
+The per-effect amounts are `+0xac` and `+0xae`. For the damaging shots they
+read as damage — Fireball 64, Knives 148, Arrow 333, Guided Bolt 338,
+Salamander Spit 328, Cannon Ball 266, Firebomb 213 in `+0xac`; Lightning 283,
+Fireburst 87, Spike 119, Fart 65, Tremor 103, `Fire Bomb Explosion` 334
+in `+0xae` — but the same columns carry the magnitude of every other effect
+(Fear 239, Turncoat 109, Chicken 108, `Modify Health` 54, `Increase Speed`
+158, `Modify Armour` 212), so they are a generic effect amount whose meaning
+depends on the effect id, not a damage field. The hit path that reads them is
+still unlocated: that is the next probe, and the map above is what it needs —
+a read of `+0x134` or `+0x136` on a shot definition that reaches a health
+subtraction, and a comparison of the amount it passes with the values above.
+
 ## Verified: `Create Creature`'s fourth parameter is a flag byte
 
 Action 1's handler (`0x50c980`, case 1) unpacks `*param_1` as
@@ -655,11 +711,16 @@ The two definition copiers pin five of those ids to shipped
 (`0x55f213..0x55f284` load the record words, `0x48a239..0x48a2d0` store them
 into the definition behind their flags`.)` `+0xF0C` is the health the core
 already reads and `+0xF1C` the pay it already reads, so attributes 1 and 5 are
-health and pay. The names of 2, 3 and 6 — the fields behind `+0xF10`,
-`+0xF12` and `+0xF1E` — are **not** established: no attribute-name list
-survives in the executable or in `Data/Text`, so what the original's editor
-calls them is unknown, and the core keeps its own numbers for armour and the
-rest rather than guess from the id order.
+health and pay. Attribute 3 — record `+0xF12` to definition `+0x698` — is
+**threat**: the DK2 stat tables printed in the game's lifetime quote Threat 120
+for the Bile Demon and 213 for the Black Knight, and no other even offset of
+the record holds both numbers (the shipped ladder runs Imp 2 to Horny 560). The
+names of 2 and 6 — record `+0xF10` to `+0x696` and `+0xF1E` to `+0x69c` — are
+**not** established: no attribute-name list survives in the executable or in
+`Data/Text`, so what the original's editor calls them is unknown, and the core
+keeps its own numbers for armour and the rest rather than guess from the id
+order. Nor is threat itself consumed yet: the fear comparison that reads it is
+still unrecovered.
 
 ## Still open
 

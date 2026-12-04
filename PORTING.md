@@ -250,18 +250,26 @@ with the definition. Nothing reads it for movement pacing, so
 directions with no facing to turn, and a turn rate has nothing to act on until
 facing exists.
 
-Three more fields have a proven chain but no name. `+0xF0E`, `+0xF10` and
-`+0xF12` are copied to definition `+0x694`, `+0x696` and `+0x698`
-(`0x55f227`..`0x55f25c`, then `0x48a251`..`0x48a288`), and `+0xF1E` to
-`+0x69c` — the same field family the executable's own attribute setter
-`FUN_0048c7e0` writes, where ids 2, 3 and 6 are `+0x696`, `+0x698` and
-`+0x69c`, and id 1 (health) and 5 (pay) land on the fields the core already
-decodes. So they are creature statistics the original's `Set Creature
-Attribute` action can overwrite, but no attribute-name list survives in the
-executable or in `Data/Text`, so what the editor calls 2, 3 and 6 is unknown
-and the core keeps its own armour figure instead of guessing from the order.
-`+0xF0A`, 50 for the bile demon and 60 for the troll and 0 elsewhere, has no
-reader in the recovered chain at all. None of the four is used by the core.
+`+0xF12` is the creature's **threat**. The stat tables printed when the game
+was current quote a Threat of 120 for the Bile Demon and 213 for the Black
+Knight, and no other even offset of the record holds both numbers; the ladder
+paces that table too — Imp 2, Warlock 20, Goblin 37, Skeleton 60, Mistress 107,
+Bile Demon and Guard 120, Giant 160, Knight and Black Knight 213, Dark Angel
+280, Horny 560. `freedkii-kwd`'s `creature_stats` test pins the column and the
+two published numbers.
+
+Two fields still have a proven chain but no name: `+0xF0E` and `+0xF10` go to
+definition `+0x694` and `+0x696` (`0x55f227`..`0x55f24f`, then
+`0x48a251`..`0x48a270`), as `+0xF12` goes to `+0x698` and `+0xF1E` to `+0x69c`
+— the same field family the executable's own attribute setter `FUN_0048c7e0`
+writes, where ids 2, 3 and 6 are `+0x696`, `+0x698` and `+0x69c`, and id 1
+(health) and 5 (pay) land on the fields the core already decodes. So threat is
+attribute 3. No attribute-name list survives in the executable or in
+`Data/Text`, so what the editor calls 2 and 6 is unknown and the core keeps its
+own armour figure instead of guessing from the order. `+0xF0A`, 50 for the bile
+demon and 60 for the troll and 0 elsewhere, has no reader in the recovered
+chain at all. None of the three unnamed fields is used by the core, and neither
+is threat yet: the fear comparison that consumes it is not recovered.
 
 The same fixed layout covers the good creatures, so the heroes take their base
 statistics from their own records with no new field mapping:

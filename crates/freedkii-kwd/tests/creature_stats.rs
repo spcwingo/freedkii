@@ -90,6 +90,41 @@ fn keeper_creature_stats_match_the_core() {
 }
 
 #[test]
+fn the_threat_column_is_the_only_one_the_published_tables_agree_on() {
+    let Some(bytes) = creature_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+    let bile = table.record(2).unwrap();
+    let black = table.record(21).unwrap();
+
+    // The DK2 stat tables printed at the time quote a Threat of 120 for the
+    // Bile Demon and 213 for the Black Knight. Exactly one column of the
+    // record holds both numbers, so `+0xF12` is threat:
+    let mut matches = Vec::new();
+    for offset in (0..bile.len() - 1).step_by(2) {
+        if word(bile, offset) == 120 && word(black, offset) == 213 {
+            matches.push(offset);
+        }
+    }
+    assert_eq!(matches, vec![0x0F12], "only the threat column agrees");
+
+    // And it is the ladder those tables describe: the Imp threatens least and
+    // the Horned Reaper most, with the Dark Angel above the Black Knight.
+    let threat = |index: usize| word(table.record(index).unwrap(), 0x0F12);
+    assert_eq!(threat(0), 2, "Imp");
+    assert_eq!(threat(2), 120, "Bile Demon");
+    assert_eq!(threat(21), 213, "Black Knight");
+    assert_eq!(threat(22), 280, "Dark Angel");
+    assert_eq!(threat(26), 560, "Horny");
+    let keeper = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 21, 22, 26];
+    let lowest = keeper.iter().map(|&i| threat(i)).min().unwrap();
+    let highest = keeper.iter().map(|&i| threat(i)).max().unwrap();
+    assert_eq!((lowest, highest), (threat(0), threat(26)));
+}
+
+#[test]
 fn hero_stats_match_the_core() {
     let Some(bytes) = creature_bytes() else {
         eprintln!("skipped: set DK2_DATA to the game's Data directory");
