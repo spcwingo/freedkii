@@ -1577,14 +1577,18 @@ table.
     that raises a condition row is still unfound; `0x4fd0a0`, `0x4fd0c0` and
     `0x4fd280` only toggle or clear the row's state, and their sole caller is
     the node lookup at `0x50d860`. Until the raiser is traced, the port     must not invent claimed/afraid/steal events.
-12. Which handler registry the trigger layer consults. `0x507640` copies two
-    descriptor lists (`0x696d48`, `0x6974c8`) into the level, and the second
-    one maps ids 18..50 to `0x510af0`, a 237-entry jump on `action+0x10` that
-    writes the settings block. That is the variable-setter family, not an
-    unhandled stub, so a shipped action like 35 (`Remove From Map`) or 43
-    (`Zoom To`) may either reach a variable write or a real handler. Until the
-    consumer is traced the core keeps ignoring those types (they are recorded
-    in `ScriptState::ignored`), which is what the base performer does.
+12. (Settled.) The `0x6974c8` descriptor list is the **global-variable setter
+    registry**, not a trigger action table. `0x515170`, a section callback of
+    the trigger-file loader, reads the record id at `+0x10`, bounds it at 241
+    and calls `*(code **)(Level + 0x1ed4 + id*16)`; variable 65 has its own
+    writer (`0x511960`, the percentage grid) and 18..50 share the generic
+    setter `0x510af0`, which jumps on the same id through `0x511478` and stores
+    into the settings block. Shipped actions 20, 21, 30, 31, 35, 38, 42, 43
+    and 50 are therefore *not* handled there; they belong to the player
+    performer and the top layer, which the level/global walk never reaches for
+    them. The core keeps ignoring those types and records them in
+    `ScriptState::ignored`, matching the base performer's `Unhandled Trigger
+    Action` path.
 
 ## Milestones
 
