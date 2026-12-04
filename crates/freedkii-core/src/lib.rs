@@ -100,10 +100,16 @@ pub const MAX_LEVEL: u32 = 10;
 pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
 /// Experience one training tick grants. Shipped data: `GlobalVariables.kwd`
 /// record 179 is 8, and that variable stores into `0x6dd9e6`, the only word the
-/// work-room XP paths read - nine sibling functions in the trainer's family hand
-/// it to `0x457650`, so training shares the amount with every other work room
-/// that pays out. The companion penalty variable (id 132, `0x6dd98c`) is 0 in
-/// the same table.
+/// work-room XP paths read - the nine granters of the per-action table at
+/// `0x6cf088` (action ids 1, 2, 4, 5, 7, 8, 10, 11 and 12) all hand it to
+/// `0x457650`, so training shares the amount with every other work room that
+/// pays out. Each granter returns 0 after paying, which makes the dispatcher
+/// `0x48e7d0` clear the creature's action block, so the original grants once per
+/// action cycle and the AI's re-issue paces it; the port's ten-tick interval
+/// stands in for that rate. Which rooms pay depends on a room-definition flag
+/// (`DAT_006cd1a0[type] + 0x17b` bit 0 set, bit 1 clear) whose values are not in
+/// the shipped `Rooms.kwd` rows, so the port keeps the training-room rule. The
+/// companion penalty variable (id 132, `0x6dd98c`) is 0 in the same table.
 pub const XP_PER_TRAINING_TICK: u32 = 8;
 /// Experience needed per level.
 ///
@@ -5404,6 +5410,9 @@ impl World {
                     // The training room stops teaching at the shipped
                     // TRAINING_ROOM_MAX_EXPERIENCE_LEVEL; the combat pit keeps
                     // going, which is the only way past it in the original.
+                    // The original pays once per completed action cycle through
+                    // the table at 0x6cf088; the ten-tick interval below stands
+                    // in for the AI re-issuing that action.
                     let capped = grid.get(creature.at.0, creature.at.1) == Some(Tile::TrainingRoom)
                         && creature.level() >= TRAINING_ROOM_MAX_LEVEL;
                     if !capped && tick % 10 == 0 {

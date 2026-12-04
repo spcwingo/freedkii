@@ -1127,6 +1127,57 @@ pays out. The training one is gated on a room-definition flag pair read from
 grant depend on the room the creature stands in rather than on the creature
 alone.
 
+### The action table that pays experience
+
+The nine granters are not functions the AI calls by name. They are entries of one
+per-action table at `0x6cf088`, and the creature update reaches them through a
+single dispatcher:
+
+- `0x48e7d0` is called once per creature from the creature update at `0x481f47`.
+  It walks the action list and, for the selected action id, reads
+  `entry = 0x6cf088 + id * 0x1d`;
+- the entry is 29 bytes: `+0x00` the per-tick handler, `+0x04` an offset added to
+  the creature before the handler runs (so the handler's `this` is
+  `creature + entry[+0x04]`), `+0x10` the action id (a copy of the index),
+  `+0x14` a byte thing/animation type, `+0x15` an int (3 for most entries),
+  `+0x19` a `u16` sound id, `+0x1b` a `u8` timed-action duration (0 = untimed)
+  and `+0x1c` a `u8` interruptible/clear flag;
+- the entries that hand out experience are the work actions **1, 2, 4, 5, 7, 8,
+  10, 11 and 12** - the handlers listed above. Id 3 is a stub (`0x6172d0`), and
+  ids 6 (`0x48f4e0`) and 9 (`0x490890`) grant nothing, so "work" alone does not
+  imply experience: the room-definition flag decides, per room.
+
+Each of the nine follows the same two-step shape, and the second step is what
+sets the rate. It calls `FUN_0044c860()` first - the `+0x17b` bit 0 / bit 1 test
+recovered above, whose decompilation is literally those two masks over
+`DAT_006cd1a0[creature[+0x0a]] + 0x17b` - and only then passes the settings word
+to `0x4501b0`. After granting it tests the same predicate again and **returns
+0**, which the dispatcher reads as "this action is finished": it zeroes the
+creature's action block at `+0x38c..+0x3ad`. So the grant is **one per action
+cycle**, not one per tick: the AI has to re-establish the action before the
+creature is paid again. Any fixed tick interval is therefore a stand-in for how
+often the original re-issues the action, not for the grant itself.
+
+**Where the flag values are, and where they are not.** `Rooms.kwd` ships 23 rows
+of 1055 bytes. Row offset `0x378` carries the cost word the port already uses
+(200 Treasury, 500 Training Room, 3000 Temple ...), so the record area is the
+same one the definition object mirrors. But record offset `0x17b` is **zero in
+all 23 rows**, as is the whole `0x170..0x1e0` window: the shipped table stores the
+editor's "changed" masks, not a resolved flag word. The definition array itself
+is built by `0x44e7e0`, which clears `0x100` pointers at `0x6cd1a0` and then, per
+entry, asks a manager object for the room type (`0x6cd19c`'s vtable `+0x60`) and
+for the definition (`manager` vtable `+0x70`). The only code that writes
+`+0x17b` from data is the editor's field applier `0x4eb330` (editor copy at
+`+0x248`), plus the constructor at `0x4add10`, which zeroes it; the only other
+`+0x17b` writer, `0x4b92a6`, increments it as a change counter. Which shipped
+rooms carry bit 0 is therefore **not recoverable from `Rooms.kwd` as shipped**,
+and the port must not guess it.
+
+The ten rule tables are also not opened by name. The loader class around
+`0x5370a0` enumerates `*.kwd` (string at `0x6aa81c`) in the table directory and
+only `GlobalVariables.kwd` (`0x6aa840`) is named separately, which is why no
+`Rooms.kwd` path string exists in the image.
+
 ### The action descriptor table and the property setters
 
 Every script action resolves through a static descriptor table: 20-byte entries,

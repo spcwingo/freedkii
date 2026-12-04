@@ -1511,8 +1511,26 @@ table.
    experience function. The penalty variable, 132, is 0, so the removal path
    never subtracts. Damaging and killing add nothing, which contradicts the
    port's own damage- and kill-based grants; those remain the port's own until a
-   source is found. The tick cadence (how often `0x48eb10` runs during training)
-   is still the port's ten-tick interval.
+   source is found. The cadence is no longer a mystery, but it is still not a
+   timer: all nine granters are entries **1, 2, 4, 5, 7, 8, 10, 11 and 12** of the
+   per-action table at `0x6cf088` (29-byte entries, handler at `+0x00`,
+   this-offset at `+0x04`), reached from the per-creature dispatcher `0x48e7d0`.
+   Each grants, re-tests `FUN_0044c860` and returns 0, which makes the dispatcher
+   clear the creature's action block at `+0x38c..+0x3ad` - so the original pays
+   **once per action cycle** and the AI re-issuing the action is what paces it.
+   The port's ten-tick interval stands in for that re-issue rate.
+
+   Which rooms pay is still open, and deliberately so. The gate is
+   `DAT_006cd1a0[type] + 0x17b` bit 0 set / bit 1 clear, but the shipped
+   `Rooms.kwd` rows are the editor's serialisation and hold **zero** at every
+   offset from `0x170` to `0x1e0` in all 23 rows (the cost word at `0x378` does
+   match, so the record area is right). The definition array is built at
+   `0x44e7e0` from a manager object's vtable instead, and the only data-driven
+   writer of `+0x17b` is the editor's field applier `0x4eb330`, which reads the
+   editor's copy at `+0x248`. So the shipped set of experience-paying rooms is
+   not in the shipped data; the port keeps its training-room (plus uncapped
+   combat-pit) rule until a source names the flagged rooms, rather than guessing
+   that every work room pays.
 9. Whether the per-level tables carry a real curve. Health reads
    `word[DAT_006cf048 + 0xe1 + level*2]` and experience
    `word[DAT_006cf048 + 0x1b9 + level*2]` out of the same 0x6dd5d8 block. The
