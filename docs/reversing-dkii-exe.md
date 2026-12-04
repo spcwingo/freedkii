@@ -385,6 +385,32 @@ tag pair. The 42 records also fix the encoding: `params[2]` is the
 Bridge), 22 (Graveyard) and 21 (Temple) among the campaign's values, and
 `params[1]` is the owner matched against the slab word.
 
+## Verified: the room-kind descriptor table
+
+`Room::Update` (`FUN_004d9550`) recomputes the furniture count with
+`FUN_004d8fc0`, calls `FUN_004d9660`, then dispatches on the room's kind byte at
+`room+0x18`: a descriptor table starts at `0x693d30`, each entry is `0x29`
+bytes, the kind byte sits at entry `+7`, and the per-kind handler is the third
+code pointer at entry `+16`, called only when it is nonzero. The entries hold
+four pointers (for kind 14 they are `0x4d2330`, `0x4d2340`, `0x4d24c0` and
+`0x4d2660`).
+
+The Graveyard's handler `0x4d24c0` is **not** where corpses are consumed. It
+zeroes `room+0xa0`, walks the room's tile chain from `room+0x2d/0x2e`, asks the
+tile manager (`[0x6d850c]`'s vtable slot `+0x1d8`) for the next tile and passes
+it to the placement gate `FUN_0044cc60`, setting `room+0xa0 = 1` when a tile
+still wants furniture. That makes it the room's furniture/space update. Ghidra
+never defined it as a function because only the runtime-filled table reaches
+it; it has to be disassembled at the address, not decompiled from the
+procedure inventory.
+
+The corpse chain therefore still has no identified entry point: the dead-body
+record (202) is created at runtime, no shipped `Things.kld` authors one, and
+nothing in the room update path touches it. The next probes are the creature
+cleanup path that removes a zero-health thing (where the body would be
+spawned) and the imp delivery code that carries a body into a Graveyard, not
+`Room::Update`.
+
 ## Still open
 
 Condition 39's good-creature kind byte is compared with the good creature's

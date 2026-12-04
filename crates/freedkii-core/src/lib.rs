@@ -3013,6 +3013,47 @@ impl World {
             .count()
     }
 
+    /// Every built room as one entry: its kind and the tiles it covers.
+    ///
+    /// The original keeps rooms as objects in the player's room list
+    /// (`Level+0x36`, each linking to the next at `room+8`), so two rooms of
+    /// one kind with rock between them are two rooms, and condition 25 counts
+    /// them one by one. The grid keeps only a room tile per square, so a room
+    /// is recovered here as an orthogonally connected group of tiles of the
+    /// same kind: two rooms that touch merge, exactly as they do in the
+    /// original. Rooms come back in scan order, top row first.
+    pub fn rooms(&self) -> Vec<(RoomKind, Vec<(i32, i32)>)> {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut rooms = Vec::new();
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                let Some(kind) = self.grid.get(x, y).and_then(Tile::room) else {
+                    continue;
+                };
+                if !seen.insert((x, y)) {
+                    continue;
+                }
+                let mut tiles = vec![(x, y)];
+                let mut at = 0;
+                while at < tiles.len() {
+                    let (tx, ty) = tiles[at];
+                    at += 1;
+                    for next in [(tx + 1, ty), (tx - 1, ty), (tx, ty + 1), (tx, ty - 1)] {
+                        if seen.contains(&next) {
+                            continue;
+                        }
+                        if self.grid.get(next.0, next.1).and_then(Tile::room) == Some(kind) {
+                            seen.insert(next);
+                            tiles.push(next);
+                        }
+                    }
+                }
+                rooms.push((kind, tiles));
+            }
+        }
+        rooms
+    }
+
     /// A room kind's furniture count: the value the original keeps at
     /// `room+0x64` and condition 68 sums over the player's rooms of the kind.
     ///
@@ -3027,19 +3068,19 @@ impl World {
     /// whose `(x + y) & 1` matches `room+0x7d`; `FUN_004e43c0` sets that byte
     /// to the parity of the room's leftmost free tile.
     ///
-    /// The core has no furniture objects and no per-room identity: it groups a
-    /// kind's tiles as one room and treats every tile as free, so a kind built
-    /// twice reports one `+ 1` rather than one per room, and a tile holding a
-    /// creature still counts as a spot.
+    /// The count is summed over each room of the kind, so two libraries report
+    /// two `+ 1`s. The core has no furniture objects and treats every tile as
+    /// free, so a tile holding a creature still counts as a spot.
     pub fn room_furniture(&self, room: RoomKind) -> u32 {
-        let mut tiles = Vec::new();
-        for y in 0..self.grid.height() {
-            for x in 0..self.grid.width() {
-                if self.grid.get(x, y).and_then(Tile::room) == Some(room) {
-                    tiles.push((x, y));
-                }
-            }
-        }
+        self.rooms()
+            .iter()
+            .filter(|(kind, _)| *kind == room)
+            .map(|(_, tiles)| World::furniture_in(room, tiles))
+            .sum()
+    }
+
+    /// The furniture count `FUN_004d8fc0` stores for one room.
+    fn furniture_in(room: RoomKind, tiles: &[(i32, i32)]) -> u32 {
         let count = tiles.len() as u32;
         match room {
             RoomKind::Prison => {

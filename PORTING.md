@@ -321,7 +321,12 @@ Every sibling layer uses the same container:
 `Things.kld` is a stream of `type u32`, `size u32`, payload. The shipped sizes
 pin every layout: object 24, trap 16, door 20, action point 56, neutral
 creature 24, good creature 32, Keeper creature 28, hero party 555, dead body
-16, effect generator 36, room 20, camera 0 (type only).
+16, effect generator 36, room 20, camera 0 (type only). Across all 56 shipped
+maps the record kinds in use are 194..201 and 203/204 (440 objects, 792 traps,
+766 doors, 972 action points, 237 neutral creatures, 902 good creatures, 563
+Keeper creatures, 192 hero parties, one effect generator and 242 rooms); no
+map authors a 202 dead body. Corpses are runtime state, so there is nothing to
+stage for them from the things layer.
 
 | Type | Record | Layout |
 | --- | --- | --- |
@@ -731,10 +736,13 @@ the core counts deaths, so a member the original still sees as present — a
 corpse between death and removal, a `Turncoat` convert that keeps its party
 byte — can differ) and the turncoat case of 64 (its roster, spawn and survivor
 counts are the original's, but the core treats a converted member as gone),
-condition 68 built twice for one kind (the core has no room identity, so two
-libraries report one `+1` between them, and it cannot see furniture that
-failed to place or a tile held by a creature), and the per-event identity of
-the bare hooks. The action point conditions (39..42, 62, 69 and 70) are now
+condition 68's furniture objects (the core cannot see furniture that failed
+to place or a tile held by a creature, and it does not build the Heart,
+bridges or hero gates as rooms, so a record naming their kinds reports 0),
+and the per-event identity of the bare hooks. Rooms themselves now have
+identity: 25, 26 and 68 count the connected rooms of a kind rather than
+folding a kind into one, so two libraries are two rooms with two `+ 1`s, and
+the kind byte each record filters on is honoured. The action point conditions (39..42, 62, 69 and 70) are now
 implemented in the point's own walk; the hero-party kind byte of 39 is still
 open (see "the action point's own trigger walk" below).
 
@@ -917,9 +925,12 @@ there'll be targets").
 The five shipped records name rooms 6, 7 and 10 — Library, Training Room and
 Workshop — and compare the sum with one, so they only ask whether the room
 exists: `>= 1` in level 2 and level 3, `< 1` before the tutorial room is
-built. The core counts the room's tiles, which agrees at that boundary, since
-a built Library or Training Room holds a furniture object on every tile. Two
-gaps remain. A single-tile Workshop or Casino on the unfurnished side of the
+built. The core recovers each room from the grid as an orthogonally connected group
+of tiles of one kind — touching rooms merge, as they do in the original's room
+list — and sums `FUN_004d8fc0`'s value over every room of the kind, so two
+separate libraries report two `+ 1`s. The tile count agrees at that boundary,
+since a built Library or Training Room holds a furniture object on every
+tile. Two gaps remain. A single-tile Workshop or Casino on the unfurnished side of the
 parity stores 0 in the original and 1 here, so level 3's `>= 1` Workshop
 check would wait one more tile there. And values above one part company: the
 four object kinds carry the extra `+1`, Workshop and Casino furnish only

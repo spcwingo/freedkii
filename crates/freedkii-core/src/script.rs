@@ -943,15 +943,33 @@ impl World {
                 .iter()
                 .filter(|tile| tile.room().is_some())
                 .count() as u32,
-            // Rooms built.
-            25 => self.built_rooms().len() as u32,
-            // Largest room, in tiles.
-            26 => self
-                .built_rooms()
-                .iter()
-                .map(|(_, tiles)| *tiles as u32)
-                .max()
-                .unwrap_or(0),
+            // Rooms built. The original walks the player's room list
+            // (`player+0x36`, each room linking to the next at `room+8`) and
+            // counts the entries: `FUN_004bcf10(kind)` does exactly that for
+            // the `Rooms.kwd` record named by `params[1]`, and a zero there
+            // keeps every room. Two rooms of one kind are two rooms, which
+            // the core's per-kind report was not.
+            25 => {
+                let kind = node.param_u8(1);
+                self.rooms()
+                    .iter()
+                    .filter(|(room, _)| kind == 0 || room.kwd_index() == kind)
+                    .count() as u32
+            }
+            // Largest room, in tiles. `FUN_004bdbb0` case `0x1a` walks the
+            // same room list, skips a room whose kind byte does not match
+            // `params[1]` (zero keeps every room) and keeps the greatest
+            // `room+0xa4`: the size is the biggest single room, not the total
+            // of every room of a kind.
+            26 => {
+                let kind = node.param_u8(1);
+                self.rooms()
+                    .iter()
+                    .filter(|(room, _)| kind == 0 || room.kwd_index() == kind)
+                    .map(|(_, tiles)| tiles.len() as u32)
+                    .max()
+                    .unwrap_or(0)
+            }
             // Doors and traps. The record names a player, but the core keeps
             // only its own Keeper's count; the other players' authored
             // defences stand in the world without counting as the Keeper's.
@@ -1675,6 +1693,55 @@ mod tests {
             !world.script_holds(&slap_node(3, 1, 2)),
             "a record addressed at another keeper is not this player's count"
         );
+    }
+
+    #[test]
+    fn rooms_of_one_kind_are_counted_one_by_one() {
+        let mut world = world();
+        // Two 2x2 libraries with rock between them. The grid only stores the
+        // room tile, so connectivity is what tells them apart.
+        for (x, y) in [(6, 6), (7, 6), (6, 7), (7, 7)] {
+            world.grid.set(x, y, crate::Tile::Library);
+        }
+        for (x, y) in [(12, 6), (13, 6), (12, 7), (13, 7)] {
+            world.grid.set(x, y, crate::Tile::Library);
+        }
+        assert_eq!(
+            world.room_count(crate::RoomKind::Library),
+            8,
+            "room_count is still an area, in tiles"
+        );
+        assert_eq!(world.rooms().len(), 2, "rock between them makes two rooms");
+        // Condition 25 counts rooms, and the kind byte filters by Rooms.kwd.
+        assert!(world.script_holds(&node(1, CONDITION, 25, 0, [3, 0, 0, 0, 2, 0, 0, 0])));
+        let library = crate::RoomKind::Library.kwd_index();
+        assert!(world.script_holds(&node(2, CONDITION, 25, 0, [3, library, 0, 0, 2, 0, 0, 0])));
+        let lair = crate::RoomKind::Lair.kwd_index();
+        assert!(
+            !world.script_holds(&node(3, CONDITION, 25, 0, [5, lair, 0, 0, 1, 0, 0, 0])),
+            "no lair has been built"
+        );
+        // Condition 26 is the biggest single room, not the kind's total.
+        assert!(world.script_holds(&node(4, CONDITION, 26, 0, [3, library, 0, 0, 4, 0, 0, 0])));
+        assert!(!world.script_holds(&node(5, CONDITION, 26, 0, [3, library, 0, 0, 3, 0, 0, 0])));
+        assert!(
+            !world.script_holds(&node(8, CONDITION, 26, 0, [5, lair, 0, 0, 1, 0, 0, 0])),
+            "the kind byte filters the largest room too"
+        );
+        // Condition 68 sums each room's furniture: (4 + 1) twice.
+        assert_eq!(world.room_furniture(crate::RoomKind::Library), 10);
+        assert!(world.script_holds(&node(6, CONDITION, 68, 0, [3, library, 0, 0, 10, 0, 0, 0])));
+        assert!(!world.script_holds(&node(7, CONDITION, 68, 0, [3, library, 0, 0, 5, 0, 0, 0])));
+    }
+
+    #[test]
+    fn touching_rooms_of_one_kind_merge() {
+        let mut world = world();
+        for (x, y) in [(6, 6), (7, 6), (8, 6), (6, 7), (7, 7), (8, 7)] {
+            world.grid.set(x, y, crate::Tile::Library);
+        }
+        assert_eq!(world.rooms().len(), 1, "no gap means one room");
+        assert_eq!(world.room_furniture(crate::RoomKind::Library), 7);
     }
 
     #[test]
