@@ -238,13 +238,17 @@ so the editor is scaling some rate rather than a count. The chain out of the
 record is proven: `FUN_0055f170` moves it to settings block `+0x1310`
 (`0x55f2e5`/`0x55f2f2`, presence flag `+0x14C`) and `FUN_0048a150` copies it
 to the creature definition at `+0x6a0`, divided by `game+0x40` and floored at
-1 (`0x48a3b6`..`0x48a3e1`). Its only readers are the two path-cost routines at
-`0x4a96b0` and `0x4a97e0`, which clamp it against a tile's movement cost and
-store the result in a 2048-bit per-creature tile map, plus the definition
-clone at `0x513483`; no movement timer reads it. Whether it is a capability
-(which terrain the creature may enter) or a per-tile path cost is not settled,
-so `CreatureKind::move_cooldown` stays FreeDKII's own pacing instead of being
-built on a guess.
+1 (`0x48a3b6`..`0x48a3e1`). It is the creature's **turn rate**: `FUN_004a96b0`
+takes the angle from the thing to a point (`FUN_006500d4`), clamps the
+creature's `+0x6a0` (masked to `0x7ff`) against the table value for that angle
+and adds or subtracts it from the thing's facing word at `+0xf3`, so the unit
+is 1/2048 of a turn per tick — an imp swings 1024 of 2048 (half a turn) a
+tick, a bile demon 170. Its callers are the turning code (`0x44f01a`,
+`0x44f3f7`, `0x453010` and the rest of that family), and `0x513483` clones it
+with the definition. Nothing reads it for movement pacing, so
+`CreatureKind::move_cooldown` stays FreeDKII's own: the port walks in four
+directions with no facing to turn, and a turn rate has nothing to act on until
+facing exists.
 
 Two more whole-value fields have no recovered meaning: `+0xF0E` reads 200 for
 the bile demon, 125 for the warlock, 375 for the goblin and 0 for the vampire

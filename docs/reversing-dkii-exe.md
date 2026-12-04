@@ -242,11 +242,16 @@ the recovered structures belong.
   reciprocal ladder — 4096 imp, firefly and fairy, 2048 goblin, dark elf,
   mistress, salamander and the fast heroes, 1365 warlock, skeleton, vampire and
   most knights, 1024 troll, giant and guard, 682 bile demon and stone knight —
-  so it is a rate. It is read only by the two path-cost routines at `0x4a96b0`
-  and `0x4a97e0` (which clamp it against a tile's cost and write a 2048-bit
-  per-creature tile map) and by the definition clone at `0x513483`; no
-  movement timer reads it, so whether it caps the terrain a creature may enter
-  or prices a step is still open, and the port keeps its own move pacing.
+  so it is a rate. `FUN_004a96b0` shows which: it takes the angle from the
+  thing to a point with `FUN_006500d4`, clamps `definition+0x6a0 & 0x7ff`
+  against the table value for that angle (`FUN_00505a00`), and adds or subtracts
+  it from the thing's facing word at `+0xf3` (`FUN_00505a40` selects the sign),
+  so `+0x6a0` is a turn rate in 1/2048 turn per tick — an imp turns 1024, a
+  bile demon 170. `FUN_004a97e0` is the same routine with a clamped correction,
+  the `0x44fxxx`..`0x453xxx` family are its callers, and `0x513483` clones the
+  field with the definition. No movement timer reads it, so move pacing is
+  unchanged: the port walks in four directions and carries no facing for a
+  turn rate to act on.
 * **The import table** (12 DLLs, 229 imports): `weanetr.dll` (a sealed
   `MLDPlay` DirectPlay wrapper), `KERNEL32`, `USER32`, `ADVAPI32`, `ole32`,
   `DDRAW`, `WINMM`, `QMIXER` (FMOD's mixer), `WSOCK32` (ordinals only),
