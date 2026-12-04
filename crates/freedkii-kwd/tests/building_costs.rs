@@ -101,6 +101,11 @@ fn trap_costs_match_the_core() {
             "record {id} is {name}"
         );
         assert_eq!(kind.kwd_index(), id as u8, "{name} kwd id");
+        assert_eq!(
+            TrapKind::from_kwd_index(id as u8),
+            Some(kind),
+            "{name} lookup"
+        );
         let record = table.record(index).unwrap();
         assert_eq!(
             word(record, 0x1F2),
@@ -139,6 +144,12 @@ fn door_costs_match_the_core() {
             "record {id} is {name}"
         );
         assert_eq!(kind.kwd_index(), id as u8, "{name} kwd id");
+        let buildable = id <= 6;
+        assert_eq!(
+            DoorKind::from_kwd_index(id as u8),
+            buildable.then_some(kind),
+            "{name} lookup, buildable rows only"
+        );
         let record = table.record(index).unwrap();
         let fixed =
             u32::from_le_bytes([record[0x22C], record[0x22D], record[0x22E], record[0x22F]]);

@@ -1630,6 +1630,28 @@ impl Spell {
         }
     }
 
+    /// The spell a `KeeperSpells.kwd` record names.
+    ///
+    /// The ids are the table's own order, not the menu's. Records 2 and 4
+    /// are Possession and Create Imp, which FreeDKII does not model, so they
+    /// answer `None`.
+    pub fn from_kwd_index(index: u8) -> Option<Spell> {
+        Some(match index {
+            1 => Spell::SightOfEvil,
+            3 => Spell::CallToArms,
+            5 => Spell::SummonHorny,
+            6 => Spell::Thunderbolt,
+            7 => Spell::Turncoat,
+            8 => Spell::Tremor,
+            9 => Spell::Inferno,
+            10 => Spell::Heal,
+            11 => Spell::Chicken,
+            12 => Spell::CreateGold,
+            13 => Spell::OneShotReaper,
+            _ => return None,
+        })
+    }
+
     /// Research needed before the spell is available.
     pub fn research_tier(self) -> u32 {
         match self {
@@ -1862,6 +1884,17 @@ impl TrapKind {
         }
     }
 
+    /// The trap a `Traps.kwd` record names.
+    ///
+    /// Records 1 to 11 are the buildable traps; the table's later rows are
+    /// doors, which the door palette handles instead.
+    pub fn from_kwd_index(index: u8) -> Option<TrapKind> {
+        TrapKind::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.kwd_index() == index)
+    }
+
     /// Stable save token.
     pub fn token(self) -> &'static str {
         match self {
@@ -2007,6 +2040,18 @@ impl DoorKind {
             DoorKind::HeroBarricade => 7,
             DoorKind::HeroPortcullis => 8,
         }
+    }
+
+    /// The door a `Doors.kwd` record names.
+    ///
+    /// Only the first six rows can be built; the two hero rows belong to
+    /// hero garrisons and are never in a Keeper's palette, so they answer
+    /// `None`.
+    pub fn from_kwd_index(index: u8) -> Option<DoorKind> {
+        DoorKind::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.kwd_index() == index)
     }
 
     /// Stable save token.
@@ -3502,6 +3547,98 @@ impl World {
         self.available_rooms
             .sort_by_key(|room| RoomKind::ALL.iter().position(|kind| kind == room));
         self.log(format!("The {} is now available.", room.name()));
+        true
+    }
+
+    /// Close a room again, the `Make` trigger's hidden state.
+    pub fn hide_room(&mut self, room: RoomKind) -> bool {
+        let before = self.available_rooms.len();
+        self.available_rooms.retain(|kind| *kind != room);
+        if self.available_rooms.len() == before {
+            return false;
+        }
+        self.log(format!("The {} is no longer available.", room.name()));
+        true
+    }
+
+    /// Show or hide one creature at the portal.
+    pub fn set_creature_available(&mut self, kind: CreatureKind, available: bool) -> bool {
+        if !Self::update_available(
+            &mut self.available_creatures,
+            &CreatureKind::ALL,
+            kind,
+            available,
+        ) {
+            return false;
+        }
+        self.log(format!(
+            "The {} is {} available.",
+            kind.name(),
+            if available { "now" } else { "no longer" }
+        ));
+        true
+    }
+
+    /// Show or hide one trap in the workshop.
+    pub fn set_trap_available(&mut self, kind: TrapKind, available: bool) -> bool {
+        if !Self::update_available(&mut self.available_traps, &TrapKind::ALL, kind, available) {
+            return false;
+        }
+        self.log(format!(
+            "The {} is {} available.",
+            kind.name(),
+            if available { "now" } else { "no longer" }
+        ));
+        true
+    }
+
+    /// Show or hide one door in the workshop.
+    pub fn set_door_available(&mut self, kind: DoorKind, available: bool) -> bool {
+        if !Self::update_available(&mut self.available_doors, &DoorKind::ALL, kind, available) {
+            return false;
+        }
+        self.log(format!(
+            "The {} is {} available.",
+            kind.name(),
+            if available { "now" } else { "no longer" }
+        ));
+        true
+    }
+
+    /// Show or hide one spell in the spell book.
+    pub fn set_spell_available(&mut self, spell: Spell, available: bool) -> bool {
+        if !Self::update_available(&mut self.available_spells, &Spell::ALL, spell, available) {
+            return false;
+        }
+        self.log(format!(
+            "The {} is {} available.",
+            spell.name(),
+            if available { "now" } else { "no longer" }
+        ));
+        true
+    }
+
+    /// Add or drop one entry from an availability list, keeping table order.
+    fn update_available<T: Copy + PartialEq>(
+        list: &mut Vec<T>,
+        all: &[T],
+        kind: T,
+        available: bool,
+    ) -> bool {
+        let present = list.contains(&kind);
+        if present == available {
+            return false;
+        }
+        if available {
+            list.push(kind);
+            list.sort_by_key(|item| {
+                all.iter()
+                    .position(|candidate| *candidate == *item)
+                    .unwrap_or(0)
+            });
+        } else {
+            list.retain(|item| *item != kind);
+        }
         true
     }
 

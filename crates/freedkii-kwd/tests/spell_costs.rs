@@ -47,6 +47,11 @@ fn spell_costs_match_the_core() {
             name,
             "record {index} is {name}"
         );
+        assert_eq!(
+            Spell::from_kwd_index(index as u8 + 1),
+            Some(spell),
+            "{name} lookup is one-based"
+        );
         let record = table.record(index).unwrap();
         let cost = i32::from_le_bytes([record[0x11C], record[0x11D], record[0x11E], record[0x11F]]);
         assert_eq!(

@@ -39,8 +39,8 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    Creature, CreatureKind, Hero, HeroKind, Outcome, RoomKind, Tile, World, CAMPAIGN_LEVELS,
-    MAX_LEVEL, TICKS_PER_SECOND,
+    Creature, CreatureKind, DoorKind, Hero, HeroKind, Outcome, RoomKind, Spell, Tile, TrapKind,
+    World, CAMPAIGN_LEVELS, MAX_LEVEL, TICKS_PER_SECOND,
 };
 
 /// Node tag of a condition.
@@ -1197,27 +1197,76 @@ impl World {
                 self.log(text);
             }
             6 => {
-                // Make an object available: [player][kind][id][flag], where
-                // kind is 1 room, 2 creature, 3 trap, 4 door and 5 spell, and
-                // id is the 1-based record of that table. The campaign's
-                // human Keeper is player 3 (see `Players.kld`). Only the room
-                // table is modelled so far; the others are recorded.
+                // Make an object available: `[player][class][id][flag]`.
+                // `DKII.exe` 0x50c980 case 6 switches on the class byte and
+                // calls one of five `Make` routines with `1` when the flag
+                // byte is zero and `3` otherwise — the hidden and available
+                // states the realm's availability table stores. The class
+                // byte is not the availability variable's kind, where traps
+                // are 3 and doors 4: the shipped realms ask class 3 for ids
+                // 1..6 and class 4 for ids 1..11, and only doors (six
+                // buildable rows) before traps (eleven) fits that. Room ids
+                // are raw `Rooms.kwd` records, so the portal, heart and
+                // bridges arrive here too and are not buildable.
                 let player = node.param_u8(0);
-                let kind = node.param_u8(1);
+                let class = node.param_u8(1);
                 let id = node.param_u8(2);
-                if player == 3 && kind == 1 {
-                    match RoomKind::from_kwd_index(id as u32) {
+                let available = node.param_u8(3) != 0;
+                if player != 0 && player != self.keeper_id() {
+                    return;
+                }
+                match class {
+                    1 => match RoomKind::from_kwd_index(id as u32) {
                         Some(room) => {
-                            self.make_room_available(room);
+                            if available {
+                                self.make_room_available(room);
+                            } else {
+                                self.hide_room(room);
+                            }
                         }
                         None => self.log(format!(
                             "The script opens room record {id}, which is not a buildable room."
                         )),
-                    }
-                } else {
-                    self.log(format!(
-                        "The script makes object {id} of kind {kind} available to player {player}."
-                    ));
+                    },
+                    2 => match self
+                        .script
+                        .as_ref()
+                        .and_then(|script| script.creature_kind(id))
+                    {
+                        Some(kind) => {
+                            self.set_creature_available(kind, available);
+                        }
+                        None => self.log(format!(
+                            "The script changes creature record {id}, which is not a Keeper creature."
+                        )),
+                    },
+                    3 => match DoorKind::from_kwd_index(id) {
+                        Some(kind) => {
+                            self.set_door_available(kind, available);
+                        }
+                        None => self.log(format!(
+                            "The script changes door record {id}, which the door table does not hold."
+                        )),
+                    },
+                    4 => match TrapKind::from_kwd_index(id) {
+                        Some(kind) => {
+                            self.set_trap_available(kind, available);
+                        }
+                        None => self.log(format!(
+                            "The script changes trap record {id}, which is not a buildable trap."
+                        )),
+                    },
+                    5 => match Spell::from_kwd_index(id) {
+                        Some(spell) => {
+                            self.set_spell_available(spell, available);
+                        }
+                        None => self.log(format!(
+                            "The script changes spell record {id}, which FreeDKII does not model."
+                        )),
+                    },
+                    _ => self.log(format!(
+                        "The script makes object {id} of class {class} available to player {player}."
+                    )),
                 }
             }
             7 => {
@@ -2130,6 +2179,49 @@ mod tests {
         world.step();
         assert!(world.room_available(RoomKind::Library));
         assert!(!world.room_available(RoomKind::Treasury));
+    }
+
+    #[test]
+    fn a_make_action_reaches_every_class_the_realms_use() {
+        let mut world = world();
+        world.set_available_traps(&[TrapKind::Spike]);
+        world.set_available_doors(&[DoorKind::Wooden]);
+        world.set_available_spells(&[]);
+        let mut script = Script::new();
+        // Level time >= 0, then three sibling actions.
+        script.add(node(1, CONDITION, 34, 2, [5, 0, 0, 0, 0, 0, 0, 0]));
+        let action = |id: u16, next: u16, params: [u8; 8]| ScriptNode {
+            id,
+            next,
+            child: 0,
+            repeats: 1,
+            tag: ACTION,
+            kind: 6,
+            params,
+        };
+        // Class 4 is the trap table: record 1 (gas) becomes available.
+        script.add(action(2, 3, [3, 4, 1, 1, 0, 0, 0, 0]));
+        // Class 3 is the door table: record 1 (wooden) is hidden again.
+        script.add(action(3, 4, [3, 3, 1, 0, 0, 0, 0, 0]));
+        // Class 5 is the spell table: record 6 (thunderbolt) is offered.
+        script.add(action(4, 0, [3, 5, 6, 1, 0, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+        world.step();
+        assert!(world.trap_available(TrapKind::Gas), "class 4 names traps");
+        assert_eq!(
+            world.available_traps,
+            vec![TrapKind::Spike, TrapKind::Gas],
+            "the added trap joins in palette order"
+        );
+        assert!(
+            !world.door_available(DoorKind::Wooden),
+            "class 3 names doors"
+        );
+        assert!(
+            world.spell_available(Spell::Thunderbolt),
+            "class 5 names spells"
+        );
     }
 
     #[test]

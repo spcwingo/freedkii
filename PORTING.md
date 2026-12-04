@@ -596,7 +596,7 @@ heart. The purse is saved from v24. The exact morale step has not been
 recovered from the exe, so it uses the same +5 as a paid payday and a
 shortfall still costs 25.
 
-## Verified: action 6 `Make` opens rooms, action 7 is `Flag`
+## Verified: action 6 `Make` opens content, action 7 is `Flag`
 
 An earlier note here read action 7 as a room type. It is not: `ACTION_NAMES[7]`
 is `Flag`, and action 7's payload is `[flag id][operator][00 00][value]`.
@@ -628,15 +628,27 @@ touches `Level+0x2ff0`, and six records in the multiplayer maps compare it
 the core compares released values with `compare`.
 
 The action that opens content is `MAKE` (6), with payload
-`[player][kind][id][flag]`. `kind` is 1 room, 2 creature, 3 trap, 4 door or
-5 spell and `id` is the 1-based record in that table. The campaign's human
-Keeper is player 3. For rooms, `id` is a 1-based `Rooms.kwd` record:
-1 Treasury, 2 Lair, 3 Portal, 4 Hatchery, 5 Dungeon Heart, 6 Library,
-7 Training Room, 8 Wooden Bridge, 9 Guard Room, 10 Workshop, 11 Prison,
-12 Torture Chamber, 13 Temple, 14 Graveyard, 15 Casino, 16 Combat Pit and
-17 Stone Bridge. The multiplayer maps open all seventeen at the start; the
-campaign uses `Make` sparingly (for example Temple in level 15a). FreeDKII
-performs the room case and records the others.
+`[player][class][id][flag]`. `DKII.exe` 0x50c980 case 6 switches on the
+class byte to one of five routines and passes `1` when the flag byte is zero
+and `3` otherwise — the hidden and available states the realm's availability
+table stores. The class byte is **not** the availability variable's kind,
+where traps are 3 and doors 4: the shipped realms ask class 3 for ids 1..6
+and class 4 for ids 1..11, and only doors (six buildable `Doors.kwd` rows)
+before traps (eleven buildable `Traps.kwd` rows) fits those ranges. So the
+class byte reads 1 room, 2 creature, 3 door, 4 trap, 5 spell, and `id` is the
+1-based record in that table. The campaign's human Keeper is player 3, and
+the action names it in `params[0]`; FreeDKII asks its own `keeper_id`, which
+`Players.kld` supplies.
+
+For rooms, `id` is a 1-based `Rooms.kwd` record: 1 Treasury, 2 Lair,
+3 Portal, 4 Hatchery, 5 Dungeon Heart, 6 Library, 7 Training Room, 8 Wooden
+Bridge, 9 Guard Room, 10 Workshop, 11 Prison, 12 Torture Chamber, 13 Temple,
+14 Graveyard, 15 Casino, 16 Combat Pit and 17 Stone Bridge, so the portal,
+heart and bridges arrive here too and are not buildable. The multiplayer maps
+open all seventeen at the start; the campaign uses `Make` sparingly (for
+example Temple in level 15a). FreeDKII performs all five classes: an object
+joins its palette, or leaves it when the flag byte is zero (the shipped maps
+hide creatures 5, 7 and 12 in a few realms that way).
 
 ## Verified: trigger timers are stopwatches
 
@@ -805,7 +817,7 @@ The campaign performs 38 of the 51 action kinds, each with hundreds of uses
 (`Flag` 1,340, `Play Speech` 762, `Set Objective` 554, `Initialize Timer`
 286, `Create Creature` 274, `Make` 250, `Create Hero Party` 225, `Reveal
 Action Point` 209, `Alter Terrain Type` 166 and so on). The core performs 25
-of them, including the room case of `Make`, the level-score case of `Flag`,
+of them, including all five cases of `Make`, the level-score case of `Flag`,
 and 26/27 `Zoom To Action Point`/`Rotate Around Action Point` (it sets the
 viewport's camera request) and 49 `Change Room Owner` (it walks the room's
 contiguous same-kind tiles). The other thirteen — 18 `Set Alliance`, 20
