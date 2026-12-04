@@ -1118,6 +1118,9 @@ pub struct Creature {
 
 impl Creature {
     /// Level from experience, 1 to [`MAX_LEVEL`].
+    ///
+    /// Ten is the original's ceiling too: the level-up method at `0x483630`
+    /// compares the level byte with 10 and returns without touching it.
     pub fn level(&self) -> u32 {
         1 + (self.xp / XP_PER_LEVEL).min(MAX_LEVEL - 1)
     }
@@ -8504,6 +8507,13 @@ mod tests {
         troll.hp = 0;
         assert_eq!(troll.take_damage(40), 0);
         assert_eq!(troll.hp, 0);
+    }
+
+    #[test]
+    fn a_creature_stops_at_level_ten() {
+        let mut troll = Creature::new(1, CreatureKind::Troll, (2, 2));
+        troll.xp = u32::MAX;
+        assert_eq!(troll.level(), 10, "0x483630 refuses to pass level 10");
     }
 
     #[test]
