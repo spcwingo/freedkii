@@ -264,8 +264,10 @@ two published numbers.
 `+0xF10` is the creature's **fear**. It goes to definition `+0x696`
 (`0x55f227`..`0x55f24f`, then `0x48a251`..`0x48a270`), as `+0xF12` goes to
 `+0x698` and `+0xF1E` to `+0x69c` — the field family the executable's own
-attribute setter `FUN_0048c7e0` writes, where ids 1, 2, 3 and 6 are health,
-fear, threat and `+0x69c`, and id 5 is pay. Fear is attribute 2 because the
+attribute setter `FUN_0048c7e0` writes, whose 32-entry jump table (`0x48c9e4`)
+makes ids 1, 2, 3, 5 and 6 health (`+0x692`), fear (`+0x696`), threat
+(`+0x698`), damage (`+0x69a`) and `+0x69c`. Id 5 is damage, not pay. Fear is
+attribute 2 because the
 manual names Fear, Threat and Health together, and because the column pins
 itself: the triple (Imp 5, Bile Demon 300, Skeleton 30000) sits at exactly one
 even offset of the record, 5 and 30000 are its minimum and maximum over all 44
@@ -1565,7 +1567,13 @@ table.
    300, 400, 600, damage 105, 110, 115, 120, 130, 140, 150, 180, 250 and the
    threshold 130, 180, 250, 350, 470, 600, 720, 850, 1000. FreeDKII applies all
    three rows (`LevelCurves`), carried in the world and in each creature, and in
-   the text save.
+   the text save. Four more rows are read the same way and scale other
+   statistics: row 2 (fear, definition `+0x696`), row 3 (threat, `+0x698`), row
+   4 (creature `+0x5c4`) and row 6 (`+0x69c`, used by a gold check at
+   `0x462b10`), with rows 9 and 10 read at `0x4540fb` and `0x47678c` but not yet
+   decompiled. The port does not model per-level fear/threat growth: its morale
+   and fear are simulation state, not definition statistics, so those rows stay
+   unapplied until the original's stat model is recovered.
 10. Which creature stat is which. The file's `stat` field is the grid row:
    1 health (`+0xe1`, `0x407bb5`), 5 damage (`+0x129`, `FUN_00483bc0`) and 13
    experience (`+0x1b9`, `FUN_004501b0`). The setter's base `0x6dd6a7 +

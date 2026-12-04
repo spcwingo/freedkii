@@ -1244,7 +1244,7 @@ cycle**, not one per tick: the AI has to re-establish the action before the
 creature is paid again. Any fixed tick interval is therefore a stand-in for how
 often the original re-issues the action, not for the grant itself.
 
-#### The three per-level percentage tables
+#### The per-level percentage tables
 
 The damage a creature deals, its maximum health and the experience it needs all
 read a per-level percentage from the same settings block:
@@ -1296,11 +1296,33 @@ row 5  damage     105 110 115 120 130 140 150 180 250   (levels 2..10)
 row 13 experience 130 180 250 350 470 600 720 850 1000  (levels 2..10)
 ```
 
-So levelling **does** change all three stats in the shipped game: a level-10
-creature has six times the hit points and two and a half times the damage of a
-level-1 one, and its last level costs 1000 % of the definition's `+0x6b5`
-instead of 100 %. A level's own `Variables.kld` may override any cell. FreeDKII
-applies all three rows (`LevelCurves`), including to heroes placed at a level.
+So levelling **does** change the stats in the shipped game: a level-10 creature
+has six times the hit points and two and a half times the damage of a level-1
+one, and its last level costs 1000 % of the definition's `+0x6b5` instead of
+100 %. A level's own `Variables.kld` may override any cell. FreeDKII applies
+rows 1, 5 and 13 (`LevelCurves`), including to heroes placed at a level.
+
+Other rows are read the same way (`word[DAT_006cf048 + off + 2*level]`) and
+scale other creature statistics:
+
+```text
+row 2  +0xf3   definition +0x696 (fear)      FUN_0045df40
+row 3  +0x105  definition +0x698 (threat)    FUN_0045d8f0
+row 4  +0x117  creature +0x5c4               FUN_0048ca70
+row 6  +0x13b  definition +0x69c             FUN_00462b10 (a gold check)
+```
+
+Rows 9 (`+0x171`) and 10 (`+0x183`) are also read with a level index at
+`0x4540fb` and `0x47678c`, but those sites have not been decompiled.
+
+The row number is the **attribute id** of the definition-attribute setter
+(`FUN_0048c7e0`, table at `0x48c9e4`): row 1 is `+0x692` (health), row 2
+`+0x696` (fear), row 3 `+0x698` (threat), row 5 `+0x69a` (damage), row 13
+`+0x6b5` (experience threshold). That is why the same three rows the port
+models are also the three attributes the game's own scripts could set. FreeDKII
+does not model per-stat fear, threat or `+0x69c` growth: its morale and fear are
+separate simulation state, not definition statistics, so applying those rows
+would need the original's stat model first.
 
 The grant itself scales the same way: `FUN_004501b0` computes the level's
 threshold as `def + 0x6b5` at level 1 and as `def + 0x6b5 * needed / 100`
