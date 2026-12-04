@@ -1023,6 +1023,34 @@ Both helpers also bail out when the creature's virtual `+0x28` returns nonzero,
 which is the same "is it leaving the dungeon" test the impact code makes before
 touching health.
 
+Experience is `+0x3fe` (`ExperiencePoints`), and the function that grants it is
+`0x4501b0(amount)`. It reads the threshold for the creature's level from the
+definition's `+0x6b5` word, scaled the same way health is: level 1 takes it
+raw, anything else multiplies it by `word[DAT_006cf048 + 0x1b9 + level*2] / 100`
+(a *second* level table, at `+0x1b9` rather than health's `+0xe1`) and clamps the
+result to `0xfffe`. A threshold of zero short-circuits the whole function, so
+that creature never gains levels at all.
+
+The rest of the function is one-shot by design:
+
+- a positive grant adds to the counter and, if the total now reaches the
+  threshold, calls the level-up helper `0x483630` **once** and then stores 0 in
+  `+0x3fe` — the surplus above the threshold is discarded, and one grant can
+  never be worth two levels;
+- a negative grant subtracts only when the counter can cover it; otherwise the
+  counter is zeroed, with no demotion;
+- a creature whose flags at `+0x3e5` carry `0x8000` and whose level is already
+  at `DAT_006dd9fc._2_1_` is skipped entirely, so that flag marks a kind that
+  stops gaining experience at some level.
+
+FreeDKII keeps a flat 50-experience threshold as a stand-in for `+0x6b5`, but
+the one-shot rule and the zeroing are implemented, since neither depends on the
+threshold's value. The definition field is not yet tied to a `Creatures.kwd`
+offset: the runtime block's other fields sit 0x87A above the file record (health
+`+0x692` ↔ `0x0F0C`, damage `+0x69A` ↔ `0x0F14`), and the word at `0x0F2F` that
+shift would predict holds fixed-point rates (46.0, 4.0, 0.25), not experience
+totals, so that mapping needs the loader to confirm it before it is used.
+
 A keeper spell names its shot in `KeeperSpells.kwd`. The table has thirteen
 records of 406 bytes, and the byte at `+0xF0` is the only column that lines up
 with `Shots.kwd`'s 1-based ids: Thunderbolt 21, Tremor 24, Inferno 15,
