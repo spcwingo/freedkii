@@ -56,7 +56,7 @@ fn index_of(table: &Table<'_>, name: &str) -> usize {
 }
 
 #[test]
-fn the_damage_column_is_the_dword_the_impact_applies() {
+fn a_shots_own_column_is_the_projectile_damage() {
     let Some(bytes) = shots_bytes() else {
         eprintln!("skipped: set DK2_DATA to the game's Data directory");
         return;
@@ -168,5 +168,30 @@ fn a_keeper_spell_names_the_shot_it_casts() {
             shot as u16,
             "shot {shot} is the record at its own id"
         );
+    }
+}
+
+#[test]
+fn the_cast_uses_the_spells_own_damage() {
+    let Some(spells) = keeper_spells_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let spells = Table::parse(&spells).unwrap();
+
+    // `CastSpell` writes `+0xD0` into the shot's Data1, and Heal's 16000 is
+    // only meaningful as a heal (`-Data1`), so this is the column the impact
+    // applies. The `+0x114` column is the targeted pair (Thunderbolt 200).
+    let expected = [
+        ("Thunderbolt", 150, 200),
+        ("Tremor", 5, 7),
+        ("Inferno", 100, 125),
+        ("Heal", 16000, 25000),
+        ("OneShotReaper", 99, 0),
+    ];
+    for (name, power, targeted) in expected {
+        let record = spells.record(index_of(&spells, name)).unwrap();
+        assert_eq!(dword(record, 0xd0), power, "{name} power");
+        assert_eq!(dword(record, 0x114), targeted, "{name} targeted power");
     }
 }

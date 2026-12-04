@@ -919,10 +919,19 @@ left to take.
 A keeper spell names its shot in `KeeperSpells.kwd`. The table has thirteen
 records of 406 bytes, and the byte at `+0xF0` is the only column that lines up
 with `Shots.kwd`'s 1-based ids: Thunderbolt 21, Tremor 24, Inferno 15,
-OneShotReaper 46, each the shot of that name. Combined with the damage column
-above, the keeper spells apply Thunderbolt 25, Tremor 64 and Inferno 100;
-OneShotReaper's shot is `Create Reaper Shot`, whose 20 is the impact of a shot
-that is there to make a creature rather than to hurt one.
+OneShotReaper 46, each the shot of that name.
+
+The keeper spell's own power is the dword at `+0xD0`, and the cast **overrides
+the shot's damage with it**. `CPlayer::CastSpell` (`FUN_004b2a40`) reads the
+spell's `+0xD0` and writes it into the new shot's `Data1` (`+0x13c`), so what
+`FUN_004a33f0` subtracts is the spell's number, not the shot table's:
+Thunderbolt 150, Tremor 5, Inferno 100, Turncoat 25, Chicken 60, OneShotReaper
+99. `Heal` proves it: its only amount anywhere is `+0xD0` = 16000, which the
+impact applies as `-16000` — a heal, not damage — while its shot (`Modify
+Health`) says 0 in the shot table. The `+0x114` column is the same pair again
+(Thunderbolt 200, Inferno 125, Heal 25000), selected in place of `+0xD0` when
+the spell targets a creature, and like `+0x114` it is copied to the runtime
+spell's `+0x4C`/`+0x43` by `FUN_004ec8b0`.
 
 ## Verified: the creature's runtime fields, from its own dump
 

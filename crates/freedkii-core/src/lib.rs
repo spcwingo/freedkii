@@ -1758,10 +1758,10 @@ impl Spell {
         match self {
             Spell::SightOfEvil => "scout the next wave",
             Spell::CallToArms => "pull every creature to the heart",
-            Spell::Thunderbolt => "25 damage to the nearest hero",
-            Spell::OneShotReaper => "110 damage to the nearest hero",
+            Spell::Thunderbolt => "150 damage to the nearest hero",
+            Spell::OneShotReaper => "99 damage to the nearest hero",
             Spell::Heal => "restore 40% of every creature's health",
-            Spell::Tremor => "64 damage to every hero",
+            Spell::Tremor => "5 damage to every hero",
             Spell::Chicken => "turn the nearest hero into a chicken",
             Spell::CreateGold => "conjure a 300-gold pile",
             Spell::Inferno => "100 damage to every hero",
@@ -4371,12 +4371,11 @@ impl World {
                     return Err("there is no hero to strike".to_string());
                 };
                 self.mana -= spell.cost();
-                // `KeeperSpells.kwd` byte +0xF0 names the shot each keeper
-                // spell casts (Thunderbolt 21, OneShotReaper 46), and the shot
-                // table's dword at +0x98 is the damage `FUN_004a33f0` applies.
-                // OneShotReaper's shot creates a creature, so its 20 is not
-                // the 110 the port deals; that stays FreeDKII's own.
-                let damage = if spell == Spell::Thunderbolt { 25 } else { 110 };
+                // The cast writes its own amount into the shot's Data1: the
+                // keeper spell's dword at +0xd0 (Thunderbolt 150, OneShotReaper
+                // 99) overrides the shot table's +0x98, and `FUN_004a33f0`
+                // subtracts exactly that.
+                let damage = if spell == Spell::Thunderbolt { 150 } else { 99 };
                 self.heroes[index].hp -= damage;
                 self.log(format!(
                     "{} hits a {} for {damage}.",
@@ -4398,8 +4397,9 @@ impl World {
                     return Err("there is no hero to strike".to_string());
                 }
                 self.mana -= spell.cost();
-                // Shots 24 and 15 carry 64 and 100 in the damage column.
-                let damage = if spell == Spell::Tremor { 64 } else { 100 };
+                // Tremor's 5 is the spell's own amount (its shot's column
+                // says 64); Inferno's 100 agrees in both.
+                let damage = if spell == Spell::Tremor { 5 } else { 100 };
                 for hero in &mut self.heroes {
                     hero.hp -= damage;
                 }
