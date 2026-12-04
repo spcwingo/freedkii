@@ -75,7 +75,8 @@ pub use variables::{VariablesError, VariablesFile};
 use freedkii_core::{
     Crate, CrateKind, CreatureKind, Difficulty, DoorKind, GoldPile, Grid, PlacedCreature,
     PlacedDoor, PlacedHero, PlacedTrap, ResearchStep as WorldResearchStep, ResearchTarget,
-    RoomKind, Scenario, Spell, Tile, TrapKind, World, MANA_MAX, PAYDAY_INTERVAL, TICKS_PER_SECOND,
+    RoomKind, SacrificeItem, SacrificeRecipe, Scenario, Spell, Tile, TrapKind, World, MANA_MAX,
+    PAYDAY_INTERVAL, TICKS_PER_SECOND,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -1023,6 +1024,33 @@ impl LoadedLevel {
                     }
                 }
                 world.set_research_order(order);
+                // The Temple matches the creatures dropped into it against
+                // the realm's `SACRIFICES_ID` rows (variable id 43). The
+                // global table ships all sixteen; no level overrides it.
+                let recipes: Vec<SacrificeRecipe> = variables
+                    .sacrifices
+                    .iter()
+                    .map(|recipe| SacrificeRecipe {
+                        items: [
+                            SacrificeItem {
+                                kind: recipe.type1,
+                                id: recipe.id1,
+                            },
+                            SacrificeItem {
+                                kind: recipe.type2,
+                                id: recipe.id2,
+                            },
+                            SacrificeItem {
+                                kind: recipe.type3,
+                                id: recipe.id3,
+                            },
+                        ],
+                        reward: recipe.reward,
+                        reward_id: recipe.reward_value,
+                        speech: recipe.speech,
+                    })
+                    .collect();
+                world.set_sacrifices(&recipes);
             }
         }
         if let Some(script) = self.script() {

@@ -920,3 +920,47 @@ fn the_library_orders_only_what_the_realm_marks_researchable() {
         "level 2's library researches Thunderbolt"
     );
 }
+
+#[test]
+fn the_temple_ships_the_realms_sacrifice_recipes() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let world = load(&dir, 0)
+        .unwrap()
+        .to_world(0, 1, Difficulty::Normal)
+        .unwrap();
+
+    assert_eq!(
+        world.sacrifices.len(),
+        16,
+        "the global table ships sixteen recipes"
+    );
+    // Two Vampires grant a Bile Demon (Creatures.kwd record 3).
+    let gift = world
+        .sacrifices
+        .iter()
+        .find(|recipe| {
+            recipe.item_count() == 2
+                && recipe
+                    .items
+                    .iter()
+                    .filter(|item| item.creature_kind() == Some(CreatureKind::Vampire))
+                    .count()
+                    == 2
+        })
+        .expect("the table's two-Vampire recipe");
+    assert_eq!(gift.reward_creature(), Some(CreatureKind::BileDemon));
+
+    // The six recipes that grant an Objects.kwd special stay recorded: their
+    // effects are not recovered, so none of them may consume a creature.
+    assert!(world
+        .sacrifices
+        .iter()
+        .any(|recipe| recipe.reward == 2 && recipe.reward_id == 122));
+    assert!(!world
+        .sacrifices
+        .iter()
+        .any(|recipe| recipe.reward == 2 && recipe.is_playable()));
+}

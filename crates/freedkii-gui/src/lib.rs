@@ -22,7 +22,8 @@ use font8x8::{UnicodeFonts, BASIC_FONTS};
 use freedkii_audio::Cue;
 use freedkii_core::{
     Crate, Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, GoldPile, Hero, HeroKind,
-    Outcome, Prisoner, ResearchTarget, RoomKind, Spell, Tile, Trap, TrapKind, World,
+    Outcome, Prisoner, ResearchTarget, RoomKind, SacrificeOutcome, Spell, Tile, Trap, TrapKind,
+    World,
 };
 use freedkii_render::Framebuffer;
 use freedkii_render::{creature_colour, room_colour};
@@ -1591,11 +1592,30 @@ impl Game {
             ));
             return;
         }
+        let temple = matches!(self.world.grid.get(at.0, at.1), Some(Tile::Temple));
         creature.at = at;
         creature.drop_stun();
+        creature.sacrificing = temple;
+        let id = creature.id;
         self.world.creatures.push(creature);
         self.world.note_creature_dropped();
-        self.toast = None;
+        if temple {
+            let outcome = self.world.offer_temple_sacrifice(id);
+            let message = match outcome {
+                SacrificeOutcome::Granted { creature } => format!(
+                    "The temple accepts the sacrifice and grants a {}.",
+                    creature.name()
+                ),
+                SacrificeOutcome::Waiting { offered } => format!(
+                    "The temple holds the offering. {offered} creature{} wait.",
+                    if offered == 1 { "" } else { "s" }
+                ),
+                SacrificeOutcome::Refused => "The temple has no use for that creature.".to_string(),
+            };
+            self.toast = Some((message, Instant::now()));
+        } else {
+            self.toast = None;
+        }
     }
 
     /// Lift the gold pile under `at` with the Hand of Evil.
@@ -3935,7 +3955,7 @@ impl ApplicationHandler for App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freedkii_core::ResearchStep;
+    use freedkii_core::{ResearchStep, SacrificeItem, SacrificeRecipe, SACRIFICE_REWARD_CREATURE};
 
     fn options() -> GuiOptions {
         GuiOptions {
@@ -4117,6 +4137,54 @@ mod tests {
             .find(|creature| creature.id == id)
             .expect("the dropped creature");
         assert_eq!(dropped.at, target);
+    }
+
+    #[test]
+    fn a_creature_dropped_in_the_temple_is_a_sacrifice() {
+        let mut game = game();
+        game.world.creatures.clear();
+        game.world.grid.set(5, 5, Tile::Temple);
+        game.world.grid.set(6, 5, Tile::Temple);
+        game.world.set_sacrifices(&[SacrificeRecipe {
+            items: [
+                SacrificeItem::creature(CreatureKind::Vampire),
+                SacrificeItem::creature(CreatureKind::Vampire),
+                SacrificeItem::default(),
+            ],
+            reward: SACRIFICE_REWARD_CREATURE,
+            reward_id: 3,
+            speech: 20,
+        }]);
+        for (id, at) in [(1, (4, 5)), (2, (7, 5))] {
+            game.world
+                .creatures
+                .push(Creature::new(id, CreatureKind::Vampire, at));
+        }
+
+        game.hover = Some((4, 5));
+        assert!(game.key("h"));
+        game.hover = Some((5, 5));
+        assert!(game.key("h"));
+        assert_eq!(game.world.temple_offerings(), 1);
+        assert!(game
+            .toast
+            .as_ref()
+            .is_some_and(|(text, _)| text.contains("holds")));
+
+        game.hover = Some((7, 5));
+        assert!(game.key("h"));
+        game.hover = Some((6, 5));
+        assert!(game.key("h"));
+        assert!(!game
+            .world
+            .creatures
+            .iter()
+            .any(|creature| creature.kind == CreatureKind::Vampire));
+        assert!(game
+            .world
+            .creatures
+            .iter()
+            .any(|creature| creature.kind == CreatureKind::BileDemon));
     }
 
     #[test]

@@ -925,6 +925,18 @@ impl CreatureKind {
         }
     }
 
+    /// The creature a `Creatures.kwd` record names, if the Keeper can have it.
+    ///
+    /// The shipped sacrifice table names records 12 to 24 as well — Firefly,
+    /// Knight, Dwarf, Monk, Rogue — but those are heroes, not Keeper
+    /// creatures, so they answer `None` here.
+    pub fn from_kwd_index(index: u8) -> Option<CreatureKind> {
+        CreatureKind::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.kwd_index() == index)
+    }
+
     /// Stable save token.
     pub fn token(self) -> &'static str {
         match self {
@@ -1043,6 +1055,11 @@ pub struct Creature {
     /// before the treasury is asked, which is the manual's "paid in
     /// advance" (7.6.2.3).
     pub purse: u32,
+    /// Waiting in the temple as a sacrifice. The original holds such
+    /// creatures in the Temple's FIFO queue (`room+0x58`) and three item
+    /// slots (`room+0x49`); FreeDKII keeps the creature itself so the player
+    /// can always lift it back out.
+    pub sacrificing: bool,
 }
 
 impl Creature {
@@ -1082,6 +1099,7 @@ impl Creature {
             morale: STARTING_MORALE,
             fear: 0,
             purse: 0,
+            sacrificing: false,
         }
     }
 
@@ -2247,6 +2265,138 @@ pub struct ResearchStep {
     pub points: u32,
 }
 
+/// One ingredient slot of a temple sacrifice recipe (`SACRIFICES_ID`, id 43).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SacrificeItem {
+    /// 0 none, 1 creature, 2 object, 3 spell.
+    pub kind: u8,
+    /// Record id inside that kind's table.
+    pub id: u8,
+}
+
+/// Ingredient kind: a `Creatures.kwd` record.
+pub const SACRIFICE_CREATURE: u8 = 1;
+/// Reward kind: a `Creatures.kwd` record.
+pub const SACRIFICE_REWARD_CREATURE: u8 = 1;
+/// Reward kind: an `Objects.kwd` record (the `Special [ ... ]` rewards).
+pub const SACRIFICE_REWARD_OBJECT: u8 = 2;
+
+impl SacrificeItem {
+    /// The slot for a Keeper creature, as the shipped recipes write them.
+    pub fn creature(kind: CreatureKind) -> SacrificeItem {
+        SacrificeItem {
+            kind: SACRIFICE_CREATURE,
+            id: kind.kwd_index(),
+        }
+    }
+
+    /// Whether the slot is unused.
+    pub fn is_empty(self) -> bool {
+        self.kind == 0
+    }
+
+    /// The Keeper creature this slot names, if any.
+    pub fn creature_kind(self) -> Option<CreatureKind> {
+        if self.kind != SACRIFICE_CREATURE {
+            return None;
+        }
+        CreatureKind::from_kwd_index(self.id)
+    }
+}
+
+/// One temple sacrifice recipe (`SACRIFICES_ID`, variable 43).
+///
+/// The shipped record is
+/// `[type1][id1][type2][id2][type3][id3][reward][speech]` plus an `i32` reward
+/// value. The original widens it into a 31-byte entry in the world's table at
+/// `world+0x2e00` (`world+0x639b` holds the count): three slots of a `u32`
+/// type and a `u8` id, the item count, the reward and its data. All sixteen
+/// shipped recipes ask for creatures; ten of them grant a creature and six
+/// grant an `Objects.kwd` `Special [ ... ]`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SacrificeRecipe {
+    /// Up to three ingredients.
+    pub items: [SacrificeItem; 3],
+    /// 1 grants a creature, 2 an `Objects.kwd` special.
+    pub reward: u8,
+    /// `Creatures.kwd` or `Objects.kwd` record the reward names.
+    pub reward_id: i32,
+    /// Speech line id.
+    pub speech: u8,
+}
+
+impl SacrificeRecipe {
+    /// How many ingredients the recipe asks for.
+    pub fn item_count(&self) -> usize {
+        self.items.iter().filter(|item| !item.is_empty()).count()
+    }
+
+    /// The creature the recipe grants, if it grants one this port knows.
+    pub fn reward_creature(&self) -> Option<CreatureKind> {
+        if self.reward != SACRIFICE_REWARD_CREATURE {
+            return None;
+        }
+        u8::try_from(self.reward_id)
+            .ok()
+            .and_then(CreatureKind::from_kwd_index)
+    }
+
+    /// Whether this port can carry the recipe out: every ingredient and the
+    /// reward is a Keeper creature.
+    ///
+    /// Recipes naming a hero (`Firefly`, `Knight`, `Monk`, `Dwarf`, `Rogue`)
+    /// or an `Objects.kwd` special are recorded but never consume anything,
+    /// because the original's effects for those objects are not recovered.
+    pub fn is_playable(&self) -> bool {
+        self.item_count() >= 2
+            && self
+                .items
+                .iter()
+                .all(|item| item.is_empty() || item.creature_kind().is_some())
+            && self.reward_creature().is_some()
+    }
+
+    /// Whether `kinds` are exactly this recipe's ingredients, in any order.
+    fn accepts(&self, kinds: &[CreatureKind]) -> bool {
+        self.item_count() == kinds.len() && self.accepts_prefix(kinds)
+    }
+
+    /// Whether `kinds` can be extended to this recipe's full set.
+    fn accepts_prefix(&self, kinds: &[CreatureKind]) -> bool {
+        if self.item_count() < kinds.len() {
+            return false;
+        }
+        let mut slots = self.items;
+        for kind in kinds {
+            let Some(slot) = slots
+                .iter_mut()
+                .find(|item| item.creature_kind() == Some(*kind))
+            else {
+                return false;
+            };
+            *slot = SacrificeItem::default();
+        }
+        true
+    }
+}
+
+/// What the temple did with an offering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SacrificeOutcome {
+    /// The temple is holding the creatures until a recipe is complete.
+    Waiting {
+        /// How many creatures are waiting, up to the three slots.
+        offered: usize,
+    },
+    /// A recipe completed and the temple granted its reward.
+    Granted {
+        /// The creature that appeared.
+        creature: CreatureKind,
+    },
+    /// No shipped recipe can use these creatures; nothing was consumed.
+    Refused,
+}
+
 /// The game.
 #[derive(Clone, Debug)]
 pub struct World {
@@ -2293,6 +2443,10 @@ pub struct World {
     pub research_step: usize,
     /// Research points banked toward the current step.
     pub research_progress: u32,
+    /// The realm's temple sacrifice recipes, in table order.
+    pub sacrifices: Vec<SacrificeRecipe>,
+    /// Sacrifices the temple has completed this level.
+    pub sacrifices_made: u32,
     /// Rooms the realm lets the Keeper build, in menu order.
     pub available_rooms: Vec<RoomKind>,
     /// Creatures a claimed portal may recruit in this realm.
@@ -2618,6 +2772,8 @@ impl World {
             research_order: Vec::new(),
             research_step: 0,
             research_progress: 0,
+            sacrifices: Vec::new(),
+            sacrifices_made: 0,
             available_rooms: RoomKind::ALL.to_vec(),
             available_creatures: CreatureKind::ALL.to_vec(),
             available_traps: TrapKind::ALL.to_vec(),
@@ -3402,6 +3558,101 @@ impl World {
         self.research_step = 0;
         self.research_progress = 0;
         self.skip_researched_steps();
+    }
+
+    /// Replace the realm's temple sacrifice recipes.
+    ///
+    /// The level's `SACRIFICES_ID` table (variable id 43) ships the
+    /// combinations the Temple accepts; the loader copies it in table order.
+    /// Only recipes this port can carry out are ever matched, so a recipe
+    /// naming a hero or one of the `Objects.kwd` specials stays recorded
+    /// without consuming a player's creatures.
+    pub fn set_sacrifices(&mut self, recipes: &[SacrificeRecipe]) {
+        self.sacrifices = recipes.to_vec();
+    }
+
+    /// How many creatures are waiting in the temple.
+    pub fn temple_offerings(&self) -> usize {
+        self.creatures
+            .iter()
+            .filter(|creature| creature.sacrificing)
+            .count()
+    }
+
+    /// Offer one creature to the temple and check the combination.
+    ///
+    /// The original holds a Temple's victims in a FIFO queue and three item
+    /// slots (`room+0x49`, each `(type u32, id u8)`); `FUN_004e6020` puts the
+    /// creatures in those slots into job `0x6b`. FreeDKII keeps the creature
+    /// in the world with [`Creature::sacrificing`] set, so lifting it back out
+    /// is always possible.
+    pub fn offer_temple_sacrifice(&mut self, id: u32) -> SacrificeOutcome {
+        let Some(creature) = self.creatures.iter_mut().find(|creature| creature.id == id) else {
+            return SacrificeOutcome::Refused;
+        };
+        creature.sacrificing = true;
+        creature.drop_stun();
+        self.check_temple_sacrifice()
+    }
+
+    /// Match the creatures waiting in the temple against the realm's recipes.
+    ///
+    /// The shipped recipes ask for two or three creatures, as the same kind
+    /// twice or as two or three different kinds. The original's slots are a
+    /// set of `(type, id)` pairs and its queue only fixes which creature went
+    /// in first, so order does not matter: FreeDKII matches the first two,
+    /// then the first three, waiting creatures as a multiset and keeps waiting
+    /// while some recipe can still use everything offered.
+    pub fn check_temple_sacrifice(&mut self) -> SacrificeOutcome {
+        let mut offered: Vec<(u32, CreatureKind, (i32, i32))> = self
+            .creatures
+            .iter()
+            .filter(|creature| creature.sacrificing)
+            .map(|creature| (creature.id, creature.kind, creature.at))
+            .collect();
+        offered.sort_by_key(|(id, _, _)| *id);
+        let kinds: Vec<CreatureKind> = offered.iter().take(3).map(|(_, kind, _)| *kind).collect();
+        if kinds.len() < 2 {
+            return SacrificeOutcome::Waiting {
+                offered: kinds.len(),
+            };
+        }
+        for count in 2..=kinds.len() {
+            let found = self
+                .sacrifices
+                .iter()
+                .find(|recipe| recipe.is_playable() && recipe.accepts(&kinds[..count]))
+                .copied();
+            let Some(recipe) = found else {
+                continue;
+            };
+            let Some(reward) = recipe.reward_creature() else {
+                continue;
+            };
+            let consumed: Vec<u32> = offered[..count].iter().map(|(id, _, _)| *id).collect();
+            let at = offered[0].2;
+            self.creatures
+                .retain(|creature| !consumed.contains(&creature.id));
+            self.spawn_creature(reward, at);
+            self.sacrifices_made = self.sacrifices_made.saturating_add(1);
+            self.log(format!(
+                "The temple accepts the sacrifice and grants a {}.",
+                reward.name()
+            ));
+            self.event(GameEvent::Summon);
+            return SacrificeOutcome::Granted { creature: reward };
+        }
+        let extendable = self
+            .sacrifices
+            .iter()
+            .any(|recipe| recipe.is_playable() && recipe.accepts_prefix(&kinds));
+        if extendable {
+            SacrificeOutcome::Waiting {
+                offered: kinds.len(),
+            }
+        } else {
+            SacrificeOutcome::Refused
+        }
     }
 
     /// The step the library is working on, if any is left.
@@ -4645,6 +4896,11 @@ impl World {
                 creature.stun -= 1;
                 continue;
             }
+            // A creature offered to the temple kneels there until the recipe
+            // completes or the player lifts it back out.
+            if creature.sacrificing {
+                continue;
+            }
             // A feared creature runs for home instead of working or fighting.
             if creature.fear > 0 {
                 creature.fear -= 1;
@@ -5302,6 +5558,7 @@ impl World {
             mix(creature.morale as u64);
             mix(creature.fear as u64);
             mix(creature.purse as u64);
+            mix(creature.sacrificing as u64);
         }
         for hero in &self.heroes {
             mix(hero.id as u64);
@@ -5372,7 +5629,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 25\n");
+        out.push_str("freedkii-save 26\n");
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
         if let Some(code) = &self.level_code {
@@ -5491,6 +5748,20 @@ impl World {
             };
             out.push_str(&format!("research_next {} {kind} {token}\n", step.points));
         }
+        for recipe in &self.sacrifices {
+            out.push_str(&format!(
+                "sacrifice {} {} {} {} {} {} {} {} {}\n",
+                recipe.items[0].kind,
+                recipe.items[0].id,
+                recipe.items[1].kind,
+                recipe.items[1].id,
+                recipe.items[2].kind,
+                recipe.items[2].id,
+                recipe.reward,
+                recipe.reward_id,
+                recipe.speech
+            ));
+        }
         out.push_str(&format!("heart {}\n", self.heart_hp));
         out.push_str(&format!("heart_max {}\n", self.heart_max));
         out.push_str(&format!(
@@ -5555,7 +5826,7 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -5573,7 +5844,8 @@ impl World {
                 creature.objective.map(|at| at.0).unwrap_or(-1),
                 creature.objective.map(|at| at.1).unwrap_or(-1),
                 creature.fear,
-                creature.purse
+                creature.purse,
+                creature.sacrificing as u8
             ));
         }
         for hero in &self.heroes {
@@ -5681,6 +5953,7 @@ impl World {
                 | "freedkii-save 23"
                 | "freedkii-save 24"
                 | "freedkii-save 25"
+                | "freedkii-save 26"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -5711,6 +5984,9 @@ impl World {
         // The order is the level's, so a save written before it was stored
         // restores an empty one; the level loader supplies it again.
         let mut research_order: Vec<ResearchStep> = Vec::new();
+        // The temple's table is realm data too; it is written out so a save
+        // loaded without going through the level loader still has recipes.
+        let mut sacrifices: Vec<SacrificeRecipe> = Vec::new();
         let mut research_step = 0usize;
         let mut research_progress = 0u32;
         // A save from before the realm's build list was written offers every
@@ -5961,6 +6237,22 @@ impl World {
                     .ok_or_else(|| format!("research_next: unknown target '{kind} {token}'"))?;
                     research_order.push(ResearchStep { target, points });
                 }
+                "sacrifice" => {
+                    let mut slots = [SacrificeItem::default(); 3];
+                    for slot in &mut slots {
+                        slot.kind = take_num(&mut parts, key)? as u8;
+                        slot.id = take_num(&mut parts, key)? as u8;
+                    }
+                    let reward = take_num(&mut parts, key)? as u8;
+                    let reward_id = take_num(&mut parts, key)? as i32;
+                    let speech = take_num(&mut parts, key)? as u8;
+                    sacrifices.push(SacrificeRecipe {
+                        items: slots,
+                        reward,
+                        reward_id,
+                        speech,
+                    });
+                }
                 "heart" => heart_hp = take_num(&mut parts, key)? as i32,
                 "heart_max" => heart_max = take_num(&mut parts, key)? as i32,
                 "waves" => {
@@ -6128,6 +6420,12 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    // Appended in v26; older saves hold no temple offering.
+                    let sacrificing = parts
+                        .next()
+                        .and_then(|value| value.parse::<u8>().ok())
+                        .map(|value| value != 0)
+                        .unwrap_or(false);
                     creatures.push(Creature {
                         id,
                         kind,
@@ -6145,6 +6443,7 @@ impl World {
                         morale,
                         fear,
                         purse,
+                        sacrificing,
                     });
                 }
                 "hero" => {
@@ -6366,6 +6665,8 @@ impl World {
             research_order,
             research_step,
             research_progress,
+            sacrifices,
+            sacrifices_made: 0,
             available_rooms,
             available_creatures,
             available_traps,
@@ -7958,7 +8259,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replace("freedkii-save 25", "freedkii-save 17");
+            .replacen("freedkii-save 26", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -8627,6 +8928,114 @@ mod tests {
         let mut imp = Creature::new(2, CreatureKind::Imp, (4, 3));
         imp.drop_stun();
         assert_eq!(imp.stun, 0);
+    }
+
+    fn sacrifice_recipe(items: [SacrificeItem; 3], reward_id: i32) -> SacrificeRecipe {
+        SacrificeRecipe {
+            items,
+            reward: SACRIFICE_REWARD_CREATURE,
+            reward_id,
+            speech: 0,
+        }
+    }
+
+    #[test]
+    fn the_temple_trades_two_creatures_for_a_recipe_reward() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.set_sacrifices(&[sacrifice_recipe(
+            [
+                SacrificeItem::creature(CreatureKind::Vampire),
+                SacrificeItem::creature(CreatureKind::Vampire),
+                SacrificeItem::default(),
+            ],
+            3,
+        )]);
+        let first = world.spawn_creature(CreatureKind::Vampire, (10, 10));
+        let second = world.spawn_creature(CreatureKind::Vampire, (11, 10));
+        assert_eq!(
+            world.offer_temple_sacrifice(first),
+            SacrificeOutcome::Waiting { offered: 1 }
+        );
+        assert_eq!(
+            world.offer_temple_sacrifice(second),
+            SacrificeOutcome::Granted {
+                creature: CreatureKind::BileDemon
+            }
+        );
+        assert!(!world
+            .creatures
+            .iter()
+            .any(|creature| creature.kind == CreatureKind::Vampire));
+        assert!(world
+            .creatures
+            .iter()
+            .any(|creature| creature.kind == CreatureKind::BileDemon));
+        assert_eq!(world.sacrifices_made, 1);
+        assert_eq!(world.temple_offerings(), 0);
+    }
+
+    #[test]
+    fn a_three_creature_recipe_ignores_the_order() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.set_sacrifices(&[sacrifice_recipe(
+            [
+                SacrificeItem::creature(CreatureKind::BileDemon),
+                SacrificeItem::creature(CreatureKind::DarkElf),
+                SacrificeItem::creature(CreatureKind::Warlock),
+            ],
+            1,
+        )]);
+        for (index, kind) in [
+            CreatureKind::Warlock,
+            CreatureKind::BileDemon,
+            CreatureKind::DarkElf,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = world.spawn_creature(kind, (10 + index as i32, 10));
+            let outcome = world.offer_temple_sacrifice(id);
+            if index < 2 {
+                assert!(matches!(outcome, SacrificeOutcome::Waiting { .. }));
+            } else {
+                assert_eq!(
+                    outcome,
+                    SacrificeOutcome::Granted {
+                        creature: CreatureKind::Imp
+                    }
+                );
+            }
+        }
+        assert_eq!(world.sacrifices_made, 1);
+    }
+
+    #[test]
+    fn a_combination_no_recipe_can_use_keeps_its_creatures() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.set_sacrifices(&[sacrifice_recipe(
+            [
+                SacrificeItem::creature(CreatureKind::Vampire),
+                SacrificeItem::creature(CreatureKind::Vampire),
+                SacrificeItem::default(),
+            ],
+            3,
+        )]);
+        let vampire = world.spawn_creature(CreatureKind::Vampire, (10, 10));
+        let goblin = world.spawn_creature(CreatureKind::Goblin, (11, 10));
+        assert_eq!(
+            world.offer_temple_sacrifice(vampire),
+            SacrificeOutcome::Waiting { offered: 1 }
+        );
+        assert_eq!(
+            world.offer_temple_sacrifice(goblin),
+            SacrificeOutcome::Refused
+        );
+        assert_eq!(world.temple_offerings(), 2);
+        assert!(world.creatures.iter().any(|c| c.id == vampire));
+        assert!(world.creatures.iter().any(|c| c.id == goblin));
     }
 
     #[test]

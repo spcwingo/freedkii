@@ -1175,6 +1175,65 @@ row first, the table is cut back to ten rows and the file is rewritten whole.
 The name written is `Player`, the campaign's own name for the human Keeper in
 `Players.kld`; the original asks for one in the frontend instead.
 
+## Recovered: the temple's sacrifice recipes
+
+`GlobalVariables.kwd` variable id 43 (`SACRIFICES_ID`) ships the Temple's
+sixteen recipes; the Temple itself is room kind 13 in `Rooms.kwd`.
+
+Each table record is `[type1][id1][type2][id2][type3][id3][reward][speech]`
+followed by an `i32` reward value. The executable copies the table into the
+world at `world+0x2e00`, one 31-byte entry per recipe (`world+0x639b` holds the
+count; dump loop `FUN_0050be80`, `FUN_0050b54`), laid out as
+
+```
++00  item[0]   u32 type, u8 id at +04
++05  item[1]   u32 type, u8 id at +09
++0a  item[2]   u32 type, u8 id at +0e
++0f  item count  u8
++13  reward       u8   1 creature, 2 object
++17  reward data  i32  Creatures.kwd / Objects.kwd record
++1b  four spare bytes to +1f
+```
+
+A Temple keeps the victims in three item slots at `room+0x49`, `+0x4e` and
+`+0x53` (the same `(type u32, id u8)` pairs), a FIFO at `room+0x58` (head,
+`0xff` when empty), `+0x59` (tail) and `+0x5a` (length), and effect counters at
+`+0x5b` (mist), `+0x5c` (idle hand) and `+0x5d` (last splash tick); its
+initializer zeroes those, and `FUN_004e6020` gives the creatures in the slots
+job `0x6b` (107).
+
+The shipped sixteen, with `Creatures.kwd`/`Objects.kwd` names:
+
+| ingredients | reward |
+| --- | --- |
+| 2 Vampire | Bile Demon |
+| 2 Troll | Warlock |
+| Black Knight + Warlock + Firefly | Imp |
+| 2 Salamander | Mistress |
+| 2 Dark Elf | Troll |
+| 2 Warlock | Goblin |
+| 2 Rogue | Salamander |
+| 2 Skeleton | Dark Elf |
+| 2 Black Knight | Vampire |
+| 2 Bile Demon | Rogue |
+| Dark Angel + Firefly + Knight | Reveal Map |
+| 3 Monk | Mana Boost |
+| Bile Demon + Dark Elf + Warlock | Receive Imps |
+| 2 Dwarf + Mistress | Make Safe |
+| Dark Elf + Bile Demon + Warlock | Receive Imps |
+| 2 Mistress | Skeleton |
+
+FreeDKII plays the ten recipes whose every ingredient and reward is a Keeper
+creature, matching the waiting creatures as a multiset (the slots are a set;
+the queue only fixes arrival order) on the first two, then the first three. The
+six `Objects.kwd` rewards — Reveal Map, Make Safe, Destroy Walls, Increase
+Gold, Mana Boost, Stun Imps, Receive Imps — stay recorded but never match:
+their effects live in the object records and are not recovered, so a player
+cannot lose creatures to a reward this port cannot pay. The waiting creatures
+are the creatures themselves, flagged `sacrificing`, so lifting one back out of
+the temple is always possible; save format 26 writes both the flag and the
+table.
+
 ## Open questions
 
 1. Meaning of the `0x4C` header word and of entry `group`/`hash`.

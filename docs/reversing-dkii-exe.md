@@ -468,6 +468,17 @@ cleanup path that removes a zero-health thing (where the body would be
 spawned) and the imp delivery code that carries a body into a Graveyard, not
 `Room::Update`.
 
+## The temple's sacrifice table
+
+Variable id 43 (`SACRIFICES_ID`) in `GlobalVariables.kwd` is sixteen recipes.
+The world copies them to `world+0x2e00` in 31-byte entries — three `(u32 type,
+u8 id)` slots at `+00/05/0a`, the count at `+0f`, the reward at `+13` and its
+`i32` data at `+17` — and `world+0x639b` holds the count (`FUN_0050be80`,
+`FUN_0050b54`). A Temple holds three item slots at `room+0x49/0x4e/0x53` and a
+FIFO at `+0x58` (head, `0xff` when empty), `+0x59`, `+0x5a`, with effect
+counters at `+0x5b`–`+0x5d`; `FUN_004e6020` gives the slotted creatures job
+`0x6b`. `PORTING.md` lists the sixteen recipes and which ones FreeDKII plays.
+
 ## Still open
 
 Condition 39's good-creature kind byte is compared with the good creature's
