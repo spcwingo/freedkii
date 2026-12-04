@@ -285,7 +285,8 @@ id is handled if any layer on the walk's chain claims it:
 
 ```text
 conditions                       actions
-FUN_00491c50  (top)              FUN_00491e30  (top: 15, 20, 21)
+FUN_00491c50  (top)              FUN_00491e30  (top: 15, 20, 21, 29, 30,
+                                33, 35, 36, 42, 43)
   default -> FUN_004bdbb0         default -> FUN_004be6b0  (10, 11, 24, 25,
                 default -> FUN_0050c120        26, 27, 28, 31, 34, 37, 38,
                                                42, 50)
@@ -392,6 +393,14 @@ level/global walk calls. `FUN_00491e30`, the top layer, has ten cases on top of
 | 36 | Set Fight Flag | `FUN_00486040(params[0] == 1)` |
 | 42 | Make Objective | six slots; add with `(Level+4, params[0])`, clear when `params[0]` is zero |
 | 43 | Zoom To | `FUN_00503000` message 4 carrying the camera tile and `Level+4` |
+
+Everything the top layer claims is player-, camera- or HUD-facing: the two
+offset creators (15, 20), possession and camera (21, 43), the hunger clock
+(29), the health-flower timer (30), the level rate (33), removing the player
+(35), the fight attribute (36) and the six objective slots (42). None of them
+is a world rule the core is missing: the port has no camera and no other
+players to mark, so it keeps ignoring them and records them in
+`ScriptState::ignored` rather than inventing state nobody reads.
 
 `FUN_00480ce0(mode, 0)` itself stores the mode at `Level + 0x3ba` and asks the
 renderer for the rate at `definition + 0x5b4/0x5b8/0x5bc`, so the level's
