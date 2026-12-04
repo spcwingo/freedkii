@@ -741,3 +741,39 @@ fn the_shipped_high_score_table_reads_as_ten_rows() {
     );
     assert_eq!(freedkii_core::hiscores::encode(&rows), bytes);
 }
+
+#[test]
+fn the_players_room_list_holds_only_its_own_rooms() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    // Level 1 authors one heart room for player 3 and no other room; its
+    // portal is the Neutral Player's until the Keeper claims it.
+    let world = load(&dir, 0)
+        .expect("level 1")
+        .to_world(0, 1, Difficulty::Normal)
+        .expect("level 1 world");
+    let rooms = world.room_list();
+    let kinds: Vec<u8> = rooms.iter().map(|(kind, _)| *kind).collect();
+    assert_eq!(kinds, vec![5], "level 1's heart is its only room");
+    assert_eq!(
+        rooms[0].1.len(),
+        25,
+        "the authored heart room is the 5x5 heart"
+    );
+
+    // Level 3 authors a Treasury for the Good Player (owner 1) and level 8 a
+    // Casino for the Neutral Player (owner 2). Neither is the human's.
+    for (level, kind) in [(2u32, 1u8), (7, 15)] {
+        let world = load(&dir, level)
+            .unwrap_or_else(|e| panic!("level {}: {e}", level + 1))
+            .to_world(level, 1, Difficulty::Normal)
+            .unwrap_or_else(|e| panic!("level {}: {e}", level + 1));
+        assert!(
+            !world.room_list().iter().any(|(record, _)| *record == kind),
+            "level {}'s authored room of kind {kind} belongs to another player",
+            level + 1
+        );
+    }
+}

@@ -143,6 +143,17 @@ the recovered structures belong.
   parity of the room's leftmost free tile — it scans the room's tile chain
   (`room+0x2d`/`room+0x2e`) and keeps the first tile with the smallest x, which
   makes the alternate-tile pattern start at the room's left edge.
+
+  The list is the local player's, and the Portal and the Heart are in it.
+  `FUN_004d8fc0`'s cases for kinds 3 and 5 prove both are room objects, and the
+  shipped scripts test them: level 1's `Portal = 0` holds only while no imp has
+  claimed its portal, levels 2, 3 and 8 ask `Portal >= 1`, and levels 1, 2 and
+  3 ask `Heart = 0`. Every authored room carries a `Players.kld` owner — level
+  3's treasury is the Good Player's (owner 1), level 8's rooms the Neutral
+  Player's (owner 2) — so only tiles owned by the human Keeper, or carrying no
+  owner at all, are this player's rooms. Condition 24 (`Player Room Slabs`,
+  case `0x18`) reports the same list as a tile total: `FUN_004bcf50(kind)` for
+  a `Rooms.kwd` record in `params[1]`, or every room when that byte is zero.
 * **Party conditions 44, 45 and 64.** `FUN_004bdbb0` cases `0x2c`, `0x2d` and
   `0x40` start from the same roster: sixteen 8-byte slots at
   `Level + party*0x82 + 0xc35`, a slot counting when its first byte is nonzero,

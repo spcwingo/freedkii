@@ -3013,21 +3013,53 @@ impl World {
             .count()
     }
 
-    /// Every built room as one entry: its kind and the tiles it covers.
+    /// The room a tile belongs to in the player's room list, as its
+    /// `Rooms.kwd` record.
     ///
     /// The original keeps rooms as objects in the player's room list
-    /// (`Level+0x36`, each linking to the next at `room+8`), so two rooms of
-    /// one kind with rock between them are two rooms, and condition 25 counts
-    /// them one by one. The grid keeps only a room tile per square, so a room
-    /// is recovered here as an orthogonally connected group of tiles of the
-    /// same kind: two rooms that touch merge, exactly as they do in the
-    /// original. Rooms come back in scan order, top row first.
-    pub fn rooms(&self) -> Vec<(RoomKind, Vec<(i32, i32)>)> {
+    /// (`Level+0x36`, each linking to the next at `room+8`), so only the rooms
+    /// this player owns are in it. A tile of another player's room is left
+    /// out: the map authors the Good Player's rooms on owner 1 and the Neutral
+    /// Player's on owner 2, and neither is the human Keeper's. A tile with no
+    /// recorded owner counts as the player's, because the levels FreeDKII
+    /// generates and a save written before owners were stored have no owner
+    /// byte to read.
+    ///
+    /// The Portal and the Dungeon Heart are rooms in the original even though
+    /// the build menu does not offer them: `FUN_004d8fc0` has a case for each
+    /// (kind 3 stores zero furniture, kind 5 the room's tiles) and the shipped
+    /// scripts test both (`Portal = 0` before the player claims one, `Heart =
+    /// 0`). An unclaimed portal is nobody's, so only a claimed one is a room.
+    fn room_index_at(&self, x: i32, y: i32) -> Option<u8> {
+        let owner = self.grid.owner(x, y);
+        if owner != 0 && owner != self.keeper_id() {
+            return None;
+        }
+        match self.grid.get(x, y)? {
+            Tile::ClaimedPortal => Some(3),
+            Tile::Heart => Some(5),
+            tile => tile.room().map(RoomKind::kwd_index),
+        }
+    }
+
+    /// The player's room list: every room the player owns, as its `Rooms.kwd`
+    /// record and the tiles it covers.
+    ///
+    /// The grid keeps only a room tile per square, so a room is recovered here
+    /// as an orthogonally connected group of tiles of the same kind: two rooms
+    /// that touch merge, exactly as they do in the original, and two of one
+    /// kind with rock between them stay two rooms. Rooms come back in scan
+    /// order, top row first.
+    ///
+    /// The Wooden and Stone Bridges (records 8 and 17) are the one room kind
+    /// missing: the loader folds their terrain into floor, so the grid cannot
+    /// tell a bridge room from the path around it.
+    pub fn room_list(&self) -> Vec<(u8, Vec<(i32, i32)>)> {
         let mut seen = std::collections::BTreeSet::new();
         let mut rooms = Vec::new();
         for y in 0..self.grid.height() {
             for x in 0..self.grid.width() {
-                let Some(kind) = self.grid.get(x, y).and_then(Tile::room) else {
+                let Some(kind) = self.room_index_at(x, y) else {
                     continue;
                 };
                 if !seen.insert((x, y)) {
@@ -3042,7 +3074,7 @@ impl World {
                         if seen.contains(&next) {
                             continue;
                         }
-                        if self.grid.get(next.0, next.1).and_then(Tile::room) == Some(kind) {
+                        if self.room_index_at(next.0, next.1) == Some(kind) {
                             seen.insert(next);
                             tiles.push(next);
                         }
@@ -3054,33 +3086,63 @@ impl World {
         rooms
     }
 
+    /// Every built room as one entry: its kind and the tiles it covers.
+    ///
+    /// This is [`World::room_list`] with the Portal and Heart left out, the
+    /// rooms the build menu offers.
+    pub fn rooms(&self) -> Vec<(RoomKind, Vec<(i32, i32)>)> {
+        self.room_list()
+            .into_iter()
+            .filter_map(|(kind, tiles)| {
+                RoomKind::from_kwd_index(u32::from(kind)).map(|room| (room, tiles))
+            })
+            .collect()
+    }
+
     /// A room kind's furniture count: the value the original keeps at
     /// `room+0x64` and condition 68 sums over the player's rooms of the kind.
+    pub fn room_furniture(&self, room: RoomKind) -> u32 {
+        self.furniture_of_kind(room.kwd_index())
+    }
+
+    /// The furniture count condition 68 reports for one `Rooms.kwd` record,
+    /// with zero summing every room in the player's list.
     ///
-    /// `FUN_004d8fc0` recomputes it per room. The Portal reports zero; the
-    /// Prison `0xffff`; the Temple and Combat Pit the number of tiles that
-    /// cannot take furniture, which is zero for a healthy room because
-    /// `FUN_0044cc60` accepts every tile; the Library, Training Room, Workshop
-    /// and Casino one more than their furniture objects; and the Torture
-    /// Chamber, Graveyard and every other kind their tiles (the Guard Room,
-    /// Hatchery, Heart and bridges report `room+0xa4`). Furniture goes on the
-    /// tiles the gate accepts, which for the Workshop and Casino is the half
-    /// whose `(x + y) & 1` matches `room+0x7d`; `FUN_004e43c0` sets that byte
-    /// to the parity of the room's leftmost free tile.
+    /// `FUN_004d8fc0` recomputes `room+0x64` per room. The Portal reports
+    /// zero; the Prison `0xffff`; the Temple and Combat Pit the number of
+    /// tiles that cannot take furniture, which is zero for a healthy room
+    /// because `FUN_0044cc60` accepts every tile; the Library, Training Room,
+    /// Workshop and Casino one more than their furniture objects; and the
+    /// Torture Chamber, Graveyard and every other kind their tiles (the Guard
+    /// Room, Hatchery, Heart and bridges report `room+0xa4`). Furniture goes
+    /// on the tiles the gate accepts, which for the Workshop and Casino is the
+    /// half whose `(x + y) & 1` matches `room+0x7d`; `FUN_004e43c0` sets that
+    /// byte to the parity of the room's leftmost free tile.
     ///
     /// The count is summed over each room of the kind, so two libraries report
     /// two `+ 1`s. The core has no furniture objects and treats every tile as
     /// free, so a tile holding a creature still counts as a spot.
-    pub fn room_furniture(&self, room: RoomKind) -> u32 {
-        self.rooms()
+    pub fn furniture_of_kind(&self, kind: u8) -> u32 {
+        self.room_list()
             .iter()
-            .filter(|(kind, _)| *kind == room)
-            .map(|(_, tiles)| World::furniture_in(room, tiles))
+            .filter(|(record, _)| kind == 0 || *record == kind)
+            .map(|(record, tiles)| World::furniture_in(*record, tiles))
             .sum()
     }
 
     /// The furniture count `FUN_004d8fc0` stores for one room.
-    fn furniture_in(room: RoomKind, tiles: &[(i32, i32)]) -> u32 {
+    fn furniture_in(kind: u8, tiles: &[(i32, i32)]) -> u32 {
+        match kind {
+            3 => 0,
+            5 => tiles.len() as u32,
+            _ => RoomKind::from_kwd_index(u32::from(kind))
+                .map(|room| World::furniture_for(room, tiles))
+                .unwrap_or(0),
+        }
+    }
+
+    /// The furniture count for a room the build menu offers.
+    fn furniture_for(room: RoomKind, tiles: &[(i32, i32)]) -> u32 {
         let count = tiles.len() as u32;
         match room {
             RoomKind::Prison => {

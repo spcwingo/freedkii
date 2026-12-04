@@ -936,24 +936,33 @@ impl World {
             22 => self.script_state.creatures_killed,
             // Player kills creatures (heroes slain).
             23 => self.heroes_slain,
-            // Room slabs, of one room when the id maps.
-            24 => self
-                .grid
-                .tiles()
-                .iter()
-                .filter(|tile| tile.room().is_some())
-                .count() as u32,
+            // Room slabs. `FUN_004bdbb0` case `0x18` counts the player's
+            // room tiles: with a `Rooms.kwd` record in `params[1]` it sums
+            // `room+0xa4` over the rooms of that kind through
+            // `FUN_004bcf50(kind)`, and with a zero it sums every room in the
+            // list. The first tutorial level uses both — `Lair < 15`,
+            // `Hatchery >= 9`, and a zero kind at `<= 10` — so the kind byte
+            // filters, and the count is the player's own rooms.
+            24 => {
+                let kind = node.param_u8(1);
+                self.room_list()
+                    .iter()
+                    .filter(|(record, _)| kind == 0 || *record == kind)
+                    .map(|(_, tiles)| tiles.len() as u32)
+                    .sum()
+            }
             // Rooms built. The original walks the player's room list
-            // (`player+0x36`, each room linking to the next at `room+8`) and
+            // (`Level+0x36`, each room linking to the next at `room+8`) and
             // counts the entries: `FUN_004bcf10(kind)` does exactly that for
             // the `Rooms.kwd` record named by `params[1]`, and a zero there
             // keeps every room. Two rooms of one kind are two rooms, which
-            // the core's per-kind report was not.
+            // the core's per-kind report was not, and the Portal and Heart
+            // are rooms of the list.
             25 => {
                 let kind = node.param_u8(1);
-                self.rooms()
+                self.room_list()
                     .iter()
-                    .filter(|(room, _)| kind == 0 || room.kwd_index() == kind)
+                    .filter(|(record, _)| kind == 0 || *record == kind)
                     .count() as u32
             }
             // Largest room, in tiles. `FUN_004bdbb0` case `0x1a` walks the
@@ -963,9 +972,9 @@ impl World {
             // of every room of a kind.
             26 => {
                 let kind = node.param_u8(1);
-                self.rooms()
+                self.room_list()
                     .iter()
-                    .filter(|(room, _)| kind == 0 || room.kwd_index() == kind)
+                    .filter(|(record, _)| kind == 0 || *record == kind)
                     .map(|(_, tiles)| tiles.len() as u32)
                     .max()
                     .unwrap_or(0)
@@ -1080,46 +1089,17 @@ impl World {
             50 => self.creatures_in(node.param_u8(1)) as u32,
             // Grouping and gem counters: not modelled.
             67 => return false,
-            // The player's room furniture of one kind. The big evaluator
-            // walks the same room list condition 26 reads — the local
-            // player's rooms at `Level+0x36`, each linking to the next at
-            // `room+8` — keeps the rooms whose kind byte at `room+0x18`
-            // matches `params[1]` (zero keeps every room) and sums the
-            // furniture counter at `room+0x64`. Condition 26 reads the same
-            // list's size field at `room+0xa4`, which pins the list and the
-            // filter.
-            //
-            // `room+0x64` is a furniture count. `Room::Update`
-            // (`FUN_004d9550`), the per-tile handler `FUN_004e1dc0` and the
-            // level update `FUN_00500220` all run it through
-            // `FUN_004d8fc0`, whose switch on `room+0x18 - 3` stores: one
-            // more than the furniture objects in the room's own list
-            // (`room+0xe`, type at `thing+0x12b`) for Library, Training
-            // Room, Workshop and Casino; the objects alone for the Torture
-            // Chamber; zero for the Portal; `0xffff` for the Prison; counts
-            // of tiles passing the placement gate `FUN_0044cc60` for the
-            // Graveyard, Temple and Combat Pit; and the room's tiles for
-            // Hatchery, Heart, both bridges, Guard Room and every kind above
-            // Combat Pit. The gate gives each qualifying room tile one
-            // furniture object (alternate tiles in Guard Rooms, Workshops
-            // and Casinos), so tiles stand in for the object count. All five
-            // shipped records compare with one and the two agree there; only
-            // a single-tile Workshop or Casino on the unfurnished parity
-            // would differ. Kinds the core does not build as rooms report
-            // zero.
-            68 => {
-                let kind = node.param_u8(1);
-                if kind == 0 {
-                    RoomKind::ALL
-                        .iter()
-                        .map(|room| self.room_furniture(*room))
-                        .sum()
-                } else {
-                    RoomKind::from_kwd_index(kind as u32)
-                        .map(|room| self.room_furniture(room))
-                        .unwrap_or(0)
-                }
-            }
+            // The player's room furniture of one kind. `FUN_004bdbb0` case
+            // `0x44` walks the same room list condition 26 reads, keeps the
+            // rooms whose kind byte at `room+0x18` matches `params[1]` (zero
+            // keeps every room) and sums the furniture counter at
+            // `room+0x64`, which [`World::furniture_of_kind`] reproduces.
+            // `room+0x64` is `FUN_004d8fc0`'s per-kind measure, so the Portal
+            // contributes zero and the Heart its tiles. All five shipped
+            // records name the Library, Training Room and Workshop and compare
+            // with one; only a single-tile Workshop or Casino on the
+            // unfurnished parity would differ.
+            68 => self.furniture_of_kind(node.param_u8(1)),
             // Party members incapacitated. `FUN_004bdbb0` case `0x40` starts
             // from the party's authored roster (sixteen slots at
             // `Level + party*0x82 + 0xc35`, a slot counting when its first
@@ -1713,7 +1693,8 @@ mod tests {
         );
         assert_eq!(world.rooms().len(), 2, "rock between them makes two rooms");
         // Condition 25 counts rooms, and the kind byte filters by Rooms.kwd.
-        assert!(world.script_holds(&node(1, CONDITION, 25, 0, [3, 0, 0, 0, 2, 0, 0, 0])));
+        // A zero kind keeps every room, the level's heart included.
+        assert!(world.script_holds(&node(1, CONDITION, 25, 0, [3, 0, 0, 0, 3, 0, 0, 0])));
         let library = crate::RoomKind::Library.kwd_index();
         assert!(world.script_holds(&node(2, CONDITION, 25, 0, [3, library, 0, 0, 2, 0, 0, 0])));
         let lair = crate::RoomKind::Lair.kwd_index();
@@ -1732,6 +1713,116 @@ mod tests {
         assert_eq!(world.room_furniture(crate::RoomKind::Library), 10);
         assert!(world.script_holds(&node(6, CONDITION, 68, 0, [3, library, 0, 0, 10, 0, 0, 0])));
         assert!(!world.script_holds(&node(7, CONDITION, 68, 0, [3, library, 0, 0, 5, 0, 0, 0])));
+    }
+
+    #[test]
+    fn the_heart_and_a_claimed_portal_are_rooms() {
+        let mut world = world();
+        let keeper = world.keeper_id();
+        let heart_tiles = world
+            .room_list()
+            .iter()
+            .find(|(record, _)| *record == 5)
+            .map(|(_, tiles)| tiles.len() as u32)
+            .expect("the level's heart is a room");
+        assert!(heart_tiles > 0);
+
+        // Level 1's script asks for no heart room and levels 2, 3 and 8 ask
+        // for a portal room, so both kinds are in the player's list.
+        assert!(world.script_holds(&node(1, CONDITION, 25, 0, [3, 5, 1, 0, 1, 0, 0, 0])));
+        assert!(!world.script_holds(&node(2, CONDITION, 25, 0, [3, 5, 1, 0, 0, 0, 0, 0])));
+        assert!(world.script_holds(&node(
+            3,
+            CONDITION,
+            26,
+            0,
+            [3, 5, 1, 0, heart_tiles as u8, 0, 0, 0]
+        )));
+
+        // A portal is a room only once the player has claimed it.
+        for (x, y) in [(3, 3), (4, 3), (5, 3)] {
+            world.grid.set(x, y, crate::Tile::Portal);
+        }
+        assert!(
+            world.script_holds(&node(4, CONDITION, 25, 0, [3, 3, 1, 0, 0, 0, 0, 0])),
+            "an unclaimed portal is nobody's"
+        );
+        for (x, y) in [(3, 3), (4, 3), (5, 3)] {
+            world.grid.set(x, y, crate::Tile::ClaimedPortal);
+            world.grid.set_owner(x, y, keeper);
+        }
+        assert!(world.script_holds(&node(5, CONDITION, 25, 0, [3, 3, 1, 0, 1, 0, 0, 0])));
+        assert!(world.script_holds(&node(6, CONDITION, 26, 0, [3, 3, 1, 0, 3, 0, 0, 0])));
+        // `FUN_004d8fc0` stores zero furniture for the Portal and the room's
+        // tiles for the Heart.
+        assert!(world.script_holds(&node(7, CONDITION, 68, 0, [3, 3, 1, 0, 0, 0, 0, 0])));
+        assert!(world.script_holds(&node(
+            8,
+            CONDITION,
+            68,
+            0,
+            [3, 5, 1, 0, heart_tiles as u8, 0, 0, 0]
+        )));
+    }
+
+    #[test]
+    fn the_room_list_is_the_players_own() {
+        let mut world = world();
+        let keeper = world.keeper_id();
+        let treasury = crate::RoomKind::Treasury.kwd_index();
+        let count = |comparison: u8, value: u32| {
+            node(
+                1,
+                CONDITION,
+                25,
+                0,
+                [
+                    comparison,
+                    treasury,
+                    1,
+                    0,
+                    value as u8,
+                    (value >> 8) as u8,
+                    0,
+                    0,
+                ],
+            )
+        };
+        world.grid.set(6, 6, crate::Tile::Treasury);
+        assert!(
+            !world.script_holds(&count(3, 0)),
+            "a tile with no recorded owner is the player's"
+        );
+        // The Good Player's authored room is owner 1 and the Neutral Player's
+        // is owner 2: level 3 ships a Good treasury and level 8 a neutral one,
+        // and neither is the human Keeper's.
+        world.grid.set_owner(6, 6, 1);
+        assert!(world.script_holds(&count(3, 0)));
+        world.grid.set_owner(6, 6, 2);
+        assert!(world.script_holds(&count(3, 0)));
+        world.grid.set_owner(6, 6, keeper);
+        assert!(!world.script_holds(&count(3, 0)));
+        assert!(world.script_holds(&count(5, 1)));
+
+        // Condition 24 counts the player's room slabs of the named kind, not
+        // every room tile on the level.
+        world.grid.set(8, 6, crate::Tile::Treasury);
+        world.grid.set_owner(8, 6, keeper);
+        assert!(world.script_holds(&node(2, CONDITION, 24, 0, [3, treasury, 1, 0, 2, 0, 0, 0])));
+        let heart = world
+            .room_list()
+            .iter()
+            .find(|(record, _)| *record == 5)
+            .map(|(_, tiles)| tiles.len() as u32)
+            .unwrap_or(0);
+        let all = heart + 2;
+        assert!(world.script_holds(&node(
+            3,
+            CONDITION,
+            24,
+            0,
+            [3, 0, 1, 0, all as u8, (all >> 8) as u8, 0, 0]
+        )));
     }
 
     #[test]
@@ -2191,6 +2282,14 @@ mod tests {
             )
         };
 
+        // The level's heart is a room too, and its furniture is its tiles.
+        let heart: u32 = world
+            .room_list()
+            .iter()
+            .filter(|(record, _)| *record == 5)
+            .map(|(_, tiles)| tiles.len() as u32)
+            .sum();
+
         // With no room of that kind, "at least one" fails and "fewer than
         // one" holds, which is what level 2 tests before the tutorial room
         // exists.
@@ -2213,18 +2312,27 @@ mod tests {
             "one training shelf is not two"
         );
         assert!(
-            world.script_holds(&furniture(3, 0, 5)),
-            "kind zero sums the rooms, three for the library and two for training"
+            world.script_holds(&furniture(3, 0, 5 + heart)),
+            "kind zero sums the rooms: three for the library, two for training and the heart's tiles"
         );
-        // A portal is a kind the evaluator reports as zero even when the
-        // tile exists, and it is the one kind the core can build that the
-        // original also reports zero for.
+        // A portal is a room only once it is the player's, and the evaluator
+        // stores zero furniture for it.
         world.grid.set(7, 7, crate::Tile::Portal);
-        assert!(world.script_holds(&furniture(3, 3, 0)), "a portal has none");
         assert!(!world.script_holds(&furniture(5, 3, 1)));
+        let keeper = world.keeper_id();
+        world.grid.set(7, 7, crate::Tile::ClaimedPortal);
+        world.grid.set_owner(7, 7, keeper);
         assert!(
-            world.script_holds(&furniture(3, 5, 0)),
-            "a kind the core does not build as a room counts nothing"
+            world.room_list().iter().any(|(record, _)| *record == 3),
+            "the claimed portal is a room"
+        );
+        assert!(
+            world.script_holds(&furniture(3, 3, 0)),
+            "a portal stores no furniture"
+        );
+        assert!(
+            world.script_holds(&furniture(3, 5, heart)),
+            "the heart's furniture is its tiles"
         );
 
         // A workshop furnishes one parity of tiles, anchored at its leftmost

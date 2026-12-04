@@ -666,8 +666,8 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 20 `Player Happy Creatures` | 2 | morale 70 |
 | 22 `Player Creatures Killed` | 32 | modelled |
 | 23 `Player Kills Creatures` | 1 | heroes slain |
-| 24 `Player Room Slabs` | 23 | modelled |
-| 25 `Player Rooms` | 76 | modelled |
+| 24 `Player Room Slabs` | 23 | the player's room tiles of one kind |
+| 25 `Player Rooms` | 76 | the player's rooms, Portal and Heart included |
 | 27 `Player Doors` | 3 | modelled |
 | 28 `Player Traps` | 7 | modelled |
 | 29 `Player Keeper Spell` | 69 | event hook |
@@ -925,21 +925,51 @@ there'll be targets").
 The five shipped records name rooms 6, 7 and 10 — Library, Training Room and
 Workshop — and compare the sum with one, so they only ask whether the room
 exists: `>= 1` in level 2 and level 3, `< 1` before the tutorial room is
-built. The core recovers each room from the grid as an orthogonally connected group
-of tiles of one kind — touching rooms merge, as they do in the original's room
-list — and sums `FUN_004d8fc0`'s value over every room of the kind, so two
-separate libraries report two `+ 1`s. The tile count agrees at that boundary,
-since a built Library or Training Room holds a furniture object on every
-tile. Two gaps remain. A single-tile Workshop or Casino on the unfurnished side of the
-parity stores 0 in the original and 1 here, so level 3's `>= 1` Workshop
-check would wait one more tile there. And values above one part company: the
-four object kinds carry the extra `+1`, Workshop and Casino furnish only
-every other tile, the Prison reports `0xffff`, the Graveyard counts the tiles
-the gate still reports as free (the opposite of the Temple's), and the
-Temple, Combat Pit and Graveyard report tile subsets. The core also does not
-build the Heart, bridges or hero gates as rooms, so it reports 0 for their
-kinds where the original would report their tiles. No shipped record reads
-any of those.
+built.
+
+The core recovers the player's room list from the grid: each room is an
+orthogonally connected group of tiles of one kind, so touching rooms merge and
+two rooms of one kind with rock between them stay two, and it sums
+`FUN_004d8fc0`'s value over every room of the kind, so two separate libraries
+report two `+ 1`s. The tile count agrees at that boundary, since a built
+Library or Training Room holds a furniture object on every tile.
+
+A tile joins the list only when it is the human Keeper's (`owner ==
+keeper_id`) or carries no owner byte at all — the levels FreeDKII generates
+and a save written before owners were stored have none. The maps author the
+other players' rooms: level 3 ships a Good Player treasury (owner 1) and
+level 8 a Neutral Player casino (owner 2), and the scripts gate on
+`Treasury = 0` and `Casino = 0` through condition 25, so counting every room
+tile would satisfy the tutorial before the player built anything. The
+Neutral Player is a real `Players.kld` row (`level1Players.kld` names it), so
+a room on the editor's neutral slot keeps owner 2 in the grid; neutral path
+and wall tiles still report no owner, the reading the action point conditions
+were verified against.
+
+The Portal and the Dungeon Heart are rooms of the list too, though the build
+menu offers neither: `FUN_004d8fc0` has a case for both, and shipped scripts
+test them — `Portal = 0` in level 1 holds only until the Keeper's imp claims
+the portal, levels 2, 3 and 8 ask `Portal >= 1`, and levels 1, 2 and 3 ask
+`Heart = 0`. A claimed portal is the player's room and an unclaimed one is
+nobody's; a map's heart is a 5x5 room thing, so it reports 25 tiles, the value
+`room+0xa4` holds.
+
+Condition 24 (`Player Room Slabs`) is the same list counted as tiles: case
+`0x18` sums `room+0xa4` over the rooms whose kind byte matches `params[1]`
+through `FUN_004bcf50(kind)`, or over every room when the byte is zero. Level
+1's script uses both forms — `Lair < 15`, `Hatchery >= 9` and a zero kind at
+`<= 10`.
+
+Three gaps remain. A single-tile Workshop or Casino on the unfurnished side of
+the parity stores 0 in the original and 1 here, so level 3's `>= 1` Workshop
+check would wait one more tile there. Values above one part company: the four
+object kinds carry the extra `+1`, Workshop and Casino furnish only every
+other tile, the Prison reports `0xffff`, the Graveyard counts the tiles the
+gate still reports as free (the opposite of the Temple's), and the Temple,
+Combat Pit and Graveyard report tile subsets. And the Wooden and Stone Bridges
+(records 8 and 17) are not rooms the core can see: the loader folds their
+terrain into floor, so the grid cannot tell a bridge room from the path around
+it. No shipped record reads a bridge room.
 
 ## Recovered: flashing an area for the player
 

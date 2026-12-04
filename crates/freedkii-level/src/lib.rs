@@ -614,17 +614,25 @@ fn trap_kind(index: u8) -> Option<TrapKind> {
 
 /// The player a `.kld` tile records as its owner, or 0 when it records none.
 ///
-/// Byte 1 of a tile is its owner. Every shipped map writes 2 on terrain no
-/// player owns — the editor's neutral slot — so that value means no owner
-/// here. Only terrain that can be a claimed slab carries an owner: rock,
-/// earth, water, seams, fog and the gate variants do not.
+/// Byte 1 of a tile is its owner, a `Players.kld` id: 1 is the Good Player,
+/// 2 the Neutral Player and 3 the human Keeper. Only terrain that can be a
+/// claimed slab carries one; rock, earth, water, seams, fog and the gate
+/// variants do not.
+///
+/// The editor writes the neutral slot on every slab it leaves to nobody, and
+/// the Neutral Player is a real `Players.kld` row (`level1Players.kld` names
+/// it). A room keeps that id: the core's room list leaves the Neutral Player's
+/// rooms out, and the neutral rooms level 7 and level 8 author would otherwise
+/// count as the human Keeper's. Path and wall tiles still report no owner, the
+/// reading the action point conditions were verified against.
 fn slab_owner(tile: LevelTile) -> u8 {
     let owner = tile.flags;
-    if owner == 0 || owner == 2 {
+    if owner == 0 {
         return 0;
     }
     match tile.terrain {
-        8..=26 | 32 | 36 => owner,
+        10..=25 => owner,
+        8 | 9 | 26 | 32 | 36 if owner != 2 => owner,
         _ => 0,
     }
 }
@@ -1264,6 +1272,24 @@ mod tests {
         assert_eq!(grid.owner(1, 0), 3);
         assert_eq!(grid.owner(2, 0), 0);
         assert_eq!(grid.owner(3, 0), 1);
+    }
+
+    #[test]
+    fn a_neutral_room_keeps_the_neutral_players_id() {
+        // A Lair on the editor's neutral slot, then a claimed path on it.
+        let mut bytes = build(2, 1, 9);
+        let tiles = &mut bytes[HEADER_SIZE..];
+        tiles[0] = 11;
+        tiles[1] = 2;
+        tiles[4] = 8;
+        tiles[5] = 2;
+        let grid = LevelMap::parse(&bytes).unwrap().to_grid();
+        assert_eq!(
+            grid.owner(0, 0),
+            2,
+            "a room on the neutral slot belongs to the Neutral Player"
+        );
+        assert_eq!(grid.owner(1, 0), 0, "neutral path still reports no owner");
     }
 
     #[test]
