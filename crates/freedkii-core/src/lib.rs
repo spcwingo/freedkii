@@ -163,9 +163,11 @@ impl LevelCurves {
     /// Apply one `GlobalVariables.kwd`/`Variables.kld` creature-stat row.
     ///
     /// Returns false for a stat this port does not read (the grid has 32 rows;
-    /// only health, damage and experience matter) or a level outside 1..=10.
+    /// only health, damage and experience matter) or a level the readers never
+    /// consult: every reader special-cases level 1 to the definition's own
+    /// value, so its cells are inert and the shipped table starts at level 2.
     pub fn set(&mut self, stat: i32, level: i32, value: i32) -> bool {
-        if !(1..=MAX_LEVEL as i32).contains(&level) {
+        if !(2..=MAX_LEVEL as i32).contains(&level) {
             return false;
         }
         let slot = level as usize;

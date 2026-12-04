@@ -1515,8 +1515,10 @@ table.
 7. Whether the original used Miles Sound System for `.sdt` playback; the
    install ships `SFMAN32.DLL`, `QMIXER.DLL` and `dplayerx.dll`.
 8. How much experience the original grants, and when. Settled for the training
-   path: the threshold is 3000 per level (`Creatures.kwd` row word `0x0F00`
-   through the copier `FUN_0048a150`), and the per-tick grant is **8**, because
+   path: the base threshold is 3000 (`Creatures.kwd` row word `0x0F00`
+   through the copier `FUN_0048a150`), multiplied by the level's row-13
+   percentage (130 % at level 2 up to 1000 % at level 10, see question 9), and
+   the per-tick grant is **8**, because
    `GlobalVariables.kwd` variable 179 is 8 and that variable's setter
    (`0x511147`) stores into `0x6dd9e6`, the word `0x48eb10` passes to the
    experience function. The penalty variable, 132, is 0, so the removal path
