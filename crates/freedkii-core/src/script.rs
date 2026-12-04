@@ -1674,9 +1674,9 @@ impl World {
             // percentage (`settings + 0xe1`) and damage percentage (`+0x129`)
             // are initialised to 100 and only trigger action 65 writes the
             // grid, which no shipped map uses.
-            let max_hp =
-                (member.kind.base_hp() * self.difficulty.hero_hp_percent() / 100).max(1);
-            let damage = (member.kind.damage() * self.difficulty.hero_damage_percent() / 100).max(1);
+            let max_hp = (member.kind.base_hp() * self.difficulty.hero_hp_percent() / 100).max(1);
+            let damage =
+                (member.kind.damage() * self.difficulty.hero_damage_percent() / 100).max(1);
             let hp = (max_hp * member.health_percent.min(100) as i32 / 100).clamp(1, max_hp);
             self.heroes.push(Hero {
                 id,

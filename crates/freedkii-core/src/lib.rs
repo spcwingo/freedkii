@@ -3042,8 +3042,7 @@ impl World {
             // tables (`settings + 0xe1` and `+0x129`) are initialised to 100
             // and their only writer is trigger action 65, unused by shipped
             // maps.
-            let max_hp =
-                (placed.kind.base_hp() * difficulty.hero_hp_percent() / 100).max(1);
+            let max_hp = (placed.kind.base_hp() * difficulty.hero_hp_percent() / 100).max(1);
             let damage = (placed.kind.damage() * difficulty.hero_damage_percent() / 100).max(1);
             let hp = (max_hp * placed.health_percent.min(100) as i32 / 100).clamp(1, max_hp);
             world.heroes.push(Hero {
