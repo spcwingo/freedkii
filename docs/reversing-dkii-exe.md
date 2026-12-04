@@ -1010,6 +1010,17 @@ ride along: `+0x3ae` grows by whatever `FUN_00483840` returns, a thing of type
 when `+0x3e5 & 0x8000` is set and the level has reached
 `DAT_006dd9fc._2_1_`, `FUN_00471c10(1, 0)` fires.
 
+The `+0x3ae` gain is shipped data and it is zero. `FUN_00483840` is a one-line
+reader, `out = this[+0x797]`, and the caller passes the **definition** pointer
+(`0x48376e` loads `ecx` from `creature+0x36f` before the call), so the amount is
+`def+0x797`. The copier `FUN_0048a150` fills that from settings block `+0x10e2`
+(`0x48bf9a`), and the row filler takes the block word from `Creatures.kwd` row
+offset **`0x0cf2`** (`0x55f865`: `mov eax,[ebx+0xcf2]` then
+`mov [ebp+0x10e2],eax`). All 44 shipped rows carry 0 there, so levelling gives
+no WorkModifier in the campaign, for any creature - the port is right to model
+no such field yet, and the level-up's event and effect are the only side effects
+left for it to grow into.
+
 The level-**down** helper `0x4834b0` looks identical but is not: it reads the
 old maximum, computes the same ratio, decrements `+0x402`, and then computes
 the second maximum from the byte it incremented straight back — that is, from

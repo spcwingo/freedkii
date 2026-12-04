@@ -1509,7 +1509,10 @@ table.
    `GlobalVariables.kwd` variable 179 is 8 and that variable's setter
    (`0x511147`) stores into `0x6dd9e6`, the word `0x48eb10` passes to the
    experience function. The penalty variable, 132, is 0, so the removal path
-   never subtracts. Damaging and killing add nothing, which contradicts the
+   never subtracts. The level-up's WorkModifier gain is shipped data too and it
+   is zero: `FUN_00483840` reads `def+0x797`, which the copier fills from
+   settings `+0x10e2` and the row filler from `Creatures.kwd` row `0x0cf2`, and
+   all 44 rows carry 0 there. Damaging and killing add nothing, which contradicts the
    port's own damage- and kill-based grants; those remain the port's own until a
    source is found. The cadence is no longer a mystery, but it is still not a
    timer: all nine granters are entries **1, 2, 4, 5, 7, 8, 10, 11 and 12** of the
