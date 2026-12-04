@@ -342,8 +342,9 @@ pub struct ScriptState {
     pub time_limit: Option<u32>,
     /// The script's three per-level toggles, the byte the original keeps at
     /// `Level + 0x6321`: bit 0 the creature moods, bit 1 the system messages
-    /// and bit 2 the timer speech. Each is set from an action's first
-    /// parameter being exactly one.
+    /// and bit 2 the timer speech. The level constructor sets all three
+    /// (`or cl,7` then the store, 0x4fe7cf), and each action sets its bit from
+    /// the action's first parameter being exactly one.
     pub toggles: u8,
     /// Actions the interpreter saw but does not model.
     pub ignored: Vec<u8>,
@@ -378,7 +379,7 @@ impl Default for ScriptState {
             transition_ended: true,
             music_level: 0,
             time_limit: None,
-            toggles: 0b10,
+            toggles: 0b111,
             ignored: Vec::new(),
         }
     }
@@ -2261,9 +2262,9 @@ mod tests {
     #[test]
     fn the_three_level_toggles_are_bits_of_one_byte() {
         let mut world = world();
-        assert!(!world.script_state.creature_moods());
+        assert!(world.script_state.creature_moods());
         assert!(world.script_state.messages_enabled());
-        assert!(!world.script_state.timer_speech());
+        assert!(world.script_state.timer_speech());
 
         let mut script = Script::new();
         let action = |id: u16, kind: u8, next: u16, params: [u8; 8]| ScriptNode {
@@ -2276,7 +2277,7 @@ mod tests {
             params,
         };
         script.add(node(1, CONDITION, 34, 2, [5, 0, 0, 0, 0, 0, 0, 0]));
-        // Moods and timer speech on, system messages off: the original
+        // Moods and timer speech stay on, system messages off: the original
         // compares each parameter with one, so two clears the bit.
         script.add(action(2, 44, 3, [1, 0, 0, 0, 0, 0, 0, 0]));
         script.add(action(3, 51, 4, [1, 0, 0, 0, 0, 0, 0, 0]));

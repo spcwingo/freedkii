@@ -826,7 +826,9 @@ contiguous same-kind tiles).
 `Set Creature Moods`, the system-message toggle and `Set Timer Speech` are not
 their own state: they are three bits of one level byte at `Level + 0x6321`, and
 `FUN_0050c980` cases 0x2c, 0x2d and 0x33 each write `(params[0] == 1) << bit`
-for bits 0, 1 and 2. The core keeps that byte in `ScriptState::toggles` and
+for bits 0, 1 and 2, and the level constructor starts it at 7 (`or cl,7`
+before the store at 0x4fe7cf), so all three are on until a script clears one.
+The core keeps that byte in `ScriptState::toggles` and
 reads it through `creature_moods()`, `messages_enabled()` and
 `timer_speech()`; a first parameter other than one clears its bit, which the
 earlier `!= 0` test had wrong.

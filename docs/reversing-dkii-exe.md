@@ -328,8 +328,10 @@ Three of the base cases settle shipped behaviour:
 * **Types 44, 45 and 51** (`Set Creature Moods`, the system-message toggle and
   `Set Timer Speech`) are three bits of one level byte at `+0x6321`: cases
   0x2c, 0x2d and 0x33 each write `(params[0] == 1) << bit` for bits 0, 1 and 2,
-  so a first parameter other than one clears its bit. The core keeps the same
-  byte in `ScriptState::toggles`.
+  so a first parameter other than one clears its bit. The level constructor
+  starts the byte at 7 (`mov cl,[esi+0x6321]; or cl,7; mov [esi+0x6321],cl`
+  at 0x4fe7cf), so all three toggles are on by default. The core keeps the
+  same byte in `ScriptState::toggles`.
 * **Type 1** (`Create Creature`) is the case at 0x50c9c0: the record is
   `[Creatures.kwd id][player][level][flags][x u16][y u16]`. It looks the
   player's record up at `Level + (params[1] - 1) * 0x1029` and passes that
