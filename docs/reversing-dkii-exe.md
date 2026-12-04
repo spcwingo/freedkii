@@ -813,6 +813,57 @@ still unlocated: that is the next probe, and the map above is what it needs —
 a read of `+0x134` or `+0x136` on a shot definition that reaches a health
 subtraction, and a comparison of the amount it passes with the values above.
 
+## Partly recovered: a shot at runtime, and the one health entry point
+
+A flying shot is not a heap object like a creature: every shot lives in a fixed
+pool, the array at `world+0x1624` with its length at `+0x1628` and the filled
+count at `+0x162c`, and each slot is **0x76 bytes**. The spawner at `0x5151f0`
+searches backwards from the last used slot for one whose byte `+0x58` (the shot
+id, copied from definition `+0x146`) is below the incoming shot's, copies the
+old slot's 0x76 bytes over, and calls `FUN_004a3dc0(definition, resources)` to
+fill it. That constructor also sums the definition's first 0x177 bytes into the
+slot's `+0x33` — the same "checksum" the definition copiers use as a change
+token.
+
+The slot's field map, from that constructor:
+
+| definition | slot | definition | slot |
+| --- | --- | --- | --- |
+| `+0x114` | `+0x4d` | `+0x13a` | `+0x6f` |
+| `+0x118` | `+0x49` | `+0x13c` | `+0x5e` |
+| `+0x11c` | `+0x4b` | `+0x13e` | `+0x61` |
+| `+0x120` | `+0x37` (dword) | `+0x140` | `+0x64` |
+| `+0x124` | `+0x3b` (dword) | `+0x142` | `+0x67` |
+| `+0x12c` | `+0x4f` | `+0x144` | `+0x47` |
+| `+0x130` | `+0x43` (dword) | `+0x146` | `+0x58` (byte) |
+| `+0x134` | `+0x6d` | `+0x147` | `+0x5d` (byte) |
+| `+0x136` | `+0x59` | `+0x148` | `+0x71` (byte) |
+| `+0x138` | `+0x5b` | `+0x149`..`+0x14d` | `+0x60`..`+0x6b` (bytes) |
+| | | `+0x150` | `+0x51` (byte) |
+| | | `+0x151` | `+0x72` (resolved id) |
+
+`+0x151` is the effect's name; the constructor resolves it through the
+resource table (`(**(code **)(*resources + 0x40))(name, ...)`) and stores the
+resulting id at `+0x72`, which is the handle the rest of the shot code compares.
+
+`FUN_004a1c60(record, facing)` then builds the thing from a slot: the thing's
+health at `+0x40` is the slot's `+0x47` (record `+0xbc` of `Shots.kwd`, so a
+shot has 1 to 128 there and the Fireball 60), `+0x4f`/`+0x50` take the slot's
+`+0x37`/`+0x3b`, and `+0x11d` the slot's `+0x4d`. Every hit, heal and trap in
+the game funnels through one function: `FUN_004a98b0(amount, tile, flags)`,
+which does `thing->health += amount` with a level-scaled cap on positive
+amounts, refuses work on busy, unconscious or immune things, and treats a
+negative amount as damage. It has 72 call sites.
+
+What is still missing is the site that turns a shot into that negative amount.
+Outside the shot copier nothing reads the shot thing's `+0x6d` or `+0x59`, so
+the impact code must read the definition again rather than the thing. The
+reads of `+0x134`/`+0x136` are not a safe shortlist on their own: those
+offsets are shot-only, and other 16-KByte classes keep different data there —
+`0x50adb9` looks up a *thing* with `+0x134` as an index into the tile table
+`0x6d95c8`, so any candidate has to be confirmed by its own class before the
+amount it passes is read as damage.
+
 ## Verified: `Create Creature`'s fourth parameter is a flag byte
 
 Action 1's handler (`0x50c980`, case 1) unpacks `*param_1` as
