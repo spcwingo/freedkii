@@ -1504,9 +1504,19 @@ table.
    `DAT_006dd9e4._2_2_` per tick granted by `0x48eb10`, and the only other
    caller of the experience function passes a negative `-DAT_006dd98c` as a
    penalty. Damaging and killing add nothing, which contradicts the port's own
-   damage- and kill-based grants. `GlobalVariables.kwd` is the likely table —
-   it is not a fixed-stride file, so it needs a format of its own before those
-   values can be read and the port's grants replaced.
+   damage- and kill-based grants. Neither value is in `GlobalVariables.kwd`: the
+   globals are written by one-instruction action stubs (`0x511147` for the grant,
+   `0x510f43` for the penalty), so a level's script chooses them and they default
+   to zero. Recovering those two action ids is what would let the port replace
+   its own grant amounts.
+9. Whether the per-level tables carry a real curve. Health reads
+   `word[DAT_006cf048 + 0xe1 + level*2]` and experience
+   `word[DAT_006cf048 + 0x1b9 + level*2]` out of the same 0x6dd5d8 block, which
+   `0x4fe54f` initialises to 100 everywhere; no writer of a real curve was
+   found, but every creature would then have the same maximum hit points at
+   level 10 as at level 1. FreeDKII currently grows health 12.5 % per level and
+   holds experience flat, which cannot both follow the original's table. One
+   runtime read of the block settles both curves at once.
 
 ## Milestones
 

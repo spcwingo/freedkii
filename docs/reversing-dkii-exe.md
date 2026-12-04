@@ -1050,9 +1050,13 @@ settings block into the definition one field at a time, each behind its own
 filler at `0x55f1xx..0x55f4xx` fills that block straight from the `Creatures.kwd`
 row - `0x0F00` to `0x12f0`, `0x0F04` to `0x12f4`, `0x0F06` to `0x12f6`, `0x0F08`
 to `0x12f8`, `0x0F0C` to `0x12fc`, `0x0F1C` to `0x130c` - so the threshold is the
-row word at `0x0F00`. All 44 shipped rows carry **3000** there, and with the
-level table at block `+0x1b9` holding 100, the threshold is 3000 at every level
-for every creature. An earlier reading of this document tied definition fields
+row word at `0x0F00`. All 44 shipped rows carry **3000** there, and the level
+multiplier at `+0x1b9` - in the same `0x6dd5d8` block as health's `+0xe1`,
+initialised to 100 by `0x4fe54f`, with no writer of a real curve found - leaves
+the threshold at 3000 for every level of every creature. That is an evidence
+boundary, not a proof: health and experience read the same kind of table out of
+the same block, so a real curve would move both, and FreeDKII grows health
+12.5 % per level while holding experience flat. An earlier reading of this document tied definition fields
 to the row with a fixed 0x87A shift; that shift happens to hold for health and
 damage, but the copier re-orders the row, so the shift is retracted - the word it
 predicted for `+0x6b5` (`0x0F2F`) is a rate, as are `0x0F5D` and `0x1011`.
@@ -1072,11 +1076,19 @@ the counter. Its two callers are:
   `DAT_006dd9e4._2_2_` while `FUN_0044c860()` is nonzero and has an Imp-only
   branch that also touches `+0x3b2` WorkEnhancement.
 
-Both amounts live in the runtime settings block, which sits as zeros in `.data`
-and is filled when the game starts (`GlobalVariables.kwd` is still unparsed by
-FreeDKII), so the port keeps its own grant amounts on damage and per kill. The
-threshold now matches the shipped 3000; the grants do not, which is why the port
-still trains far slower than it fights.
+Neither amount is a shipped constant. `0x6dd9e6` is written at `0x511147` by a
+one-instruction action stub (`mov ds:0x6dd9e6,ax; mov eax,1; ret 4`), and
+`0x6dd98c` by the identical stub at `0x510f43` — part of the run of handlers at
+`0x5110xx..0x5115xx` that each store their action argument into a `0x6dd9xx`
+global. So both the experience-per-tick grant and the experience penalty are
+chosen by a level's script, and the globals sit at zero until one sets them; the
+handlers are reached through the action descriptor table, so recovering the ids
+is the next step rather than a lookup in `GlobalVariables.kwd` (which FreeDKII
+does parse — that table holds the ids the port already reads, such as
+`MINIMUM_IMP_THRESHOLD`, but not these two). Until the action ids are known the
+port keeps its own grant amounts on damage and per kill; the threshold now
+matches the shipped 3000, the grants do not, which is why the port still trains
+far slower than it fights.
 
 A keeper spell names its shot in `KeeperSpells.kwd`. The table has thirteen
 records of 406 bytes, and the byte at `+0xF0` is the only column that lines up

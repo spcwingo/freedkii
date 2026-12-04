@@ -98,11 +98,14 @@ pub const MAX_LEVEL: u32 = 10;
 /// Every one of the 44 shipped `Creatures.kwd` rows carries 3000 at `0x0F00`,
 /// the settings filler copies it to `0x12f0` (`0x55f45b`) and the copier
 /// `FUN_0048a150` lands it in the definition's `+0x6b5` (`0x48b593`), which is
-/// the threshold `0x4501b0` compares against. The level table at block
-/// `+0x1b9` is 100 at every level, so the threshold never varies: 3000 per
-/// level, for every creature, at every level. FreeDKII's own experience
-/// *grants* are still placeholders (the original's come from the runtime
-/// settings block), so see `docs/reversing-dkii-exe.md` before changing them.
+/// the threshold `0x4501b0` compares against. The per-level multiplier at
+/// `+0x1b9` lives in the same 0x6dd5d8 block as health's `+0xe1` and is
+/// initialised to 100 by `0x4fe54f`; no writer of a real curve was found, so
+/// 3000 per level is the evidenced value — and if that table does carry a
+/// curve, the experience threshold and the health cap move together. FreeDKII's
+/// own experience *grants* are still placeholders (the original's are the
+/// script-set globals `0x6dd9e6` and `0x6dd98c`), so see
+/// `docs/reversing-dkii-exe.md` before changing them.
 pub const XP_PER_LEVEL: u32 = 3000;
 /// Imps the free-imp rule keeps in the dungeon, from the shipped `MINIMUM_IMP_THRESHOLD`.
 pub const MINIMUM_IMPS: u32 = 4;
