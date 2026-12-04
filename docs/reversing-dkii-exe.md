@@ -643,8 +643,9 @@ through each creature's `+8`, and the filter is `+0x3e9 & 0x100` (in the
 dungeon). The loop reaches the target with the two helpers beside this
 section: `0x483630` steps the level up and returns at once from level 10, its
 ceiling (called nine times when the creature sits at level 1, so the decrement
-path below can always converge), and `0x4834b0` steps it down while rescaling
-health.
+path below can always converge), and `0x4834b0` steps it down, leaving health
+alone — its ratio is recomputed against the old maximum, so the scaling cancels
+(the level-change section below works the arithmetic out).
 
 One contradiction stays open: the queue builds `0x82` for object type 130, and
 `Objects.kwd` row 130 is `3D Front End Gem Holder`, a menu prop that has no
@@ -991,17 +992,36 @@ then fills 100s across `+0xd3` to `+0x313`, so every level starts at 100% and
 any growth has to come from something that rewrites an entry afterwards. The
 port's `+12.5%` per level is a stand-in, not a recovery.
 
-Health is also recomputed when the level changes. The function at `0x4834b0`
-takes the old maximum the same way (level 1 → `def+0x692`, anything else the
-`+0xe1` lookup), shifts it and the creature's current health (`+0x40`) up by
-twelve bits, and divides: `FUN_0043ab00` is `out = (this << 12) / divisor` in
-fixed point. It writes the level byte at `+0x402` twice around that — one
-temporarily decremented as the old maximum is read, then the new level as the
-second maximum is read — and lands the result back on the creature. FreeDKII's
-level-up only changes `max_hp()`; it leaves `hp` untouched, so a levelled
-creature's health fraction falls where the original keeps it. That ratio is
-the next piece to port, once the divide's rounding and the trigger list are
-read.
+Health is also recomputed when the level changes, and the two directions are
+not symmetric. The helpers are a pair of fixed-point primitives: `0x43ab00`
+is `out = (this << 12) / divisor` (a 64-bit `SHLD`/`SHL` pair feeding `IDIV`,
+truncating), and `0x42f650` is `out = (a * b) >> 12`.
+
+The level-**up** helper `0x483630` uses them the way the fraction rule wants.
+It gives up at once when the level byte is 10; otherwise it takes the maximum
+at the current level (level 1 → `def+0x692`, anything else the `+0xe1` lookup),
+shifts it by twelve, does the same to health (`+0x40`), and divides to get
+`ratio = floor(health * 4096 / max(L))`. It then increments `+0x402` and reads
+the maximum at the **new** level, so `hp' = (ratio * max(L+1)) >> 12`, applied
+as a positive delta through the health entrance `0x4a98b0`. Three side effects
+ride along: `+0x3ae` grows by whatever `FUN_00483840` returns, a thing of type
+`0x349` built from `def+0x6e3` is spawned at the creature's position through
+`DAT_0074b100`'s `+0x20` with an effect call (`0x153`) at the same spot, and
+when `+0x3e5 & 0x8000` is set and the level has reached
+`DAT_006dd9fc._2_1_`, `FUN_00471c10(1, 0)` fires.
+
+The level-**down** helper `0x4834b0` looks identical but is not: it reads the
+old maximum, computes the same ratio, decrements `+0x402`, and then computes
+the second maximum from the byte it incremented straight back — that is, from
+the **old** level again. The two maxima therefore cancel and the delta it
+passes to `0x4a98b0` is zero or a rounding loss of at most one point. So a
+demotion in the original never shrinks a creature's health; it leaves it where
+it was, above the new maximum, and clears `+0x3fe`. FreeDKII now scales health
+on the way up (`Creature::add_xp`) and has no demotion path to disagree about.
+
+Both helpers also bail out when the creature's virtual `+0x28` returns nonzero,
+which is the same "is it leaving the dungeon" test the impact code makes before
+touching health.
 
 A keeper spell names its shot in `KeeperSpells.kwd`. The table has thirteen
 records of 406 bytes, and the byte at `+0xF0` is the only column that lines up
