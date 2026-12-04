@@ -625,6 +625,23 @@ that path is followed the names in `Objects.kwd` are the only evidence of what
 each effect does, and the port keeps the objects inert rather than inventing
 the effects.
 
+The drain side is now partly found. `FUN_00493430` reads the same byte,
+`thing+0x12b`, and dispatches an effect thing's own behaviour on it, which is
+where the queued constants land: `0x0a` sets a facing and plays a sound,
+`0x4a` ('J') writes a position and rotation into `+0x149`/`+0x14d`, and
+`0x82` — one of the three constants the queue can carry — **walks the
+player's creature list and drives each owned creature's level**. The list head
+is `DAT_006d95c8[*(u16 *)(DAT_006cfee0 + 2)]`, the chain runs through each
+creature's `+8`, and the filter is `+0x3e9 & 0x100` (in the dungeon). The
+target level is `(byte at thing+0x149 + 9) % 10 + 1`, and the loop reaches it
+with the two helpers this section's neighbours describe: `0x483630` steps the
+level up and returns at once from level 10, its ceiling (called nine times when
+the creature sits at level 1, so the decrement path below can always converge),
+and `0x4834b0` steps it down while rescaling health.
+Which `Objects.kwd` row the effect at `0x82` belongs to is the next question:
+the queue builds it for id 130, not for `Increase Level` (116), whose constant
+is `0x7c`.
+
 ## Recovered: the keeper spell definition map
 
 The Keeper Spells registration (`push $0x196`, same `FUN_005a8dc0` block) is
