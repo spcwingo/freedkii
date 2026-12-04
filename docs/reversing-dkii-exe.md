@@ -287,7 +287,8 @@ id is handled if any layer on the walk's chain claims it:
 conditions                       actions
 FUN_00491c50  (top)              FUN_00491e30  (top: 15, 20, 21)
   default -> FUN_004bdbb0         default -> FUN_004be6b0  (10, 11, 24, 25,
-                default -> FUN_0050c120        26, 37, 38, 42, 50)
+                default -> FUN_0050c120        26, 27, 28, 31, 34, 37, 38,
+                                               42, 50)
                                                 default -> FUN_0050c980  (base)
 ```
 
@@ -321,10 +322,11 @@ false default. They are raised (state bit set, id queued) by the tagging code
 rather than polled, and that site is still unfound.
 
 **Actions.** The base performer `FUN_0050c980` (byte table 0x50d76c) covers
-types 1..51; its cases are 14, 16, 17, 18, 22, 23, 25, 32, 39, 40, 41, 44, 45,
-46, 47, 48, 49 and 51 with 1, 2, 4, 5, 6, 7, 8, 9 and 31 folded by Ghidra, and
-the rest reach 0x50d6d0 and log `Unhandled Trigger Action`. Before that, the
-player performer `FUN_004be6b0` handles:
+types 1..51; its cases are 1, 2, 4, 5, 6, 7, 8, 9, 14, 16, 17, 18, 22, 23, 25,
+32, 39, 40, 41, 44, 45, 46, 47, 48, 49 and 51, and the rest reach 0x50d6d0 and
+log `Unhandled Trigger Action`. Types 3, 10..13, 15, 19..21, 24, 26..31, 33..38,
+42, 43 and 50 have no case there. Before that, the player performer
+`FUN_004be6b0` handles:
 
 | type | action | evidence in `FUN_004be6b0` |
 | --- | --- | --- |
@@ -333,6 +335,10 @@ player performer `FUN_004be6b0` handles:
 | 24 | Play Speech | `FUN_004ba8e0(0x14, player, params[0], 0, params[1] == 0)` |
 | 25 | Display Text String | calls the current-player getter and returns |
 | 26 | Zoom To Action Point | centres the camera on the AP rect at `+0x38..0x3e` |
+| 27 | Rotate Around Action Point | same AP rect; angle is the word at `params[2..3] * 0x800 / 0x168`, duration `params[4..7] * 1000` |
+| 28 | Generate Creature | `FUN_004d1d30(params[0], params[1])`: one creature from the player's type-3 thing, levelled to `params[1]` |
+| 31 | Follow Camera Path | posts message 0x73 with the AP centre and `params[0]`, bit 31 set when `params[2]` is nonzero |
+| 34 | Set Music Level | calls the level vtable at `+0x264` with no parameter read |
 | 37 | Set Portal Status | sets or clears bit 0x400 at player `+0x76` |
 | 38 | Set Widescreen Mode | current-player check, then `FUN_00503000` |
 | 42 | Make Objective | fills the first free of six slots with `params[0..1]` |
@@ -434,14 +440,15 @@ Three of the base cases settle shipped behaviour:
   map uses any of the three, so the core keeps recording them as ignored, but
   the names are stale. The default branch is still the
   `Unhandled Trigger Action` log at `0x50d6d0`.
-* **Type 28** (`Generate Creature`) has no case in this switch, so its handler
-  is still unfound. The ten shipped records pin its layout anyway: `params[0]`
-  is a `Creatures.kwd` id (3, 5, 7, 10, 12 and 24 all appear) and `params[1]`
-  a player (1 or 3), the same first two fields as type 1, with no tile and no
-  level. Reading `params[1]` as the species, as the core used to, therefore
-  creates record 1 for every node. The core now reads the species from
-  `params[0]`, skips nodes for other players, and keeps its gate spawn point
-  as a stand-in until the handler is found.
+* **Type 28** (`Generate Creature`) is not a case in this switch because the
+  player performer claims it (see the `FUN_004be6b0` table): case `0x1c` calls
+  `FUN_004d1d30(params[0], params[1])`. That function finds the player's thing
+  of type 3 (walking the thing list hung off `player + 0x36`), spawns one
+  creature from `params[0]`, counts it at `thing + 0x4d`, and raises it with
+  `FUN_00483630` until it reaches `params[1]`. So `params[1]` is an experience
+  level, not a player: the ten shipped records name `Creatures.kwd` 3, 5, 7,
+  10, 12 and 24 with level 1 or 3. The core now reads both fields that way and
+  spawns at its gate stand-in, since the thing walk is not modelled.
 * **Type 22** (`Alter Terrain Type`) is the handler at 0x50d278: it compares the
   terrain byte of the tile at `(params[4..5] - 1, params[6..7] - 1)` with
   `params[0]` and writes that terrain when they differ; `params[1]` is a 1-based

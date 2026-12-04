@@ -1480,24 +1480,24 @@ impl World {
                 }
             }
             28 => {
-                // Generate a creature: `[creature][player]`, the same first
-                // two parameters as action 1. The ten shipped nodes name
-                // records 3, 5, 7, 10, 12 and 24 and player 1 or 3, so the
-                // second byte is the player; reading it as the creature (as
-                // this arm used to) creates record 1 instead of the authored
-                // species. There is no authored tile, so the creature joins
-                // its player at the gate.
+                // Generate a creature: `[Creatures.kwd id][level]`. The
+                // player performer (`DKII.exe` 0x4be6b0 case 0x1c) calls
+                // `FUN_004d1d30(params[0], params[1])`, which spawns one
+                // creature from the player's own generator (a thing of type 3
+                // hanging off the player) and then raises it with
+                // `FUN_00483630` until it reaches the authored level. The ten
+                // shipped nodes name records 3, 5, 7, 10, 12 and 24 and level
+                // 1 or 3, so the second byte is the experience level, not the
+                // player this arm used to read it as.
                 let creature = node.param_u8(0);
-                let player = node.param_u8(1);
-                if player == self.keeper_id() {
-                    if let Some(kind) = self
-                        .script
-                        .as_ref()
-                        .and_then(|script| script.creature_kind(creature))
-                    {
-                        let at = self.gate_at;
-                        self.spawn_creature(kind, at);
-                    }
+                let level = node.param_u8(1).max(1);
+                if let Some(kind) = self
+                    .script
+                    .as_ref()
+                    .and_then(|script| script.creature_kind(creature))
+                {
+                    let at = self.gate_at;
+                    self.spawn_creature_at(kind, at, level);
                 }
             }
             32 => {
@@ -2030,15 +2030,18 @@ mod tests {
         world.install_script(script);
         // The starting imps would satisfy the "no Imp" check below.
         world.creatures.clear();
-        // Generate Creature: [creature][player]. Record 7 is the species and
-        // the second byte is the player, so no Imp may appear.
-        world.script_perform(node(1, ACTION, 28, 0, [7, 1, 0, 0, 0, 0, 0, 0]));
-        assert!(
-            world
-                .creatures
-                .iter()
-                .any(|creature| creature.kind == CreatureKind::Skeleton),
-            "the authored species is created"
+        // Generate Creature: [creature][level]. Record 7 is the species and
+        // the second byte is the experience level, so no Imp may appear.
+        world.script_perform(node(1, ACTION, 28, 0, [7, 3, 0, 0, 0, 0, 0, 0]));
+        let skeleton = world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind == CreatureKind::Skeleton)
+            .expect("the authored species is created");
+        assert_eq!(
+            skeleton.level(),
+            3,
+            "the second parameter levels the new creature"
         );
         assert!(
             !world
@@ -2047,10 +2050,10 @@ mod tests {
                 .any(|creature| creature.kind == CreatureKind::Imp),
             "the player byte is not a creature record"
         );
-        // A node for another player is not the human's to receive.
+        // Each node generates one creature: the level is not a player filter.
         let count = world.creatures.len();
-        world.script_perform(node(2, ACTION, 28, 0, [7, 3, 0, 0, 0, 0, 0, 0]));
-        assert_eq!(world.creatures.len(), count, "another player's creature");
+        world.script_perform(node(2, ACTION, 28, 0, [7, 1, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(world.creatures.len(), count + 1, "one creature per node");
     }
 
     #[test]
