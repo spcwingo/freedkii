@@ -1192,10 +1192,13 @@ for the definition (`manager` vtable `+0x70`). The only code that writes
 rooms carry bit 0 is therefore **not recoverable from `Rooms.kwd` as shipped**,
 and the port must not guess it.
 
-The ten rule tables are also not opened by name. The loader class around
-`0x5370a0` enumerates `*.kwd` (string at `0x6aa81c`) in the table directory and
-only `GlobalVariables.kwd` (`0x6aa840`) is named separately, which is why no
-`Rooms.kwd` path string exists in the image.
+The rule tables are also not opened by name. The loader class around `0x5370a0`
+enumerates `*.kwd` (string at `0x6aa81c`) in the table directory and only
+`GlobalVariables.kwd` (`0x6aa840`) is named separately, which is why no
+`Rooms.kwd` path string exists in the image. That scan is also why the folder's
+**eleven** tables are all rule tables: `EffectElements.kwd` (572 records of 182
+bytes) ships beside `Effects.kwd` and holds the spawned effect kinds that the
+latter composes.
 
 ### The action descriptor table and the property setters
 

@@ -1,9 +1,9 @@
 //! Reader for Dungeon Keeper II's `.kwd` rule tables.
 //!
-//! The shipped game keeps its rules in ten fixed-stride tables under
-//! `Data/editor`: creatures, rooms, keeper spells, creature spells, doors,
-//! shots, traps, objects, terrain and effects. The layout below was recovered
-//! from the shipped files and cross-checked on every table:
+//! The shipped game keeps its rules in eleven fixed-stride tables under
+//! `Data/editor`: terrain, rooms, traps, doors, keeper spells, creature spells,
+//! creatures, objects, effect elements, shots and effects. The layout below was
+//! recovered from the shipped files and cross-checked on every table:
 //!
 //! ```text
 //! 0x00  u32  table id / flags          (varies per table)
@@ -180,9 +180,14 @@ impl<'a> Table<'a> {
     }
 }
 
-/// The tables shipped in `Data/editor`, in the order the game's editor lists
-/// them.
-pub const TABLES: [(&str, &str); 10] = [
+/// The tables shipped in `Data/editor`.
+///
+/// The game does not open them by name: the loader class around `0x5370a0`
+/// scans the directory for `*.kwd` (string `0x6aa81c`), so every fixed-stride
+/// table in the folder is a rule table. Eleven ship, including
+/// `EffectElements.kwd`, whose 572 records of 182 bytes carry the spawned
+/// effect kinds (`Cloud`, `Player Alpha 1`, ...) that `Effects.kwd` composes.
+pub const TABLES: [(&str, &str); 11] = [
     ("Creatures.kwd", "creatures"),
     ("CreatureSpells.kwd", "creature spells"),
     ("Doors.kwd", "doors"),
@@ -192,6 +197,7 @@ pub const TABLES: [(&str, &str); 10] = [
     ("Traps.kwd", "traps"),
     ("Objects.kwd", "objects"),
     ("Terrain.kwd", "terrain"),
+    ("EffectElements.kwd", "effect elements"),
     ("Effects.kwd", "effects"),
 ];
 

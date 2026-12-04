@@ -22,7 +22,7 @@ fn retail_tables_parse_with_known_counts() {
     };
 
     // count, stride, first name — all measured from the shipped tables.
-    let expected: [(&str, u32, u32, &str); 10] = [
+    let expected: [(&str, u32, u32, &str); 11] = [
         ("Creatures.kwd", 44, 5449, "Imp"),
         ("CreatureSpells.kwd", 39, 266, "Warlock Fireball"),
         ("Doors.kwd", 8, 616, "Wooden Door"),
@@ -32,6 +32,7 @@ fn retail_tables_parse_with_known_counts() {
         ("Traps.kwd", 15, 579, "Gas Trap"),
         ("Objects.kwd", 137, 894, "Gold"),
         ("Terrain.kwd", 38, 552, "Impenetrable Rock"),
+        ("EffectElements.kwd", 572, 182, "Cloud"),
         ("Effects.kwd", 363, 246, "Explosion"),
     ];
 

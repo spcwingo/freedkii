@@ -147,8 +147,8 @@ That is the single most important fact for the port's renderer plan.
 
 ## Verified: `.kwd` rule table format
 
-`Data/editor` holds ten fixed-stride tables that the editor and the game both
-read. Format, recovered from the shipped files and checked on all ten:
+`Data/editor` holds eleven fixed-stride tables that the editor and the game both
+read. Format, recovered from the shipped files and checked on all eleven:
 
 ```text
 0x00  u32  table id / flags      (varies per table)
@@ -177,6 +177,7 @@ counts and strides:
 | `Traps.kwd` | 15 | 579 | `Gas Trap` |
 | `Objects.kwd` | 137 | 894 | `Gold` |
 | `Terrain.kwd` | 38 | 552 | `Impenetrable Rock` |
+| `EffectElements.kwd` | 572 | 182 | `Cloud` |
 | `Effects.kwd` | 363 | 246 | `Explosion` |
 
 Cross-checks that make this more than a fit: record strides divide the payload
@@ -186,7 +187,9 @@ the entity the editor lists first; `Creatures.kwd` record 1 is
 `Sight Of Evil`, `Possession`, `Call To Arms`, `Create Imp` — all at exactly
 `56 + index * stride`. `GlobalVariables.kwd` is *not* fixed-stride (its stored
 size disagrees with its length) and `freedkii-kwd` rejects it rather than
-mis-parsing it.
+mis-parsing it. There are eleven tables because the game does not open them by
+name: its loader scans for `*.kwd`, so `EffectElements.kwd` — the 572 spawned
+effect kinds that `Effects.kwd` composes — is a rule table like the rest.
 
 Records are memory images of the editor's C++ objects: pointer fields hold
 stale addresses that mean nothing in the file, so they are never interpreted.
