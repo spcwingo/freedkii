@@ -682,7 +682,7 @@ nobody re-derives it.
 ## Recovered: fear, threat and the dread a creature feels
 
 Three adjacent record fields now carry names, and the code that joins them is
-decoded far enough to state as a whole.
+decoded far enough to describe as a whole.
 
 | record | definition | attribute id | name |
 | --- | --- | --- | --- |
@@ -707,13 +707,13 @@ bytes are not in the file (`0x6cf048` is set to `0x6dd5d8` from code), so the
 percentage curves stay unknown. The fear check reads the table at `+0xf3`, the
 health path `+0xe1`, and the threat broadcast `+0x105`, one `short` per level.
 
-`FUN_0045d8f0` is the broadcast. A creature whose own definition's threat,
-scaled to its level, is divided by the number of occupied slots in its
-neighbour ring (`creature+0x4f5` and the sixteen words ending at `+0x516`) and
-added to the `+0x517` of every neighbour that `FUN_00449e70` accepts as
-adjacent-or-visible. When the share exceeds the neighbour's `+0x528` the
-creature also writes its own id into the neighbour's `+0x526`, so a creature
-keeps the id of the scariest thing that has been near it. The same function
+`FUN_0045d8f0` is the broadcast. It takes the creature's own threat scaled to
+its level, divides it by the number of occupied slots among `creature+0x4f5`
+and the sixteen words at `+0x4f7`..`+0x515`, and adds that share to the
+`+0x517` of every occupant `FUN_00449e70` accepts as near. When the share
+exceeds the occupant's `+0x528` the creature also writes its own id into the
+occupant's `+0x526`, so a creature keeps the id of the scariest thing that has
+been near it. The same function
 rolls the accumulated `+0x517` into `+0x519` and then clears `+0x517`:
 
 ```c
