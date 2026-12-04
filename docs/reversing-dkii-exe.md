@@ -582,6 +582,40 @@ read should sit beside it; the stride is not a code immediate (no `imul` by
 0x196 in `.text`), so find it through the loader's stride or the table's base
 rather than by scanning for 406.
 
+## Recovered: the keeper spell definition map
+
+The Keeper Spells registration (`push $0x196`, same `FUN_005a8dc0` block) is
+followed by `FUN_00561df0`, the 406-byte record's copier, so its moves are the
+keeper spell map. The record's name goes to `+0x78`, its id byte `+0xee` to
+`+0x166`, and the twenty-one-dword runs `+0x20`, `+0x74` and `+0x120` to the
+definition at `+0x98`, `+0xec` and `+0x198`. The scalars:
+
+| record | definition | | record | definition |
+| --- | --- | --- | --- | --- |
+| `+0xc8` | `+0x140` | | `+0xd0` | `+0x148` |
+| `+0xcc` | `+0x144` | | `+0xd4` | `+0x14c` |
+| `+0xd8` | `+0x150` (u16) | | `+0x114` | `+0x18c` |
+| `+0xda` | `+0x152` (byte) | | `+0x118` | `+0x190` |
+| `+0xdb` | `+0x153` (byte) | | `+0x11c` | `+0x194` (mana) |
+| `+0xdc` | `+0x154` (or'd flags) | | `+0xe2` | `+0x15a` (u16) |
+| `+0xee` | `+0x166` (byte id) | | `+0xe4`..`+0xec` | `+0x15c`..`+0x164` |
+| `+0xef` | `+0x167` (byte) | | `+0xf0` | `+0x168` (byte) |
+| `+0xf1` | `+0x169` (name, 0x20) | | `+0x111` | `+0x189` (u16) |
+| `+0x113` | `+0x18b` (byte) | | `+0x174` | `+0x1ec` (name, 0x20) |
+| `+0x194` | `+0x20c` (byte) | | `+0x195` | `+0x20d` (byte) |
+
+`+0x11c` is the mana cost the port already reads. The record has two parallel
+parameter groups, `+0xd0`/`+0xd4` and `+0x114`/`+0x118`, and `FUN_004ec8b0`
+(passed the definition, and the changed-flag bits at the top of each 4-byte
+group) copies them into the runtime spell at `+0x43`/`+0x47` and
+`+0x4c`/`+0x50`. The second group is larger in every row (Thunderbolt
+150/200, Inferno 100/125, Chicken 60/90, `Create Gold`'s second field
+1000/2000), which reads like the same parameter at two tiers, but nothing in
+the copies names either group, so both stay unnamed and unconsumed by the
+port. The same routine scales `+0x144`, `+0x150` and `+0x189` by
+`DAT_006dd618` (the level's `+0x1182` word, 4 in every shipped level) before
+storing them, which is why those three are fractions rather than counts.
+
 ## Recovered: how a creature steps toward a tile
 
 The creature think function `FUN_0046dc00` walks a creature one sub-tile at a
