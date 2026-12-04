@@ -1127,8 +1127,40 @@ impl Creature {
 
     /// Maximum hit points at the current level.
     pub fn max_hp(&self) -> i32 {
-        let bonus = (self.level() - 1) as i32;
+        self.max_hp_at(self.level())
+    }
+
+    /// Maximum hit points at an arbitrary level, 1 to [`MAX_LEVEL`].
+    ///
+    /// The `+12.5%` per level is a stand-in: the exe reads a level table that
+    /// initialises to 100% for every level, so the real curve has to come from
+    /// something that rewrites it at run time (`docs/reversing-dkii-exe.md`).
+    pub fn max_hp_at(&self, level: u32) -> i32 {
+        let bonus = (level.clamp(1, MAX_LEVEL) - 1) as i32;
         self.kind.base_hp() + bonus * self.kind.base_hp() / 8
+    }
+
+    /// Add experience, scaling health the way the original's level-up does.
+    ///
+    /// `0x483630` keeps the creature's *fraction* of the health bar: it takes
+    /// `floor(health * 4096 / max_hp_at(level))` as a 12-bit ratio
+    /// (`FUN_0043ab00` is `(this << 12) / divisor`), then multiplies the new
+    /// level's maximum by it and truncates again (`FUN_0042f650` is
+    /// `(a * b) >> 12`), applying the difference through the health entrance.
+    /// A creature that levels therefore keeps its share of the bar instead of
+    /// falling behind it. Returns the number of levels gained.
+    pub fn add_xp(&mut self, amount: u32) -> u32 {
+        let before = self.level();
+        self.xp = self.xp.saturating_add(amount);
+        let after = self.level();
+        for level in before + 1..=after {
+            let old_max = self.max_hp_at(level - 1);
+            if old_max > 0 && self.hp > 0 {
+                let ratio = ((self.hp as i64) << 12) / old_max as i64;
+                self.hp = ((ratio * self.max_hp_at(level) as i64) >> 12) as i32;
+            }
+        }
+        after - before
     }
 
     /// Damage per attack at the current level.
@@ -4233,12 +4265,10 @@ impl World {
         let damage = self.creatures[index].damage();
         self.heroes[hero_index].hp -= damage;
         self.creatures[index].cooldown = CREATURE_ATTACK_COOLDOWN;
-        self.creatures[index].xp = self.creatures[index]
-            .xp
-            .saturating_add(1 + (damage / 4) as u32);
+        self.creatures[index].add_xp(1 + (damage / 4) as u32);
         if self.heroes[hero_index].hp <= 0 {
             self.creatures[index].kills += 1;
-            self.creatures[index].xp = self.creatures[index].xp.saturating_add(20);
+            self.creatures[index].add_xp(20);
         }
         Ok(())
     }
@@ -4771,7 +4801,7 @@ impl World {
                         break;
                     }
                     if creature.kind != CreatureKind::Imp {
-                        creature.xp = creature.xp.saturating_add(1);
+                        creature.add_xp(1);
                         budget -= 1;
                     }
                 }
@@ -5241,14 +5271,14 @@ impl World {
                             let hero = &mut self.heroes[index];
                             hero.hp -= damage;
                             creature.cooldown = CREATURE_ATTACK_COOLDOWN;
-                            creature.xp = creature.xp.saturating_add(1 + (damage / 4) as u32);
+                            creature.add_xp(1 + (damage / 4) as u32);
                             if creature.kind == CreatureKind::Vampire {
                                 let max = creature.max_hp();
                                 creature.hp = (creature.hp + damage / 2).min(max);
                             }
                             if hero.hp <= 0 {
                                 creature.kills += 1;
-                                creature.xp = creature.xp.saturating_add(20);
+                                creature.add_xp(20);
                             }
                         }
                     } else if creature.kind != CreatureKind::Imp && creature.move_cooldown == 0 {
@@ -5359,7 +5389,7 @@ impl World {
                 creature.job = Job::Train;
                 if creature.at == target {
                     if tick % 10 == 0 {
-                        creature.xp = creature.xp.saturating_add(1);
+                        creature.add_xp(1);
                     }
                 } else {
                     step_creature(creature, &mut grid, &mut doors, keeper, target);
@@ -8507,6 +8537,18 @@ mod tests {
         troll.hp = 0;
         assert_eq!(troll.take_damage(40), 0);
         assert_eq!(troll.hp, 0);
+    }
+
+    #[test]
+    fn a_level_up_keeps_the_health_fraction() {
+        let mut troll = Creature::new(1, CreatureKind::Troll, (2, 2));
+        troll.hp = troll.max_hp() / 2;
+        let before = troll.max_hp();
+        let ratio = ((troll.hp as i64) << 12) / before as i64;
+        assert_eq!(troll.add_xp(XP_PER_LEVEL), 1);
+        assert_eq!(troll.level(), 2);
+        assert_eq!(troll.hp, ((ratio * troll.max_hp() as i64) >> 12) as i32);
+        assert!(troll.hp > before / 2, "the bar grows with the creature");
     }
 
     #[test]
