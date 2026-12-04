@@ -1480,14 +1480,24 @@ impl World {
                 }
             }
             28 => {
-                // Generate a creature at the hero gate.
-                if let Some(kind) = self
-                    .script
-                    .as_ref()
-                    .and_then(|script| script.creature_kind(node.param_u8(1)))
-                {
-                    let at = self.gate_at;
-                    self.spawn_creature(kind, at);
+                // Generate a creature: `[creature][player]`, the same first
+                // two parameters as action 1. The ten shipped nodes name
+                // records 3, 5, 7, 10, 12 and 24 and player 1 or 3, so the
+                // second byte is the player; reading it as the creature (as
+                // this arm used to) creates record 1 instead of the authored
+                // species. There is no authored tile, so the creature joins
+                // its player at the gate.
+                let creature = node.param_u8(0);
+                let player = node.param_u8(1);
+                if player == self.keeper_id() {
+                    if let Some(kind) = self
+                        .script
+                        .as_ref()
+                        .and_then(|script| script.creature_kind(creature))
+                    {
+                        let at = self.gate_at;
+                        self.spawn_creature(kind, at);
+                    }
                 }
             }
             32 => {
@@ -2008,6 +2018,39 @@ mod tests {
             !world.script_state.ignored.contains(&1),
             "the action is performed, not recorded as ignored"
         );
+    }
+
+    #[test]
+    fn generate_creature_reads_the_species_first() {
+        let mut world = world();
+        let mut script = Script::new();
+        script.human_player = 1;
+        script.creature_kinds[1] = Some(CreatureKind::Imp);
+        script.creature_kinds[7] = Some(CreatureKind::Skeleton);
+        world.install_script(script);
+        // The starting imps would satisfy the "no Imp" check below.
+        world.creatures.clear();
+        // Generate Creature: [creature][player]. Record 7 is the species and
+        // the second byte is the player, so no Imp may appear.
+        world.script_perform(node(1, ACTION, 28, 0, [7, 1, 0, 0, 0, 0, 0, 0]));
+        assert!(
+            world
+                .creatures
+                .iter()
+                .any(|creature| creature.kind == CreatureKind::Skeleton),
+            "the authored species is created"
+        );
+        assert!(
+            !world
+                .creatures
+                .iter()
+                .any(|creature| creature.kind == CreatureKind::Imp),
+            "the player byte is not a creature record"
+        );
+        // A node for another player is not the human's to receive.
+        let count = world.creatures.len();
+        world.script_perform(node(2, ACTION, 28, 0, [7, 3, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(world.creatures.len(), count, "another player's creature");
     }
 
     #[test]

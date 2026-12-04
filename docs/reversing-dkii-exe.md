@@ -425,6 +425,14 @@ Three of the base cases settle shipped behaviour:
   `[11][3][2][43][35][45]` place a Salamander at level 2 on the Keeper's own
   heart tiles (tile 32,40 one down is rock), and level 15's name hero ids for
   player 1.
+* **Type 28** (`Generate Creature`) has no case in this switch, so its handler
+  is still unfound. The ten shipped records pin its layout anyway: `params[0]`
+  is a `Creatures.kwd` id (3, 5, 7, 10, 12 and 24 all appear) and `params[1]`
+  a player (1 or 3), the same first two fields as type 1, with no tile and no
+  level. Reading `params[1]` as the species, as the core used to, therefore
+  creates record 1 for every node. The core now reads the species from
+  `params[0]`, skips nodes for other players, and keeps its gate spawn point
+  as a stand-in until the handler is found.
 * **Type 22** (`Alter Terrain Type`) is the handler at 0x50d278: it compares the
   terrain byte of the tile at `(params[4..5] - 1, params[6..7] - 1)` with
   `params[0]` and writes that terrain when they differ; `params[1]` is a 1-based
