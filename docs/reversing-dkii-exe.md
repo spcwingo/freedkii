@@ -801,17 +801,13 @@ Three fields are identified from the records alone:
   `Hail Storm Instant Hit` 17, `Heal Instant Shot` 4, `Skeleton Army Shot` 2.
   The other fifty-four carry 0.
 
-The per-effect amounts are `+0xac` and `+0xae`. For the damaging shots they
-read as damage — Fireball 64, Knives 148, Arrow 333, Guided Bolt 338,
-Salamander Spit 328, Cannon Ball 266, Firebomb 213 in `+0xac`; Lightning 283,
-Fireburst 87, Spike 119, Fart 65, Tremor 103, `Fire Bomb Explosion` 334
-in `+0xae` — but the same columns carry the magnitude of every other effect
-(Fear 239, Turncoat 109, Chicken 108, `Modify Health` 54, `Increase Speed`
-158, `Modify Armour` 212), so they are a generic effect amount whose meaning
-depends on the effect id, not a damage field. The hit path that reads them is
-still unlocated: that is the next probe, and the map above is what it needs —
-a read of `+0x134` or `+0x136` on a shot definition that reaches a health
-subtraction, and a comparison of the amount it passes with the values above.
+The two effect words are `+0xac` and `+0xae` — Fireball 64/0, Knives 148/0,
+Arrow 333/0, Guided Bolt 338/0, Lightning 0/283, Spike 0/119, Fear 239/0,
+Turncoat 0/109, `Modify Health` 54/0 — but they are **not** the damage. The
+constructor copies them into the compact definition's `+0x6d` and `+0x59` and
+nothing in the executable reads those two fields again, so their use is
+unestablished. The damage is the signed **dword at `+0x98`** (`+0x9c` is its
+companion), which the shot carries as `Data1` and the impact subtracts.
 
 ## Partly recovered: a shot at runtime, and the one health entry point
 
@@ -829,18 +825,22 @@ The slot's field map, from that constructor:
 
 | definition | slot | definition | slot |
 | --- | --- | --- | --- |
-| `+0x114` | `+0x4d` | `+0x13a` | `+0x6f` |
-| `+0x118` | `+0x49` | `+0x13c` | `+0x5e` |
-| `+0x11c` | `+0x4b` | `+0x13e` | `+0x61` |
-| `+0x120` | `+0x37` (dword) | `+0x140` | `+0x64` |
-| `+0x124` | `+0x3b` (dword) | `+0x142` | `+0x67` |
-| `+0x12c` | `+0x4f` | `+0x144` | `+0x47` |
-| `+0x130` | `+0x43` (dword) | `+0x146` | `+0x58` (byte) |
-| `+0x134` | `+0x6d` | `+0x147` | `+0x5d` (byte) |
-| `+0x136` | `+0x59` | `+0x148` | `+0x71` (byte) |
-| `+0x138` | `+0x5b` | `+0x149`..`+0x14d` | `+0x60`..`+0x6b` (bytes) |
-| | | `+0x150` | `+0x51` (byte) |
-| | | `+0x151` | `+0x72` (resolved id) |
+| `+0x114` | `+0x4d` | `+0x144` | `+0x47` (health) |
+| `+0x118` | `+0x49` | `+0x146` | `+0x58` (byte, id) |
+| `+0x11c` | `+0x4b` | `+0x147` | `+0x5d` (byte) |
+| `+0x120` | `+0x37` (**dword**, damage) | `+0x148` | `+0x71` (byte) |
+| `+0x124` | `+0x3b` (**dword**) | `+0x149` | `+0x60` (byte) |
+| `+0x128` | `+0x3f` (dword) | `+0x14a` | `+0x63` (byte) |
+| `+0x12c` | `+0x4f` | `+0x14b` | `+0x66` (byte) |
+| `+0x130` | `+0x43` (dword) | `+0x14c` | `+0x69` (byte) |
+| `+0x134` | `+0x6d` | `+0x14d` | `+0x6b` (byte, impact kind) |
+| `+0x136` | `+0x59` | `+0x14e` | `+0x6a` (byte) |
+| `+0x138` | `+0x5b` | `+0x14f` | `+0x6c` (byte) |
+| `+0x13a` | `+0x6f` | `+0x150` | `+0x51` (byte, effect element) |
+| `+0x13c` | `+0x5e` | `+0x151` | `+0x72` (resolved id) |
+| `+0x13e` | `+0x61` | `+0xfc` (6 dwords) | `+0x1b`..`+0x32` |
+| `+0x140` | `+0x64` | | |
+| `+0x142` | `+0x67` | | |
 
 `+0x151` is the effect's name; the constructor resolves it through the
 resource table (`(**(code **)(*resources + 0x40))(name, ...)`) and stores the
@@ -861,8 +861,9 @@ The shot thing has its own dump, `FUN_004a2ac0`, and it names the fields that
 | `+0x158`, `+0x15c`, `+0x160` | StartPosition x, y, z | `+0x168` | SightOfEvilProcessed |
 | | | `+0x16c` | CastBy |
 
-`Data1` and `Data2` are the thing's copy of the effect amounts, which is the
-executable's own word for them: they are data on the cast, not a damage column.
+`Data1` (`+0x13c`) is the shot's damage — the impact subtracts it — and `Data2`
+is a second number no damage path reads. Both are dwords, and the thing's
+`Data1` comes from the compact definition's `+0x37`, i.e. record `+0x98`.
 
 `FUN_004a1c60(record, facing)` then builds the thing from a slot: the thing's
 health at `+0x40` is the slot's `+0x47` (record `+0xbc` of `Shots.kwd`, so a
@@ -873,14 +874,47 @@ which does `thing->health += amount` with a level-scaled cap on positive
 amounts, refuses work on busy, unconscious or immune things, and treats a
 negative amount as damage. It has 72 call sites.
 
-What is still missing is the site that turns a shot into that negative amount.
-Outside the shot copier nothing reads the shot thing's `+0x6d` or `+0x59`, so
-the impact code must read the definition again rather than the thing. The
-reads of `+0x134`/`+0x136` are not a safe shortlist on their own: those
-offsets are shot-only, and other 16-KByte classes keep different data there —
-`0x50adb9` looks up a *thing* with `+0x134` as an index into the tile table
-`0x6d95c8`, so any candidate has to be confirmed by its own class before the
-amount it passes is read as damage.
+## Recovered: how a shot hurts a thing
+
+The collision handler is `FUN_004a2d30`. It reads the compact definition's byte
+`+0x6b` (record `+0xc5`) and when it is **7** calls `FUN_004a33f0(hit, tile)`,
+the damage:
+
+* the amount is the shot thing's `+0x13c` (`Data1`), **doubled when `+0x164`
+  (`SniperMode`) is set**;
+* a creature already dying is skipped, and for a thing of class 2 whose byte
+  `+0x12b` is `0x4a` the amount is quartered when the effect byte `+0x150` is 4
+  or 6 and zeroed otherwise;
+* the amount goes to `FUN_004a98b0` as `-amount`.
+
+`Data1` is the compact definition's dword `+0x37`, which the copier fills from
+`+0x120`, so the shipped damage column is record `+0x98`:
+
+| shot | damage | shot | damage |
+| --- | --- | --- | --- |
+| Fireball | 50 | Firebomb | 250 |
+| Arrow | 100 | `Fire Bomb Explosion` | 250 |
+| Guided Bolt | 100 | Cannon Ball | 50 |
+| Salamander Spit | 50 | Thunderbolt | 25 |
+| Tremor | 64 | Inferno | 100 |
+| Create Reaper Shot | 20 | Knives | 0 |
+
+`Knives` is the odd row: it is a solid projectile by the `+0xc5` test and still
+carries 0, so the knives trap's damage reaches the victim some other way.
+
+The magic shots carry 0 in `+0xc5` and do not come through the collision
+handler: `FUN_004a8c00` walks the line from the shot's start towards its target
+in at most sixteen steps, testing each tile and the thing standing on it, and
+calls the same `FUN_004a33f0`, so a beam applies `Data1` once per victim.
+
+`FUN_004a98b0` scales the amount by a factor over 128 before adding it. 128 is
+the base; `FreezeTimer` (`+0x446`) raises it to 160; `ArmourTimer` (`+0x442`) or
+being possessed (`+0x3e5` bit 7) takes 64 off; a further check (`FUN_00487360`)
+adds 128; and a Combat Pit fighter (`+0x3e5` bit 15) loses 128 plus the runtime
+word at `DAT_006dda7c`. Positive amounts are capped by the level-scaled health,
+and damage is refused outright while the creature is held (`+0x3e5` bit 0),
+dying (`+0x3e5` bit 21), invulnerable through its definition, or has no health
+left to take.
 
 ## Verified: the creature's runtime fields, from its own dump
 

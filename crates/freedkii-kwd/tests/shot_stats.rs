@@ -1,0 +1,122 @@
+//! Pins the `Shots.kwd` columns the shot impact actually reads.
+//!
+//! `FUN_004a33f0(hit_thing, tile)` is the damage: it takes the shot thing's
+//! `Data1` (`+0x13c`), doubles it in sniper mode, and hands the negative to
+//! `FUN_004a98b0`, the one health entry point. The shot constructor fills
+//! `Data1` from the compact definition's dword `+0x37`, and the definition
+//! copier fills that from `+0x120` — record `+0x98`, since a shot definition is
+//! its record plus `0x88`. So `+0x98` is a signed dword of damage, and the
+//! `+0xac`/`+0xae` words beside it are not read at runtime at all.
+//!
+//! The collision handler only takes that path for definitions whose byte
+//! `+0x6b` is 7 (record `+0xc5`), which is the shipped set of solid
+//! projectiles; the magic shots are traced by `FUN_004a8c00` and reach the same
+//! function.
+
+use std::fs;
+use std::path::PathBuf;
+
+use freedkii_kwd::Table;
+
+fn shots_bytes() -> Option<Vec<u8>> {
+    let root = std::env::var_os("DK2_DATA")?;
+    let dir = PathBuf::from(root).join("editor");
+    if !dir.is_dir() {
+        return None;
+    }
+    fs::read(dir.join("Shots.kwd")).ok()
+}
+
+fn dword(record: &[u8], offset: usize) -> i32 {
+    i32::from_le_bytes([
+        record[offset],
+        record[offset + 1],
+        record[offset + 2],
+        record[offset + 3],
+    ])
+}
+
+fn word(record: &[u8], offset: usize) -> u16 {
+    u16::from_le_bytes([record[offset], record[offset + 1]])
+}
+
+fn index_of(table: &Table<'_>, name: &str) -> usize {
+    (0..table.count() as usize)
+        .find(|&i| table.name(i).map(str::trim).ok() == Some(name))
+        .unwrap_or_else(|| panic!("{name} is a shipped shot"))
+}
+
+#[test]
+fn the_damage_column_is_the_dword_the_impact_applies() {
+    let Some(bytes) = shots_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+
+    // The values `FUN_004a33f0` would subtract, before the 0..255/128 scale.
+    let damage = [
+        ("Fireball", 50),
+        ("Arrow", 100),
+        ("Guided Bolt", 100),
+        ("Salamander Spit", 50),
+        ("Cannon Ball", 50),
+        ("Firebomb", 250),
+        ("Fire Bomb Explosion", 250),
+        ("Thunderbolt", 25),
+        ("Tremor", 64),
+        ("Inferno", 100),
+        ("Create Reaper Shot", 20),
+        ("Knives", 0),
+    ];
+    for (name, expected) in damage {
+        let record = table.record(index_of(&table, name)).unwrap();
+        assert_eq!(dword(record, 0x98), expected, "{name} damage");
+    }
+
+    // The impact reads it as a dword, and the neighbouring 0x9c is its own
+    // value (Firebomb's Data2 is 3), so the two do not overlap.
+    let firebomb = table.record(index_of(&table, "Firebomb")).unwrap();
+    assert_eq!(word(firebomb, 0x9c), 3, "Firebomb Data2");
+}
+
+#[test]
+fn the_impact_flag_marks_the_solid_projectiles() {
+    let Some(bytes) = shots_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+
+    // `FUN_004a2d30` compares the definition byte at 0x14d (record 0xc5)
+    // against 7 before calling the damage path.
+    let projectiles = [
+        "Fireball",
+        "Knives",
+        "Arrow",
+        "Firebomb",
+        "Guided Bolt",
+        "Chicken Arrow",
+        "Disruption",
+        "Cannon Ball",
+        "Salamander Spit",
+        "Elven  Archer Sure Shot",
+        "Salamander Fireball",
+        "Firebomb2",
+        "Door Fireball",
+        "Reaper Fireball",
+    ];
+    for name in projectiles {
+        let record = table.record(index_of(&table, name)).unwrap();
+        assert_eq!(record[0xc5], 7, "{name} is a solid projectile");
+    }
+
+    // The spells do not carry it, and they still carry damage: they reach the
+    // same function from the beam tracer instead.
+    for name in ["Thunderbolt", "Inferno", "Tremor", "Fear", "Chicken"] {
+        let record = table.record(index_of(&table, name)).unwrap();
+        assert_ne!(record[0xc5], 7, "{name} is not a projectile impact");
+    }
+    let tremor = table.record(index_of(&table, "Tremor")).unwrap();
+    assert!(dword(tremor, 0x98) > 0, "Tremor still has damage to apply");
+}
