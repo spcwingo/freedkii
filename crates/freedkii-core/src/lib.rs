@@ -133,20 +133,25 @@ pub const XP_PER_LEVEL: u32 = 3000;
 /// `[stat][value][level]` (288 of them, levels 2..=10), and the level's own
 /// `Variables.kld` may override single cells. The executable writes them
 /// through `0x511972` into the settings grid at `0x6dd6a7 + 2*(stat + 9*level)`
-/// and reads three rows back: health at row 1 (`settings + 0xe1`, `0x407bb5`),
-/// damage at row 5 (`+0x129`, `FUN_00483bc0`) and the experience threshold at
-/// row 13 (`+0x1b9`, `FUN_004501b0`). Level 1 is special-cased by each reader
-/// to the definition's own value, so only 2..=10 ever consult a cell.
+/// and reads four rows back: health at row 1 (`settings + 0xe1`, `0x407bb5`),
+/// damage at row 5 (`+0x129`, `FUN_00483bc0`), the experience threshold at
+/// row 13 (`+0x1b9`, `FUN_004501b0`) and the research skill at row 17
+/// (`+0x201`, library tick `0x475ce0`). The row number is the definition
+/// attribute id of `FUN_0048c7e0`; fear, threat and `+0x69c` have rows too.
+/// Level 1 is special-cased by each reader to the definition's own value, so
+/// only 2..=10 ever consult a cell.
 ///
 /// The shipped rows are not flat: for levels 2..=10 health rises 125, 150, 175,
 /// 200, 225, 250, 300, 400, 600, damage rises 105, 110, 115, 120, 130, 140,
-/// 150, 180, 250 and the experience threshold rises 130, 180, 250, 350, 470,
-/// 600, 720, 850, 1000.
+/// 150, 180, 250, the experience threshold rises 130, 180, 250, 350, 470,
+/// 600, 720, 850, 1000 and the research skill rises 125, 150, 175, 200, 250,
+/// 300, 400, 500, 700.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LevelCurves {
     health: [u16; MAX_LEVEL as usize + 1],
     damage: [u16; MAX_LEVEL as usize + 1],
     experience: [u16; MAX_LEVEL as usize + 1],
+    research: [u16; MAX_LEVEL as usize + 1],
 }
 
 impl Default for LevelCurves {
@@ -155,6 +160,7 @@ impl Default for LevelCurves {
             health: [100; MAX_LEVEL as usize + 1],
             damage: [100; MAX_LEVEL as usize + 1],
             experience: [100; MAX_LEVEL as usize + 1],
+            research: [100; MAX_LEVEL as usize + 1],
         }
     }
 }
@@ -176,6 +182,7 @@ impl LevelCurves {
             1 => &mut self.health,
             5 => &mut self.damage,
             13 => &mut self.experience,
+            17 => &mut self.research,
             _ => return false,
         };
         row[slot] = value;
@@ -197,6 +204,11 @@ impl LevelCurves {
         u32::from(self.experience[level.min(MAX_LEVEL) as usize])
     }
 
+    /// Research-skill percentage at `level` (row 17, definition `+0x6bb`).
+    pub fn research_percent(&self, level: u32) -> u32 {
+        u32::from(self.research[level.min(MAX_LEVEL) as usize])
+    }
+
     /// Experience needed to leave `level`, given the creature's definition
     /// threshold in [`XP_PER_LEVEL`].
     pub fn xp_to_next_level(&self, level: u32) -> u32 {
@@ -209,11 +221,11 @@ impl LevelCurves {
         (1..level).map(|l| self.xp_to_next_level(l)).sum()
     }
 
-    /// The 30 percentages in save order: health, damage and experience for
-    /// levels 1..=10.
+    /// The percentages in save order: health, damage, experience and research
+    /// for levels 1..=10.
     pub fn save_words(&self) -> String {
         let mut out = String::new();
-        for row in [&self.health, &self.damage, &self.experience] {
+        for row in [&self.health, &self.damage, &self.experience, &self.research] {
             for level in 1..=MAX_LEVEL as usize {
                 out.push_str(&format!(" {}", row[level]));
             }
@@ -221,16 +233,23 @@ impl LevelCurves {
         out
     }
 
-    /// Read [`LevelCurves::save_words`] back.
+    /// Read [`LevelCurves::save_words`] back. Saves from before the research
+    /// row carry 30 words and keep the research default of 100.
     pub fn set_save_words(&mut self, words: &[u16]) -> bool {
         let width = MAX_LEVEL as usize;
-        if words.len() < 3 * width {
+        if words.len() < 3 * width || words.len() % width != 0 {
             return false;
         }
-        for (row, slot) in [&mut self.health, &mut self.damage, &mut self.experience]
-            .into_iter()
-            .enumerate()
-        {
+        let rows = [
+            &mut self.health,
+            &mut self.damage,
+            &mut self.experience,
+            &mut self.research,
+        ];
+        for (row, slot) in rows.into_iter().enumerate() {
+            if row * width >= words.len() {
+                break;
+            }
             for level in 1..=width {
                 slot[level] = words[row * width + level - 1];
             }
@@ -1011,7 +1030,9 @@ impl CreatureKind {
     /// 56 shipped levels) and raised to 1 when a nonzero value divides to
     /// zero. The shipped `+0xF08` skills are Skeleton 1, Warlock 5, Vampire
     /// 5 and Dark Angel 3; every other Keeper kind is 0, so only those four
-    /// can research.
+    /// can research. Dividing by four and flooring at one leaves all four at
+    /// one point per second at level 1; the library tick then multiplies it by
+    /// the level's row 17 percentage, so a level-10 researcher banks seven.
     pub fn research_rate(self) -> u32 {
         match self {
             CreatureKind::Skeleton
@@ -4966,13 +4987,19 @@ impl World {
         // second (`FUN_004b9080`): the rate is the definition field at
         // `+0x6bb`, filled from `Creatures.kwd` `+0xF08` and divided by the
         // level's cadence word (`+0x1182`, 4 in every shipped level) with a
-        // floor of 1. A library without a researcher banks nothing.
+        // floor of 1. The library tick at `0x475ce0` multiplies that by the
+        // level's row 17 percentage (`grid + 0x201`, 125..700), so a level-10
+        // researcher studies several times as fast. A library without a
+        // researcher banks nothing.
         if self.tick % TICKS_PER_SECOND as u64 == 0 {
             let points: u32 = self
                 .creatures
                 .iter()
                 .filter(|creature| creature.job == Job::Research)
-                .map(|creature| creature.kind.research_rate())
+                .map(|creature| {
+                    let rate = creature.kind.research_rate();
+                    rate * self.curves.research_percent(creature.level()) / 100
+                })
                 .sum();
             if points > 0 {
                 self.research = self.research.saturating_add(points);
@@ -6157,7 +6184,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 28\n");
+        out.push_str("freedkii-save 29\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -6486,6 +6513,7 @@ impl World {
                 | "freedkii-save 26"
                 | "freedkii-save 27"
                 | "freedkii-save 28"
+                | "freedkii-save 29"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -8139,6 +8167,41 @@ mod tests {
     }
 
     #[test]
+    fn a_high_level_researcher_studies_faster() {
+        let mut world = open_world();
+        world.heroes.clear();
+        world.creatures.clear();
+        world.gold = 5_000;
+        world.build(20, 6, 4, 1, RoomKind::Library).unwrap();
+        world.spawn_creature(CreatureKind::Warlock, (18, 6));
+        // The shipped row 17 gives a level-10 researcher 700 % of its skill.
+        assert!(world.curves.set(17, 10, 700));
+        assert_eq!(world.curves.research_percent(10), 700);
+        let xp = world.curves.total_xp_for(10);
+        let curves = world.curves;
+        let warlock = world
+            .creatures
+            .iter_mut()
+            .find(|creature| creature.kind == CreatureKind::Warlock)
+            .unwrap();
+        warlock.curves = curves;
+        warlock.xp = xp;
+        warlock.job = Job::Research;
+        assert_eq!(warlock.level(), 10);
+
+        let before = world.research;
+        for _ in 0..TICKS_PER_SECOND {
+            world.heroes.clear();
+            world.step();
+        }
+        assert_eq!(
+            world.research - before,
+            7,
+            "one skill point at 700 % is seven a second"
+        );
+    }
+
+    #[test]
     fn creature_stats_are_the_shipped_values() {
         assert_eq!(CreatureKind::Imp.base_hp(), 50);
         assert_eq!(CreatureKind::BileDemon.base_hp(), 600);
@@ -9139,7 +9202,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 28", "freedkii-save 17", 1);
+            .replacen("freedkii-save 29", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();

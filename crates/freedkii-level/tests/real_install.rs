@@ -34,6 +34,12 @@ fn shipped_level_curves_drive_the_world() {
     assert_eq!(curves.health_percent(10), 600, "health row 1 at level 10");
     assert_eq!(curves.damage_percent(10), 250, "damage row 5 at level 10");
     assert_eq!(curves.experience_percent(2), 130, "experience row 13");
+    assert_eq!(curves.research_percent(2), 125, "research row 17");
+    assert_eq!(
+        curves.research_percent(10),
+        700,
+        "research row 17 at level 10"
+    );
     assert_eq!(curves.xp_to_next_level(2), 3900);
     let world = loaded
         .to_world(0, 1, Difficulty::Normal)

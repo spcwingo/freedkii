@@ -198,9 +198,11 @@ the recovered structures belong.
   book's own finish, `FUN_004d6460`, sets availability 3 through the setters,
   and `FUN_004d6710` returns a removed book to 2. The library's tick is
   `0x475ce0`: it reads a `u16` at `thing definition+0x6bb`, and unless the
-  thing belongs to player 1, multiplies it by the signed percentage at
-  `game+0x201+2*player` and divides by 100, clamping the result to
-  `[0, 0xFFFE]`; it then calls `FUN_004b9080(rate, thing)`. That definition is
+  thing is level 1, multiplies it by the signed percentage at
+  `game+0x201+2*level` and divides by 100, clamping the result to
+  `[0, 0xFFFE]`; it then calls `FUN_004b9080(rate, thing)`. The multiplier is
+  the creature's own level (`thing+0x402`), not a player index: row 17 of the
+  level grid, 100 at level 1 and 125..700 in the shipped tables. That definition is
   the 0x897-byte creature definition: `FUN_0055f170` copies the creature's
   `Creatures.kwd` record into the 0x1939-byte settings block, taking record
   `+0xF08` to block `+0x12f8`, and `FUN_0048a150` copies the block into the
@@ -1306,11 +1308,16 @@ Other rows are read the same way (`word[DAT_006cf048 + off + 2*level]`) and
 scale other creature statistics:
 
 ```text
-row 2  +0xf3   definition +0x696 (fear)      FUN_0045df40
-row 3  +0x105  definition +0x698 (threat)    FUN_0045d8f0
-row 4  +0x117  creature +0x5c4               FUN_0048ca70
-row 6  +0x13b  definition +0x69c             FUN_00462b10 (a gold check)
+row 2   +0xf3   definition +0x696 (fear)      FUN_0045df40
+row 3   +0x105  definition +0x698 (threat)    FUN_0045d8f0
+row 4   +0x117  creature +0x5c4               FUN_0048ca70
+row 6   +0x13b  definition +0x69c             FUN_00462b10 (a gold check)
+row 17  +0x201  definition +0x6bb (research)  0x475ce0, the library tick
 ```
+
+FreeDKII applies row 17 as well: a researcher's skill is multiplied by the
+level's percentage, so the four kinds that can study bank 125..700 % of one
+point a second from level 2 to 10.
 
 Rows 9 (`+0x171`) and 10 (`+0x183`) are also read with a level index at
 `0x4540fb` and `0x47678c`, but those sites have not been decompiled.

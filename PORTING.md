@@ -892,10 +892,16 @@ values are Skeleton 1, Warlock 5, Vampire 5, Dark Angel 3 and 0 for every
 other Keeper kind, so at divisor 4 exactly those four kinds research, at one
 point a second each.
 
+The tick also multiplies the skill by the researcher's level percentage: the
+`+0x402` level byte is compared with 1 (which uses the definition value as
+is), otherwise `game+0x201+2*level` is read from grid row 17 and the product is
+divided by 100 and clamped to `0xFFFE`. That row climbs 125..700, so a
+level-10 researcher banks seven times the level-1 rate.
+
 FreeDKII therefore makes those four kinds take `Job::Research`, walk to a free
-library tile and bank one point per researcher per second; a library with no
-researcher banks nothing. The player-percentage scaling and the conditional
-bonuses below are not modelled.
+library tile and bank one point per researcher per second at level 1, scaled by
+row 17 (`LevelCurves::research_percent`); a library with no researcher banks
+nothing. The percentage bonuses below are not modelled.
 
 Banking keeps the fraction in `player+0x20f`; only the bonuses are gated by
 the clock. `FUN_004b9080` adds a percentage bonus while `player+0x20d` is set
@@ -1566,8 +1572,9 @@ table.
    rows 1, 5 and 13 at levels 2..10. Health rises 125, 150, 175, 200, 225, 250,
    300, 400, 600, damage 105, 110, 115, 120, 130, 140, 150, 180, 250 and the
    threshold 130, 180, 250, 350, 470, 600, 720, 850, 1000. FreeDKII applies all
-   three rows (`LevelCurves`), carried in the world and in each creature, and in
-   the text save. Four more rows are read the same way and scale other
+   four rows (`LevelCurves`), carried in the world and in each creature, and in
+   the text save (format 29; a format 28 save loads with the research default).
+   Four more rows are read the same way and scale other
    statistics: row 2 (fear, definition `+0x696`), row 3 (threat, `+0x698`), row
    4 (creature `+0x5c4`) and row 6 (`+0x69c`, used by a gold check at
    `0x462b10`), with rows 9 and 10 read at `0x4540fb` and `0x47678c` but not yet
