@@ -99,9 +99,11 @@ pub const MAX_LEVEL: u32 = 10;
 /// experience-granting object or the Increase Level spell.
 pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
 /// Experience one training tick grants. Shipped data: `GlobalVariables.kwd`
-/// record 179 is 8, and that variable stores into `0x6dd9e6`, the word the
-/// per-tick training path hands to `0x457650`. The companion penalty variable
-/// (id 132, `0x6dd98c`) is 0 in the same table.
+/// record 179 is 8, and that variable stores into `0x6dd9e6`, the only word the
+/// work-room XP paths read - nine sibling functions in the trainer's family hand
+/// it to `0x457650`, so training shares the amount with every other work room
+/// that pays out. The companion penalty variable (id 132, `0x6dd98c`) is 0 in
+/// the same table.
 pub const XP_PER_TRAINING_TICK: u32 = 8;
 /// Experience needed per level.
 ///

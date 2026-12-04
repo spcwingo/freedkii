@@ -1099,6 +1099,34 @@ eight per tick, and the earlier reading that these globals "sit at zero until a
 script sets them" was wrong: they sit at the table's values, which the loader
 applies at startup like any other scalar.
 
+### Where the global table comes from
+
+The block at `0x6dd5d8` lies beyond `.data`'s raw size, so the image stores no
+values there: the section is zero-filled at load and the initialiser at
+`0x4fe54f` then writes the defaults (the 32 nine-word tables, then the 32 single
+words). The only thing that fills the block from a file is `GlobalVariables.kwd`,
+loaded by the level class at `0x537880`: it builds `dir + "GlobalVariables.kwd"`
+with `sprintf` (`0x626ce0`) and hands the path to `0x53ee80`, which applies the
+records. The name occurs **once** in the image (`0x6aa840`) and is referenced
+from **one** place (`0x5378a7`), so there is no second game-only path — the same
+table serves the editor and the game.
+
+A level's own `Variables.kld` does not restate the globals. Across the 56 shipped
+maps the records carry only script variables (a sample file lists ids 1, 2, 66,
+74 and 215), and **no** map sets 126, 132 or 179. The global table's values are
+therefore the ones the campaign runs with.
+
+The XP word has exactly one writer in the whole image: `0x511147`, the variable
+179 setter (`mov ds:0x6dd9e6,ax`). All ten other references to `0x6dd9e6` are
+reads. And the grant is not training-only: nine sibling functions in the
+`0x48ebxx..0x48fexx` range — `0x48eb10`, `0x48eec6`, `0x48f1b6`, `0x48f366`,
+`0x48f656`, `0x48f7b6`, `0x48f8e6`, `0x48fae6`, `0x48fe16` — each pass the same
+word to `0x4501b0`, so one variable sets the experience of every work room that
+pays out. The training one is gated on a room-definition flag pair read from
+`DAT_006cd1a0[type] + 0x17b` (bit 0 set, bit 1 clear), which is what makes the
+grant depend on the room the creature stands in rather than on the creature
+alone.
+
 ### The action descriptor table and the property setters
 
 Every script action resolves through a static descriptor table: 20-byte entries,
