@@ -229,6 +229,38 @@ user's copy, and `freedkii-core` uses the recovered health and damage values
 for all thirteen Keeper creatures (`CreatureKind::base_hp`, `base_damage`,
 `pay`). Movement speed was not recovered; it remains an abstraction.
 
+The same fixed layout covers the good creatures, so the heroes take their base
+statistics from their own records with no new field mapping:
+
+| hero | record | health | damage |
+| --- | --- | --- | --- |
+| Knight | 13 | 400 | 40 |
+| Dwarf | 14 | 100 | 13 |
+| Giant | 15 | 400 | 45 |
+| Wizard | 16 | 150 | 17 |
+| Elven Archer | 17 | 100 | 14 |
+| Thief | 18 | 150 | 23 |
+| Monk | 19 | 250 | 15 |
+| Fairy | 20 | 150 | 22 |
+| Black Knight | 22 | 400 | 40 |
+| Guard | 25 | 300 | 40 |
+
+The named lords (`Prince Tristran`, `King Reginald`, `Lord Of The Land`, …)
+and the `Unique` variants each have their own record too, but `freedkii-level`
+still folds them into the closest hero type, so they keep that type's values.
+The Chicken spell's form has no `Creatures.kwd` record and keeps the port's own
+120 health. `crates/freedkii-kwd/tests/creature_stats.rs` reads the shipped
+table and asserts every one of these values against the core constants, so the
+two cannot drift.
+
+Heroes placed by a retail map fight with these values scaled only by their
+placed level and the difficulty. The **generated** campaign, whose waves and
+counts are FreeDKII's own rather than the original's trigger-authored ones,
+uses 20% of the health and 15% of the damage
+(`GENERATED_HERO_HP_PERCENT`, `GENERATED_HERO_DAMAGE_PERCENT`); the pinned
+winning and losing paths are tuned around that, and the difference is recorded
+here rather than hidden in a constant.
+
 ## Verified: the game's own rule tables
 
 `Data/editor/*.kwd` are the editor's entity tables and contain the names and
@@ -1298,10 +1330,10 @@ table.
   `Sound/Sfx/speech_levelN/speech_levelNHD.SDT`, one recording per line, with
   the subtitle held on screen above the command bar for that entry's length. The
   original tile art and the event edges of the trigger set are still open.
-- **M3 (partly done)** — creature health, damage and pay, room costs and
-  Keeper spell mana costs are recovered from the `.kwd` records and used by the
-  core; research tiers and rates, room effects, movement speed and hero
-  statistics are still FreeDKII's own. Replace every remaining placeholder
+- **M3 (partly done)** — creature health, damage and pay, hero health and
+  damage, room costs and Keeper spell mana costs are recovered from the `.kwd`
+  records and used by the core; research tiers and rates, room effects and
+  movement speed are still FreeDKII's own. Replace every remaining placeholder
   constant.
 - **M4 (partly done)** — creatures have hunger and fatigue, choose eat, sleep
   and training jobs, can be possessed and moved directly, slapped, picked up

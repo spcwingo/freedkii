@@ -104,6 +104,19 @@ pub const PAYDAY_INTERVAL: u64 = 600 * TICKS_PER_SECOND as u64;
 pub const STARTING_MORALE: u8 = 70;
 /// Heart hit points.
 pub const HEART_HP: i32 = 1200;
+
+/// Percent of a hero's shipped statistics used by the **generated**
+/// campaign's waves.
+///
+/// The generated campaign is FreeDKII's own scenario (the original's waves are
+/// authored in map triggers, with their own levels and counts). It was
+/// balanced against placeholder hero values; the shipped `Creatures.kwd`
+/// values are several times stronger, so its waves are scaled down to keep
+/// the pinned winning and losing paths meaningful. Heroes placed by a retail
+/// map keep their full shipped statistics.
+const GENERATED_HERO_HP_PERCENT: i32 = 20;
+/// Percent of a hero's shipped damage used by the generated campaign.
+const GENERATED_HERO_DAMAGE_PERCENT: i32 = 15;
 /// Hunger at which a creature stops working and looks for a hatchery.
 pub const HUNGER_LIMIT: u8 = 65;
 /// Fatigue at which a creature stops working and looks for a lair.
@@ -1161,36 +1174,46 @@ impl HeroKind {
         HeroKind::BlackKnight,
     ];
 
-    /// Base hit points.
+    /// Base hit points at level 1.
+    ///
+    /// Recovered from `Creatures.kwd` record offset `0x0F0C` (a `u16` in
+    /// tenths), the same field the Keeper creatures use. Each type takes its
+    /// own base record: Knight 13, Dwarf 14, Giant 15, Wizard 16, Elven
+    /// Archer 17, Thief 18, Monk 19, Fairy 20, Black Knight 22, Guard 25. The
+    /// named lords and `Unique` variants share their closest type and so use
+    /// that type's record; the game gives each of them its own row, which the
+    /// level data only reaches through the lord's own id.
     pub fn base_hp(self) -> i32 {
         match self {
-            HeroKind::Guard => 45,
-            HeroKind::Thief => 40,
-            HeroKind::Dwarf => 70,
-            HeroKind::ElvenArcher => 55,
-            HeroKind::Knight => 110,
-            HeroKind::Monk => 80,
-            HeroKind::Wizard => 70,
-            HeroKind::Fairy => 45,
-            HeroKind::Giant => 200,
-            HeroKind::BlackKnight => 160,
+            HeroKind::Guard => 300,
+            HeroKind::Thief => 150,
+            HeroKind::Dwarf => 100,
+            HeroKind::ElvenArcher => 100,
+            HeroKind::Knight => 400,
+            HeroKind::Monk => 250,
+            HeroKind::Wizard => 150,
+            HeroKind::Fairy => 150,
+            HeroKind::Giant => 400,
+            HeroKind::BlackKnight => 400,
+            // The Chicken spell's form is not a `Creatures.kwd` record.
             HeroKind::Chicken => 12,
         }
     }
 
-    /// Damage per attack.
+    /// Damage per attack at level 1, recovered from the same records'
+    /// `0x0F14` field (`u16`, tenths).
     pub fn damage(self) -> i32 {
         match self {
-            HeroKind::Guard => 5,
-            HeroKind::Thief => 7,
-            HeroKind::Dwarf => 8,
-            HeroKind::ElvenArcher => 9,
-            HeroKind::Knight => 12,
-            HeroKind::Monk => 8,
-            HeroKind::Wizard => 14,
-            HeroKind::Fairy => 10,
-            HeroKind::Giant => 20,
-            HeroKind::BlackKnight => 18,
+            HeroKind::Guard => 40,
+            HeroKind::Thief => 23,
+            HeroKind::Dwarf => 13,
+            HeroKind::ElvenArcher => 14,
+            HeroKind::Knight => 40,
+            HeroKind::Monk => 15,
+            HeroKind::Wizard => 17,
+            HeroKind::Fairy => 22,
+            HeroKind::Giant => 45,
+            HeroKind::BlackKnight => 40,
             HeroKind::Chicken => 0,
         }
     }
@@ -4643,11 +4666,15 @@ impl World {
             }
             let hp_scale = 100 + self.level as i32 * 2 + wave as i32 * 2;
             let damage_scale = 100 + self.level as i32 + wave as i32 * 2;
-            let mut hp =
-                (kind.base_hp() * hp_scale / 100 * self.difficulty.hero_hp_percent() / 100).max(1);
-            let mut damage =
-                (kind.damage() * damage_scale / 100 * self.difficulty.hero_damage_percent() / 100)
-                    .max(1);
+            let mut hp = (kind.base_hp() * GENERATED_HERO_HP_PERCENT / 100 * hp_scale / 100
+                * self.difficulty.hero_hp_percent()
+                / 100)
+                .max(1);
+            let mut damage = (kind.damage() * GENERATED_HERO_DAMAGE_PERCENT / 100 * damage_scale
+                / 100
+                * self.difficulty.hero_damage_percent()
+                / 100)
+                .max(1);
             if boss {
                 hp = (hp * 5).max(600);
                 damage = (damage * 3 / 2).max(16);

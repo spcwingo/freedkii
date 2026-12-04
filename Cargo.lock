@@ -482,6 +482,9 @@ dependencies = [
 [[package]]
 name = "freedkii-kwd"
 version = "0.1.0"
+dependencies = [
+ "freedkii-core",
+]
 
 [[package]]
 name = "freedkii-level"

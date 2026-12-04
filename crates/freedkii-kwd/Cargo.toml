@@ -7,3 +7,6 @@ license.workspace = true
 description = "Reader for Dungeon Keeper II's fixed-stride .kwd rule tables"
 
 [dependencies]
+
+[dev-dependencies]
+freedkii-core = { path = "../freedkii-core" }
