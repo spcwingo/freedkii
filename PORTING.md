@@ -337,16 +337,19 @@ experience-granting object or the Increase Level spell. The port enforces that
 cap and no longer hands out experience to creatures that are not standing in a
 room; the combat pit keeps training past it, as the original does.
 
-The *grants* are the remaining gap: the original's only positive source is the
-settings word `DAT_006dd9e4._2_2_` per tick, and damaging or killing never adds
-experience at all, while the port still hands out its own amounts on damage and
-per kill because the settings block is unread,
-and every hit that reaches one — a hero's blow, a sentry
-bolt, a trap's blast, a magic door's fireball, hunger and a slap — now goes
-through it, as the exe's 72 call sites funnel into the one function. What the
-port still cannot apply is the half of the factor that needs state it lacks:
-armour, possession, the trap victim's doubling and the Combat Pit shift. The
-level-scaled heal cap is the creature's own `max_hp()`.
+The *grants* now follow the evidence instead of the port's own numbers. The
+original's only positive source is the settings word the nine work-room handlers
+hand to `0x4501b0`; damaging or killing a creature never touches `+0x3fe`, and
+the penalty variable is 0, so nothing else pays. FreeDKII therefore grants
+experience only from work rooms — eight per cycle, standing in for the original's
+per-action cycle — and pays **nothing** for a hit or a kill; the damage- and
+kill-based amounts it used to add are gone. Combat itself is ported: every hit
+that reaches a creature — a hero's blow, a sentry bolt, a trap's blast, a magic
+door's fireball, hunger and a slap — goes through `take_damage`, as the exe's 72
+call sites funnel into the one function. What the port still cannot apply is the
+half of the damage factor that needs state it lacks: armour, possession, the
+trap victim's doubling and the Combat Pit shift. The level-scaled heal cap is the
+creature's own `max_hp()`.
 
 The runtime creature's own fields are named as well: `FUN_00488270` prints 164 of
 them and the executable ships the format strings that name each one, so the block
@@ -1512,10 +1515,10 @@ table.
    never subtracts. The level-up's WorkModifier gain is shipped data too and it
    is zero: `FUN_00483840` reads `def+0x797`, which the copier fills from
    settings `+0x10e2` and the row filler from `Creatures.kwd` row `0x0cf2`, and
-   all 44 rows carry 0 there. Damaging and killing add nothing, which contradicts the
-   port's own damage- and kill-based grants; those remain the port's own until a
-   source is found. The cadence is no longer a mystery, but it is still not a
-   timer: all nine granters are entries **1, 2, 4, 5, 7, 8, 10, 11 and 12** of the
+   all 44 rows carry 0 there. Damaging and killing add nothing — `0x4501b0` has
+   one writer and its positive callers are the nine work handlers — so the port
+   dropped its damage- and kill-based grants. The cadence is no longer a mystery,
+   but it is still not a timer: all nine granters are entries **1, 2, 4, 5, 7, 8, 10, 11 and 12** of the
    per-action table at `0x6cf088` (29-byte entries, handler at `+0x00`,
    this-offset at `+0x04`), reached from the per-creature dispatcher `0x48e7d0`.
    Each grants, re-tests `FUN_0044c860` and returns 0, which makes the dispatcher

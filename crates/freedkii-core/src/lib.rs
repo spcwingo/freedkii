@@ -120,10 +120,10 @@ pub const XP_PER_TRAINING_TICK: u32 = 8;
 /// `+0x1b9` lives in the same 0x6dd5d8 block as health's `+0xe1` and is
 /// initialised to 100 by `0x4fe54f`; no writer of a real curve was found, so
 /// 3000 per level is the evidenced value — and if that table does carry a
-/// curve, the experience threshold and the health cap move together. FreeDKII's
-/// own experience *grants* are still placeholders (the original's are the
-/// script-set globals `0x6dd9e6` and `0x6dd98c`), so see
-/// `docs/reversing-dkii-exe.md` before changing them.
+/// curve, the experience threshold and the health cap move together. The
+/// *sources* are settled: only the work-room handlers of the action table pay
+/// (see [`XP_PER_TRAINING_TICK`]), so damaging or killing never levels a
+/// creature here either.
 pub const XP_PER_LEVEL: u32 = 3000;
 /// Imps the free-imp rule keeps in the dungeon, from the shipped `MINIMUM_IMP_THRESHOLD`.
 pub const MINIMUM_IMPS: u32 = 4;
@@ -4300,10 +4300,12 @@ impl World {
         let damage = self.creatures[index].damage();
         self.heroes[hero_index].hp -= damage;
         self.creatures[index].cooldown = CREATURE_ATTACK_COOLDOWN;
-        self.creatures[index].add_xp(1 + (damage / 4) as u32);
+        // No experience for the blow or the kill: `0x4501b0` is the only
+        // function that adds to `+0x3fe`, and its positive callers are the nine
+        // work-room handlers, while the penalty variable is 0. The original's
+        // combat never levels a creature.
         if self.heroes[hero_index].hp <= 0 {
             self.creatures[index].kills += 1;
-            self.creatures[index].add_xp(20);
         }
         Ok(())
     }
@@ -5290,14 +5292,14 @@ impl World {
                             let hero = &mut self.heroes[index];
                             hero.hp -= damage;
                             creature.cooldown = CREATURE_ATTACK_COOLDOWN;
-                            creature.add_xp(1 + (damage / 4) as u32);
+                            // Combat pays no experience in the original (see
+                            // `add_xp`: one writer, work-room callers only).
                             if creature.kind == CreatureKind::Vampire {
                                 let max = creature.max_hp();
                                 creature.hp = (creature.hp + damage / 2).min(max);
                             }
                             if hero.hp <= 0 {
                                 creature.kills += 1;
-                                creature.add_xp(20);
                             }
                         }
                     } else if creature.kind != CreatureKind::Imp && creature.move_cooldown == 0 {
@@ -8508,6 +8510,41 @@ mod tests {
         }
         assert_eq!(world.heroes[0].hp, 500 - 2 * SENTRY_DAMAGE);
         assert!(world.traps.is_empty(), "the last bolt spent the sentry");
+    }
+
+    #[test]
+    fn combat_grants_no_experience() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.spawn_creature(CreatureKind::Troll, (20, 11));
+        let id = world.creatures[0].id;
+        world.heroes.push(Hero {
+            id: 82,
+            kind: HeroKind::Knight,
+            at: (20, 11),
+            hp: 500,
+            max_hp: 500,
+            boss: false,
+            damage: 40,
+            bounty: 0,
+            cooldown: 999,
+            move_cooldown: 999,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        world.creature_attack(id).unwrap();
+        assert_eq!(world.creatures[0].xp, 0, "a hit pays nothing");
+        world.heroes[0].hp = 1;
+        world.creatures[0].cooldown = 0;
+        world.creature_attack(id).unwrap();
+        assert_eq!(world.creatures[0].kills, 1, "the kill is still counted");
+        assert_eq!(
+            world.creatures[0].xp, 0,
+            "a work room is the original's only positive experience source"
+        );
     }
 
     #[test]

@@ -1076,7 +1076,9 @@ Experience sources are much narrower than the port assumed. `0x4501b0` is the
 **only** function that adds to `+0x3fe`; the other three writers zero it (the
 respawn reset at `0x47f8cf`, and the level-down helper) or seed it from settings
 (`0x48acd6`, inside the copier). Damaging or killing a creature never touches
-the counter. Its two callers are:
+the counter - a negative result strong enough that FreeDKII removed the
+damage- and kill-based grants it used to invent, leaving work rooms as the only
+source in the port as in the original. Its two callers are:
 
 - `0x457650(amount)`, which caps a grant so it can never overrun a level: if
   `amount + xp` exceeds the threshold it passes exactly `threshold - xp`. Its own
