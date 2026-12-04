@@ -4,6 +4,8 @@
 //! Health (`0x0F0C`) and melee damage (`0x0F14`) are `u16` fixed-point tenths;
 //! payday wage (`0x0F1C`) is a whole `u16`. The core keeps the published whole
 //! numbers, so a stored 66.6 (the game's truncation of 67) rounds back to 67.
+//! The research skill at `0x0F08` is a `u16` the game divides by the level's
+//! cadence word (`+0x1182`, 4 in all 56 shipped levels) with a floor of 1.
 
 use std::fs;
 use std::path::PathBuf;
@@ -75,6 +77,13 @@ fn keeper_creature_stats_match_the_core() {
             "{name} damage"
         );
         assert_eq!(word(record, 0x0F1C), kind.pay() as i32, "{name} pay");
+        let skill = word(record, 0x0F08);
+        let rate = if skill == 0 {
+            0
+        } else {
+            ((skill / 4) as u32).max(1)
+        };
+        assert_eq!(rate, kind.research_rate(), "{name} research skill");
     }
 
     assert_eq!(table.count(), 44, "the table ships 44 creature records");

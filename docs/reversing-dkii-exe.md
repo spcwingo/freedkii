@@ -197,53 +197,42 @@ the recovered structures belong.
   which spawns the research-book thing (`+0x149` type, `+0x14d` id); the
   book's own finish, `FUN_004d6460`, sets availability 3 through the setters,
   and `FUN_004d6710` returns a removed book to 2. The library's tick is
-  `0x475ce0`: it reads a `u16` at `room definition+0x6bb`, and unless the room
-  belongs to player 1, multiplies it by the signed percentage at
+  `0x475ce0`: it reads a `u16` at `thing definition+0x6bb`, and unless the
+  thing belongs to player 1, multiplies it by the signed percentage at
   `game+0x201+2*player` and divides by 100, clamping the result to
-  `[0, 0xFFFE]`; it then calls `FUN_004b9080(rate, room)`. `+0x6bb` is the
-  definition's attribute 0x11, written by the `Set Room Attribute` trigger
-  action (`0x511a30` calls `FUN_0048c7e0` case 0x11) and copied into the
-  definition by `FUN_0048a150` from the level's room-settings template: source
-  `+0xf08`, divided by the game scale at `game+0x40`, raised to 1 when the
-  source is nonzero and the quotient is zero. `FUN_0055f178` copies a room's
-  whole template (source `+0xc44..+0xf52`) into the level object at
-  `+0x128c..+0x1342`, each value paired with a 4-byte presence flag at
-  `+0x100..+0x230`; the shipped templates' `+0xf08` value is still open.
+  `[0, 0xFFFE]`; it then calls `FUN_004b9080(rate, thing)`. That definition is
+  the 0x897-byte creature definition: `FUN_0055f170` copies the creature's
+  `Creatures.kwd` record into the 0x1939-byte settings block, taking record
+  `+0xF08` to block `+0x12f8`, and `FUN_0048a150` copies the block into the
+  definition (`+0x12f8` to `+0x6bb`) divided by the game's scale at
+  `game+0x40`, raised to 1 when a nonzero source divides to zero. The only
+  readers of `definition+0x6bb` are the two loads in `0x475ce0`, and the
+  block's filler (`FUN_0055f170`) is called only from the creature-table
+  loader `FUN_00560590`, whose records are 5449 bytes — `Creatures.kwd`'s
+  stride — so the rate is the researcher's own skill, not a room attribute.
 
-  Re-checking both ends of that chain in the disassembly settles the
-  offsets but not the value. The tick is the code at `0x475ce0` (Ghidra finds
-  no function entry there): `room+0x36f` is the room's definition and the
-  `u16` at `definition+0x6bb` is the rate. `FUN_0048a150` and a second copier
-  at `0x48b5xx` write a definition from a settings block, taking the research
-  field from `block+0x12f8` behind the presence flag at `block+0x124`; the
-  block copy writes that field from `template+0xf08`. The block itself is
-  filled by `FUN_0055f170`, whose only shipped caller (`FUN_00560590`) reads
-  5449-byte records — the creature table's stride — so that path builds the
-  creature settings, not the room template, and the room template's source is
-  still unidentified. None of the five sites that write `definition+0x6bb`
-  (zeroing at `0x489ecf`, the two copiers, the `Set Room Attribute` setter at
-  `0x48c8de` and a copy at `0x51354f`) reads a data record, so a shipped
-  default, if one exists, arrives by a path not yet found and the value stays
-  open.
+  `game+0x40` is the level's cadence word: `0x4fe595` stores the static
+  object `0x6dd5d8` into `DAT_006cf048`, so `game+0x40` is `DAT_006dd618`.
+  `FUN_005123a0` loads that global from block `+0x12b6`, which `FUN_00562440`
+  copies from the level record's `+0x1182`; all 56 shipped level files carry
+  4 there. At divisor 4 the shipped `+0xF08` skills (Skeleton 1, Warlock 5,
+  Vampire 5, Dark Angel 3, every other Keeper kind 0) become Skeleton 1,
+  Warlock 1, Vampire 1 and Dark Angel 1, so four kinds research and the rest
+  cannot.
 
-  The copier's caller at `0x512ea0` shows the shape of the settings: it walks
-  the 0x897-byte keeper states from `this+0x15c4` (count at `+0x15c8`, current
-  at `+0x15cc`) and calls `FUN_0048a150(settings, this, callback)` with the
-  same settings block for each, so one level-wide block drives every keeper and
-  the per-keeper difference is only the percentage the library tick applies.
-  The constructor at `0x489eb5..0x489f00` stores one register into every rate
-  field (`+0x6b5` through `+0x6cb`) after zeroing it, so a level that sets no
-  rate leaves zero there. `FUN_004b9080` banks rather than adds a constant: it
-  only adds on frames where `FUN_0050b3c0()` is an exact multiple of
-  `DAT_006dd618`, adds a percentage while `room+0x20d` is set and another while
-  `FUN_004e6ee0(*(room+0x28))` returns nonzero, keeps the fraction in
-  `room+0x20f`, and completes a step when `FUN_004fbae0(progress, room+0x213)`
-  passes, incrementing the level's count at `+0x17b`.
-
-  Two candidate containers for the block are ruled out: a `map.kld` head (its
-  bytes at those offsets are tile data, with constant `0x01010002` words where
-  the flags would be) and a per-level `.kwd` head (Alcatraz through Caverns
-  are zero at `+0x124`).
+  The 0x897-byte states at `this+0x15c4` (count at `+0x15c8`, current at
+  `+0x15cc`) are those creature definitions; `0x512ea0` walks them and calls
+  `FUN_0048a150(settings, this, callback)` with the same block for each, so
+  one settings block drives every keeper's definitions. The constructor at
+  `0x489eb5..0x489f00` zeroes every rate field (`+0x6b5` through `+0x6cb`)
+  before the copier writes them. `FUN_004b9080` keeps the fraction in
+  `player+0x20f`, adds a percentage bonus while `player+0x20d` is set and
+  another while `FUN_004e6ee0(*(player+0x28))` returns nonzero, only on frames
+  where `FUN_0050b3c0()` is an exact multiple of `DAT_006dd618`, and completes
+  a step when `FUN_004fbae0(progress, player+0x213)` passes, incrementing the
+  level's count at `+0x17b`. The base rate itself is added on every call, so
+  the cadence gates only the bonuses; FreeDKII banks the unscaled skill once a
+  second and does not model the percentage or the bonuses.
 * **The import table** (12 DLLs, 229 imports): `weanetr.dll` (a sealed
   `MLDPlay` DirectPlay wrapper), `KERNEL32`, `USER32`, `ADVAPI32`, `ole32`,
   `DDRAW`, `WINMM`, `QMIXER` (FMOD's mixer), `WSOCK32` (ordinals only),

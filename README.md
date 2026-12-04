@@ -183,7 +183,7 @@ Costs are the shipped `Rooms.kwd` values (record offset `0x0378`).
 | lair | 300 | heals your creatures |
 | training room | 500 | creatures gain experience |
 | hatchery | 300 | feeds two creatures per tile; unfed creatures starve |
-| library | 600 | research, which unlocks summons and spells |
+| library | 600 | a researcher studies here; research unlocks summons and spells |
 | guard room | 600 | defenders within five tiles hit 50% harder |
 | workshop | 600 | unlocks traps and doors |
 | casino | 750 | gold income |
@@ -221,7 +221,11 @@ at once, on the period `Variables.kld` sets (600 seconds globally, 1200 on
 level 1); a paid payday raises morale, while a short treasury lowers it by
 25. A creature whose morale reaches zero abandons the dungeon. Free creatures
 (imps, skeletons, Horny) draw no wages. Creatures earn experience from fighting
-and training, and level up to 10, gaining hit points and damage.
+and training, and level up to 10, gaining hit points and damage. Skeletons,
+warlocks, vampires and dark angels can also research: each walks to a library
+tile and banks one point a second there, and a library with no researcher
+banks nothing. The rate is the creature's shipped skill (`Creatures.kwd`
+`+0xF08`) divided by the level's cadence (4 in every shipped level).
 
 ### Spells, traps, doors
 

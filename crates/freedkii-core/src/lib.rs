@@ -851,6 +851,27 @@ impl CreatureKind {
         }
     }
 
+    /// Research points this kind banks each second while studying.
+    ///
+    /// The original's library tick (`0x475ce0`) reads the researcher's
+    /// definition at `+0x6bb`; `FUN_0048a150` fills that field from the
+    /// settings block `+0x12f8`, which `FUN_0055f170` copies from the
+    /// creature's `Creatures.kwd` record at `+0xF08`, divided by the level's
+    /// cadence word at record `+0x1182` (the `game+0x40` divisor, 4 in all
+    /// 56 shipped levels) and raised to 1 when a nonzero value divides to
+    /// zero. The shipped `+0xF08` skills are Skeleton 1, Warlock 5, Vampire
+    /// 5 and Dark Angel 3; every other Keeper kind is 0, so only those four
+    /// can research.
+    pub fn research_rate(self) -> u32 {
+        match self {
+            CreatureKind::Skeleton
+            | CreatureKind::Warlock
+            | CreatureKind::Vampire
+            | CreatureKind::DarkAngel => 1,
+            _ => 0,
+        }
+    }
+
     /// Research needed before this creature can be summoned.
     pub fn research_tier(self) -> u32 {
         match self {
@@ -994,6 +1015,8 @@ pub enum Job {
     Sleep,
     /// Walking to, or using, a training room.
     Train,
+    /// Studying in a library.
+    Research,
     /// Fighting a hero.
     Fight,
 }
@@ -1006,6 +1029,7 @@ impl Job {
             Job::Eat => "eating",
             Job::Sleep => "sleeping",
             Job::Train => "training",
+            Job::Research => "researching",
             Job::Fight => "fighting",
         }
     }
@@ -1017,15 +1041,23 @@ impl Job {
             Job::Eat => "eat",
             Job::Sleep => "sleep",
             Job::Train => "train",
+            Job::Research => "research",
             Job::Fight => "fight",
         }
     }
 
     /// Parse a saved job token.
     pub fn parse(text: &str) -> Option<Job> {
-        [Job::Idle, Job::Eat, Job::Sleep, Job::Train, Job::Fight]
-            .into_iter()
-            .find(|job| job.token() == text)
+        [
+            Job::Idle,
+            Job::Eat,
+            Job::Sleep,
+            Job::Train,
+            Job::Research,
+            Job::Fight,
+        ]
+        .into_iter()
+        .find(|job| job.token() == text)
     }
 }
 
@@ -4635,18 +4667,24 @@ impl World {
             self.mana = (self.mana + 100 * (1 + treasuries) + 500 * vaults).min(self.mana_max);
         }
         if self.tick % 40 == 0 {
-            let libraries = self.room_count(RoomKind::Library) as u32;
-            self.research = self.research.saturating_add(libraries);
             let casinos = self.room_count(RoomKind::Casino) as u32;
             self.gold = self.gold.saturating_add(casinos);
         }
-        // The original adds a library's research rate to the player once a
-        // second (FUN_004b9080). The rate itself lives in a room field this
-        // port does not model, so one point per library stands in for it.
+        // The original banks each researching creature's own skill once a
+        // second (`FUN_004b9080`): the rate is the definition field at
+        // `+0x6bb`, filled from `Creatures.kwd` `+0xF08` and divided by the
+        // level's cadence word (`+0x1182`, 4 in every shipped level) with a
+        // floor of 1. A library without a researcher banks nothing.
         if self.tick % TICKS_PER_SECOND as u64 == 0 {
-            let libraries = self.room_count(RoomKind::Library) as u32;
-            if libraries > 0 {
-                self.add_research_points(libraries);
+            let points: u32 = self
+                .creatures
+                .iter()
+                .filter(|creature| creature.job == Job::Research)
+                .map(|creature| creature.kind.research_rate())
+                .sum();
+            if points > 0 {
+                self.research = self.research.saturating_add(points);
+                self.add_research_points(points);
             }
         }
         if self.tick % 20 == 0 {
@@ -5025,6 +5063,17 @@ impl World {
         let tick = self.tick;
         let keeper = self.keeper_id();
 
+        // Research is the researcher's own skill, so only the kinds with a
+        // research rate staff a library. A library tile seats one researcher.
+        let library_seats = (0..grid.height())
+            .flat_map(|y| (0..grid.width()).map(move |x| (x, y)))
+            .filter(|(x, y)| grid.get(*x, *y) == Some(Tile::Library))
+            .count();
+        let mut researchers = creatures
+            .iter()
+            .filter(|creature| creature.job == Job::Research)
+            .count();
+
         // A guard room steels every defender within five tiles of it.
         let guard_posts: Vec<(i32, i32)> = (0..grid.height())
             .flat_map(|y| (0..grid.width()).map(move |x| (x, y)))
@@ -5203,6 +5252,31 @@ impl World {
                     creature.job = Job::Idle;
                 }
                 continue;
+            }
+
+            // A researcher walks to a free library seat and studies there.
+            // A library with no researcher banks nothing, as in the original.
+            if creature.kind.research_rate() > 0 {
+                let was_researching = creature.job == Job::Research;
+                if grid.get(creature.at.0, creature.at.1) == Some(Tile::Library) {
+                    creature.job = Job::Research;
+                    if !was_researching {
+                        researchers += 1;
+                    }
+                    continue;
+                }
+                if researchers < library_seats {
+                    creature.job = Job::Research;
+                    if !was_researching {
+                        researchers += 1;
+                    }
+                    if creature.move_cooldown == 0 {
+                        if let Some(target) = grid.find_nearest(creature.at, Tile::Library) {
+                            step_creature(creature, &mut grid, &mut doors, keeper, target);
+                        }
+                    }
+                    continue;
+                }
             }
 
             let training = grid.find_nearest(creature.at, Tile::TrainingRoom);
@@ -7618,15 +7692,55 @@ mod tests {
     #[test]
     fn library_produces_research_that_unlocks_summons() {
         let mut world = open_world();
+        world.heroes.clear();
+        world.creatures.clear();
         world.mana = 200_000;
         world.gold = 5_000;
         assert!(world.summon(CreatureKind::Mistress).is_err());
         world.build(20, 6, 4, 1, RoomKind::Library).unwrap();
+        // A library banks its researcher's shipped skill, so it needs a
+        // creature that can research in it.
+        world.spawn_creature(CreatureKind::Warlock, (18, 6));
+        for _ in 0..2_400 {
+            // The level's script sends heroes in; a researcher joins the
+            // fight instead of studying, so keep the test to the library.
+            world.heroes.clear();
+            world.step();
+        }
+        assert!(
+            world.research >= CreatureKind::Mistress.research_tier(),
+            "research {}",
+            world.research
+        );
+        world.summon(CreatureKind::Mistress).unwrap();
+    }
+
+    #[test]
+    fn only_a_researcher_banks_points_in_a_library() {
+        assert_eq!(CreatureKind::Warlock.research_rate(), 1);
+        assert_eq!(CreatureKind::Skeleton.research_rate(), 1);
+        assert_eq!(CreatureKind::Vampire.research_rate(), 1);
+        assert_eq!(CreatureKind::DarkAngel.research_rate(), 1);
+        assert_eq!(CreatureKind::Goblin.research_rate(), 0);
+        assert_eq!(CreatureKind::Imp.research_rate(), 0);
+
+        let mut world = open_world();
+        world.heroes.clear();
+        world.creatures.clear();
+        world.gold = 5_000;
+        world.build(20, 6, 4, 1, RoomKind::Library).unwrap();
+        world.spawn_creature(CreatureKind::Goblin, (18, 6));
         for _ in 0..600 {
             world.step();
         }
-        assert!(world.research >= CreatureKind::Mistress.research_tier());
-        world.summon(CreatureKind::Mistress).unwrap();
+        assert_eq!(world.research, 0, "a goblin has no research skill");
+        assert!(
+            world
+                .creatures
+                .iter()
+                .all(|creature| creature.job != Job::Research),
+            "a creature without a research skill never takes the job"
+        );
     }
 
     #[test]

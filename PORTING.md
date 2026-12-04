@@ -38,7 +38,7 @@ What is implemented and verified:
 - digging, mining (40 gold per tile, 130 for gems) and claiming;
 - 13 rooms, all with real effects: treasury and casino income, lair healing,
   training and combat pits, hatchery food capacity and starvation, library
-  research, guard-room damage bonus, workshop-gated traps and doors, temple
+  research by a researcher creature, guard-room damage bonus, workshop-gated traps and doors, temple
   heart healing and resurrection, prison capture and conversion, graveyard and
   torture-chamber prerequisites;
 - 13 creature types with distinct hit points, damage, range, speed, mana cost
@@ -736,31 +736,33 @@ is 2 (`FUN_004b9450`); entries already granted or hidden are passed over for
 free. Granting is the research book's own act: `FUN_004d6460` sets the record's
 availability to 3 (`FUN_004b15c0` room, `FUN_004b1770` creature,
 `FUN_004b18d0` trap, `FUN_004b1a30` spell), and a book removed before it
-finishes sets it back to 2 (`FUN_004d6710`). The rate itself is the library's room attribute 0x11, `room+0x6bb` of its
-definition. The library's tick (`0x475ce0`) reads it, multiplies it by the
-player's signed percentage at `game+0x201+2*player` (player 1 uses it
-unscaled) and clamps the product to `0xFFFE` before handing it to
-`FUN_004b9080`. That attribute comes from the level's room-settings template
-(`FUN_0048a150` copies source `+0xf08` into the runtime definition, divided by
-the game's scale at `+0x40` and clamped to at least 1) and a level can
-override it with the `Set Room Attribute` action (`0x511a30`, setter
-`FUN_0048c7e0` case 0x11). The shipped template's value is not recovered yet,
-so FreeDKII banks one point per library per second and keeps the shipped
-requirement and order.
+finishes sets it back to 2 (`FUN_004d6710`). The rate is the researcher's own skill, not the room's. The tick (`0x475ce0`)
+reads the 0x897-byte creature definition at `thing+0x36f`, field `+0x6bb`:
+`FUN_0055f170` copies `Creatures.kwd` record `+0xF08` into settings block
+`+0x12f8` and `FUN_0048a150` copies it into the definition, divided by
+`game+0x40` and raised to 1 when a nonzero value divides to zero. `game` is
+the static object at `0x6dd5d8` (stored into `DAT_006cf048` at `0x4fe595`), so
+`game+0x40` is `DAT_006dd618`, the level's cadence word: `FUN_005123a0` loads
+it from block `+0x12b6`, which `FUN_00562440` copies from the level record's
+`+0x1182`. All 56 shipped level files carry 4 there. The shipped `+0xF08`
+values are Skeleton 1, Warlock 5, Vampire 5, Dark Angel 3 and 0 for every
+other Keeper kind, so at divisor 4 exactly those four kinds research, at one
+point a second each.
 
-Banking is more than an accumulator: `FUN_004b9080` only adds on the frames
-where the game clock (`FUN_0050b3c0`) is an exact multiple of the pacing
-divisor `DAT_006dd618`, adds one percentage bonus while `room+0x20d` is set
-and another while `FUN_004e6ee0(*room+0x28)` holds, keeps the fraction in
-`room+0x20f`, and completes a step when `FUN_004fbae0(progress, room+0x213)`
-passes, which increments the level's completed count at `+0x17b` and picks
-the next target. The level's settings are a single 0x1939-byte block applied
-to every keeper: the loop at `0x512ea0` walks the 0x897-byte keeper states at
-`this+0x15c4` (count `+0x15c8`) and calls `FUN_0048a150` with that same block
-each time, so the rate is one level-wide setting scaled per keeper. That
-block is neither a `map.kld` head (those bytes there are tile data) nor a
-per-level `.kwd` head (Alcatraz's is zero at `+0x124`), so the shipped value
-stays open.
+FreeDKII therefore makes those four kinds take `Job::Research`, walk to a free
+library tile and bank one point per researcher per second; a library with no
+researcher banks nothing. The player-percentage scaling and the conditional
+bonuses below are not modelled.
+
+Banking keeps the fraction in `player+0x20f`; only the bonuses are gated by
+the clock. `FUN_004b9080` adds a percentage bonus while `player+0x20d` is set
+and another while `FUN_004e6ee0(*(player+0x28))` holds, on frames where
+`FUN_0050b3c0()` is an exact multiple of `DAT_006dd618`, and completes a step
+when `FUN_004fbae0(progress, player+0x213)` passes, which increments the
+level's completed count at `+0x17b` and picks the next target. The 0x1939-byte
+block is the creature settings block applied by `0x512ea0` to the 0x897-byte
+creature definitions at `this+0x15c4` (count `+0x15c8`); it is not a room
+template.
 
 On the shipped campaign the queue is mostly spells: level 1's rows hide all
 twelve, level 2 leaves Thunderbolt, level 7 Sight of Evil and Call to Arms,
@@ -1399,11 +1401,12 @@ table.
   original tile art and the event edges of the trigger set are still open.
 - **M3 (partly done)** — creature health, damage and pay, hero health and
   damage, room costs and Keeper spell mana costs are recovered from the `.kwd`
-  records and used by the core; research tiers and rates, room effects and
-  movement speed are still FreeDKII's own. Replace every remaining placeholder
+  records and used by the core; a researcher's rate now comes from the
+  record's `+0xF08` skill, while research tiers, room effects and movement
+  speed are still FreeDKII's own. Replace every remaining placeholder
   constant.
 - **M4 (partly done)** — creatures have hunger and fatigue, choose eat, sleep
-  and training jobs, can be possessed and moved directly, slapped, picked up
+  training and research jobs, can be possessed and moved directly, slapped, picked up
   and dropped with the original's drop-stun; portals attract them from built
   rooms, every payday charges the shipped wages, unpaid morale drives creatures
   away, and each realm ends when its guardian's Portal Gem is claimed. Full job
