@@ -582,6 +582,52 @@ read should sit beside it; the stride is not a code immediate (no `imul` by
 0x196 in `.text`), so find it through the loader's stride or the table's base
 rather than by scanning for 406.
 
+## Recovered: how a creature steps toward a tile
+
+The creature think function `FUN_0046dc00` walks a creature one sub-tile at a
+time. It keeps its own countdown at `creature+0xf5`: each call decrements it,
+and when it reaches zero the function computes the next point on the way to
+the target tile and hands it to `FUN_004c70c0(thing, &point, 0)`, then reloads
+the countdown with **10**. The point is the current tile plus a fraction of a
+tile along the direction taken from two 4-byte-per-entry tables,
+`DAT_006b59e8` (x) and `DAT_006b61e8` (y), selected by the direction index at
+`tile record +0xf3` and scaled by 0x2000 (0x400 when a flag in
+`creature+0x51c` is set) in 16.16 fixed point. The two distances it tests
+before moving are also at 16.16: the squared tile distance is shifted right by
+0x0c and compared with `creature+0xf1`.
+
+What is *not* recovered is the cadence in real time: it needs the world unit
+(eight sub-steps per tile is the ratio the 0x2000 implies, but the coordinate
+scale that 0x2000 is a fraction of is not established) and how often the
+think runs per second for each creature. Until those are known the port keeps
+its own `CREATURE_MOVE_COOLDOWN` scale, and the exe's `10` is recorded only so
+nobody re-derives it.
+
+## Partly recovered: the level-scaled creature stat at record `+0xF10`
+
+`FUN_0045df40` and `FUN_0046dc00` both read `definition+0x696` (record
+`+0xF10`) and scale it by a level percentage before use:
+
+```c
+stat = definition->field_696;                 /* level 1 */
+stat = table->pct[level] * definition->field_696 / 100;  /* other levels */
+```
+
+where the table is `*(short *)(DAT_006cf048 + 0xf3 + level * 2)` and
+`DAT_006cf048` is a pointer to a runtime-built structure (`0x6cf048` is set to
+`0x6dd5d8` from code, and the bytes behind it are not in the file), so the
+percentage curve itself cannot be read statically and stays unknown. What the
+stat *is* remains unnamed: the shipped column runs Imp 5, Firefly 19, Warlock
+50, Bile Demon 300, Knight 533, Dark Angel 700, Horny 1400, so it is a stat
+that grows with creature tier, but the two consumers only compare it against
+`creature+0x519` (a per-creature counter that picks one of five animation or
+readiness steps at `creature+0x525`), which fits movement speed as well as an
+attack timer. It is left unnamed on purpose: a name would be a guess.
+
+The sibling column `+0xF0E` (record, `definition+0x694`) is unnamed too; its
+values (Knight and Black Knight 500, Goblin 375, Mistress 250, Bile Demon 200,
+Imp and Skeleton 0) are read in five places, and nothing there identifies it.
+
 ## Recovered: the shot definition map
 
 Every `.kwd` table is registered with `FUN_005a8dc0(dest, name, stride, cb)`,
