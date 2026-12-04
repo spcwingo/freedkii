@@ -289,17 +289,17 @@ caps a heal with `min(+0xF0E, missing health)`. `+0xF0A` (50 for the bile
 demon, 150 for the giant) is copied to `creature+0x11d` at spawn and is
 probably strength.
 
-The port's spell damage numbers are not the shipped ones. `Shots.kwd` keeps
-the damage a shot applies in the signed dword at record `+0x98` — Fireball 50,
-Arrow 100, Firebomb 250, Thunderbolt 25, Tremor 64, Inferno 100 — and the
-impact `FUN_004a33f0` subtracts exactly that (doubled in sniper mode) through
-`FUN_004a98b0`, which scales it by a factor over 128 (armour halves it, freeze
-raises it, being possessed halves it). FreeDKII's `Spell::Thunderbolt` (40),
-`Tremor` (25), `Inferno` (65) and `OneShotReaper` (110) are older manual
-numbers; the shot table is the one the original applies, so they are left for
-the keeper-spell-to-shot mapping rather than changed on a guess. The two words
-at `+0xac`/`+0xae` are a different thing entirely and nothing reads them at
-runtime.
+The port's spell damage now comes from the shipped tables. `KeeperSpells.kwd`
+byte `+0xF0` names the shot each keeper spell casts (Thunderbolt 21, Tremor 24,
+Inferno 15, OneShotReaper 46), `Shots.kwd` keeps the damage a shot applies in
+the signed dword at record `+0x98` (Thunderbolt 25, Tremor 64, Inferno 100), and
+`FUN_004a33f0` subtracts exactly that through `FUN_004a98b0`, which scales it by
+a factor over 128 — armour halves it, freeze raises it, being possessed halves
+it. So Thunderbolt, Tremor and Inferno use 25/64/100 instead of the older manual
+40/25/65. OneShotReaper still deals 110 in FreeDKII: its shot (46) is `Create
+Reaper Shot`, which exists to make a creature, and the 20 in its damage column
+is not the spell's effect. The two words at `+0xac`/`+0xae` are a different
+thing entirely and nothing reads them at runtime.
 
 The runtime creature's own fields are named as well: `FUN_00488270` prints 164 of
 them and the executable ships the format strings that name each one, so the block

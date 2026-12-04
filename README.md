@@ -96,7 +96,7 @@ legend: i imp  g goblin  s skeleton  w warlock  e dark elf  m mistress  t troll
   Wave 3 of 5: 5 heroes (guard, thief, dwarf, elven archer)!
   Imps mine gold at (6, 4) for 40 gold.
   A warlock joins your dungeon.
-  Thunderbolt hits a dwarf for 40.
+  Thunderbolt hits a dwarf for 25.
 ```
 
 `#` rock, `$` gold, `*` gems, `.` dirt, `-` floor, `+` door, `!` trap,

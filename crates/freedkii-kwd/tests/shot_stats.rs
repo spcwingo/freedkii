@@ -27,6 +27,15 @@ fn shots_bytes() -> Option<Vec<u8>> {
     fs::read(dir.join("Shots.kwd")).ok()
 }
 
+fn keeper_spells_bytes() -> Option<Vec<u8>> {
+    let root = std::env::var_os("DK2_DATA")?;
+    let dir = PathBuf::from(root).join("editor");
+    if !dir.is_dir() {
+        return None;
+    }
+    fs::read(dir.join("KeeperSpells.kwd")).ok()
+}
+
 fn dword(record: &[u8], offset: usize) -> i32 {
     i32::from_le_bytes([
         record[offset],
@@ -119,4 +128,45 @@ fn the_impact_flag_marks_the_solid_projectiles() {
     }
     let tremor = table.record(index_of(&table, "Tremor")).unwrap();
     assert!(dword(tremor, 0x98) > 0, "Tremor still has damage to apply");
+}
+
+#[test]
+fn a_keeper_spell_names_the_shot_it_casts() {
+    let (Some(shots), Some(spells)) = (shots_bytes(), keeper_spells_bytes()) else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let shots = Table::parse(&shots).unwrap();
+    let spells = Table::parse(&spells).unwrap();
+
+    // The byte at +0xF0 is the shot id, and it is the only column that lines up
+    // with `Shots.kwd`'s 1-based ids across these four spells.
+    let expected = [
+        ("Thunderbolt", 21u32),
+        ("Tremor", 24),
+        ("Inferno", 15),
+        ("OneShotReaper", 46),
+    ];
+    let mut columns = Vec::new();
+    for offset in 0..spells.stride() as usize {
+        if expected.iter().all(|(name, shot)| {
+            spells
+                .record(index_of(&spells, name))
+                .is_ok_and(|record| u32::from(record[offset]) == *shot)
+        }) {
+            columns.push(offset);
+        }
+    }
+    assert_eq!(columns, vec![0x0f0], "one column names the shot");
+
+    for (name, shot) in expected {
+        let record = spells.record(index_of(&spells, name)).unwrap();
+        assert_eq!(u32::from(record[0xf0]), shot, "{name} casts shot {shot}");
+        let shot_record = shots.record(shot as usize - 1).unwrap();
+        assert_eq!(
+            word(shot_record, 0xbe),
+            shot as u16,
+            "shot {shot} is the record at its own id"
+        );
+    }
 }

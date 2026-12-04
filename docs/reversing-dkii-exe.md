@@ -916,6 +916,14 @@ and damage is refused outright while the creature is held (`+0x3e5` bit 0),
 dying (`+0x3e5` bit 21), invulnerable through its definition, or has no health
 left to take.
 
+A keeper spell names its shot in `KeeperSpells.kwd`. The table has thirteen
+records of 406 bytes, and the byte at `+0xF0` is the only column that lines up
+with `Shots.kwd`'s 1-based ids: Thunderbolt 21, Tremor 24, Inferno 15,
+OneShotReaper 46, each the shot of that name. Combined with the damage column
+above, the keeper spells apply Thunderbolt 25, Tremor 64 and Inferno 100;
+OneShotReaper's shot is `Create Reaper Shot`, whose 20 is the impact of a shot
+that is there to make a creature rather than to hurt one.
+
 ## Verified: the creature's runtime fields, from its own dump
 
 `FUN_00488270` (`0x488270`..`0x4894fa`, 4747 bytes) is the executable's own
