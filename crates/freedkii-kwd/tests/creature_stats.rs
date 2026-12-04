@@ -125,6 +125,50 @@ fn the_threat_column_is_the_only_one_the_published_tables_agree_on() {
 }
 
 #[test]
+fn the_fear_column_is_the_threshold_the_panic_check_reads() {
+    let Some(bytes) = creature_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+    let imp = table.record(0).unwrap();
+    let bile = table.record(2).unwrap();
+    let skeleton = table.record(8).unwrap();
+
+    // `FUN_0045df40` compares a creature's accumulated dread with this column
+    // scaled to its level, so the column is fear. The triple (Imp 5, Bile
+    // Demon 300, Skeleton 30000) holds at exactly one even offset of the
+    // 5449-byte record:
+    let mut matches = Vec::new();
+    for offset in (0..imp.len() - 1).step_by(2) {
+        if word(imp, offset) == 5 && word(bile, offset) == 300 && word(skeleton, offset) == 30000 {
+            matches.push(offset);
+        }
+    }
+    assert_eq!(matches, vec![0x0F10], "only the fear column agrees");
+
+    // The Imp is the most easily frightened and the bosses the least, and the
+    // two skeletons alone sit at the maximum the executable can be given.
+    let fear = |index: usize| word(table.record(index).unwrap(), 0x0F10);
+    assert_eq!(fear(0), 5, "Imp");
+    assert_eq!(fear(2), 300, "Bile Demon");
+    assert_eq!(fear(20), 1400, "King Reginald");
+    assert_eq!(fear(26), 1400, "Horny");
+    assert_eq!(
+        (fear(8), fear(36)),
+        (30000, 30000),
+        "Skeleton and Unique Skeleton"
+    );
+    let all: Vec<i32> = (0..table.count() as usize).map(fear).collect();
+    assert_eq!(all.iter().min(), Some(&5), "the Imp is the floor");
+    assert_eq!(
+        all.iter().max(),
+        Some(&30000),
+        "the skeletons are the ceiling"
+    );
+}
+
+#[test]
 fn hero_stats_match_the_core() {
     let Some(bytes) = creature_bytes() else {
         eprintln!("skipped: set DK2_DATA to the game's Data directory");

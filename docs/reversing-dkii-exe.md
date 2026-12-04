@@ -679,30 +679,83 @@ think runs per second for each creature. Until those are known the port keeps
 its own `CREATURE_MOVE_COOLDOWN` scale, and the exe's `10` is recorded only so
 nobody re-derives it.
 
-## Partly recovered: the level-scaled creature stat at record `+0xF10`
+## Recovered: fear, threat and the dread a creature feels
 
-`FUN_0045df40` and `FUN_0046dc00` both read `definition+0x696` (record
-`+0xF10`) and scale it by a level percentage before use:
+Three adjacent record fields now carry names, and the code that joins them is
+decoded far enough to state as a whole.
+
+| record | definition | attribute id | name |
+| --- | --- | --- | --- |
+| `+0xF0C` | `+0x692` | 1 | health |
+| `+0xF10` | `+0x696` | 2 | **fear** |
+| `+0xF12` | `+0x698` | 3 | threat |
+
+`+0xF10` is **fear**, the threshold a creature's accumulated dread has to pass
+before it panics. The column is unique in the record: the triple (Imp 5, Bile
+Demon 300, Skeleton 30000) occurs at exactly one even offset of the 5449-byte
+record, 5 and 30000 are that column's minimum and maximum over all 44 rows,
+and the two skeletons are the only rows at the maximum. The editor manual
+names exactly these three attributes together — "its Fear which determines how
+easily it is frighted, its Threat which is how scary other creatures find it,
+and its Health" — and thirty-five of the remaining forty-two rows sit within
+one of 5/2 of their row's threat, which is why the column looked derived from
+it. The skeletons are the cases a designer would override, and 30000 makes
+them unpanicable by any shipped threat.
+
+All three level-scale through `DAT_006cf048`, a runtime-built structure whose
+bytes are not in the file (`0x6cf048` is set to `0x6dd5d8` from code), so the
+percentage curves stay unknown. The fear check reads the table at `+0xf3`, the
+health path `+0xe1`, and the threat broadcast `+0x105`, one `short` per level.
+
+`FUN_0045d8f0` is the broadcast. A creature whose own definition's threat,
+scaled to its level, is divided by the number of occupied slots in its
+neighbour ring (`creature+0x4f5` and the sixteen words ending at `+0x516`) and
+added to the `+0x517` of every neighbour that `FUN_00449e70` accepts as
+adjacent-or-visible. When the share exceeds the neighbour's `+0x528` the
+creature also writes its own id into the neighbour's `+0x526`, so a creature
+keeps the id of the scariest thing that has been near it. The same function
+rolls the accumulated `+0x517` into `+0x519` and then clears `+0x517`:
 
 ```c
-stat = definition->field_696;                 /* level 1 */
-stat = table->pct[level] * definition->field_696 / 100;  /* other levels */
+distance = max(|x - tile.x|, |y - tile.y|);   /* tile from FUN_004bbfd0(this+0x2a) */
+if (distance > 10) distance = 10;
+dread_519 = (dread_517 * distance) / 10;
+dread_517 = 0;
 ```
 
-where the table is `*(short *)(DAT_006cf048 + 0xf3 + level * 2)` and
-`DAT_006cf048` is a pointer to a runtime-built structure (`0x6cf048` is set to
-`0x6dd5d8` from code, and the bytes behind it are not in the file), so the
-percentage curve itself cannot be read statically and stays unknown. What the
-stat *is* remains unnamed: the shipped column runs Imp 5, Firefly 19, Warlock
-50, Bile Demon 300, Knight 533, Dark Angel 700, Horny 1400, so it is a stat
-that grows with creature tier, but the two consumers only compare it against
-`creature+0x519` (a per-creature counter that picks one of five animation or
-readiness steps at `creature+0x525`), which fits movement speed as well as an
-attack timer. It is left unnamed on purpose: a name would be a guess.
+The direction of that weighting is not established (it divides by the distance
+to the tile at `+0x2a` rather than multiplying by it, and what `+0x2a` names is
+open), so only the arithmetic is recorded.
 
-The sibling column `+0xF0E` (record, `definition+0x694`) is unnamed too; its
-values (Knight and Black Knight 500, Goblin 375, Mistress 250, Bile Demon 200,
-Imp and Skeleton 0) are read in five places, and nothing there identifies it.
+`FUN_0045df40` is the check:
+
+```c
+if (thing->flags_3e5 & 0x8000) return 0;
+if (panic_51b > 5) panic_51b = 0;
+if (panic_51b > 3) panic_51b = 3;
+if (definition->flags_686 & 0x40000) { panic_51b = 0; return 0; }
+fear = definition->fear;                              /* level 1 */
+fear = levels->pct[level] * definition->fear / 100;   /* other levels */
+if (dread_519 > fear) panic_51b++;
+else                  panic_51b = 0;
+if (definition->byte_67e == 0 && FUN_0045ded0(creature)) panic_51b = 1;
+return panic_51b >= 3;
+```
+
+The bit `0x40000` in `definition+0x686` is bit 2 of the attribute word at
+record `+0xF02`, and no shipped creature sets it: the whole table only uses
+bits 0, 1, 8, 9 and 10 of that word, so no shipped creature is born fearless.
+A creature at panic 3 is what the rest of the code treats as scared; the
+counter is clamped to 0..3 and reset to 0 above 5.
+
+The sibling column `+0xF0E` (record, `definition+0x694`) is still unnamed, and
+`0x4518c1` is the closest thing to a name: it takes
+`min(record[0xF0E], level-scaled health - creature[0x40])` and hands it to
+`FUN_004a98b0(amount, tile, 0)`, which reads as a heal capped by the missing
+health. `+0xF0A` (definition `+0x690`) is copied to `creature+0x11d` at spawn
+(`0x47f7c5`); the printed levelling example calls the Bile Demon's base
+Strength 50, which is that record's value in this column, so it is probably
+strength, but nothing yet says what `creature+0x11d` drives.
 
 ## Recovered: the shot definition map
 
@@ -836,13 +889,13 @@ already reads and `+0xF1C` the pay it already reads, so attributes 1 and 5 are
 health and pay. Attribute 3 — record `+0xF12` to definition `+0x698` — is
 **threat**: the DK2 stat tables printed in the game's lifetime quote Threat 120
 for the Bile Demon and 213 for the Black Knight, and no other even offset of
-the record holds both numbers (the shipped ladder runs Imp 2 to Horny 560). The
-names of 2 and 6 — record `+0xF10` to `+0x696` and `+0xF1E` to `+0x69c` — are
-**not** established: no attribute-name list survives in the executable or in
-`Data/Text`, so what the original's editor calls them is unknown, and the core
-keeps its own numbers for armour and the rest rather than guess from the id
-order. Nor is threat itself consumed yet: the fear comparison that reads it is
-still unrecovered.
+the record holds both numbers (the shipped ladder runs Imp 2 to Horny 560).
+Attribute 2 — record `+0xF10` to `+0x696` — is **fear** (the section on fear,
+threat and dread above has the proof), and attribute 6 — `+0xF1E` to `+0x69c`
+— is still unnamed: no attribute-name list survives in the executable or in
+`Data/Text`, so the core keeps its own numbers for armour and the rest rather
+than guess from the id order. Threat is consumed by `FUN_0045d8f0`, which
+broadcasts a creature's level-scaled threat to its neighbours as dread.
 
 ## Still open
 

@@ -258,18 +258,36 @@ Bile Demon and Guard 120, Giant 160, Knight and Black Knight 213, Dark Angel
 280, Horny 560. `freedkii-kwd`'s `creature_stats` test pins the column and the
 two published numbers.
 
-Two fields still have a proven chain but no name: `+0xF0E` and `+0xF10` go to
-definition `+0x694` and `+0x696` (`0x55f227`..`0x55f24f`, then
-`0x48a251`..`0x48a270`), as `+0xF12` goes to `+0x698` and `+0xF1E` to `+0x69c`
-— the same field family the executable's own attribute setter `FUN_0048c7e0`
-writes, where ids 2, 3 and 6 are `+0x696`, `+0x698` and `+0x69c`, and id 1
-(health) and 5 (pay) land on the fields the core already decodes. So threat is
-attribute 3. No attribute-name list survives in the executable or in
-`Data/Text`, so what the editor calls 2 and 6 is unknown and the core keeps its
-own armour figure instead of guessing from the order. `+0xF0A`, 50 for the bile
-demon and 60 for the troll and 0 elsewhere, has no reader in the recovered
-chain at all. None of the three unnamed fields is used by the core, and neither
-is threat yet: the fear comparison that consumes it is not recovered.
+`+0xF10` is the creature's **fear**. It goes to definition `+0x696`
+(`0x55f227`..`0x55f24f`, then `0x48a251`..`0x48a270`), as `+0xF12` goes to
+`+0x698` and `+0xF1E` to `+0x69c` — the field family the executable's own
+attribute setter `FUN_0048c7e0` writes, where ids 1, 2, 3 and 6 are health,
+fear, threat and `+0x69c`, and id 5 is pay. Fear is attribute 2 because the
+manual names Fear, Threat and Health together, and because the column pins
+itself: the triple (Imp 5, Bile Demon 300, Skeleton 30000) sits at exactly one
+even offset of the record, 5 and 30000 are its minimum and maximum over all 44
+rows, the two skeletons are the only rows at the maximum, and thirty-five of
+the other forty-two rows sit within one of 5/2 of their threat, the ratio the
+shipped table was built with before the designer overrode it.
+
+The executable consumes both fields. `FUN_0045d8f0` broadcasts a creature's
+level-scaled threat to the neighbours in the ring at `creature+0x4f5` and
+`+0x507`: each one gets `threat / occupied_slots` added to its `+0x517` dread,
+and the source's id goes to `+0x526` when its share beats the existing
+`+0x528`. `FUN_0045df40` then compares the creature's accumulated dread at
+`+0x519` with its own level-scaled fear and steps a panic counter at `+0x51b`
+(clamped to 0..3) that the rest of the code reads as scared; a definition flag
+in bit 2 of the attribute word at `+0xF02` makes a creature immune, and no
+shipped creature sets it. Both level curves live in the runtime-built
+`DAT_006cf048` tables (`+0xf3` fear, `+0x105` threat, `+0xe1` health) and are
+not in the file.
+
+The port has neither mechanism. Its `fear` field is a tick count set by the
+fear trap, not a dread-versus-threshold comparison, so panic, the threat ladder
+and the remembered source are missing. `+0xF0E` is still unnamed; one path
+caps a heal with `min(+0xF0E, missing health)`. `+0xF0A` (50 for the bile
+demon, 150 for the giant) is copied to `creature+0x11d` at spawn and is
+probably strength.
 
 The same fixed layout covers the good creatures, so the heroes take their base
 statistics from their own records with no new field mapping:
