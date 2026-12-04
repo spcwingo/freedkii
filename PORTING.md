@@ -817,7 +817,7 @@ after the first one rather than on the event's own tick.
 The campaign performs 38 of the 51 action kinds, each with hundreds of uses
 (`Flag` 1,340, `Play Speech` 762, `Set Objective` 554, `Initialize Timer`
 286, `Create Creature` 274, `Make` 250, `Create Hero Party` 225, `Reveal
-Action Point` 209, `Alter Terrain Type` 166 and so on). The core performs 25
+Action Point` 209, `Alter Terrain Type` 166 and so on). The core performs 27
 of them, including all five cases of `Make`, the level-score case of `Flag`,
 and 26/27 `Zoom To Action Point`/`Rotate Around Action Point` (it sets the
 viewport's camera request) and 49 `Change Room Owner` (it walks the room's
