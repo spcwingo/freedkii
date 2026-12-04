@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use freedkii_core::{DoorKind, TrapKind};
+use freedkii_core::{DoorKind, RoomKind, TrapKind};
 use freedkii_kwd::Table;
 
 fn editor_file(name: &str) -> Option<Vec<u8>> {
@@ -23,6 +23,51 @@ fn editor_file(name: &str) -> Option<Vec<u8>> {
 
 fn word(record: &[u8], offset: usize) -> u32 {
     u32::from(u16::from_le_bytes([record[offset], record[offset + 1]]))
+}
+
+#[test]
+fn room_costs_match_the_core() {
+    let Some(bytes) = editor_file("Rooms.kwd") else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+
+    // (1-based record id, core kind, shipped name)
+    let rooms = [
+        (1u32, RoomKind::Treasury, "Treasury"),
+        (2, RoomKind::Lair, "Lair"),
+        (4, RoomKind::Hatchery, "Hatchery"),
+        (6, RoomKind::Library, "Library"),
+        (7, RoomKind::TrainingRoom, "Training Room"),
+        (9, RoomKind::GuardRoom, "Guard Room"),
+        (10, RoomKind::Workshop, "Work Shop"),
+        (11, RoomKind::Prison, "Prison"),
+        (12, RoomKind::TortureChamber, "Torture Chamber"),
+        (13, RoomKind::Temple, "Temple"),
+        (14, RoomKind::Graveyard, "Graveyard"),
+        (15, RoomKind::Casino, "Casino"),
+        (16, RoomKind::CombatPit, "Combat Pit"),
+    ];
+
+    for (id, kind, name) in rooms {
+        let index = id as usize - 1;
+        assert_eq!(
+            table.name(index).unwrap().trim(),
+            name,
+            "record {id} is {name}"
+        );
+        assert_eq!(kind.kwd_index(), id as u8, "{name} kwd id");
+        assert_eq!(RoomKind::from_kwd_index(id), Some(kind), "{name} lookup");
+        let record = table.record(index).unwrap();
+        assert_eq!(
+            word(record, 0x378),
+            kind.cost(),
+            "{name} gold cost per tile is the shipped 0x378 field"
+        );
+    }
+
+    assert_eq!(table.count(), 23, "the table ships 23 room records");
 }
 
 #[test]

@@ -429,8 +429,10 @@ alarm, 6000 fireburst, 3000 lightning, 750 spike, 1500 freeze, 750 fear,
 shipped table agrees row for row: the `u16` at `Traps.kwd +0x1F2` holds
 exactly those numbers, and `Doors.kwd`'s 16.16 fixed-point price at `0x22C`
 holds 500, 1500, 1000, 6000, 3000, 400 and 1500 for the eight door rows.
-`freedkii-kwd`'s `building_costs` test pins every trap and door row against
-the files, so the workshop's prices are the shipped ones and cannot drift.
+`freedkii-kwd`'s `building_costs` test pins every room, trap and door row
+against the files, and `spell_costs` pins the eleven keeper spells to
+`KeeperSpells.kwd +0x11C`, so the shop's prices are the shipped ones and
+cannot drift.
 A sentry sees three tiles (Manhattan), fires one bolt at the nearest
 intruder for 10 damage, and needs a second between shots; its `shots` byte
 gives it eight charges. The other trap damages remain FreeDKII's combat
