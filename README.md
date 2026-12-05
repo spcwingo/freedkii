@@ -180,7 +180,7 @@ handed to the first installed player among `paplay`, `aplay`, `afplay` and
 | `build ROOM X Y [W H]` | build a room; `W` and `H` default to 1 |
 | `sell X Y` | sell one room tile, trap or door for half its cost |
 | `trap KIND X Y` | place a trap; needs a workshop |
-| `door KIND X Y` | hang a door; needs a workshop |
+| `door KIND X Y` | hang a door; needs a workshop and the points its workers banked |
 | `summon KIND` | summon a creature at the heart |
 | `cast SPELL` | cast a Keeper spell |
 | `wait [N]` | advance N ticks (default 1) |
@@ -205,11 +205,11 @@ Costs are the shipped `Rooms.kwd` values (record offset `0x0378`).
 | hatchery | 300 | feeds two creatures per tile; unfed creatures starve |
 | library | 600 | a researcher studies here; research unlocks summons and spells |
 | guard room | 600 | defenders within five tiles hit 50% harder |
-| workshop | 600 | unlocks traps and doors |
+| workshop | 600 | makes traps; trolls and bile demons bank door points |
 | casino | 750 | gold income |
 | temple | 3000 | heals the heart and raises skeletons |
 | prison | 750 | captures heroes, who convert into skeletons |
-| combat pit | 750 | double training; needed for Horny |
+| combat pit | 750 | trains past the training-room cap; needed for Horny |
 | graveyard | 2000 | needed to summon vampires |
 | torture chamber | 1500 | faster conversions and bonus mana |
 
@@ -419,7 +419,7 @@ approximate.
 | Asset classification (PNG / `PSFB` / compressed `.kmf` / text) | working |
 | `.kmf` decompression and chunk parsing | working, verified against all 1,950 retail meshes |
 | Install inspection CLI, extraction | working |
-| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells, portals, Portal Gems, traps, doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 138 core tests |
+| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells, portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 141 core tests |
 | Save/load | working, round-trip tested, carries any map size |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |
 | Water, lava and bridges | **working** — water and lava are impassable tiles (7,616 and 4,309 in the campaign) and the 255 authored bridge tiles carry the paths; wooden bridges (200 a tile, water) and stone bridges (500 a tile, water or lava) can be built, and selling restores the hazard |

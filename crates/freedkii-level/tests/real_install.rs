@@ -42,10 +42,11 @@ fn shipped_level_curves_drive_the_world() {
     );
     assert_eq!(curves.xp_to_next_level(2), 3900);
 
-    // Two more rows are real curves the port does not apply. Row 18 scales
-    // the manufacturing rate at the workshop tick `0x475e50` and repeats the
-    // research curve; row 16 scales the training rate at `0x475f90` and holds
-    // 100 everywhere, which is why the guide prints one EPs/sec per creature.
+    // Row 18 scales the manufacturing rate at the workshop tick `0x475e50`
+    // and repeats the research curve; the port reads it into
+    // `LevelCurves::manufacturing_percent`. Row 16 scales the training rate at
+    // `0x475f90` and holds 100 everywhere, which is why the guide prints one
+    // EPs/sec per creature, so it needs no curve of its own.
     let stats = &loaded
         .variables
         .as_ref()

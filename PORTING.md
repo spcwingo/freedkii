@@ -38,7 +38,8 @@ What is implemented and verified:
 - digging, mining (40 gold per tile, 130 for gems) and claiming;
 - 15 room records (13 rooms plus wooden and stone bridges), all with real effects: treasury and casino income, lair healing,
   training and combat pits, hatchery food capacity and starvation, library
-  research by a researcher creature, guard-room damage bonus, workshop-gated traps and doors, temple
+  research by a researcher creature, guard-room damage bonus, workshop-gated
+  traps and workshop-manufactured doors, temple
   heart healing and resurrection, prison capture and conversion, graveyard and
   torture-chamber prerequisites;
 - 13 creature types with distinct hit points, damage, range, speed, mana cost
@@ -379,8 +380,14 @@ row 18 (125 % at level 2 up to 700 % at level 10, the same cells research
 reads from row 17) and adds it to the room's point word. Bile Demon 50, Troll
 60, Giant 150, Guard 30 and Fairy 20 are exactly the guide's MPs/sec column
 times ten; Stone Knight 70 and Unique Troll/Unique Bile Demon (120/150) are the
-other nonzero rows. The port has no workshop point bank, so the field is recorded
-but not applied. `creature+0x11d` is not this value: it comes from record
+other nonzero rows. The port applies the column the way the tick does: only
+`CreatureKind::manufacturing_rate` reads it (Troll 15, Bile Demon 12, the word
+over the cadence), a troll or bile demon on a workshop tile takes `Job::Manufacture`,
+and `World::manufacturing` gains three times the rate scaled by row 18 every
+second (`FUN_004b9560` adds it once per cadence, and the shipped cadence is 4
+against 12 ticks a second). Every workshop feeds one pool because the core keeps
+no room entities, and the points are saved as a `manufacturing` line (format 32). Traps have no recovered point
+column, so they still cost only gold. `creature+0x11d` is not this value: it comes from record
 `+0xEAC`, 327 in every row, and the physics dump calls it `AirFriction`.
 `+0xF06` is the **training rate**: `0x55f476`/`0x55f483` take it to settings
 `+0x12f6` behind flag `+0x120`, the copier divides it by the cadence into
@@ -742,8 +749,11 @@ secret, 400 barricade, 1500 for each hero row — and the six workshop prices
 match the official guide. Health is not in the table; the guide's door table
 gives 200 wooden, 600 braced, 800 steel, 1200 magic and 300 secret and
 barricade, and the heroes' barricade and portcullis use 300 and 800. The
-record's `0x234` field is manufacturing points in tenths (300, 600, 900,
-1200, 900, 150), not health.
+record's `0x234` field is manufacturing points in tenths (3000, 9000, 6000,
+12000, 9000 and 1500, so 300, 900, 600, 1200, 900 and 150), not health. The
+port spends those points when `place_door` hangs a door, except for a door that
+arrived as a hauled crate; `DoorKind::manufacturing_points` holds the halved
+values and the hud's door line shows the bank against the price.
 
 The owner decides the side. A door opens for the player that owns it and for
 no one else, so the good player's heroes walk through their own portcullis
@@ -1802,7 +1812,8 @@ table.
    300, 400, 600, damage 105, 110, 115, 120, 130, 140, 150, 180, 250 and the
    threshold 130, 180, 250, 350, 470, 600, 720, 850, 1000. FreeDKII applies all
    four rows (`LevelCurves`), carried in the world and in each creature, and in
-   the text save (format 29; a format 28 save loads with the research default).
+   the text save (format 29; a format 28 save loads with the research default),
+   together with manufacturing row 18 (format 32; older saves default it to 100).
    Four more rows are read the same way and scale other
    statistics: row 2 (fear, definition `+0x696`), row 3 (threat, `+0x698`), row
    4 (creature `+0x5c4`) and row 6 (`+0x69c`, used by a gold check at

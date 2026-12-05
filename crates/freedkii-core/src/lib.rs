@@ -176,14 +176,16 @@ pub const XP_PER_LEVEL: u32 = 3000;
 /// The shipped rows are not flat: for levels 2..=10 health rises 125, 150, 175,
 /// 200, 225, 250, 300, 400, 600, damage rises 105, 110, 115, 120, 130, 140,
 /// 150, 180, 250, the experience threshold rises 130, 180, 250, 350, 470,
-/// 600, 720, 850, 1000 and the research skill rises 125, 150, 175, 200, 250,
-/// 300, 400, 500, 700.
+/// 600, 720, 850, 1000, the research skill rises 125, 150, 175, 200, 250,
+/// 300, 400, 500, 700 and the manufacturing rate (row 18) repeats that
+/// ladder exactly: 125, 150, 175, 200, 250, 300, 400, 500, 700.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LevelCurves {
     health: [u16; MAX_LEVEL as usize + 1],
     damage: [u16; MAX_LEVEL as usize + 1],
     experience: [u16; MAX_LEVEL as usize + 1],
     research: [u16; MAX_LEVEL as usize + 1],
+    manufacturing: [u16; MAX_LEVEL as usize + 1],
 }
 
 impl Default for LevelCurves {
@@ -193,6 +195,7 @@ impl Default for LevelCurves {
             damage: [100; MAX_LEVEL as usize + 1],
             experience: [100; MAX_LEVEL as usize + 1],
             research: [100; MAX_LEVEL as usize + 1],
+            manufacturing: [100; MAX_LEVEL as usize + 1],
         }
     }
 }
@@ -215,6 +218,7 @@ impl LevelCurves {
             5 => &mut self.damage,
             13 => &mut self.experience,
             17 => &mut self.research,
+            18 => &mut self.manufacturing,
             _ => return false,
         };
         row[slot] = value;
@@ -241,6 +245,15 @@ impl LevelCurves {
         u32::from(self.research[level.min(MAX_LEVEL) as usize])
     }
 
+    /// Manufacturing-rate percentage at `level` (row 18, definition `+0x6bd`).
+    ///
+    /// The workshop tick `0x475e50` reads `game+0x213+2*level`, the same
+    /// cells research reads from row 17, so the shipped percentages are
+    /// 125 % at level 2 rising to 700 % at level 10.
+    pub fn manufacturing_percent(&self, level: u32) -> u32 {
+        u32::from(self.manufacturing[level.min(MAX_LEVEL) as usize])
+    }
+
     /// Experience needed to leave `level`, given the creature's definition
     /// threshold in [`XP_PER_LEVEL`].
     pub fn xp_to_next_level(&self, level: u32) -> u32 {
@@ -253,11 +266,17 @@ impl LevelCurves {
         (1..level).map(|l| self.xp_to_next_level(l)).sum()
     }
 
-    /// The percentages in save order: health, damage, experience and research
-    /// for levels 1..=10.
+    /// The percentages in save order: health, damage, experience, research
+    /// and manufacturing for levels 1..=10.
     pub fn save_words(&self) -> String {
         let mut out = String::new();
-        for row in [&self.health, &self.damage, &self.experience, &self.research] {
+        for row in [
+            &self.health,
+            &self.damage,
+            &self.experience,
+            &self.research,
+            &self.manufacturing,
+        ] {
             for level in 1..=MAX_LEVEL as usize {
                 out.push_str(&format!(" {}", row[level]));
             }
@@ -266,7 +285,8 @@ impl LevelCurves {
     }
 
     /// Read [`LevelCurves::save_words`] back. Saves from before the research
-    /// row carry 30 words and keep the research default of 100.
+    /// row carry 30 words and keep the research default of 100; saves from
+    /// before the manufacturing row carry 40 and keep its default of 100.
     pub fn set_save_words(&mut self, words: &[u16]) -> bool {
         let width = MAX_LEVEL as usize;
         if words.len() < 3 * width || words.len() % width != 0 {
@@ -277,6 +297,7 @@ impl LevelCurves {
             &mut self.damage,
             &mut self.experience,
             &mut self.research,
+            &mut self.manufacturing,
         ];
         for (row, slot) in rows.into_iter().enumerate() {
             if row * width >= words.len() {
@@ -1170,6 +1191,23 @@ impl CreatureKind {
         }
     }
 
+    /// Manufacturing points this kind banks in a workshop each second.
+    ///
+    /// The workshop tick `0x475e50` reads definition `+0x6bd`, which the
+    /// settings copier fills with the `Creatures.kwd` word at `+0xF0A`
+    /// divided by the level cadence (4 in every shipped level), a nonzero
+    /// value floored at one: the Bile Demon's 50 becomes 12 and the Troll's
+    /// 60 becomes 15. The tick scales that by level row 18 and
+    /// `FUN_004b9560` adds the result to the workshop's point word once every
+    /// cadence ticks, so a worker adds three times its rate a second.
+    pub fn manufacturing_rate(self) -> u32 {
+        match self {
+            CreatureKind::BileDemon => 12,
+            CreatureKind::Troll => 15,
+            _ => 0,
+        }
+    }
+
     /// Research needed before this creature can be summoned.
     pub fn research_tier(self) -> u32 {
         match self {
@@ -1315,6 +1353,8 @@ pub enum Job {
     Train,
     /// Studying in a library.
     Research,
+    /// Making traps and doors in a workshop.
+    Manufacture,
     /// Fighting a hero.
     Fight,
 }
@@ -1328,6 +1368,7 @@ impl Job {
             Job::Sleep => "sleeping",
             Job::Train => "training",
             Job::Research => "researching",
+            Job::Manufacture => "manufacturing",
             Job::Fight => "fighting",
         }
     }
@@ -1340,6 +1381,7 @@ impl Job {
             Job::Sleep => "sleep",
             Job::Train => "train",
             Job::Research => "research",
+            Job::Manufacture => "manufacture",
             Job::Fight => "fight",
         }
     }
@@ -1352,6 +1394,7 @@ impl Job {
             Job::Sleep,
             Job::Train,
             Job::Research,
+            Job::Manufacture,
             Job::Fight,
         ]
         .into_iter()
@@ -1911,11 +1954,11 @@ impl RoomKind {
             RoomKind::Hatchery => "feeds 2 creatures per tile",
             RoomKind::Library => "produces research, unlocking summons",
             RoomKind::GuardRoom => "defenders within 5 tiles hit harder",
-            RoomKind::Workshop => "unlocks traps and doors",
+            RoomKind::Workshop => "makes traps; banks door points",
             RoomKind::Casino => "+1 gold per 40 ticks per tile",
             RoomKind::Temple => "heals the heart and raises fallen creatures",
             RoomKind::Prison => "captures heroes; they convert to skeletons",
-            RoomKind::CombatPit => "double training, required for Horny",
+            RoomKind::CombatPit => "trains past the cap, required for Horny",
             RoomKind::Graveyard => "required to summon vampires",
             RoomKind::TortureChamber => "faster conversion, bonus mana",
             RoomKind::WoodenBridge => "crosses water",
@@ -2444,8 +2487,8 @@ impl DoorKind {
     }
 
     /// Hit points, from the Prima strategy guide's door table. The shipped
-    /// records hold manufacturing points at `0x234` (300, 600, 900, 1200,
-    /// 900, 150), not health.
+    /// records hold manufacturing points at `0x234` (300, 900, 600, 1200,
+    /// 900, 150 for the six buildable rows), not health.
     pub fn hp(self) -> i32 {
         match self {
             DoorKind::Wooden => 200,
@@ -2455,6 +2498,25 @@ impl DoorKind {
             DoorKind::Secret => 300,
             DoorKind::Barricade | DoorKind::HeroBarricade => 300,
             DoorKind::HeroPortcullis => 800,
+        }
+    }
+
+    /// Manufacturing points the workshop must bank before this door can be
+    /// hung.
+    ///
+    /// The `Doors.kwd` record holds the word at `0x234`: the shipped rows read
+    /// 3000, 9000, 6000, 12000, 9000 and 1500, which are the manufacturing
+    /// points in tenths (300, 900, 600, 1200, 900 and 150). The two hero rows
+    /// carry 1500 and 9000 but the Keeper never builds them.
+    pub fn manufacturing_points(self) -> u32 {
+        match self {
+            DoorKind::Wooden => 300,
+            DoorKind::Steel => 900,
+            DoorKind::Braced => 600,
+            DoorKind::Magic => 1200,
+            DoorKind::Secret => 900,
+            DoorKind::Barricade => 150,
+            DoorKind::HeroBarricade | DoorKind::HeroPortcullis => 0,
         }
     }
 
@@ -2960,6 +3022,11 @@ pub struct World {
     pub script_state: script::ScriptState,
     /// Research accumulated.
     pub research: u32,
+    /// Manufacturing points the workshops have banked.
+    ///
+    /// The original keeps the word on the room itself (`room+0x217`); the
+    /// core has no room entities, so every workshop feeds one pool.
+    pub manufacturing: u32,
     /// The realm's library research order, in table order.
     pub research_order: Vec<ResearchStep>,
     /// Index of the step the library is working on.
@@ -3382,6 +3449,7 @@ impl World {
             script_state: script::ScriptState::default(),
             possessed: None,
             research: 0,
+            manufacturing: 0,
             research_order: Vec::new(),
             research_step: 0,
             research_progress: 0,
@@ -4719,10 +4787,23 @@ impl World {
                 self.gold
             ));
         }
+        // A hauled crate is the door itself; otherwise the workshop has to
+        // have manufactured it first, spending the points its workers banked
+        // (record `0x234`, read in tenths).
+        let points = kind.manufacturing_points();
+        if spare.is_none() && self.manufacturing < points {
+            return Err(format!(
+                "the workshop has not made a {} yet: {} of {} points",
+                kind.name(),
+                self.manufacturing,
+                points
+            ));
+        }
         if let Some(index) = spare {
             self.spares.remove(index);
         } else {
             self.gold -= kind.cost();
+            self.manufacturing -= points;
         }
         self.grid.set(x, y, Tile::Door);
         self.grid.set_owner(x, y, self.keeper_id());
@@ -5369,6 +5450,23 @@ impl World {
                 self.research = self.research.saturating_add(points);
                 self.add_research_points(points);
             }
+            // Each workshop worker banks its manufacturing rate (`+0xF0A`
+            // over the cadence) scaled by level row 18, three times a second:
+            // the tick's routine adds the points once every cadence tick, and
+            // the shipped cadence is 4 against 12 ticks a second.
+            let workshop: u32 = self
+                .creatures
+                .iter()
+                .filter(|creature| creature.job == Job::Manufacture && !creature.is_rival(keeper))
+                .map(|creature| {
+                    let rate = creature.kind.manufacturing_rate();
+                    rate * self.curves.manufacturing_percent(creature.level()) / 100
+                        * (TICKS_PER_SECOND / 4)
+                })
+                .sum();
+            if workshop > 0 {
+                self.manufacturing = self.manufacturing.saturating_add(workshop);
+            }
         }
         if self.tick % 20 == 0 {
             let lairs = self.room_count(RoomKind::Lair) as i32;
@@ -5748,6 +5846,16 @@ impl World {
             .iter()
             .filter(|creature| creature.job == Job::Research)
             .count();
+        // Only a troll or a bile demon manufactures, and a workshop tile
+        // seats one worker, the same way a library tile seats a researcher.
+        let workshop_seats = (0..grid.height())
+            .flat_map(|y| (0..grid.width()).map(move |x| (x, y)))
+            .filter(|(x, y)| grid.get(*x, *y) == Some(Tile::Workshop))
+            .count();
+        let mut manufacturers = creatures
+            .iter()
+            .filter(|creature| creature.job == Job::Manufacture)
+            .count();
 
         // A guard room steels every defender within five tiles of it.
         let guard_posts: Vec<(i32, i32)> = (0..grid.height())
@@ -6018,6 +6126,32 @@ impl World {
                     }
                     if creature.move_cooldown == 0 {
                         if let Some(target) = grid.find_nearest(creature.at, Tile::Library) {
+                            step_creature(creature, &mut grid, &mut doors, keeper, target);
+                        }
+                    }
+                    continue;
+                }
+            }
+
+            // A troll or bile demon walks to a free workshop tile and works
+            // there. The shipped worker rates are the Bile Demon's and the
+            // Troll's, so no other Keeper kind takes the job.
+            if creature.kind.manufacturing_rate() > 0 && workshop_seats > 0 {
+                let was_manufacturing = creature.job == Job::Manufacture;
+                if grid.get(creature.at.0, creature.at.1) == Some(Tile::Workshop) {
+                    creature.job = Job::Manufacture;
+                    if !was_manufacturing {
+                        manufacturers += 1;
+                    }
+                    continue;
+                }
+                if manufacturers < workshop_seats {
+                    creature.job = Job::Manufacture;
+                    if !was_manufacturing {
+                        manufacturers += 1;
+                    }
+                    if creature.move_cooldown == 0 {
+                        if let Some(target) = grid.find_nearest(creature.at, Tile::Workshop) {
                             step_creature(creature, &mut grid, &mut doors, keeper, target);
                         }
                     }
@@ -6634,7 +6768,7 @@ impl World {
     /// Short status line.
     pub fn status(&self) -> String {
         format!(
-            "tick {:>5}  level {}/{}  gems {}/{}  gold {:>5}  mana {:>4}  research {:>3}  heart {:>4}/{}  creatures {}  heroes {}  wave {}/{}",
+            "tick {:>5}  level {}/{}  gems {}/{}  gold {:>5}  mana {:>4}  research {:>3}  workshop {:>3}  heart {:>4}/{}  creatures {}  heroes {}  wave {}/{}",
             self.tick,
             self.level + 1,
             CAMPAIGN_LEVELS,
@@ -6643,6 +6777,7 @@ impl World {
             self.gold,
             self.mana,
             self.research,
+            self.manufacturing,
             self.heart_hp,
             self.heart_max,
             self.creatures.len(),
@@ -6797,7 +6932,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 31\n");
+        out.push_str("freedkii-save 32\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -6906,6 +7041,7 @@ impl World {
         }
         out.push('\n');
         out.push_str(&format!("research {}\n", self.research));
+        out.push_str(&format!("manufacturing {}\n", self.manufacturing));
         out.push_str(&format!("research_step {}\n", self.research_step));
         out.push_str(&format!("research_progress {}\n", self.research_progress));
         for step in &self.research_order {
@@ -7149,6 +7285,7 @@ impl World {
                 | "freedkii-save 29"
                 | "freedkii-save 30"
                 | "freedkii-save 31"
+                | "freedkii-save 32"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -7177,6 +7314,7 @@ impl World {
         let mut mana_max = MANA_MAX;
         let mut payday_interval = PAYDAY_INTERVAL;
         let mut research = 0u32;
+        let mut manufacturing = 0u32;
         // The order is the level's, so a save written before it was stored
         // restores an empty one; the level loader supplies it again.
         let mut research_order: Vec<ResearchStep> = Vec::new();
@@ -7420,6 +7558,7 @@ impl World {
                     }
                 }
                 "research" => research = take_num(&mut parts, key)?,
+                "manufacturing" => manufacturing = take_num(&mut parts, key)?,
                 "research_step" => research_step = take_num(&mut parts, key)? as usize,
                 "research_progress" => research_progress = take_num(&mut parts, key)?,
                 "research_next" => {
@@ -7931,6 +8070,7 @@ impl World {
                 ..script::ScriptState::default()
             },
             research,
+            manufacturing,
             research_order,
             research_step,
             research_progress,
@@ -9058,12 +9198,13 @@ mod tests {
         let mut world = open_world();
         assert!(world.curves.set(1, 2, 125));
         assert!(world.curves.set(17, 10, 700));
+        assert!(world.curves.set(18, 10, 700));
         let text = world.save_text();
         let mut legacy = String::new();
         for line in text.lines() {
             if let Some(words) = line.strip_prefix("curves") {
                 let words: Vec<&str> = words.split_whitespace().collect();
-                assert_eq!(words.len(), 40, "four rows of ten levels");
+                assert_eq!(words.len(), 50, "five rows of ten levels");
                 legacy.push_str("curves");
                 for word in &words[..30] {
                     legacy.push(' ');
@@ -9079,6 +9220,11 @@ mod tests {
         let loaded = World::load_text(&legacy).unwrap();
         assert_eq!(loaded.curves.health_percent(2), 125);
         assert_eq!(loaded.curves.research_percent(10), 100, "old saves default");
+        assert_eq!(
+            loaded.curves.manufacturing_percent(10),
+            100,
+            "old saves default the manufacturing row too"
+        );
     }
 
     #[test]
@@ -9316,6 +9462,36 @@ mod tests {
     }
 
     #[test]
+    fn the_workshop_banks_points_that_a_door_spends() {
+        let mut world = open_world();
+        world.heroes.clear();
+        world.creatures.clear();
+        world.gold = 10_000;
+        world.build(20, 5, 2, 1, RoomKind::Workshop).unwrap();
+        world.spawn_creature_at(CreatureKind::Troll, (20, 5), 1);
+        for _ in 0..TICKS_PER_SECOND {
+            world.step();
+        }
+        assert_eq!(
+            world.manufacturing, 45,
+            "a troll banks its 15 points three times a second"
+        );
+        let error = world.place_door(19, 8, DoorKind::Wooden).unwrap_err();
+        assert!(error.contains("workshop has not made"), "{error}");
+        while world.manufacturing < DoorKind::Wooden.manufacturing_points() {
+            world.step();
+        }
+        let before = world.gold;
+        world.place_door(19, 8, DoorKind::Wooden).unwrap();
+        assert_eq!(world.gold, before - DoorKind::Wooden.cost());
+        assert_eq!(world.doors[0].kind, DoorKind::Wooden);
+        assert!(
+            world.manufacturing < DoorKind::Wooden.manufacturing_points(),
+            "the door spends the workshop's points"
+        );
+    }
+
+    #[test]
     fn doors_open_only_for_the_side_that_owns_them() {
         let mut corridor = Grid::filled(5, 3, Tile::Rock);
         for x in 0..5 {
@@ -9342,6 +9518,7 @@ mod tests {
         let mut world = open_world();
         world.gold += 1000;
         world.build(20, 5, 1, 1, RoomKind::Workshop).unwrap();
+        world.manufacturing = 1000;
         world.place_door(19, 8, DoorKind::Wooden).unwrap();
         world.doors[0].owner = GOOD_PLAYER;
         let before = world.gold;
@@ -9963,6 +10140,7 @@ mod tests {
         let mut world = open_world();
         world.gold += 5000;
         world.build(20, 5, 1, 1, RoomKind::Workshop).unwrap();
+        world.manufacturing = 1000;
         world.place_trap(20, 6, TrapKind::Spike).unwrap();
         world.place_door(19, 8, DoorKind::Steel).unwrap();
         world.traps[0].owner = GOOD_PLAYER;
@@ -10001,7 +10179,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 31", "freedkii-save 17", 1);
+            .replacen("freedkii-save 32", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -10051,6 +10229,7 @@ mod tests {
         world.gold += 1000;
         world.creatures.clear();
         world.build(22, 4, 1, 1, RoomKind::Workshop).unwrap();
+        world.manufacturing = 1000;
         for y in 10..=13 {
             for x in 17..=21 {
                 let inside_heart = (18..=20).contains(&x) && (11..=12).contains(&y);

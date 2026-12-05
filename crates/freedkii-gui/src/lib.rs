@@ -4510,7 +4510,12 @@ impl Game {
                                 "  NOT OFFERED HERE"
                             }
                         ),
-                        format!("{} hit points   needs a workshop", door.hp()),
+                        format!(
+                            "{} HP   {} / {} workshop points",
+                            door.hp(),
+                            self.world.manufacturing,
+                            door.manufacturing_points()
+                        ),
                     )
                 }
             }
