@@ -172,6 +172,81 @@ fn a_keeper_spell_names_the_shot_it_casts() {
 }
 
 #[test]
+fn the_impact_handler_slot_names_the_effect() {
+    let Some(bytes) = shots_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+
+    // `FUN_004a4670(mask)` tests the compact definition's dword `+0x3f` (record
+    // `+0xa0`) and then calls the handler named by byte `+0x6c`, which the
+    // copier `0x564990` fills from `param_1[199]` (record `+0xc7`). The handler
+    // table at `0x690ee0` is 0x11 bytes a record, so the byte is a slot, not a
+    // shot id, and it resolves to the effect the row applies.
+    let slots = [
+        ("Create Creature", 1u8),
+        ("Create Object", 2),
+        ("Modify Health", 3),
+        ("Increase Speed", 4),
+        ("Descrease Speed", 4),
+        ("Modify Armour", 5),
+        ("Modify Mana", 6),
+        ("Thunderbolt", 9),
+        ("Lightning Trap Shot", 9),
+        ("Invulnerable", 10),
+        ("Mistress Freeze", 11),
+        ("Freeze Trap Shot", 11),
+        ("Alarm", 12),
+        ("Turncoat", 13),
+        ("Chicken", 15),
+        ("Cyclone", 17),
+        ("Fly Cyclone", 17),
+        ("Raise Dead", 18),
+        ("Invisible", 20),
+        ("Fear", 21),
+        ("Possess Creature", 26),
+        ("Tremor", 27),
+        ("Guided Bolt", 28),
+        ("Reaper Fireball", 29),
+        ("Inferno", 30),
+        ("Fart", 31),
+        ("Gas Trap Cloud", 31),
+        ("Create Reaper Shot", 33),
+        ("Heal Instant Shot", 34),
+        ("Drain", 35),
+        ("Create Single Creature", 36),
+    ];
+    for (name, slot) in slots {
+        let record = table.record(index_of(&table, name)).unwrap();
+        assert_eq!(record[0xc7], slot, "{name} selects impact slot {slot}");
+    }
+
+    // The mask column proves the same pairing: the call sites pass exactly
+    // these bits (`0x2`, `0x4`, `0x8`, `0x40`, `0x80`).
+    for (name, mask) in [
+        ("Create Creature", 0x80i32),
+        ("Modify Health", 0x4),
+        ("Thunderbolt", 0x40),
+        ("Fart", 0x2),
+    ] {
+        let record = table.record(index_of(&table, name)).unwrap();
+        assert_eq!(dword(record, 0xa0), mask, "{name} impact mask");
+    }
+
+    // Six slots are filled but selected by no shipped row: 7, 8, 14, 16, 19
+    // and 32. Slot 7 is `0x4a5550`, which grants or removes one level's worth
+    // of experience, so that effect never runs on shipped data.
+    let used: Vec<u8> = (0..table.count() as usize)
+        .map(|i| table.record(i).unwrap()[0xc7])
+        .collect();
+    for unused in [7u8, 8, 14, 16, 19, 32] {
+        assert!(!used.contains(&unused), "slot {unused} is unselected");
+    }
+    assert!(used.iter().all(|&slot| slot <= 36), "rows fit the table");
+}
+
+#[test]
 fn the_cast_uses_the_spells_own_damage() {
     let Some(spells) = keeper_spells_bytes() else {
         eprintln!("skipped: set DK2_DATA to the game's Data directory");

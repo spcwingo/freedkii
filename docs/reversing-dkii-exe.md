@@ -1073,6 +1073,8 @@ Shot/Skeleton Army Shot, 35 Drain, 36 Create Single Creature. Six slots —
 (`0x4a5550`) is the experience one: it grants the level-up threshold
 `def+0x6b5` scaled by row 13 (`0x6cf048+0x1b9`) when the shot's `Data1` is above
 1 and subtracts it otherwise, exactly the amount `0x4501b0` compares against.
+The `freedkii-kwd` test `the_impact_handler_slot_names_the_effect` pins the
+`+0xc7` slots, the `+0xa0` masks and the six unselected slots.
 
 `Data1` (`+0x13c`) is the shot's damage — the impact subtracts it — and `Data2`
 is a second number no damage path reads. Both are dwords, and the thing's

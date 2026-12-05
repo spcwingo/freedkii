@@ -1658,7 +1658,8 @@ table.
    26 Possess Creature, 27 Tremor, 31 the gas clouds, 34 Heal/Hail
    Storm/Skeleton Army, 35 Drain, 36 Create Single Creature), with 0 meaning no
    handler. So the effect ships unexercised, and the port has nothing to model
-   for it.
+   for it. The `freedkii-kwd` test `the_impact_handler_slot_names_the_effect`
+   pins those `+0xc7` slots and the `+0xa0` masks.
 
    A level file can still override `+0x17b` through the `0x512820` callback, but
    this install's `DK2.vol` is a 0-byte stub, so no level override is observable
