@@ -222,6 +222,7 @@ found three fixed offsets where all thirteen Keeper creatures agree exactly:
 | health | `0x0F0C` | `u16` | tenths (50 → `0x01F4` = 50.0) |
 | melee damage | `0x0F14` | `u16` | tenths (3 → 30, 84 → 840) |
 | payday wage | `0x0F1C` | `u16` | whole gold (500, 600, 750) |
+| mana contribution | `0x0F18` | `u16` | 250 in all 44 rows |
 
 Every one of the thirteen matches; no other offset pair does. The game stores
 fixed-point tenths, so the vampire's 67 appears as 66.6 and the bile demon's 53
@@ -274,6 +275,18 @@ even offset of the record, 5 and 30000 are its minimum and maximum over all 44
 rows, the two skeletons are the only rows at the maximum, and thirty-five of
 the other forty-two rows sit within one of 5/2 of their threat, the ratio the
 shipped table was built with before the designer overrode it.
+
+`+0xF18` is the creature's **mana contribution**. Every shipped row holds 250,
+and it is the only column of the record that holds 250 in all 44 of them. The
+chain is complete: the row filler copies the word to settings `+0x1308` under
+presence flag `+0x13c` (`0x55f3ec`/`0x55f3f9`), `0x48b1e0`..`0x48b1ee` copies it
+to definition `+0x6a2`, the attribute setter's id 10 (`0x48c888`) writes the
+same word, and the creature tick at `0x476600` pays the level-scaled value (row
+10 of the `DAT_006cf048` grid) to the owner player's mana through `0x4b7c90`,
+which clamps `player+0x82` to `[0, player+0xfee]`. `+0xfee` is the mana maximum:
+`0x5006dd` sets it from `0x6dda54`, the global of variable 222
+(`MAXIMUM_MANA_THRESHOLD`, 200000). The port has no per-creature mana
+generation, so the field stays unused.
 
 The executable consumes both fields. `FUN_0045d8f0` broadcasts a creature's
 level-scaled threat to the neighbours in the ring at `creature+0x4f5` and
@@ -1579,9 +1592,10 @@ table.
    4 (creature `+0x5c4`) and row 6 (`+0x69c`, used by a gold check at
    `0x462b10`). Rows 9 and 10 are read at `0x4540fb` and `0x47678c`: row 9
    scales the definition byte `+0x66d` into a hunger threshold, and row 10
-   scales the word `+0x6a2` into a value clamped to `i16` and accumulated at
-   `+0xff2`. Neither field is named, so the port keeps its own hunger model and
-   applies neither. The port does not model per-level fear/threat growth: its
+   scales the word `+0x6a2` into the mana its owner gains (`+0x6a2` is
+   `Creatures.kwd` `+0x0F18`, 250 in every shipped row). Row 9's field is still
+   unnamed, and the port has no per-creature mana generation, so it keeps its
+   own hunger model and applies neither. The port does not model per-level fear/threat growth: its
    morale and fear are simulation state, not definition statistics, so those
    rows stay unapplied until the original's stat model is recovered.
 10. Which creature stat is which. The file's `stat` field is the grid row:

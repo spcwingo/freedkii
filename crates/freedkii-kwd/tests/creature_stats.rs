@@ -6,6 +6,8 @@
 //! numbers, so a stored 66.6 (the game's truncation of 67) rounds back to 67.
 //! The research skill at `0x0F08` is a `u16` the game divides by the level's
 //! cadence word (`+0x1182`, 4 in all 56 shipped levels) with a floor of 1.
+//! `0x0F18` is the mana a creature gives its owner on each tick of the routine
+//! at `0x476600`, level-scaled by row 10 of the stat grid; every row holds 250.
 
 use std::fs;
 use std::path::PathBuf;
@@ -165,6 +167,42 @@ fn the_fear_column_is_the_threshold_the_panic_check_reads() {
         all.iter().max(),
         Some(&30000),
         "the skeletons are the ceiling"
+    );
+}
+
+#[test]
+fn the_mana_contribution_column_is_the_only_one_at_250_in_every_row() {
+    let Some(bytes) = creature_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+
+    // The row filler moves `+0xF18` to settings `+0x1308` (`0x55f3ec`,
+    // `0x55f3f9`) and `0x48b1e0`..`0x48b1ee` copies it to definition `+0x6a2`,
+    // which the tick at `0x476600` pays to the owner player's mana.
+    for index in 0..table.count() as usize {
+        assert_eq!(
+            word(table.record(index).unwrap(), 0x0F18),
+            250,
+            "record {index} mana contribution"
+        );
+    }
+
+    // No other even offset of the 5449-byte record holds 250 in all 44 rows.
+    let len = table.record(0).unwrap().len();
+    let mut matches = Vec::new();
+    for offset in (0..len - 1).step_by(2) {
+        if (0..table.count() as usize)
+            .all(|index| word(table.record(index).unwrap(), offset) == 250)
+        {
+            matches.push(offset);
+        }
+    }
+    assert_eq!(
+        matches,
+        vec![0x0F18],
+        "only the mana column is a constant 250"
     );
 }
 

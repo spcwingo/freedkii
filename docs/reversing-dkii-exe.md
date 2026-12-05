@@ -1057,7 +1057,7 @@ creature's Level byte (`+0x402`): level 1 takes the definition's word at
 `def+0x692 × word[DAT_006cf048 + 0xe1 + level*2] / 100`, a signed truncating
 divide. The same block holds the fear table at `+0xf3` and the threat table at
 `+0x105`, and a second, parallel curve on the definition word `+0x6a2` at
-`+0x183` is what the function at `0x476230` uses. None of it ships in a file:
+`+0x183` is what the creature tick at `0x476600` uses. None of it ships in a file:
 the initialiser at `0x4fe54f` clears the block at `0x6dd5d8` (1192 bytes) and
 then fills 100s across `+0xd3` to `+0x313`, so every level starts at 100%. The
 grid's only writer is trigger action 65 (`0x511972`), which no shipped map
@@ -1337,15 +1337,46 @@ calls for its extra action.
 Row 10 scales the **word** at `+0x6a2` at `0x47678c`, in the routine entered at
 `0x476600` (`esi = ecx`, the creature at `[esi+0x8]` in `ebx`), and clamps the
 result to a signed 16-bit range — `0xffff8000` when it falls below, `0x7ffe`
-when it reaches the top — before adding it to the dword at `+0xff2` of the
-object reached through `creature+0x2a`, after passing it to `0x4b7c90`. When
-the creature's `+0x3e9` flag has bit 0x10 set, the result is uplifted first by
+when it reaches the top — before handing it to `0x4b7c90` and adding it to the
+dword at `+0xff2` of the object reached through `creature+0x2a`. When the
+creature's `+0x3e9` flag has bit 0x10 set, the result is uplifted first by
 `([0x6dd978] & 0xffff) + 100` percent.
 
-Neither definition field is named: no attribute-name list survives in the
-executable or in `Data/Text`, and the shipped `GlobalVariables.kwd` cells only
-carry the row percentages. FreeDKII therefore keeps its own hunger model and
-applies neither row.
+**`+0x6a2` is the creature's mana contribution.** Three chains meet on it. The
+row filler copies the `Creatures.kwd` word at `+0xF18` into settings `+0x1308`
+(`0x55f3ec`/`0x55f3f9`, presence flag `+0x13c`), and `0x48b1e0`..`0x48b1ee`
+copies that into the definition word `+0x6a2`; all 44 shipped rows hold 250
+there, and it is the only column that holds 250 in every row. The definition
+attribute setter's id 10 (`0x48c888`) writes the same word. The consumer is the
+per-creature tick at `0x476600`, throttled by the byte `+0xaf` (set from
+`[0x6dd618]` when the tick runs): it first tops the creature's health up to its
+level maximum through `0x4a98b0`, then pays the scaled word to `0x4b7c90` and
+`+0xff2`.
+
+That object is the owner player and the pool is mana. `creature+0x2a` is stored
+beside the owner id word at `+0x28` (`0x4ab863`/`0x4ab895`, after the lookup at
+`0x4b1560`). `0x4b7c90` adds to `player+0x82` and clamps it to
+`[0, player+0xfee]`, and `0x5006cd`..`0x5006dd` sets `+0xfee` to the dword at
+`0x6dda54` — variable **222** of the table at `0x511478`, the port's
+`MAXIMUM_MANA_THRESHOLD` and 200000 in the shipped globals. The dispatch at
+`0x510af0` takes `[record+0x10]`, subtracts 3, bounds it at `0xec` and jumps
+through the table, so id 222 lands on the setter at `0x51137d`; ids 166 and 167
+(the heart's mana) resolve to `0x5110e9` and `0x5110f7` the same way, which
+checks the indexing. The mana tick at `0x4b7380` does the same work in bulk: it
+sums `+0xfe6`, `+0xfea` and `+0xff2`, clamps the sum to the word at `0x6dda76`
+(variable 235), subtracts what `0x4b7a60` reports, scales the remainder by
+`player+0x86` and by the difficulty code at `0x74aa3a`, adds it to
+`player+0x82`, and clamps to `+0xfee`. It zeroes `+0xff2` and `+0xff6` at
+`0x4b73d1`, so those two are the running totals between ticks rather than the
+pool itself.
+
+The value is therefore the mana one creature hands its owner on each tick of
+that behaviour: 250 per tick at level 1, the row-10 percentage above it, and
+`(variable 112 + 100) %` of that when `+0x3e9` bit 0x10 is set. Variables 112
+and 235 have no established name. Row 9's `+0x66d` is still unnamed; row 10's
+field is now identified, but FreeDKII has no per-creature mana generation and no
+entity for the behaviour whose tick pays it, so the port applies neither row and
+keeps its own hunger model.
 
 The row number is the **attribute id** of the definition-attribute setter
 (`FUN_0048c7e0`, table at `0x48c9e4`): row 1 is `+0x692` (health), row 2
