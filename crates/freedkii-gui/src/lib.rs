@@ -712,6 +712,9 @@ struct UiArt {
     /// The front end's stone floor, and the hall drawn over it.
     menu_floor: Option<Art>,
     backdrop: Option<Art>,
+    /// The campaign map table, and each realm's marker placed on it.
+    campaign_map: Option<Art>,
+    markers: Vec<(u32, Art, Rect)>,
     /// The original Hand of Evil cursors from `Sprite.WAD`.
     cursor_idle: Option<Art>,
     cursor_gold: Option<Art>,
@@ -815,6 +818,14 @@ impl UiArt {
             let index = wad.find("BackdropMain.png")?;
             Art::decode(wad.data(index).ok()?)
         });
+        let campaign_map = frontend.as_ref().and_then(|wad| {
+            let index = find_ci(wad, "BackdropMap.png")?;
+            Art::decode(wad.data(index).ok()?)
+        });
+        let markers = frontend
+            .as_ref()
+            .map(load_markers)
+            .unwrap_or_default();
         let sprites = sprite_bytes
             .as_ref()
             .and_then(|bytes| freedkii_wad::Wad::parse(bytes).ok());
@@ -840,6 +851,8 @@ impl UiArt {
             vignettes,
             menu_floor,
             backdrop,
+            campaign_map,
+            markers,
             cursor_idle: cursor("Idle.png"),
             cursor_gold: cursor("HoldGold.png"),
             cursor_thing: cursor("HoldThing.png"),
@@ -1017,6 +1030,107 @@ fn load_retail(
         .unwrap_or_default();
     let world = loaded.to_world(level, seed, difficulty).ok()?;
     Some((world, loaded.path, briefing))
+}
+
+/// Case-insensitive entry lookup, because the install mixes both spellings.
+fn find_ci(wad: &freedkii_wad::Wad<'_>, name: &str) -> Option<usize> {
+    let want = name.to_ascii_lowercase();
+    for index in 0..wad.entries().len() {
+        if wad
+            .name(index)
+            .map(|have| have.eq_ignore_ascii_case(&want))
+            .unwrap_or(false)
+        {
+            return Some(index);
+        }
+    }
+    None
+}
+
+/// The campaign map's placement table, one `x/y` and `w/h` per level marker.
+///
+/// `2dFEcrop.txt` is the front end's own crop list: rows of
+/// `2Dlevel12-1.png <x>,<y> <w>,<h>` in the front end's 640x480 space.
+fn parse_crops(text: &str) -> Vec<(u32, i32, i32, i32, i32)> {
+    let mut out: Vec<(u32, i32, i32, i32, i32)> = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let Some(name) = parts.next() else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        let Some(rest) = lower.strip_prefix("2dlevel") else {
+            continue;
+        };
+        let Some(code) = rest.strip_suffix("-1.png") else {
+            continue;
+        };
+        // A realm split over several missions lists each part (`11a`, `11b`);
+        // the first row of the realm places its marker.
+        let digits = code.trim_end_matches(|character: char| character.is_ascii_alphabetic());
+        let Ok(level) = digits.parse::<u32>() else {
+            continue;
+        };
+        if out.iter().any(|(seen, ..)| *seen == level) {
+            continue;
+        }
+        let (Some(at), Some(size)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let pair = |text: &str| -> Option<(i32, i32)> {
+            let (x, y) = text.split_once(',')?;
+            Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+        };
+        let (Some((x, y)), Some((width, height))) = (pair(at), pair(size)) else {
+            continue;
+        };
+        out.push((level, x, y, width, height));
+    }
+    out
+}
+
+/// The campaign map's markers: each realm's own painted shape, keyed to the
+/// placement the front end's table gives it.
+fn load_markers(wad: &freedkii_wad::Wad<'_>) -> Vec<(u32, Art, Rect)> {
+    let Some(index) = find_ci(wad, "2dFEcrop.txt") else {
+        return Vec::new();
+    };
+    let Ok(text) = wad.data(index).map(|bytes| String::from_utf8_lossy(bytes).into_owned()) else {
+        return Vec::new();
+    };
+    // The table is authored in the front end's 640x480 space; this window is
+    // 1280x720, so the 4:3 picture is drawn 720 high and 960 wide, centred.
+    let scale = 1.5;
+    let offset_x = 160.0;
+    let mut out = Vec::new();
+    for (level, x, y, width, height) in parse_crops(&text) {
+        // Realms split over several missions only ship suffixed shapes, so
+        // the first part's picture stands in for the realm at large.
+        let marker = ["", "a", "b", "c"]
+            .iter()
+            .find_map(|suffix| find_ci(wad, &format!("2dlevel{level}{suffix}-1.png")));
+        let Some(marker) = marker else {
+            continue;
+        };
+        let Some(mut art) = wad.data(marker).ok().and_then(Art::decode) else {
+            continue;
+        };
+        // The markers are keyed magenta rather than alpha-blended.
+        for pixel in art.pixels.iter_mut() {
+            if pixel[0] > 200 && pixel[2] > 200 && pixel[1] < 80 {
+                pixel[3] = 0;
+            }
+        }
+        let rect = Rect::new(
+            (offset_x + x as f64 * scale).round() as i32,
+            (y as f64 * scale).round() as i32,
+            (width as f64 * scale).round() as i32,
+            (height as f64 * scale).round() as i32,
+        );
+        out.push((level, art, rect));
+    }
+    out.sort_by_key(|(level, _, _)| *level);
+    out
 }
 
 fn load_meshes() -> (Vec<Option<MeshArt>>, Vec<Option<MeshArt>>) {
@@ -1299,6 +1413,8 @@ enum MenuPage {
     Main,
     /// The twenty realms, one picture each.
     Levels,
+    /// The campaign map, with each realm placed by the front end's own table.
+    Map,
 }
 
 /// The front end, while it is on screen.
@@ -1307,7 +1423,14 @@ struct Menu {
     page: MenuPage,
 }
 
-const MENU_ITEMS: [&str; 5] = ["NEW CAMPAIGN", "LEVEL SELECT", "SOUND", "MOVIES", "QUIT"];
+const MENU_ITEMS: [&str; 6] = [
+    "NEW CAMPAIGN",
+    "LEVEL SELECT",
+    "CAMPAIGN MAP",
+    "SOUND",
+    "MOVIES",
+    "QUIT",
+];
 
 fn menu_button(index: usize) -> Rect {
     Rect::new(70, 300 + index as i32 * 62, 320, 46)
@@ -1607,19 +1730,24 @@ impl Game {
                     }
                     match index {
                         0 => self.start_level(0, 0),
-                        1 => {
+                        1 | 2 => {
+                            let page = if index == 1 {
+                                MenuPage::Levels
+                            } else {
+                                MenuPage::Map
+                            };
                             if let Some(menu) = self.menu.as_mut() {
-                                menu.page = MenuPage::Levels;
+                                menu.page = page;
                             }
                         }
-                        2 => {
+                        3 => {
                             self.sound = !self.sound;
                             self.toast = Some((
                                 format!("Sound {}", if self.sound { "on" } else { "muted" }),
                                 Instant::now(),
                             ));
                         }
-                        3 => {
+                        4 => {
                             self.movies = !self.movies;
                             self.toast = Some((
                                 format!("Films {}", if self.movies { "on" } else { "off" }),
@@ -1631,17 +1759,33 @@ impl Game {
                     return;
                 }
             }
-            MenuPage::Levels => {
+            MenuPage::Levels | MenuPage::Map => {
                 if menu_back().contains(x, y) {
                     if let Some(menu) = self.menu.as_mut() {
                         menu.page = MenuPage::Main;
                     }
                     return;
                 }
-                for level in 0..20 {
-                    if menu_cell(level).contains(x, y) {
-                        self.start_level(level, 0);
-                        return;
+                if page == MenuPage::Levels {
+                    for level in 0..20 {
+                        if menu_cell(level).contains(x, y) {
+                            self.start_level(level, 0);
+                            return;
+                        }
+                    }
+                } else {
+                    // Markers are drawn in realm order, so a later realm
+                    // covers an earlier one and takes the click.
+                    let markers = self
+                        .art
+                        .as_ref()
+                        .map(|art| art.markers.clone())
+                        .unwrap_or_default();
+                    for (level, _, rect) in markers.iter().rev() {
+                        if rect.contains(x, y) {
+                            self.start_level(level - 1, 0);
+                            return;
+                        }
                     }
                 }
             }
@@ -2731,8 +2875,8 @@ impl Game {
                     canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
                     canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, GOLD_DARK);
                     let text = match index {
-                        2 => format!("SOUND: {}", if self.sound { "ON" } else { "OFF" }),
-                        3 => format!("FILMS: {}", if self.movies { "ON" } else { "OFF" }),
+                        3 => format!("SOUND: {}", if self.sound { "ON" } else { "OFF" }),
+                        4 => format!("FILMS: {}", if self.movies { "ON" } else { "OFF" }),
                         _ => (*label).to_string(),
                     };
                     canvas.text(rect.x + 16, rect.y + 15, &text, 2, PARCHMENT);
@@ -2766,12 +2910,29 @@ impl Game {
                         gold_or_dim(art.and_then(|art| art.vignette(&key)).is_some()),
                     );
                 }
-                let rect = menu_back();
-                canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
-                canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, GOLD_DARK);
-                canvas.text(rect.x + 14, rect.y + 12, "BACK", 2, PARCHMENT);
+            }
+            Some(MenuPage::Map) => {
+                if let Some(map) = art.and_then(|art| art.campaign_map.as_ref()) {
+                    canvas.art(map, 0, 0, LOGICAL_W, LOGICAL_H);
+                }
+                for (level, marker, rect) in art.map(|art| art.markers.as_slice()).unwrap_or(&[]) {
+                    canvas.art_alpha(marker, rect.x, rect.y, rect.w, rect.h);
+                    canvas.text_centred(
+                        rect.x + rect.w / 2,
+                        rect.y + rect.h / 2 - 4,
+                        &format!("{level}"),
+                        2,
+                        FLASH,
+                    );
+                }
             }
             None => {}
+        }
+        if page != Some(MenuPage::Main) {
+            let rect = menu_back();
+            canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
+            canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, GOLD_DARK);
+            canvas.text(rect.x + 14, rect.y + 12, "BACK", 2, PARCHMENT);
         }
     }
 
@@ -5611,6 +5772,43 @@ mod mesh_tests {
         }
         let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
         assert!(covered > 2_000, "meshes only covered {covered} pixels");
+    }
+
+    /// The campaign map places all twenty realms from the front end's table.
+    #[test]
+    fn the_campaign_map_places_every_realm() {
+        if find_wad("Frontend.WAD").is_none() {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        }
+        let options = GuiOptions {
+            seed: 3,
+            level: 0,
+            part: 0,
+            difficulty: Difficulty::Normal,
+            sound: false,
+            screenshot: None,
+            maps: None,
+            movies: false,
+            menu: true,
+        };
+        let mut game = Game::new(&options);
+        let rect = menu_button(2);
+        game.press(rect.x + 4, rect.y + 4, Click::Left);
+        assert!(game.menu_active());
+        let markers = game
+            .art
+            .as_ref()
+            .map(|art| art.markers.clone())
+            .unwrap_or_default();
+        assert_eq!(markers.len(), 20, "every realm needs a marker");
+        let (_, _, rect) = markers.iter().find(|(level, _, _)| *level == 12).unwrap();
+        let x = rect.x + rect.w / 2;
+        let y = rect.y + rect.h / 2;
+        game.press(x, y, Click::Left);
+        assert!(!game.menu_active(), "the marker starts its realm");
+        assert_eq!(game.world.level, 11, "marker 12 opens realm twelve");
+        assert!(game.showing_briefing());
     }
 
     /// The front end opens the chosen realm, and the level list picks one.

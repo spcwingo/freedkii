@@ -1899,8 +1899,10 @@ table.
   briefing shows the frontend's own framed picture of the realm (matched to the
   map stem) and the shipped DK2 logo. The interactive front end is in: run
   without `--level` and the shipped hall backdrop and logo frame a main menu
-  (New Campaign, Level Select, sound and film toggles, Quit) and a twenty-cell
-  level select built from the frontend's own realm pictures. The `PSFB`
+  (New Campaign, Level Select, sound and film toggles, Quit), a twenty-cell
+  level select built from the frontend's own realm pictures, and the campaign
+  map: `BackdropMap.png` with each realm's painted shape placed by the front
+  end's own `2dFEcrop.txt` offsets and sizes. The `PSFB`
   palette, the skirmish/setup screens, the save/load windows and the original's
   3D menu scenes are still open.
 - **M2 (partly done)** — the `*.kld` terrain, `Things` and `Players` layers are
