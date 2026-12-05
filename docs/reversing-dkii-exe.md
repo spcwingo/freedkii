@@ -850,14 +850,22 @@ bits 0, 1, 8, 9 and 10 of that word, so no shipped creature is born fearless.
 A creature at panic 3 is what the rest of the code treats as scared; the
 counter is clamped to 0..3 and reset to 0 above 5.
 
-The sibling column `+0xF0E` (record, `definition+0x694`) is still unnamed, and
-`0x4518c1` is the closest thing to a name: it takes
-`min(record[0xF0E], level-scaled health - creature[0x40])` and hands it to
-`FUN_004a98b0(amount, tile, 0)`, which reads as a heal capped by the missing
-health. `+0xF0A` (definition `+0x690`) is copied to `creature+0x11d` at spawn
-(`0x47f7c5`); the printed levelling example calls the Bile Demon's base
-Strength 50, which is that record's value in this column, so it is probably
-strength, but nothing yet says what `creature+0x11d` drives.
+The sibling column `+0xF0E` (record, `definition+0x694`) is **health per
+chicken**. `0x55f227`..`0x55f234` copies it into settings `+0x12fe` behind
+flag `+0x130`, and `0x48a251`..`0x48a258` copies that into the definition.
+Four eating paths then heal by the word, each capped by the missing health and
+next to a hunger subtraction through `0x4729d0`: `0x4518c1`, `0x451ad7`,
+`0x454764` and `0x5086c4`, all handing it to `FUN_004a98b0(amount, tile, 0)`.
+The Prima guide prints the column under that name — "How much Health the
+creature gains from each chicken it consumes" — and its two-significant-figure
+values are this word divided by ten: Bile Demon 20/200, Knight 50/500, Dark
+Angel 38/375, Troll 8/83, Rogue 21/206, Warlock 13/125. The five `-` rows are
+the record's named zeros (Imp, Skeleton, Vampire, Horned Reaper, Stone Knight),
+and the Firefly prints 0 because it eats but gains nothing. No other even
+offset of the 5449-byte record reproduces the 31 published values. `+0xF0A` (definition `+0x690`) is copied to `creature+0x11d`
+at spawn (`0x47f7c5`); the printed levelling example calls the Bile Demon's
+base Strength 50, which is that record's value in this column, so it is
+probably strength, but nothing yet says what `creature+0x11d` drives.
 
 ## Recovered: the shot definition map
 
@@ -1343,7 +1351,12 @@ what `0x50b3c0` returned for `this+0xc`, it stores that value in `this+0x50`
 and calls `0x471c10(this, 0x75, 0)`. `0x471c10` is the routine the level-up
 path also calls for its extra action. The shipped byte is 0 for the Imp, the
 undead and the Stone Knight, which switches the check off, and runs 1 to 5 for
-the rest, highest for the Bile Demon, the Giant and the Unique Bile Demon.
+the rest, highest for the Bile Demon, the Giant and the Unique Bile Demon. The
+Prima guide prints the same byte as **Chickens to Fill** — "how many chickens
+it takes to give this creature a square meal", with `-` for the creatures that
+never eat — and all 31 published values match the shipped column (Bile Demon
+and Giant 5, Troll 3, the princes and King Reginald 3, the Imp, the undead,
+Horny and the Stone Knight `-`).
 
 Row 10 scales the **word** at `+0x6a2` at `0x47678c`, in the routine entered at
 `0x476600` (`esi = ecx`, the creature at `[esi+0x8]` in `ebx`), and clamps the
@@ -1831,6 +1844,8 @@ health and pay. Attribute 3 — record `+0xF12` to definition `+0x698` — is
 **threat**: the DK2 stat tables printed in the game's lifetime quote Threat 120
 for the Bile Demon and 213 for the Black Knight, and no other even offset of
 the record holds both numbers (the shipped ladder runs Imp 2 to Horny 560).
+`+0xF0E` has no attribute id in the setter's jump table; it is the eating
+heal, **health per chicken**, covered in the fear and health section above.
 Attribute 2 — record `+0xF10` to `+0x696` — is **fear** (the section on fear,
 threat and dread above has the proof), and attribute 6 — `+0xF1E` to `+0x69c`
 — is still unnamed: no attribute-name list survives in the executable or in

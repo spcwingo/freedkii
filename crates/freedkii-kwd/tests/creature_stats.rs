@@ -295,3 +295,128 @@ fn the_hunger_step_column_is_the_one_the_hunger_tick_adds() {
     assert_eq!(named(14, "Giant"), 5);
     assert_eq!(named(40, "Unique Bile Demon"), 5);
 }
+
+#[test]
+fn the_health_a_chicken_restores_is_the_guide_column() {
+    let Some(bytes) = creature_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+
+    // `0x55f227` reads record `+0xF0E` and `0x55f234` stores it in settings
+    // `+0x12fe` behind flag `+0x130`; `0x48a251`..`0x48a258` then copies it to
+    // definition `+0x694`. Every eating path heals by that word, capped by the
+    // missing health and next to a hunger subtraction: `0x4518c1`, `0x451ad7`,
+    // `0x454764` and `0x5086c4` all hand it to `FUN_004a98b0(amount, tile, 0)`.
+    // The Prima guide prints this column as `Health/Chicken`, "how much Health
+    // the creature gains from each chicken it consumes", at two significant
+    // figures, and marks `-` for the creatures that never eat.
+    let guide = [
+        (1u32, "Imp", 0),
+        (2, "Prince Tristran", 50),
+        (3, "Bile Demon", 20),
+        (4, "Mistress", 25),
+        (5, "Warlock", 13),
+        (6, "Dark Elf", 25),
+        (7, "Goblin", 38),
+        (8, "Vampire", 0),
+        (9, "Skeleton", 0),
+        (10, "Troll", 8),
+        (11, "Salamander", 38),
+        (12, "Firefly", 0),
+        (13, "Knight", 50),
+        (14, "Dwarf", 25),
+        (15, "Giant", 20),
+        (16, "Wizard", 19),
+        (17, "Elven Archer", 25),
+        (18, "Thief", 19),
+        (19, "Monk", 19),
+        (20, "Fairy", 38),
+        (21, "King Reginald", 50),
+        (22, "Black Knight", 50),
+        (23, "Dark Angel", 38),
+        (24, "Rogue", 21),
+        (25, "Guard", 38),
+        (26, "Prince Felix", 50),
+        (27, "Horny", 0),
+        (28, "Stone Knight", 0),
+        (29, "Lord Of The Land", 50),
+        (30, "Royal Guard", 50),
+        (31, "Prince Balder", 50),
+    ];
+    let column = |offset: usize| -> Vec<i32> {
+        (0..table.count() as usize)
+            .map(|index| word(table.record(index).unwrap(), offset))
+            .collect()
+    };
+    let per_chicken = column(0x0F0E);
+
+    // The guide rounds to two significant figures; the record keeps exact
+    // tenths, so 38 is 375, 21 is 206, 8 is 83 and 19 is 188.
+    for &(id, name, guide_value) in &guide {
+        let index = id as usize - 1;
+        assert_eq!(table.name(index).unwrap().trim(), name, "record {id}");
+        let stored = per_chicken[index];
+        if guide_value == 0 {
+            assert_eq!(stored, 0, "{name} stores no heal per chicken");
+        } else {
+            assert!(
+                (stored - guide_value * 10).abs() <= 5,
+                "{name}: guide {guide_value}/chicken, record {stored}"
+            );
+        }
+    }
+
+    // No other even offset of the 5449-byte record reproduces the 31 values.
+    let len = table.record(0).unwrap().len();
+    let matches: Vec<usize> = (0..len - 1)
+        .step_by(2)
+        .filter(|&offset| {
+            let other = column(offset);
+            guide.iter().all(|&(id, _, guide_value)| {
+                let stored = other[id as usize - 1];
+                if guide_value == 0 {
+                    stored == 0
+                } else {
+                    (stored - guide_value * 10).abs() <= 5
+                }
+            })
+        })
+        .collect();
+    assert_eq!(matches, vec![0x0F0E], "only +0xF0E is Health/Chicken");
+
+    // Nine rows gain nothing from a chicken: the Imp, the Firefly, the undead
+    // and the Stone Knight, plus the three unique variants of the undead.
+    let mut histogram = std::collections::BTreeMap::new();
+    for value in &per_chicken {
+        *histogram.entry(*value).or_insert(0usize) += 1;
+    }
+    assert_eq!(
+        histogram.into_iter().collect::<Vec<_>>(),
+        vec![
+            (0, 9),
+            (83, 2),
+            (125, 2),
+            (188, 3),
+            (200, 3),
+            (206, 2),
+            (250, 6),
+            (375, 8),
+            (500, 9)
+        ],
+        "shipped heals per chicken"
+    );
+
+    let named = |index: usize, name: &str| {
+        assert_eq!(table.name(index).unwrap().trim(), name);
+        per_chicken[index]
+    };
+    assert_eq!(named(2, "Bile Demon"), 200);
+    assert_eq!(named(12, "Knight"), 500);
+    assert_eq!(named(22, "Dark Angel"), 375);
+    assert_eq!(named(9, "Troll"), 83);
+    assert_eq!(named(0, "Imp"), 0);
+    assert_eq!(named(7, "Vampire"), 0);
+    assert_eq!(named(26, "Horny"), 0);
+}

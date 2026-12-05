@@ -313,8 +313,13 @@ not in the file.
 
 The port has neither mechanism. Its `fear` field is a tick count set by the
 fear trap, not a dread-versus-threshold comparison, so panic, the threat ladder
-and the remembered source are missing. `+0xF0E` is still unnamed; one path
-caps a heal with `min(+0xF0E, missing health)`. `+0xF0A` (50 for the bile
+and the remembered source are missing. `+0xF0E` is **health per chicken**: the
+definition word `+0x694` that all four eating paths heal by, capped by the
+missing health, and the Prima guide's `Health/Chicken` column (Bile Demon 200,
+Knight 500, Troll 83, zero for the Imp, the Firefly, the undead, Horny and the
+Stone Knight). The port eats on its own 0..100 hunger scale — four points and
+two health per tick — so the shipped per-chicken heal is recorded but not
+applied. `+0xF0A` (50 for the bile
 demon, 150 for the giant) is copied to `creature+0x11d` at spawn and is
 probably strength.
 
@@ -1047,8 +1052,9 @@ Objective` fills the first free of six slots with the level's current thing at
 `FUN_00503000`; and 50 `Set Slaps Limit` is one call through the level's
 vtable at `+0x36c`. The same top layer also has 29 `Make Hungry` (scales
 `definition+0x66d` — the creature's hunger step, shipped as `Creatures.kwd`
-`+0xF4E` — by the player's percentage and adds it to the target's `HungerNeed`
-through `FUN_00472a10`) and 36 `Set Fight Flag` (`FUN_00486040`), which the
+`+0xF4E` and printed by the Prima guide as `Chickens to Fill` — by the
+player's percentage and adds it to the target's `HungerNeed` through
+`FUN_00472a10`) and 36 `Set Fight Flag` (`FUN_00486040`), which the
 core does not perform either.
 
 `Create Creature` (action 1) is the one creator that names a place, and the
@@ -1606,7 +1612,9 @@ table.
    `0x462b10`). Rows 9 and 10 are read at `0x4540fb` and `0x47678c`: row 9
    scales the definition byte `+0x66d`, the creature's hunger step, into the
    `HungerNeed` at which it wants food (`+0x66d` is `Creatures.kwd` `+0x0F4E`,
-   0 for the Imp, the undead and the Stone Knight and 1 to 5 for the rest),
+   0 for the Imp, the undead and the Stone Knight and 1 to 5 for the rest, and
+   matches the Prima guide's `Chickens to Fill` column on all 31 named
+   creatures),
    and row 10 scales the word `+0x6a2` into the mana its owner gains (`+0x6a2`
    is `Creatures.kwd` `+0x0F18`, 250 in every shipped row). The port has no
    per-creature hunger counter or mana generation and no entity for the
