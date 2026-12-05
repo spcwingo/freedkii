@@ -1134,11 +1134,24 @@ after the first one rather than on the event's own tick.
 The campaign performs 38 of the 51 action kinds, each with hundreds of uses
 (`Flag` 1,340, `Play Speech` 762, `Set Objective` 554, `Initialize Timer`
 286, `Create Creature` 274, `Make` 250, `Create Hero Party` 225, `Reveal
-Action Point` 209, `Alter Terrain Type` 166 and so on). The core performs 27
+Action Point` 209, `Alter Terrain Type` 166 and so on). The core performs 28
 of them, including all five cases of `Make`, the level-score case of `Flag`,
-and 26/27 `Zoom To Action Point`/`Rotate Around Action Point` (it sets the
-viewport's camera request) and 49 `Change Room Owner` (it walks the room's
-contiguous same-kind tiles).
+26/27 `Zoom To Action Point`/`Rotate Around Action Point` and 31 `Follow
+Camera Path` (it sets the viewport's camera request; see below) and 49 `Change
+Room Owner` (it walks the room's contiguous same-kind tiles).
+
+The camera records carry their own operands, which the shipped trees pin. 27
+`Rotate Around Action Point` stores the point in the first byte and its turn in
+the next three: `[id][0][angle u16][seconds u32]`, where `0x168` is a full
+turn, so level 5's `[14, 0, 180, 0, 4, 0, 0, 0]` is a half turn over four
+seconds. 31 `Follow Camera Path` stores the path in the first byte, the action
+point in the second and the once flag in the third — `[58, 37, 0, …]`,
+`[207, 13, 1, …]` — and every shipped record names an action point the same
+script carries. The core sets `ScriptState::camera_target`, `camera_rotation`
+and `camera_path` from them; the GUI centres the view and reports the turn and
+the path, since its isometric angle is fixed. 43 `Zoom To`'s shipped records
+are all zero, because its tile comes from the thing the action runs for
+(`Level + 4`), so it stays recorded rather than guessed.
 
 `Set Creature Moods`, the system-message toggle and `Set Timer Speech` are not
 their own state: they are three bits of one level byte at `Level + 0x6321`, and

@@ -347,6 +347,24 @@ log `Unhandled Trigger Action`. Types 3, 10..13, 15, 19..21, 24, 26..31, 33..38,
 | 42 | Make Objective | fills the first free of six slots with `params[0..1]` |
 | 50 | Set Slaps Limit | applies `params[1]` to the slaps-limit setter |
 
+The camera rows' operands are settled by the shipped trees, which spell them
+out consistently across the campaign:
+
+* **26 and 27** name their action point in `params[0]`; 27 then stores its turn
+  in the next three bytes, `[id][0][angle u16][seconds u32]`, with `0x168` a
+  full turn. Level 5 alone carries fifteen rotations, most `[id, 0, 180, 0, 4,
+  0, 0, 0]` (a half turn over four seconds) or `[id, 0, 0x68, 1, 14, 0, 0,
+  0]` (a full turn over fourteen); level 10 turns 30 degrees in three seconds
+  and level 19 does the same twice. Every angle is a multiple of 30.
+* **31** is `[path id][action point][once]`; the path id is the first byte and
+  the once flag is `params[2] != 0`, matching the message's bit 31. The shipped
+  records run `[58, 37, 0]`, `[207, 13, 1]` through `[234, 16, 1]`, and every
+  action point they name exists in the same script, which is what the level's
+  own `real_install` test checks.
+* **43** `Zoom To` carries all-zero parameters in both level 14 records, because
+  the tile it zooms to is the thing the action runs for (`Level + 4`), not a
+  record field.
+
 ### The global-variable setter registry
 
 The 20-byte descriptors registered from `0x50e860` are keyed by **global

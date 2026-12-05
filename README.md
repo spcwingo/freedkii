@@ -346,8 +346,10 @@ the realm has not opened. The creature event hooks the tutorials watch — being
 hit, dying, slapped, tortured, picked up or dropped, and party casualties —
 now fire from combat and the hand. Conditions that need events FreeDKII has
 not modelled (conversions, theft, fear, breached enemy walls) evaluate false
-rather than being guessed at, and a handful of camera/effect actions are
-recorded but ignored. The level text
+rather than being guessed at. The scripts' camera requests are applied: 26 and
+27 centre the viewport on their action point and 27 also carries its turn
+(degrees and seconds), and 31 names a camera path and its action point. The
+remaining effect actions are recorded but ignored. The level text
 comes from the shipped `Data/Text/Default` tables: `MBToUni.dat` maps the
 glyph-coded bytes to Unicode, so the tutorial speaks its real words ("Observe.
 Red flowers float above your imps…") rather than placeholder ids. The lines
@@ -435,7 +437,7 @@ approximate.
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |
 | `.kmf` meshes | **working** — the WAD compressor is reversed and all 1,950 meshes decompress and parse byte-exactly (1,102 animated, 840 static, 8 groups); the GUI draws every creature and hero from its shipped animation, blending between the recorded keyframes, as a posed flat-shaded model |
 | Original in-world art | **partly done** — the portal arch and the hero gate are drawn from their shipped `PORTAL0.kmf` and `3Tile_Hero_Gate0.kmf` meshes; rock, gold and gem tiles still use the engine's `MapRock.png`/`Map-BG.PNG` sheets and FreeDKII's own shading |
-| Camera and effect trigger actions | **not started** |
+| Camera and effect trigger actions | **partly done** — 26 `Zoom To Action Point`, 27 `Rotate Around Action Point` and 31 `Follow Camera Path` centre the viewport and carry the scripted turn and path; the native view keeps its fixed isometric angle, so the turn is reported rather than rendered, and the effect actions are recorded |
 | Rival Keepers | **working** — a map's named computer Keepers field their authored armies and guard their own hearts; their economy (mining, building, recruiting) is not modelled |
 | Wild creatures | **working** — the map's own record-198 creatures are staged as the neutral player's units and fight heroes and Keeper creatures alike; 86 of the campaign's 88 records are staged (two hero-type Fairies are left out) |
 

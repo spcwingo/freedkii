@@ -327,6 +327,21 @@ pub struct ScriptState {
     /// Where the script last asked the viewport to look, in tiles. A front
     /// end takes it once and clears it.
     pub camera_target: Option<(i32, i32)>,
+    /// How a scripted rotation asked the viewport to turn around the action
+    /// point: `(degrees, milliseconds)`. Action 27 stores the angle as a
+    /// `u16` at `params[2..3]` in units where `0x168` (360) is a full turn,
+    /// and the duration as a `u32` at `params[4..7]` in seconds (the original
+    /// multiplies it by 1000). A front end takes it once and clears it; the
+    /// native GUI has no free camera angle, so it centres on the point and
+    /// leaves the turn unrendered.
+    pub camera_rotation: Option<(i32, u32)>,
+    /// The camera path a script asked the viewport to follow, as `(path id,
+    /// action point, once)`. Action 31 stores the path id in `params[0]`, the
+    /// action point in `params[1]` and sets bit 31 of the original's message
+    /// when `params[2]` is nonzero (the "play once" flag). Every shipped
+    /// record groups its path and action point this way, and the action
+    /// point always resolves. A front end takes it once and clears it.
+    pub camera_path: Option<(u8, u8, bool)>,
     /// The simulation speed a script asked for: 0 normal, 1 fast. A front end
     /// takes it once and clears it. Action 33 asks for 0 when its parameter is
     /// zero and 1 for anything else (`FUN_00491e30` case 0x21 hands
@@ -380,6 +395,8 @@ impl Default for ScriptState {
             speeches: Vec::new(),
             revealed: Vec::new(),
             camera_target: None,
+            camera_rotation: None,
+            camera_path: None,
             speed: None,
             flashed_buttons: Vec::new(),
             parties_spawned: Vec::new(),
@@ -1417,7 +1434,11 @@ impl World {
             26 | 27 => {
                 // Zoom to and rotate around an action point. The point id is
                 // the first parameter; the original centres the camera on the
-                // point's rectangle (`FUN_004be6b0` cases 0x1a and 0x1b).
+                // point's rectangle (`FUN_004be6b0` cases 0x1a and 0x1b). The
+                // shipped rotate records add the turn: `[id][0][angle u16]
+                // [seconds u32]`, e.g. `[14, 0, 180, 0, 4, 0, 0, 0]` is a half
+                // turn over four seconds. The angle is in units of a full
+                // `0x168` turn, so 180 is 180 degrees and 360 wraps to none.
                 let id = node.param_u8(0);
                 if let Some((start, end)) = self
                     .script
@@ -1426,6 +1447,31 @@ impl World {
                 {
                     self.script_state.camera_target =
                         Some(((start.0 + end.0) / 2, (start.1 + end.1) / 2));
+                }
+                if node.kind == 27 {
+                    let degrees = i32::from(node.param_u16(2)) % 360;
+                    let millis = node.param_u32(4).saturating_mul(1000);
+                    self.script_state.camera_rotation = Some((degrees, millis));
+                }
+            }
+            31 => {
+                // Follow a camera path: `[path id][action point][once]`. The
+                // original posts message 0x73 with the action point's centre,
+                // the path id and bit 31 set when the third byte is nonzero
+                // (`FUN_004be6b0` case 0x1f). Every shipped record carries an
+                // action point that resolves; a path with no point, or no
+                // such point, is left for the front end to ignore.
+                let path = node.param_u8(0);
+                let id = node.param_u8(1);
+                let once = node.param_u8(2) != 0;
+                if let Some((start, end)) = self
+                    .script
+                    .as_ref()
+                    .and_then(|script| script.action_point(id))
+                {
+                    self.script_state.camera_target =
+                        Some(((start.0 + end.0) / 2, (start.1 + end.1) / 2));
+                    self.script_state.camera_path = Some((path, id, once));
                 }
             }
             22 => {
@@ -2829,9 +2875,45 @@ mod tests {
         world.script_perform(node(1, ACTION, 26, 0, [1, 0, 0, 0, 0, 0, 0, 0]));
         // AP 1 is `(6, 6)..(7, 6)`; the viewport centres on its middle.
         assert_eq!(world.script_state.camera_target, Some((6, 6)));
-        // Rotating around a point asks for the same place.
-        world.script_perform(node(2, ACTION, 27, 0, [1, 0, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(world.script_state.camera_rotation, None);
+        // Rotating around a point asks for the same place, plus the turn the
+        // shipped record carries: 180 degrees over four seconds.
+        world.script_perform(node(
+            2,
+            ACTION,
+            27,
+            0,
+            [1, 0, 180, 0, 4, 0, 0, 0],
+        ));
         assert_eq!(world.script_state.camera_target, Some((6, 6)));
+        assert_eq!(world.script_state.camera_rotation, Some((180, 4000)));
+        // A full `0x168` turn wraps to none, as the shipped level 5 records
+        // spell a complete circle with 360.
+        world.script_perform(node(
+            3,
+            ACTION,
+            27,
+            0,
+            [1, 0, 0x68, 0x01, 7, 0, 0, 0],
+        ));
+        assert_eq!(world.script_state.camera_rotation, Some((0, 7000)));
+    }
+
+    #[test]
+    fn following_a_camera_path_names_its_path_and_action_point() {
+        let mut world = world();
+        world.install_script(action_point_script(70, [0, 0, 0, 0, 0, 0, 0, 0]));
+        // `[path id][action point][once]`, as every shipped record reads.
+        world.script_perform(node(1, ACTION, 31, 0, [208, 1, 1, 0, 0, 0, 0, 0]));
+        assert_eq!(world.script_state.camera_path, Some((208, 1, true)));
+        assert_eq!(world.script_state.camera_target, Some((6, 6)));
+        // A second record that plays every time clears the once flag.
+        world.script_perform(node(2, ACTION, 31, 0, [58, 1, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(world.script_state.camera_path, Some((58, 1, false)));
+        // A path aimed at an action point the level does not carry is dropped
+        // rather than aimed at the heart.
+        world.script_perform(node(3, ACTION, 31, 0, [9, 99, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(world.script_state.camera_path, Some((58, 1, false)));
     }
 
     #[test]

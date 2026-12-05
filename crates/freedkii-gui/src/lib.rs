@@ -2146,6 +2146,27 @@ impl Game {
             self.cam_x = x as f64;
             self.cam_y = y as f64;
         }
+        // The native view is fixed at the isometric angle the rest of the port
+        // draws, so a scripted rotation and a camera path only centre the view;
+        // the request is still consumed and told to the player.
+        if let Some((path, point, once)) = self.world.script_state.camera_path.take() {
+            self.toast = Some((
+                format!(
+                    "Following camera path {path} to action point {point}{}.",
+                    if once { " once" } else { "" }
+                ),
+                Instant::now(),
+            ));
+        }
+        if let Some((degrees, millis)) = self.world.script_state.camera_rotation.take() {
+            self.toast = Some((
+                format!(
+                    "The camera turns {degrees} degrees around the action point in {:.1} seconds.",
+                    millis as f64 / 1000.0
+                ),
+                Instant::now(),
+            ));
+        }
         if let Some(mode) = self.world.script_state.speed.take() {
             self.speed_index = usize::from(mode).min(2);
         }
@@ -6086,6 +6107,34 @@ mod tests {
     }
 
     #[test]
+    fn the_palette_builds_a_bridge_across_water() {
+        let mut game = game();
+        game.world.gold += 1000;
+        let at = game
+            .world
+            .grid
+            .find_nearest(game.world.heart_at, Tile::Rock)
+            .expect("rock beside the heart");
+        game.world.grid.set(at.0, at.1, Tile::Water);
+        game.mode = Mode::Rooms;
+        game.room_index = RoomKind::ALL
+            .iter()
+            .position(|room| *room == RoomKind::WoodenBridge)
+            .expect("the palette offers bridges");
+        game.cam_x = at.0 as f64;
+        game.cam_y = at.1 as f64;
+        let (px, py) = game.tile_centre(at.0, at.1);
+        game.press(px, py + 6, Click::Left);
+        game.release(px, py + 6);
+        assert_eq!(
+            game.world.grid.get(at.0, at.1),
+            Some(Tile::WoodenBridge),
+            "a wooden bridge spans the water"
+        );
+        assert!(game.toast.is_none(), "{:?}", game.toast);
+    }
+
+    #[test]
     fn a_tagged_tile_keeps_a_marker_on_screen() {
         let mut game = game();
         let rock = game
@@ -6149,9 +6198,15 @@ mod tests {
     fn a_script_camera_move_centres_the_viewport_once() {
         let mut game = game();
         game.world.script_state.camera_target = Some((7, 9));
+        game.world.script_state.camera_path = Some((208, 3, true));
+        game.world.script_state.camera_rotation = Some((180, 4000));
         game.update(0.2);
         assert_eq!((game.cam_x, game.cam_y), (7.0, 9.0));
         assert_eq!(game.world.script_state.camera_target, None);
+        assert_eq!(game.world.script_state.camera_path, None);
+        assert_eq!(game.world.script_state.camera_rotation, None);
+        let (toast, _) = game.toast.as_ref().expect("the turn is reported");
+        assert!(toast.contains("180 degrees"), "{toast}");
     }
 
     #[test]

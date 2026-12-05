@@ -1341,4 +1341,64 @@ fn wild_creatures_come_from_the_shipped_maps() {
     assert_eq!(total, 86, "the campaign stages 86 wild creatures");
 }
 
+/// Every shipped rotate and follow-camera record names an action point the
+/// same script carries, which is the reading the interpreter acts on: action
+/// 27 keeps its point in the first parameter and its turn in the next three
+/// bytes, action 31 its path in the first and its point in the second.
+///
+/// The angles are round fractions of a turn (30, 180 and 360 in the shipped
+/// levels) and every duration is at least one second, so the scripted camera
+/// can be centred and reported rather than guessed at.
+#[test]
+fn shipped_camera_actions_name_real_action_points() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let mut rotations = 0;
+    let mut paths = 0;
+    for level in 0..freedkii_core::CAMPAIGN_LEVELS {
+        for part in 0..freedkii_level::part_count(&dir, level) {
+            let Ok(loaded) = freedkii_level::load_part(&dir, level, part) else {
+                continue;
+            };
+            let Some(script) = loaded.script() else {
+                continue;
+            };
+            for node in script.nodes.values().filter(|node| node.is_action()) {
+                match node.kind {
+                    27 => {
+                        rotations += 1;
+                        let id = node.param_u8(0);
+                        assert!(
+                            script.action_point(id).is_some(),
+                            "level {level} part {part}: a rotation aims at action point {id}"
+                        );
+                        let angle = node.param_u16(2);
+                        assert!(
+                            angle % 30 == 0 && angle <= 360,
+                            "level {level} part {part}: a rotation turns {angle} units"
+                        );
+                        assert!(
+                            node.param_u32(4) >= 1,
+                            "level {level} part {part}: a rotation lasts under a second"
+                        );
+                    }
+                    31 => {
+                        paths += 1;
+                        let id = node.param_u8(1);
+                        assert!(
+                            script.action_point(id).is_some(),
+                            "level {level} part {part}: a camera path follows action point {id}"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(rotations > 0, "the campaign rotates the camera");
+    assert!(paths > 0, "the campaign follows camera paths");
+}
+
 
