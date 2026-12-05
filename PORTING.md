@@ -1736,10 +1736,23 @@ table.
    component frame loop `FUN_005190c0`, which has no wait or accumulator and
    calls neither `Sleep` nor `WaitForSingleObject` (it drains the message queue
    through `0x5a7c90`, a `PeekMessageA` loop capped at 2000 messages), so
-   nothing in the exe paces it. The loop times the turn
+   nothing in the exe paces it. The loop draws nothing: `0x74b100` is the
+   `CSoundSystem` (COL `0x6607c8` -> `.?AVCSoundSystem@@`, vtable `0x6607cc`,
+   ctor `0x55d590`), and the passes through it (`0x55d6b0` before the pump,
+   `0x55d910` after each turn) set the listener rect and refresh sound handles;
+   `0x51ac80` only drains the input ring, and the last call `0x55e5f0` starts
+   queued sounds from the object at `0x74b580`. Presentation lives in the
+   player interface (`level+0x10`) and the turn, not the loop. The loop times the turn
    with the millisecond clock `0x5aad80` only for statistics: it counts turns
    slower than 25 ms in `0x6f74e0` and keeps running averages in
-   `0x6f74d8`/`0x6f74e4`/`0x6f74f4`. The guide columns supply none either: the Imp's 7
+   `0x6f74d8`/`0x6f74e4`/`0x6f74f4`. `GameSpeed` is not an input to any of
+   this: the option (`0x74ab6e`, settings `0x74aa36+0x138`, registry
+   `Dungeon Keeper II\Configuration\Game`) has six readers only - the front-end
+   controls (`0x428d39`, `0x428dae`), a packed settings byte (`0x5407c9`), two
+   widget values (`0x5408c4`, `0x542353`) and the per-update apply `0x501300`,
+   which pushes it through `0x501730` (clamped 2..16) into `[[CWorld+4]+4]` -
+   and none reaches the pacer `0x515540` or the turn `0x4ff140`.
+   The guide columns supply none either: the Imp's 7
    award against a printed 3 implies about 0.4 calls a second, the Warlock's 1
    against a printed 5 implies 5. Rows 9 and
    10 are read at `0x4540fb` and `0x47678c`: row 9

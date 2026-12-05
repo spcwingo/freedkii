@@ -992,7 +992,8 @@ vtable `0x65fab4`, RTTI `0x670488`) and its first call is the pacer
   `peer+0x10` bounded by slots `+0x30`/`+0x34` before the clock is reset.
 
 So the executable's only turn-rate gate is the multiplayer one. `session[+8]`
-(4 from the ctor, and the default of the `GameSpeed` option) is not a
+is 4 from the ctor; the `GameSpeed` option also defaults to 4, but its six
+reads never reach this field or the pacer (see below). It is not a
 single-player period: it is the multiplayer period, the step of the smoothed
 turn clock (`+ms` per applied packet in `0x515660`), the divisor of the
 interpolation written to `session+0x27c` at `0x51a7d4` (`min(now - last, ms)
@@ -1011,6 +1012,53 @@ duration is compared with 25 ms to count slow turns in `0x6f74e0` (logging
 through `0x699118` when `0x786bf8` is set), kept as a maximum in `0x6f74c0`,
 and accumulated into the running totals and 4-turn averages at `0x6f74d8`,
 `0x6f74e4` and `0x6f74f4`.
+
+### The session pass is audio, input and the turn, not presentation
+
+Nothing in `FUN_0051a0d0` draws. The pointer at `0x74b100` is the static
+sound object at `0x74b518`: its COL at `0x6607c8` names
+`.?AVCSoundSystem@@` (descriptor `0x6b2220`), its vtable is `0x6607cc`, its
+ctor `0x55d590` also installs the `.?AVCSoundSystemInterface@@` sub-object
+vtable `0x660854` (COL `0x671040`, descriptor `0x6b2240`), and `0x55d550`
+stores the pointer and registers the `stop`/`delete` pair `0x55d570` with
+`0x626760`. The per-pass calls through it are audio:
+
+- before the pump, slot `+0x7c` (`0x55d6b0`) writes three dwords to
+  `sound+0x4c`, `+0x50` and `+0x54`;
+- after every turn, slot `+0x18` (`0x55d910`) refreshes three sound handles
+  at `+0x30`, `+0x34` and `+0x38`;
+- at the end of the pass `0x55e5f0` runs on the static object at `0x74b580`
+  and drains two record queues (`+0x150` and the 8-byte list at `+0xcc`)
+  through `CSoundSystem` slots `+0x30`/`+0x24`, gated by `0x5aad80` and by
+  1000 ms stamps at `+0x158`/`+0x15c`.
+
+`0x51ac80` is the input side: it pulls entries from the session ring
+(`0x519ab0`) and hands each to the player interface at `level+0x10` (slots
+`+0xc`/`+0x10`) and to the world at `level+0x18` (slot `+0x10`, or through
+`level+0x14` slot `+0x14`). The remaining per-pass work belongs to the player
+interface itself (`[level+0x10]+0x24`, `+0x18`, `+0x28`, `+0x2c`, `+0x30`).
+Presentation therefore lives inside that interface and inside the turn, not in
+the frame loop.
+
+### `GameSpeed` is an option, not the turn period
+
+The options singleton is `0x7481a0` (ctor `0x5544b0`); its game-settings
+sub-object at `0x74aa36` holds `+0x138` (absolute `0x74ab6e`), default 4
+(`0x5544ff`), under the registry path `Dungeon Keeper II\Configuration\Game`
+key `GameSpeed` (`0x6603f8`). The loader `0x554620` stores it at `0x5546d2`,
+the setter `0x554bd0` writes it back, and `0x554a3f` restores the default 4.
+The field has exactly six readers: `0x428d39` and `0x428dae` (front-end option
+controls, the second committing through `0x554bd0`), `0x5407c9`, `0x5408c4`
+and `0x542353`, and `0x501303`. The three `0x54xxxx` sites copy it into a
+packed settings byte (`0x5407c9` stores `value << 3` into `[esi+0x67cb]`) and
+into two widget values. `0x501303`, inside the per-update option apply
+`0x501300` (called from `0x500220`), passes it to `0x501730`, which clamps it
+to 2..16 and stores it at `[[CWorld+4]+4]` (`CWorld` is the static object at
+`0x6dda80`). What that field drives is open: the file reads `CWorld+4` only
+at `0x500128` and `0x5044c7`, the second reaching `[[CWorld+4]+0x18]` and
+calling its world slots `+0x40`/`+0x3c`. No read of `0x74ab6e` feeds the pacer
+`0x515540` or the turn `0x4ff140`, so the option cannot change the
+single-player cadence or the per-turn training award.
 
 That is the cadence the training award rides on. The creature update
 `0x480e40` is slot `+0x14` of the creature vtable at `0x65e49c` (RTTI
