@@ -133,17 +133,67 @@ id  hash   name                       data_off  data_len  magic
 | --- | --- | --- |
 | `\x89PNG\r\n\x1a\n` | complete PNG image | `Frontend`, `EngineTextures`, `Sprite` |
 | `PSFB` | Bullfrog sprite sheet (`.spr`) | `Sprite` |
-| name ends in `.kmf` | mesh; payload headers are **not** uniform, so the name is the only reliable classifier | `Meshes` |
+| `10 FB` + u24be size | compressed mesh payload, expanded by the WAD token stream | `Meshes` |
 | printable ASCII | text (camera path notes) | `Paths` |
 
 Measured over `EngineTextures.WAD`: 102 PNG, 27 other. Over `Meshes.WAD`:
-1,950 `.kmf`, of which only the `G_*-Torture` family shares a 12-byte
-`10 FB 00 00` prefix — an early assumption that this was the mesh signature was
-wrong and was removed after measuring all 1,950 entries.
+all 1,950 `.kmf` entries start with `10 FB`, a three-byte big-endian decompressed
+size and the WAD's token stream. An early reading of only the `G_*-Torture`
+family saw a 12-byte `10 FB 00 00` prefix and doubted a shared signature; after
+decoding every entry the wrapper is uniform and each blob expands to exactly its
+declared length, consumes every byte and ends with the finished token.
 
 `EngineTextures.WAD` is predominantly PNG, which means the original did not
 need a custom texture codec for those: any PNG-capable renderer can load them.
 That is the single most important fact for the port's renderer plan.
+
+## Verified: the mesh compressor and the `.kmf` chunk tree
+
+Every `Meshes.WAD` entry is stored as `10 FB`, a three-byte big-endian
+decompressed size, then a token stream. The tokens are LZ77-style and were
+verified by expanding all 1,950 entries: each stops on a "finished" token, ends
+exactly at the declared size, and consumes the whole blob.
+
+```text
+flag & 0x80 == 0   u8 low;   literals flag & 3;
+                   distance ((flag & 0x60) << 3) + low + 1;
+                   length   ((flag >> 2) & 7) + 3
+flag & 0x40 == 0   u8 t1, t2; literals t1 >> 6;
+                   distance ((t1 & 0x3F) << 8) + t2 + 1;
+                   length   (flag & 0x3F) + 4
+flag & 0x20 == 0   u8 t1, t2, t3; literals flag & 3;
+                   distance ((flag & 0x10) << 12) + (t1 << 8) + t2 + 1;
+                   length   t3 + ((flag & 0x0C) << 6) + 5
+otherwise          count (flag & 0x1F) * 4 + 4;
+                   when count > 0x70 the stream is finished and
+                   count is flag & 3, otherwise it is literals
+```
+
+A decompressed file is a chunk tree (little-endian, sizes include the tag and
+size word):
+
+```text
+KMSH  version 17
+HEAD  kind (1 static mesh, 2 animated mesh, 3 positioned group), one
+MATL  count * MAT2 (name, texture stems, flags, emissive, specular, env map)
+MESH | ANIM
+  HEAD  name, sprite count, [frames, indices,] geometry count,
+        [frame factor,] position, [cube scale,] scale, LOD count
+  CTRL  control records (meaning unread)
+  SPRS  sprite count * SPHD (per-LOD face counts, vertex count, mm factor),
+        then sprite count * SPRS (material, POLY faces, VERT vertices)
+  ITAB  ceil(frames / 128) * indices u32
+  GEOM  packed ten-bits-per-axis positions (+ a keyframe byte when animated)
+  VGEO  indices * frames u8 offsets
+```
+
+Static vertices carry a geometry index, a 15-bit texture coordinate and a
+normal; animated vertices replace the geometry index with an index-table entry.
+An animated position is `geometry[itab[frame / 128][index] + vgeo[index][frame]]`,
+decoded as `((bits - 512) / 511) * scale - position`. The model's z axis points
+down (its feet are at the larger bound). Parsing all 1,950 entries classifies
+840 static meshes, 1,102 animations and 8 positioned groups, and every animated
+vertex resolves on the first and last frame.
 
 ## Verified: `.kwd` rule table format
 
@@ -1553,7 +1603,12 @@ table.
 2. `PSFB` palette. The frame table and RLE are decoded; the retail install does
    not ship the palette used by these legacy sheets, so exported colours are an
    approximation.
-3. `.kmf` mesh layout (vertex format, skinning, animation tracks).
+3. `.kmf` semantics: the chunk tree, vertex formats, index tables and keyframe
+   lookup are decoded and every retail mesh parses, but the `HEAD` "one", the
+   `CTRL` records, the mm factor and the frame-factor function are unread, and
+   interpolation between keyframes is not implemented. The `MAT2` texture stems
+   (`impback`, ...) name no shipped PNG in this install, so meshes are drawn
+   flat-shaded in the port.
 4. `.kwd` binary record layout (fixed-size strings visible; creature
    health/damage/pay and room/spell costs mapped, the remaining fields not yet
    mapped). The `.kld` terrain, `Things`, `Players`, `Variables` and `Triggers`
@@ -1831,9 +1886,11 @@ table.
   `.sdt` waves when present), scripted replays, and tests
   that pin the winning, losing and every-level paths.
 - **M1 (partly done)** — the native isometric GUI (camera pan/zoom, circular
-  minimap, four DK2-style tabs, original PNG panel icons) works; `PSFB` frame
-  tables and RLE are decoded by `wad sprites`; `.kmf` meshes, the `PSFB`
-  palette and original frontend screens are still open.
+  minimap, four DK2-style tabs, original PNG panel icons, the engine's own
+  `MapRock.png`/`Map-BG.PNG` as terrain texture) works; `PSFB` frame tables and
+  RLE are decoded by `wad sprites`; `.kmf` meshes decompress, parse and are
+  drawn as animated flat-shaded models for creatures; the `PSFB` palette and
+  original frontend screens are still open.
 - **M2 (partly done)** — the `*.kld` terrain, `Things` and `Players` layers are
   decoded and the twenty campaign levels are playable with their authored
   creatures, heroes, gold and mana; the global and level variables set the

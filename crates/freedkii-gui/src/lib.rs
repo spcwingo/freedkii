@@ -240,6 +240,35 @@ impl Canvas {
         }
     }
 
+    /// Fill a triangle with a flat colour, scanline by scanline.
+    fn triangle(&mut self, points: [(i32, i32); 3], colour: [u8; 4]) {
+        let [(x0, y0), (x1, y1), (x2, y2)] = points;
+        let min_y = y0.min(y1).min(y2).max(0);
+        let max_y = y0.max(y1).max(y2).min(self.height - 1);
+        let edges = [(x0, y0, x1, y1), (x1, y1, x2, y2), (x2, y2, x0, y0)];
+        for y in min_y..=max_y {
+            let mut left = i32::MAX;
+            let mut right = i32::MIN;
+            for (xa, ya, xb, yb) in edges {
+                if ya == yb {
+                    if ya != y {
+                        continue;
+                    }
+                    left = left.min(xa).min(xb);
+                    right = right.max(xa).max(xb);
+                } else if (ya <= y && y <= yb) || (yb <= y && y <= ya) {
+                    let t = (y - ya) as f64 / (yb - ya) as f64;
+                    let x = xa as f64 + (xb - xa) as f64 * t;
+                    left = left.min(x.floor() as i32);
+                    right = right.max(x.ceil() as i32);
+                }
+            }
+            if left <= right {
+                self.hline(left.max(0), right.min(self.width - 1), y, colour);
+            }
+        }
+    }
+
     fn ring(&mut self, cx: i32, cy: i32, radius: i32, thickness: i32, colour: [u8; 4]) {
         let inner = (radius - thickness).max(0);
         let outer2 = radius * radius;
@@ -334,6 +363,79 @@ impl Canvas {
         self.text(cx - width / 2, y, text, scale, colour);
     }
 
+    /// Fill a parallelogram with an original texture under an affine map.
+    ///
+    /// The four screen points must form a parallelogram in the order
+    /// `p0, p1, p2, p3`; the matching `uv` entries give each corner's texture
+    /// coordinate. The texture repeats and is sampled bilinearly, then
+    /// modulated by `tint` so one stone texture can serve every tile colour,
+    /// and finally shaded by `delta` for the faces' lighting.
+    fn textured_quad(
+        &mut self,
+        quad: &[(i32, i32); 4],
+        uv: &[(f64, f64); 4],
+        art: &Art,
+        tint: [u8; 4],
+        delta: i32,
+    ) {
+        if art.width == 0 || art.height == 0 {
+            return;
+        }
+        // p(s, t) = p0 + s * (p1 - p0) + t * (p3 - p0)
+        let e1x = (quad[1].0 - quad[0].0) as f64;
+        let e1y = (quad[1].1 - quad[0].1) as f64;
+        let e2x = (quad[3].0 - quad[0].0) as f64;
+        let e2y = (quad[3].1 - quad[0].1) as f64;
+        let det = e1x * e2y - e2x * e1y;
+        if det.abs() < 1e-9 {
+            return;
+        }
+        let inv = 1.0 / det;
+        let mut min_x = i32::MAX;
+        let mut max_x = i32::MIN;
+        let mut min_y = i32::MAX;
+        let mut max_y = i32::MIN;
+        for (x, y) in quad {
+            min_x = min_x.min(*x);
+            max_x = max_x.max(*x);
+            min_y = min_y.min(*y);
+            max_y = max_y.max(*y);
+        }
+        min_x = min_x.max(0);
+        min_y = min_y.max(0);
+        max_x = max_x.min(self.width - 1);
+        max_y = max_y.min(self.height - 1);
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let dx = (x - quad[0].0) as f64;
+                let dy = (y - quad[0].1) as f64;
+                let s = (dx * e2y - e2x * dy) * inv;
+                let t = (e1x * dy - dx * e1y) * inv;
+                if !(-0.002..=1.002).contains(&s) || !(-0.002..=1.002).contains(&t) {
+                    continue;
+                }
+                let u = uv[0].0 + s * (uv[1].0 - uv[0].0) + t * (uv[3].0 - uv[0].0);
+                let v = uv[0].1 + s * (uv[1].1 - uv[0].1) + t * (uv[3].1 - uv[0].1);
+                let texel = art.sample(u, v);
+                let luminance = (texel[0] as f64 * 0.299
+                    + texel[1] as f64 * 0.587
+                    + texel[2] as f64 * 0.114)
+                    / 255.0;
+                // The shipped textures are neutral stone; their luminance
+                // becomes grain over the tile's own colour, normalized by the
+                // texture's mean so a tile keeps its own brightness.
+                let detail = (luminance / art.mean.max(0.05)).clamp(0.4, 2.0);
+                let colour = [
+                    (tint[0] as f64 * detail).clamp(0.0, 255.0) as u8,
+                    (tint[1] as f64 * detail).clamp(0.0, 255.0) as u8,
+                    (tint[2] as f64 * detail).clamp(0.0, 255.0) as u8,
+                    255,
+                ];
+                self.put(x, y, shade(colour, delta));
+            }
+        }
+    }
+
     /// Blit a decoded original icon, scaled to fit the given box.
     fn art(&mut self, art: &Art, x: i32, y: i32, width: i32, height: i32) {
         if art.width == 0 || art.height == 0 || width <= 0 || height <= 0 {
@@ -363,9 +465,65 @@ struct Art {
     width: u16,
     height: u16,
     pixels: Vec<[u8; 4]>,
+    /// Mean luminance in 0..1, so the texture can modulate a tile colour
+    /// without making it darker or lighter on average.
+    mean: f64,
 }
 
 impl Art {
+    /// The central region of the image, dropping a border that would repeat
+    /// visibly when the texture tiles.
+    fn cropped(&self, inset: u16) -> Art {
+        let width = self.width.saturating_sub(inset.saturating_mul(2));
+        let height = self.height.saturating_sub(inset.saturating_mul(2));
+        if width == 0 || height == 0 {
+            return self.clone();
+        }
+        let mut pixels = Vec::with_capacity(width as usize * height as usize);
+        for row in 0..height as usize {
+            let start = (row + inset as usize) * self.width as usize + inset as usize;
+            pixels.extend_from_slice(&self.pixels[start..start + width as usize]);
+        }
+        let mean = luminance_mean(&pixels);
+        Art {
+            width,
+            height,
+            pixels,
+            mean,
+        }
+    }
+
+    /// Bilinear sample with wrapping in both axes.
+    fn sample(&self, u: f64, v: f64) -> [u8; 4] {
+        let width = self.width as f64;
+        let height = self.height as f64;
+        let x = u.rem_euclid(1.0) * width - 0.5;
+        let y = v.rem_euclid(1.0) * height - 0.5;
+        let x0 = x.floor();
+        let y0 = y.floor();
+        let fx = x - x0;
+        let fy = y - y0;
+        let xi = |offset: f64| {
+            ((x0 + offset) as i64).rem_euclid(self.width as i64) as usize
+        };
+        let yi = |offset: f64| {
+            ((y0 + offset) as i64).rem_euclid(self.height as i64) as usize
+        };
+        let texel = |px: usize, py: usize| self.pixels[py * self.width as usize + px];
+        let a = texel(xi(0.0), yi(0.0));
+        let b = texel(xi(1.0), yi(0.0));
+        let c = texel(xi(0.0), yi(1.0));
+        let d = texel(xi(1.0), yi(1.0));
+        let mut out = [0u8; 4];
+        for channel in 0..3 {
+            let top = a[channel] as f64 * (1.0 - fx) + b[channel] as f64 * fx;
+            let bottom = c[channel] as f64 * (1.0 - fx) + d[channel] as f64 * fx;
+            out[channel] = (top * (1.0 - fy) + bottom * fy).clamp(0.0, 255.0) as u8;
+        }
+        out[3] = 255;
+        out
+    }
+
     fn decode(bytes: &[u8]) -> Option<Art> {
         let decoder = png::Decoder::new(Cursor::new(bytes));
         let mut reader = decoder.read_info().ok()?;
@@ -397,12 +555,27 @@ impl Art {
             };
             pixels.push(pixel);
         }
+        let mean = luminance_mean(&pixels);
         Some(Art {
             width,
             height,
             pixels,
+            mean,
         })
     }
+}
+
+fn luminance_mean(pixels: &[[u8; 4]]) -> f64 {
+    if pixels.is_empty() {
+        return 0.5;
+    }
+    let total: f64 = pixels
+        .iter()
+        .map(|p| {
+            (p[0] as f64 * 0.299 + p[1] as f64 * 0.587 + p[2] as f64 * 0.114) / 255.0
+        })
+        .sum();
+    total / pixels.len() as f64
 }
 
 /// Original DK2 panel art, decoded from the player's own `EngineTextures.WAD`.
@@ -412,11 +585,17 @@ struct UiArt {
     rooms: Vec<Option<Art>>,
     traps: Vec<Option<Art>>,
     doors: Vec<Option<Art>>,
+    /// `MapRock.png`, the engine's stone surface, cropped to a seamless centre.
+    rock: Option<Art>,
+    /// `Map-BG.PNG`, the engine's earth surface.
+    ground: Option<Art>,
+    /// Idle animations from `Meshes.WAD`, in [`CreatureKind::ALL`] order.
+    meshes: Vec<Option<MeshArt>>,
 }
 
 impl UiArt {
     fn load() -> Option<UiArt> {
-        let bytes = find_engine_textures()?;
+        let bytes = find_wad("EngineTextures.WAD")?;
         let wad = freedkii_wad::Wad::parse(&bytes).ok()?;
         let creature_names: Vec<&str> = CreatureKind::ALL
             .iter()
@@ -483,11 +662,23 @@ impl UiArt {
                 DoorKind::HeroPortcullis => "steel_door.png",
             })
             .collect();
+        let rock = wad
+            .find("MapRock.png")
+            .and_then(|index| wad.data(index).ok())
+            .and_then(Art::decode)
+            .map(|art| art.cropped(24));
+        let ground = wad
+            .find("Map-BG.PNG")
+            .and_then(|index| wad.data(index).ok())
+            .and_then(Art::decode);
         Some(UiArt {
             creatures: load_icons(&wad, &creature_names),
             rooms: load_icons(&wad, &room_names),
             traps: load_icons(&wad, &trap_names),
             doors: load_icons(&wad, &door_names),
+            rock,
+            ground,
+            meshes: load_meshes(),
         })
     }
 
@@ -507,6 +698,101 @@ impl UiArt {
     }
 }
 
+/// Idle animation for each [`CreatureKind`], by the name the install ships.
+///
+/// Every entry was checked against `Meshes.WAD`: the names are the retail
+/// creature's own animation files (`Imp_Idle1.kmf`, `Goblin-Idle1.kmf`, ...).
+/// The Reaper has no `Idle` cycle, so its walk is used as the standing pose.
+const CREATURE_MESHES: [&str; 13] = [
+    "Imp_Idle1.kmf",
+    "Goblin-Idle1.kmf",
+    "Skeleton-idle1.kmf",
+    "Warlock-Idle1.kmf",
+    "DarkElf-Idle1.kmf",
+    "Mis-Idle1.kmf",
+    "Troll-Idle1.kmf",
+    "Salamander-Idle1.kmf",
+    "Vampire-Idle1.kmf",
+    "BileDemon-Idle1.kmf",
+    "DRKnight-Idle1.kmf",
+    "DarkAngel-Idle2.kmf",
+    "REA3_Walk.kmf",
+];
+
+/// One creature's retail animation, ready to pose.
+#[derive(Clone, Debug)]
+struct MeshArt {
+    anim: freedkii_wad::kmf::Anim,
+    /// The highest-detail triangles of each group.
+    triangles: Vec<Vec<[u8; 3]>>,
+    /// Model-space bounds over the animation.
+    min: [f64; 3],
+    max: [f64; 3],
+}
+
+impl MeshArt {
+    fn load(wad: &freedkii_wad::Wad<'_>, name: &str) -> Option<MeshArt> {
+        let index = wad.find(name)?;
+        let raw = wad.data(index).ok()?;
+        let data = freedkii_wad::kmf::decompress(raw).ok()?;
+        let kmf = freedkii_wad::kmf::parse(&data).ok()?;
+        let anim = kmf.anim?;
+        if anim.frames == 0 || anim.groups.is_empty() {
+            return None;
+        }
+        let triangles = anim
+            .groups
+            .iter()
+            .map(|group| {
+                let faces = group
+                    .lod_faces
+                    .first()
+                    .copied()
+                    .unwrap_or(group.triangles.len());
+                group.triangles[..faces.min(group.triangles.len())].to_vec()
+            })
+            .collect();
+
+        let mut min = [f64::MAX; 3];
+        let mut max = [f64::MIN; 3];
+        for frame in [0, anim.frames / 2, anim.frames - 1] {
+            for group in &anim.groups {
+                for vertex in &group.vertices {
+                    let Some(position) = anim.vertex_position(vertex.itab_index, frame) else {
+                        continue;
+                    };
+                    for axis in 0..3 {
+                        min[axis] = min[axis].min(position[axis] as f64);
+                        max[axis] = max[axis].max(position[axis] as f64);
+                    }
+                }
+            }
+        }
+        if min[2] == f64::MAX {
+            return None;
+        }
+        Some(MeshArt {
+            anim,
+            triangles,
+            min,
+            max,
+        })
+    }
+}
+
+fn load_meshes() -> Vec<Option<MeshArt>> {
+    let Some(bytes) = find_wad("Meshes.WAD") else {
+        return vec![None; CreatureKind::ALL.len()];
+    };
+    let Ok(wad) = freedkii_wad::Wad::parse(&bytes) else {
+        return vec![None; CreatureKind::ALL.len()];
+    };
+    CREATURE_MESHES
+        .iter()
+        .map(|name| MeshArt::load(&wad, name))
+        .collect()
+}
+
 fn load_icons(wad: &freedkii_wad::Wad<'_>, names: &[&str]) -> Vec<Option<Art>> {
     names
         .iter()
@@ -518,9 +804,9 @@ fn load_icons(wad: &freedkii_wad::Wad<'_>, names: &[&str]) -> Vec<Option<Art>> {
         .collect()
 }
 
-/// Find `EngineTextures.WAD` next to the executable, the working directory,
-/// or the install's sibling `Data` directory.
-fn find_engine_textures() -> Option<Vec<u8>> {
+/// Find a retail WAD next to the executable, the working directory, or the
+/// install's sibling `Data` directory.
+fn find_wad(file: &str) -> Option<Vec<u8>> {
     let mut roots = Vec::new();
     if let Ok(dir) = std::env::var("FREEDKII_DATA") {
         roots.push(PathBuf::from(dir));
@@ -541,7 +827,10 @@ fn find_engine_textures() -> Option<Vec<u8>> {
     }
     let mut seen: Vec<PathBuf> = Vec::new();
     for root in roots {
-        for relative in ["Data/EngineTextures.WAD", "../Data/EngineTextures.WAD"] {
+        for relative in [
+            format!("Data/{file}"),
+            format!("../Data/{file}"),
+        ] {
             let path = root.join(relative);
             if seen.contains(&path) {
                 continue;
@@ -599,6 +888,13 @@ fn hash(x: i32, y: i32) -> u32 {
     let mut h = (x as u32).wrapping_mul(0x9E37_79B9) ^ (y as u32).wrapping_mul(0x85EB_CA6B);
     h ^= h >> 13;
     h.wrapping_mul(0xC2B2_AE35) ^ (h >> 16)
+}
+
+/// Map four world-space corners (tile x, tile y, height) to texture
+/// coordinates. The same linear map is used by every face, so the stone grain
+/// continues from a tile's top onto its side.
+fn face_uv(points: [(f64, f64, f64); 4], scale: f64) -> [(f64, f64); 4] {
+    points.map(|(x, y, z)| (x * scale, (y - z) * scale))
 }
 
 fn base_colour(tile: Tile) -> [u8; 4] {
@@ -2070,18 +2366,43 @@ impl Game {
                         _ => 8,
                     } * half_w
                         / 15;
-                    draw_unit(
-                        canvas,
-                        cx,
-                        cy,
-                        creature_colour(creature.kind),
-                        radius,
-                        creature.hp,
-                        creature.max_hp(),
-                        false,
-                        half_w,
-                    );
-                    decorate_creature(canvas, creature.kind, cx, cy + 5 * half_w / 15, radius);
+                    let mesh = CreatureKind::ALL
+                        .iter()
+                        .position(|kind| *kind == creature.kind)
+                        .and_then(|index| self.art.as_ref()?.meshes.get(index)?.as_ref());
+                    if let Some(mesh) = mesh {
+                        draw_mesh(
+                            canvas,
+                            mesh,
+                            cx,
+                            cy,
+                            creature_colour(creature.kind),
+                            radius as f64 * 2.6,
+                            (self.world.tick / 4) as u32,
+                        );
+                        if creature.hp < creature.max_hp() {
+                            let width = 10 * half_w / 15;
+                            let y = cy + 9 * half_w / 15;
+                            let filled = (width * 2) as f64
+                                * (creature.hp as f64 / creature.max_hp().max(1) as f64)
+                                    .clamp(0.0, 1.0);
+                            canvas.rect(cx - width, y, width * 2, 2, [36, 20, 20, 255]);
+                            canvas.rect(cx - width, y, filled as i32, 2, [96, 200, 96, 255]);
+                        }
+                    } else {
+                        draw_unit(
+                            canvas,
+                            cx,
+                            cy,
+                            creature_colour(creature.kind),
+                            radius,
+                            creature.hp,
+                            creature.max_hp(),
+                            false,
+                            half_w,
+                        );
+                        decorate_creature(canvas, creature.kind, cx, cy + 5 * half_w / 15, radius);
+                    }
                     if self.possessed == Some(creature.id) {
                         canvas.ring(cx, cy, radius + 5, 2, [255, 224, 142, 255]);
                     }
@@ -2283,8 +2604,18 @@ impl Game {
         let top_colour = shade(base, grain);
         let raised = self.tile_height(tile);
 
+        // Rock walls use the engine's stone sheet; everything walkable uses
+        // its earth sheet. Both are sampled in world space, so the grain runs
+        // continuously across neighbouring tiles and over the side faces.
+        let wall = matches!(tile, Tile::Rock | Tile::Gold | Tile::Gems);
+        let texture = self
+            .art
+            .as_ref()
+            .and_then(|art| if wall { art.rock.as_ref() } else { art.ground.as_ref() });
+        let uv_scale = if wall { 1.0 / 6.0 } else { 1.0 / 2.0 };
+
+        let top = cy - raised;
         if raised > 3 {
-            let top = cy - raised;
             let left_face = [
                 (cx - half_w, top),
                 (cx, top + half_h),
@@ -2297,16 +2628,43 @@ impl Game {
                 (cx + half_w, top + raised),
                 (cx, top + half_h + raised),
             ];
-            canvas.poly(&left_face, shade(top_colour, -38));
-            canvas.poly(&right_face, shade(top_colour, -22));
+            match texture {
+                Some(tex) => {
+                    let height = raised as f64;
+                    let uvl = face_uv(
+                        [
+                            (x as f64 - 0.5, y as f64 + 0.5, 0.0),
+                            (x as f64 + 0.5, y as f64 + 0.5, 0.0),
+                            (x as f64 + 0.5, y as f64 + 0.5, -height),
+                            (x as f64 - 0.5, y as f64 + 0.5, -height),
+                        ],
+                        uv_scale,
+                    );
+                    canvas.textured_quad(&left_face, &uvl, tex, top_colour, -38);
+                    let uvr = face_uv(
+                        [
+                            (x as f64 + 0.5, y as f64 + 0.5, 0.0),
+                            (x as f64 + 0.5, y as f64 - 0.5, 0.0),
+                            (x as f64 + 0.5, y as f64 - 0.5, -height),
+                            (x as f64 + 0.5, y as f64 + 0.5, -height),
+                        ],
+                        uv_scale,
+                    );
+                    canvas.textured_quad(&right_face, &uvr, tex, top_colour, -22);
+                }
+                None => {
+                    canvas.poly(&left_face, shade(top_colour, -38));
+                    canvas.poly(&right_face, shade(top_colour, -22));
 
-            // Masonry courses on the visible faces.
-            for step in 1..3 {
-                let t = step as f64 / 3.0;
-                let ly = top + (half_h as f64 * t) as i32;
-                let ly2 = ly + raised;
-                canvas.line(cx - half_w, ly, cx, ly + half_h, shade(top_colour, -44));
-                canvas.line(cx, ly, cx + half_w, ly2 - half_h, shade(top_colour, -30));
+                    // Masonry courses on the visible faces.
+                    for step in 1..3 {
+                        let t = step as f64 / 3.0;
+                        let ly = top + (half_h as f64 * t) as i32;
+                        let ly2 = ly + raised;
+                        canvas.line(cx - half_w, ly, cx, ly + half_h, shade(top_colour, -44));
+                        canvas.line(cx, ly, cx + half_w, ly2 - half_h, shade(top_colour, -30));
+                    }
+                }
             }
             if hash(x, y) % 4 == 0 {
                 let seam = cx - half_w / 2;
@@ -2320,20 +2678,40 @@ impl Game {
             }
         }
 
-        let top = cy - raised;
-        canvas.diamond(cx, top, half_w, half_h, top_colour);
+        let top_quad = [
+            (cx - half_w, top),
+            (cx, top - half_h),
+            (cx + half_w, top),
+            (cx, top + half_h),
+        ];
+        match texture {
+            Some(tex) => {
+                let uv = face_uv(
+                    [
+                        (x as f64 - 0.5, y as f64 + 0.5, 0.0),
+                        (x as f64 - 0.5, y as f64 - 0.5, 0.0),
+                        (x as f64 + 0.5, y as f64 - 0.5, 0.0),
+                        (x as f64 + 0.5, y as f64 + 0.5, 0.0),
+                    ],
+                    uv_scale,
+                );
+                canvas.textured_quad(&top_quad, &uv, tex, top_colour, 0);
+            }
+            None => {
+                canvas.diamond(cx, top, half_w, half_h, top_colour);
+                // Speckled stone.
+                for i in 0..3 {
+                    let n = hash(x * 13 + i, y * 7 - i);
+                    let px = cx - half_w / 2 + (n % (half_w as u32).max(1)) as i32;
+                    let py = top - half_h / 2 + ((n >> 8) % (half_h as u32).max(1)) as i32;
+                    canvas.put(px, py, shade(top_colour, if i % 2 == 0 { 12 } else { -12 }));
+                }
+            }
+        }
         canvas.line(cx - half_w, top, cx, top - half_h, shade(top_colour, 26));
         canvas.line(cx, top - half_h, cx + half_w, top, shade(top_colour, 18));
         canvas.line(cx - half_w, top, cx, top + half_h, shade(top_colour, -18));
         canvas.line(cx, top + half_h, cx + half_w, top, shade(top_colour, -24));
-
-        // Speckled stone.
-        for i in 0..3 {
-            let n = hash(x * 13 + i, y * 7 - i);
-            let px = cx - half_w / 2 + (n % (half_w as u32).max(1)) as i32;
-            let py = top - half_h / 2 + ((n >> 8) % (half_h as u32).max(1)) as i32;
-            canvas.put(px, py, shade(top_colour, if i % 2 == 0 { 12 } else { -12 }));
-        }
 
         match tile {
             Tile::Gold | Tile::Gems => {
@@ -3185,6 +3563,82 @@ fn draw_room_icon(canvas: &mut Canvas, room: RoomKind, cx: i32, cy: i32) {
     let colour = shade(room_colour(room), 30);
     canvas.diamond(cx, cy + 4, 10, 5, colour);
     draw_room_prop(canvas, room, cx, cy + 1, 15);
+}
+
+/// Draw one posed retail mesh at a tile centre, flat-shaded.
+///
+/// The `.kmf` model space has z up, so the isometric projection uses the x/y
+/// plane for the floor and z for height, with the model scaled to `height_px`.
+/// Triangles are painter-sorted by depth; the original's winding is not
+/// established, so faces are lit two-sided.
+fn draw_mesh(
+    canvas: &mut Canvas,
+    mesh: &MeshArt,
+    cx: i32,
+    cy: i32,
+    colour: [u8; 4],
+    height_px: f64,
+    frame: u32,
+) {
+    let frame = frame % mesh.anim.frames;
+    let span = (mesh.max[2] - mesh.min[2]).max(1e-3);
+    let scale = height_px / span;
+    let mid_x = (mesh.min[0] + mesh.max[0]) / 2.0;
+    let mid_y = (mesh.min[1] + mesh.max[1]) / 2.0;
+    // The model's z axis points down, so its feet are at the larger bound.
+    let base_z = mesh.max[2];
+    const LIGHT: [f64; 3] = [-0.30, -0.42, 0.86];
+
+    let mut faces: Vec<(f64, [(i32, i32); 3], f64)> = Vec::new();
+    for (group, triangles) in mesh.anim.groups.iter().zip(&mesh.triangles) {
+        let positions: Vec<[f32; 3]> = group
+            .vertices
+            .iter()
+            .map(|vertex| {
+                mesh.anim
+                    .vertex_position(vertex.itab_index, frame)
+                    .unwrap_or([0.0; 3])
+            })
+            .collect();
+        for triangle in triangles {
+            let [a, b, c] = triangle.map(|index| positions[index as usize]);
+            let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let normal = [
+                e1[1] as f64 * e2[2] as f64 - e1[2] as f64 * e2[1] as f64,
+                e1[2] as f64 * e2[0] as f64 - e1[0] as f64 * e2[2] as f64,
+                e1[0] as f64 * e2[1] as f64 - e1[1] as f64 * e2[0] as f64,
+            ];
+            let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2])
+                .sqrt()
+                .max(1e-9);
+            let light = ((normal[0] * LIGHT[0] + normal[1] * LIGHT[1] + normal[2] * LIGHT[2])
+                / length)
+                .abs();
+            let point = |p: [f32; 3]| -> (i32, i32, f64) {
+                let x = p[0] as f64 - mid_x;
+                let y = p[1] as f64 - mid_y;
+                let z = p[2] as f64 - base_z;
+                (
+                    (cx as f64 + (x - y) * scale * 0.60).round() as i32,
+                    (cy as f64 + (x + y) * scale * 0.30 + z * scale).round() as i32,
+                    x + y,
+                )
+            };
+            let (ax, ay, ad) = point(a);
+            let (bx, by, bd) = point(b);
+            let (qx, qy, qd) = point(c);
+            faces.push(((ad + bd + qd) / 3.0, [(ax, ay), (bx, by), (qx, qy)], light));
+        }
+    }
+    faces.sort_by(|left, right| {
+        left.0
+            .partial_cmp(&right.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for (_, points, light) in faces {
+        canvas.triangle(points, shade(colour, (light * 60.0) as i32 - 45));
+    }
 }
 
 fn draw_creature_icon(canvas: &mut Canvas, kind: CreatureKind, cx: i32, cy: i32) {
@@ -4401,5 +4855,43 @@ mod tests {
         game.press(cx, cy, Click::Left);
         assert!(game.cam_x > 0.0 && game.cam_x < game.world.grid.width() as f64);
         assert!(game.cam_y > 0.0 && game.cam_y < game.world.grid.height() as f64);
+    }
+}
+
+#[cfg(test)]
+mod mesh_tests {
+    use super::*;
+
+    /// Every mapped creature name must exist in a retail `Meshes.WAD` and pose.
+    /// Set `FREEDKII_DATA` to the install's `Data` directory to run this.
+    #[test]
+    fn retail_creature_meshes_load_and_draw() {
+        let Some(bytes) = find_wad("Meshes.WAD") else {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        };
+        let wad = freedkii_wad::Wad::parse(&bytes).unwrap();
+        let mut canvas = Canvas::new(240, 200);
+        for (kind, name) in CreatureKind::ALL.iter().zip(CREATURE_MESHES) {
+            let mesh = MeshArt::load(&wad, name).unwrap_or_else(|| panic!("{name} ({kind:?})"));
+            assert!(mesh.anim.frames > 0, "{name} has no frames");
+            assert!(mesh.max[2] > mesh.min[2], "{name} has no height");
+            assert!(
+                mesh.triangles.iter().any(|group| !group.is_empty()),
+                "{name} has no triangles"
+            );
+            // The pose must stay on the canvas and cover some of it.
+            draw_mesh(
+                &mut canvas,
+                &mesh,
+                120,
+                120,
+                creature_colour(*kind),
+                96.0,
+                0,
+            );
+        }
+        let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
+        assert!(covered > 2_000, "meshes only covered {covered} pixels");
     }
 }

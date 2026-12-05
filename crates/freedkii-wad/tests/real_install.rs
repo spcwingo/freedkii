@@ -119,6 +119,91 @@ fn psfb_sheets_decode() {
 }
 
 #[test]
+fn meshes_decompress_and_parse() {
+    let Some(dir) = data_dir() else {
+        eprintln!("skipped: set DK2_DATA to the DK2 data directory to run this test");
+        return;
+    };
+    let path = dir.join("Meshes.WAD");
+    if !path.is_file() {
+        eprintln!("Meshes.WAD: not present, skipping");
+        return;
+    }
+
+    let bytes = fs::read(&path).unwrap();
+    let wad = Wad::parse(&bytes).unwrap();
+
+    let mut static_meshes = 0usize;
+    let mut anims = 0usize;
+    let mut groups = 0usize;
+    let mut triangles = 0usize;
+    let mut frames_checked = 0usize;
+
+    for index in 0..wad.entries().len() {
+        let name = wad.name(index).unwrap();
+        if !name.to_ascii_lowercase().ends_with(".kmf") {
+            continue;
+        }
+        let raw = wad.data(index).unwrap();
+        assert!(
+            freedkii_wad::kmf::is_compressed(raw),
+            "{name} is not stored compressed"
+        );
+        let data = freedkii_wad::kmf::decompress(raw).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let kmf = freedkii_wad::kmf::parse(&data).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(kmf.version, 17, "{name} version");
+
+        match kmf.kind {
+            freedkii_wad::kmf::Kind::Mesh => {
+                static_meshes += 1;
+                let mesh = kmf.mesh.unwrap();
+                assert!(!mesh.groups.is_empty(), "{name} has no groups");
+                assert!(!mesh.geometry.is_empty(), "{name} has no geometry");
+                for group in &mesh.groups {
+                    triangles += group.triangles.len();
+                }
+            }
+            freedkii_wad::kmf::Kind::Anim => {
+                anims += 1;
+                let anim = kmf.anim.unwrap();
+                assert!(anim.frames > 0, "{name} has no frames");
+                assert!(!anim.groups.is_empty(), "{name} has no groups");
+                assert_eq!(
+                    anim.vgeo.len(),
+                    anim.indices as usize * anim.frames as usize,
+                    "{name} vertex offset table"
+                );
+                for group in &anim.groups {
+                    triangles += group.triangles.len();
+                    for frame in [0, anim.frames - 1] {
+                        for vertex in &group.vertices {
+                            assert!(
+                                anim.vertex_position(vertex.itab_index, frame).is_some(),
+                                "{name}: index {} has no position on frame {frame}",
+                                vertex.itab_index
+                            );
+                        }
+                    }
+                    frames_checked += 1;
+                }
+            }
+            freedkii_wad::kmf::Kind::Group => {
+                groups += 1;
+                assert!(!kmf.grops.is_empty(), "{name} has no elements");
+            }
+        }
+    }
+
+    assert_eq!(static_meshes, 840, "static mesh count");
+    assert_eq!(anims, 1102, "animated mesh count");
+    assert_eq!(groups, 8, "group count");
+    assert!(triangles > 100_000, "only {triangles} triangles");
+    println!(
+        "parsed {static_meshes} meshes, {anims} animations and {groups} groups ({triangles} triangles, {frames_checked} animated groups)"
+    );
+}
+
+#[test]
 fn engine_textures_are_png_payloads() {
     let Some(dir) = data_dir() else {
         eprintln!("skipped: set DK2_DATA to the DK2 data directory to run this test");

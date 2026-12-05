@@ -1299,6 +1299,7 @@ fn wad_extract(path: &Path, out_dir: &Path) -> Result<(), String> {
 
     let mut written = 0usize;
     let mut skipped = 0usize;
+    let mut decompressed = 0usize;
 
     for index in 0..archive.entries().len() {
         let Ok(name) = archive.name(index) else {
@@ -1309,9 +1310,19 @@ fn wad_extract(path: &Path, out_dir: &Path) -> Result<(), String> {
             skipped += 1;
             continue;
         };
-        let Ok(data) = archive.data(index) else {
+        let Ok(raw) = archive.data(index) else {
             skipped += 1;
             continue;
+        };
+        // Mesh payloads are stored with the WAD's compressor; write the file
+        // the game itself would hand to its loader.
+        let decoded;
+        let data = if freedkii_wad::kmf::is_compressed(raw) {
+            decoded = freedkii_wad::kmf::decompress(raw).map_err(|e| format!("{name}: {e}"))?;
+            decompressed += 1;
+            &decoded[..]
+        } else {
+            raw
         };
 
         let target = out_dir.join(relative);
@@ -1323,8 +1334,13 @@ fn wad_extract(path: &Path, out_dir: &Path) -> Result<(), String> {
     }
 
     println!(
-        "wrote {written} files to {}{}",
+        "wrote {written} files to {}{}{}",
         out_dir.display(),
+        if decompressed > 0 {
+            format!(", {decompressed} decompressed")
+        } else {
+            String::new()
+        },
         if skipped > 0 {
             format!(", skipped {skipped} unsafe or invalid entries")
         } else {

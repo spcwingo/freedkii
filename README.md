@@ -389,7 +389,8 @@ approximate.
 | --- | --- |
 | Builds on Linux/macOS/BSD, no C build deps, no `unsafe` in FreeDKII code | working |
 | `DWFB` WAD archive reader | working, verified against all 5 retail archives (2,611 entries) |
-| Asset classification (PNG / `PSFB` / `.kmf` / text) | working |
+| Asset classification (PNG / `PSFB` / compressed `.kmf` / text) | working |
+| `.kmf` decompression and chunk parsing | working, verified against all 1,950 retail meshes |
 | Install inspection CLI, extraction | working |
 | Playable game: 20 levels, 13 creatures, 13 rooms, 11 spells, portals, Portal Gems, traps, doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 32 core tests |
 | Save/load | working, round-trip tested, carries any map size |
@@ -406,7 +407,8 @@ approximate.
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — the shipped `.sdt` waves decoded with FFmpeg, synthesised cues as fallback |
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |
-| `.kmf` meshes, original tile art, camera/effect trigger actions, enemy keeper AI | **not started** |
+| `.kmf` meshes | **working** — the WAD compressor is reversed and all 1,950 meshes decompress and parse byte-exactly (1,102 animated, 840 static, 8 groups); the GUI draws each creature's shipped idle animation as a posed, flat-shaded model |
+| Original tile art, camera/effect trigger actions, enemy keeper AI | **not started** |
 
 ## Build
 

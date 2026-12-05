@@ -51,6 +51,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod kmf;
 pub mod sprite;
 
 /// Archive magic, `DWFB`.
