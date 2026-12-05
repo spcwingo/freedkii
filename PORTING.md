@@ -1893,8 +1893,10 @@ table.
   minimap, four DK2-style tabs, original PNG panel icons, the engine's own
   `MapRock.png`/`Map-BG.PNG` as terrain texture) works; `PSFB` frame tables and
   RLE are decoded by `wad sprites`; `.kmf` meshes decompress, parse and are
-  drawn as smooth animated flat-shaded models for creatures and heroes; the
-  `PSFB` palette and original frontend screens are still open.
+  drawn as smooth animated flat-shaded models for creatures and heroes; each
+  briefing shows the frontend's own framed picture of the realm (matched to the
+  map stem) and the shipped DK2 logo; the `PSFB` palette and the interactive
+  frontend menus are still open.
 - **M2 (partly done)** — the `*.kld` terrain, `Things` and `Players` layers are
   decoded and the twenty campaign levels are playable with their authored
   creatures, heroes, gold and mana; the global and level variables set the

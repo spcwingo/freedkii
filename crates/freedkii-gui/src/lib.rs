@@ -594,6 +594,11 @@ struct UiArt {
     /// Idle animations from `Meshes.WAD`, in [`HeroKind::ALL`] order plus the
     /// chicken last.
     hero_meshes: Vec<Option<MeshArt>>,
+    /// The original logo, from `Frontend.WAD`.
+    logo: Option<Art>,
+    /// The framed level pictures from `Frontend.WAD`, keyed by the level code
+    /// (`12`, `11a`, ...) taken from their `Level<c>-0.png` names.
+    vignettes: Vec<(String, Art)>,
 }
 
 impl UiArt {
@@ -675,6 +680,18 @@ impl UiArt {
             .and_then(|index| wad.data(index).ok())
             .and_then(Art::decode);
         let meshes = load_meshes();
+        let frontend_bytes = find_wad("Frontend.WAD");
+        let frontend = frontend_bytes
+            .as_ref()
+            .and_then(|bytes| freedkii_wad::Wad::parse(bytes).ok());
+        let logo = frontend.as_ref().and_then(|wad| {
+            let index = wad.find("Logo.png")?;
+            Art::decode(wad.data(index).ok()?)
+        });
+        let vignettes = frontend
+            .as_ref()
+            .map(load_vignettes)
+            .unwrap_or_default();
         Some(UiArt {
             creatures: load_icons(&wad, &creature_names),
             rooms: load_icons(&wad, &room_names),
@@ -684,7 +701,17 @@ impl UiArt {
             ground,
             meshes: meshes.0,
             hero_meshes: meshes.1,
+            logo,
+            vignettes,
         })
+    }
+
+    /// The framed picture the frontend ships for a level code (`12`, `11a`).
+    fn vignette(&self, key: &str) -> Option<&Art> {
+        self.vignettes
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, art)| art)
     }
 
     fn icon(&self, mode: Mode, index: usize) -> Option<&Art> {
@@ -802,6 +829,27 @@ const HERO_MESHES: [&str; 11] = [
     "DRKnight-Idle1.kmf",
     "Chicken-Walk.kmf",
 ];
+
+/// Every `Level<code>-0.png` in `Frontend.WAD`, keyed by its lowercased code.
+fn load_vignettes(wad: &freedkii_wad::Wad<'_>) -> Vec<(String, Art)> {
+    let mut out = Vec::new();
+    for index in 0..wad.entries().len() {
+        let Ok(name) = wad.name(index) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        let Some(key) = lower
+            .strip_prefix("level")
+            .and_then(|rest| rest.strip_suffix("-0.png"))
+        else {
+            continue;
+        };
+        if let Some(art) = wad.data(index).ok().and_then(Art::decode) {
+            out.push((key.to_string(), art));
+        }
+    }
+    out
+}
 
 fn load_meshes() -> (Vec<Option<MeshArt>>, Vec<Option<MeshArt>>) {
     let empty = || {
@@ -3434,12 +3482,13 @@ impl Game {
     }
 
     /// The opening briefing: the shipped `<LEVEL>_BRIEFING.str` table over a
-    /// dark panel, held until the player clicks or presses a key.
+    /// dark panel, beside the frontend's own picture of the realm, held until
+    /// the player clicks or presses a key.
     fn draw_briefing(&self, canvas: &mut Canvas) {
         canvas.rect(0, VIEW_Y, VIEW_W, VIEW_H, [9, 7, 6, 255]);
-        canvas.rect(300, 92, 680, 424, PANEL);
-        canvas.frame_rect(300, 92, 680, 424, 2, GOLD_DARK);
-        canvas.frame_rect(306, 98, 668, 412, 1, PANEL_LIGHT);
+        canvas.rect(260, 80, 760, 448, PANEL);
+        canvas.frame_rect(260, 80, 760, 448, 2, GOLD_DARK);
+        canvas.frame_rect(266, 86, 748, 436, 1, PANEL_LIGHT);
         // The shipped table starts with the level's title and realm, then
         // its objectives; a level without one falls back to the canned name.
         let title = self
@@ -3447,7 +3496,7 @@ impl Game {
             .first()
             .map(|title| title.to_ascii_uppercase())
             .unwrap_or_else(|| "LEVEL BRIEFING".to_string());
-        canvas.text_centred(VIEW_CX, 112, &title, 2, GOLD);
+        canvas.text_centred(VIEW_CX, 98, &title, 2, GOLD);
         let realm = self
             .briefing
             .get(1)
@@ -3455,36 +3504,79 @@ impl Game {
             .unwrap_or_else(|| self.world.level_name().to_ascii_uppercase());
         canvas.text_centred(
             VIEW_CX,
-            146,
+            132,
             &format!("LEVEL {} - {}", self.world.level + 1, realm),
             1,
             PARCHMENT,
         );
-        canvas.hline(340, 960, 164, GOLD_DARK);
+        canvas.hline(300, 980, 148, GOLD_DARK);
 
-        let mut y = 176;
+        // The frontend names its pictures after the map file (`Level12-0.png`
+        // for `level12Map.kld`), so the map's own stem selects one.
+        let vignette = self
+            .original_map
+            .as_ref()
+            .and_then(|path| path.file_stem())
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| {
+                // Map files are `level12Map.kld`, while the pictures are
+                // `Level12-0.png`, so the code is the stem without either.
+                let lower = stem.to_ascii_lowercase();
+                let key = lower.strip_prefix("level")?;
+                let key = key.strip_suffix("map").unwrap_or(key);
+                self.art.as_ref()?.vignette(key)
+            });
+
+        let mut y = 170;
         let mut lines = 0;
-        for line in self.briefing.iter().skip(2) {
-            for wrapped in wrap(line, 78) {
-                if lines == 18 {
-                    break;
+        if let Some(art) = vignette {
+            canvas.art(art, 292, 166, 216, 168);
+            canvas.frame_rect(292, 166, 216, 168, 1, GOLD_DARK);
+            for line in self.briefing.iter().skip(2) {
+                for wrapped in wrap(line, 52) {
+                    if lines == 19 {
+                        break;
+                    }
+                    canvas.text(530, y, &fit(&wrapped, 52), 1, PARCHMENT);
+                    y += 12;
+                    lines += 1;
                 }
-                canvas.text_centred(VIEW_CX, y, &fit(&wrapped, 78), 1, PARCHMENT);
-                y += 12;
-                lines += 1;
+            }
+            if lines == 0 {
+                canvas.text(
+                    530,
+                    y,
+                    "No briefing text was found in the install.",
+                    1,
+                    DIM,
+                );
+            }
+        } else {
+            for line in self.briefing.iter().skip(2) {
+                for wrapped in wrap(line, 78) {
+                    if lines == 19 {
+                        break;
+                    }
+                    canvas.text_centred(VIEW_CX, y, &fit(&wrapped, 78), 1, PARCHMENT);
+                    y += 12;
+                    lines += 1;
+                }
+            }
+            if lines == 0 {
+                canvas.text_centred(
+                    VIEW_CX,
+                    y,
+                    &fit("No briefing text was found in the install.", 78),
+                    1,
+                    DIM,
+                );
             }
         }
-        if lines == 0 {
-            canvas.text_centred(
-                VIEW_CX,
-                y,
-                &fit("No briefing text was found in the install.", 78),
-                1,
-                DIM,
-            );
-        }
 
-        canvas.text_centred(VIEW_CX, 484, "CLICK OR PRESS A KEY TO BEGIN", 1, GOLD);
+        if let Some(logo) = self.art.as_ref().and_then(|art| art.logo.as_ref()) {
+            canvas.art(logo, VIEW_W - 250, VIEW_Y + VIEW_H - 92, 220, 74);
+        }
+        canvas.text_centred(VIEW_CX, 500, "CLICK OR PRESS A KEY TO BEGIN", 1, GOLD);
     }
 
     fn draw_overlay(&self, canvas: &mut Canvas, outcome: Outcome) {
@@ -4949,5 +5041,28 @@ mod mesh_tests {
         }
         let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
         assert!(covered > 2_000, "meshes only covered {covered} pixels");
+    }
+
+    /// The frontend must yield the logo and one framed picture per level code.
+    #[test]
+    fn frontend_art_loads() {
+        let Some(bytes) = find_wad("Frontend.WAD") else {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        };
+        let wad = freedkii_wad::Wad::parse(&bytes).unwrap();
+        let logo = wad.find("Logo.png").expect("Logo.png");
+        let logo = Art::decode(wad.data(logo).unwrap()).expect("logo decodes");
+        assert!(logo.width > 0 && logo.height > 0);
+
+        let vignettes = load_vignettes(&wad);
+        for key in ["1", "12", "11a", "15b", "20"] {
+            let (_, art) = vignettes
+                .iter()
+                .find(|(name, _)| name == key)
+                .unwrap_or_else(|| panic!("no vignette for level {key}"));
+            assert_eq!(art.width, 144, "level {key} picture width");
+            assert_eq!(art.height, 112, "level {key} picture height");
+        }
     }
 }
