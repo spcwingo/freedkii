@@ -1493,6 +1493,10 @@ fn base_colour(tile: Tile) -> [u8; 4] {
     match tile {
         Tile::Rock => [74, 61, 50, 255],
         Tile::Dirt => [103, 78, 50, 255],
+        Tile::Water => [30, 66, 110, 255],
+        Tile::Lava => [172, 62, 24, 255],
+        Tile::WoodenBridge => [128, 92, 52, 255],
+        Tile::StoneBridge => [128, 126, 132, 255],
         Tile::Floor => [118, 100, 76, 255],
         Tile::Gold => [139, 103, 45, 255],
         Tile::Gems => [40, 84, 96, 255],
@@ -3738,10 +3742,18 @@ impl Game {
         // its earth sheet. Both are sampled in world space, so the grain runs
         // continuously across neighbouring tiles and over the side faces.
         let wall = matches!(tile, Tile::Rock | Tile::Gold | Tile::Gems);
-        let texture = self
-            .art
-            .as_ref()
-            .and_then(|art| if wall { art.rock.as_ref() } else { art.ground.as_ref() });
+        // Water and lava are drawn from their own colours and patterns; the
+        // earth sheet would only muddy them.
+        let wet = tile.is_hazard();
+        let texture = self.art.as_ref().and_then(|art| {
+            if wall {
+                art.rock.as_ref()
+            } else if wet {
+                None
+            } else {
+                art.ground.as_ref()
+            }
+        });
         let uv_scale = if wall { 1.0 / 6.0 } else { 1.0 / 2.0 };
 
         let top = cy - raised;
@@ -3866,6 +3878,51 @@ impl Game {
                         2,
                         shade(top_colour, -18),
                     );
+                }
+            }
+            Tile::Water => {
+                let wave = hash(x * 5, y) % 7;
+                canvas.line(
+                    cx - half_w / 2,
+                    top + 1 + wave as i32,
+                    cx + half_w / 3,
+                    top + 1 + wave as i32,
+                    [104, 168, 220, 255],
+                );
+                canvas.line(
+                    cx - half_w / 3,
+                    top + 5 + wave as i32,
+                    cx + half_w / 2,
+                    top + 5 + wave as i32,
+                    [64, 122, 180, 255],
+                );
+            }
+            Tile::Lava => {
+                let glow = hash(x * 3, y * 5) % 5;
+                canvas.rect(
+                    cx - half_w / 3 + glow as i32,
+                    top - 1,
+                    half_w / 3,
+                    2,
+                    [252, 172, 66, 255],
+                );
+                canvas.rect(
+                    cx - 3,
+                    top + 4,
+                    half_w / 4,
+                    2,
+                    [236, 96, 32, 255],
+                );
+            }
+            Tile::WoodenBridge | Tile::StoneBridge => {
+                let plank = if tile == Tile::WoodenBridge {
+                    [154, 112, 62, 255]
+                } else {
+                    [170, 170, 178, 255]
+                };
+                for i in 0..4 {
+                    let px = cx - half_w + half_w / 2 * i + 2;
+                    canvas.line(px, top - 1, px, top + 5, plank);
                 }
             }
             Tile::HeroGate => {

@@ -326,7 +326,7 @@ fn every_campaign_level_loads_with_a_reachable_heart() {
         );
         assert!(
             gate_reaches_heart(&world),
-            "level {}: the hero gate cannot reach the heart, so the realm would be unwinnable",
+            "level {}: rock walls the hero gate off from the heart",
             level + 1
         );
     }
@@ -529,6 +529,10 @@ fn retail_levels_bring_their_own_starting_state() {
 }
 
 /// Flood fill the way a hero walks.
+/// Whether the gate and heart are on one patch of walkable map.
+///
+/// [`LevelMap::layout`] opens a corridor between them because FreeDKII's
+/// heroes can neither dig nor build bridges; this check guards that corridor.
 fn gate_reaches_heart(world: &World) -> bool {
     let (w, h) = (world.grid.width(), world.grid.height());
     let mut seen = vec![false; (w * h) as usize];
@@ -547,12 +551,11 @@ fn gate_reaches_heart(world: &World) -> bool {
             if seen[index] {
                 continue;
             }
-            let walkable = world
+            let open = world
                 .grid
                 .get(nx, ny)
-                .map(freedkii_core::Tile::is_walkable_by_hero)
-                .unwrap_or(false);
-            if walkable {
+                .is_some_and(freedkii_core::Tile::is_walkable_by_hero);
+            if open {
                 seen[index] = true;
                 queue.push_back((nx, ny));
             }
@@ -1277,6 +1280,36 @@ fn rival_keepers_come_from_the_shipped_files() {
     assert_eq!(with_keepers, 14, "the campaign stages 14 rival Keepers");
 }
 
+/// The campaign's seas, lava rivers and authored crossings are really there.
+/// Water and lava used to be folded into walkable dirt and solid rock; the
+/// terrain layer keeps them distinct, so the loader's own codes are the
+/// evidence and the core test pins their walkability.
+#[test]
+fn maps_keep_their_water_lava_and_bridges() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let (mut water, mut lava, mut bridges) = (0, 0, 0);
+    for level in 0..=20u32 {
+        let Ok(loaded) = load(&dir, level) else {
+            continue;
+        };
+        for tile in loaded.map.tiles() {
+            match tile.terrain {
+                4 => water += 1,
+                5 => lava += 1,
+                17 | 26 | 36 => bridges += 1,
+                _ => {}
+            }
+        }
+    }
+    assert!(water > 0, "the maps paint water");
+    assert!(lava > 0, "the maps paint lava");
+    assert!(bridges > 0, "the maps paint bridges");
+    eprintln!("{water} water, {lava} lava, {bridges} bridge tiles in the campaign");
+}
+
 /// The map's free-roaming creatures (record 198) are staged as wild units.
 ///
 /// Every realm from the fifth ships some, often dozens: the twelfth has 19
@@ -1307,3 +1340,5 @@ fn wild_creatures_come_from_the_shipped_maps() {
     }
     assert_eq!(total, 86, "the campaign stages 86 wild creatures");
 }
+
+

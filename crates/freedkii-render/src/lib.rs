@@ -231,6 +231,10 @@ pub fn tile_colour(tile: Tile) -> [u8; 4] {
     match tile {
         Tile::Rock => [38, 42, 54, 255],
         Tile::Dirt => [74, 56, 38, 255],
+        Tile::Water => [26, 58, 96, 255],
+        Tile::Lava => [150, 48, 20, 255],
+        Tile::WoodenBridge => [104, 74, 44, 255],
+        Tile::StoneBridge => [104, 104, 112, 255],
         Tile::Floor => [92, 78, 56, 255],
         Tile::Gold => [104, 78, 32, 255],
         Tile::Gems => [30, 66, 88, 255],
@@ -272,6 +276,21 @@ fn draw_tile(frame: &mut Framebuffer, tx: i32, ty: i32, tile: Tile) {
         Tile::Dirt | Tile::Floor => {
             if noise(tx, ty * 3) % 8 == 0 {
                 frame.rect(x + 5, y + 9, 3, 2, shade(base, -18));
+            }
+        }
+        Tile::Water => {
+            let wave = noise(tx * 5, ty);
+            frame.rect(x + 2 + (wave % 8) as i32, y + 5, 5, 1, [70, 130, 190, 255]);
+            frame.rect(x + 3 + ((wave >> 8) % 7) as i32, y + 10, 4, 1, [48, 104, 160, 255]);
+        }
+        Tile::Lava => {
+            let glow = noise(tx, ty * 7);
+            frame.rect(x + 3 + (glow % 8) as i32, y + 4, 3, 2, [248, 150, 48, 255]);
+            frame.rect(x + 2 + ((glow >> 8) % 8) as i32, y + 9, 2, 2, [232, 96, 32, 255]);
+        }
+        Tile::WoodenBridge | Tile::StoneBridge => {
+            for i in 0..4 {
+                frame.rect(x + 2 + i * 3, y + 3, 2, 10, shade(base, if i % 2 == 0 { 12 } else { -12 }));
             }
         }
         Tile::HeroGate => {

@@ -335,6 +335,14 @@ pub enum Tile {
     Gems,
     /// Excavated, unclaimed ground.
     Dirt,
+    /// Deep water; only a bridge carries anything across.
+    Water,
+    /// Molten rock; nothing crosses it.
+    Lava,
+    /// A wooden bridge laid over water or lava.
+    WoodenBridge,
+    /// A stone bridge laid over water or lava.
+    StoneBridge,
     /// Claimed floor.
     Floor,
     /// A closed door; creatures pass, heroes must break it.
@@ -380,21 +388,26 @@ pub enum Tile {
 
 /// The game tile a `.kld` terrain code becomes.
 ///
-/// A terrain code is the `Terrain.kwd` record index plus one. Water becomes
-/// walkable dirt and lava becomes solid rock: FreeDKII has no hazard tiles, and
-/// both choices keep the map connected exactly once. Police-scan tiles become
-/// plain floor so they neither block nor pay income. Mana vaults stay distinct
+/// A terrain code is the `Terrain.kwd` record index plus one. Water and lava
+/// become their own tiles and are impassable; the map's authored wooden,
+/// stone and hero stone bridges stay walkable, so every crossing the author
+/// drew is the only crossing. Police-scan tiles become plain floor so they
+/// neither block nor pay income. Mana vaults stay distinct
 /// because the manual forbids building on them and a claimed vault supplies
 /// mana (7.8, 10.1.1.3); the per-tile owner says whether it is claimed.
 /// Everything the original uses to build a dungeon — heart, portal, hero gate,
 /// every room, gold and gems — maps exactly.
 pub fn tile_for(terrain: u8) -> Tile {
     match terrain {
-        1 | 2 | 5 | 9 | 27 | 30 | 34 => Tile::Rock,
-        3 | 4 | 35 | 38 => Tile::Dirt,
+        1 | 2 | 9 | 27 | 30 | 34 => Tile::Rock,
+        3 | 35 | 38 => Tile::Dirt,
+        4 => Tile::Water,
+        5 => Tile::Lava,
         6 => Tile::Gold,
         7 => Tile::Gems,
-        8 | 17 | 26 | 36 => Tile::Floor,
+        8 => Tile::Floor,
+        17 => Tile::WoodenBridge,
+        26 | 36 => Tile::StoneBridge,
         31 | 32 => Tile::ManaVault,
         10 => Tile::Treasury,
         11 => Tile::Lair,
@@ -419,12 +432,17 @@ pub fn tile_for(terrain: u8) -> Tile {
 impl Tile {
     /// Whether a creature can walk on this tile.
     pub fn is_walkable(self) -> bool {
-        !matches!(self, Tile::Rock)
+        !matches!(self, Tile::Rock | Tile::Water | Tile::Lava)
     }
 
     /// Whether a hero can walk on this tile. Heroes cannot pass closed doors.
     pub fn is_walkable_by_hero(self) -> bool {
-        !matches!(self, Tile::Rock | Tile::Door)
+        !matches!(self, Tile::Rock | Tile::Water | Tile::Lava | Tile::Door)
+    }
+
+    /// Whether this tile is a hazard that only a bridge crosses.
+    pub fn is_hazard(self) -> bool {
+        matches!(self, Tile::Water | Tile::Lava)
     }
 
     /// The shipped `Terrain.kwd` code (its record index plus one) this tile
@@ -432,17 +450,21 @@ impl Tile {
     ///
     /// [`tile_for`] is not one-to-one: every rock variant (Impenetrable Rock,
     /// Reinforced Wall, Edge of Map, the vaults, the scan) is [`Tile::Rock`]
-    /// and every earth variant (Dirt Path, Water, Hero Lair) is
-    /// [`Tile::Dirt`], so this is the first code of their group. A [`Grid`]
+    /// and Dirt Path and the Hero Lair are [`Tile::Dirt`], so this is the first
+    /// code of their group. A [`Grid`]
     /// keeps the authored code of each map tile beside its type, and the
     /// action point conditions that name a terrain compare that code.
     pub fn terrain_code(self) -> u8 {
         match self {
             Tile::Rock => 2,
             Tile::Dirt => 3,
+            Tile::Water => 4,
+            Tile::Lava => 5,
             Tile::Gold => 6,
             Tile::Gems => 7,
             Tile::Floor | Tile::Door => 8,
+            Tile::WoodenBridge => 17,
+            Tile::StoneBridge => 26,
             Tile::ManaVault => 32,
             Tile::Treasury => 10,
             Tile::Lair => 11,
@@ -473,7 +495,13 @@ impl Tile {
         self.room().is_some()
             || matches!(
                 self,
-                Tile::Floor | Tile::Door | Tile::Heart | Tile::ClaimedPortal | Tile::ManaVault
+                Tile::Floor
+                    | Tile::Door
+                    | Tile::Heart
+                    | Tile::ClaimedPortal
+                    | Tile::ManaVault
+                    | Tile::WoodenBridge
+                    | Tile::StoneBridge
             )
     }
 
@@ -504,6 +532,10 @@ impl Tile {
             Tile::Gold => '$',
             Tile::Gems => '*',
             Tile::Dirt => '.',
+            Tile::Water => '~',
+            Tile::Lava => '^',
+            Tile::WoodenBridge => 'b',
+            Tile::StoneBridge => 'B',
             Tile::Floor => '-',
             Tile::Door => '+',
             Tile::Heart => 'H',
@@ -539,6 +571,10 @@ impl Tile {
             '$' => Tile::Gold,
             '*' => Tile::Gems,
             '.' => Tile::Dirt,
+            '~' => Tile::Water,
+            '^' => Tile::Lava,
+            'b' => Tile::WoodenBridge,
+            'B' => Tile::StoneBridge,
             '-' => Tile::Floor,
             '+' => Tile::Door,
             'H' => Tile::Heart,
@@ -571,6 +607,10 @@ pub fn tile_name(tile: Tile) -> &'static str {
         Tile::Gold => "a gold seam",
         Tile::Gems => "a gem seam",
         Tile::Dirt => "dirt",
+        Tile::Water => "deep water",
+        Tile::Lava => "lava",
+        Tile::WoodenBridge => "a wooden bridge",
+        Tile::StoneBridge => "a stone bridge",
         Tile::Floor => "floor",
         Tile::Door => "a door",
         Tile::Heart => "the dungeon heart",
@@ -10603,6 +10643,50 @@ mod tests {
             .log
             .iter()
             .any(|line| line.contains("claims a mana vault")));
+    }
+
+    /// Water and lava are their own tiles and impassable; the map's authored
+    /// bridges are the crossings.
+    #[test]
+    fn water_and_lava_need_a_bridge() {
+        for (code, tile) in [
+            (4, Tile::Water),
+            (5, Tile::Lava),
+            (17, Tile::WoodenBridge),
+            (26, Tile::StoneBridge),
+            (36, Tile::StoneBridge),
+        ] {
+            assert_eq!(tile_for(code), tile);
+        }
+        assert!(!Tile::Water.is_walkable());
+        assert!(!Tile::Lava.is_walkable());
+        assert!(!Tile::Water.is_walkable_by_hero());
+        assert!(!Tile::Lava.is_walkable_by_hero());
+        assert!(Tile::Water.is_hazard() && Tile::Lava.is_hazard());
+        assert!(Tile::WoodenBridge.is_walkable());
+        assert!(Tile::StoneBridge.is_walkable_by_hero());
+        assert!(!Tile::WoodenBridge.is_hazard());
+        assert_eq!(Tile::Water.terrain_code(), 4);
+        assert_eq!(Tile::Lava.terrain_code(), 5);
+        for tile in [
+            Tile::Water,
+            Tile::Lava,
+            Tile::WoodenBridge,
+            Tile::StoneBridge,
+        ] {
+            assert_eq!(Tile::from_save_code(tile.save_code()), Some(tile));
+        }
+
+        // A river cuts the path until a bridge is laid across it.
+        let mut grid = Grid::filled(5, 3, Tile::Floor);
+        grid.fill_rect(2, 0, 1, 3, Tile::Water);
+        assert!(path_step_for(&grid, &[], 3, (0, 1), (4, 1)).is_none());
+        grid.set(2, 1, Tile::WoodenBridge);
+        assert_eq!(
+            path_step_for(&grid, &[], 3, (0, 1), (4, 1)),
+            Some((1, 1)),
+            "the bridge carries the path"
+        );
     }
 
     #[test]

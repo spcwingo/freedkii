@@ -569,11 +569,19 @@ heart tile with the fullest 5x5 neighbourhood, tie-broken by surrounding
 reinforced wall. A few maps put no gate in the terrain layer; those get one at
 the walkable tile farthest from the heart.
 
-Heroes in FreeDKII cannot dig, while the original expects imps to open the
-route to the hero gate. When a loaded gate is sealed in rock the loader carves
-**the cheapest corridor** (fewest rock tiles, weighted shortest path) from the
-gate to the heart, so no shipped map is unwinnable. This adaptation is the one
-place the loaded level differs from the shipped bytes.
+Water (code 4) and lava (5) are their own tiles and block walking creatures;
+the maps' wooden (17), stone (26) and hero stone (36) bridge terrains stay
+walkable, and across the campaign these are 7,616 water, 4,309 lava and 255
+bridge tiles. Building a new bridge over a hazard is not modelled yet, so a
+player cannot open a crossing the author did not draw.
+
+Heroes in FreeDKII cannot dig or build bridges, while the original expects imps
+to open the route to the hero gate. When a loaded gate is sealed by rock,
+water or lava the loader carves **the cheapest corridor** (fewest blocking
+tiles, weighted shortest path) from the gate to the heart, so no shipped map
+is unwinnable. Only the corridor's tiles change, so the rest of a sea or lava
+river still blocks. This adaptation is the one place the loaded level differs
+from the shipped bytes.
 
 `freedkii-level` exposes the parser, the terrain-name table, the code-to-tile
 mapping, level lookup (case-insensitive, first part of split missions such as
@@ -1298,8 +1306,8 @@ creature); the core counts heroes by their kind, so those two records count
 zero, as the original does for an id that cannot exist. Condition 42 also
 keeps the terrain the map authors: `Grid` stores the authored `Terrain.kwd`
 code beside the tile type, so Reinforced Wall 9 and the bridges 17/26 answer
-with their own code even though the simulation folds them into `Rock` and
-`Floor`. The loader copies the map's code, a dig, claim or build writes the
+with their own code; water, lava and bridges are their own tiles now, while
+the rock variants still share `Rock`. The loader copies the map's code, a dig, claim or build writes the
 canonical code of the tile it makes, and an Alter Terrain action writes the
 code it names.
 
@@ -1431,10 +1439,11 @@ check would wait one more tile there. Values above one part company: the four
 object kinds carry the extra `+1`, Workshop and Casino furnish only every
 other tile, the Prison reports `0xffff`, the Graveyard counts the tiles the
 gate still reports as free (the opposite of the Temple's), and the Temple,
-Combat Pit and Graveyard report tile subsets. And the Wooden and Stone Bridges
-(records 8 and 17) are not rooms the core can see: the loader folds their
-terrain into floor, so the grid cannot tell a bridge room from the path around
-it. No shipped record reads a bridge room.
+Combat Pit and Graveyard report tile subsets. The Wooden and Stone Bridges
+(records 8 and 17) are not rooms the core can see: their terrain now loads as
+`WoodenBridge`/`StoneBridge` tiles, but there is no bridge `RoomKind`, so the
+grid still cannot tell a bridge room from the path around it. No shipped
+record reads a bridge room.
 
 ## Recovered: flashing an area for the player
 

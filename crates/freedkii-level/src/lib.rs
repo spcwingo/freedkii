@@ -548,10 +548,15 @@ impl LevelMap {
             }
         };
         // The original expects imps to dig the route to the hero gate; heroes
-        // in FreeDKII cannot dig, so a sealed gate would make the level
-        // unwinnable. Dig the cheapest corridor instead.
+        // in FreeDKII cannot dig or build bridges, so a gate sealed by rock,
+        // water or lava would leave its waves stranded. Open the cheapest
+        // corridor instead; only the tiles on it change, so the rest of a sea
+        // or lava river keeps blocking.
         for (x, y) in self.corridor(gate, heart) {
-            if grid.get(x, y) == Some(Tile::Rock) {
+            if matches!(
+                grid.get(x, y),
+                Some(Tile::Rock | Tile::Water | Tile::Lava)
+            ) {
                 grid.set(x, y, Tile::Dirt);
             }
         }
