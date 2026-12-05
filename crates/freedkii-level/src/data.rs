@@ -669,6 +669,16 @@ impl PlayersFile {
             .or_else(|| self.players.iter().find(|player| player.id == 3))
             .or_else(|| self.players.iter().find(|player| !player.is_ai))
     }
+
+    /// The computer Keepers, in file order.
+    ///
+    /// Ids 1 and 2 are the Good and Neutral Players and id 3 is the campaign's
+    /// human; every id past those is a rival dungeon. Level 8 names its rival
+    /// `Keeper 2` without setting the AI flag, so the id is what makes a
+    /// player a rival, not the flag.
+    pub fn keepers(&self) -> impl Iterator<Item = &Player> {
+        self.players.iter().filter(|player| player.id >= 4)
+    }
 }
 
 /// `Creatures.kwd` name for a creature id.

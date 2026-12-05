@@ -836,11 +836,20 @@ fn render(world: &World, plain: bool) -> String {
                 continue;
             }
             if let Some(creature) = world.creatures.iter().find(|creature| creature.at == at) {
-                out.push_str(&paint(
-                    plain,
-                    creature_colour(creature.kind),
-                    creature.kind.glyph(),
-                ));
+                // A rival Keeper's creatures are upper case and red.
+                if creature.is_rival(world.keeper_id()) {
+                    out.push_str(&paint(
+                        plain,
+                        "1;91",
+                        creature.kind.glyph().to_ascii_uppercase(),
+                    ));
+                } else {
+                    out.push_str(&paint(
+                        plain,
+                        creature_colour(creature.kind),
+                        creature.kind.glyph(),
+                    ));
+                }
                 continue;
             }
             if world.gold_piles.iter().any(|pile| pile.at == at) {
@@ -999,12 +1008,18 @@ fn print_rooms(world: &World) {
 }
 
 fn print_creatures(world: &World) {
+    let keeper = world.keeper_id();
+    let mine: Vec<_> = world
+        .creatures
+        .iter()
+        .filter(|creature| !creature.is_rival(keeper))
+        .collect();
     println!(
         "Your creatures ({}), food capacity {}:",
-        world.creatures.len(),
+        mine.len(),
         2 + world.room_count(RoomKind::Hatchery) * 2
     );
-    for creature in &world.creatures {
+    for creature in mine {
         println!(
             "  #{:<3} {:<13} level {:>2}  hp {:>3}/{:<3}  xp {:>4}  kills {:>2}  at ({}, {})",
             creature.id,
@@ -1017,6 +1032,36 @@ fn print_creatures(world: &World) {
             creature.at.0,
             creature.at.1
         );
+    }
+    if !world.rivals.is_empty() {
+        println!("Rival Keepers:");
+        for rival in &world.rivals {
+            println!(
+                "  {} ({})  heart {}/{} at ({}, {}){}",
+                rival.name,
+                if rival.alive() { "alive" } else { "razed" },
+                rival.heart_hp,
+                rival.heart_max,
+                rival.heart_at.0,
+                rival.heart_at.1,
+                if rival.alive() { "" } else { ", its army is dead" }
+            );
+            for creature in world
+                .creatures
+                .iter()
+                .filter(|creature| creature.owner == rival.id)
+            {
+                println!(
+                    "    {:<13} level {:>2}  hp {:>3}/{:<3}  at ({}, {})",
+                    creature.kind.name(),
+                    creature.level(),
+                    creature.hp,
+                    creature.max_hp(),
+                    creature.at.0,
+                    creature.at.1
+                );
+            }
+        }
     }
     if !world.prisoners.is_empty() {
         println!("Prisoners:");

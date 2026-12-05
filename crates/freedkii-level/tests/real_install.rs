@@ -1229,3 +1229,50 @@ fn the_campaign_uses_only_the_action_kinds_the_core_accounts_for() {
     .collect();
     assert_eq!(kinds, expected, "the campaign's action kinds changed");
 }
+
+/// Rival Keepers are staged from the map's own players, hearts and armies.
+///
+/// Level 10 is Asmodeus's realm: `Players.kld` names him as player 4 with the
+/// eighth AI policy, and the map paints his 5x5 dungeon heart in his colour.
+/// The other eight campaign maps that ship a rival are checked for the same
+/// shape, so a change to the player or tile reader shows up here.
+#[test]
+fn rival_keepers_come_from_the_shipped_files() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let loaded = load(&dir, 9).expect("level 10");
+    let scenario = loaded.scenario();
+    let asmodeus = scenario
+        .rivals
+        .iter()
+        .find(|rival| rival.name == "Asmodeus")
+        .expect("level 10 stages Asmodeus");
+    assert_eq!(asmodeus.id, 4);
+    assert_eq!(asmodeus.personality, 8);
+    assert_eq!(asmodeus.creatures.len(), 10);
+    assert!(
+        loaded.map.to_grid().get(asmodeus.heart_at.0, asmodeus.heart_at.1) == Some(Tile::Heart),
+        "the rival's heart tile is a heart"
+    );
+
+    let mut with_keepers = 0;
+    for level in 1..=20u32 {
+        let Ok(loaded) = load(&dir, level) else {
+            continue;
+        };
+        let scenario = loaded.scenario();
+        for rival in &scenario.rivals {
+            with_keepers += 1;
+            assert!(rival.id >= 4, "{level}: rival id {}", rival.id);
+            assert!(!rival.name.is_empty(), "{level}: rival has no name");
+            assert!(
+                loaded.map.to_grid().owner(rival.heart_at.0, rival.heart_at.1) == rival.id,
+                "{level}: {}'s heart is owned by another player",
+                rival.name
+            );
+        }
+    }
+    assert_eq!(with_keepers, 14, "the campaign stages 14 rival Keepers");
+}

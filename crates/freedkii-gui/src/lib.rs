@@ -2490,6 +2490,13 @@ impl Game {
             ));
             return;
         };
+        if creature.is_rival(self.world.keeper_id()) {
+            self.toast = Some((
+                "That creature serves another Keeper.".to_string(),
+                Instant::now(),
+            ));
+            return;
+        }
         let (id, at, kind) = (creature.id, creature.at, creature.kind);
         self.possessed = Some(id);
         self.world.note_possession(id);
@@ -2538,12 +2545,9 @@ impl Game {
             self.pick_up_gold(at);
             return;
         }
-        let Some(index) = self
-            .world
-            .creatures
-            .iter()
-            .position(|creature| creature.at == at)
-        else {
+        let Some(index) = self.world.creatures.iter().position(|creature| {
+            creature.at == at && !creature.is_rival(self.world.keeper_id())
+        }) else {
             self.toast = Some((
                 "There is no creature under the cursor.".to_string(),
                 Instant::now(),
@@ -3244,6 +3248,20 @@ impl Game {
                 }
                 Actor::Creature(creature) => {
                     let (cx, cy) = self.tile_centre(creature.at.0, creature.at.1);
+                    // A rival Keeper's creature wears a red cast, so a
+                    // dungeon's own army is never mistaken for the invader.
+                    let rival = creature.is_rival(self.world.keeper_id());
+                    let colour = if rival {
+                        let base = creature_colour(creature.kind);
+                        [
+                            ((base[0] as u16 + 200) / 2) as u8,
+                            ((base[1] as u16 + 20) / 3) as u8,
+                            ((base[2] as u16 + 20) / 3) as u8,
+                            255,
+                        ]
+                    } else {
+                        creature_colour(creature.kind)
+                    };
                     let radius = match creature.kind {
                         CreatureKind::Horny => 12,
                         CreatureKind::BileDemon => 11,
@@ -3261,10 +3279,13 @@ impl Game {
                             mesh,
                             cx,
                             cy,
-                            creature_colour(creature.kind),
+                            colour,
                             radius as f64 * 2.6,
                             self.world.tick as f32 / 4.0,
                         );
+                        if rival {
+                            canvas.ring(cx, cy, radius + 4, 1, [230, 70, 60, 255]);
+                        }
                         if creature.hp < creature.max_hp() {
                             let width = 10 * half_w / 15;
                             let y = cy + 9 * half_w / 15;
@@ -3279,7 +3300,7 @@ impl Game {
                             canvas,
                             cx,
                             cy,
-                            creature_colour(creature.kind),
+                            colour,
                             radius,
                             creature.hp,
                             creature.max_hp(),

@@ -68,6 +68,10 @@ pub const GUARD_POST_RADIUS: i32 = 5;
 /// Ticks a guard post waits before it raises the alarm again. FreeDKII's own
 /// scale; the shipped records carry no interval.
 pub const GUARD_POST_ALERT_TIME: u32 = 10 * TICKS_PER_SECOND;
+/// Tiles at which a rival Keeper's creature answers an intruder. The shipped
+/// AI policy bytes are not decoded yet, so every rival uses the same sight
+/// reach, FreeDKII's own scale like the guard post's five tiles.
+pub const RIVAL_SENSE: i32 = 12;
 /// Ticks a creature needs per tile of movement.
 pub const CREATURE_MOVE_COOLDOWN: u32 = 8;
 /// Ticks a hero needs per tile of movement.
@@ -1265,6 +1269,10 @@ pub struct Creature {
     pub id: u32,
     /// Type.
     pub kind: CreatureKind,
+    /// The `Players.kld` id of the Keeper that owns it: zero for the human
+    /// Keeper, and the level's own id for a rival computer Keeper placed by
+    /// its author.
+    pub owner: u8,
     /// Tile.
     pub at: (i32, i32),
     /// Current hit points.
@@ -1383,6 +1391,7 @@ impl Creature {
         Creature {
             id,
             kind,
+            owner: 0,
             at,
             hp: kind.base_hp(),
             xp: 0,
@@ -1401,6 +1410,12 @@ impl Creature {
             purse: 0,
             sacrificing: false,
         }
+    }
+
+    /// Whether this creature belongs to another Keeper. Zero is the human
+    /// Keeper, so saves and tests that never set an owner stay the player's.
+    pub fn is_rival(&self, keeper: u8) -> bool {
+        self.owner != 0 && self.owner != keeper
     }
 
     /// Apply the original's drop stun. Imps pick themselves up at once;
@@ -2848,6 +2863,8 @@ pub struct World {
     pub creatures: Vec<Creature>,
     /// Heroes.
     pub heroes: Vec<Hero>,
+    /// Computer Keepers the level placed.
+    pub rivals: Vec<RivalKeeper>,
     /// Traps.
     pub traps: Vec<Trap>,
     /// Doors.
@@ -2908,6 +2925,60 @@ pub struct PlacedCreature {
     pub at: (i32, i32),
     /// Hit points as a percentage of the maximum, as `Things.kld` stores it.
     pub health_percent: u32,
+}
+
+/// A computer Keeper a level places, with the army its author gave it.
+///
+/// Nine campaign maps ship rival dungeons: their `Players.kld` names the
+/// Keeper and its 5x5 heart is painted on the map, and `Things.kld` places
+/// creatures for it. The names are the originals — Gormagon, Asmodeus,
+/// Belial, Kronos, Morgana, Raksha, Malachai, Malleus, Harkan, Carrion,
+/// Nemesis, Fabian and Faust.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacedKeeper {
+    /// The player's `Players.kld` id, 4 and up in the campaign.
+    pub id: u8,
+    /// The name the file gives it.
+    pub name: String,
+    /// `Players.kld` AI personality byte.
+    pub personality: u8,
+    /// Gold the author gave it.
+    pub gold: u32,
+    /// Mana the author gave it.
+    pub mana: u32,
+    /// The centre of its dungeon heart, from the map's owned heart tiles.
+    pub heart_at: (i32, i32),
+    /// The creatures the file places for it.
+    pub creatures: Vec<PlacedCreature>,
+}
+
+/// A computer Keeper in the running game.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RivalKeeper {
+    /// `Players.kld` id.
+    pub id: u8,
+    /// Name, for the log and the HUD.
+    pub name: String,
+    /// AI personality byte from `Players.kld`.
+    pub personality: u8,
+    /// Gold the file gave it. Kept for the record; rival economy is not
+    /// modelled yet (see `PORTING.md`).
+    pub gold: u32,
+    /// Mana the file gave it.
+    pub mana: u32,
+    /// Centre of its heart chamber.
+    pub heart_at: (i32, i32),
+    /// Its heart's hit points.
+    pub heart_hp: i32,
+    /// Its heart's maximum hit points.
+    pub heart_max: i32,
+}
+
+impl RivalKeeper {
+    /// Whether its dungeon heart still stands.
+    pub fn alive(&self) -> bool {
+        self.heart_hp > 0
+    }
 }
 
 /// A hero the level author placed in the dungeon.
@@ -3036,6 +3107,8 @@ pub struct Scenario {
     pub starting_mana: Option<u32>,
     /// Keeper creatures, already filtered to the human player.
     pub creatures: Vec<PlacedCreature>,
+    /// Computer Keepers with the armies they were given.
+    pub rivals: Vec<PlacedKeeper>,
     /// Heroes standing in the dungeon when the level begins.
     pub heroes: Vec<PlacedHero>,
     /// Doors already hung, each keeping the player that owns it.
@@ -3191,6 +3264,7 @@ impl World {
             grid,
             creatures: Vec::new(),
             heroes: Vec::new(),
+            rivals: Vec::new(),
             traps: Vec::new(),
             doors: Vec::new(),
             gold_piles: Vec::new(),
@@ -3221,11 +3295,46 @@ impl World {
             world.next_id += 1;
             let at = world.free_spot(placed.at);
             let mut creature = Creature::new(id, placed.kind, at);
+            creature.owner = world.keeper_id();
             creature.curves = curves;
             creature.xp = curves.total_xp_for(placed.level.min(MAX_LEVEL));
             let max = creature.max_hp();
             creature.hp = (max * placed.health_percent.min(100) as i32 / 100).clamp(1, max);
             world.creatures.push(creature);
+        }
+
+        // A rival Keeper's authored army stands in its own dungeon from the
+        // first tick. Its creatures carry the rival's id, so they defend its
+        // ground instead of taking the player's orders.
+        for placed in &scenario.rivals {
+            let heart_hp = HEART_HP + level as i32 * 300;
+            let keeper = RivalKeeper {
+                id: placed.id,
+                name: placed.name.clone(),
+                personality: placed.personality,
+                gold: placed.gold,
+                mana: placed.mana,
+                heart_at: placed.heart_at,
+                heart_hp,
+                heart_max: heart_hp,
+            };
+            for unit in &placed.creatures {
+                let id = world.next_id;
+                world.next_id += 1;
+                let at = world.free_spot(unit.at);
+                let mut creature = Creature::new(id, unit.kind, at);
+                creature.owner = placed.id;
+                creature.curves = curves;
+                creature.xp = curves.total_xp_for(unit.level.min(MAX_LEVEL));
+                let max = creature.max_hp();
+                creature.hp = (max * unit.health_percent.min(100) as i32 / 100).clamp(1, max);
+                world.creatures.push(creature);
+            }
+            world.log(format!(
+                "{}'s dungeon lies in the rock, its heart at ({}, {}).",
+                keeper.name, keeper.heart_at.0, keeper.heart_at.1
+            ));
+            world.rivals.push(keeper);
         }
 
         for placed in &scenario.heroes {
@@ -3639,13 +3748,26 @@ impl World {
         near
     }
 
-    /// Number of tiles of a room.
+    /// Number of tiles of a room the human Keeper owns.
+    ///
+    /// A level's map paints every Keeper's rooms, so a rival's treasury or
+    /// lair must not pay into the player's economy. Tiles with no owner are
+    /// kept because generated levels and older saves leave them blank.
     pub fn room_count(&self, room: RoomKind) -> usize {
-        self.grid
-            .tiles()
-            .iter()
-            .filter(|tile| tile.room() == Some(room))
-            .count()
+        let keeper = self.keeper_id();
+        let mut count = 0;
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                if self.grid.get(x, y).map(Tile::room) != Some(Some(room)) {
+                    continue;
+                }
+                let owner = self.grid.owner(x, y);
+                if owner == 0 || owner == keeper {
+                    count += 1;
+                }
+            }
+        }
+        count
     }
 
     /// The room a tile belongs to in the player's room list, as its
@@ -4840,6 +4962,7 @@ impl World {
         self.spawn_wave();
         self.run_workers();
         self.run_creatures();
+        self.run_rivals();
         self.run_heroes();
         self.run_traps();
         self.run_prisoners();
@@ -4863,9 +4986,13 @@ impl World {
 
     /// Total wages owed by the current army at the next payday.
     pub fn wages_due(&self) -> u32 {
-        self.creatures.iter().fold(0u32, |total, creature| {
-            total.saturating_add(creature.kind.pay())
-        })
+        let keeper = self.keeper_id();
+        self.creatures
+            .iter()
+            .filter(|creature| !creature.is_rival(keeper))
+            .fold(0u32, |total, creature| {
+                total.saturating_add(creature.kind.pay())
+            })
     }
 
     /// Ticks until the next payday.
@@ -4928,10 +5055,11 @@ impl World {
         if self.tick % self.free_imp_interval != 0 {
             return;
         }
+        let keeper = self.keeper_id();
         let imps = self
             .creatures
             .iter()
-            .filter(|creature| creature.kind == CreatureKind::Imp)
+            .filter(|creature| creature.kind == CreatureKind::Imp && !creature.is_rival(keeper))
             .count();
         if imps >= self.imp_minimum as usize {
             return;
@@ -4949,6 +5077,7 @@ impl World {
         if due == 0 {
             return;
         }
+        let keeper = self.keeper_id();
         // A creature that was given gold pays from its own purse first; that
         // is a treat's "paid in advance" (manual 7.6.2.3). Only the wage it
         // cannot cover comes out of the treasury, and only that creature is
@@ -4956,6 +5085,9 @@ impl World {
         let mut owed = 0u32;
         let mut unpaid = Vec::new();
         for creature in &mut self.creatures {
+            if creature.is_rival(keeper) {
+                continue;
+            }
             let wage = creature.kind.pay();
             if wage == 0 {
                 continue;
@@ -4979,7 +5111,7 @@ impl World {
         if self.gold >= owed {
             self.gold -= owed;
             for creature in &mut self.creatures {
-                if creature.kind.pay() > 0 {
+                if creature.kind.pay() > 0 && !creature.is_rival(keeper) {
                     creature.morale = creature.morale.saturating_add(5).min(100);
                 }
             }
@@ -5009,6 +5141,7 @@ impl World {
     }
 
     fn income(&mut self) {
+        let keeper = self.keeper_id();
         if self.tick % 10 == 0 {
             let treasuries = self.room_count(RoomKind::Treasury) as u32;
             // The mana bar is configured from the level variables, so a treasury
@@ -5036,7 +5169,7 @@ impl World {
             let points: u32 = self
                 .creatures
                 .iter()
-                .filter(|creature| creature.job == Job::Research)
+                .filter(|creature| creature.job == Job::Research && !creature.is_rival(keeper))
                 .map(|creature| {
                     let rate = creature.kind.research_rate();
                     rate * self.curves.research_percent(creature.level()) / 100
@@ -5052,6 +5185,9 @@ impl World {
             if lairs > 0 {
                 let heal = 2 + lairs / 2;
                 for creature in &mut self.creatures {
+                    if creature.is_rival(keeper) {
+                        continue;
+                    }
                     let max = creature.max_hp();
                     if creature.hp < max {
                         creature.hp = (creature.hp + heal).min(max);
@@ -5100,12 +5236,16 @@ impl World {
         if self.tick % 180 != 0 {
             return;
         }
-        let Some(portal) = self.grid.find_nearest(self.heart_at, Tile::ClaimedPortal) else {
+        let keeper = self.keeper_id();
+        let Some(portal) = nearest_owned_portal(&self.grid, self.heart_at, keeper) else {
             return;
         };
-        if self.portal_arrivals >= 8 + self.level * 2
-            || self.creatures.len() >= 10 + self.level as usize
-        {
+        let army = self
+            .creatures
+            .iter()
+            .filter(|creature| !creature.is_rival(keeper))
+            .count();
+        if self.portal_arrivals >= 8 + self.level * 2 || army >= 10 + self.level as usize {
             return;
         }
 
@@ -5250,7 +5390,7 @@ impl World {
         let keeper = self.keeper_id();
 
         for creature in creatures.iter_mut() {
-            if creature.kind != CreatureKind::Imp {
+            if creature.kind != CreatureKind::Imp || creature.is_rival(keeper) {
                 continue;
             }
             if creature.move_cooldown > 0 {
@@ -5443,7 +5583,20 @@ impl World {
             .map(|trap| trap.at)
             .collect();
 
+        // Rival creatures are fought by id so this pass can keep its single
+        // mutable borrow; the damage is applied once the loop is done.
+        let rival_units: Vec<(u32, (i32, i32))> = creatures
+            .iter()
+            .filter(|creature| creature.is_rival(keeper))
+            .map(|creature| (creature.id, creature.at))
+            .collect();
+        let mut rival_hits: Vec<(u32, i32)> = Vec::new();
+        let mut fallen_heart: Option<String> = None;
+
         for creature in creatures.iter_mut() {
+            if creature.is_rival(keeper) {
+                continue;
+            }
             if creature.cooldown > 0 {
                 creature.cooldown -= 1;
             }
@@ -5543,6 +5696,60 @@ impl World {
                         } else {
                             break_blocking_door(creature, &mut grid, &mut doors, keeper, target);
                         }
+                    }
+                }
+            }
+            // A rival's dungeon heart is the prize of its realm: strike it
+            // when standing beside one of its heart tiles. The heart is the
+            // objective, so it is struck before the guards are.
+            if let Some(index) = rival_heart_under(&grid, &self.rivals, creature.at) {
+                if creature.cooldown == 0 {
+                    let damage = creature.damage();
+                    self.rivals[index].heart_hp -= damage;
+                    creature.cooldown = CREATURE_ATTACK_COOLDOWN;
+                    if self.rivals[index].heart_hp <= 0 {
+                        self.rivals[index].heart_hp = 0;
+                        fallen_heart = Some(self.rivals[index].name.clone());
+                    }
+                }
+                continue;
+            }
+            // A rival Keeper's creatures are the second enemy: fight the
+            // nearest one in reach, or close on it the way an intruding hero
+            // is closed on. Imps do not pick that fight.
+            if !fighting {
+                if let Some((id, target, distance)) = rival_units
+                    .iter()
+                    .map(|(id, at)| {
+                        (
+                            *id,
+                            *at,
+                            (at.0 - creature.at.0).abs() + (at.1 - creature.at.1).abs(),
+                        )
+                    })
+                    .min_by_key(|(_, _, distance)| *distance)
+                {
+                    if distance <= creature.kind.range() {
+                        if creature.cooldown == 0 {
+                            rival_hits.push((id, creature.damage()));
+                            creature.cooldown = CREATURE_ATTACK_COOLDOWN;
+                        }
+                        fighting = true;
+                        creature.job = Job::Fight;
+                    } else if distance <= 6
+                        && creature.kind != CreatureKind::Imp
+                        && creature.move_cooldown == 0
+                    {
+                        if let Some(step) =
+                            path_step_for(&grid, &doors, keeper, creature.at, target)
+                        {
+                            creature.at = step;
+                            creature.move_cooldown = creature.kind.move_cooldown();
+                        } else {
+                            break_blocking_door(creature, &mut grid, &mut doors, keeper, target);
+                        }
+                        fighting = true;
+                        creature.job = Job::Fight;
                     }
                 }
             }
@@ -5661,6 +5868,14 @@ impl World {
             }
         }
 
+        for (id, damage) in rival_hits {
+            if let Some(target) = creatures.iter_mut().find(|creature| creature.id == id) {
+                target.take_damage(damage);
+            }
+        }
+        if let Some(name) = fallen_heart {
+            self.log(format!("{name}'s dungeon heart is destroyed."));
+        }
         let standing = doors.len();
         doors.retain(|door| door.hp > 0);
         if doors.len() < standing {
@@ -5669,6 +5884,130 @@ impl World {
         self.grid = grid;
         self.doors = doors;
         self.creatures = creatures;
+    }
+
+    /// Computer Keepers hold their dungeon.
+    ///
+    /// Their creatures are the ones `Things.kld` placed for them. They fight
+    /// anything of another Keeper that comes within sight or sets foot on
+    /// their ground, break doors in the way, and otherwise stand by their own
+    /// heart. The original's rival economy — mining, building, recruiting —
+    /// is not modelled yet, so the army is the authored one.
+    fn run_rivals(&mut self) {
+        if self.rivals.is_empty() {
+            return;
+        }
+        let keeper = self.keeper_id();
+        let mut creatures = std::mem::take(&mut self.creatures);
+        let mut heroes = std::mem::take(&mut self.heroes);
+        let mut doors = std::mem::take(&mut self.doors);
+        let mut grid = std::mem::take(&mut self.grid);
+        let hearts: Vec<(u8, (i32, i32))> = self
+            .rivals
+            .iter()
+            .filter(|rival| rival.alive())
+            .map(|rival| (rival.id, rival.heart_at))
+            .collect();
+
+        for index in 0..creatures.len() {
+            if !creatures[index].is_rival(keeper) {
+                continue;
+            }
+            if creatures[index].cooldown > 0 {
+                creatures[index].cooldown -= 1;
+            }
+            if creatures[index].move_cooldown > 0 {
+                creatures[index].move_cooldown -= 1;
+            }
+            if creatures[index].stun > 0 {
+                creatures[index].stun -= 1;
+                continue;
+            }
+            if creatures[index].frozen > 0 {
+                creatures[index].frozen -= 1;
+                continue;
+            }
+            let owner = creatures[index].owner;
+            let at = creatures[index].at;
+            // The nearest thing that is not its own: a hero or the human
+            // Keeper's creature.
+            let mut target: Option<((i32, i32), Option<usize>, Option<usize>)> = None;
+            let mut nearest = i32::MAX;
+            for (slot, hero) in heroes.iter().enumerate() {
+                let distance = (hero.at.0 - at.0).abs() + (hero.at.1 - at.1).abs();
+                if distance < nearest {
+                    nearest = distance;
+                    target = Some((hero.at, Some(slot), None));
+                }
+            }
+            for (slot, unit) in creatures.iter().enumerate() {
+                if unit.is_rival(keeper) {
+                    continue;
+                }
+                let distance = (unit.at.0 - at.0).abs() + (unit.at.1 - at.1).abs();
+                if distance < nearest {
+                    nearest = distance;
+                    target = Some((unit.at, None, Some(slot)));
+                }
+            }
+            if let Some((target_at, hero, unit)) = target {
+                // A unit standing on the rival's own ground is an intruder
+                // whatever the distance; elsewhere the creature answers at
+                // sight.
+                let intruding = grid.owner(target_at.0, target_at.1) == owner;
+                if nearest <= RIVAL_SENSE || intruding {
+                    if nearest <= creatures[index].kind.range() {
+                        if creatures[index].cooldown == 0 {
+                            let damage = creatures[index].damage();
+                            if let Some(slot) = hero {
+                                heroes[slot].hp -= damage;
+                            }
+                            if let Some(slot) = unit {
+                                creatures[slot].take_damage(damage);
+                            }
+                            creatures[index].cooldown = CREATURE_ATTACK_COOLDOWN;
+                        }
+                    } else if creatures[index].kind != CreatureKind::Imp
+                        && creatures[index].move_cooldown == 0
+                    {
+                        if let Some(step) = path_step_for(&grid, &doors, owner, at, target_at) {
+                            creatures[index].at = step;
+                            creatures[index].move_cooldown = creatures[index].kind.move_cooldown();
+                        } else {
+                            break_blocking_door(
+                                &mut creatures[index],
+                                &mut grid,
+                                &mut doors,
+                                owner,
+                                target_at,
+                            );
+                        }
+                    }
+                    continue;
+                }
+            }
+            // Nothing in sight: stand by the heart the level gave it.
+            let Some(heart) = hearts
+                .iter()
+                .find(|(id, _)| *id == owner)
+                .map(|(_, at)| *at)
+            else {
+                continue;
+            };
+            if (heart.0 - at.0).abs() + (heart.1 - at.1).abs() > 2
+                && creatures[index].move_cooldown == 0
+            {
+                if let Some(step) = path_step_for(&grid, &doors, owner, at, heart) {
+                    creatures[index].at = step;
+                    creatures[index].move_cooldown = creatures[index].kind.move_cooldown();
+                }
+            }
+        }
+
+        self.creatures = creatures;
+        self.heroes = heroes;
+        self.grid = grid;
+        self.doors = doors;
     }
 
     /// Heroes march on the heart, break down doors, and hit what is in reach.
@@ -6030,30 +6369,55 @@ impl World {
             self.log(format!("The dungeon collects {gold_gain} gold in bounty."));
         }
 
-        let before = self.creatures.len();
-        let dying = self
-            .creatures
-            .iter()
-            .filter(|creature| creature.hp <= 0)
-            .count() as u32;
+        // A fallen Keeper's army dies with its heart, as the original's does
+        // when a dungeon is razed.
+        for rival in &self.rivals {
+            if rival.alive() {
+                continue;
+            }
+            for creature in &mut self.creatures {
+                if creature.owner == rival.id {
+                    creature.hp = 0;
+                }
+            }
+        }
+        let keeper = self.keeper_id();
+        let mut yours = 0u32;
+        let mut theirs = 0u32;
+        for creature in &self.creatures {
+            if creature.hp > 0 {
+                continue;
+            }
+            if creature.is_rival(keeper) {
+                theirs += 1;
+            } else {
+                yours += 1;
+            }
+        }
         self.creatures.retain(|creature| creature.hp > 0);
-        if self.creatures.len() < before {
-            self.script_state.creatures_killed = self
-                .script_state
-                .creatures_killed
-                .saturating_add((before - self.creatures.len()) as u32);
-            self.script_state.creatures_dying =
-                self.script_state.creatures_dying.saturating_add(dying);
+        if yours > 0 {
+            self.script_state.creatures_killed = self.script_state.creatures_killed.saturating_add(yours);
+            self.script_state.creatures_dying = self.script_state.creatures_dying.saturating_add(yours);
             self.log("One of your creatures has been slain.");
+        }
+        if theirs > 0 {
+            self.log("A rival Keeper's creature falls.");
         }
     }
 
     fn check_outcome(&mut self) {
+        let rivals_fallen =
+            !self.rivals.is_empty() && self.rivals.iter().all(|rival| !rival.alive());
         if self.heart_hp <= 0 {
             self.heart_hp = 0;
             self.outcome = Some(Outcome::Defeat);
             self.event(GameEvent::Defeat);
             self.log("Your dungeon heart is destroyed. Defeat.");
+        } else if rivals_fallen {
+            self.outcome = Some(Outcome::Victory);
+            self.score = self.score.saturating_add(1000 * (self.level + 1));
+            self.event(GameEvent::Victory);
+            self.log("Every rival Keeper's heart is rubble. The realm is yours.");
         } else if self.boss_slain
             || (self.waves_spawned >= self.waves_total && self.heroes.is_empty())
         {
@@ -6156,6 +6520,17 @@ impl World {
             mix(creature.fear as u64);
             mix(creature.purse as u64);
             mix(creature.sacrificing as u64);
+            mix(creature.owner as u64);
+        }
+        for rival in &self.rivals {
+            mix(rival.id as u64);
+            mix(rival.gold as u64);
+            mix(rival.mana as u64);
+            mix(rival.personality as u64);
+            mix(rival.heart_at.0 as u64);
+            mix(rival.heart_at.1 as u64);
+            mix(rival.heart_hp as u64);
+            mix(rival.heart_max as u64);
         }
         for hero in &self.heroes {
             mix(hero.id as u64);
@@ -6226,7 +6601,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 29\n");
+        out.push_str("freedkii-save 30\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -6424,7 +6799,7 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -6444,7 +6819,22 @@ impl World {
                 creature.fear,
                 creature.purse,
                 creature.sacrificing as u8,
-                creature.frozen
+                creature.frozen,
+                creature.owner
+            ));
+        }
+        for rival in &self.rivals {
+            out.push_str(&format!(
+                "rival {} {} {} {} {} {} {} {} {}\n",
+                rival.id,
+                rival.gold,
+                rival.mana,
+                rival.personality,
+                rival.heart_at.0,
+                rival.heart_at.1,
+                rival.heart_hp,
+                rival.heart_max,
+                rival.name
             ));
         }
         for hero in &self.heroes {
@@ -6556,6 +6946,7 @@ impl World {
                 | "freedkii-save 27"
                 | "freedkii-save 28"
                 | "freedkii-save 29"
+                | "freedkii-save 30"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -6644,6 +7035,7 @@ impl World {
         let (mut map_w, mut map_h) = (MAP_WIDTH, MAP_HEIGHT);
         let mut creatures = Vec::new();
         let mut heroes = Vec::new();
+        let mut rivals: Vec<RivalKeeper> = Vec::new();
         let mut traps = Vec::new();
         let mut doors = Vec::new();
         let mut prisoners = Vec::new();
@@ -7034,9 +7426,15 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    // Appended in v30; older creatures are the human's.
+                    let owner = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     creatures.push(Creature {
                         id,
                         kind,
+                        owner,
                         at,
                         hp,
                         xp,
@@ -7054,6 +7452,29 @@ impl World {
                         sacrificing,
                         frozen,
                         curves: LevelCurves::default(),
+                    });
+                }
+                "rival" => {
+                    let id = take_num(&mut parts, key)? as u8;
+                    let gold = take_num(&mut parts, key)?;
+                    let mana = take_num(&mut parts, key)?;
+                    let personality = take_num(&mut parts, key)? as u8;
+                    let heart_at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                    let heart_hp = take_num(&mut parts, key)? as i32;
+                    let heart_max = take_num(&mut parts, key)? as i32;
+                    let name = parts.collect::<Vec<_>>().join(" ");
+                    rivals.push(RivalKeeper {
+                        id,
+                        name,
+                        personality,
+                        gold,
+                        mana,
+                        heart_at,
+                        heart_hp,
+                        heart_max,
                     });
                 }
                 "hero" => {
@@ -7300,6 +7721,7 @@ impl World {
             grid,
             creatures,
             heroes,
+            rivals,
             traps,
             doors,
             gold_piles,
@@ -7435,12 +7857,23 @@ fn intruder_at(
             return Some(hero.at);
         }
     }
-    if owner != keeper {
-        if let Some(creature) = creatures.iter().find(|creature| creature.at == at) {
-            return Some(creature.at);
-        }
+    if let Some(creature) = creatures
+        .iter()
+        .find(|creature| creature.at == at && creature_side(creature, keeper) != owner)
+    {
+        return Some(creature.at);
     }
     None
+}
+
+/// The Keeper a creature fights for. Zero is the human Keeper, which is how
+/// saves written before rival Keepers existed read.
+fn creature_side(creature: &Creature, keeper: u8) -> u8 {
+    if creature.owner == 0 {
+        keeper
+    } else {
+        creature.owner
+    }
 }
 
 /// Queue every trap of `owner` on a tile next to `index`, returning how many.
@@ -7483,15 +7916,13 @@ fn fire_sentry(
     } else {
         None
     };
-    let creature_target = if owner != keeper {
-        creatures
-            .iter()
-            .filter(|creature| distance(creature.at) <= SENTRY_RANGE)
-            .min_by_key(|creature| distance(creature.at))
-            .map(|creature| creature.at)
-    } else {
-        None
-    };
+    let creature_target = creatures
+        .iter()
+        .filter(|creature| {
+            creature_side(creature, keeper) != owner && distance(creature.at) <= SENTRY_RANGE
+        })
+        .min_by_key(|creature| distance(creature.at))
+        .map(|creature| creature.at);
     if hero_target.is_none() && creature_target.is_none() {
         return false;
     }
@@ -7614,6 +8045,48 @@ fn fire_trap_effect(
         TrapKind::Sentry | TrapKind::Trigger | TrapKind::GuardPost => return false,
     }
     true
+}
+
+/// The nearest claimed portal of `owner`, so a rival's portal never feeds the
+/// player's arrivals.
+fn nearest_owned_portal(grid: &Grid, from: (i32, i32), owner: u8) -> Option<(i32, i32)> {
+    let mut best: Option<(i32, (i32, i32))> = None;
+    for y in 0..grid.height() {
+        for x in 0..grid.width() {
+            if grid.get(x, y) != Some(Tile::ClaimedPortal) {
+                continue;
+            }
+            // A portal with no owner belongs to the human Keeper, the way
+            // generated maps and saves before ownership read.
+            let portal_owner = grid.owner(x, y);
+            if portal_owner != 0 && portal_owner != owner {
+                continue;
+            }
+            let distance = (x - from.0).abs() + (y - from.1).abs();
+            if best.map(|(nearest, _)| distance < nearest).unwrap_or(true) {
+                best = Some((distance, (x, y)));
+            }
+        }
+    }
+    best.map(|(_, at)| at)
+}
+
+/// The rival whose dungeon-heart tile stands on or next to `at`.
+fn rival_heart_under(grid: &Grid, rivals: &[RivalKeeper], at: (i32, i32)) -> Option<usize> {
+    for (index, rival) in rivals.iter().enumerate() {
+        if !rival.alive() {
+            continue;
+        }
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let (x, y) = (at.0 + dx, at.1 + dy);
+                if grid.get(x, y) == Some(Tile::Heart) && grid.owner(x, y) == rival.id {
+                    return Some(index);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn nearest_hero(heroes: &[Hero], from: (i32, i32)) -> Option<usize> {
@@ -9301,7 +9774,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 29", "freedkii-save 17", 1);
+            .replacen("freedkii-save 30", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -9792,6 +10265,149 @@ mod tests {
             .creatures
             .iter()
             .any(|creature| manhattan(creature.at, portal) <= 2));
+    }
+
+    /// A rival Keeper's authored army is hostile, guards its own heart and
+    /// falls with it.
+    #[test]
+    fn a_rival_keeper_holds_its_own_heart() {
+        let mut grid = Grid::filled(11, 7, Tile::Floor);
+        grid.set(1, 3, Tile::Heart);
+        grid.set_owner(1, 3, 3);
+        grid.set(9, 3, Tile::Heart);
+        grid.set_owner(9, 3, 4);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Gormagon".to_string(),
+                personality: 5,
+                gold: 2_000,
+                mana: 100,
+                heart_at: (9, 3),
+                creatures: vec![PlacedCreature {
+                    kind: CreatureKind::Goblin,
+                    level: 1,
+                    at: (7, 3),
+                    health_percent: 100,
+                }],
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        assert_eq!(world.rivals.len(), 1);
+        assert_eq!(world.rivals[0].name, "Gormagon");
+        assert!(world
+            .creatures
+            .iter()
+            .any(|creature| creature.owner == 4));
+
+        // An imp standing beside the rival's heart strikes it, and the
+        // rival's goblin answers the intruder in the same tick.
+        let imp = world.spawn_creature(CreatureKind::Imp, (8, 3));
+        let full = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == imp)
+            .expect("the imp")
+            .hp;
+        let before = world.rivals[0].heart_hp;
+        world.step();
+        assert!(
+            world.rivals[0].heart_hp < before,
+            "the heart takes the blow"
+        );
+        let after = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == imp)
+            .expect("the imp")
+            .hp;
+        assert!(after < full, "the guard fights the intruder");
+    }
+
+    #[test]
+    fn razing_the_last_rival_heart_wins_the_realm() {
+        let mut grid = Grid::filled(9, 7, Tile::Floor);
+        grid.set(1, 3, Tile::Heart);
+        grid.set_owner(1, 3, 3);
+        grid.set(7, 3, Tile::Heart);
+        grid.set_owner(7, 3, 4);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Belial".to_string(),
+                personality: 4,
+                gold: 0,
+                mana: 0,
+                heart_at: (7, 3),
+                creatures: vec![PlacedCreature {
+                    kind: CreatureKind::Goblin,
+                    level: 1,
+                    at: (5, 3),
+                    health_percent: 100,
+                }],
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        world.rivals[0].heart_hp = 1;
+        world.spawn_creature(CreatureKind::Imp, (6, 3));
+        world.step();
+        assert!(!world.rivals[0].alive(), "the heart is rubble");
+        assert_eq!(world.outcome, Some(Outcome::Victory));
+        assert!(
+            world.creatures.iter().all(|creature| creature.owner != 4),
+            "a fallen Keeper's army dies with its heart"
+        );
+    }
+
+    #[test]
+    fn a_rivals_rooms_do_not_pay_the_player() {
+        let grid = Grid::filled(5, 5, Tile::Floor);
+        let mut world = World::from_scenario(
+            0,
+            1,
+            Difficulty::Normal,
+            grid,
+            (2, 2),
+            (0, 0),
+            Scenario::default(),
+        );
+        world.grid.set(1, 1, Tile::Treasury);
+        world.grid.set_owner(1, 1, 4);
+        assert_eq!(world.room_count(RoomKind::Treasury), 0);
+        world.grid.set_owner(1, 1, 0);
+        assert_eq!(world.room_count(RoomKind::Treasury), 1);
+    }
+
+    #[test]
+    fn saves_keep_rival_keepers_and_creature_owners() {
+        let mut world = open_world();
+        world.rivals.push(RivalKeeper {
+            id: 5,
+            name: "Morgana".to_string(),
+            personality: 4,
+            gold: 15_000,
+            mana: 100,
+            heart_at: (20, 12),
+            heart_hp: 400,
+            heart_max: 900,
+        });
+        world.creatures[0].owner = 5;
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.rivals.len(), 1);
+        assert_eq!(loaded.rivals[0].name, "Morgana");
+        assert_eq!(loaded.rivals[0].heart_hp, 400);
+        assert_eq!(loaded.creatures[0].owner, 5);
+        assert_eq!(loaded.state_hash(), world.state_hash());
     }
 
     #[test]

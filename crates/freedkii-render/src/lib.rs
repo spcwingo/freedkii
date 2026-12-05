@@ -173,7 +173,18 @@ pub fn render(world: &World) -> Framebuffer {
         } else {
             4
         };
-        let colour = creature_colour(creature.kind);
+        // A rival Keeper's creature is tinted towards red, so the two armies
+        // read apart at a glance.
+        let mut colour = creature_colour(creature.kind);
+        let rival = creature.is_rival(world.keeper_id());
+        if rival {
+            colour = [
+                ((colour[0] as u16 + 200) / 2) as u8,
+                ((colour[1] as u16 + 20) / 3) as u8,
+                ((colour[2] as u16 + 20) / 3) as u8,
+                255,
+            ];
+        }
         frame.diamond(
             creature.at.0 * CELL as i32 + 8,
             creature.at.1 * CELL as i32 + 8,
@@ -184,7 +195,11 @@ pub fn render(world: &World) -> Framebuffer {
             creature.at.0 * CELL as i32 + 8,
             creature.at.1 * CELL as i32 + 8,
             radius + 1,
-            [20, 20, 24, 255],
+            if rival {
+                [230, 70, 60, 255]
+            } else {
+                [20, 20, 24, 255]
+            },
         );
         hp_bar(
             &mut frame,

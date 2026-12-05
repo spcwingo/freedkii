@@ -307,9 +307,14 @@ with the army, gold and mana its author wrote into the file: level 1 opens with
 its four imps, an empty treasury and 100 mana, level 2 with 16000 gold, and
 level 12 with 2000. Placed Keeper creatures keep their authored tile and
 experience level, good creatures and hero parties become the heroes, and the
-named princes and kings are counted as bosses. Records owned by computer
-keepers are parsed and listed but not spawned, because FreeDKII has no enemy
-keeper AI yet. The `Variables` layer is now read (global table merged under the
+named princes and kings are counted as bosses. Every computer Keeper a map
+names (player id 4 and up) is staged as its own faction: the 5x5 heart block
+the map paints in its colour becomes its heart, its authored Keeper creatures
+become its army, and it defends its ground — its creatures answer intruders
+within sight, fight the player's army and try to break the player's heart.
+Rival economy (mining, building, recruiting) is not modelled yet, so a rival
+never rebuilds; a fallen heart takes its army with it, and razing every rival
+heart wins the realm. The `Variables` layer is now read (global table merged under the
 level's own overrides), and it replaces FreeDKII's guesses for the 200000-point
 mana bar and the payday period: the shipped ten minutes, or level 1's twenty.
 It also supplies the shipped free-imp rule: while a dungeon holds fewer imps
@@ -425,7 +430,8 @@ approximate.
 | Audio | working — the shipped `.sdt` waves and `.tgq` film soundtracks decoded with FFmpeg, synthesised cues as fallback |
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |
 | `.kmf` meshes | **working** — the WAD compressor is reversed and all 1,950 meshes decompress and parse byte-exactly (1,102 animated, 840 static, 8 groups); the GUI draws every creature and hero from its shipped animation, blending between the recorded keyframes, as a posed flat-shaded model |
-| Original tile art, camera/effect trigger actions, enemy keeper AI | **not started** |
+| Original tile art, camera/effect trigger actions | **not started** |
+| Rival Keepers | **working** — a map's named computer Keepers field their authored armies and guard their own hearts; their economy (mining, building, recruiting) is not modelled |
 
 ## Build
 

@@ -74,9 +74,9 @@ pub use variables::{VariablesError, VariablesFile};
 
 use freedkii_core::{
     Crate, CrateKind, CreatureKind, Difficulty, DoorKind, GoldPile, Grid, PlacedCreature,
-    PlacedDoor, PlacedHero, PlacedTrap, ResearchStep as WorldResearchStep, ResearchTarget,
-    RoomKind, SacrificeItem, SacrificeRecipe, Scenario, Spell, Tile, TrapKind, World, MANA_MAX,
-    PAYDAY_INTERVAL, TICKS_PER_SECOND,
+    PlacedDoor, PlacedHero, PlacedKeeper, PlacedTrap, ResearchStep as WorldResearchStep,
+    ResearchTarget, RoomKind, SacrificeItem, SacrificeRecipe, Scenario, Spell, Tile, TrapKind, World,
+    MANA_MAX, PAYDAY_INTERVAL, TICKS_PER_SECOND,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -614,6 +614,32 @@ fn trap_kind(index: u8) -> Option<TrapKind> {
         .find(|kind| kind.kwd_index() == index)
 }
 
+/// The centre of the dungeon-heart block a map paints for `player`, if it
+/// paints one.
+///
+/// A dungeon heart is a 5x5 block of `Dungeon Heart` terrain owned by its
+/// Keeper. The player's heart is found by [`LevelMap::heart`], which picks the
+/// fullest block; a rival Keeper's is found the same way, filtered to its own
+/// ownership byte. The centroid of its heart tiles is the chamber's centre.
+fn heart_for(grid: &Grid, player: u8) -> Option<(i32, i32)> {
+    let mut sum = (0i64, 0i64);
+    let mut count = 0i64;
+    for y in 0..grid.height() {
+        for x in 0..grid.width() {
+            if grid.get(x, y) == Some(Tile::Heart) && grid.owner(x, y) == player {
+                sum.0 += x as i64;
+                sum.1 += y as i64;
+                count += 1;
+            }
+        }
+    }
+    if count == 0 {
+        None
+    } else {
+        Some(((sum.0 / count) as i32, (sum.1 / count) as i32))
+    }
+}
+
 /// The player a `.kld` tile records as its owner, or 0 when it records none.
 ///
 /// Byte 1 of a tile is its owner, a `Players.kld` id: 1 is the Good Player,
@@ -704,8 +730,8 @@ impl LoadedLevel {
     /// The human Keeper in the campaign is the player named `Player` (id 3).
     /// Every Keeper creature that player owns is placed at its authored tile
     /// and level; every good creature becomes a hero, with the named princes
-    /// and kings marked as bosses. Records owned by computer keepers are
-    /// skipped because FreeDKII has no enemy keeper AI yet.
+    /// and kings marked as bosses. The computer Keepers a level names are
+    /// staged with their own hearts and armies (see [`Scenario::rivals`]).
     pub fn scenario(&self) -> Scenario {
         let human = self.players.as_ref().and_then(PlayersFile::human);
         let player_id = human.map(|player| player.id).unwrap_or(3);
@@ -715,6 +741,42 @@ impl LoadedLevel {
             // Zero is the authored value on most levels and means an empty
             // mana bar, not "use the difficulty default".
             scenario.starting_mana = Some(player.starting_mana.min(freedkii_core::MANA_MAX));
+        }
+        // A rival Keeper is its own faction: its heart is the 5x5 heart block
+        // the map paints in its owner's colour, and its army is every Keeper
+        // creature `Things.kld` gives that player. Nine campaign maps ship
+        // one or more.
+        if let Some(players) = &self.players {
+            let grid = self.map.to_grid();
+            for player in players.keepers() {
+                let id = player.id.max(0) as u8;
+                let Some(heart_at) = heart_for(&grid, id) else {
+                    continue;
+                };
+                let mut keeper = PlacedKeeper {
+                    id,
+                    name: player.name.clone(),
+                    personality: player.ai_type,
+                    gold: player.starting_gold,
+                    mana: player.starting_mana,
+                    heart_at,
+                    creatures: Vec::new(),
+                };
+                if let Some(things) = &self.things {
+                    for creature in things.creatures_of(player.id) {
+                        let Some(kind) = keeper_creature(creature.creature_id) else {
+                            continue;
+                        };
+                        keeper.creatures.push(PlacedCreature {
+                            kind,
+                            level: creature.level.max(1) as u32,
+                            at: creature.at,
+                            health_percent: creature.health.clamp(1, 100) as u32,
+                        });
+                    }
+                }
+                scenario.rivals.push(keeper);
+            }
         }
         if let Some(things) = &self.things {
             for creature in things.creatures_of(player_id) {

@@ -781,8 +781,26 @@ values; the earlier offset read 3000 and stray AI words.
 Campaign players are 1 *Good Player*, 2 *Neutral Player*, 3 the human (named
 `Player` on most maps and `Keeper 1` on levels 6b, 16 and 20), and 4+ the named
 computer keepers. `freedkii-level` selects the human by name, then id 3, then
-the first non-AI player. Keeper creatures owned by other players are parsed but
-not spawned, because FreeDKII has no enemy keeper AI.
+the first non-AI player; every player with id 4 or greater is a rival Keeper.
+The AI flag is not what makes a rival: level 8 names `Keeper 2` without setting
+it.
+
+A rival is staged from the files the map already carries. Its dungeon heart is
+the centroid of the 5x5 `Dungeon Heart` block the map paints in that player's
+ownership byte, and its army is every Keeper creature `Things.kld` gives the
+player, at the authored tile and experience level. Fourteen campaign factions
+are staged this way — level 10 is Asmodeus with ten creatures, level 13
+Malleus with 43, level 18 Nemesis, Fabian and Faust.
+
+The rival AI is FreeDKII's own, not the shipped policy bytes: a rival's
+creatures engage the nearest hero or human-Keeper creature within twelve
+tiles, always answer an intruder standing on the rival's own ground, and
+strike the human's heart when they reach it. Rival mining, building,
+recruiting, spells and research are not modelled, so a rival never grows back.
+A fallen heart kills its remaining army, and razing every rival heart wins the
+realm. Creature ownership is `owner == 0` for the human Keeper and the rival's
+player id otherwise; save format 30 writes that byte and one `rival` line per
+faction.
 
 ## Recovered: sound banks, room and spell costs
 
@@ -1930,9 +1948,11 @@ table.
   training and research jobs, can be possessed and moved directly, slapped, picked up
   and dropped with the original's drop-stun; portals attract them from built
   rooms, every payday charges the shipped wages, unpaid morale drives creatures
-  away, and each realm ends when its guardian's Portal Gem is claimed. Full job
-  priorities, the complete 20-realm map set and real combat pacing are still
-  open.
+  away, and each realm ends when its guardian's Portal Gem is claimed. The
+  computer Keepers a map names now field their authored armies as rival
+  factions that defend their hearts, though their economy and the shipped AI
+  policy bytes are not modelled. Full job priorities, the complete 20-realm
+  map set and real combat pacing are still open.
 - **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game
   cues play the shipped MPEG waves through FFmpeg. The `.tgq` films in
   `Data/Movies` now play too: FFmpeg's `ea` demuxer and `tqi` decoder stream
