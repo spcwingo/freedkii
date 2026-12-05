@@ -18,7 +18,7 @@ pub mod sdt;
 pub use sdt::{SdtBank, SdtEntry, SdtError};
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::OnceLock;
 
 /// Sample rate of every generated cue.
@@ -458,6 +458,43 @@ fn play_synth(cue: Cue) -> bool {
 }
 
 fn play_file(path: &Path) -> bool {
+    spawn_player(path).is_some()
+}
+
+/// Start playing a WAV file in the first installed system player.
+///
+/// The returned handle stops the player when it is dropped, which is how a
+/// skipped cutscene is silenced. Cues and speech are left to play out, since
+/// they are short and have nobody to stop them.
+///
+/// Returns `None` when no player is installed; audio is never required.
+pub fn play_wave(path: &Path) -> Option<Playback> {
+    spawn_player(path).map(|child| Playback { child: Some(child) })
+}
+
+/// A wave playing in an external player, stopped when dropped.
+#[derive(Debug)]
+pub struct Playback {
+    child: Option<Child>,
+}
+
+impl Playback {
+    /// Stop the player now.
+    pub fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn spawn_player(path: &Path) -> Option<Child> {
     for player in ["paplay", "aplay", "afplay", "play"] {
         let spawned = Command::new(player)
             .arg(path)
@@ -465,11 +502,11 @@ fn play_file(path: &Path) -> bool {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn();
-        if spawned.is_ok() {
-            return true;
+        if let Ok(child) = spawned {
+            return Some(child);
         }
     }
-    false
+    None
 }
 
 #[cfg(test)]

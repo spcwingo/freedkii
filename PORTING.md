@@ -1938,9 +1938,11 @@ table.
   `Data/Movies` now play too: FFmpeg's `ea` demuxer and `tqi` decoder stream
   the 320x480 frames as raw RGBA, paced against the clock, so a new campaign
   opens with the Bullfrog intro and every realm with its `CutSceneLevelN.tgq`
-  (both skippable, `--no-movies` disables them). The `.tgq` sound track is not
-  played, campaign music and editor compatibility are still open, as is
-  reading the original's saves.
+  (both skippable, `--no-movies` disables them). Each film's `adpcm_ea`
+  soundtrack is decoded once with `-vn -f wav` and played through the same
+  system player as the cues, so the films are no longer silent; the player is
+  owned by the film, and a skip or mute stops it. Campaign music and editor
+  compatibility are still open, as is reading the original's saves.
 
 A full behaviour-identical clone is a multi-year project of the scale of
 KeeperFX. M0, M0.5 and part of M3 give a verified data foundation and a playable

@@ -1727,7 +1727,7 @@ impl Game {
             let Some(path) = self.cutscene_queue.pop_front() else {
                 return;
             };
-            self.cutscene = Movie::open(&path);
+            self.cutscene = Movie::open(&path, self.sound);
         }
     }
 
@@ -2452,9 +2452,15 @@ impl Game {
         self.speed_index = (self.speed_index + 1) % 3;
     }
 
-    /// Toggle event sound.
+    /// Toggle event sound. Muting also silences the film on screen, while the
+    /// frames keep coming.
     pub fn toggle_sound(&mut self) {
         self.sound = !self.sound;
+        if !self.sound {
+            if let Some(movie) = self.cutscene.as_mut() {
+                movie.mute();
+            }
+        }
     }
 
     /// Take direct control of the creature under the cursor, or release it.

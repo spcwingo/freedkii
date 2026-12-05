@@ -68,7 +68,9 @@ cycles 1x, 2x and 4x speed.
 With FFmpeg installed, a new campaign opens with the shipped Bullfrog film and
 every realm with its own `CutSceneLevelN.tgq`, decoded from `Data/Movies` and
 skippable with any key; the outro plays when all twenty Portal Gems are won.
-The films' sound track is not played yet. `--no-movies` turns them off.
+Each film's EA ADPCM soundtrack is played through the same system player as
+the game's sounds; `M` silences it, `--mute` starts muted, and a skipped film
+stops its sound with it. `--no-movies` turns the films off.
 
 ```sh
 freedkii gui --level 4 --difficulty hard --seed 12
@@ -420,7 +422,7 @@ approximate.
 | Install high-score table | **working** — `Data/Settings/HiScores.dat` is read and rewritten in the original ten 76-byte rows (score, UTF-16 name, map code), and a won realm is offered to it |
 | Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, the shipped level picture and DK2 logo on each briefing, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
-| Audio | working — the shipped `.sdt` waves decoded with FFmpeg, synthesised cues as fallback |
+| Audio | working — the shipped `.sdt` waves and `.tgq` film soundtracks decoded with FFmpeg, synthesised cues as fallback |
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |
 | `.kmf` meshes | **working** — the WAD compressor is reversed and all 1,950 meshes decompress and parse byte-exactly (1,102 animated, 840 static, 8 groups); the GUI draws every creature and hero from its shipped animation, blending between the recorded keyframes, as a posed flat-shaded model |
 | Original tile art, camera/effect trigger actions, enemy keeper AI | **not started** |

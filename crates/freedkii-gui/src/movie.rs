@@ -7,13 +7,18 @@
 //! FFmpeg's standard output and paced against the wall clock, so playback
 //! needs no container parsing and no frame cache.
 //!
-//! The shipped sound track is not played: the films are silent in this front
-//! end until the audio path is wired to the same player.
+//! The films carry an EA ADPCM sound track, which is decoded once to a
+//! temporary WAV and handed to the same system player as the game's cues. The
+//! player is owned by the film: skipping the film, muting the game or reaching
+//! its end stops the sound with it. The track is optional — a film without one
+//! still plays silently rather than failing.
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::Instant;
+
+use freedkii_audio::Playback;
 
 /// One cutscene being played.
 pub struct Movie {
@@ -24,19 +29,29 @@ pub struct Movie {
     /// The frame on screen, row-major RGBA.
     pub pixels: Vec<u8>,
     /// Frames per second the file is played at.
-    pub fps: f64,
+    pub     fps: f64,
     child: Child,
     stdout: ChildStdout,
     played: u64,
     start: Instant,
     finished: bool,
+    /// The soundtrack, while it is playing.
+    audio: Option<Playback>,
+    /// The extracted wave, removed when the film is dropped.
+    audio_path: Option<PathBuf>,
 }
 
 impl Movie {
-    /// Start decoding `path`. `None` when FFmpeg or FFprobe is missing, the
-    /// file is unreadable, or the stream is not a video.
-    pub fn open(path: &Path) -> Option<Movie> {
+    /// Start decoding `path`, with its soundtrack when `sound` is set. `None`
+    /// when FFmpeg or FFprobe is missing, the file is unreadable, or the
+    /// stream is not a video.
+    pub fn open(path: &Path, sound: bool) -> Option<Movie> {
         let (width, height, fps) = probe(path)?;
+        let (audio, audio_path) = if sound {
+            start_audio(path)
+        } else {
+            (None, None)
+        };
         let mut child = Command::new("ffmpeg")
             .args(["-loglevel", "error", "-i"])
             .arg(path)
@@ -57,7 +72,14 @@ impl Movie {
             played: 0,
             start: Instant::now(),
             finished: false,
+            audio,
+            audio_path,
         })
+    }
+
+    /// Silence the soundtrack; the frames keep playing.
+    pub fn mute(&mut self) {
+        self.audio = None;
     }
 
     /// Decode up to the frame for `now`. Returns `false` once the film ends.
@@ -94,7 +116,59 @@ impl Drop for Movie {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        self.audio = None;
+        if let Some(wav) = self.audio_path.take() {
+            let _ = std::fs::remove_file(wav);
+        }
     }
+}
+
+/// Extract the film's sound track to a temporary WAV and start it.
+///
+/// The conversion takes about a tenth of a second for a whole film, so it is
+/// done before the first frame is paced. FFmpeg reports sample-count errors at
+/// the end of some shipped tracks yet still writes the complete wave, so the
+/// file itself is the test, not the exit status.
+fn start_audio(path: &Path) -> (Option<Playback>, Option<PathBuf>) {
+    let Some(wav) = extract_audio(path) else {
+        return (None, None);
+    };
+    match freedkii_audio::play_wave(&wav) {
+        Some(playback) => (Some(playback), Some(wav)),
+        None => {
+            let _ = std::fs::remove_file(&wav);
+            (None, None)
+        }
+    }
+}
+
+/// Decode the film's audio stream to a WAV, or `None` when it has none.
+fn extract_audio(path: &Path) -> Option<PathBuf> {
+    let dir = std::env::temp_dir().join("freedkii-movies");
+    std::fs::create_dir_all(&dir).ok()?;
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("movie");
+    let wav = dir.join(format!("{stem}-{}.wav", std::process::id()));
+    Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error", "-i"])
+        .arg(path)
+        .args(["-vn", "-f", "wav"])
+        .arg(&wav)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()?;
+    let wrote = std::fs::metadata(&wav)
+        .map(|meta| meta.len() > 44)
+        .unwrap_or(false);
+    if !wrote {
+        let _ = std::fs::remove_file(&wav);
+        return None;
+    }
+    Some(wav)
 }
 
 /// Frame size and rate, read from the film's video stream.
@@ -157,7 +231,7 @@ mod tests {
             eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
             return;
         };
-        let Some(mut movie) = Movie::open(&path) else {
+        let Some(mut movie) = Movie::open(&path, false) else {
             eprintln!("skipped: ffmpeg/ffprobe are not installed");
             return;
         };
@@ -165,5 +239,32 @@ mod tests {
         assert!(movie.advance(Instant::now() + Duration::from_millis(200)));
         let distinct = movie.pixels.chunks(4).filter(|p| p[0] > 8).count();
         assert!(distinct > 100, "the first frames are blank");
+    }
+
+    /// The shipped track decodes to a wave with real samples, without playing
+    /// it.
+    #[test]
+    fn the_cutscene_soundtrack_is_extracted() {
+        let Some(path) = crate::find_data("Movies/CutSceneLevel1.tgq") else {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        };
+        let Some(wav) = extract_audio(&path) else {
+            eprintln!("skipped: ffmpeg is not installed");
+            return;
+        };
+        let bytes = std::fs::read(&wav).expect("wave");
+        let _ = std::fs::remove_file(&wav);
+        assert_eq!(&bytes[..4], b"RIFF");
+        assert!(
+            bytes.len() > 44 + 22_050,
+            "less than a second of sound was extracted"
+        );
+        let peak = bytes[44..]
+            .chunks_exact(2)
+            .map(|pair| i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs())
+            .max()
+            .unwrap_or(0);
+        assert!(peak > 1_000, "the extracted soundtrack is silent");
     }
 }
