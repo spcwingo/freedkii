@@ -559,3 +559,39 @@ fn the_training_rate_is_the_guide_train_column_times_ten() {
         "the stored training rates the 44 rows use"
     );
 }
+
+#[test]
+fn the_core_pays_each_keeper_creature_its_own_training_rate() {
+    let Some(bytes) = creature_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+    let kinds = [
+        (CreatureKind::Imp, "Imp"),
+        (CreatureKind::Goblin, "Goblin"),
+        (CreatureKind::Skeleton, "Skeleton"),
+        (CreatureKind::Warlock, "Warlock"),
+        (CreatureKind::DarkElf, "Dark Elf"),
+        (CreatureKind::Mistress, "Mistress"),
+        (CreatureKind::Troll, "Troll"),
+        (CreatureKind::Salamander, "Salamander"),
+        (CreatureKind::Vampire, "Vampire"),
+        (CreatureKind::BileDemon, "Bile Demon"),
+        (CreatureKind::BlackKnight, "Black Knight"),
+        (CreatureKind::DarkAngel, "Dark Angel"),
+        (CreatureKind::Horny, "Horny"),
+    ];
+    for (kind, name) in kinds {
+        let index = (0..table.count() as usize)
+            .find(|&index| table.name(index).unwrap().trim() == name)
+            .unwrap_or_else(|| panic!("{name} is a shipped row"));
+        let stored = word(table.record(index).unwrap(), 0x0F06);
+        assert!(stored > 0, "{name} has a training rate");
+        assert_eq!(
+            kind.training_rate(),
+            (stored / 4).max(1) as u32,
+            "{name}: +0xF06 {stored} over the level cadence"
+        );
+    }
+}

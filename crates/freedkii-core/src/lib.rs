@@ -142,7 +142,9 @@ pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
 /// them the pacer, and the `+8` field is on an object whose two readers never
 /// touch it. The port
 /// keeps this one grant on its own tick. No shipped `Variables.kld`
-/// overrides record 179, so 8 is the value the retail levels run with.
+/// overrides record 179, so 8 is the value the retail levels run with; it is
+/// the digging award, while a training room pays each creature its own
+/// [`CreatureKind::training_rate`].
 pub const XP_PER_TRAINING_TICK: u32 = 8;
 /// Base experience needed per level.
 ///
@@ -1110,6 +1112,34 @@ impl CreatureKind {
             | CreatureKind::Vampire
             | CreatureKind::DarkAngel => 1,
             _ => 0,
+        }
+    }
+
+    /// Experience a training room pays this kind on each update.
+    ///
+    /// The training tick `0x475f90` reads definition `+0x6b9`, which the
+    /// settings copier fills with the `Creatures.kwd` word at `+0xF06`
+    /// divided by the level cadence (4 in every shipped level), a nonzero
+    /// value floored at one. The tick then scales it by level row 16, which
+    /// is 100 % at every level, so the row's quarter is the award: Imp 7,
+    /// Goblin 10, Skeleton 10, Warlock 7, Dark Elf 7, Mistress 5, Troll 7,
+    /// Salamander 10, Vampire 7, Bile Demon 5, Black Knight 5, Dark Angel 5
+    /// and Horny 3.
+    pub fn training_rate(self) -> u32 {
+        match self {
+            CreatureKind::Imp => 7,
+            CreatureKind::Goblin => 10,
+            CreatureKind::Skeleton => 10,
+            CreatureKind::Warlock => 7,
+            CreatureKind::DarkElf => 7,
+            CreatureKind::Mistress => 5,
+            CreatureKind::Troll => 7,
+            CreatureKind::Salamander => 10,
+            CreatureKind::Vampire => 7,
+            CreatureKind::BileDemon => 5,
+            CreatureKind::BlackKnight => 5,
+            CreatureKind::DarkAngel => 5,
+            CreatureKind::Horny => 3,
         }
     }
 
@@ -5991,7 +6021,7 @@ impl World {
                     let capped = grid.get(creature.at.0, creature.at.1) == Some(Tile::TrainingRoom)
                         && creature.level() >= training_max_level;
                     if !capped {
-                        creature.add_xp(XP_PER_TRAINING_TICK);
+                        creature.add_xp(creature.kind.training_rate());
                     }
                 } else {
                     step_creature(creature, &mut grid, &mut doors, keeper, target);
@@ -8776,8 +8806,9 @@ mod tests {
             }
         }
         assert!(!gained.is_empty(), "the creature trains in the room");
+        assert_eq!(CreatureKind::Troll.training_rate(), 7, "0xF06 is 30, over 4");
         assert!(
-            gained.iter().all(|delta| *delta == XP_PER_TRAINING_TICK),
+            gained.iter().all(|delta| *delta == CreatureKind::Troll.training_rate()),
             "an untimed action is paid on every update: {gained:?}"
         );
     }

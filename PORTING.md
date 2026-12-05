@@ -397,8 +397,10 @@ pays `0x4b9080` on every call with no gate at all. Read as a literal
 per-second figure the training column would need a call period far slower than
 the research column implies, so both keep their observed shapes; item 9 traces
 the training handler to a once-per-update call, but the update period itself
-stays open. The port pays its shipped 8 per training tick
-(variable 179) and records this per-creature rate rather than guessing it.
+stays open. The port pays each creature this quarter of its row word on every
+training update (`CreatureKind::training_rate`), and keeps the shipped 8
+(variable 179) for the separate digging award. A `.kwd` test pins all thirteen
+Keeper kinds to their `+0xF06` rows.
 
 The port's spell damage now comes from the shipped tables. `KeeperSpells.kwd`
 byte `+0xF0` names the shot each keeper spell casts (Thunderbolt 21, Tremor 24,
