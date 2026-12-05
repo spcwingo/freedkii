@@ -1319,8 +1319,33 @@ FreeDKII applies row 17 as well: a researcher's skill is multiplied by the
 level's percentage, so the four kinds that can study bank 125..700 % of one
 point a second from level 2 to 10.
 
-Rows 9 (`+0x171`) and 10 (`+0x183`) are also read with a level index at
-`0x4540fb` and `0x47678c`, but those sites have not been decompiled.
+Rows 9 (`+0x171`) and 10 (`+0x183`) are also read with a level index, at
+`0x4540fb` and `0x47678c`, and both take the same shape as the rows above:
+level 1 uses the definition field unchanged, and every other level uses
+`def × word[DAT_006cf048 + off + level*2] / 100`, the `0x51eb851f`/`sar 5`
+signed divide by 100.
+
+Row 9 scales the **byte** at `+0x66d` — the field action 29 `Make Hungry`
+writes — at `0x4540fb`, and the result is a threshold. The routine, entered at
+`0x454095` (`esi = ecx`, the creature at `this+0x8`), compares it with the
+counter at `this+0x4c`; once that counter has reached the threshold, and
+`[0x6dd620] + this+0x50` is still at or below what `0x50b3c0` returned for
+`this+0xc`, it stores that value in `this+0x50` and calls
+`0x471c10(this, 0x75, 0)`. `0x471c10` is the routine the level-up path also
+calls for its extra action.
+
+Row 10 scales the **word** at `+0x6a2` at `0x47678c`, in the routine entered at
+`0x476600` (`esi = ecx`, the creature at `[esi+0x8]` in `ebx`), and clamps the
+result to a signed 16-bit range — `0xffff8000` when it falls below, `0x7ffe`
+when it reaches the top — before adding it to the dword at `+0xff2` of the
+object reached through `creature+0x2a`, after passing it to `0x4b7c90`. When
+the creature's `+0x3e9` flag has bit 0x10 set, the result is uplifted first by
+`([0x6dd978] & 0xffff) + 100` percent.
+
+Neither definition field is named: no attribute-name list survives in the
+executable or in `Data/Text`, and the shipped `GlobalVariables.kwd` cells only
+carry the row percentages. FreeDKII therefore keeps its own hunger model and
+applies neither row.
 
 The row number is the **attribute id** of the definition-attribute setter
 (`FUN_0048c7e0`, table at `0x48c9e4`): row 1 is `+0x692` (health), row 2

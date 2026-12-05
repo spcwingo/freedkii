@@ -1577,10 +1577,13 @@ table.
    Four more rows are read the same way and scale other
    statistics: row 2 (fear, definition `+0x696`), row 3 (threat, `+0x698`), row
    4 (creature `+0x5c4`) and row 6 (`+0x69c`, used by a gold check at
-   `0x462b10`), with rows 9 and 10 read at `0x4540fb` and `0x47678c` but not yet
-   decompiled. The port does not model per-level fear/threat growth: its morale
-   and fear are simulation state, not definition statistics, so those rows stay
-   unapplied until the original's stat model is recovered.
+   `0x462b10`). Rows 9 and 10 are read at `0x4540fb` and `0x47678c`: row 9
+   scales the definition byte `+0x66d` into a hunger threshold, and row 10
+   scales the word `+0x6a2` into a value clamped to `i16` and accumulated at
+   `+0xff2`. Neither field is named, so the port keeps its own hunger model and
+   applies neither. The port does not model per-level fear/threat growth: its
+   morale and fear are simulation state, not definition statistics, so those
+   rows stay unapplied until the original's stat model is recovered.
 10. Which creature stat is which. The file's `stat` field is the grid row:
    1 health (`+0xe1`, `0x407bb5`), 5 damage (`+0x129`, `FUN_00483bc0`) and 13
    experience (`+0x1b9`, `FUN_004501b0`). The setter's base `0x6dd6a7 +
