@@ -1325,14 +1325,25 @@ level 1 uses the definition field unchanged, and every other level uses
 `def × word[DAT_006cf048 + off + level*2] / 100`, the `0x51eb851f`/`sar 5`
 signed divide by 100.
 
-Row 9 scales the **byte** at `+0x66d` — the field action 29 `Make Hungry`
-writes — at `0x4540fb`, and the result is a threshold. The routine, entered at
-`0x454095` (`esi = ecx`, the creature at `this+0x8`), compares it with the
-counter at `this+0x4c`; once that counter has reached the threshold, and
-`[0x6dd620] + this+0x50` is still at or below what `0x50b3c0` returned for
-`this+0xc`, it stores that value in `this+0x50` and calls
-`0x471c10(this, 0x75, 0)`. `0x471c10` is the routine the level-up path also
-calls for its extra action.
+Row 9 scales the **byte** at `+0x66d` — the creature's hunger step — at
+`0x4540fb`. The byte comes straight from shipped data: the row filler reads
+`Creatures.kwd` `+0xF4E` at `0x55f358` and stores it in settings `+0x133e`
+(`0x55f364`), and `0x48a465`..`0x48a46b` copies that to definition `+0x66d`
+when the settings flag at `+0x160` is set. The behaviour object's own dump
+names the counter it feeds: `+0x4c` is `HungerNeed`, `+0x48` `LastAteTime` and
+`+0x50` `LastAttemptedHunger` (`0x689b24`, `0x689b3c`, `0x689b04`, printed at
+`0x473f84`..`0x473fbc`). One hunger period adds one step to that counter
+(`0x472c05`..`0x472c0d`), the check at `0x45415a` compares the counter with the
+level-scaled step, and `FUN_00472a10` is just `HungerNeed += arg`
+(`0x472a10`..`0x472a19`), so action 29 `Make Hungry` adding the same step
+(`0x492097`) makes a fed creature hungry at once. The routine entered at
+`0x454095` (`esi = ecx`, the creature at `this+0x8`) is that check: once the
+counter has reached the step, and `[0x6dd620] + this+0x50` is still at or below
+what `0x50b3c0` returned for `this+0xc`, it stores that value in `this+0x50`
+and calls `0x471c10(this, 0x75, 0)`. `0x471c10` is the routine the level-up
+path also calls for its extra action. The shipped byte is 0 for the Imp, the
+undead and the Stone Knight, which switches the check off, and runs 1 to 5 for
+the rest, highest for the Bile Demon, the Giant and the Unique Bile Demon.
 
 Row 10 scales the **word** at `+0x6a2` at `0x47678c`, in the routine entered at
 `0x476600` (`esi = ecx`, the creature at `[esi+0x8]` in `ebx`), and clamps the
@@ -1409,10 +1420,12 @@ overrides either id, so the globals are what every level sees; the
 `freedkii-level` test `shipped_mana_variables_are_the_ones_the_tick_reads`
 pins both values and the absence of overrides.
 
-Row 9's `+0x66d` is still unnamed; row 10's field is now identified, but
-FreeDKII has no per-creature mana generation and no entity for the behaviour
-whose tick pays it, so the port applies neither row and keeps its own hunger
-model.
+Row 9's `+0x66d` is the shipped hunger step (`Creatures.kwd` `+0xF4E`): one
+hunger period adds it to `HungerNeed`, the counter must reach it before the
+creature wants food, and `Make Hungry` adds it. Row 10's field is identified
+too, but FreeDKII has neither a per-creature hunger counter nor per-creature
+mana generation and no entity for the behaviour whose tick pays them, so the
+port applies neither row and keeps its own hunger model.
 
 The row number is the **attribute id** of the definition-attribute setter
 (`FUN_0048c7e0`, table at `0x48c9e4`): row 1 is `+0x692` (health), row 2
@@ -1794,9 +1807,10 @@ are 200 for most creatures, 500/5000 for the Dark Angel and 0 for the undead.
 Ids `0x15`, `0x16` and `0x17` divide the value by `game+0x40` (the level
 cadence, 4 in every shipped level) before storing, so they are
 per-tick rates rather than totals. `0x11` lands on `+0x6bb`, the research
-skill proven above, and `9` lands on `+0x66d`, the definition byte that
-`Make Hungry` (action 29) scales, so the list is the same field family the
-rest of the executable reads rather than a setter-only enum.
+skill proven above, and `9` lands on `+0x66d`, the hunger step that both
+`Make Hungry` (action 29) and the hunger tick scale, and that the row filler
+`0x55f358` takes from `Creatures.kwd` `+0xF4E`, so the list is the same field
+family the rest of the executable reads rather than a setter-only enum.
 
 The two definition copiers pin five of those ids to shipped
 `Creatures.kwd` fields:

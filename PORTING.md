@@ -1046,8 +1046,10 @@ Objective` fills the first free of six slots with the level's current thing at
 `Level + 4` and a type byte; 43 `Zoom To` posts the camera tile through
 `FUN_00503000`; and 50 `Set Slaps Limit` is one call through the level's
 vtable at `+0x36c`. The same top layer also has 29 `Make Hungry` (scales
-`definition+0x66d` by the player's percentage and calls `FUN_00472a10`) and 36
-`Set Fight Flag` (`FUN_00486040`), which the core does not perform either.
+`definition+0x66d` — the creature's hunger step, shipped as `Creatures.kwd`
+`+0xF4E` — by the player's percentage and adds it to the target's `HungerNeed`
+through `FUN_00472a10`) and 36 `Set Fight Flag` (`FUN_00486040`), which the
+core does not perform either.
 
 `Create Creature` (action 1) is the one creator that names a place, and the
 core had it wrong. `FUN_0050c980` case 1 reads the record as
@@ -1602,11 +1604,14 @@ table.
    statistics: row 2 (fear, definition `+0x696`), row 3 (threat, `+0x698`), row
    4 (creature `+0x5c4`) and row 6 (`+0x69c`, used by a gold check at
    `0x462b10`). Rows 9 and 10 are read at `0x4540fb` and `0x47678c`: row 9
-   scales the definition byte `+0x66d` into a hunger threshold, and row 10
-   scales the word `+0x6a2` into the mana its owner gains (`+0x6a2` is
-   `Creatures.kwd` `+0x0F18`, 250 in every shipped row). Row 9's field is still
-   unnamed, and the port has no per-creature mana generation, so it keeps its
-   own hunger model and applies neither. The port does not model per-level fear/threat growth: its
+   scales the definition byte `+0x66d`, the creature's hunger step, into the
+   `HungerNeed` at which it wants food (`+0x66d` is `Creatures.kwd` `+0x0F4E`,
+   0 for the Imp, the undead and the Stone Knight and 1 to 5 for the rest),
+   and row 10 scales the word `+0x6a2` into the mana its owner gains (`+0x6a2`
+   is `Creatures.kwd` `+0x0F18`, 250 in every shipped row). The port has no
+   per-creature hunger counter or mana generation and no entity for the
+   behaviour whose tick pays them, so it keeps its own hunger model and applies
+   neither. The port does not model per-level fear/threat growth: its
    morale and fear are simulation state, not definition statistics, so those
    rows stay unapplied until the original's stat model is recovered.
 10. Which creature stat is which. The file's `stat` field is the grid row:

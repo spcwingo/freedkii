@@ -245,3 +245,53 @@ fn hero_stats_match_the_core() {
         assert_eq!(tenths(word(record, 0x0F14)), kind.damage(), "{name} damage");
     }
 }
+
+#[test]
+fn the_hunger_step_column_is_the_one_the_hunger_tick_adds() {
+    let Some(bytes) = creature_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+
+    // `0x55f358` reads record `+0xF4E` and `0x55f364` stores it in settings
+    // `+0x133e`; `0x48a465`..`0x48a46b` then copies that byte to definition
+    // `+0x66d`. One hunger period adds the definition byte to the behaviour's
+    // `HungerNeed` counter (`0x472c05`..`0x472c0d`), the hungry check compares
+    // the counter with the same level-scaled byte (`0x45415a`), and action 29
+    // `Make Hungry` adds one step through `FUN_00472a10` (`0x492097`).
+    let column = |offset: usize| -> Vec<u8> {
+        (0..table.count() as usize)
+            .map(|index| table.record(index).unwrap()[offset])
+            .collect()
+    };
+    let step = column(0x0F4E);
+
+    // No other byte of the 5449-byte record repeats this column across all 44
+    // creatures.
+    let len = table.record(0).unwrap().len();
+    let matches: Vec<usize> = (0..len).filter(|&offset| column(offset) == step).collect();
+    assert_eq!(matches, vec![0x0F4E], "only +0xF4E holds the hunger step");
+
+    // Zero switches the hunger check off: the Imp, the undead and the Stone
+    // Knight. The Bile Demon, the Giant and the Unique Bile Demon sit at 5.
+    let mut histogram = [0usize; 6];
+    for value in &step {
+        histogram[*value as usize] += 1;
+    }
+    assert_eq!(histogram, [8, 9, 17, 7, 0, 3], "shipped hunger steps");
+
+    let named = |index: usize, name: &str| {
+        assert_eq!(table.name(index).unwrap().trim(), name);
+        step[index]
+    };
+    assert_eq!(named(0, "Imp"), 0);
+    assert_eq!(named(7, "Vampire"), 0);
+    assert_eq!(named(8, "Skeleton"), 0);
+    assert_eq!(named(26, "Horny"), 0);
+    assert_eq!(named(27, "Stone Knight"), 0);
+    assert_eq!(named(9, "Troll"), 3);
+    assert_eq!(named(2, "Bile Demon"), 5);
+    assert_eq!(named(14, "Giant"), 5);
+    assert_eq!(named(40, "Unique Bile Demon"), 5);
+}
