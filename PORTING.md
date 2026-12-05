@@ -1923,7 +1923,11 @@ table.
   (New Campaign, Level Select, sound and film toggles, Quit), a twenty-cell
   level select built from the frontend's own realm pictures, and the campaign
   map: `BackdropMap.png` with each realm's painted shape placed by the front
-  end's own `2dFEcrop.txt` offsets and sizes. Front-end text is set in the
+  end's own `2dFEcrop.txt` offsets and sizes. In the world, the portal is the
+  shipped static `PORTAL0.kmf` arch (the higher `PORTALn` files are small
+  fragments) and the hero gate tile is `3Tile_Hero_Gate0.kmf`, both projected
+  and flat-shaded like the creature meshes; rock, gold and gem tiles still
+  sample `MapRock.png`/`Map-BG.PNG` with FreeDKII's own grain. Front-end text is set in the
   game's own `FONT_FRONTEND*.bf4` typefaces, decoded in
   `crates/freedkii-gui/src/font.rs` (4-bit coverage, with the format's RLE4 and
   one-bit rows); the in-game HUD still uses the built-in bitmap font. The `PSFB`

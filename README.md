@@ -433,7 +433,8 @@ approximate.
 | Audio | working — the shipped `.sdt` waves and `.tgq` film soundtracks decoded with FFmpeg, synthesised cues as fallback |
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |
 | `.kmf` meshes | **working** — the WAD compressor is reversed and all 1,950 meshes decompress and parse byte-exactly (1,102 animated, 840 static, 8 groups); the GUI draws every creature and hero from its shipped animation, blending between the recorded keyframes, as a posed flat-shaded model |
-| Original tile art, camera/effect trigger actions | **not started** |
+| Original in-world art | **partly done** — the portal arch and the hero gate are drawn from their shipped `PORTAL0.kmf` and `3Tile_Hero_Gate0.kmf` meshes; rock, gold and gem tiles still use the engine's `MapRock.png`/`Map-BG.PNG` sheets and FreeDKII's own shading |
+| Camera and effect trigger actions | **not started** |
 | Rival Keepers | **working** — a map's named computer Keepers field their authored armies and guard their own hearts; their economy (mining, building, recruiting) is not modelled |
 
 ## Build

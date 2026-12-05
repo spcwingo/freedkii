@@ -753,6 +753,10 @@ struct UiArt {
     rock: Option<Art>,
     /// `Map-BG.PNG`, the engine's earth surface.
     ground: Option<Art>,
+    /// The shipped portal arch and hero gate tile meshes, drawn over their
+    /// tiles instead of flat shapes.
+    portal: Option<StaticArt>,
+    hero_gate: Option<StaticArt>,
     /// Idle animations from `Meshes.WAD`, in [`CreatureKind::ALL`] order.
     meshes: Vec<Option<MeshArt>>,
     /// Idle animations from `Meshes.WAD`, in [`HeroKind::ALL`] order plus the
@@ -866,6 +870,16 @@ impl UiArt {
             .and_then(|index| wad.data(index).ok())
             .and_then(Art::decode);
         let meshes = load_meshes();
+        let tile_art_bytes = find_wad("Meshes.WAD");
+        let tile_art = tile_art_bytes
+            .as_ref()
+            .and_then(|bytes| freedkii_wad::Wad::parse(bytes).ok());
+        let portal = tile_art
+            .as_ref()
+            .and_then(|wad| StaticArt::load(wad, "PORTAL0.kmf"));
+        let hero_gate = tile_art
+            .as_ref()
+            .and_then(|wad| StaticArt::load(wad, "3Tile_Hero_Gate0.kmf"));
         let frontend_bytes = find_wad("Frontend.WAD");
         let frontend = frontend_bytes
             .as_ref()
@@ -926,6 +940,8 @@ impl UiArt {
             doors: load_icons(&wad, &door_names),
             rock,
             ground,
+            portal,
+            hero_gate,
             meshes: meshes.0,
             hero_meshes: meshes.1,
             logo,
@@ -1058,6 +1074,124 @@ impl MeshArt {
             min,
             max,
         })
+    }
+}
+
+/// A shipped static mesh, baked to world-space triangles for the tile art.
+///
+/// The portal and the hero gate are `Kind::Mesh` models: their groups index a
+/// shared geometry table, which is placed by the model's own position and
+/// scale. Creature meshes are animated instead, so they use [`MeshArt`].
+#[derive(Clone, Debug)]
+struct StaticArt {
+    triangles: Vec<([f64; 3], [f64; 3], [f64; 3])>,
+    min: [f64; 3],
+    max: [f64; 3],
+}
+
+impl StaticArt {
+    fn load(wad: &freedkii_wad::Wad<'_>, name: &str) -> Option<StaticArt> {
+        let index = wad.find(name)?;
+        let raw = wad.data(index).ok()?;
+        let data = freedkii_wad::kmf::decompress(raw).ok()?;
+        let kmf = freedkii_wad::kmf::parse(&data).ok()?;
+        let mesh = kmf.mesh?;
+        let scale = mesh.scale as f64;
+        let place = |p: [f32; 3]| -> [f64; 3] {
+            [
+                p[0] as f64 * scale + mesh.position[0] as f64,
+                p[1] as f64 * scale + mesh.position[1] as f64,
+                p[2] as f64 * scale + mesh.position[2] as f64,
+            ]
+        };
+        let mut triangles = Vec::new();
+        let mut min = [f64::MAX; 3];
+        let mut max = [f64::MIN; 3];
+        for group in &mesh.groups {
+            let faces = group
+                .lod_faces
+                .first()
+                .copied()
+                .unwrap_or(group.triangles.len());
+            for triangle in &group.triangles[..faces.min(group.triangles.len())] {
+                let mut points = [[0.0f64; 3]; 3];
+                for (slot, corner) in triangle.iter().enumerate() {
+                    let vertex = group.vertices.get(*corner as usize)?;
+                    let position = mesh.geometry.get(vertex.geometry_index as usize)?;
+                    points[slot] = place(*position);
+                    for axis in 0..3 {
+                        min[axis] = min[axis].min(points[slot][axis]);
+                        max[axis] = max[axis].max(points[slot][axis]);
+                    }
+                }
+                triangles.push((points[0], points[1], points[2]));
+            }
+        }
+        if triangles.is_empty() {
+            return None;
+        }
+        Some(StaticArt {
+            triangles,
+            min,
+            max,
+        })
+    }
+}
+
+/// Draw a static mesh with the same isometric projection and flat shading the
+/// creature meshes use, standing on the tile's bottom corner.
+fn draw_static(
+    canvas: &mut Canvas,
+    art: &StaticArt,
+    cx: i32,
+    cy: i32,
+    colour: [u8; 4],
+    height_px: f64,
+) {
+    let span = (art.max[2] - art.min[2]).max(1e-3);
+    let scale = height_px / span;
+    let mid_x = (art.min[0] + art.max[0]) / 2.0;
+    let mid_y = (art.min[1] + art.max[1]) / 2.0;
+    let base_z = art.max[2];
+    const LIGHT: [f64; 3] = [-0.30, -0.42, 0.86];
+    let mut faces: Vec<(f64, [(i32, i32); 3], f64)> = Vec::with_capacity(art.triangles.len());
+    for (a, b, c) in &art.triangles {
+        let e1 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let e2 = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let normal = [
+            e1[1] * e2[2] - e1[2] * e2[1],
+            e1[2] * e2[0] - e1[0] * e2[2],
+            e1[0] * e2[1] - e1[1] * e2[0],
+        ];
+        let length =
+            (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+        let light = if length > 1e-9 {
+            ((normal[0] * LIGHT[0] + normal[1] * LIGHT[1] + normal[2] * LIGHT[2]) / length).abs()
+        } else {
+            0.0
+        };
+        let point = |p: &[f64; 3]| -> (i32, i32, f64) {
+            let x = p[0] - mid_x;
+            let y = p[1] - mid_y;
+            let z = p[2] - base_z;
+            (
+                (cx as f64 + (x - y) * scale * 0.60).round() as i32,
+                (cy as f64 + (x + y) * scale * 0.30 + z * scale).round() as i32,
+                x + y,
+            )
+        };
+        let (ax, ay, ad) = point(a);
+        let (bx, by, bd) = point(b);
+        let (qx, qy, qd) = point(c);
+        faces.push(((ad + bd + qd) / 3.0, [(ax, ay), (bx, by), (qx, qy)], light));
+    }
+    faces.sort_by(|left, right| {
+        left.0
+            .partial_cmp(&right.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for (_, points, light) in faces {
+        canvas.triangle(points, shade(colour, (light * 60.0) as i32 - 45));
     }
 }
 
@@ -3735,8 +3869,22 @@ impl Game {
                 }
             }
             Tile::HeroGate => {
-                canvas.outline_diamond(cx, top, half_w - 2, half_h - 1, [166, 104, 232, 255]);
-                canvas.diamond(cx, top, 5, 3, [202, 146, 255, 255]);
+                // The shipped gate is a stone arch over the tile.
+                let mesh = self.art.as_ref().and_then(|art| art.hero_gate.as_ref());
+                match mesh {
+                    Some(mesh) => draw_static(
+                        canvas,
+                        mesh,
+                        cx,
+                        cy + half_h,
+                        [202, 146, 255, 255],
+                        (half_w * 4) as f64,
+                    ),
+                    None => {
+                        canvas.outline_diamond(cx, top, half_w - 2, half_h - 1, [166, 104, 232, 255]);
+                        canvas.diamond(cx, top, 5, 3, [202, 146, 255, 255]);
+                    }
+                }
             }
             Tile::Portal | Tile::ClaimedPortal => {
                 let claimed = tile == Tile::ClaimedPortal;
@@ -3745,10 +3893,23 @@ impl Game {
                 } else {
                     [226, 132, 246, 255]
                 };
-                canvas.outline_diamond(cx, top, half_w - 2, half_h - 1, colour);
-                canvas.ring(cx, top, 6, 2, colour);
-                canvas.ring(cx, top, 3, 1, shade(colour, 38));
-                canvas.put(cx, top, [250, 240, 255, 255]);
+                let mesh = self.art.as_ref().and_then(|art| art.portal.as_ref());
+                match mesh {
+                    Some(mesh) => draw_static(
+                        canvas,
+                        mesh,
+                        cx,
+                        cy + half_h,
+                        colour,
+                        (half_w * 4) as f64,
+                    ),
+                    None => {
+                        canvas.outline_diamond(cx, top, half_w - 2, half_h - 1, colour);
+                        canvas.ring(cx, top, 6, 2, colour);
+                        canvas.ring(cx, top, 3, 1, shade(colour, 38));
+                        canvas.put(cx, top, [250, 240, 255, 255]);
+                    }
+                }
             }
             Tile::Heart => {
                 canvas.outline_diamond(cx, top, half_w - 3, half_h - 2, [236, 116, 108, 255]);
@@ -6142,6 +6303,26 @@ mod mesh_tests {
             .filter(|(a, b)| a != b)
             .count();
         assert!(changed > 200, "the cursor covered only {changed} pixels");
+    }
+
+    /// The world's own tile art: the shipped portal arch and hero gate.
+    #[test]
+    fn the_world_tile_meshes_load() {
+        if find_wad("Meshes.WAD").is_none() {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        }
+        let art = UiArt::load().expect("UI art");
+        // `PORTAL0` is the portal's own arch (267 triangles); the higher
+        // `PORTALn` files are small fragments, so the arch is what is drawn.
+        let portal = art.portal.as_ref().expect("the portal mesh");
+        assert!(portal.triangles.len() > 200, "the portal arch has geometry");
+        assert!(
+            portal.max[2] - portal.min[2] > 1.0,
+            "the portal arch stands up"
+        );
+        let gate = art.hero_gate.as_ref().expect("the hero gate mesh");
+        assert!(gate.triangles.len() > 10, "the gate has geometry");
     }
 
     /// The front end opens on the original's title picture, and any key
