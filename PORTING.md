@@ -1163,10 +1163,12 @@ reads it through `creature_moods()`, `messages_enabled()` and
 `timer_speech()`; a first parameter other than one clears its bit, which the
 earlier `!= 0` test had wrong.
 
-The other eleven are all handled by one of the three walks, so the original
-never logs them as `Unhandled Trigger Action`; the core records them in
-`ScriptState::ignored` because what they change belongs to the front end or to
-a field it has no entity for. 33 `Alter Speed` is the one with a simulation
+The remaining actions no short list names are all handled by one of the three
+walks, so the original never logs them as `Unhandled Trigger Action`; the core
+records the ones it cannot act on in `ScriptState::ignored` because what they
+change belongs to the front end or to a field it has no entity for. Three carry
+requests the port can apply, so it performs them: 26, 27 and 31 are the camera
+requests described above. 33 `Alter Speed` is the one with a simulation
 effect, so the core performs it: `FUN_00491e30` case 0x21 calls
 `FUN_00480ce0(params[0] != 0, 0)`, which stores the mode at `Level + 0x3ba`
 and asks the renderer for the level's rate at `+0x5b4`/`+0x5b8`, so a trigger
@@ -1180,7 +1182,7 @@ Alliance` writes a symmetric pair into the players' 0x1029-stride records
 (nothing in the core reads alliances); 20 `Attach Portal Gem` creates object 28
 and sets a bit at `player+0x92`; 21 `Force First Person` toggles possession
 through `FUN_00485fd0`/`FUN_004b4a80`; 30 `Show Health Flower` stores a
-timestamp at `player+0x4aa`; 31 `Follow Camera Path` is a base case; 35
+timestamp at `player+0x4aa`; 35
 `Remove From Map` toggles bits at `Level + 0x3e5` and calls the level's
 vtable; 38 `Set Widescreen Mode` posts `FUN_00503000` message 0x74; 42 `Make
 Objective` fills the first free of six slots with the level's current thing at
@@ -1682,8 +1684,9 @@ table.
    availability is read from the level's `AVAILABILITY` rows and updated by
    `Make` actions. Keeper spell casts and palette presses are emitted with the
    records above. Event-driven conditions without a simulation source —
-   conversions, theft, fear, breached enemy walls — evaluate false, and
-   camera/effect actions are recorded but ignored.
+   conversions, theft, fear, breached enemy walls — evaluate false. The
+   camera actions 26, 27 and 31 are applied as viewport requests; the effect
+   actions are recorded but ignored.
 5. `.map` sound mapping files, which carry a 16-byte GUID
    (`{E9612C01-31D0-11D2-B409-00A0C993F203}`). The `.sdt` banks themselves
    are decoded; the mapping from game events to individual entries is curated
