@@ -60,8 +60,9 @@
 //! - The texture names in `MAT2` are bare stems (`impback`); the install does
 //!   not ship a `.kmf` skin texture under that name here, so nothing is
 //!   claimed about how they resolve.
-//! - Whether interpolation between `frame base` keyframes matches the
-//!   original's playback; only the keyframe lookup is implemented.
+//! - Whether the original eased between `frame base` keyframes. A straight
+//!   blend is implemented ([`Anim::vertex_position_at`]); the shipped entries
+//!   only establish when each key starts.
 
 #![forbid(unsafe_code)]
 
@@ -388,6 +389,49 @@ impl Anim {
             .get(index * self.frames as usize + frame as usize)? as usize;
         let packed = self.geometry.get(base + offset)?;
         Some(packed.position(self.scale, self.position))
+    }
+
+    /// Position of the vertex with `itab_index` at a fractional `frame`.
+    ///
+    /// Every geometry entry records the frame it starts on, and an index's
+    /// keyframes are consecutive entries, so a frame between two keys is the
+    /// straight-line blend of their decoded positions. Whether the original
+    /// eased between keys rather than blending linearly is not established.
+    pub fn vertex_position_at(&self, itab_index: u16, frame: f32) -> Option<[f32; 3]> {
+        if self.frames == 0 || self.indices == 0 || !frame.is_finite() {
+            return None;
+        }
+        let frame = frame.rem_euclid(self.frames as f32);
+        let index = itab_index as usize;
+        if index >= self.indices as usize {
+            return None;
+        }
+        let whole = frame.floor() as u32;
+        let local = frame - whole as f32 + (whole % 128) as f32;
+        let chunk = (whole / 128) as usize;
+        let base = *self.itab.get(chunk * self.indices as usize + index)? as usize;
+        let offset = *self
+            .vgeo
+            .get(index * self.frames as usize + whole as usize)? as usize;
+        let first = self.geometry.get(base + offset)?;
+        let mut position = first.position(self.scale, self.position);
+        let start = first.frame_base as f32;
+        if local <= start {
+            return Some(position);
+        }
+        let Some(next) = self.geometry.get(base + offset + 1) else {
+            return Some(position);
+        };
+        let end = next.frame_base as f32;
+        if end <= start || local >= end {
+            return Some(position);
+        }
+        let t = (local - start) / (end - start);
+        let other = next.position(self.scale, self.position);
+        for axis in 0..3 {
+            position[axis] += (other[axis] - position[axis]) * t;
+        }
+        Some(position)
     }
 }
 
@@ -869,6 +913,43 @@ mod tests {
             parse(b"NOPE"),
             Err(KmfError::UnexpectedTag { expected: "KMSH", .. })
         ));
+    }
+
+    fn packed(x: u32, y: u32, z: u32) -> u32 {
+        (x << 20) | (y << 10) | z
+    }
+
+    #[test]
+    fn blends_between_keyframes() {
+        // One vertex with two keys: x = 0 from frame 0, x = 1 from frame 2.
+        let anim = Anim {
+            name: "test".to_string(),
+            frames: 4,
+            indices: 1,
+            position: [0.0; 3],
+            cube_scale: 1.0,
+            scale: 1.0,
+            groups: Vec::new(),
+            itab: vec![0],
+            geometry: vec![
+                PackedVertex {
+                    coords: packed(512, 512, 512),
+                    frame_base: 0,
+                },
+                PackedVertex {
+                    coords: packed(1023, 512, 512),
+                    frame_base: 2,
+                },
+            ],
+            vgeo: vec![0, 0, 1, 1],
+        };
+        let at = |frame| anim.vertex_position_at(0, frame).unwrap()[0];
+        assert!((at(0.0) - 0.0).abs() < 1e-6, "{}", at(0.0));
+        assert!((at(1.0) - 0.5).abs() < 1e-6, "{}", at(1.0));
+        assert!((at(1.5) - 0.75).abs() < 1e-6, "{}", at(1.5));
+        assert!((at(2.0) - 1.0).abs() < 1e-6, "{}", at(2.0));
+        // Wrapping past the last frame returns to the first.
+        assert!((at(4.0) - 0.0).abs() < 1e-6);
     }
 
     #[test]

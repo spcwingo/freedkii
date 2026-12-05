@@ -190,8 +190,11 @@ MESH | ANIM
 Static vertices carry a geometry index, a 15-bit texture coordinate and a
 normal; animated vertices replace the geometry index with an index-table entry.
 An animated position is `geometry[itab[frame / 128][index] + vgeo[index][frame]]`,
-decoded as `((bits - 512) / 511) * scale - position`. The model's z axis points
-down (its feet are at the larger bound). Parsing all 1,950 entries classifies
+decoded as `((bits - 512) / 511) * scale - position`. Each geometry entry's
+`frame base` byte is the frame its key starts on (checked against where the
+`VGEO` key index changes), so a fractional frame is a linear blend of the two
+surrounding keys. The model's z axis points down (its feet are at the larger
+bound). Parsing all 1,950 entries classifies
 840 static meshes, 1,102 animations and 8 positioned groups, and every animated
 vertex resolves on the first and last frame.
 
@@ -1605,10 +1608,11 @@ table.
    approximation.
 3. `.kmf` semantics: the chunk tree, vertex formats, index tables and keyframe
    lookup are decoded and every retail mesh parses, but the `HEAD` "one", the
-   `CTRL` records, the mm factor and the frame-factor function are unread, and
-   interpolation between keyframes is not implemented. The `MAT2` texture stems
-   (`impback`, ...) name no shipped PNG in this install, so meshes are drawn
-   flat-shaded in the port.
+   `CTRL` records, the mm factor and the frame-factor function are unread. Each
+   geometry entry records the frame its key starts on, so a frame between two
+   keys is drawn as a straight blend; whether the original eased rather than
+   blended linearly is unproven. The `MAT2` texture stems (`impback`, ...) name
+   no shipped PNG in this install, so meshes are drawn flat-shaded.
 4. `.kwd` binary record layout (fixed-size strings visible; creature
    health/damage/pay and room/spell costs mapped, the remaining fields not yet
    mapped). The `.kld` terrain, `Things`, `Players`, `Variables` and `Triggers`
@@ -1889,8 +1893,8 @@ table.
   minimap, four DK2-style tabs, original PNG panel icons, the engine's own
   `MapRock.png`/`Map-BG.PNG` as terrain texture) works; `PSFB` frame tables and
   RLE are decoded by `wad sprites`; `.kmf` meshes decompress, parse and are
-  drawn as animated flat-shaded models for creatures; the `PSFB` palette and
-  original frontend screens are still open.
+  drawn as smooth animated flat-shaded models for creatures and heroes; the
+  `PSFB` palette and original frontend screens are still open.
 - **M2 (partly done)** — the `*.kld` terrain, `Things` and `Players` layers are
   decoded and the twenty campaign levels are playable with their authored
   creatures, heroes, gold and mana; the global and level variables set the

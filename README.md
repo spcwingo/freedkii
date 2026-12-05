@@ -407,7 +407,7 @@ approximate.
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — the shipped `.sdt` waves decoded with FFmpeg, synthesised cues as fallback |
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |
-| `.kmf` meshes | **working** — the WAD compressor is reversed and all 1,950 meshes decompress and parse byte-exactly (1,102 animated, 840 static, 8 groups); the GUI draws each creature's shipped idle animation as a posed, flat-shaded model |
+| `.kmf` meshes | **working** — the WAD compressor is reversed and all 1,950 meshes decompress and parse byte-exactly (1,102 animated, 840 static, 8 groups); the GUI draws every creature and hero from its shipped animation, blending between the recorded keyframes, as a posed flat-shaded model |
 | Original tile art, camera/effect trigger actions, enemy keeper AI | **not started** |
 
 ## Build

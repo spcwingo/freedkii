@@ -591,6 +591,9 @@ struct UiArt {
     ground: Option<Art>,
     /// Idle animations from `Meshes.WAD`, in [`CreatureKind::ALL`] order.
     meshes: Vec<Option<MeshArt>>,
+    /// Idle animations from `Meshes.WAD`, in [`HeroKind::ALL`] order plus the
+    /// chicken last.
+    hero_meshes: Vec<Option<MeshArt>>,
 }
 
 impl UiArt {
@@ -671,6 +674,7 @@ impl UiArt {
             .find("Map-BG.PNG")
             .and_then(|index| wad.data(index).ok())
             .and_then(Art::decode);
+        let meshes = load_meshes();
         Some(UiArt {
             creatures: load_icons(&wad, &creature_names),
             rooms: load_icons(&wad, &room_names),
@@ -678,7 +682,8 @@ impl UiArt {
             doors: load_icons(&wad, &door_names),
             rock,
             ground,
-            meshes: load_meshes(),
+            meshes: meshes.0,
+            hero_meshes: meshes.1,
         })
     }
 
@@ -780,17 +785,39 @@ impl MeshArt {
     }
 }
 
-fn load_meshes() -> Vec<Option<MeshArt>> {
+/// Idle animation for each [`HeroKind::ALL`] entry, plus the chicken last.
+///
+/// Archers ship no idle cycle, so their standing `Archer-Pray` pose is used;
+/// the chicken's `Chicken-Idle` is a static mesh, so its walk cycle is used.
+const HERO_MESHES: [&str; 11] = [
+    "Guard-Idle1.kmf",
+    "Thief-Idle1.kmf",
+    "Dwarf-Idle1.kmf",
+    "Archer-Pray.kmf",
+    "Knight-Idle1.kmf",
+    "Monk-Idle1.kmf",
+    "Wizard-Idle1.kmf",
+    "Fai-Idle1.kmf",
+    "Giant-Idle1.kmf",
+    "DRKnight-Idle1.kmf",
+    "Chicken-Walk.kmf",
+];
+
+fn load_meshes() -> (Vec<Option<MeshArt>>, Vec<Option<MeshArt>>) {
+    let empty = || {
+        (
+            vec![None; CREATURE_MESHES.len()],
+            vec![None; HERO_MESHES.len()],
+        )
+    };
     let Some(bytes) = find_wad("Meshes.WAD") else {
-        return vec![None; CreatureKind::ALL.len()];
+        return empty();
     };
     let Ok(wad) = freedkii_wad::Wad::parse(&bytes) else {
-        return vec![None; CreatureKind::ALL.len()];
+        return empty();
     };
-    CREATURE_MESHES
-        .iter()
-        .map(|name| MeshArt::load(&wad, name))
-        .collect()
+    let load = |names: &[&str]| names.iter().map(|name| MeshArt::load(&wad, name)).collect();
+    (load(&CREATURE_MESHES), load(&HERO_MESHES))
 }
 
 fn load_icons(wad: &freedkii_wad::Wad<'_>, names: &[&str]) -> Vec<Option<Art>> {
@@ -2378,7 +2405,7 @@ impl Game {
                             cy,
                             creature_colour(creature.kind),
                             radius as f64 * 2.6,
-                            (self.world.tick / 4) as u32,
+                            self.world.tick as f32 / 4.0,
                         );
                         if creature.hp < creature.max_hp() {
                             let width = 10 * half_w / 15;
@@ -2418,17 +2445,41 @@ impl Game {
                     } else {
                         [220, 222, 230, 255]
                     };
-                    draw_unit(
-                        canvas,
-                        cx,
-                        cy,
-                        colour,
-                        (if hero.boss { 11 } else { 8 }) * half_w / 15,
-                        hero.hp,
-                        hero.max_hp.max(1),
-                        true,
-                        half_w,
-                    );
+                    let radius = (if hero.boss { 11 } else { 8 }) * half_w / 15;
+                    let mesh = self.art.as_ref().and_then(|art| {
+                        if hero.kind == HeroKind::Chicken {
+                            art.hero_meshes.get(HeroKind::ALL.len())
+                        } else {
+                            let index = HeroKind::ALL
+                                .iter()
+                                .position(|kind| *kind == hero.kind)?;
+                            art.hero_meshes.get(index)
+                        }
+                        .and_then(|mesh| mesh.as_ref())
+                    });
+                    if let Some(mesh) = mesh {
+                        draw_mesh(
+                            canvas,
+                            mesh,
+                            cx,
+                            cy,
+                            colour,
+                            radius as f64 * 2.6,
+                            self.world.tick as f32 / 4.0,
+                        );
+                    } else {
+                        draw_unit(
+                            canvas,
+                            cx,
+                            cy,
+                            colour,
+                            radius,
+                            hero.hp,
+                            hero.max_hp.max(1),
+                            true,
+                            half_w,
+                        );
+                    }
                     if hero.boss {
                         canvas.ring(cx, cy, 14 * half_w / 15, 2, GOLD);
                         canvas.diamond(cx, cy - 22, 3, 4, [224, 142, 250, 255]);
@@ -3578,9 +3629,8 @@ fn draw_mesh(
     cy: i32,
     colour: [u8; 4],
     height_px: f64,
-    frame: u32,
+    frame: f32,
 ) {
-    let frame = frame % mesh.anim.frames;
     let span = (mesh.max[2] - mesh.min[2]).max(1e-3);
     let scale = height_px / span;
     let mid_x = (mesh.min[0] + mesh.max[0]) / 2.0;
@@ -3596,7 +3646,7 @@ fn draw_mesh(
             .iter()
             .map(|vertex| {
                 mesh.anim
-                    .vertex_position(vertex.itab_index, frame)
+                    .vertex_position_at(vertex.itab_index, frame)
                     .unwrap_or([0.0; 3])
             })
             .collect();
@@ -4888,8 +4938,14 @@ mod mesh_tests {
                 120,
                 creature_colour(*kind),
                 96.0,
-                0,
+                0.0,
             );
+        }
+        for name in HERO_MESHES {
+            let mesh = MeshArt::load(&wad, name).unwrap_or_else(|| panic!("{name}"));
+            assert!(mesh.max[2] > mesh.min[2], "{name} has no height");
+            // A fractional frame exercises the keyframe blend.
+            draw_mesh(&mut canvas, &mesh, 120, 120, [210, 210, 210, 255], 96.0, 1.5);
         }
         let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
         assert!(covered > 2_000, "meshes only covered {covered} pixels");
