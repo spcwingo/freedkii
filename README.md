@@ -77,6 +77,11 @@ freedkii gui --no-movies
 freedkii gui --shot preview.png       # render one full frame without a window
 ```
 
+Run `freedkii gui` with no `--level` and the game opens on the front end: the
+shipped hall backdrop under the DK2 logo, with New Campaign, Level Select
+(the twenty realm pictures from `Frontend.WAD`), sound and film toggles and
+Quit. `--level` skips straight into a realm.
+
 The GUI front end uses `winit` for the window, `softbuffer` for presentation
 and `font8x8` for the bitmap text. The game core and the terminal/asset tools
 remain dependency-free; `unsafe` is forbidden in every FreeDKII crate.

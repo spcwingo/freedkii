@@ -32,7 +32,7 @@ usage:
                 [--script FILE] [--plain] [--tiles] [--sound] [--maps DIR]
                                             play the campaign (interactive or scripted)
   freedkii gui [--seed N] [--level N] [--difficulty D] [--mute] [--no-movies]
-               [--shot FILE] [--maps DIR]    open the native window, or write one frame
+               [--shot FILE] [--maps DIR]    open the native window (no --level: main menu)
   freedkii render <out.png> [--seed N] [--level N] [--difficulty D] [--maps DIR]
                                             write a picture of a new dungeon
 
@@ -282,7 +282,7 @@ fn play(args: &[String]) -> Result<(), String> {
 
 fn gui(args: &[String]) -> Result<(), String> {
     let mut seed: u64 = 1;
-    let mut level: u32 = 0;
+    let mut level: Option<u32> = None;
     let mut difficulty = Difficulty::Normal;
     let mut sound = true;
     let mut movies = true;
@@ -301,7 +301,9 @@ fn gui(args: &[String]) -> Result<(), String> {
                 i += 2;
             }
             "--level" => {
-                level = parse_level(args.get(i + 1).ok_or("--level needs a value")?)?;
+                level = Some(parse_level(
+                    args.get(i + 1).ok_or("--level needs a value")?,
+                )?);
                 i += 2;
             }
             "--difficulty" => {
@@ -335,13 +337,17 @@ fn gui(args: &[String]) -> Result<(), String> {
         None => freedkii_level::autodetect(),
     };
 
+    // Without an explicit level the original front end comes first; a
+    // screenshot always shows the level itself.
+    let menu = level.is_none() && screenshot.is_none();
     freedkii_gui::run(freedkii_gui::GuiOptions {
         seed,
-        level,
+        level: level.unwrap_or(0),
         part: 0,
         difficulty,
         sound,
         movies,
+        menu,
         screenshot,
         maps,
     })

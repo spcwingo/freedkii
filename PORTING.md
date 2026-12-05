@@ -1897,8 +1897,12 @@ table.
   RLE are decoded by `wad sprites`; `.kmf` meshes decompress, parse and are
   drawn as smooth animated flat-shaded models for creatures and heroes; each
   briefing shows the frontend's own framed picture of the realm (matched to the
-  map stem) and the shipped DK2 logo; the `PSFB` palette and the interactive
-  frontend menus are still open.
+  map stem) and the shipped DK2 logo. The interactive front end is in: run
+  without `--level` and the shipped hall backdrop and logo frame a main menu
+  (New Campaign, Level Select, sound and film toggles, Quit) and a twenty-cell
+  level select built from the frontend's own realm pictures. The `PSFB`
+  palette, the skirmish/setup screens, the save/load windows and the original's
+  3D menu scenes are still open.
 - **M2 (partly done)** — the `*.kld` terrain, `Things` and `Players` layers are
   decoded and the twenty campaign levels are playable with their authored
   creatures, heroes, gold and mana; the global and level variables set the

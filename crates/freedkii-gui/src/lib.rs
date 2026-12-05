@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::io::Cursor;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -95,6 +95,8 @@ pub struct GuiOptions {
     pub maps: Option<PathBuf>,
     /// Whether to play the shipped `.tgq` cutscenes when FFmpeg is installed.
     pub movies: bool,
+    /// Whether to open on the front end's main menu instead of a level.
+    pub menu: bool,
 }
 
 /// Open the native window, or write the screenshot requested in `options`.
@@ -443,6 +445,32 @@ impl Canvas {
         }
     }
 
+    /// Blend a translucent rectangle over what is already drawn.
+    fn blend_rect(&mut self, x: i32, y: i32, width: i32, height: i32, colour: [u8; 4]) {
+        let alpha = colour[3] as u32;
+        if alpha == 0 {
+            return;
+        }
+        for row in y..y + height {
+            for column in x..x + width {
+                if column < 0 || row < 0 || column >= self.width || row >= self.height {
+                    continue;
+                }
+                let at = (row * self.width + column) as usize;
+                let under = self.pixels[at];
+                let mix = |over: u8, under: u8| {
+                    ((over as u32 * alpha + under as u32 * (255 - alpha)) / 255) as u8
+                };
+                self.pixels[at] = [
+                    mix(colour[0], under[0]),
+                    mix(colour[1], under[1]),
+                    mix(colour[2], under[2]),
+                    255,
+                ];
+            }
+        }
+    }
+
     /// Blit a decoded original sprite, nearest-neighbour scaled and
     /// alpha-blended so its cut-out edges stay clean.
     fn sprite(&mut self, art: &Art, x: i32, y: i32, scale: i32) {
@@ -453,6 +481,47 @@ impl Canvas {
                 let pixel = art.pixels[source];
                 let px = x + column;
                 let py = y + row;
+                if pixel[3] == 0 || px < 0 || py < 0 || px >= self.width || py >= self.height {
+                    continue;
+                }
+                let at = (py * self.width + px) as usize;
+                if pixel[3] == 255 {
+                    self.pixels[at] = pixel;
+                    continue;
+                }
+                let alpha = pixel[3] as u32;
+                let mix = |source: u8, under: u8| {
+                    ((source as u32 * alpha + under as u32 * (255 - alpha)) / 255) as u8
+                };
+                let under = self.pixels[at];
+                self.pixels[at] = [
+                    mix(pixel[0], under[0]),
+                    mix(pixel[1], under[1]),
+                    mix(pixel[2], under[2]),
+                    255,
+                ];
+            }
+        }
+    }
+
+    /// Blit a decoded original picture over what is drawn, respecting its
+    /// alpha, scaled to fit the given box.
+    fn art_alpha(&mut self, art: &Art, x: i32, y: i32, width: i32, height: i32) {
+        if art.width == 0 || art.height == 0 || width <= 0 || height <= 0 {
+            return;
+        }
+        let scale = (width as f64 / art.width as f64).min(height as f64 / art.height as f64);
+        let drawn_w = ((art.width as f64 * scale).round() as i32).max(1);
+        let drawn_h = ((art.height as f64 * scale).round() as i32).max(1);
+        let left = x + (width - drawn_w) / 2;
+        let top = y + (height - drawn_h) / 2;
+        for row in 0..drawn_h {
+            for column in 0..drawn_w {
+                let source_x = column * art.width as i32 / drawn_w;
+                let source_y = row * art.height as i32 / drawn_h;
+                let pixel = art.pixels[source_y as usize * art.width as usize + source_x as usize];
+                let px = left + column;
+                let py = top + row;
                 if pixel[3] == 0 || px < 0 || py < 0 || px >= self.width || py >= self.height {
                     continue;
                 }
@@ -571,7 +640,8 @@ impl Art {
         let info = reader.next_frame(&mut buffer).ok()?;
         let width = u16::try_from(info.width).ok()?;
         let height = u16::try_from(info.height).ok()?;
-        if width == 0 || height == 0 || width > 512 || height > 512 {
+        // Icons are small; the front end's 640x480 backdrops need room too.
+        if width == 0 || height == 0 || width > 2048 || height > 2048 {
             return None;
         }
         let colour = reader.info().color_type;
@@ -639,6 +709,9 @@ struct UiArt {
     /// The framed level pictures from `Frontend.WAD`, keyed by the level code
     /// (`12`, `11a`, ...) taken from their `Level<c>-0.png` names.
     vignettes: Vec<(String, Art)>,
+    /// The front end's stone floor, and the hall drawn over it.
+    menu_floor: Option<Art>,
+    backdrop: Option<Art>,
     /// The original Hand of Evil cursors from `Sprite.WAD`.
     cursor_idle: Option<Art>,
     cursor_gold: Option<Art>,
@@ -734,6 +807,14 @@ impl UiArt {
             Art::decode(wad.data(index).ok()?)
         });
         let sprite_bytes = find_wad("Sprite.WAD");
+        let menu_floor = frontend.as_ref().and_then(|wad| {
+            let index = wad.find("2dbackground.png")?;
+            Art::decode(wad.data(index).ok()?)
+        });
+        let backdrop = frontend.as_ref().and_then(|wad| {
+            let index = wad.find("BackdropMain.png")?;
+            Art::decode(wad.data(index).ok()?)
+        });
         let sprites = sprite_bytes
             .as_ref()
             .and_then(|bytes| freedkii_wad::Wad::parse(bytes).ok());
@@ -757,6 +838,8 @@ impl UiArt {
             hero_meshes: meshes.1,
             logo,
             vignettes,
+            menu_floor,
+            backdrop,
             cursor_idle: cursor("Idle.png"),
             cursor_gold: cursor("HoldGold.png"),
             cursor_thing: cursor("HoldThing.png"),
@@ -764,8 +847,16 @@ impl UiArt {
         })
     }
 
-    /// The framed picture the frontend ships for a level code (`12`, `11a`).
+    /// The framed picture the frontend ships for a level code (`12`, `11a`),
+    /// falling back to the first part of a level split over several maps.
     fn vignette(&self, key: &str) -> Option<&Art> {
+        if let Some(art) = self.vignette_exact(key) {
+            return Some(art);
+        }
+        self.vignette_exact(&format!("{key}a"))
+    }
+
+    fn vignette_exact(&self, key: &str) -> Option<&Art> {
         self.vignettes
             .iter()
             .find(|(name, _)| name == key)
@@ -909,6 +1000,25 @@ fn load_vignettes(wad: &freedkii_wad::Wad<'_>) -> Vec<(String, Art)> {
     out
 }
 
+/// Load one realm from the install's maps, with its briefing lines.
+fn load_retail(
+    maps: Option<&Path>,
+    level: u32,
+    part: u8,
+    seed: u64,
+    difficulty: Difficulty,
+) -> Option<(World, PathBuf, Vec<String>)> {
+    let dir = maps?;
+    let loaded = freedkii_level::load_part(dir, level, part).ok()?;
+    let briefing = loaded
+        .briefing
+        .as_ref()
+        .map(|briefing| briefing.strings.clone())
+        .unwrap_or_default();
+    let world = loaded.to_world(level, seed, difficulty).ok()?;
+    Some((world, loaded.path, briefing))
+}
+
 fn load_meshes() -> (Vec<Option<MeshArt>>, Vec<Option<MeshArt>>) {
     let empty = || {
         (
@@ -1011,6 +1121,14 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
         lines.push(line);
     }
     lines
+}
+
+fn gold_or_dim(has_art: bool) -> [u8; 4] {
+    if has_art {
+        GOLD
+    } else {
+        DIM
+    }
 }
 
 fn shade(colour: [u8; 4], delta: i32) -> [u8; 4] {
@@ -1171,6 +1289,41 @@ fn restart_button(outcome: Outcome) -> Rect {
 }
 
 // ---------------------------------------------------------------------------
+// Front end
+// ---------------------------------------------------------------------------
+
+/// A front end page.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MenuPage {
+    /// The main menu.
+    Main,
+    /// The twenty realms, one picture each.
+    Levels,
+}
+
+/// The front end, while it is on screen.
+#[derive(Clone, Debug)]
+struct Menu {
+    page: MenuPage,
+}
+
+const MENU_ITEMS: [&str; 5] = ["NEW CAMPAIGN", "LEVEL SELECT", "SOUND", "MOVIES", "QUIT"];
+
+fn menu_button(index: usize) -> Rect {
+    Rect::new(70, 300 + index as i32 * 62, 320, 46)
+}
+
+fn menu_back() -> Rect {
+    Rect::new(30, 20, 130, 40)
+}
+
+fn menu_cell(level: u32) -> Rect {
+    let column = (level % 5) as i32;
+    let row = (level / 5) as i32;
+    Rect::new(90 + column * 212, 186 + row * 118, 200, 104)
+}
+
+// ---------------------------------------------------------------------------
 // Game state
 // ---------------------------------------------------------------------------
 
@@ -1226,23 +1379,22 @@ pub struct Game {
     movies: bool,
     /// Whether the campaign-complete outro has already been queued.
     outro_queued: bool,
+    /// The front end, while it is open.
+    menu: Option<Menu>,
+    /// Set by the menu's Quit button; the window loop reads it.
+    quit_requested: bool,
 }
 
 impl Game {
     /// Start a level, on the original map when one is available.
     pub fn new(options: &GuiOptions) -> Game {
-        let loaded = options.maps.as_deref().and_then(|dir| {
-            let level = freedkii_level::load_part(dir, options.level, options.part).ok()?;
-            let briefing = level
-                .briefing
-                .as_ref()
-                .map(|briefing| briefing.strings.clone())
-                .unwrap_or_default();
-            let world = level
-                .to_world(options.level, options.seed, options.difficulty)
-                .ok()?;
-            Some((world, level.path, briefing))
-        });
+        let loaded = load_retail(
+            options.maps.as_deref(),
+            options.level,
+            options.part,
+            options.seed,
+            options.difficulty,
+        );
         let (mut world, original_map, briefing): (World, Option<PathBuf>, Vec<String>) =
             match loaded {
                 Some((world, path, briefing)) => (world, Some(path), briefing),
@@ -1302,17 +1454,68 @@ impl Game {
             cutscene_queue: VecDeque::new(),
             movies,
             outro_queued: false,
+            menu: None,
+            quit_requested: false,
         };
+        if options.menu {
+            game.menu = Some(Menu {
+                page: MenuPage::Main,
+            });
+        }
         // The front end opens the way the original does: the Bullfrog mark
         // once at the start of a campaign, then the realm's own cutscene.
         if game.movies {
             if options.level == 0 && options.part == 0 {
                 game.queue_movie("BullfrogIntro.tgq");
             }
-            game.queue_cutscene(options.level);
+            if !options.menu {
+                game.queue_cutscene(options.level);
+            }
             game.play_queued_movie();
         }
         game
+    }
+
+    /// Whether the front end is on screen.
+    pub fn menu_active(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    /// Whether the menu's Quit button was pressed.
+    pub fn quit_requested(&self) -> bool {
+        self.quit_requested
+    }
+
+    /// Close the front end and open a realm.
+    fn start_level(&mut self, level: u32, part: u8) {
+        let seed = self.world.seed;
+        let difficulty = self.world.difficulty;
+        match load_retail(self.maps.as_deref(), level, part, seed, difficulty) {
+            Some((world, path, briefing)) => {
+                self.world = world;
+                self.original_map = Some(path);
+                self.briefing = briefing;
+            }
+            None => {
+                self.world = World::start_with(seed, level, difficulty);
+                self.original_map = None;
+                self.briefing = Vec::new();
+            }
+        }
+        self.world.script_state.transition_ended = false;
+        self.menu = None;
+        self.accumulator = 0.0;
+        self.paused = false;
+        self.drag = None;
+        self.possessed = None;
+        self.carried = None;
+        self.centre_heart();
+        self.toast = None;
+        self.subtitle = None;
+        if self.movies {
+            self.queue_cutscene(level);
+            self.play_queued_movie();
+        }
     }
 
     /// Queue a film from `Data/Movies`, when the install ships it.
@@ -1389,6 +1592,60 @@ impl Game {
     pub fn begin_level(&mut self) {
         self.world.script_state.transition_ended = true;
         self.accumulator = 0.0;
+    }
+
+    /// Handle a press on the front end.
+    fn menu_press(&mut self, x: i32, y: i32) {
+        let Some(page) = self.menu.as_ref().map(|menu| menu.page) else {
+            return;
+        };
+        match page {
+            MenuPage::Main => {
+                for (index, _) in MENU_ITEMS.iter().enumerate() {
+                    if !menu_button(index).contains(x, y) {
+                        continue;
+                    }
+                    match index {
+                        0 => self.start_level(0, 0),
+                        1 => {
+                            if let Some(menu) = self.menu.as_mut() {
+                                menu.page = MenuPage::Levels;
+                            }
+                        }
+                        2 => {
+                            self.sound = !self.sound;
+                            self.toast = Some((
+                                format!("Sound {}", if self.sound { "on" } else { "muted" }),
+                                Instant::now(),
+                            ));
+                        }
+                        3 => {
+                            self.movies = !self.movies;
+                            self.toast = Some((
+                                format!("Films {}", if self.movies { "on" } else { "off" }),
+                                Instant::now(),
+                            ));
+                        }
+                        _ => self.quit_requested = true,
+                    }
+                    return;
+                }
+            }
+            MenuPage::Levels => {
+                if menu_back().contains(x, y) {
+                    if let Some(menu) = self.menu.as_mut() {
+                        menu.page = MenuPage::Main;
+                    }
+                    return;
+                }
+                for level in 0..20 {
+                    if menu_cell(level).contains(x, y) {
+                        self.start_level(level, 0);
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     /// Map width in tiles.
@@ -1480,6 +1737,10 @@ impl Game {
     /// Advance the simulation by `dt` seconds.
     pub fn update(&mut self, dt: f64) {
         if self.tick_movie(Instant::now()) {
+            self.collect_sound();
+            return;
+        }
+        if self.menu_active() {
             self.collect_sound();
             return;
         }
@@ -1624,6 +1885,10 @@ impl Game {
     pub fn press(&mut self, x: i32, y: i32, button: Click) {
         if self.showing_movie() {
             self.skip_movie();
+            return;
+        }
+        if self.menu_active() {
+            self.menu_press(x, y);
             return;
         }
         if let Some(outcome) = self.world.outcome {
@@ -2311,6 +2576,9 @@ impl Game {
             self.skip_movie();
             return true;
         }
+        if self.menu_active() {
+            return true;
+        }
         if self.showing_briefing() {
             self.begin_level();
             return true;
@@ -2403,6 +2671,11 @@ impl Game {
             self.draw_movie(&mut canvas);
             return canvas;
         }
+        if self.menu_active() {
+            self.draw_menu(&mut canvas);
+            self.draw_pointer(&mut canvas);
+            return canvas;
+        }
         self.draw_world(&mut canvas);
         self.draw_top(&mut canvas);
         self.draw_bar(&mut canvas);
@@ -2432,6 +2705,73 @@ impl Game {
         // 640x480 frame; this one is twice that, so the hand is doubled.
         if let Some(held) = held {
             canvas.sprite(held, x - 8, y - 32, 2);
+        }
+    }
+
+    /// The front end: the shipped backdrop, logo and menu pages.
+    fn draw_menu(&self, canvas: &mut Canvas) {
+        canvas.rect(0, 0, LOGICAL_W, LOGICAL_H, [0, 0, 0, 255]);
+        let art = self.art.as_ref();
+        if let Some(floor) = art.and_then(|art| art.menu_floor.as_ref()) {
+            canvas.art(floor, 0, 0, LOGICAL_W, LOGICAL_H);
+        }
+        if let Some(backdrop) = art.and_then(|art| art.backdrop.as_ref()) {
+            canvas.art_alpha(backdrop, 0, 0, LOGICAL_W, LOGICAL_H);
+        }
+        // Darken whatever the front end ships so the menu reads over it.
+        canvas.blend_rect(0, 0, LOGICAL_W, LOGICAL_H, [0, 0, 0, 70]);
+        let page = self.menu.as_ref().map(|menu| menu.page);
+        match page {
+            Some(MenuPage::Main) => {
+                if let Some(logo) = art.and_then(|art| art.logo.as_ref()) {
+                    canvas.art(logo, VIEW_CX - 300, 54, 600, 168);
+                }
+                for (index, label) in MENU_ITEMS.iter().enumerate() {
+                    let rect = menu_button(index);
+                    canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
+                    canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, GOLD_DARK);
+                    let text = match index {
+                        2 => format!("SOUND: {}", if self.sound { "ON" } else { "OFF" }),
+                        3 => format!("FILMS: {}", if self.movies { "ON" } else { "OFF" }),
+                        _ => (*label).to_string(),
+                    };
+                    canvas.text(rect.x + 16, rect.y + 15, &text, 2, PARCHMENT);
+                }
+                canvas.text_centred(
+                    VIEW_CX,
+                    LOGICAL_H - 34,
+                    "TWENTY REALMS - ONE DUNGEON HEART",
+                    1,
+                    DIM,
+                );
+            }
+            Some(MenuPage::Levels) => {
+                if let Some(logo) = art.and_then(|art| art.logo.as_ref()) {
+                    canvas.art(logo, VIEW_CX - 200, 14, 400, 150);
+                }
+                canvas.text_centred(VIEW_CX, 162, "CHOOSE A REALM", 2, GOLD);
+                for level in 0..20u32 {
+                    let rect = menu_cell(level);
+                    canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
+                    canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 1, GOLD_DARK);
+                    let key = (level + 1).to_string();
+                    if let Some(art) = art.and_then(|art| art.vignette(&key)) {
+                        canvas.art(art, rect.x + 4, rect.y + 4, rect.w - 8, rect.h - 26);
+                    }
+                    canvas.text_centred(
+                        rect.x + rect.w / 2,
+                        rect.y + rect.h - 20,
+                        &format!("LEVEL {}", level + 1),
+                        1,
+                        gold_or_dim(art.and_then(|art| art.vignette(&key)).is_some()),
+                    );
+                }
+                let rect = menu_back();
+                canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
+                canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, GOLD_DARK);
+                canvas.text(rect.x + 14, rect.y + 12, "BACK", 2, PARCHMENT);
+            }
+            None => {}
         }
     }
 
@@ -4753,6 +5093,10 @@ impl ApplicationHandler for App {
         let dt = now.duration_since(self.last_frame).as_secs_f64();
         self.last_frame = now;
         self.game.update(dt);
+        if self.game.quit_requested() {
+            event_loop.exit();
+            return;
+        }
         if let Some(window) = &self.window {
             if self.shown_level != self.game.world.level {
                 self.shown_level = self.game.world.level;
@@ -4783,6 +5127,7 @@ mod tests {
             screenshot: None,
             maps: None,
             movies: false,
+            menu: false,
         }
     }
 
@@ -5261,6 +5606,43 @@ mod mesh_tests {
         assert!(covered > 2_000, "meshes only covered {covered} pixels");
     }
 
+    /// The front end opens the chosen realm, and the level list picks one.
+    #[test]
+    fn the_front_end_opens_a_realm() {
+        let options = GuiOptions {
+            seed: 3,
+            level: 0,
+            part: 0,
+            difficulty: Difficulty::Normal,
+            sound: false,
+            screenshot: None,
+            maps: None,
+            movies: false,
+            menu: true,
+        };
+        let mut game = Game::new(&options);
+        assert!(game.menu_active());
+        let tick = game.world.tick;
+        game.update(0.5);
+        assert_eq!(game.world.tick, tick, "no realm runs behind the menu");
+
+        let rect = menu_button(0);
+        game.press(rect.x + 4, rect.y + 4, Click::Left);
+        assert!(!game.menu_active(), "New Campaign closes the menu");
+        assert_eq!(game.world.level, 0);
+        assert!(game.showing_briefing());
+
+        let mut game = Game::new(&options);
+        let rect = menu_button(1);
+        game.press(rect.x + 4, rect.y + 4, Click::Left);
+        assert!(game.menu_active(), "Level Select stays in the menu");
+        let rect = menu_cell(4);
+        game.press(rect.x + 4, rect.y + 4, Click::Left);
+        assert!(!game.menu_active());
+        assert_eq!(game.world.level, 4, "the fifth cell opens realm five");
+        assert!(game.showing_briefing());
+    }
+
     /// The shipped cutscene runs before the briefing, and any input skips it.
     #[test]
     fn a_cutscene_precedes_the_briefing() {
@@ -5277,6 +5659,7 @@ mod mesh_tests {
             screenshot: None,
             maps: None,
             movies: true,
+            menu: false,
         };
         let mut game = Game::new(&options);
         if !game.showing_movie() {
@@ -5308,6 +5691,7 @@ mod mesh_tests {
             screenshot: None,
             maps: None,
             movies: false,
+            menu: false,
         };
         let mut game = Game::new(&options);
         game.begin_level();
