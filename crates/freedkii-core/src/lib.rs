@@ -1092,6 +1092,33 @@ impl CreatureKind {
         }
     }
 
+    /// Health one chicken restores, in whole hit points.
+    ///
+    /// All four eating paths heal by definition `+0x694`, which the settings
+    /// copier fills from the `Creatures.kwd` word at `+0xF0E` (tenths of a hit
+    /// point), capped by the missing health. Rounded to the nearest point that
+    /// is the Prima guide's `Health/Chicken` column: Goblin, Salamander and
+    /// Dark Angel 38, Warlock 13, Dark Elf and Mistress 25, Troll 8, Bile Demon
+    /// 20, Black Knight 50; the Imp, Skeleton, Vampire and Horny do not eat, so
+    /// their row is 0.
+    pub fn health_per_chicken(self) -> i32 {
+        match self {
+            CreatureKind::Imp => 0,
+            CreatureKind::Goblin => 38,
+            CreatureKind::Skeleton => 0,
+            CreatureKind::Warlock => 13,
+            CreatureKind::DarkElf => 25,
+            CreatureKind::Mistress => 25,
+            CreatureKind::Troll => 8,
+            CreatureKind::Salamander => 38,
+            CreatureKind::Vampire => 0,
+            CreatureKind::BileDemon => 20,
+            CreatureKind::BlackKnight => 50,
+            CreatureKind::DarkAngel => 38,
+            CreatureKind::Horny => 0,
+        }
+    }
+
     /// Research points this kind banks each second while studying.
     ///
     /// The original's library tick (`0x475ce0`) reads the researcher's
@@ -5935,7 +5962,7 @@ impl World {
             {
                 creature.hunger = creature.hunger.saturating_sub(4);
                 let max = creature.max_hp();
-                creature.hp = (creature.hp + 2).min(max);
+                creature.hp = (creature.hp + creature.kind.health_per_chicken()).min(max);
                 if creature.hunger == 0 {
                     creature.job = Job::Idle;
                 }

@@ -370,9 +370,8 @@ and the remembered source are missing. `+0xF0E` is **health per chicken**: the
 definition word `+0x694` that all four eating paths heal by, capped by the
 missing health, and the Prima guide's `Health/Chicken` column (Bile Demon 200,
 Knight 500, Troll 83, zero for the Imp, the Firefly, the undead, Horny and the
-Stone Knight). The port eats on its own 0..100 hunger scale — four points and
-two health per tick — so the shipped per-chicken heal is recorded but not
-applied. `+0xF0A` is the **manufacturing rate**: filler `0x55f49e` stores it
+Stone Knight). The port eats on its own 0..100 hunger scale, four points a bite, and heals
+by the row's tenths rounded to whole points (`CreatureKind::health_per_chicken`). `+0xF0A` is the **manufacturing rate**: filler `0x55f49e` stores it
 in settings `+0x12fa` (flag `+0x128`), the definition copier divides it by the
 level cadence (`game+0x40`, 4) into `definition+0x6bd` alongside the research
 skill `+0xF08` -> `+0x6bb`, and the workshop tick `0x475e50` scales it by level

@@ -595,3 +595,39 @@ fn the_core_pays_each_keeper_creature_its_own_training_rate() {
         );
     }
 }
+
+#[test]
+fn the_core_heals_the_shipped_health_per_chicken() {
+    let Some(bytes) = creature_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+    let kinds = [
+        (CreatureKind::Imp, "Imp"),
+        (CreatureKind::Goblin, "Goblin"),
+        (CreatureKind::Skeleton, "Skeleton"),
+        (CreatureKind::Warlock, "Warlock"),
+        (CreatureKind::DarkElf, "Dark Elf"),
+        (CreatureKind::Mistress, "Mistress"),
+        (CreatureKind::Troll, "Troll"),
+        (CreatureKind::Salamander, "Salamander"),
+        (CreatureKind::Vampire, "Vampire"),
+        (CreatureKind::BileDemon, "Bile Demon"),
+        (CreatureKind::BlackKnight, "Black Knight"),
+        (CreatureKind::DarkAngel, "Dark Angel"),
+        (CreatureKind::Horny, "Horny"),
+    ];
+    for (kind, name) in kinds {
+        let index = (0..table.count() as usize)
+            .find(|&index| table.name(index).unwrap().trim() == name)
+            .unwrap_or_else(|| panic!("{name} is a shipped row"));
+        let tenths = word(table.record(index).unwrap(), 0x0F0E);
+        let expected = (tenths + 5) / 10;
+        assert_eq!(
+            kind.health_per_chicken(),
+            expected,
+            "{name}: +0xF0E stores {tenths} tenths"
+        );
+    }
+}
