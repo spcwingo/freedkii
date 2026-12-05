@@ -937,9 +937,11 @@ Mistress 20, Bile Demon 20, Black Knight 20, Dark Angel 20, Royal Guard 20,
 Giant 30, Elven Archer 30); the three princes and the Lord of the Land carry
 15 where the guide rounds 1.5 up to 2, the Stone Knight and King Reginald carry
 15 on the guide's two `-` rows, and the thirteen uniques carry 16, 24, 30 or
-32. The action's call period is not established, so the guide's per-second
-figure cannot be rebuilt from the quotient alone; the port therefore keeps the
-shipped `EXPERIENCE_INCREASE_TRAINING` grant and records this rate.
+32. The action's call period is not established, and the turn the award rides on
+has no fixed wall-clock length in the executable (see the next section), so the
+guide's per-second figure cannot be rebuilt from the quotient alone; the port
+therefore keeps the shipped `EXPERIENCE_INCREASE_TRAINING` grant and records
+this rate.
 
 Definition `+0x690` is a different field: the filler copies record `+0xEAC`
 (a `u32`, 327 in all 44 rows) into settings `+0x129c` behind flag `+0x100`
@@ -949,6 +951,50 @@ Definition `+0x690` is a different field: the filler copies record `+0xEAC`
 `AirFriction %d` (`0x6912b8`); the air-friction consumer at `0x4a927d` scales
 a velocity vector by `(0x1000 - word[+0x11d]) / 0x1000`. Every shipped row
 carries the same 327, so this table gives no creature its own air friction.
+
+## Recovered: what a game turn is, and how often it runs
+
+The level's update is `FUN_004ff140`, slot `+0x18` of the level class vtable at
+`0x65f31c`. The session loop `FUN_0051a0d0` calls it at `0x51a5b3` through
+`[esi+0x14]`, once per pass, passing a pointer to a small task object whose
+count sits at `+0x00` and whose 0x12-byte entries start at `+0x11` (the loop
+zeroes that object at `0x51a1c9`..`0x51a1e0` on each pass). The turn:
+
+1. calls the no-op hook `0x5510b0` and publishes the turn number from
+   `FUN_0050b3c0` (which reads `level[+4]->[+4]`) into `0x747ea4`;
+2. logs `"____ GameTurn %d ____"` when the debug range
+   `0x74afe7`..`0x74afeb` admits the turn;
+3. runs each queued task entry through the level's handler table at
+   `level+0x1684` (one dword per entry index, index = entry `+0xc`), gated by
+   `type < 0x85` and by `FUN_005059e0(type)` returning nonzero;
+4. when vtable slot `+0x4c` reports the level is not paused, decays the
+   `0x6309`/`0x62c9` timers and calls `0x4ae390` at `0x4ff453`. That walk runs
+   slot `+0x14` (update) over every entry of the eight thing lists whose heads
+   sit at `level+8` (head table `0x6d95c8`) and removes a thing when the
+   update returns 0, then runs the second pass over slots `+0x28`/`+0x30`.
+
+There is no fixed step anywhere on that path. `FUN_0051a0d0` reads the
+millisecond clock `0x5aad80` (a jump to `0x5aacf0`, which returns
+QueryPerformanceCounter-derived milliseconds and falls back to `timeGetTime`)
+before and after the turn, but only for statistics: the duration is compared
+with 25 ms to count slow turns in `0x6f74e0` (logging through `0x699118` when
+`0x786bf8` is set), kept as a maximum in `0x6f74c0`, and accumulated into the
+running totals and 4-turn averages at `0x6f74d8`, `0x6f74e4` and `0x6f74f4`.
+Neither the loop nor `FUN_004ff140` accumulates elapsed time or waits, so one
+turn is one pass of the session loop; how long a pass takes lives in the
+presentation step the loop calls around the turn, not in the simulation, and
+the executable fixes no rate.
+
+That is the cadence the training award rides on. The creature update
+`0x480e40` is slot `+0x14` of the creature vtable at `0x65e49c` (RTTI
+`0x66fad0`), so the per-turn walk invokes it for every creature on every turn,
+and it calls the AI think `0x471e90` on each invocation. The cadence word
+`0x6dd618` (4, `game+0x40`) subdivides turns elsewhere - the routine at
+`0x4b9560` does work only when `turn % 4 == 0` - and the training handler
+copies it into `[job+0xb3]`/`[job+0xb4]` at `0x475f35`/`0x47603f`, after the
+award at `0x476023`, to pace only its presentation. So a training creature is
+paid once per game turn, not once per second, and no observed turn rate exists
+to convert with.
 
 ## Recovered: the shot definition map
 

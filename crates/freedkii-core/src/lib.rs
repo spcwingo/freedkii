@@ -126,8 +126,12 @@ pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
 /// level row 16 and stops at variable 126's level. It is not on a timer: it is
 /// slot `+0x14` of entry 13 in the job descriptor table at `0x689c10`, called
 /// from the AI think `FUN_00471e90` on every creature update, so the original
-/// pays the scaled rate once per update. The port keeps this one grant until
-/// that update period is established. No shipped `Variables.kld`
+/// pays the scaled rate once per creature update. The update is slot `+0x14`
+/// of the creature vtable at `0x65e49c`, which the level's per-turn thing walk
+/// runs for every creature each game turn, and a game turn is one pass of the
+/// session loop with no fixed step (it times the turn only for statistics), so
+/// the executable fixes no wall-clock rate to convert with. The port keeps
+/// this one grant on its own tick. No shipped `Variables.kld`
 /// overrides record 179, so 8 is the value the retail levels run with.
 pub const XP_PER_TRAINING_TICK: u32 = 8;
 /// Base experience needed per level.

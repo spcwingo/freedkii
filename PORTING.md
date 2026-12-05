@@ -1710,9 +1710,19 @@ table.
    `0x65e4b0` in its class vtable. So the award lands once per creature update
    while the creature's state byte maps to entry 13 (the `0x6cd5be` table is
    filled at run time, so which state id maps to 13 is not in the file). The
-   update's own period is the remaining unknown, and the guide columns still
-   do not supply one: the Imp's 7 award against a printed 3 implies about 0.4
-   calls a second, the Warlock's 1 against a printed 5 implies 5. Rows 9 and
+   update runs once per **game turn**: `FUN_00480e40` is slot `+0x14` of the
+   creature vtable at `0x65e49c` (RTTI `0x66fad0`), and that is the slot the
+   level's per-turn thing walk `0x4ae390` calls for every entry of the eight
+   lists headed at `level+8`; the turn `0x4ff140` calls the walk at `0x4ff453`.
+   The turn itself is slot `+0x18` of the level vtable at `0x65f31c`, called
+   once per pass of the session loop `FUN_0051a0d0` at `0x51a5b3`. That loop
+   times the turn with the millisecond clock `0x5aad80` but only for
+   statistics: it counts turns slower than 25 ms in `0x6f74e0` and keeps
+   running averages in `0x6f74d8`/`0x6f74e4`/`0x6f74f4`. It has no accumulator
+   and no wait, so a turn is one loop pass and the executable fixes no
+   wall-clock length for it. The guide columns supply none either: the Imp's 7
+   award against a printed 3 implies about 0.4 calls a second, the Warlock's 1
+   against a printed 5 implies 5. Rows 9 and
    10 are read at `0x4540fb` and `0x47678c`: row 9
    scales the definition byte `+0x66d`, the creature's hunger step, into the
    `HungerNeed` at which it wants food (`+0x66d` is `Creatures.kwd` `+0x0F4E`,
