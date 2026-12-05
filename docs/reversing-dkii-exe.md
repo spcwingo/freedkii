@@ -890,10 +890,26 @@ two readers, both in `0x475f90`, and the routine is the training tick: it
 returns at once once the creature's level (`thing+0x402`) reaches the byte
 `DAT_006dd984`, which is global variable **126**'s target (the setter
 `0x510ef3` is entry 126 of the per-id setter table at `0x51146c`), and
-variable 126 is `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL`, shipped as **4**. It
-then scales `+0x6b9` by row **16** of the level grid (`game+0x1ef+2*level`) and
-hands the result to `0x457650`, the capped grant that stops one award from
-overrunning the level's threshold. Row 16 is the one row every level shares:
+variable 126 is `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL`, shipped as **4**. A
+second gate follows: it compares `-ds:0x6dd9a5` with `[creature+0x2a]+0x7e` and,
+when that field is smaller, posts message `0x31` carrying `creature+0x28`
+through `0x4ba8e0([action+0xc]+0x2de4, ..)` and returns 0. The handler beside it in
+the action table, `0x475ef0`, runs the same check before walking the creature
+to the tile, so this is the shared "may this creature work?" test.
+
+Past both gates the routine scales `+0x6b9` by row **16** of the level grid
+(`game+0x1ef+2*level`) and hands the result to `0x457650`, the capped grant
+that stops one award from overrunning the level's threshold. That call sits at
+`0x476023`, ahead of the `[action+0xb3]`/`[action+0xb4]` counters at
+`0x476028`..`0x47609d`, so the counters pace only the presentation - the tile
+lookup through the second object's vtable slot `+0x1d4` (`[action+0xc]`), the
+`0x4b0f10` membership test, and a `0x5041f0` call every fourth beat - and the
+award itself lands on every call that clears the gates. The library tick is shaped differently:
+`0x475ce0` has neither gate, scales `+0x6bb` by row 17 and calls `0x4b9080`
+every time. So the three room ticks do not share a shape, and the cadence word
+`0x6dd618` that paces the training counters is not what paces its award.
+
+Row 16 is the one row every level shares:
 the shipped id-65 cells carry 100 at levels 2..10 for it, so training is
 level-independent and the guide prints a single figure per creature.
 

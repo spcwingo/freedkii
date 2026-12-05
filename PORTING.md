@@ -335,9 +335,16 @@ but not applied. `creature+0x11d` is not this value: it comes from record
 `definition+0x6b9`, and the training tick `0x475f90` scales it by level row 16
 (100 at every level) and stops once `thing+0x402` reaches variable 126's 4. The
 guide's `EPs/sec (Train)` column is this word divided by ten on all 24 rows it
-prints as 2, 3 or 4. The port pays its shipped 8 per training tick (variable
-179) and records this per-creature rate rather than guessing the action's call
-period.
+prints as 2, 3 or 4. Two gates sit ahead of the award: the level, and the
+"may this creature work?" check `0x475f90` shares with `0x475ef0`
+(`-ds:0x6dd9a5` against `[creature+0x2a]+0x7e`). The `+0xb3`/`+0xb4` counters
+that follow the `0x457650` call pace only the walk and the sound, so the award
+lands on every call that clears the gates, while the library tick `0x475ce0`
+pays `0x4b9080` on every call with no gate at all. Read as a literal
+per-second figure the training column would need a call period far slower than
+the research column implies, so both keep their observed shapes and the
+action's period stays open. The port pays its shipped 8 per training tick
+(variable 179) and records this per-creature rate rather than guessing it.
 
 The port's spell damage now comes from the shipped tables. `KeeperSpells.kwd`
 byte `+0xF0` names the shot each keeper spell casts (Thunderbolt 21, Tremor 24,
@@ -1627,7 +1634,11 @@ table.
    4 (creature `+0x5c4`) and row 6 (`+0x69c`, used by a gold check at
    `0x462b10`). Rows 16 and 18 scale the training and manufacturing rates
    (`+0x6b9` at `0x475f90`, `+0x6bd` at `0x475e50`); row 16 holds 100 at every
-   level, while row 18 repeats row 17's 125..700. Rows 9 and 10 are read at
+   level, while row 18 repeats row 17's 125..700. How often the creature
+   actions run is still unproven: training and research both pay on every call
+   that clears their gates, but the Imp's 7 an award against a printed 3 leaves
+   about 0.4 calls a second while the Warlock's 1 against a printed 5 leaves
+   5, so neither column hands us a clock. Rows 9 and 10 are read at
    `0x4540fb` and `0x47678c`: row 9
    scales the definition byte `+0x66d`, the creature's hunger step, into the
    `HungerNeed` at which it wants food (`+0x66d` is `Creatures.kwd` `+0x0F4E`,
