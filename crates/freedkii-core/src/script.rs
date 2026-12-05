@@ -440,12 +440,14 @@ impl ScriptState {
         self.toggles & 0b100 != 0
     }
 
-    /// Members of one party killed, or of every party when `party` is zero.
+    /// Members of one authored party killed; ids are the authored ones, so
+    /// zero is an ordinary party id.
     pub fn party_kills(&self, party: u8) -> u32 {
         count_party(&self.party_kills, party)
     }
 
-    /// Members of one party captured, or of every party when `party` is zero.
+    /// Members of one authored party captured; ids are the authored ones, so
+    /// zero is an ordinary party id.
     pub fn party_captures(&self, party: u8) -> u32 {
         count_party(&self.party_captures, party)
     }
@@ -469,11 +471,9 @@ impl ScriptState {
 }
 
 fn count_party(counts: &BTreeMap<u8, u32>, party: u8) -> u32 {
-    if party == 0 {
-        counts.values().copied().sum()
-    } else {
-        counts.get(&party).copied().unwrap_or(0)
-    }
+    // Party ids are the authored ones, zero included: realm 17 asks for party
+    // 0's kills and authors a roster for it, so zero is not "every party".
+    counts.get(&party).copied().unwrap_or(0)
 }
 
 fn compare(left: u32, op: u8, right: u32) -> bool {
@@ -1661,20 +1661,15 @@ impl World {
     }
 
     /// Members of one party the original counts as incapacitated: the
-    /// authored roster minus the members still in play. Party zero sums every
-    /// authored party. A party with no authored roster falls back to the
-    /// fates the simulation recorded.
+    /// authored roster minus the members still in play. Party ids are the
+    /// authored ones, zero included: realms 13, 14 and 17 query party 0 and
+    /// all three author a roster for it, so it is an ordinary party. A party
+    /// with no authored roster falls back to the fates the simulation
+    /// recorded.
     fn party_incapacitated(&self, party: u8) -> u32 {
         let Some(script) = self.script.as_ref() else {
             return self.script_state.party_casualties(party);
         };
-        if party == 0 {
-            return script
-                .parties
-                .keys()
-                .map(|id| self.party_incapacitated(*id))
-                .sum();
-        }
         let Some(members) = script.parties.get(&party) else {
             return self.script_state.party_casualties(party);
         };
@@ -2542,22 +2537,24 @@ mod tests {
     fn party_incapacitation_starts_from_the_authored_roster() {
         let mut world = world();
         let mut script = Script::new();
-        // Party 1's three authored members are all down; party zero is the sum.
+        // Party 1's three authored members are all down; party 0 has one.
         script.add(node(1, CONDITION, 64, 0, [3, 1, 0, 0, 3, 0, 0, 0]));
         script.add(node(2, CONDITION, 64, 0, [3, 0, 0, 0, 3, 0, 0, 0]));
-        script.parties.insert(
-            1,
-            (0..3)
-                .map(|index| ScriptHero {
-                    kind: HeroKind::Guard,
-                    level: 1,
-                    health_percent: 100,
-                    at: (4 + index, 4),
-                    boss: false,
-                    gold: 0,
-                })
-                .collect(),
-        );
+        for (party, count) in [(1u8, 3usize), (0, 1)] {
+            script.parties.insert(
+                party,
+                (0..count)
+                    .map(|index| ScriptHero {
+                        kind: HeroKind::Guard,
+                        level: 1,
+                        health_percent: 100,
+                        at: (4 + index as i32, 4),
+                        boss: false,
+                        gold: 0,
+                    })
+                    .collect(),
+            );
+        }
         script.finish();
         world.install_script(script);
 
@@ -2566,8 +2563,8 @@ mod tests {
             "before the spawn action no member is in play, so the whole roster counts"
         );
         assert!(
-            world.script_holds(&installed(&world, 2)),
-            "party zero sums the authored rosters"
+            !world.script_holds(&installed(&world, 2)),
+            "party zero is its own roster, not the sum: one member misses three"
         );
     }
 

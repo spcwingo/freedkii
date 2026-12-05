@@ -1195,12 +1195,72 @@ fn the_campaign_uses_exactly_these_action_kinds() {
 
 /// The campaign's action vocabulary, pinned against the real maps.
 ///
-/// The core performs every kind here except the eight it records as inert in
-/// `ScriptState::ignored` (2, 18, 20, 31, 35, 38, 42 and 43 — front-end,
-/// alliance and camera state the simulation has no entity for, see
-/// `PORTING.md`). Pinning the set means a map the loader starts reading
-/// differently, or support that quietly regresses, shows up here instead of
-/// in play.
+/// The core performs every kind here except the seven it records as inert in
+/// `ScriptState::ignored` (2, 18, 20, 35, 38, 42 and 43 — object entities,
+/// inter-player alliances and front-end state the simulation has no entity
+/// for, see `PORTING.md`). Pinning the set means a map the loader starts
+/// reading differently, or support that quietly regresses, shows up here
+/// instead of in play.
+///
+/// Every shipped realm also steps for ten seconds without breaking a rule.
+/// This is the smoke test the campaign's own maps never had: it runs their
+/// triggers and creature jobs (workshops included), then checks the
+/// invariants the rest of the core relies on and pins `ignored` at run time,
+/// so an action that starts firing unexpectedly fails here rather than only in
+/// the static vocabulary check.
+#[test]
+fn every_shipped_realm_steps_cleanly() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let mut realms = 0;
+    for level in 0..20u32 {
+        let Ok(loaded) = load(&dir, level) else {
+            continue;
+        };
+        let mut world = loaded
+            .to_world(level, 7, Difficulty::Normal)
+            .expect("a real build");
+        realms += 1;
+        for _ in 0..10 * freedkii_core::TICKS_PER_SECOND {
+            world.step();
+        }
+        assert!(
+            world.mana <= world.mana_max,
+            "level {}: mana {} over {} after ten seconds",
+            level + 1,
+            world.mana,
+            world.mana_max
+        );
+        for creature in &world.creatures {
+            assert!(
+                creature.hp > 0 && creature.hp <= creature.max_hp(),
+                "level {}: a {} has {} of {} hit points",
+                level + 1,
+                creature.kind.name(),
+                creature.hp,
+                creature.max_hp()
+            );
+            assert!(
+                (1..=10).contains(&creature.level()),
+                "level {}: a {} is level {}",
+                level + 1,
+                creature.kind.name(),
+                creature.level()
+            );
+        }
+        for &kind in &world.script_state.ignored {
+            assert!(
+                [2, 18, 20, 35, 38, 42, 43].contains(&kind),
+                "level {}: action {kind} is ignored but not accounted for",
+                level + 1
+            );
+        }
+    }
+    assert!(realms >= 19, "only {realms} realms loaded");
+}
+
 #[test]
 fn the_campaign_uses_only_the_action_kinds_the_core_accounts_for() {
     let Some(dir) = maps_dir() else {

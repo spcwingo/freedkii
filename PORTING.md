@@ -1144,7 +1144,7 @@ after the first one rather than on the event's own tick.
 The campaign performs 38 of the 51 action kinds, each with hundreds of uses
 (`Flag` 1,340, `Play Speech` 762, `Set Objective` 554, `Initialize Timer`
 286, `Create Creature` 274, `Make` 250, `Create Hero Party` 225, `Reveal
-Action Point` 209, `Alter Terrain Type` 166 and so on). The core performs 28
+Action Point` 209, `Alter Terrain Type` 166 and so on). The core performs 27
 of them, including all five cases of `Make`, the level-score case of `Flag`,
 26/27 `Zoom To Action Point`/`Rotate Around Action Point` and 31 `Follow
 Camera Path` (it sets the viewport's camera request; see below) and 49 `Change
@@ -1182,8 +1182,7 @@ requests described above. 33 `Alter Speed` is the one with a simulation
 effect, so the core performs it: `FUN_00491e30` case 0x21 calls
 `FUN_00480ce0(params[0] != 0, 0)`, which stores the mode at `Level + 0x3ba`
 and asks the renderer for the level's rate at `+0x5b4`/`+0x5b8`, so a trigger
-can only ask for normal or fast. `ScriptState::speed` carries that request and the GUI applies it to its own speed button. The remaining eleven: 2
-`Create Portal Gem` creates one `Objects.kwd` object at an authored tile for a
+can only ask for normal or fast. `ScriptState::speed` carries that request and the GUI applies it to its own speed button. The remaining unperformed kinds: 2 `Create Portal Gem` creates one `Objects.kwd` object at an authored tile for a
 player — the record is `[object type][player][0][0][x u16][y u16]` and the
 original creates the thing through `FUN_004ae5f0` — and all five shipped
 records place Portal Gem 28 for the Good Player, so the core would need
@@ -1233,6 +1232,14 @@ allies, any other mode clears it. The shipped records use players 4–7 and
 mostly mode 0, with one `7,5,1` that dissolves an alliance. The core has no
 player entities or inter-player combat for 4–7 to ally, so 18 stays recorded;
 the handler's symmetry is now established for whenever it does.
+
+Party ids in conditions 44, 45 and 64 are the authored ones, zero included:
+realms 13, 14 and 17 ask about party 0, all three author a roster for it and
+realm 17 also asks for its kills. The core used to read zero as "every party",
+which made `party_incapacitated(0)` fold the same map back into itself and
+overflow the stack as soon as one of those triggers fired; it now looks the
+party up directly. The new `every_shipped_realm_steps_cleanly` test steps all
+twenty retail maps for ten seconds, which is how that crash surfaced.
 
 What a 1:1 replacement still has to close: 10, 12, 13 and 73, condition 44
 (the original compares the party's roster with the things still in the level;
