@@ -5155,10 +5155,12 @@ mod tests {
         );
         let frame = game.draw();
         let pixel = |x: i32, y: i32| frame.pixels[(y * LOGICAL_W + x) as usize];
-        assert_eq!(
-            pixel(10, VIEW_Y + VIEW_H / 2),
-            [9, 7, 6, 255],
-            "the briefing covers the dungeon view"
+        // The shipped hall is dimmed so heavily that only its shadows show;
+        // either way the dungeon itself is hidden.
+        let backdrop = pixel(10, VIEW_Y + VIEW_H / 2);
+        assert!(
+            backdrop[..3].iter().all(|channel| *channel < 30),
+            "the briefing covers the dungeon view, got {backdrop:?}"
         );
         assert!(game.key("h"), "a key dismisses the briefing");
         assert!(!game.showing_briefing());
