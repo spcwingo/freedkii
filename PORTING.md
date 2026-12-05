@@ -319,9 +319,16 @@ missing health, and the Prima guide's `Health/Chicken` column (Bile Demon 200,
 Knight 500, Troll 83, zero for the Imp, the Firefly, the undead, Horny and the
 Stone Knight). The port eats on its own 0..100 hunger scale — four points and
 two health per tick — so the shipped per-chicken heal is recorded but not
-applied. `+0xF0A` (50 for the bile
-demon, 150 for the giant) is copied to `creature+0x11d` at spawn and is
-probably strength.
+applied. `+0xF0A` is the **manufacturing rate**: filler `0x55f49e` stores it
+in settings `+0x12fa` (flag `+0x128`), the definition copier divides it by the
+level cadence (`game+0x40`, 4) into `definition+0x6bd` alongside the research
+skill `+0xF08` -> `+0x6bb`, and the workshop tick `0x475e50` scales it by level
+row 6 and adds it to the room's point word. Bile Demon 50, Troll 60, Giant
+150, Guard 30 and Fairy 20 are exactly the guide's MPs/sec column times ten;
+Stone Knight 70 and Unique Troll/Unique Bile Demon (120/150) are the other
+nonzero rows. The port has no workshop point bank, so the field is recorded
+but not applied. `creature+0x11d` is not this value: it comes from record
+`+0xEAC`, 327 in every row, and the physics dump calls it `AirFriction`.
 
 The port's spell damage now comes from the shipped tables. `KeeperSpells.kwd`
 byte `+0xF0` names the shot each keeper spell casts (Thunderbolt 21, Tremor 24,

@@ -862,10 +862,32 @@ values are this word divided by ten: Bile Demon 20/200, Knight 50/500, Dark
 Angel 38/375, Troll 8/83, Rogue 21/206, Warlock 13/125. The five `-` rows are
 the record's named zeros (Imp, Skeleton, Vampire, Horned Reaper, Stone Knight),
 and the Firefly prints 0 because it eats but gains nothing. No other even
-offset of the 5449-byte record reproduces the 31 published values. `+0xF0A` (definition `+0x690`) is copied to `creature+0x11d`
-at spawn (`0x47f7c5`); the printed levelling example calls the Bile Demon's
-base Strength 50, which is that record's value in this column, so it is
-probably strength, but nothing yet says what `creature+0x11d` drives.
+offset of the 5449-byte record reproduces the 31 published values.
+
+The next column, `+0xF0A`, is the **manufacturing rate**. `0x55f49e`..
+`0x55f4ab` copies it into settings `+0x12fa` behind flag `+0x128`, and
+`0x48b648`..`0x48b667` divides it by `game+0x40` (the level cadence, 4 in
+every shipped level) and writes the quotient to definition `+0x6bd`, raising a
+nonzero source that divides to zero to 1 — the same path and divisor as the
+research skill `+0xF08` -> `+0x6bb`. The workshop tick `0x475e50` reads
+`definition+0x6bd`, multiplies it by level row 6 (`game+0x213+2*level`) and
+hands it to `FUN_004b9560`, which adds it to the room's point word at `+0x217`
+once every `game+0x40` ticks (`0x4b9594` divides the tick counter by
+`DAT_006dd618`). Eight records are nonzero: Bile Demon 50, Troll 60, Giant
+150, Fairy 20, Guard 30, Stone Knight 70, Unique Troll 120 and Unique Bile
+Demon 150; the other 36 are zero. The Prima guide's `MPs/sec` column lists
+exactly five of those kinds (Bile Demon 5, Troll 6, Giant 15, Guard 3, Fairy
+2), each the stored word divided by ten, which identifies the row even though
+the executable divides by the cadence rather than by ten.
+
+Definition `+0x690` is a different field: the filler copies record `+0xEAC`
+(a `u32`, 327 in all 44 rows) into settings `+0x129c` behind flag `+0x100`
+(`0x55f4b2`..`0x55f4be`), and `0x48b471`..`0x48b481` copies that to
+`definition+0x690`. The behaviour constructor stores the word at
+`creature+0x11d` (`0x47f7c5`..`0x47f7ce`), which the physics dump prints as
+`AirFriction %d` (`0x6912b8`); the air-friction consumer at `0x4a927d` scales
+a velocity vector by `(0x1000 - word[+0x11d]) / 0x1000`. Every shipped row
+carries the same 327, so this table gives no creature its own air friction.
 
 ## Recovered: the shot definition map
 

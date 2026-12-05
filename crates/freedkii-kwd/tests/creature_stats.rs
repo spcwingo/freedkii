@@ -420,3 +420,61 @@ fn the_health_a_chicken_restores_is_the_guide_column() {
     assert_eq!(named(7, "Vampire"), 0);
     assert_eq!(named(26, "Horny"), 0);
 }
+
+#[test]
+fn the_manufacturing_rate_is_the_guide_mp_column_times_ten() {
+    let Some(bytes) = creature_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+
+    // `0x55f49e`..`0x55f4ab` reads record `+0xF0A` into settings `+0x12fa`
+    // behind flag `+0x128`; `0x48b648`..`0x48b667` divides it by the level
+    // cadence and writes definition `+0x6bd`. The workshop tick `0x475e50`
+    // reads that word, scales it by level row 6 and hands it to
+    // `FUN_004b9560`, which adds it to the room's point word. The guide's
+    // `MPs/sec` column lists five of the eight nonzero rows, their stored
+    // value divided by ten.
+    let column = |offset: usize| -> Vec<i32> {
+        (0..table.count() as usize)
+            .map(|index| word(table.record(index).unwrap(), offset))
+            .collect()
+    };
+    let rate = column(0x0F0A);
+
+    let manufacturers = [
+        (3u32, "Bile Demon", 5),
+        (10, "Troll", 6),
+        (15, "Giant", 15),
+        (25, "Guard", 3),
+        (20, "Fairy", 2),
+    ];
+    for &(id, name, guide) in &manufacturers {
+        let index = id as usize - 1;
+        assert_eq!(table.name(index).unwrap().trim(), name, "record {id}");
+        assert_eq!(rate[index], guide * 10, "{name}: stored manufacturing rate");
+    }
+
+    let nonzero: Vec<(String, i32)> = rate
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| **value != 0)
+        .map(|(index, value)| (table.name(index).unwrap().trim().to_string(), *value))
+        .collect();
+    assert_eq!(
+        nonzero,
+        vec![
+            ("Bile Demon".to_string(), 50),
+            ("Troll".to_string(), 60),
+            ("Giant".to_string(), 150),
+            ("Fairy".to_string(), 20),
+            ("Guard".to_string(), 30),
+            ("Stone Knight".to_string(), 70),
+            ("Unique Troll".to_string(), 120),
+            ("Unique Bile Demon".to_string(), 150),
+        ],
+        "the rows the workshop tick can read a rate from"
+    );
+    assert_eq!(rate.iter().filter(|value| **value == 0).count(), 36);
+}
