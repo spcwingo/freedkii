@@ -1714,13 +1714,30 @@ table.
    creature vtable at `0x65e49c` (RTTI `0x66fad0`), and that is the slot the
    level's per-turn thing walk `0x4ae390` calls for every entry of the eight
    lists headed at `level+8`; the turn `0x4ff140` calls the walk at `0x4ff453`.
-   The turn itself is slot `+0x18` of the level vtable at `0x65f31c`, called
-   once per pass of the session loop `FUN_0051a0d0` at `0x51a5b3`. That loop
-   times the turn with the millisecond clock `0x5aad80` but only for
-   statistics: it counts turns slower than 25 ms in `0x6f74e0` and keeps
-   running averages in `0x6f74d8`/`0x6f74e4`/`0x6f74f4`. It has no accumulator
-   and no wait, so a turn is one loop pass and the executable fixes no
-   wall-clock length for it. The guide columns supply none either: the Imp's 7
+   The turn itself is slot `+0x18` of the level vtable at `0x65f31c`, run once
+   for each game packet the session loop `FUN_0051a0d0` takes at `0x51a5b3`.
+   The session pumps `session+0x18` with `[peer+0x14]` (`0x5169b0`, the
+   `CNetworkCommunication` at `0x6e71c8`, vtable `0x65fb04`) and only runs a
+   turn when that returns 1, which it does after `FUN_00515920` applies a
+   received packet; the host side (`0x516110`, `CLocalCommunication`, vtable
+   `0x65fab4`) asks the pacer `0x515540` before packing one (`0x516140`) and
+   advancing the turn clock (`0x515660`). The pacer computes
+   `ms = 1000 / session[+8]` and, when `session[+4] < 2` (the ctor `0x519b50`
+   writes 1), applies **no time test**: it back-dates both clocks to
+   `now - ms` and returns the in-sync check `[peer+0x18]()` (`0x516840`), so
+   one packet is built per session pass. Only with two or more players does it
+   rate-limit sends to one per `ms`, using the counter at `peer+0x10`.
+
+   So the exe gates turns by time solely in multiplayer. `session[+8]` = 4 is
+   that multiplayer period; it is also the step of the smoothed turn clock
+   (`+ms` per applied packet), the divisor of the interpolation written to
+   `session+0x27c` at `0x51a7d4`, and the resync horizon (`30 * rate` turns,
+   `session+0x288`, initially 120). In single player a turn follows the
+   component frame loop `FUN_005190c0`, which has no wait or accumulator, and
+   how often that loop runs is not fixed in the file. The loop times the turn
+   with the millisecond clock `0x5aad80` only for statistics: it counts turns
+   slower than 25 ms in `0x6f74e0` and keeps running averages in
+   `0x6f74d8`/`0x6f74e4`/`0x6f74f4`. The guide columns supply none either: the Imp's 7
    award against a printed 3 implies about 0.4 calls a second, the Warlock's 1
    against a printed 5 implies 5. Rows 9 and
    10 are read at `0x4540fb` and `0x47678c`: row 9

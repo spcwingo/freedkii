@@ -956,9 +956,10 @@ carries the same 327, so this table gives no creature its own air friction.
 
 The level's update is `FUN_004ff140`, slot `+0x18` of the level class vtable at
 `0x65f31c`. The session loop `FUN_0051a0d0` calls it at `0x51a5b3` through
-`[esi+0x14]`, once per pass, passing a pointer to a small task object whose
-count sits at `+0x00` and whose 0x12-byte entries start at `+0x11` (the loop
-zeroes that object at `0x51a1c9`..`0x51a1e0` on each pass). The turn:
+`[esi+0x14]`, once for each game packet the transport hands it, passing a
+pointer to a small task object whose count sits at `+0x00` and whose 0x12-byte
+entries start at `+0x11` (the loop zeroes that object at `0x51a1c9`..`0x51a1e0`
+on each pass). The turn:
 
 1. calls the no-op hook `0x5510b0` and publishes the turn number from
    `FUN_0050b3c0` (which reads `level[+4]->[+4]`) into `0x747ea4`;
@@ -973,17 +974,41 @@ zeroes that object at `0x51a1c9`..`0x51a1e0` on each pass). The turn:
    sit at `level+8` (head table `0x6d95c8`) and removes a thing when the
    update returns 0, then runs the second pass over slots `+0x28`/`+0x30`.
 
-There is no fixed step anywhere on that path. `FUN_0051a0d0` reads the
-millisecond clock `0x5aad80` (a jump to `0x5aacf0`, which returns
-QueryPerformanceCounter-derived milliseconds and falls back to `timeGetTime`)
-before and after the turn, but only for statistics: the duration is compared
-with 25 ms to count slow turns in `0x6f74e0` (logging through `0x699118` when
-`0x786bf8` is set), kept as a maximum in `0x6f74c0`, and accumulated into the
-running totals and 4-turn averages at `0x6f74d8`, `0x6f74e4` and `0x6f74f4`.
-Neither the loop nor `FUN_004ff140` accumulates elapsed time or waits, so one
-turn is one pass of the session loop; how long a pass takes lives in the
-presentation step the loop calls around the turn, not in the simulation, and
-the executable fixes no rate.
+Pacing lives in the transport object at `session+0x18`. The session pumps it
+with `[peer+0x14]` (`0x5169b0`, the `CNetworkCommunication` built at
+`0x6e71c8`, vtable `0x65fb04`, RTTI `0x6704d8`) and runs a turn only when that
+call returns 1, which happens after `FUN_00515920` accepts and applies a
+received game packet; `[peer+0x3d47] == 2` marks the host, which builds the
+packet from its own state. The host side is `0x516110` (`CLocalCommunication`,
+vtable `0x65fab4`, RTTI `0x670488`) and its first call is the pacer
+`0x515540`, whose only input beyond the clock is the session:
+
+- `ms = 1000 / session[+8]`, and `session` is the back-pointer at `peer+4`.
+- One player, `session[+4] < 2` (the ctor `0x519b50` writes 1): no time test at
+  all. It sets both turn clocks at `peer+8`/`peer+0xc` to `now - ms` and
+  returns the in-sync check `[peer+0x18]()` (`0x516840`), so `0x516140` packs
+  a game packet and `0x515660` advances the clock on every session pass.
+- Two or more players: one packet per `ms` at most, with the send counter at
+  `peer+0x10` bounded by slots `+0x30`/`+0x34` before the clock is reset.
+
+So the executable's only turn-rate gate is the multiplayer one. `session[+8]`
+(4 from the ctor, and the default of the `GameSpeed` option) is not a
+single-player period: it is the multiplayer period, the step of the smoothed
+turn clock (`+ms` per applied packet in `0x515660`), the divisor of the
+interpolation written to `session+0x27c` at `0x51a7d4` (`min(now - last, ms)
+<< 8 / ms`), and the resync horizon (`30 * rate` turns at `session+0x288`,
+initially 120). In single player a turn follows the session pass, one per pass
+of the in-level component frame loop `FUN_005190c0`, which waits on nothing and
+accumulates nothing. How often that loop runs is set outside the executable's
+simulation code and is not fixed in the file.
+
+`FUN_0051a0d0` reads the millisecond clock `0x5aad80` (a jump to `0x5aacf0`,
+which returns QueryPerformanceCounter-derived milliseconds and falls back to
+`timeGetTime`) before and after the turn, but only for statistics: the
+duration is compared with 25 ms to count slow turns in `0x6f74e0` (logging
+through `0x699118` when `0x786bf8` is set), kept as a maximum in `0x6f74c0`,
+and accumulated into the running totals and 4-turn averages at `0x6f74d8`,
+`0x6f74e4` and `0x6f74f4`.
 
 That is the cadence the training award rides on. The creature update
 `0x480e40` is slot `+0x14` of the creature vtable at `0x65e49c` (RTTI
@@ -993,8 +1018,9 @@ and it calls the AI think `0x471e90` on each invocation. The cadence word
 `0x4b9560` does work only when `turn % 4 == 0` - and the training handler
 copies it into `[job+0xb3]`/`[job+0xb4]` at `0x475f35`/`0x47603f`, after the
 award at `0x476023`, to pace only its presentation. So a training creature is
-paid once per game turn, not once per second, and no observed turn rate exists
-to convert with.
+paid once per game turn, not once per second. In single player that is once
+per session pass, and the only fixed rate the file holds - 4 turns/s - is the
+multiplayer one.
 
 ## Recovered: the shot definition map
 

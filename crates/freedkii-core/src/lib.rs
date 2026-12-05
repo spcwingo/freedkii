@@ -128,10 +128,11 @@ pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
 /// from the AI think `FUN_00471e90` on every creature update, so the original
 /// pays the scaled rate once per creature update. The update is slot `+0x14`
 /// of the creature vtable at `0x65e49c`, which the level's per-turn thing walk
-/// runs for every creature each game turn, and a game turn is one pass of the
-/// session loop with no fixed step (it times the turn only for statistics), so
-/// the executable fixes no wall-clock rate to convert with. The port keeps
-/// this one grant on its own tick. No shipped `Variables.kld`
+/// runs for every creature each game turn. In single player the transport's
+/// pacer `0x515540` has no turn timer when `session[+4] < 2`, so it builds a
+/// packet on every session pass and a turn follows the frame; the only fixed
+/// rate in the file is the multiplayer 4 turns/s (`session[+8]`). The port
+/// keeps this one grant on its own tick. No shipped `Variables.kld`
 /// overrides record 179, so 8 is the value the retail levels run with.
 pub const XP_PER_TRAINING_TICK: u32 = 8;
 /// Base experience needed per level.
