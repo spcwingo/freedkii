@@ -63,11 +63,17 @@ cycles 1x, 2x and 4x speed.
 | `G` / `L`, `F5` / `F9` | quicksave / quickload |
 | `N` / `R` | next level after a win / restart the level |
 | `M` | toggle sound |
-| `Esc` | release possession, or quit when not possessing |
+| `Esc` | skip a cutscene, release possession, or quit when not possessing |
+
+With FFmpeg installed, a new campaign opens with the shipped Bullfrog film and
+every realm with its own `CutSceneLevelN.tgq`, decoded from `Data/Movies` and
+skippable with any key; the outro plays when all twenty Portal Gems are won.
+The films' sound track is not played yet. `--no-movies` turns them off.
 
 ```sh
 freedkii gui --level 4 --difficulty hard --seed 12
 freedkii gui --mute
+freedkii gui --no-movies
 freedkii gui --shot preview.png       # render one full frame without a window
 ```
 

@@ -11,6 +11,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::VecDeque;
 use std::fs;
 use std::io::Cursor;
 use std::num::NonZeroU32;
@@ -33,6 +34,10 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
+
+mod movie;
+
+use movie::Movie;
 
 // ---------------------------------------------------------------------------
 // Layout and palette
@@ -88,13 +93,15 @@ pub struct GuiOptions {
     /// `Data/editor/maps` from the player's copy. When present, the level is
     /// played on the original map instead of a generated one.
     pub maps: Option<PathBuf>,
+    /// Whether to play the shipped `.tgq` cutscenes when FFmpeg is installed.
+    pub movies: bool,
 }
 
 /// Open the native window, or write the screenshot requested in `options`.
 pub fn run(options: GuiOptions) -> Result<(), String> {
     if let Some(path) = options.screenshot.clone() {
         let mut game = Game::new(&options);
-        // A screenshot shows the level, not the briefing that precedes it.
+        // A screenshot shows the level, not the films and briefing before it.
         game.begin_level();
         let canvas = game.draw();
         let frame = Framebuffer {
@@ -879,9 +886,9 @@ fn load_icons(wad: &freedkii_wad::Wad<'_>, names: &[&str]) -> Vec<Option<Art>> {
         .collect()
 }
 
-/// Find a retail WAD next to the executable, the working directory, or the
-/// install's sibling `Data` directory.
-fn find_wad(file: &str) -> Option<Vec<u8>> {
+/// Find a retail file under the install's `Data` directory, searching next to
+/// the executable, the working directory, or `FREEDKII_DATA`.
+fn find_data(file: &str) -> Option<PathBuf> {
     let mut roots = Vec::new();
     if let Ok(dir) = std::env::var("FREEDKII_DATA") {
         roots.push(PathBuf::from(dir));
@@ -905,18 +912,24 @@ fn find_wad(file: &str) -> Option<Vec<u8>> {
         for relative in [
             format!("Data/{file}"),
             format!("../Data/{file}"),
+            file.to_string(),
         ] {
             let path = root.join(relative);
             if seen.contains(&path) {
                 continue;
             }
             seen.push(path.clone());
-            if let Ok(bytes) = fs::read(&path) {
-                return Some(bytes);
+            if path.is_file() {
+                return Some(path);
             }
         }
     }
     None
+}
+
+/// Read a retail file from the install's `Data` directory.
+fn find_wad(file: &str) -> Option<Vec<u8>> {
+    find_data(file).and_then(|path| fs::read(path).ok())
 }
 
 fn fit(text: &str, max: usize) -> String {
@@ -1151,6 +1164,14 @@ pub struct Game {
     maps: Option<PathBuf>,
     /// The line being spoken and when it stops being shown.
     subtitle: Option<(String, Instant)>,
+    /// The cutscene on screen, while one is playing.
+    cutscene: Option<Movie>,
+    /// Films waiting behind it.
+    cutscene_queue: VecDeque<PathBuf>,
+    /// Whether the shipped films may be played at all.
+    movies: bool,
+    /// Whether the campaign-complete outro has already been queued.
+    outro_queued: bool,
 }
 
 impl Game {
@@ -1196,7 +1217,8 @@ impl Game {
                 Instant::now(),
             )
         });
-        Game {
+        let movies = options.movies && options.screenshot.is_none();
+        let mut game = Game {
             world,
             mode: Mode::Creatures,
             room_index: 0,
@@ -1221,7 +1243,66 @@ impl Game {
             briefing,
             maps: options.maps.clone(),
             subtitle: None,
+            cutscene: None,
+            cutscene_queue: VecDeque::new(),
+            movies,
+            outro_queued: false,
+        };
+        // The front end opens the way the original does: the Bullfrog mark
+        // once at the start of a campaign, then the realm's own cutscene.
+        if game.movies {
+            if options.level == 0 && options.part == 0 {
+                game.queue_movie("BullfrogIntro.tgq");
+            }
+            game.queue_cutscene(options.level);
+            game.play_queued_movie();
         }
+        game
+    }
+
+    /// Queue a film from `Data/Movies`, when the install ships it.
+    fn queue_movie(&mut self, name: &str) {
+        if let Some(path) = find_data(&format!("Movies/{name}")) {
+            self.cutscene_queue.push_back(path);
+        }
+    }
+
+    /// Queue the cutscene for a campaign level (`CutSceneLevel1.tgq` first).
+    fn queue_cutscene(&mut self, level: u32) {
+        self.queue_movie(&format!("CutSceneLevel{}.tgq", level + 1));
+    }
+
+    fn play_queued_movie(&mut self) {
+        while self.cutscene.is_none() {
+            let Some(path) = self.cutscene_queue.pop_front() else {
+                return;
+            };
+            self.cutscene = Movie::open(&path);
+        }
+    }
+
+    /// Whether a cutscene is on screen; input dismisses it first.
+    pub fn showing_movie(&self) -> bool {
+        self.cutscene.is_some()
+    }
+
+    /// Stop the current film and any waiting behind it.
+    pub fn skip_movie(&mut self) {
+        self.cutscene = None;
+        self.cutscene_queue.clear();
+    }
+
+    /// Decode the film's next frame; `false` when none is playing.
+    fn tick_movie(&mut self, now: Instant) -> bool {
+        let Some(movie) = self.cutscene.as_mut() else {
+            return false;
+        };
+        if movie.advance(now) {
+            return true;
+        }
+        self.cutscene = None;
+        self.play_queued_movie();
+        self.cutscene.is_some()
     }
 
     /// Build a level world from the player's install, when it is available.
@@ -1343,6 +1424,10 @@ impl Game {
 
     /// Advance the simulation by `dt` seconds.
     pub fn update(&mut self, dt: f64) {
+        if self.tick_movie(Instant::now()) {
+            self.collect_sound();
+            return;
+        }
         if self.paused || self.world.outcome.is_some() || self.showing_briefing() {
             self.collect_sound();
             return;
@@ -1353,6 +1438,11 @@ impl Game {
             self.world.step();
             self.accumulator -= 1.0;
             steps += 1;
+        }
+        if self.movies && self.world.campaign_complete && !self.outro_queued {
+            self.outro_queued = true;
+            self.queue_movie("BullfrogOutro.tgq");
+            self.play_queued_movie();
         }
         if let Some((x, y)) = self.world.script_state.camera_target.take() {
             self.cam_x = x as f64;
@@ -1476,6 +1566,10 @@ impl Game {
 
     /// Handle a mouse press in logical frame coordinates.
     pub fn press(&mut self, x: i32, y: i32, button: Click) {
+        if self.showing_movie() {
+            self.skip_movie();
+            return;
+        }
         if let Some(outcome) = self.world.outcome {
             if button == Click::Right {
                 return;
@@ -2089,6 +2183,10 @@ impl Game {
                 self.centre_heart();
                 self.toast = None;
                 self.subtitle = None;
+                if self.movies {
+                    self.queue_cutscene(level);
+                    self.play_queued_movie();
+                }
             }
             None => {
                 let message = self
@@ -2153,6 +2251,10 @@ impl Game {
 
     /// React to a character key; returns whether it was consumed.
     pub fn key(&mut self, key: &str) -> bool {
+        if self.showing_movie() {
+            self.skip_movie();
+            return true;
+        }
         if self.showing_briefing() {
             self.begin_level();
             return true;
@@ -2241,6 +2343,10 @@ impl Game {
     fn draw(&self) -> Canvas {
         let mut canvas = Canvas::new(LOGICAL_W, LOGICAL_H);
         canvas.rect(0, 0, LOGICAL_W, LOGICAL_H, VOID);
+        if self.showing_movie() {
+            self.draw_movie(&mut canvas);
+            return canvas;
+        }
         self.draw_world(&mut canvas);
         self.draw_top(&mut canvas);
         self.draw_bar(&mut canvas);
@@ -2251,6 +2357,34 @@ impl Game {
             self.draw_overlay(&mut canvas, outcome);
         }
         canvas
+    }
+
+    /// The cutscene frame, letterboxed into the whole window.
+    fn draw_movie(&self, canvas: &mut Canvas) {
+        let Some(movie) = self.cutscene.as_ref() else {
+            return;
+        };
+        if movie.width == 0 || movie.height == 0 {
+            return;
+        }
+        let scale = (LOGICAL_W as f64 / movie.width as f64)
+            .min(LOGICAL_H as f64 / movie.height as f64);
+        let width = ((movie.width as f64 * scale).round() as i32).max(1);
+        let height = ((movie.height as f64 * scale).round() as i32).max(1);
+        let left = (LOGICAL_W - width) / 2;
+        let top = (LOGICAL_H - height) / 2;
+        for row in 0..height {
+            for column in 0..width {
+                let source_x = column * movie.width as i32 / width;
+                let source_y = row * movie.height as i32 / height;
+                canvas.put(
+                    left + column,
+                    top + row,
+                    movie.pixel(source_x as usize, source_y as usize),
+                );
+            }
+        }
+        canvas.text_centred(LOGICAL_W / 2, LOGICAL_H - 20, "CLICK OR PRESS A KEY TO SKIP", 1, DIM);
     }
 
     /// Solid rock beyond the map edge, so a panned view never falls into a
@@ -4508,7 +4642,9 @@ impl ApplicationHandler for App {
                 }
                 match &event.logical_key {
                     Key::Named(NamedKey::Escape) => {
-                        if !self.game.release_possession() {
+                        if self.game.showing_movie() {
+                            self.game.skip_movie();
+                        } else if !self.game.release_possession() {
                             event_loop.exit();
                         }
                     }
@@ -4565,6 +4701,7 @@ mod tests {
             sound: false,
             screenshot: None,
             maps: None,
+            movies: false,
         }
     }
 
@@ -5041,6 +5178,37 @@ mod mesh_tests {
         }
         let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
         assert!(covered > 2_000, "meshes only covered {covered} pixels");
+    }
+
+    /// The shipped cutscene runs before the briefing, and any input skips it.
+    #[test]
+    fn a_cutscene_precedes_the_briefing() {
+        if find_data("Movies/BullfrogIntro.tgq").is_none() {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        }
+        let options = GuiOptions {
+            seed: 3,
+            level: 0,
+            part: 0,
+            difficulty: Difficulty::Normal,
+            sound: false,
+            screenshot: None,
+            maps: None,
+            movies: true,
+        };
+        let mut game = Game::new(&options);
+        if !game.showing_movie() {
+            eprintln!("skipped: ffmpeg/ffprobe are not installed");
+            return;
+        }
+        let tick = game.world.tick;
+        game.update(0.05);
+        assert_eq!(game.world.tick, tick, "the level waits behind the film");
+        assert!(game.showing_briefing(), "the briefing waits behind the film");
+        game.press(10, 10, Click::Left);
+        assert!(!game.showing_movie(), "a click skips to the briefing");
+        assert!(game.showing_briefing());
     }
 
     /// The frontend must yield the logo and one framed picture per level code.

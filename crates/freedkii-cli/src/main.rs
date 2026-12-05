@@ -31,8 +31,8 @@ usage:
   freedkii play [--seed N] [--level N] [--difficulty easy|normal|hard]
                 [--script FILE] [--plain] [--tiles] [--sound] [--maps DIR]
                                             play the campaign (interactive or scripted)
-  freedkii gui [--seed N] [--level N] [--difficulty D] [--mute] [--shot FILE]
-               [--maps DIR]                  open the native window, or write one frame
+  freedkii gui [--seed N] [--level N] [--difficulty D] [--mute] [--no-movies]
+               [--shot FILE] [--maps DIR]    open the native window, or write one frame
   freedkii render <out.png> [--seed N] [--level N] [--difficulty D] [--maps DIR]
                                             write a picture of a new dungeon
 
@@ -285,6 +285,7 @@ fn gui(args: &[String]) -> Result<(), String> {
     let mut level: u32 = 0;
     let mut difficulty = Difficulty::Normal;
     let mut sound = true;
+    let mut movies = true;
     let mut screenshot = None;
     let mut maps: Option<PathBuf> = None;
 
@@ -312,6 +313,10 @@ fn gui(args: &[String]) -> Result<(), String> {
                 sound = false;
                 i += 1;
             }
+            "--no-movies" => {
+                movies = false;
+                i += 1;
+            }
             "--shot" | "--screenshot" => {
                 screenshot = Some(PathBuf::from(args.get(i + 1).ok_or("--shot needs a path")?));
                 i += 2;
@@ -336,6 +341,7 @@ fn gui(args: &[String]) -> Result<(), String> {
         part: 0,
         difficulty,
         sound,
+        movies,
         screenshot,
         maps,
     })

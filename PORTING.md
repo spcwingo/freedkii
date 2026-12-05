@@ -1923,8 +1923,12 @@ table.
   priorities, the complete 20-realm map set and real combat pacing are still
   open.
 - **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game
-  cues play the shipped MPEG waves through FFmpeg. Campaign music, movies
-  (204 MB in `Data/Movies`) and editor compatibility are still open, as is
+  cues play the shipped MPEG waves through FFmpeg. The `.tgq` films in
+  `Data/Movies` now play too: FFmpeg's `ea` demuxer and `tqi` decoder stream
+  the 320x480 frames as raw RGBA, paced against the clock, so a new campaign
+  opens with the Bullfrog intro and every realm with its `CutSceneLevelN.tgq`
+  (both skippable, `--no-movies` disables them). The `.tgq` sound track is not
+  played, campaign music and editor compatibility are still open, as is
   reading the original's saves.
 
 A full behaviour-identical clone is a multi-year project of the scale of
