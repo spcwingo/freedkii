@@ -35,8 +35,8 @@ resources, a cropped isometric viewport, and a command bar along the bottom
 with a circular minimap, four DK2-style tabs (Creatures, Rooms, Spells,
 Workshop), an icon palette, a details card and the transport controls. When the
 player's `Data/EngineTextures.WAD` is present, the creature, room, trap and
-door buttons use the original DK2 PNG icons; otherwise procedural icons are
-drawn instead. Creatures look after themselves:
+door buttons use the original DK2 PNG icons, and the pointer is the shipped
+Hand of Evil itself; otherwise procedural art is drawn instead. Creatures look after themselves:
 hungry minions walk to a hatchery, tired ones sleep in a lair, and the rest
 train between waves. Hover a creature and press `V` to possess it, `B` to slap
 it back to work, or `Esc` to let go. `H` picks a creature up; click any open

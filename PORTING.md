@@ -1891,7 +1891,9 @@ table.
   that pin the winning, losing and every-level paths.
 - **M1 (partly done)** — the native isometric GUI (camera pan/zoom, circular
   minimap, four DK2-style tabs, original PNG panel icons, the engine's own
-  `MapRock.png`/`Map-BG.PNG` as terrain texture) works; `PSFB` frame tables and
+  `MapRock.png`/`Map-BG.PNG` as terrain texture, and `Sprite.WAD`'s own Hand of
+  Evil as the pointer, swapping to the gold, held-thing and pickaxe hands by
+  state) works; `PSFB` frame tables and
   RLE are decoded by `wad sprites`; `.kmf` meshes decompress, parse and are
   drawn as smooth animated flat-shaded models for creatures and heroes; each
   briefing shows the frontend's own framed picture of the realm (matched to the

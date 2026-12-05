@@ -443,6 +443,39 @@ impl Canvas {
         }
     }
 
+    /// Blit a decoded original sprite, nearest-neighbour scaled and
+    /// alpha-blended so its cut-out edges stay clean.
+    fn sprite(&mut self, art: &Art, x: i32, y: i32, scale: i32) {
+        let scale = scale.max(1);
+        for row in 0..art.height as i32 * scale {
+            for column in 0..art.width as i32 * scale {
+                let source = (row / scale) as usize * art.width as usize + (column / scale) as usize;
+                let pixel = art.pixels[source];
+                let px = x + column;
+                let py = y + row;
+                if pixel[3] == 0 || px < 0 || py < 0 || px >= self.width || py >= self.height {
+                    continue;
+                }
+                let at = (py * self.width + px) as usize;
+                if pixel[3] == 255 {
+                    self.pixels[at] = pixel;
+                    continue;
+                }
+                let alpha = pixel[3] as u32;
+                let mix = |source: u8, under: u8| {
+                    ((source as u32 * alpha + under as u32 * (255 - alpha)) / 255) as u8
+                };
+                let under = self.pixels[at];
+                self.pixels[at] = [
+                    mix(pixel[0], under[0]),
+                    mix(pixel[1], under[1]),
+                    mix(pixel[2], under[2]),
+                    255,
+                ];
+            }
+        }
+    }
+
     /// Blit a decoded original icon, scaled to fit the given box.
     fn art(&mut self, art: &Art, x: i32, y: i32, width: i32, height: i32) {
         if art.width == 0 || art.height == 0 || width <= 0 || height <= 0 {
@@ -606,6 +639,11 @@ struct UiArt {
     /// The framed level pictures from `Frontend.WAD`, keyed by the level code
     /// (`12`, `11a`, ...) taken from their `Level<c>-0.png` names.
     vignettes: Vec<(String, Art)>,
+    /// The original Hand of Evil cursors from `Sprite.WAD`.
+    cursor_idle: Option<Art>,
+    cursor_gold: Option<Art>,
+    cursor_thing: Option<Art>,
+    cursor_pick: Option<Art>,
 }
 
 impl UiArt {
@@ -695,6 +733,15 @@ impl UiArt {
             let index = wad.find("Logo.png")?;
             Art::decode(wad.data(index).ok()?)
         });
+        let sprite_bytes = find_wad("Sprite.WAD");
+        let sprites = sprite_bytes
+            .as_ref()
+            .and_then(|bytes| freedkii_wad::Wad::parse(bytes).ok());
+        let cursor = |name: &str| {
+            let wad = sprites.as_ref()?;
+            let index = wad.find(name)?;
+            Art::decode(wad.data(index).ok()?)
+        };
         let vignettes = frontend
             .as_ref()
             .map(load_vignettes)
@@ -710,6 +757,10 @@ impl UiArt {
             hero_meshes: meshes.1,
             logo,
             vignettes,
+            cursor_idle: cursor("Idle.png"),
+            cursor_gold: cursor("HoldGold.png"),
+            cursor_thing: cursor("HoldThing.png"),
+            cursor_pick: cursor("PickAxeHold.png"),
         })
     }
 
@@ -1164,6 +1215,9 @@ pub struct Game {
     maps: Option<PathBuf>,
     /// The line being spoken and when it stops being shown.
     subtitle: Option<(String, Instant)>,
+    /// The Hand of Evil's position in logical pixels, while it is over the
+    /// window.
+    pointer: Option<(i32, i32)>,
     /// The cutscene on screen, while one is playing.
     cutscene: Option<Movie>,
     /// Films waiting behind it.
@@ -1243,6 +1297,7 @@ impl Game {
             briefing,
             maps: options.maps.clone(),
             subtitle: None,
+            pointer: None,
             cutscene: None,
             cutscene_queue: VecDeque::new(),
             movies,
@@ -1557,6 +1612,7 @@ impl Game {
 
     /// Set the hovered tile from a screen point.
     pub fn hover_at(&mut self, px: i32, py: i32) {
+        self.pointer = Some((px, py));
         self.hover = if px >= 0 && py >= VIEW_Y && px < VIEW_W && py < VIEW_Y + VIEW_H {
             self.pick_tile(px, py)
         } else {
@@ -2356,7 +2412,27 @@ impl Game {
         } else if let Some(outcome) = self.world.outcome {
             self.draw_overlay(&mut canvas, outcome);
         }
+        self.draw_pointer(&mut canvas);
         canvas
+    }
+
+    /// The original Hand of Evil, drawn where the window's cursor is.
+    fn draw_pointer(&self, canvas: &mut Canvas) {
+        let (Some((x, y)), Some(art)) = (self.pointer, self.art.as_ref()) else {
+            return;
+        };
+        let held = match &self.carried {
+            Some(Carried::Gold(_)) => art.cursor_gold.as_ref(),
+            Some(Carried::Creature(_)) => art.cursor_thing.as_ref(),
+            None if self.mode == Mode::Dig => art.cursor_pick.as_ref(),
+            None => art.cursor_idle.as_ref(),
+        };
+        // The shipped hands point up and to the left, so the fingertip sits a
+        // little above the pointer itself. The original drew them over a
+        // 640x480 frame; this one is twice that, so the hand is doubled.
+        if let Some(held) = held {
+            canvas.sprite(held, x - 8, y - 32, 2);
+        }
     }
 
     /// The cutscene frame, letterboxed into the whole window.
@@ -4546,7 +4622,11 @@ impl ApplicationHandler for App {
             .with_inner_size(LogicalSize::new(LOGICAL_W as f64, LOGICAL_H as f64))
             .with_min_inner_size(LogicalSize::new(640.0, 360.0));
         let window = match event_loop.create_window(attributes) {
-            Ok(window) => Arc::new(window),
+            Ok(window) => {
+                // The game draws the shipped Hand of Evil itself.
+                window.set_cursor_visible(false);
+                Arc::new(window)
+            }
             Err(error) => {
                 self.fatal = Some(format!("cannot create the game window: {error}"));
                 event_loop.exit();
@@ -4602,6 +4682,7 @@ impl ApplicationHandler for App {
             WindowEvent::CursorLeft { .. } => {
                 self.cursor = None;
                 self.game.hover = None;
+                self.game.pointer = None;
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 if button == MouseButton::Middle {
@@ -5209,6 +5290,41 @@ mod mesh_tests {
         game.press(10, 10, Click::Left);
         assert!(!game.showing_movie(), "a click skips to the briefing");
         assert!(game.showing_briefing());
+    }
+
+    /// The Hand of Evil sprites load, and the pointer paints them.
+    #[test]
+    fn the_hand_of_evil_is_drawn() {
+        if find_wad("Sprite.WAD").is_none() {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        }
+        let options = GuiOptions {
+            seed: 3,
+            level: 0,
+            part: 0,
+            difficulty: Difficulty::Normal,
+            sound: false,
+            screenshot: None,
+            maps: None,
+            movies: false,
+        };
+        let mut game = Game::new(&options);
+        game.begin_level();
+        let frame = game.draw();
+        assert!(
+            game.art.as_ref().and_then(|art| art.cursor_idle.as_ref()).is_some(),
+            "Idle.png was not loaded"
+        );
+        game.pointer = Some((640, 400));
+        let with_pointer = game.draw();
+        let changed = frame
+            .pixels
+            .iter()
+            .zip(with_pointer.pixels.iter())
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(changed > 200, "the cursor covered only {changed} pixels");
     }
 
     /// The frontend must yield the logo and one framed picture per level code.
