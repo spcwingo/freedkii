@@ -12,7 +12,7 @@ use std::process::ExitCode;
 use freedkii_audio::Cue;
 use freedkii_core::{
     CreatureKind, Difficulty, DoorKind, GameEvent, HeroKind, Outcome, RoomKind, Spell, Tile,
-    TrapKind, World, CAMPAIGN_LEVELS,
+    TrapKind, World, CAMPAIGN_LEVELS, NEUTRAL_PLAYER,
 };
 use freedkii_kwd::{Table, NON_TABLE, TABLES};
 use freedkii_wad::{AssetKind, Wad};
@@ -1061,6 +1061,28 @@ fn print_creatures(world: &World) {
                     creature.at.1
                 );
             }
+        }
+    }
+    if world
+        .creatures
+        .iter()
+        .any(|creature| creature.owner == NEUTRAL_PLAYER)
+    {
+        println!("Wild creatures (hostile to everyone):");
+        for creature in world
+            .creatures
+            .iter()
+            .filter(|creature| creature.owner == NEUTRAL_PLAYER)
+        {
+            println!(
+                "  {:<13} level {:>2}  hp {:>3}/{:<3}  at ({}, {})",
+                creature.kind.name(),
+                creature.level(),
+                creature.hp,
+                creature.max_hp(),
+                creature.at.0,
+                creature.at.1
+            );
         }
     }
     if !world.prisoners.is_empty() {

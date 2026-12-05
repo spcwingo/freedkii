@@ -642,6 +642,16 @@ barricade, 37 hero portcullis) and 573 traps: 57 gas, 34 boulder, 319
 sentry, 14 alarm, 1 fireburst, 33 lightning, 40 spike, 37 freeze, 25 fear,
 9 trigger and 4 guard post records.
 
+Record 198 is a free-roaming creature: the map names its id, level, health and
+plot, but no owner. Every campaign realm from the fifth authors some — 88 in
+all, the twelfth realm alone 19 skeletons — and the core now stages 86 of them
+as the neutral player's creatures, wild units that fight heroes and Keeper
+creatures alike through the rival pass but have no heart, no wages and no
+economy. Two Fairy records (the fourteenth and nineteenth realms) use a
+hero-only id, which has no monster type in the core, so they are left out
+rather than turned into a different creature. The record's `wander` byte and
+the neutral rooms the maps paint are not used yet.
+
 A hero's record also carries the author's gold. The manual's *Hero Bounty*
 (section 7.6.1.4) says "certain enemy creatures and heroes carry far more
 cash on them", so that purse is added to the kind's own bounty and collected

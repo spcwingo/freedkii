@@ -1276,3 +1276,34 @@ fn rival_keepers_come_from_the_shipped_files() {
     }
     assert_eq!(with_keepers, 14, "the campaign stages 14 rival Keepers");
 }
+
+/// The map's free-roaming creatures (record 198) are staged as wild units.
+///
+/// Every realm from the fifth ships some, often dozens: the twelfth has 19
+/// skeletons. Two authored Fairies have a hero-only type, which the core has
+/// no monster for, so the campaign stages 86 of the 88 records.
+#[test]
+fn wild_creatures_come_from_the_shipped_maps() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let fifth = load(&dir, 4).expect("level 5");
+    assert_eq!(fifth.scenario().neutrals.len(), 2);
+
+    let twelfth = load(&dir, 11).expect("level 12");
+    let wild = twelfth.scenario().neutrals;
+    assert_eq!(wild.len(), 19);
+    assert!(
+        wild.iter().all(|creature| creature.kind == CreatureKind::Skeleton),
+        "level 12's wild creatures are skeletons"
+    );
+
+    let mut total = 0;
+    for level in 0..=20u32 {
+        if let Ok(loaded) = load(&dir, level) {
+            total += loaded.scenario().neutrals.len();
+        }
+    }
+    assert_eq!(total, 86, "the campaign stages 86 wild creatures");
+}

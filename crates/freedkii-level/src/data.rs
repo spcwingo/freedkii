@@ -442,6 +442,14 @@ impl ThingsFile {
         })
     }
 
+    /// The free-roaming creatures the map places (record 198).
+    pub fn neutral_creatures(&self) -> impl Iterator<Item = &CreatureThing> {
+        self.things.iter().filter_map(|thing| match thing {
+            Thing::NeutralCreature(creature) => Some(creature),
+            _ => None,
+        })
+    }
+
     /// The good creatures, including party members.
     pub fn good_creatures(&self) -> Vec<GoodCreatureThing> {
         let mut out = Vec::new();

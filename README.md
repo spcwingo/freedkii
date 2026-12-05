@@ -436,6 +436,7 @@ approximate.
 | Original in-world art | **partly done** — the portal arch and the hero gate are drawn from their shipped `PORTAL0.kmf` and `3Tile_Hero_Gate0.kmf` meshes; rock, gold and gem tiles still use the engine's `MapRock.png`/`Map-BG.PNG` sheets and FreeDKII's own shading |
 | Camera and effect trigger actions | **not started** |
 | Rival Keepers | **working** — a map's named computer Keepers field their authored armies and guard their own hearts; their economy (mining, building, recruiting) is not modelled |
+| Wild creatures | **working** — the map's own record-198 creatures are staged as the neutral player's units and fight heroes and Keeper creatures alike; 86 of the campaign's 88 records are staged (two hero-type Fairies are left out) |
 
 ## Build
 

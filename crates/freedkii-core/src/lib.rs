@@ -2080,6 +2080,10 @@ impl Spell {
 /// and traps are set against the Keeper.
 pub const GOOD_PLAYER: u8 = 1;
 
+/// The neutral player. A map's free-roaming creatures (record 198) carry this
+/// owner, so they answer to no Keeper and fight whatever comes near.
+pub const NEUTRAL_PLAYER: u8 = 2;
+
 /// A trap the Keeper can place on floor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TrapKind {
@@ -3109,6 +3113,9 @@ pub struct Scenario {
     pub creatures: Vec<PlacedCreature>,
     /// Computer Keepers with the armies they were given.
     pub rivals: Vec<PlacedKeeper>,
+    /// Free-roaming creatures the map authors (record 198). They belong to no
+    /// Keeper and attack heroes and Keeper creatures alike.
+    pub neutrals: Vec<PlacedCreature>,
     /// Heroes standing in the dungeon when the level begins.
     pub heroes: Vec<PlacedHero>,
     /// Doors already hung, each keeping the player that owns it.
@@ -3335,6 +3342,25 @@ impl World {
                 keeper.name, keeper.heart_at.0, keeper.heart_at.1
             ));
             world.rivals.push(keeper);
+        }
+
+        // Wild creatures stand where the map puts them and answer to no one.
+        // They fight through the same rival pass, with the neutral player's id
+        // and no heart of their own.
+        if !scenario.neutrals.is_empty() {
+            world.log("Wild creatures roam this realm.");
+        }
+        for placed in &scenario.neutrals {
+            let id = world.next_id;
+            world.next_id += 1;
+            let at = world.free_spot(placed.at);
+            let mut creature = Creature::new(id, placed.kind, at);
+            creature.owner = NEUTRAL_PLAYER;
+            creature.curves = curves;
+            creature.xp = curves.total_xp_for(placed.level.min(MAX_LEVEL));
+            let max = creature.max_hp();
+            creature.hp = (max * placed.health_percent.min(100) as i32 / 100).clamp(1, max);
+            world.creatures.push(creature);
         }
 
         for placed in &scenario.heroes {
@@ -5894,7 +5920,13 @@ impl World {
     /// heart. The original's rival economy — mining, building, recruiting —
     /// is not modelled yet, so the army is the authored one.
     fn run_rivals(&mut self) {
-        if self.rivals.is_empty() {
+        // Wild creatures use the same pass but have no heart, so a realm with
+        // only wild creatures must still run it.
+        let wild = self
+            .creatures
+            .iter()
+            .any(|creature| creature.owner == NEUTRAL_PLAYER);
+        if self.rivals.is_empty() && !wild {
             return;
         }
         let keeper = self.keeper_id();
@@ -10327,6 +10359,62 @@ mod tests {
             .expect("the imp")
             .hp;
         assert!(after < full, "the guard fights the intruder");
+    }
+
+    /// Wild creatures belong to no Keeper: they draw no wages, are not the
+    /// player's to command and fight both sides.
+    #[test]
+    fn wild_creatures_answer_to_no_keeper() {
+        let mut grid = Grid::filled(9, 5, Tile::Floor);
+        grid.set(1, 2, Tile::Heart);
+        grid.set_owner(1, 2, 3);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            neutrals: vec![PlacedCreature {
+                kind: CreatureKind::Skeleton,
+                level: 1,
+                at: (6, 2),
+                health_percent: 100,
+            }],
+            ..Scenario::default()
+        };
+        let mut world = World::from_scenario(
+            4,
+            1,
+            Difficulty::Normal,
+            grid,
+            (1, 2),
+            (0, 0),
+            scenario,
+        );
+        world.configure_imps(0, 100_000);
+        world
+            .creatures
+            .retain(|creature| creature.owner == NEUTRAL_PLAYER);
+        let wild = world.creatures[0].id;
+        assert!(world.creatures[0].is_rival(world.keeper_id()));
+        assert_eq!(world.wages_due(), 0, "wild creatures draw no wages");
+
+        // A Keeper creature beside it trades blows with it.
+        let troll = world.spawn_creature(CreatureKind::Troll, (5, 2));
+        let hp = |world: &World, id| {
+            world
+                .creatures
+                .iter()
+                .find(|creature| creature.id == id)
+                .map_or(-1, |creature| creature.hp)
+        };
+        let (wild_before, troll_before) = (hp(&world, wild), hp(&world, troll));
+        world.step();
+        assert!(
+            hp(&world, wild) < wild_before,
+            "the Keeper's creature fights the wild one"
+        );
+        assert!(
+            hp(&world, troll) < troll_before,
+            "the wild creature fights back"
+        );
     }
 
     #[test]

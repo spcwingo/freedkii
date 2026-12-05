@@ -778,6 +778,23 @@ impl LoadedLevel {
                 scenario.rivals.push(keeper);
             }
         }
+        // Wild creatures answer to the neutral player. The map's record 198
+        // carries no owner; every campaign realm from the fourth ships some.
+        // Two Fairy records (levels 14 and 19) have a hero-only type, which the
+        // core has no monster for, so they are left out.
+        if let Some(things) = &self.things {
+            for creature in things.neutral_creatures() {
+                let Some(kind) = keeper_creature(creature.creature_id) else {
+                    continue;
+                };
+                scenario.neutrals.push(PlacedCreature {
+                    kind,
+                    level: creature.level.max(1) as u32,
+                    at: creature.at,
+                    health_percent: creature.health.clamp(1, 100) as u32,
+                });
+            }
+        }
         if let Some(things) = &self.things {
             for creature in things.creatures_of(player_id) {
                 let Some(kind) = keeper_creature(creature.creature_id) else {
