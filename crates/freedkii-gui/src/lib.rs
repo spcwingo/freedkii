@@ -4036,6 +4036,11 @@ impl Game {
     /// the player clicks or presses a key.
     fn draw_briefing(&self, canvas: &mut Canvas) {
         canvas.rect(0, VIEW_Y, VIEW_W, VIEW_H, [9, 7, 6, 255]);
+        // The front end's own stone hall sits behind the parchment panel.
+        if let Some(floor) = self.art.as_ref().and_then(|art| art.menu_floor.as_ref()) {
+            canvas.art(floor, 0, VIEW_Y, VIEW_W, VIEW_H);
+            canvas.blend_rect(0, VIEW_Y, VIEW_W, VIEW_H, [0, 0, 0, 110]);
+        }
         canvas.rect(260, 80, 760, 448, PANEL);
         canvas.frame_rect(260, 80, 760, 448, 2, GOLD_DARK);
         canvas.frame_rect(266, 86, 748, 436, 1, PANEL_LIGHT);
