@@ -50,6 +50,39 @@ fn shipped_level_curves_drive_the_world() {
     }
 }
 
+/// The creature tick reads two scalar variables: the percentage a converted
+/// creature adds and the cap on a player's mana income. Both sit in the
+/// shipped globals, and no level table overrides either.
+#[test]
+fn shipped_mana_variables_are_the_ones_the_tick_reads() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let loaded = load(&dir, 0).expect("level 1");
+    let variables = loaded.variables.as_ref().expect("variables table");
+    assert_eq!(
+        variables.value(112),
+        Some(0),
+        "the converted-creature bonus is off"
+    );
+    assert_eq!(variables.value(235), Some(500), "500 is the income cap");
+
+    let mut tables = 0;
+    for entry in std::fs::read_dir(&dir).expect("read maps").flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !name.ends_with("variables.kld") {
+            continue;
+        }
+        let bytes = std::fs::read(entry.path()).expect("read variables");
+        let table = freedkii_level::VariablesFile::parse(&bytes).expect("parse variables");
+        assert_eq!(table.value(112), None, "{name} overrides 112");
+        assert_eq!(table.value(235), None, "{name} overrides 235");
+        tables += 1;
+    }
+    assert!(tables > 0, "the maps directory ships level tables");
+}
+
 #[test]
 fn every_shipped_terrain_map_parses() {
     let Some(dir) = maps_dir() else {

@@ -95,8 +95,20 @@ pub mod id {
     pub const DOOR_SELL_VALUE_PERCENTAGE_OF_COST: u16 = 105;
     /// Sell value of a trap, percent of cost. Global 50.
     pub const TRAP_SELL_VALUE_PERCENTAGE_OF_COST: u16 = 106;
+    /// Percentage a converted creature adds on top of its own mana
+    /// contribution. Global 0, so the shipped `(0 + 100) %` changes nothing.
+    /// Setter `0x510e9f` stores the word `0x6dd978`; the creature tick reads it
+    /// at `0x4767de` only when the creature's `+0x3e9` bit 4
+    /// (`HasBeenConverted`) is set.
+    pub const CONVERTED_CREATURE_MANA_GAIN_PERCENTAGE: u16 = 112;
     /// The original's full mana bar. Global 200000.
     pub const MAXIMUM_MANA_THRESHOLD: u16 = 222;
+    /// Cap on a player's gross mana income for one iteration of the mana
+    /// clock. Global 500. Setter `0x51138a` stores the word `0x6dda76`, which
+    /// both the tick at `0x4b73f4` and the HUD forecast at `0x4b7a37` clamp
+    /// the sum of `ManaGainPerSecond`, `BasicManaPerSecond` and
+    /// `OneShotManaGain` to.
+    pub const MAXIMUM_MANA_GAIN_PER_SECOND: u16 = 235;
     /// Creatures in a full possession group. Global 8.
     pub const MAXIMUM_GROUP_NUMBER_OF_FOLLOWERS: u16 = 223;
 }

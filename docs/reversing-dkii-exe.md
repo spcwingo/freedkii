@@ -1372,11 +1372,47 @@ pool itself.
 
 The value is therefore the mana one creature hands its owner on each tick of
 that behaviour: 250 per tick at level 1, the row-10 percentage above it, and
-`(variable 112 + 100) %` of that when `+0x3e9` bit 0x10 is set. Variables 112
-and 235 have no established name. Row 9's `+0x66d` is still unnamed; row 10's
-field is now identified, but FreeDKII has no per-creature mana generation and no
-entity for the behaviour whose tick pays it, so the port applies neither row and
-keeps its own hunger model.
+`(variable 112 + 100) %` of that when `+0x3e9` bit 4 (`HasBeenConverted`, from
+the dump below) is set.
+
+The executable's own player dump names the rest of the chain. The routine at
+`0x4b422a`..`0x4b42bd` prints seven fields of the player object through the
+format strings at `0x691cc4`, `0x691ca0`, `0x691c7c`, `0x691c60`, `0x691c50`,
+`0x691c38` and `0x691c20`:
+
+| player field | name in the dump | role in the tick |
+| --- | --- | --- |
+| `+0xfe6` | `ManaGainPerSecond` | generation the heart and its kin supply |
+| `+0xfea` | `BasicManaPerSecond` | flat income |
+| `+0xff2` | `OneShotManaGain` | creature contributions land here |
+| `+0xff6` | `OneShotManaLoss` | temporary losses |
+| `+0xfda`, `+0xfde` | `MaintainImpManaPerSecond`, `MaintainTrapManaPerSecond` | upkeep |
+| `+0xfee` | `MaxMana` | ceiling, variable 222 |
+
+With those names the mana tick at `0x4b7380` reads plainly. `0x4b7a60` sums the
+two upkeep terms, the situational drains inside that routine and `+0xff6`; the
+tick adds `+0xfea`, `+0xfe6` and `+0xff2` to that sum, clamps the total to the
+word at `0x6dda76`, subtracts the upkeep sum again, scales by `player+0x86` (and
+the difficulty term at `0x74aa3a`), and hands the result to `0x4b7c90`, which
+clamps `player+0x82` to `[0, +0xfee]`. The HUD forecast at `0x4b7a20`, drawn
+from `0x42183d`, shows the same total before the subtraction.
+
+That clamp word is **variable 235**, written by its setter `0x51138a`. The
+shipped value is 500, so a player's gross mana income is capped at 500 per
+iteration of the mana clock; its own field names say "per second", and the tick
+runs on the `0x6dd618` cadence. The other new variable is **112**: its setter
+`0x510e9f` writes the word `0x6dd978` that `0x4767de` reads, so it is the
+percentage a converted creature adds on top of its contribution. Its shipped
+value is 0, and `(0 + 100) %` changes nothing, which is why the shipped game
+never pays that bonus. No shipped `Variables.kld` in `Data/editor/maps`
+overrides either id, so the globals are what every level sees; the
+`freedkii-level` test `shipped_mana_variables_are_the_ones_the_tick_reads`
+pins both values and the absence of overrides.
+
+Row 9's `+0x66d` is still unnamed; row 10's field is now identified, but
+FreeDKII has no per-creature mana generation and no entity for the behaviour
+whose tick pays it, so the port applies neither row and keeps its own hunger
+model.
 
 The row number is the **attribute id** of the definition-attribute setter
 (`FUN_0048c7e0`, table at `0x48c9e4`): row 1 is `+0x692` (health), row 2

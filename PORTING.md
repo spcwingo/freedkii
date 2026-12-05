@@ -285,8 +285,19 @@ same word, and the creature tick at `0x476600` pays the level-scaled value (row
 10 of the `DAT_006cf048` grid) to the owner player's mana through `0x4b7c90`,
 which clamps `player+0x82` to `[0, player+0xfee]`. `+0xfee` is the mana maximum:
 `0x5006dd` sets it from `0x6dda54`, the global of variable 222
-(`MAXIMUM_MANA_THRESHOLD`, 200000). The port has no per-creature mana
-generation, so the field stays unused.
+(`MAXIMUM_MANA_THRESHOLD`, 200000).
+
+The tick that pays it (`0x4b7380`) works on fields the executable's own player
+dump names: `+0xfe6` `ManaGainPerSecond`, `+0xfea` `BasicManaPerSecond`,
+`+0xff2` `OneShotManaGain` (where creature contributions land), `+0xff6`
+`OneShotManaLoss`, `+0xfda`/`+0xfde` `MaintainImpManaPerSecond` and
+`MaintainTrapManaPerSecond`, and `+0xfee` `MaxMana`. It clamps the gross total
+to the word at `0x6dda76` — variable **235**, setter `0x51138a`, 500 in the
+shipped globals — and raises a converted creature's share by
+`(variable 112 + 100) %`. Variable **112**'s setter `0x510e9f` writes the word
+`0x6dd978` that `0x4767de` reads; its shipped value is 0, so `(0 + 100) %`
+leaves the share unchanged and no shipped creature pays the bonus. The port has
+no per-creature mana generation, so the field stays unused.
 
 The executable consumes both fields. `FUN_0045d8f0` broadcasts a creature's
 level-scaled threat to the neighbours in the ring at `creature+0x4f5` and
