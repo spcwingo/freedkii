@@ -99,25 +99,34 @@ pub const MAX_LEVEL: u32 = 10;
 /// or the Increase Level spell. [`world::World::training_max_level`] carries
 /// the live value, since a level may override the variable.
 pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
-/// Experience one training tick grants. Shipped data: `GlobalVariables.kwd`
-/// record 179 is 8, and that variable stores into `0x6dd9e6`, the only word the
-/// work-room XP paths read - the nine granters of the per-action table at
-/// `0x6cf088` (action ids 1, 2, 4, 5, 7, 8, 10, 11 and 12) all hand it to
-/// `0x457650`, so training shares the amount with every other work room that
-/// pays out. Each granter returns 0 after paying, which makes the dispatcher
+/// Experience one training tick grants in this port. Shipped data:
+/// `GlobalVariables.kwd` record 179 is 8, and that variable stores into
+/// `0x6dd9e6`, which the nine granters of the per-action table at `0x6cf088`
+/// (action ids 1, 2, 4, 5, 7, 8, 10, 11 and 12) hand to `0x4501b0`. Those nine
+/// gate on the tile being worked (Rock, Gold or Reinforced Wall), so 8 is their
+/// award, not training's own value; the training room's object tick `0x475f90`
+/// pays the per-creature rate described below, and the port uses 8 for it until
+/// that tick's period is established. Each granter returns 0 after paying,
+/// which makes the dispatcher
 /// `0x48e7d0` clear the creature's action block, so the original grants once per
 /// action cycle; the table's initialiser at `0x48ce30` gives all nine of those
 /// actions a duration of **0** (ids 20 and 25, which do not pay, carry 8 and 4),
 /// so the cycle is untimed and the AI re-issues it on the next update. The port
-/// therefore pays every tick while a creature works, not on a timer. Which rooms
-/// pay depends on a room-definition flag (`DAT_006cd1a0[type] + 0x17b` bit 0
-/// set, bit 1 clear) whose values are not in the shipped `Rooms.kwd` rows, so
-/// the port keeps the training-room rule. The companion penalty variable
-/// (id 132, `0x6dd98c`) is 0 in the same table. A second training path pays a
-/// per-creature rate instead: the tick `0x475f90` scales definition `+0x6b9`
+/// therefore pays every tick while a creature works, not on a timer. The gate's
+/// dword is `Terrain.kwd` row `+0x190`: `0x565020`, the terrain loader's
+/// row-to-record converter, copies it to record `+0x248`, and `0x4eb330` stores
+/// that into the definition's `+0x17b`. Bit 0 set with bit 1 clear holds only for
+/// Rock, Gold and Reinforced Wall, the diggable terrains; every room floor has
+/// bit 0 clear, so this gate is the digging path, not a room rule. Rooms pay
+/// through their own object ticks (`0x475f90` is training). The companion
+/// penalty variable (id 132, `0x6dd98c`) is 0 in the same table. The training
+/// tick `0x475f90` scales definition `+0x6b9`
 /// (record `+0xF06` / 4, the guide's `EPs/sec (Train)` column times ten) by
-/// level row 16 and stops at variable 126's level. Its call period is not
-/// established, so the port keeps this one grant. No shipped `Variables.kld`
+/// level row 16 and stops at variable 126's level. It is not on a timer: it is
+/// slot `+0x14` of entry 13 in the job descriptor table at `0x689c10`, called
+/// from the AI think `FUN_00471e90` on every creature update, so the original
+/// pays the scaled rate once per update. The port keeps this one grant until
+/// that update period is established. No shipped `Variables.kld`
 /// overrides record 179, so 8 is the value the retail levels run with.
 pub const XP_PER_TRAINING_TICK: u32 = 8;
 /// Base experience needed per level.

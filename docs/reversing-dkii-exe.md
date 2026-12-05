@@ -1295,10 +1295,9 @@ reads. And the grant is not training-only: nine sibling functions in the
 `0x48ebxx..0x48fexx` range — `0x48eb10`, `0x48eec6`, `0x48f1b6`, `0x48f366`,
 `0x48f656`, `0x48f7b6`, `0x48f8e6`, `0x48fae6`, `0x48fe16` — each pass the same
 word to `0x4501b0`, so one variable sets the experience of every work room that
-pays out. The training one is gated on a room-definition flag pair read from
-`DAT_006cd1a0[type] + 0x17b` (bit 0 set, bit 1 clear), which is what makes the
-grant depend on the room the creature stands in rather than on the creature
-alone.
+pays out. Each granter is gated on a terrain-definition flag pair read from
+`DAT_006cd1a0[tile terrain] + 0x17b` (bit 0 set, bit 1 clear) for the tile the
+action targets, not for the creature's own tile or its room.
 
 ### The action table that pays experience
 
@@ -1318,7 +1317,7 @@ single dispatcher:
 - the entries that hand out experience are the work actions **1, 2, 4, 5, 7, 8,
   10, 11 and 12** - the handlers listed above. Id 3 is a stub (`0x6172d0`), and
   ids 6 (`0x48f4e0`) and 9 (`0x490890`) grant nothing, so "work" alone does not
-  imply experience: the room-definition flag decides, per room.
+  imply experience: the terrain-definition flag decides, per terrain kind.
 
 The initialiser at `0x48ce30` writes every entry field by field, so the table is
 fully known: ids 1..18 have handlers, ids 0 and 19 and above are zeroed, and the
@@ -1542,20 +1541,57 @@ one call can only ever gain one level. It also returns immediately, adding
 nothing, when the creature's `+0x3e5` flag word has bit 15 set and its level has
 reached the settings byte at `0x6dd9fc + 2`.
 
-**Where the flag values are, and where they are not.** `Rooms.kwd` ships 23 rows
-of 1055 bytes. Row offset `0x378` carries the cost word the port already uses
-(200 Treasury, 500 Training Room, 3000 Temple ...), so the record area is the
-same one the definition object mirrors. But record offset `0x17b` is **zero in
-all 23 rows**, as is the whole `0x170..0x1e0` window: the shipped table stores the
-editor's "changed" masks, not a resolved flag word. The definition array itself
-is built by `0x44e7e0`, which clears `0x100` pointers at `0x6cd1a0` and then, per
-entry, asks a manager object for the room type (`0x6cd19c`'s vtable `+0x60`) and
-for the definition (`manager` vtable `+0x70`). The only code that writes
-`+0x17b` from data is the editor's field applier `0x4eb330` (editor copy at
-`+0x248`), plus the constructor at `0x4add10`, which zeroes it; the only other
-`+0x17b` writer, `0x4b92a6`, increments it as a change counter. Which shipped
-rooms carry bit 0 is therefore **not recoverable from `Rooms.kwd` as shipped**,
-and the port must not guess it.
+**Where the flag value is.** The gate is a **tile** predicate:
+`FUN_0044c860` tests `DAT_006cd1a0[tile+0x0a] + 0x17b` for bit 0 set and bit 1
+clear. `tile+0x0a` is the terrain byte the accessors `0x44b910`/`0x44bab0` use.
+The array is built by `0x44e7e0` (called from `0x4476e4`), which clears `0x100`
+pointers at `0x6cd1a0` and then, per entry, asks the terrain manager `0x6cd19c`
+for the kind (vtable `+0x60`) and the 0x1cc-byte definition (vtable `+0x70`). The
+work handlers do not pass the creature's own tile: `0x48eb2d..0x48eb4b` takes
+`creature+0x38c` (the action block) through the level object's vtable `+0x1d4`,
+so the bit is read from the tile being worked.
+
+The value is `Terrain.kwd` row `+0x190`, and the chain is complete.
+`Terrain.kwd` opens with tag 110 (`0x6e`), sub-tag 111 (`0x6f`, 28 bytes, 38
+entries) and tag 112 (`0x70`, 20976 bytes). Its loader `0x511d70` installs the
+tag-110 reader `0x565390` — the dispatcher `0x562ed0` case `0x6e` — with callback
+`0x512820` and the level object as data (`0x511ebb`). `0x565390` reads each entry
+into `0x736d20` and expands it with `0x565020` before calling the applier
+`0x4eb330`. `0x565020` is the row-to-record converter: `row+0x1d6` becomes
+`record+0x28e` (the kind), `row+0x190` becomes `record+0x248`, and `record+0xb0`
+is set unconditionally, so `0x4eb330`'s `if (*(int *)(record+0xb0) != 0)` guard
+always passes and `def+0x17b` receives the row's `+0x190` dword. The 736-byte
+record the callback checksums is built by that converter from a 552-byte row.
+`0x512820` also copies bits 7 and 8 of the same dword to `level+0x8c2e/0x8c2f`.
+
+In the 38 shipped rows, bit 0 set with bit 1 clear holds for **Rock (kind 2,
+`0x00840009`), Gold (6, `0x11840009`) and Reinforced Wall (9, `0x1003286d`)**
+only. All room floors have bit 0 clear: most room rows carry `0x30000034`,
+Library/Training Room/Prison `0x10000034` and Portal `0x20000034`. The predicate
+therefore means "this tile can be dug", and it never pays inside a room.
+
+Rooms have their own XP paths. The training room's object tick `0x475f90` reads
+the creature at `this+8`, checks the cap in `0x6dd984`, scales definition `+0x6b9`
+by level row 16 (`0x6cf048+0x1ef`), and passes the result to `0x457650` →
+`0x4501b0`. The second object tick `0x4a5550` adds the base threshold scaled by
+level row 13 when `this+0x13c > 1` and subtracts it otherwise. Neither calls
+`0x44c860`.
+
+The training handler is a slot in the creature's job/utility descriptor table,
+not a direct call. The table sits at `0x689c10` with 0x40-byte entries filled by the
+initialiser `0x4745b0`; entry 13 keeps `0x475ef0` at `+0x04`, `0x475f90` at
+`+0x14` and `0x4765d0` at `+0x24`. `FUN_00471e90` calls the `+0x14` slot on each
+AI think (`FUN_00471c10` calls `+0x04` on state entry and `+0x24` on exit), and
+`FUN_00471e90` itself has one call site, `0x482545` in the creature update
+`FUN_00480e40`, gated only by bit 7 of `creature+0x3e5`. `FUN_00480e40` is
+referenced only by the code pointer at `0x65e4b0`, a slot of its class vtable,
+so the award is once per creature update rather than on a timer of its own.
+
+A level file can override `+0x17b` through the same `0x512820` callback. This
+install's `DK2.vol` is a 0-byte stub, so no level override is observable here,
+and the retail exe cannot be run on this machine: Wine 11 aborts it on SafeDisc
+(`ntoskrnl.exe.ExAllocatePoolWithTagPriority`). The shipped `Terrain.kwd`
+defaults above are the values a level without overrides runs with.
 
 The rule tables are also not opened by name. The loader class around `0x5370a0`
 enumerates `*.kwd` (string at `0x6aa81c`) in the table directory and only

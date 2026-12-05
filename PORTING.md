@@ -342,8 +342,9 @@ that follow the `0x457650` call pace only the walk and the sound, so the award
 lands on every call that clears the gates, while the library tick `0x475ce0`
 pays `0x4b9080` on every call with no gate at all. Read as a literal
 per-second figure the training column would need a call period far slower than
-the research column implies, so both keep their observed shapes and the
-action's period stays open. The port pays its shipped 8 per training tick
+the research column implies, so both keep their observed shapes; item 9 traces
+the training handler to a once-per-update call, but the update period itself
+stays open. The port pays its shipped 8 per training tick
 (variable 179) and records this per-creature rate rather than guessing it.
 
 The port's spell damage now comes from the shipped tables. `KeeperSpells.kwd`
@@ -1605,17 +1606,49 @@ table.
    those cycles are untimed and the AI re-issues one every update. The port now
    pays every tick a creature works, instead of its old ten-tick interval.
 
-   Which rooms pay is still open, and deliberately so. The gate is
-   `DAT_006cd1a0[type] + 0x17b` bit 0 set / bit 1 clear, but the shipped
-   `Rooms.kwd` rows are the editor's serialisation and hold **zero** at every
-   offset from `0x170` to `0x1e0` in all 23 rows (the cost word at `0x378` does
-   match, so the record area is right). The definition array is built at
-   `0x44e7e0` from a manager object's vtable instead, and the only data-driven
-   writer of `+0x17b` is the editor's field applier `0x4eb330`, which reads the
-   editor's copy at `+0x248`. So the shipped set of experience-paying rooms is
-   not in the shipped data; the port keeps its training-room (plus uncapped
-   combat-pit) rule until a source names the flagged rooms, rather than guessing
-   that every work room pays.
+   Which rooms pay is settled, and the answer is **none of them**. The gate is
+   not a room attribute: `FUN_0044c860` is a **tile** predicate that tests
+   `DAT_006cd1a0[tile+0x0a] + 0x17b` bit 0 set / bit 1 clear, and the work
+   handlers fetch the tile from the creature's action block (`creature+0x38c`)
+   through the level object's vtable `+0x1d4` (`0x48eb2d..0x48eb4b`), so the bit
+   describes the tile being worked, not the floor the creature stands on and not
+   the room. `0x44e7e0` (called from `0x4476e4`) fills the array from the terrain
+   manager (`0x6cd19c` vtable `+0x60` kind, `+0x70` the 0x1cc-byte definition).
+
+   The shipped value is in `Terrain.kwd`, at row `+0x190`. That file's own loader
+   `0x511d70` installs the tag-110 reader `0x565390` (`0x511ebb` passes callback
+   `0x512820` and the level object as its data), which reads each entry into
+   `0x736d20`, expands it with `0x565020`, and calls the applier `0x4eb330`.
+   `0x565020` is the exact row-to-record map: `row+0x1d6` goes to `record+0x28e`
+   (the kind), `row+0x190` goes to `record+0x248`, and `record+0xb0` is always
+   set, so the applier's guarded store writes the row's `+0x190` dword into
+   `def+0x17b`. That the callback's record is 736 bytes is therefore no
+   coincidence: `0x565020` builds it from a 552-byte row. `0x512820` then reads
+   bits 7 and 8 of the same dword into `level+0x8c2e/0x8c2f`.
+
+   Across the 38 shipped rows, bit 0 set with bit 1 clear holds for exactly three
+   terrains: **Rock (kind 2, `0x00840009`), Gold (6, `0x11840009`) and Reinforced
+   Wall (9, `0x1003286d`)**. Every room floor has bit 0 clear: most room rows
+   carry `0x30000034` (Treasury, Lair, Hatchery, Dungeon Heart and the rest),
+   Library, Training Room and Prison carry `0x10000034`, and Portal
+   `0x20000034`. So the work gate pays nothing in any room; it reads as "this
+   tile can be dug", which is what the nine handlers do.
+
+   Rooms pay through their own object ticks instead. The training room's
+   `0x475f90` reads the creature at `this+8`, stops at the cap in `0x6dd984`,
+   scales definition `+0x6b9` by level row 16 (`0x6cf048+0x1ef`), and hands the
+   result to `0x457650`, which calls `0x4501b0`. The second object tick
+   `0x4a5550` adds the base threshold scaled by level row 13 when `this+0x13c >
+   1` and subtracts it otherwise, through the same `0x4501b0`. Neither reads
+   `0x44c860`.
+
+   A level file can still override `+0x17b` through the `0x512820` callback, but
+   this install's `DK2.vol` is a 0-byte stub, so no level override is observable
+   here, and the retail exe does not run on this machine (Wine 11 aborts it on
+   SafeDisc, `ntoskrnl.exe.ExAllocatePoolWithTagPriority`). The shipped defaults
+   above are what the port models; it keeps its training-room (plus combat-pit)
+   grant because those two room objects are real XP sources, not because of the
+   terrain gate.
 9. Whether the per-level tables carry a real curve. Settled: they do, and the
    loader applies them. Health reads `word[DAT_006cf048 + 0xe1 + level*2]`,
    damage `+0x129` and experience `+0x1b9` out of the same 0x6dd5d8 block, rows
@@ -1638,17 +1671,30 @@ table.
    4 (creature `+0x5c4`) and row 6 (`+0x69c`, used by a gold check at
    `0x462b10`). Rows 16 and 18 scale the training and manufacturing rates
    (`+0x6b9` at `0x475f90`, `+0x6bd` at `0x475e50`); row 16 holds 100 at every
-   level, while row 18 repeats row 17's 125..700. How often the creature
-   room-action gate is shared, not training-specific: `0x456fb0`, `0x457080`
+   level, while row 18 repeats row 17's 125..700. The cap test is shared with
+   the other work handlers, not training-specific: `0x456fb0`, `0x457080`
    and `0x475f90` all compare the level with `0x6dd984` and `-ds:0x6dd9a5`
    with `[creature+0x2a]+0x7e`, and neither global has a default in `.data`
    (both sit past its `0x41200` raw bytes), so their values come from the
-   variable loader. How often the creature actions run is still unproven:
-   training and research both pay on every call
-   that clears their gates, but the Imp's 7 an award against a printed 3 leaves
-   about 0.4 calls a second while the Warlock's 1 against a printed 5 leaves
-   5, so neither column hands us a clock. Rows 9 and 10 are read at
-   `0x4540fb` and `0x47678c`: row 9
+   variable loader.
+
+   How often the training handler runs is now known structurally. `0x475f90`
+   is not called directly: the creature's job/utility descriptor table at
+   `0x689c10` holds 0x40-byte entries whose initialiser is `0x4745b0`, and
+   entry 13 keeps `0x475ef0` at `+0x04`, `0x475f90` at `+0x14` and `0x4765d0`
+   at `+0x24` (the writes land on `0x689f54`, `0x689f64` and `0x689f74`). The
+   index is the byte at `0x6cd5bf + state*0x19`: `FUN_00471e90` calls entry
+   `+0x14` on each AI think, while `FUN_00471c10` calls `+0x04` when the state
+   is entered and `+0x24` when it is left. `FUN_00471e90` has one call site,
+   `0x482545` in the creature update `FUN_00480e40`, gated only by bit 7 of
+   `creature+0x3e5`; `FUN_00480e40` is referenced only by the code pointer at
+   `0x65e4b0` in its class vtable. So the award lands once per creature update
+   while the creature's state byte maps to entry 13 (the `0x6cd5be` table is
+   filled at run time, so which state id maps to 13 is not in the file). The
+   update's own period is the remaining unknown, and the guide columns still
+   do not supply one: the Imp's 7 award against a printed 3 implies about 0.4
+   calls a second, the Warlock's 1 against a printed 5 implies 5. Rows 9 and
+   10 are read at `0x4540fb` and `0x47678c`: row 9
    scales the definition byte `+0x66d`, the creature's hunger step, into the
    `HungerNeed` at which it wants food (`+0x66d` is `Creatures.kwd` `+0x0F4E`,
    0 for the Imp, the undead and the Stone Knight and 1 to 5 for the rest, and
