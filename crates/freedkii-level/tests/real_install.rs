@@ -41,6 +41,55 @@ fn shipped_level_curves_drive_the_world() {
         "research row 17 at level 10"
     );
     assert_eq!(curves.xp_to_next_level(2), 3900);
+
+    // Two more rows are real curves the port does not apply. Row 18 scales
+    // the manufacturing rate at the workshop tick `0x475e50` and repeats the
+    // research curve; row 16 scales the training rate at `0x475f90` and holds
+    // 100 everywhere, which is why the guide prints one EPs/sec per creature.
+    let stats = &loaded
+        .variables
+        .as_ref()
+        .expect("variables table")
+        .creature_stats;
+    let curve = |stat: i32| -> Vec<(i32, i32)> {
+        let mut cells: Vec<(i32, i32)> = stats
+            .iter()
+            .filter(|cell| cell.stat == stat)
+            .map(|cell| (cell.level, cell.value))
+            .collect();
+        cells.sort_unstable();
+        cells
+    };
+    assert_eq!(
+        curve(18),
+        vec![
+            (2, 125),
+            (3, 175),
+            (4, 250),
+            (5, 300),
+            (6, 350),
+            (7, 400),
+            (8, 450),
+            (9, 550),
+            (10, 700)
+        ],
+        "manufacturing row 18"
+    );
+    assert_eq!(
+        curve(16),
+        vec![
+            (2, 100),
+            (3, 100),
+            (4, 100),
+            (5, 100),
+            (6, 100),
+            (7, 100),
+            (8, 100),
+            (9, 100),
+            (10, 100)
+        ],
+        "training row 16"
+    );
     let world = loaded
         .to_world(0, 1, Difficulty::Normal)
         .expect("build the world");

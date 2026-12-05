@@ -323,12 +323,21 @@ applied. `+0xF0A` is the **manufacturing rate**: filler `0x55f49e` stores it
 in settings `+0x12fa` (flag `+0x128`), the definition copier divides it by the
 level cadence (`game+0x40`, 4) into `definition+0x6bd` alongside the research
 skill `+0xF08` -> `+0x6bb`, and the workshop tick `0x475e50` scales it by level
-row 6 and adds it to the room's point word. Bile Demon 50, Troll 60, Giant
-150, Guard 30 and Fairy 20 are exactly the guide's MPs/sec column times ten;
-Stone Knight 70 and Unique Troll/Unique Bile Demon (120/150) are the other
-nonzero rows. The port has no workshop point bank, so the field is recorded
+row 18 (125 % at level 2 up to 700 % at level 10, the same cells research
+reads from row 17) and adds it to the room's point word. Bile Demon 50, Troll
+60, Giant 150, Guard 30 and Fairy 20 are exactly the guide's MPs/sec column
+times ten; Stone Knight 70 and Unique Troll/Unique Bile Demon (120/150) are the
+other nonzero rows. The port has no workshop point bank, so the field is recorded
 but not applied. `creature+0x11d` is not this value: it comes from record
 `+0xEAC`, 327 in every row, and the physics dump calls it `AirFriction`.
+`+0xF06` is the **training rate**: `0x55f476`/`0x55f483` take it to settings
+`+0x12f6` behind flag `+0x120`, the copier divides it by the cadence into
+`definition+0x6b9`, and the training tick `0x475f90` scales it by level row 16
+(100 at every level) and stops once `thing+0x402` reaches variable 126's 4. The
+guide's `EPs/sec (Train)` column is this word divided by ten on all 24 rows it
+prints as 2, 3 or 4. The port pays its shipped 8 per training tick (variable
+179) and records this per-creature rate rather than guessing the action's call
+period.
 
 The port's spell damage now comes from the shipped tables. `KeeperSpells.kwd`
 byte `+0xF0` names the shot each keeper spell casts (Thunderbolt 21, Tremor 24,
@@ -1616,7 +1625,10 @@ table.
    Four more rows are read the same way and scale other
    statistics: row 2 (fear, definition `+0x696`), row 3 (threat, `+0x698`), row
    4 (creature `+0x5c4`) and row 6 (`+0x69c`, used by a gold check at
-   `0x462b10`). Rows 9 and 10 are read at `0x4540fb` and `0x47678c`: row 9
+   `0x462b10`). Rows 16 and 18 scale the training and manufacturing rates
+   (`+0x6b9` at `0x475f90`, `+0x6bd` at `0x475e50`); row 16 holds 100 at every
+   level, while row 18 repeats row 17's 125..700. Rows 9 and 10 are read at
+   `0x4540fb` and `0x47678c`: row 9
    scales the definition byte `+0x66d`, the creature's hunger step, into the
    `HungerNeed` at which it wants food (`+0x66d` is `Creatures.kwd` `+0x0F4E`,
    0 for the Imp, the undead and the Stone Knight and 1 to 5 for the rest, and

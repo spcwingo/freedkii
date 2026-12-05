@@ -870,15 +870,44 @@ The next column, `+0xF0A`, is the **manufacturing rate**. `0x55f49e`..
 every shipped level) and writes the quotient to definition `+0x6bd`, raising a
 nonzero source that divides to zero to 1 — the same path and divisor as the
 research skill `+0xF08` -> `+0x6bb`. The workshop tick `0x475e50` reads
-`definition+0x6bd`, multiplies it by level row 6 (`game+0x213+2*level`) and
-hands it to `FUN_004b9560`, which adds it to the room's point word at `+0x217`
-once every `game+0x40` ticks (`0x4b9594` divides the tick counter by
-`DAT_006dd618`). Eight records are nonzero: Bile Demon 50, Troll 60, Giant
+`definition+0x6bd`, multiplies it by level row **18** (`game+0x213+2*level`,
+125 % at level 2 up to 700 % at level 10 — the same cells research reads from
+row 17) and hands it to `FUN_004b9560`, which adds it to the room's point word
+at `+0x217` once every `game+0x40` ticks (`0x4b9594` divides the tick counter
+by `DAT_006dd618`). Eight records are nonzero: Bile Demon 50, Troll 60, Giant
 150, Fairy 20, Guard 30, Stone Knight 70, Unique Troll 120 and Unique Bile
 Demon 150; the other 36 are zero. The Prima guide's `MPs/sec` column lists
 exactly five of those kinds (Bile Demon 5, Troll 6, Giant 15, Guard 3, Fairy
 2), each the stored word divided by ten, which identifies the row even though
 the executable divides by the cadence rather than by ten.
+
+The record word beside it, `+0xF06`, is the creature's **training rate**.
+`0x55f476` loads it, `0x55f47d` raises the settings flag at `+0x120`, and
+`0x55f483` stores it in settings `+0x12f6`; the same copier
+(`0x48b5d8`..`0x48b603`) divides it by `game+0x40`, raises a nonzero source
+that divides to zero to 1, and writes `definition+0x6b9`. That word has only
+two readers, both in `0x475f90`, and the routine is the training tick: it
+returns at once once the creature's level (`thing+0x402`) reaches the byte
+`DAT_006dd984`, which is global variable **126**'s target (the setter
+`0x510ef3` is entry 126 of the per-id setter table at `0x51146c`), and
+variable 126 is `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL`, shipped as **4**. It
+then scales `+0x6b9` by row **16** of the level grid (`game+0x1ef+2*level`) and
+hands the result to `0x457650`, the capped grant that stops one award from
+overrunning the level's threshold. Row 16 is the one row every level shares:
+the shipped id-65 cells carry 100 at levels 2..10 for it, so training is
+level-independent and the guide prints a single figure per creature.
+
+The Prima guide's `EPs/sec (Train)` column is this record word divided by ten.
+All 24 rows it prints as 2, 3 or 4 match exactly (Imp 30, Goblin 40, Troll 30,
+Dwarf 40, Skeleton 40, Firefly 40, Salamander 40, Knight 20, Guard 30, Warlock
+30, Wizard 30, Monk 30, Fairy 30, Thief 30, Rogue 30, Dark Elf 30, Vampire 30,
+Mistress 20, Bile Demon 20, Black Knight 20, Dark Angel 20, Royal Guard 20,
+Giant 30, Elven Archer 30); the three princes and the Lord of the Land carry
+15 where the guide rounds 1.5 up to 2, the Stone Knight and King Reginald carry
+15 on the guide's two `-` rows, and the thirteen uniques carry 16, 24, 30 or
+32. The action's call period is not established, so the guide's per-second
+figure cannot be rebuilt from the quotient alone; the port therefore keeps the
+shipped `EXPERIENCE_INCREASE_TRAINING` grant and records this rate.
 
 Definition `+0x690` is a different field: the filler copies record `+0xEAC`
 (a `u32`, 327 in all 44 rows) into settings `+0x129c` behind flag `+0x100`
@@ -1342,7 +1371,9 @@ row 2   +0xf3   definition +0x696 (fear)      FUN_0045df40
 row 3   +0x105  definition +0x698 (threat)    FUN_0045d8f0
 row 4   +0x117  creature +0x5c4               FUN_0048ca70
 row 6   +0x13b  definition +0x69c             FUN_00462b10 (a gold check)
+row 16  +0x1ef  definition +0x6b9 (training)  0x475f90, the training tick
 row 17  +0x201  definition +0x6bb (research)  0x475ce0, the library tick
+row 18  +0x213  definition +0x6bd (manufacturing) 0x475e50, the workshop tick
 ```
 
 FreeDKII applies row 17 as well: a researcher's skill is multiplied by the

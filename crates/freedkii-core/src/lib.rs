@@ -112,7 +112,11 @@ pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
 /// pay depends on a room-definition flag (`DAT_006cd1a0[type] + 0x17b` bit 0
 /// set, bit 1 clear) whose values are not in the shipped `Rooms.kwd` rows, so
 /// the port keeps the training-room rule. The companion penalty variable
-/// (id 132, `0x6dd98c`) is 0 in the same table.
+/// (id 132, `0x6dd98c`) is 0 in the same table. A second training path pays a
+/// per-creature rate instead: the tick `0x475f90` scales definition `+0x6b9`
+/// (record `+0xF06` / 4, the guide's `EPs/sec (Train)` column times ten) by
+/// level row 16 and stops at variable 126's level. Its call period is not
+/// established, so the port keeps this one grant.
 pub const XP_PER_TRAINING_TICK: u32 = 8;
 /// Base experience needed per level.
 ///

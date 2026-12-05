@@ -8,6 +8,8 @@
 //! cadence word (`+0x1182`, 4 in all 56 shipped levels) with a floor of 1.
 //! `0x0F18` is the mana a creature gives its owner on each tick of the routine
 //! at `0x476600`, level-scaled by row 10 of the stat grid; every row holds 250.
+//! `0x0F06` is the training rate in tenths of the guide's `EPs/sec (Train)`
+//! column, `0x0F0A` the manufacturing rate, `0x0F0E` the health a chicken heals.
 
 use std::fs;
 use std::path::PathBuf;
@@ -477,4 +479,83 @@ fn the_manufacturing_rate_is_the_guide_mp_column_times_ten() {
         "the rows the workshop tick can read a rate from"
     );
     assert_eq!(rate.iter().filter(|value| **value == 0).count(), 36);
+}
+
+#[test]
+fn the_training_rate_is_the_guide_train_column_times_ten() {
+    let Some(bytes) = creature_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+
+    // `0x55f476` reads record `+0xF06`, `0x55f47d` raises settings flag
+    // `+0x120` and `0x55f483` stores it at `+0x12f6`; `0x48b5d8`..`0x48b603`
+    // divides it by the level cadence (4), floors a nonzero source at 1 and
+    // writes definition `+0x6b9`. The training tick `0x475f90` scales that
+    // word by level row 16 and stops once the creature reaches variable 126's
+    // level (4, `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL`). The Prima guide prints
+    // this record word divided by ten.
+    let rate: Vec<i32> = (0..table.count() as usize)
+        .map(|index| word(table.record(index).unwrap(), 0x0F06))
+        .collect();
+
+    // Every row the guide prints as 2, 3 or 4.
+    let exact = [
+        (0usize, "Imp", 3),
+        (2, "Bile Demon", 2),
+        (3, "Mistress", 2),
+        (4, "Warlock", 3),
+        (5, "Dark Elf", 3),
+        (6, "Goblin", 4),
+        (7, "Vampire", 3),
+        (8, "Skeleton", 4),
+        (9, "Troll", 3),
+        (10, "Salamander", 4),
+        (11, "Firefly", 4),
+        (12, "Knight", 2),
+        (13, "Dwarf", 4),
+        (14, "Giant", 3),
+        (15, "Wizard", 3),
+        (16, "Elven Archer", 3),
+        (17, "Thief", 3),
+        (18, "Monk", 3),
+        (19, "Fairy", 3),
+        (21, "Black Knight", 2),
+        (22, "Dark Angel", 2),
+        (23, "Rogue", 3),
+        (24, "Guard", 3),
+        (29, "Royal Guard", 2),
+    ];
+    for &(index, name, guide) in &exact {
+        assert_eq!(table.name(index).unwrap().trim(), name, "record {index}");
+        assert_eq!(rate[index], guide * 10, "{name}: stored training rate");
+    }
+
+    // The princes, the Lord of the Land and Horny carry 15 where the guide
+    // rounds 1.5 up to 2 or prints "-"; the Stone Knight and King Reginald are
+    // the guide's other two "-" rows. All seven store the same 15.
+    let rounding = [1usize, 20, 25, 26, 27, 28, 30];
+    let names = [
+        "Prince Tristran",
+        "King Reginald",
+        "Prince Felix",
+        "Horny",
+        "Stone Knight",
+        "Lord Of The Land",
+        "Prince Balder",
+    ];
+    for (&index, name) in rounding.iter().zip(names) {
+        assert_eq!(table.name(index).unwrap().trim(), name, "record {index}");
+        assert_eq!(rate[index], 15, "{name}");
+    }
+
+    let mut values: Vec<i32> = rate.clone();
+    values.sort_unstable();
+    values.dedup();
+    assert_eq!(
+        values,
+        vec![15, 16, 20, 24, 30, 32, 40],
+        "the stored training rates the 44 rows use"
+    );
 }
