@@ -35,8 +35,10 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
+mod font;
 mod movie;
 
+use font::Bf4;
 use movie::Movie;
 
 // ---------------------------------------------------------------------------
@@ -341,6 +343,25 @@ impl Canvas {
         }
     }
 
+    /// Blend one source-over pixel at `alpha` coverage.
+    fn blend(&mut self, x: i32, y: i32, colour: [u8; 4], alpha: u8) {
+        if x < 0 || y < 0 || x >= self.width || y >= self.height {
+            return;
+        }
+        let alpha = alpha as u32 * colour[3] as u32 / 255;
+        if alpha == 0 {
+            return;
+        }
+        let pixel = &mut self.pixels[(y * self.width + x) as usize];
+        let mix = |base: u8, over: u8| {
+            ((base as u32 * (255 - alpha) + over as u32 * alpha) / 255) as u8
+        };
+        pixel[0] = mix(pixel[0], colour[0]);
+        pixel[1] = mix(pixel[1], colour[1]);
+        pixel[2] = mix(pixel[2], colour[2]);
+        pixel[3] = pixel[3].max(alpha as u8);
+    }
+
     fn text(&mut self, x: i32, y: i32, text: &str, scale: i32, colour: [u8; 4]) {
         let scale = scale.max(1);
         let mut cx = x;
@@ -370,6 +391,39 @@ impl Canvas {
     fn text_centred(&mut self, cx: i32, y: i32, text: &str, scale: i32, colour: [u8; 4]) {
         let width = text.chars().count() as i32 * 8 * scale;
         self.text(cx - width / 2, y, text, scale, colour);
+    }
+
+    /// Draw with a shipped font, falling back to the built-in one when the
+    /// install does not ship it.
+    fn text_auto(
+        &mut self,
+        font: Option<&Bf4>,
+        x: i32,
+        y: i32,
+        text: &str,
+        fallback_scale: i32,
+        colour: [u8; 4],
+    ) {
+        match font {
+            Some(font) => font.draw(self, x, y, text, 1, colour),
+            None => self.text(x, y, text, fallback_scale, colour),
+        }
+    }
+
+    /// Centred [`Canvas::text_auto`].
+    fn text_auto_centred(
+        &mut self,
+        font: Option<&Bf4>,
+        cx: i32,
+        y: i32,
+        text: &str,
+        fallback_scale: i32,
+        colour: [u8; 4],
+    ) {
+        match font {
+            Some(font) => font.draw_centred(self, cx, y, text, 1, colour),
+            None => self.text_centred(cx, y, text, fallback_scale, colour),
+        }
     }
 
     /// Fill a parallelogram with an original texture under an affine map.
@@ -715,6 +769,11 @@ struct UiArt {
     /// The campaign map table, and each realm's marker placed on it.
     campaign_map: Option<Art>,
     markers: Vec<(u32, Art, Rect)>,
+    /// The front-end typefaces the original draws with, from
+    /// `Data/Text/Default/FONT_FRONTEND*.bf4`, and the in-game small one.
+    font_heading: Option<Bf4>,
+    font_label: Option<Bf4>,
+    font_small: Option<Bf4>,
     /// The original Hand of Evil cursors from `Sprite.WAD`.
     cursor_idle: Option<Art>,
     cursor_gold: Option<Art>,
@@ -826,6 +885,13 @@ impl UiArt {
             .as_ref()
             .map(load_markers)
             .unwrap_or_default();
+        let load_font = |name: &str| -> Option<Bf4> {
+            let path = find_data(&format!("Text/Default/{name}"))?;
+            Bf4::parse(&std::fs::read(path).ok()?).ok()
+        };
+        let font_heading = load_font("FONT_FRONTEND28.bf4");
+        let font_label = load_font("FONT_FRONTEND20.bf4");
+        let font_small = load_font("FONT_INGAME12.bf4");
         let sprites = sprite_bytes
             .as_ref()
             .and_then(|bytes| freedkii_wad::Wad::parse(bytes).ok());
@@ -853,6 +919,9 @@ impl UiArt {
             backdrop,
             campaign_map,
             markers,
+            font_heading,
+            font_label,
+            font_small,
             cursor_idle: cursor("Idle.png"),
             cursor_gold: cursor("HoldGold.png"),
             cursor_thing: cursor("HoldThing.png"),
@@ -2879,9 +2948,17 @@ impl Game {
                         4 => format!("FILMS: {}", if self.movies { "ON" } else { "OFF" }),
                         _ => (*label).to_string(),
                     };
-                    canvas.text(rect.x + 16, rect.y + 15, &text, 2, PARCHMENT);
+                    canvas.text_auto_centred(
+                        art.and_then(|art| art.font_label.as_ref()),
+                        rect.x + rect.w / 2,
+                        rect.y + 11,
+                        &text,
+                        2,
+                        PARCHMENT,
+                    );
                 }
-                canvas.text_centred(
+                canvas.text_auto_centred(
+                    art.and_then(|art| art.font_small.as_ref()),
                     VIEW_CX,
                     LOGICAL_H - 34,
                     "TWENTY REALMS - ONE DUNGEON HEART",
@@ -2893,7 +2970,14 @@ impl Game {
                 if let Some(logo) = art.and_then(|art| art.logo.as_ref()) {
                     canvas.art(logo, VIEW_CX - 200, 14, 400, 150);
                 }
-                canvas.text_centred(VIEW_CX, 162, "CHOOSE A REALM", 2, GOLD);
+                canvas.text_auto_centred(
+                    art.and_then(|art| art.font_heading.as_ref()),
+                    VIEW_CX,
+                    158,
+                    "CHOOSE A REALM",
+                    2,
+                    GOLD,
+                );
                 for level in 0..20u32 {
                     let rect = menu_cell(level);
                     canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
@@ -2902,9 +2986,10 @@ impl Game {
                     if let Some(art) = art.and_then(|art| art.vignette(&key)) {
                         canvas.art(art, rect.x + 4, rect.y + 4, rect.w - 8, rect.h - 26);
                     }
-                    canvas.text_centred(
+                    canvas.text_auto_centred(
+                        art.and_then(|art| art.font_small.as_ref()),
                         rect.x + rect.w / 2,
-                        rect.y + rect.h - 20,
+                        rect.y + rect.h - 22,
                         &format!("LEVEL {}", level + 1),
                         1,
                         gold_or_dim(art.and_then(|art| art.vignette(&key)).is_some()),
@@ -2917,9 +3002,10 @@ impl Game {
                 }
                 for (level, marker, rect) in art.map(|art| art.markers.as_slice()).unwrap_or(&[]) {
                     canvas.art_alpha(marker, rect.x, rect.y, rect.w, rect.h);
-                    canvas.text_centred(
+                    canvas.text_auto_centred(
+                        art.and_then(|art| art.font_label.as_ref()),
                         rect.x + rect.w / 2,
-                        rect.y + rect.h / 2 - 4,
+                        rect.y + rect.h / 2 - 10,
                         &format!("{level}"),
                         2,
                         FLASH,
@@ -2932,7 +3018,14 @@ impl Game {
             let rect = menu_back();
             canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
             canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, GOLD_DARK);
-            canvas.text(rect.x + 14, rect.y + 12, "BACK", 2, PARCHMENT);
+            canvas.text_auto_centred(
+                art.and_then(|art| art.font_label.as_ref()),
+                rect.x + rect.w / 2,
+                rect.y + 9,
+                "BACK",
+                2,
+                PARCHMENT,
+            );
         }
     }
 
@@ -5772,6 +5865,30 @@ mod mesh_tests {
         }
         let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
         assert!(covered > 2_000, "meshes only covered {covered} pixels");
+    }
+
+    /// The front end draws with the typefaces the game itself ships.
+    #[test]
+    fn the_frontend_uses_its_own_typeface() {
+        if find_wad("Frontend.WAD").is_none() {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        }
+        let art = UiArt::load().expect("retail art");
+        let font = art
+            .font_label
+            .as_ref()
+            .expect("the front end's 20 point face");
+        assert!(
+            font.measure("NEW CAMPAIGN", 1) > 100,
+            "proportional width must come from the font's own advances"
+        );
+        let glyph = font.glyph('N').expect("capital N");
+        assert!(glyph.width > 0 && glyph.height > 0);
+        assert!(
+            glyph.alpha.iter().any(|alpha| *alpha > 200),
+            "run-length rows must decode to solid coverage"
+        );
     }
 
     /// The campaign map places all twenty realms from the front end's table.

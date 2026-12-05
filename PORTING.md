@@ -1902,7 +1902,10 @@ table.
   (New Campaign, Level Select, sound and film toggles, Quit), a twenty-cell
   level select built from the frontend's own realm pictures, and the campaign
   map: `BackdropMap.png` with each realm's painted shape placed by the front
-  end's own `2dFEcrop.txt` offsets and sizes. The `PSFB`
+  end's own `2dFEcrop.txt` offsets and sizes. Front-end text is set in the
+  game's own `FONT_FRONTEND*.bf4` typefaces, decoded in
+  `crates/freedkii-gui/src/font.rs` (4-bit coverage, with the format's RLE4 and
+  one-bit rows); the in-game HUD still uses the built-in bitmap font. The `PSFB`
   palette, the skirmish/setup screens, the save/load windows and the original's
   3D menu scenes are still open.
 - **M2 (partly done)** — the `*.kld` terrain, `Things` and `Players` layers are

@@ -81,7 +81,9 @@ Run `freedkii gui` with no `--level` and the game opens on the front end: the
 shipped hall backdrop under the DK2 logo, with New Campaign, Level Select
 (the twenty realm pictures from `Frontend.WAD`), Campaign Map (the shipped
 map table with every realm placed by the front end's own `2dFEcrop.txt`
-coordinates), sound and film toggles and Quit. `--level` skips straight into
+coordinates), sound and film toggles and Quit. Front-end lettering uses the
+shipped `FONT_FRONTEND*.bf4` typefaces (`crates/freedkii-gui/src/font.rs`),
+with the built-in bitmap font as a fallback. `--level` skips straight into
 a realm.
 
 The GUI front end uses `winit` for the window, `softbuffer` for presentation
