@@ -1739,11 +1739,15 @@ pub enum RoomKind {
     Graveyard,
     /// Extracts prisoners faster.
     TortureChamber,
+    /// Crosses water; laid on the water it spans.
+    WoodenBridge,
+    /// Crosses water or lava.
+    StoneBridge,
 }
 
 impl RoomKind {
     /// Every room, in build-menu order.
-    pub const ALL: [RoomKind; 13] = [
+    pub const ALL: [RoomKind; 15] = [
         RoomKind::Treasury,
         RoomKind::Lair,
         RoomKind::TrainingRoom,
@@ -1757,6 +1761,8 @@ impl RoomKind {
         RoomKind::CombatPit,
         RoomKind::Graveyard,
         RoomKind::TortureChamber,
+        RoomKind::WoodenBridge,
+        RoomKind::StoneBridge,
     ];
 
     /// Gold cost per tile.
@@ -1782,7 +1788,14 @@ impl RoomKind {
             RoomKind::CombatPit => 750,
             RoomKind::Graveyard => 2000,
             RoomKind::TortureChamber => 1500,
+            RoomKind::WoodenBridge => 200,
+            RoomKind::StoneBridge => 500,
         }
+    }
+
+    /// Whether this is a bridge, built over water or lava instead of ground.
+    pub fn is_bridge(self) -> bool {
+        matches!(self, RoomKind::WoodenBridge | RoomKind::StoneBridge)
     }
 
     /// Tile this room becomes.
@@ -1801,6 +1814,8 @@ impl RoomKind {
             RoomKind::CombatPit => Tile::CombatPit,
             RoomKind::Graveyard => Tile::Graveyard,
             RoomKind::TortureChamber => Tile::TortureChamber,
+            RoomKind::WoodenBridge => Tile::WoodenBridge,
+            RoomKind::StoneBridge => Tile::StoneBridge,
         }
     }
 
@@ -1825,6 +1840,8 @@ impl RoomKind {
             RoomKind::CombatPit => "combat pit",
             RoomKind::Graveyard => "graveyard",
             RoomKind::TortureChamber => "torture chamber",
+            RoomKind::WoodenBridge => "wooden bridge",
+            RoomKind::StoneBridge => "stone bridge",
         }
     }
 
@@ -1844,6 +1861,8 @@ impl RoomKind {
             RoomKind::CombatPit => "double training, required for Horny",
             RoomKind::Graveyard => "required to summon vampires",
             RoomKind::TortureChamber => "faster conversion, bonus mana",
+            RoomKind::WoodenBridge => "crosses water",
+            RoomKind::StoneBridge => "crosses water and lava",
         }
     }
 
@@ -1863,6 +1882,8 @@ impl RoomKind {
             RoomKind::CombatPit => "combatpit",
             RoomKind::Graveyard => "graveyard",
             RoomKind::TortureChamber => "torture",
+            RoomKind::WoodenBridge => "woodenbridge",
+            RoomKind::StoneBridge => "stonebridge",
         }
     }
 
@@ -1871,8 +1892,9 @@ impl RoomKind {
     /// The shipped records are 1 Treasury, 2 Lair, 3 Portal, 4 Hatchery,
     /// 5 Dungeon Heart, 6 Library, 7 Training Room, 8 Wooden Bridge,
     /// 9 Guard Room, 10 Workshop, 11 Prison, 12 Torture Chamber, 13 Temple,
-    /// 14 Graveyard, 15 Casino, 16 Combat Pit and 17 Stone Bridge. The portal,
-    /// heart and bridges are tiles rather than buildable rooms.
+    /// 14 Graveyard, 15 Casino, 16 Combat Pit and 17 Stone Bridge. The portal
+    /// and heart are tiles rather than buildable rooms; the two bridges are
+    /// rooms built on water or lava.
     pub fn from_kwd_index(index: u32) -> Option<RoomKind> {
         Some(match index {
             1 => RoomKind::Treasury,
@@ -1885,9 +1907,11 @@ impl RoomKind {
             11 => RoomKind::Prison,
             12 => RoomKind::TortureChamber,
             13 => RoomKind::Temple,
+            8 => RoomKind::WoodenBridge,
             14 => RoomKind::Graveyard,
             15 => RoomKind::Casino,
             16 => RoomKind::CombatPit,
+            17 => RoomKind::StoneBridge,
             _ => return None,
         })
     }
@@ -1909,6 +1933,8 @@ impl RoomKind {
             RoomKind::Graveyard => 14,
             RoomKind::Casino => 15,
             RoomKind::CombatPit => 16,
+            RoomKind::WoodenBridge => 8,
+            RoomKind::StoneBridge => 17,
         }
     }
 
@@ -2920,6 +2946,9 @@ pub struct World {
     pub crates: Vec<Crate>,
     /// Crates an imp has hauled in, each one free placement of what it holds.
     pub spares: Vec<CrateKind>,
+    /// Every bridge the Keeper built, with the water or lava beneath it.
+    /// Selling a bridge puts that hazard back.
+    pub bridge_under: Vec<((i32, i32), Tile)>,
     /// Captured heroes.
     pub prisoners: Vec<Prisoner>,
     /// Where the heart is.
@@ -3317,6 +3346,7 @@ impl World {
             gold_piles: Vec::new(),
             crates: Vec::new(),
             spares: Vec::new(),
+            bridge_under: Vec::new(),
             prisoners: Vec::new(),
             heart_at,
             gate_at,
@@ -4072,7 +4102,9 @@ impl World {
 
     /// Whether the realm lets the Keeper build this room.
     pub fn room_available(&self, room: RoomKind) -> bool {
-        self.available_rooms.contains(&room)
+        // Bridges are not in the level's room list; the Keeper may lay them
+        // whenever it can pay for them.
+        room.is_bridge() || self.available_rooms.contains(&room)
     }
 
     /// Open a room to the Keeper, as the original's `Make` trigger does.
@@ -4479,16 +4511,27 @@ impl World {
         if w <= 0 || h <= 0 || w > 40 || h > 24 {
             return Err("a room must be between 1x1 and 40x24".to_string());
         }
+        let bridge = room.is_bridge();
         for dy in 0..h {
             for dx in 0..w {
                 match self.grid.get(x + dx, y + dy) {
                     None => {
                         return Err(format!("({}, {}) is off the map", x + dx, y + dy));
                     }
-                    Some(Tile::Dirt) | Some(Tile::Floor) => {}
+                    Some(Tile::Dirt | Tile::Floor) if !bridge => {}
+                    Some(Tile::Water) if bridge => {}
+                    // Only stone spans lava.
+                    Some(Tile::Lava) if room == RoomKind::StoneBridge => {}
                     Some(other) => {
+                        let needed = if room == RoomKind::StoneBridge {
+                            "water or lava"
+                        } else if bridge {
+                            "water"
+                        } else {
+                            "open ground"
+                        };
                         return Err(format!(
-                            "({}, {}) is {}, not open ground",
+                            "({}, {}) is {}, not {needed}",
                             x + dx,
                             y + dy,
                             tile_name(other)
@@ -4512,6 +4555,17 @@ impl World {
 
         self.gold -= cost;
         let keeper = self.keeper_id();
+        // A bridge is laid on the hazard; remember which so selling can put it
+        // back.
+        if bridge {
+            for dy in 0..h {
+                for dx in 0..w {
+                    if let Some(under) = self.grid.get(x + dx, y + dy) {
+                        self.bridge_under.push(((x + dx, y + dy), under));
+                    }
+                }
+            }
+        }
         for dy in 0..h {
             for dx in 0..w {
                 self.grid.set(x + dx, y + dy, room.tile());
@@ -4765,6 +4819,19 @@ impl World {
                 "Sold a {} at ({x}, {y}) for {refund} gold.",
                 door.kind.name()
             ));
+            return Ok(());
+        }
+        if let Some(index) = self.bridge_under.iter().position(|(at, _)| *at == (x, y)) {
+            let tile = self.grid.get(x, y).unwrap_or(Tile::WoodenBridge);
+            let (_, under) = self.bridge_under.remove(index);
+            let refund = if tile == Tile::StoneBridge {
+                RoomKind::StoneBridge.cost() / 2
+            } else {
+                RoomKind::WoodenBridge.cost() / 2
+            };
+            self.grid.set(x, y, under);
+            self.gold = self.gold.saturating_add(refund);
+            self.log(format!("Sold a tile of bridge at ({x}, {y}) for {refund} gold."));
             return Ok(());
         }
         match self.grid.get(x, y) {
@@ -6673,7 +6740,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 30\n");
+        out.push_str("freedkii-save 31\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -6862,6 +6929,11 @@ impl World {
             }
         }
         out.push('\n');
+        out.push_str("bridges");
+        for ((x, y), under) in &self.bridge_under {
+            out.push_str(&format!(" {x} {y} {}", under.save_code()));
+        }
+        out.push('\n');
         out.push_str("grid\n");
         for y in 0..self.grid.height() {
             for x in 0..self.grid.width() {
@@ -7019,6 +7091,7 @@ impl World {
                 | "freedkii-save 28"
                 | "freedkii-save 29"
                 | "freedkii-save 30"
+                | "freedkii-save 31"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -7104,6 +7177,8 @@ impl World {
         // Only codes that differ from the tile type's canonical code are
         // written, so an older save has none and starts canonical.
         let mut codes: Vec<(i32, i32, u8)> = Vec::new();
+        // The hazard under each Keeper-built bridge, keyed by position.
+        let mut bridges: Option<Vec<((i32, i32), Tile)>> = None;
         let (mut map_w, mut map_h) = (MAP_WIDTH, MAP_HEIGHT);
         let mut creatures = Vec::new();
         let mut heroes = Vec::new();
@@ -7356,6 +7431,26 @@ impl World {
                     if map_w <= 0 || map_h <= 0 || map_w > 1024 || map_h > 1024 {
                         return Err("size: map dimensions out of range".to_string());
                     }
+                }
+                "bridges" => {
+                    let mut rows = Vec::new();
+                    loop {
+                        let (Some(x), Some(y), Some(under)) =
+                            (parts.next(), parts.next(), parts.next())
+                        else {
+                            break;
+                        };
+                        let (Ok(x), Ok(y)) = (x.parse::<i32>(), y.parse::<i32>()) else {
+                            return Err(format!("{key}: bad coordinate"));
+                        };
+                        let tile = under
+                            .chars()
+                            .next()
+                            .and_then(Tile::from_save_code)
+                            .ok_or_else(|| format!("{key}: unknown hazard '{under}'"))?;
+                        rows.push(((x, y), tile));
+                    }
+                    bridges = Some(rows);
                 }
                 "codes" | "owners" => {
                     let mut rows = Vec::new();
@@ -7715,6 +7810,7 @@ impl World {
             }
         }
 
+        let bridge_under = bridges.unwrap_or_default();
         let mut grid = grid.ok_or("save has no map")?;
         for (x, y, code) in codes {
             grid.set_terrain_code(x, y, code);
@@ -7799,6 +7895,7 @@ impl World {
             gold_piles,
             crates,
             spares,
+            bridge_under,
             prisoners,
             heart_at,
             gate_at,
@@ -9846,7 +9943,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 30", "freedkii-save 17", 1);
+            .replacen("freedkii-save 31", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -10687,6 +10784,45 @@ mod tests {
             Some((1, 1)),
             "the bridge carries the path"
         );
+    }
+
+    #[test]
+    fn the_keeper_builds_bridges_on_water_and_lava() {
+        let mut world = World::campaign(1);
+        world.gold = 10_000;
+        for y in 18..22 {
+            for x in 20..24 {
+                world.grid.set(x, y, Tile::Water);
+            }
+        }
+        // Ordinary rooms refuse a river.
+        assert!(world.build(20, 18, 1, 1, RoomKind::Treasury).is_err());
+        // A wooden bridge is 200 gold a tile and remembers the water under it.
+        let before = world.gold;
+        world.build(20, 18, 2, 2, RoomKind::WoodenBridge).unwrap();
+        assert_eq!(world.gold, before - 200 * 4);
+        assert_eq!(world.grid.get(20, 18), Some(Tile::WoodenBridge));
+        assert_eq!(world.grid.owner(20, 18), world.keeper_id());
+        assert_eq!(world.bridge_under.len(), 4);
+        assert!(world.build(20, 18, 1, 1, RoomKind::WoodenBridge).is_err());
+
+        // Stone bridges span lava too; wooden ones do not.
+        world.grid.set(30, 20, Tile::Lava);
+        assert!(world.build(30, 20, 1, 1, RoomKind::WoodenBridge).is_err());
+        let before = world.gold;
+        world.build(30, 20, 1, 1, RoomKind::StoneBridge).unwrap();
+        assert_eq!(world.gold, before - 500);
+        assert_eq!(world.grid.get(30, 20), Some(Tile::StoneBridge));
+
+        // Selling a tile restores the hazard and refunds half the price.
+        let before = world.gold;
+        world.sell(20, 18).unwrap();
+        assert_eq!(world.grid.get(20, 18), Some(Tile::Water));
+        assert_eq!(world.gold, before + 100);
+        let text = world.save_text();
+        let loaded = World::load_text(&text).unwrap();
+        assert_eq!(loaded.bridge_under, world.bridge_under);
+        assert_eq!(loaded.grid.get(30, 20), Some(Tile::StoneBridge));
     }
 
     #[test]

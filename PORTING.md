@@ -36,7 +36,7 @@ What is implemented and verified:
 - a 40x24 map per level, generated deterministically from the seed and level:
   a starting hall, an L-shaped corridor to the gate and six diggable seams;
 - digging, mining (40 gold per tile, 130 for gems) and claiming;
-- 13 rooms, all with real effects: treasury and casino income, lair healing,
+- 15 room records (13 rooms plus wooden and stone bridges), all with real effects: treasury and casino income, lair healing,
   training and combat pits, hatchery food capacity and starvation, library
   research by a researcher creature, guard-room damage bonus, workshop-gated traps and doors, temple
   heart healing and resurrection, prison capture and conversion, graveyard and
@@ -572,8 +572,12 @@ the walkable tile farthest from the heart.
 Water (code 4) and lava (5) are their own tiles and block walking creatures;
 the maps' wooden (17), stone (26) and hero stone (36) bridge terrains stay
 walkable, and across the campaign these are 7,616 water, 4,309 lava and 255
-bridge tiles. Building a new bridge over a hazard is not modelled yet, so a
-player cannot open a crossing the author did not draw.
+bridge tiles. The Keeper can lay new bridges: the Wooden Bridge room
+(`Rooms.kwd` record 8, 200 gold a tile) spans water only and the Stone Bridge
+(record 17, 500 gold) spans water or lava. Each built tile remembers the hazard
+beneath it, so selling the bridge puts the water or lava back. Bridges are not
+in a level's room list; `room_available` offers them whenever the Keeper can
+pay. The save format is 31, adding a `bridges` line of position and underlay.
 
 Heroes in FreeDKII cannot dig or build bridges, while the original expects imps
 to open the route to the hero gate. When a loaded gate is sealed by rock,
@@ -934,7 +938,8 @@ For rooms, `id` is a 1-based `Rooms.kwd` record: 1 Treasury, 2 Lair,
 3 Portal, 4 Hatchery, 5 Dungeon Heart, 6 Library, 7 Training Room, 8 Wooden
 Bridge, 9 Guard Room, 10 Workshop, 11 Prison, 12 Torture Chamber, 13 Temple,
 14 Graveyard, 15 Casino, 16 Combat Pit and 17 Stone Bridge, so the portal,
-heart and bridges arrive here too and are not buildable. The multiplayer maps
+heart and bridges arrive here too; the portal and heart have no room, while
+the bridges are always buildable. The multiplayer maps
 open all seventeen at the start; the campaign uses `Make` sparingly (for
 example Temple in level 15a). FreeDKII performs all five classes: an object
 joins its palette, or leaves it when the flag byte is zero (the shipped maps
@@ -1920,8 +1925,8 @@ table.
   install inspection (`freedkii inspect`); deterministic core; tests.
 - **M0.5 (done)** — a complete playable game: a twenty-level campaign with a
   guardian-held Portal Gem in every realm, digging and mining, gold and mana
-  economies, claimable portals and room-based creature attraction, 13 rooms,
-  13 creatures, 11 spells, traps, doors, prisoners, levelling, save/load,
+  economies, claimable portals and room-based creature attraction, 13 rooms and
+  two buildable bridges, 13 creatures, 11 spells, traps, doors, prisoners, levelling, save/load,
   difficulty, scoring, army carry-over, a native isometric GUI, a PNG renderer,
   truecolour terminal tiles, synthesised audio (now superseded by the shipped
   `.sdt` waves when present), scripted replays, and tests

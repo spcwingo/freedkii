@@ -40,6 +40,7 @@ fn room_costs_match_the_core() {
         (4, RoomKind::Hatchery, "Hatchery"),
         (6, RoomKind::Library, "Library"),
         (7, RoomKind::TrainingRoom, "Training Room"),
+        (8, RoomKind::WoodenBridge, "Wooden Bridge"),
         (9, RoomKind::GuardRoom, "Guard Room"),
         (10, RoomKind::Workshop, "Work Shop"),
         (11, RoomKind::Prison, "Prison"),
@@ -48,6 +49,7 @@ fn room_costs_match_the_core() {
         (14, RoomKind::Graveyard, "Graveyard"),
         (15, RoomKind::Casino, "Casino"),
         (16, RoomKind::CombatPit, "Combat Pit"),
+        (17, RoomKind::StoneBridge, "Stone Bridge"),
     ];
 
     for (id, kind, name) in rooms {

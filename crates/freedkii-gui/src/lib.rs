@@ -829,6 +829,8 @@ impl UiArt {
                 RoomKind::CombatPit => "pit.png",
                 RoomKind::Graveyard => "graveyard.png",
                 RoomKind::TortureChamber => "torture.png",
+                RoomKind::WoodenBridge => "bridge.png",
+                RoomKind::StoneBridge => "stone_bridge.png",
             })
             .collect();
         let trap_names: Vec<&str> = TrapKind::ALL
@@ -5266,6 +5268,29 @@ fn draw_room_prop(canvas: &mut Canvas, room: RoomKind, cx: i32, top: i32, half_w
                 top + d(4),
                 [150, 110, 150, 255],
             );
+        }
+        RoomKind::WoodenBridge => {
+            for i in -5..=5 {
+                canvas.line(
+                    cx + d(i),
+                    top - d(3),
+                    cx + d(i),
+                    top + d(3),
+                    [148, 108, 64, 255],
+                );
+            }
+            canvas.line(cx - d(6), top, cx + d(6), top, [96, 68, 40, 255]);
+        }
+        RoomKind::StoneBridge => {
+            for (dx, dy) in [(-5, 2), (0, 2), (5, 2), (-3, -2), (2, -2)] {
+                canvas.rect(
+                    cx + d(dx),
+                    top + d(dy),
+                    d(4),
+                    d(3),
+                    [142, 142, 148, 255],
+                );
+            }
         }
     }
 }
