@@ -80,10 +80,13 @@ freedkii gui --shot preview.png       # render one full frame without a window
 ```
 
 Run `freedkii gui` with no `--level` and the game opens on the front end: the
-shipped hall backdrop under the DK2 logo, with New Campaign, Level Select
-(the twenty realm pictures from `Frontend.WAD`), Campaign Map (the shipped
-map table with every realm placed by the front end's own `2dFEcrop.txt`
-coordinates), sound and film toggles and Quit. Front-end lettering uses the
+shipped title picture (`TitleScreen\Titlescreen.png`), dismissed by any key or
+click, then the shipped hall backdrop under the DK2 logo, with New Campaign,
+Level Select (the twenty realm pictures from `Frontend.WAD`), Campaign Map
+(the shipped map table with every realm placed by the front end's own
+`2dFEcrop.txt` coordinates), sound and film toggles and Quit. Each menu button
+is drawn with the front end's own `Bigbutton.PNG` frame, lit by
+`BigBtonSel.PNG` while the Hand is over it. Front-end lettering uses the
 shipped `FONT_FRONTEND*.bf4` typefaces (`crates/freedkii-gui/src/font.rs`),
 with the built-in bitmap font as a fallback. `--level` skips straight into
 a realm.

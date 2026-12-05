@@ -760,6 +760,12 @@ struct UiArt {
     hero_meshes: Vec<Option<MeshArt>>,
     /// The original logo, from `Frontend.WAD`.
     logo: Option<Art>,
+    /// The shipped title picture (`TitleScreen\Titlescreen.png`), the first
+    /// screen the original opens on.
+    title_screen: Option<Art>,
+    /// Its big button frame, idle and under the Hand of Evil.
+    big_button: Option<Art>,
+    big_button_sel: Option<Art>,
     /// The framed level pictures from `Frontend.WAD`, keyed by the level code
     /// (`12`, `11a`, ...) taken from their `Level<c>-0.png` names.
     vignettes: Vec<(String, Art)>,
@@ -868,6 +874,15 @@ impl UiArt {
             let index = wad.find("Logo.png")?;
             Art::decode(wad.data(index).ok()?)
         });
+        let frontend_art = |name: &str| -> Option<Art> {
+            let wad = frontend.as_ref()?;
+            let index = find_ci(wad, name)?;
+            Art::decode(wad.data(index).ok()?)
+        };
+        let title_screen = frontend_art("TitleScreen\\Titlescreen.png")
+            .or_else(|| frontend_art("Titlescreen.png"));
+        let big_button = frontend_art("Bigbutton.PNG");
+        let big_button_sel = frontend_art("BigBtonSel.PNG");
         let sprite_bytes = find_wad("Sprite.WAD");
         let menu_floor = frontend.as_ref().and_then(|wad| {
             let index = wad.find("2dbackground.png")?;
@@ -914,6 +929,9 @@ impl UiArt {
             meshes: meshes.0,
             hero_meshes: meshes.1,
             logo,
+            title_screen,
+            big_button,
+            big_button_sel,
             vignettes,
             menu_floor,
             backdrop,
@@ -1478,6 +1496,8 @@ fn restart_button(outcome: Outcome) -> Rect {
 /// A front end page.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum MenuPage {
+    /// The shipped title picture, dismissed by any key or click.
+    Title,
     /// The main menu.
     Main,
     /// The twenty realms, one picture each.
@@ -1502,7 +1522,8 @@ const MENU_ITEMS: [&str; 6] = [
 ];
 
 fn menu_button(index: usize) -> Rect {
-    Rect::new(70, 300 + index as i32 * 62, 320, 46)
+    // Shaped to the front end's own `Bigbutton.PNG` frame, 298x58.
+    Rect::new(64, 292 + index as i32 * 62, 332, 56)
 }
 
 fn menu_back() -> Rect {
@@ -1650,9 +1671,12 @@ impl Game {
             quit_requested: false,
         };
         if options.menu {
-            game.menu = Some(Menu {
-                page: MenuPage::Main,
-            });
+            let page = if game.art.as_ref().and_then(|art| art.title_screen.as_ref()).is_some() {
+                MenuPage::Title
+            } else {
+                MenuPage::Main
+            };
+            game.menu = Some(Menu { page });
         }
         // The front end opens the way the original does: the Bullfrog mark
         // once at the start of a campaign, then the realm's own cutscene.
@@ -1792,6 +1816,11 @@ impl Game {
             return;
         };
         match page {
+            MenuPage::Title => {
+                if let Some(menu) = self.menu.as_mut() {
+                    menu.page = MenuPage::Main;
+                }
+            }
             MenuPage::Main => {
                 for (index, _) in MENU_ITEMS.iter().enumerate() {
                     if !menu_button(index).contains(x, y) {
@@ -2800,6 +2829,13 @@ impl Game {
             return true;
         }
         if self.menu_active() {
+            // The title picture is the original's first screen: any key
+            // opens the main menu over the hall.
+            if let Some(menu) = self.menu.as_mut() {
+                if menu.page == MenuPage::Title {
+                    menu.page = MenuPage::Main;
+                }
+            }
             return true;
         }
         if self.showing_briefing() {
@@ -2935,6 +2971,22 @@ impl Game {
     fn draw_menu(&self, canvas: &mut Canvas) {
         canvas.rect(0, 0, LOGICAL_W, LOGICAL_H, [0, 0, 0, 255]);
         let art = self.art.as_ref();
+        let page = self.menu.as_ref().map(|menu| menu.page);
+        if page == Some(MenuPage::Title) {
+            canvas.rect(0, 0, LOGICAL_W, LOGICAL_H, [0, 0, 0, 255]);
+            if let Some(title) = art.and_then(|art| art.title_screen.as_ref()) {
+                canvas.art(title, 0, 0, LOGICAL_W, LOGICAL_H);
+            }
+            canvas.text_auto_centred(
+                art.and_then(|art| art.font_label.as_ref()),
+                VIEW_CX,
+                LOGICAL_H - 54,
+                "PRESS ANY KEY",
+                2,
+                PARCHMENT,
+            );
+            return;
+        }
         if let Some(floor) = art.and_then(|art| art.menu_floor.as_ref()) {
             canvas.art(floor, 0, 0, LOGICAL_W, LOGICAL_H);
         }
@@ -2943,7 +2995,6 @@ impl Game {
         }
         // Darken whatever the front end ships so the menu reads over it.
         canvas.blend_rect(0, 0, LOGICAL_W, LOGICAL_H, [0, 0, 0, 70]);
-        let page = self.menu.as_ref().map(|menu| menu.page);
         match page {
             Some(MenuPage::Main) => {
                 if let Some(logo) = art.and_then(|art| art.logo.as_ref()) {
@@ -2951,8 +3002,23 @@ impl Game {
                 }
                 for (index, label) in MENU_ITEMS.iter().enumerate() {
                     let rect = menu_button(index);
+                    let hovered = self
+                        .pointer
+                        .map(|(x, y)| rect.contains(x, y))
+                        .unwrap_or(false);
                     canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
-                    canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, GOLD_DARK);
+                    // The front end's own frame, bright while the Hand is on
+                    // it; the gold outline stays as the fallback and the
+                    // label sits on either.
+                    let frame = if hovered {
+                        art.and_then(|art| art.big_button_sel.as_ref())
+                    } else {
+                        art.and_then(|art| art.big_button.as_ref())
+                    };
+                    match frame {
+                        Some(frame) => canvas.art(frame, rect.x, rect.y, rect.w, rect.h),
+                        None => canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, GOLD_DARK),
+                    }
                     let text = match index {
                         3 => format!("SOUND: {}", if self.sound { "ON" } else { "OFF" }),
                         4 => format!("FILMS: {}", if self.movies { "ON" } else { "OFF" }),
@@ -3022,9 +3088,9 @@ impl Game {
                     );
                 }
             }
-            None => {}
+            Some(MenuPage::Title) | None => {}
         }
-        if page != Some(MenuPage::Main) {
+        if page != Some(MenuPage::Main) && page != Some(MenuPage::Title) {
             let rect = menu_back();
             canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
             canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, GOLD_DARK);
@@ -5347,6 +5413,19 @@ impl ApplicationHandler for App {
                 if event.state != ElementState::Pressed {
                     return;
                 }
+                // The front end owns the keyboard: any key leaves the title
+                // picture, every other key is ignored there.
+                if self.game.menu_active() {
+                    match &event.logical_key {
+                        Key::Character(text) => {
+                            self.game.key(text);
+                        }
+                        _ => {
+                            self.game.key("");
+                        }
+                    }
+                    return;
+                }
                 match &event.logical_key {
                     Key::Named(NamedKey::Escape) => {
                         if self.game.showing_movie() {
@@ -5937,6 +6016,8 @@ mod mesh_tests {
             menu: true,
         };
         let mut game = Game::new(&options);
+        // The title picture is drawn first; a click opens the main menu.
+        game.press(640, 360, Click::Left);
         let rect = menu_button(2);
         game.press(rect.x + 4, rect.y + 4, Click::Left);
         assert!(game.menu_active());
@@ -5975,6 +6056,8 @@ mod mesh_tests {
         game.update(0.5);
         assert_eq!(game.world.tick, tick, "no realm runs behind the menu");
 
+        // The title picture is drawn first; a click opens the main menu.
+        game.press(640, 360, Click::Left);
         let rect = menu_button(0);
         game.press(rect.x + 4, rect.y + 4, Click::Left);
         assert!(!game.menu_active(), "New Campaign closes the menu");
@@ -5982,6 +6065,7 @@ mod mesh_tests {
         assert!(game.showing_briefing());
 
         let mut game = Game::new(&options);
+        game.press(640, 360, Click::Left);
         let rect = menu_button(1);
         game.press(rect.x + 4, rect.y + 4, Click::Left);
         assert!(game.menu_active(), "Level Select stays in the menu");
@@ -6060,6 +6144,47 @@ mod mesh_tests {
         assert!(changed > 200, "the cursor covered only {changed} pixels");
     }
 
+    /// The front end opens on the original's title picture, and any key
+    /// hands over to the main menu over the hall.
+    #[test]
+    fn the_front_end_opens_on_the_shipped_title_screen() {
+        if find_wad("Frontend.WAD").is_none() {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        }
+        let options = GuiOptions {
+            seed: 3,
+            level: 0,
+            part: 0,
+            difficulty: Difficulty::Normal,
+            sound: false,
+            screenshot: None,
+            maps: None,
+            movies: false,
+            menu: true,
+        };
+        let mut game = Game::new(&options);
+        assert_eq!(
+            game.menu.as_ref().map(|menu| menu.page),
+            Some(MenuPage::Title)
+        );
+        let frame = game.draw();
+        // The shipped picture is the fiery red one; a single flat fill of the
+        // old placeholder would have no such pixel.
+        assert!(
+            frame
+                .pixels
+                .iter()
+                .any(|pixel| pixel[0] > 120 && pixel[1] < 90),
+            "the title picture was not drawn"
+        );
+        assert!(game.key("x"));
+        assert_eq!(
+            game.menu.as_ref().map(|menu| menu.page),
+            Some(MenuPage::Main)
+        );
+    }
+
     /// The frontend must yield the logo and one framed picture per level code.
     #[test]
     fn frontend_art_loads() {
@@ -6071,6 +6196,13 @@ mod mesh_tests {
         let logo = wad.find("Logo.png").expect("Logo.png");
         let logo = Art::decode(wad.data(logo).unwrap()).expect("logo decodes");
         assert!(logo.width > 0 && logo.height > 0);
+
+        // The title picture and both button frames are the front end's own.
+        for name in ["TitleScreen\\Titlescreen.png", "Bigbutton.PNG", "BigBtonSel.PNG"] {
+            let index = find_ci(&wad, name).unwrap_or_else(|| panic!("{name} is missing"));
+            let art = Art::decode(wad.data(index).unwrap()).expect("art decodes");
+            assert!(art.width > 0 && art.height > 0, "{name} is empty");
+        }
 
         let vignettes = load_vignettes(&wad);
         for key in ["1", "12", "11a", "15b", "20"] {

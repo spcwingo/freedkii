@@ -1916,7 +1916,10 @@ table.
   drawn as smooth animated flat-shaded models for creatures and heroes; each
   briefing shows the frontend's own framed picture of the realm (matched to the
   map stem) and the shipped DK2 logo. The interactive front end is in: run
-  without `--level` and the shipped hall backdrop and logo frame a main menu
+  without `--level` and it opens on the shipped title picture
+  (`TitleScreen\Titlescreen.png`, any key or click), then the shipped hall
+  backdrop and logo frame a main menu whose buttons use the front end's own
+  `Bigbutton.PNG`/`BigBtonSel.PNG` frames
   (New Campaign, Level Select, sound and film toggles, Quit), a twenty-cell
   level select built from the frontend's own realm pictures, and the campaign
   map: `BackdropMap.png` with each realm's painted shape placed by the front
