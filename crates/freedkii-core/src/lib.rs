@@ -104,9 +104,9 @@ pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
 /// `0x6dd9e6`, which the nine granters of the per-action table at `0x6cf088`
 /// (action ids 1, 2, 4, 5, 7, 8, 10, 11 and 12) hand to `0x4501b0`. Those nine
 /// gate on the tile being worked (Rock, Gold or Reinforced Wall), so 8 is their
-/// award, not training's own value; the training room's object tick `0x475f90`
-/// pays the per-creature rate described below, and the port uses 8 for it until
-/// that tick's period is established. Each granter returns 0 after paying,
+/// award, not training's own value; the training state's tick `0x475f90` pays
+/// the per-creature rate described below, and the port uses 8 for it until that
+/// tick's period is established. Each granter returns 0 after paying,
 /// which makes the dispatcher
 /// `0x48e7d0` clear the creature's action block, so the original grants once per
 /// action cycle; the table's initialiser at `0x48ce30` gives all nine of those
@@ -118,7 +118,8 @@ pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
 /// that into the definition's `+0x17b`. Bit 0 set with bit 1 clear holds only for
 /// Rock, Gold and Reinforced Wall, the diggable terrains; every room floor has
 /// bit 0 clear, so this gate is the digging path, not a room rule. Rooms pay
-/// through their own object ticks (`0x475f90` is training). The companion
+/// through the training state (`0x475f90`); the executable's other XP path is a
+/// shot effect that no shipped shot selects. The companion
 /// penalty variable (id 132, `0x6dd98c`) is 0 in the same table. The training
 /// tick `0x475f90` scales definition `+0x6b9`
 /// (record `+0xF06` / 4, the guide's `EPs/sec (Train)` column times ten) by
@@ -137,9 +138,9 @@ pub const XP_PER_TRAINING_TICK: u32 = 8;
 /// the threshold `0x4501b0` compares against. The row-13 percentage in
 /// [`LevelCurves`] multiplies it (130 % at level 2 up to 1000 % at level 10),
 /// so "per level" here is the base, not the final cost. The *sources* are
-/// settled: only the work-room handlers of the action table pay (see
-/// [`XP_PER_TRAINING_TICK`]), so damaging or killing never levels a creature
-/// here either.
+/// settled: the nine work handlers of the action table and the training state
+/// pay (see [`XP_PER_TRAINING_TICK`]), and damaging or killing never levels a
+/// creature here.
 pub const XP_PER_LEVEL: u32 = 3000;
 
 /// The shipped per-level percentage curves.

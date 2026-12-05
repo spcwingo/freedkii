@@ -1634,13 +1634,31 @@ table.
    `0x20000034`. So the work gate pays nothing in any room; it reads as "this
    tile can be dug", which is what the nine handlers do.
 
-   Rooms pay through their own object ticks instead. The training room's
-   `0x475f90` reads the creature at `this+8`, stops at the cap in `0x6dd984`,
-   scales definition `+0x6b9` by level row 16 (`0x6cf048+0x1ef`), and hands the
-   result to `0x457650`, which calls `0x4501b0`. The second object tick
-   `0x4a5550` adds the base threshold scaled by level row 13 when `this+0x13c >
-   1` and subtracts it otherwise, through the same `0x4501b0`. Neither reads
-   `0x44c860`.
+   Rooms pay through their own path instead, and only one of them does. The
+   training room's award is a creature AI state, not a room object: `0x475f90`
+   reads the creature at `this+8`, stops at the cap in `0x6dd984`, scales
+   definition `+0x6b9` by level row 16 (`0x6cf048+0x1ef`), and hands the result
+   to `0x457650`, which calls `0x4501b0`. Nothing on this path reads `0x44c860`.
+
+   The second XP path, recorded earlier as an object tick, `0x4a5550`, is a
+   **shot** effect, not a room. It is slot 7 of the shot-impact handler table at
+   `0x690ee0` (0x11-byte records filled by `0x4a4150`, handler at `+0x00`, a
+   `this` offset at `+0x04`, id byte at `+0x10`). The dispatcher `0x4a4670`
+   tests the shot definition's mask dword `+0x3f` (record `+0xa0`) and calls
+   the slot named by definition `+0x6c`, which the copier `0x564990` fills from
+   record `+0xc7`; both are shipped `Shots.kwd` columns, and the shot call
+   sites pass the masks 0x2, 0x4, 0x8, 0x40 and 0x80 that the rows carry.
+   `0x4a5550` grants one level's experience when the shot's `Data1`
+   (`thing+0x13c`) is above 1 and removes one when it is not, scaling the
+   level-up threshold `def+0x6b5` by row 13 (`0x6cf048+0x1b9`) — exactly the
+   amount `0x4501b0` compares against. But no shipped shot selects slot 7: the
+   60 rows' `+0xc7` bytes are 0-6, 9-13, 15, 17, 18, 20-31 and 33-36, and every
+   used slot resolves to a named effect with its own mask (3 Modify Health,
+   6 Modify Mana, 11 Freeze, 13 Turncoat, 17 Cyclone, 18 Raise Dead,
+   26 Possess Creature, 27 Tremor, 31 the gas clouds, 34 Heal/Hail
+   Storm/Skeleton Army, 35 Drain, 36 Create Single Creature), with 0 meaning no
+   handler. So the effect ships unexercised, and the port has nothing to model
+   for it.
 
    A level file can still override `+0x17b` through the `0x512820` callback, but
    this install's `DK2.vol` is a 0-byte stub, so no level override is observable

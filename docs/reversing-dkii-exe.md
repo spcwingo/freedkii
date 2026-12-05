@@ -1054,6 +1054,26 @@ The shot thing has its own dump, `FUN_004a2ac0`, and it names the fields that
 | `+0x158`, `+0x15c`, `+0x160` | StartPosition x, y, z | `+0x168` | SightOfEvilProcessed |
 | | | `+0x16c` | CastBy |
 
+**The impact handler table.** `FUN_004a4670(mask)` is the shot's effect
+dispatcher: it takes the compact definition at `thing+0x124`, and when its dword
+`+0x3f` (record `+0xa0`) intersects the mask it calls the handler named by byte
+`+0x6c` (record `+0xc7`). The table sits at `0x690ee0` in 0x11-byte records
+filled by `0x4a4150`: handler at `+0x00`, an offset added to the shot thing at
+`+0x04`, a second offset at `+0x08`, and the slot's id at `+0x10`. The shipped
+rows select 31 distinct slots and each resolves to its named effect — 1 Create
+Creature, 2 Create Object, 3 Modify Health, 4 Increase/Decrease Speed, 5 Modify
+Armour, 6 Modify Mana, 9 Thunderbolt/Lightning Shot/Lightning Trap Shot,
+10 Invulnerable, 11 Mistress Freeze/Freeze Trap Shot, 12 Alarm, 13 Turncoat,
+15 Chicken, 17 Cyclone/Fly Cyclone, 18 Raise Dead, 20 Invisible, 21 Fear,
+22 Boulder, 23 Alert, 24 Mesmerise, 25 Sight Of Evil, 26 Possess Creature,
+27 Tremor, 28 Guided Bolt, 29 Reaper Fireball, 30 Inferno, 31 the three gas
+clouds, 33 Create Reaper Shot, 34 Hail Storm Instant Hit/Heal Instant
+Shot/Skeleton Army Shot, 35 Drain, 36 Create Single Creature. Six slots —
+7, 8, 14, 16, 19 and 32 — are filled but selected by no shipped row. Slot 7
+(`0x4a5550`) is the experience one: it grants the level-up threshold
+`def+0x6b5` scaled by row 13 (`0x6cf048+0x1b9`) when the shot's `Data1` is above
+1 and subtracts it otherwise, exactly the amount `0x4501b0` compares against.
+
 `Data1` (`+0x13c`) is the shot's damage — the impact subtracts it — and `Data2`
 is a second number no damage path reads. Both are dwords, and the thing's
 `Data1` comes from the compact definition's `+0x37`, i.e. record `+0x98`.
@@ -1570,12 +1590,14 @@ only. All room floors have bit 0 clear: most room rows carry `0x30000034`,
 Library/Training Room/Prison `0x10000034` and Portal `0x20000034`. The predicate
 therefore means "this tile can be dug", and it never pays inside a room.
 
-Rooms have their own XP paths. The training room's object tick `0x475f90` reads
+The training payout is a creature AI state, not a room object: `0x475f90` reads
 the creature at `this+8`, checks the cap in `0x6dd984`, scales definition `+0x6b9`
 by level row 16 (`0x6cf048+0x1ef`), and passes the result to `0x457650` →
-`0x4501b0`. The second object tick `0x4a5550` adds the base threshold scaled by
-level row 13 when `this+0x13c > 1` and subtracts it otherwise. Neither calls
-`0x44c860`.
+`0x4501b0`. It does not call `0x44c860`.
+
+The other XP path, `0x4a5550`, is a shot effect. It is slot 7 of the shot
+impact-handler table described under "Recovered: the shot definition map"
+above; no shipped shot selects that slot, so it never runs.
 
 The training handler is a slot in the creature's job/utility descriptor table,
 not a direct call. The table sits at `0x689c10` with 0x40-byte entries filled by the
