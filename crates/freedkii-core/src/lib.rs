@@ -93,10 +93,11 @@ pub const MANA_MAX: u32 = 200_000;
 pub const TICKS_PER_SECOND: u32 = 12;
 /// Highest creature level.
 pub const MAX_LEVEL: u32 = 10;
-/// Highest level the training room can teach, from
-/// `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL` (variable id 126), whose shipped global
-/// value is 4. Past it a creature has to use the combat pit, an
-/// experience-granting object or the Increase Level spell.
+/// Shipped value of the training room's cap,
+/// `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL` (variable id 126), whose global is 4.
+/// Past it a creature has to use the combat pit, an experience-granting object
+/// or the Increase Level spell. [`world::World::training_max_level`] carries
+/// the live value, since a level may override the variable.
 pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
 /// Experience one training tick grants. Shipped data: `GlobalVariables.kwd`
 /// record 179 is 8, and that variable stores into `0x6dd9e6`, the only word the
@@ -2786,6 +2787,10 @@ pub struct World {
     pub imp_minimum: u32,
     /// Ticks between free imps while below [`World::imp_minimum`].
     pub free_imp_interval: u64,
+    /// Highest level the training room teaches, from variable 126. The combat
+    /// pit is not capped, and neither is an experience-granting object or the
+    /// Increase Level spell.
+    pub training_max_level: u32,
     /// The level's authored trigger tree, once a real level supplies one.
     pub script: Option<script::Script>,
     /// Flags, timers and messages the script has produced.
@@ -3145,6 +3150,7 @@ impl World {
             payday_interval: PAYDAY_INTERVAL,
             imp_minimum: MINIMUM_IMPS,
             free_imp_interval: FREE_IMP_INTERVAL,
+            training_max_level: TRAINING_ROOM_MAX_LEVEL,
             script: None,
             script_state: script::ScriptState::default(),
             possessed: None,
@@ -4873,6 +4879,16 @@ impl World {
         ));
     }
 
+    /// Adopt the level's training-room cap: `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL`
+    /// (variable 126), which the original stores in the byte the training tick
+    /// `0x475f90` compares against `creature+0x402`. A value outside the level
+    /// range is ignored.
+    pub fn configure_training_cap(&mut self, max_level: u32) {
+        if (1..=MAX_LEVEL).contains(&max_level) && max_level != self.training_max_level {
+            self.training_max_level = max_level;
+        }
+    }
+
     /// Adopt the level's free-imp rule: how many imps the dungeon is kept at,
     /// and how often another one arrives while it is short.
     pub fn configure_imps(&mut self, minimum: u32, interval: u64) {
@@ -5369,6 +5385,7 @@ impl World {
         let mut grid = std::mem::take(&mut self.grid);
         let tick = self.tick;
         let keeper = self.keeper_id();
+        let training_max_level = self.training_max_level;
 
         // Research is the researcher's own skill, so only the kinds with a
         // research rate staff a library. A library tile seats one researcher.
@@ -5611,7 +5628,7 @@ impl World {
                     // 0), so the AI re-issues one every update: a working
                     // creature is paid each tick.
                     let capped = grid.get(creature.at.0, creature.at.1) == Some(Tile::TrainingRoom)
-                        && creature.level() >= TRAINING_ROOM_MAX_LEVEL;
+                        && creature.level() >= training_max_level;
                     if !capped {
                         creature.add_xp(XP_PER_TRAINING_TICK);
                     }
@@ -7222,6 +7239,7 @@ impl World {
             payday_interval,
             imp_minimum: MINIMUM_IMPS,
             free_imp_interval: FREE_IMP_INTERVAL,
+            training_max_level: TRAINING_ROOM_MAX_LEVEL,
             script: None,
             script_state: script::ScriptState {
                 flags: script_flags,
@@ -8048,6 +8066,34 @@ mod tests {
             world.creatures[index].xp > lower,
             "below the cap the room trains the creature"
         );
+    }
+
+    #[test]
+    fn the_training_cap_follows_variable_126() {
+        let mut world = open_world();
+        world.gold = 10_000;
+        world.build(20, 6, 2, 2, RoomKind::TrainingRoom).unwrap();
+        world.configure_training_cap(2);
+        assert_eq!(world.training_max_level, 2);
+
+        let mut troll = Creature::new(903, CreatureKind::Troll, (20, 6));
+        troll.xp = XP_PER_LEVEL;
+        let index = world.creatures.len();
+        world.creatures.push(troll);
+        assert_eq!(world.creatures[index].level(), 2);
+        let before = world.creatures[index].xp;
+        for _ in 0..40 {
+            world.step();
+        }
+        assert_eq!(
+            world.creatures[index].xp, before,
+            "the level's own cap stops the room"
+        );
+
+        // Out-of-range values leave the cap alone.
+        world.configure_training_cap(0);
+        world.configure_training_cap(MAX_LEVEL + 1);
+        assert_eq!(world.training_max_level, 2);
     }
 
     #[test]

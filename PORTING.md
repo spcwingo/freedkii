@@ -392,11 +392,14 @@ surplus is discarded and a big grant is never worth two levels. The threshold is
 shipped data, not a stand-in: every `Creatures.kwd` row carries 3000 at `0x0F00`,
 which the copier `FUN_0048a150` lands in `+0x6b5`, and the level multiplier at
 block `+0x1b9` is 100, so it is 3000 at every level — the port uses that value.
-The training room itself stops at the shipped `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL`
-(variable id 126, global 4), so levels five to ten come from the combat pit, an
-experience-granting object or the Increase Level spell. The port enforces that
-cap and no longer hands out experience to creatures that are not standing in a
-room; the combat pit keeps training past it, as the original does.
+The training room itself stops at `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL`
+(variable id 126, global 4), and the port reads it from the level's variables at
+load (`World::training_max_level`, `configure_training_cap`) instead of holding
+the shipped 4, so a `Variables.kld` that raises or lowers it moves the cap with
+it. Levels above the cap come from the combat pit, an experience-granting object
+or the Increase Level spell. The port enforces the cap and no longer hands out
+experience to creatures that are not standing in a room; the combat pit keeps
+training past it, as the original does.
 
 The *grants* now follow the evidence instead of the port's own numbers. The
 original's only positive source is the settings word the nine work-room handlers

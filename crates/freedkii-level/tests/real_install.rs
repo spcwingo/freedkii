@@ -94,6 +94,10 @@ fn shipped_level_curves_drive_the_world() {
         .to_world(0, 1, Difficulty::Normal)
         .expect("build the world");
     assert_eq!(world.curves, curves);
+    assert_eq!(
+        world.training_max_level, 4,
+        "variable 126's shipped cap reaches the world"
+    );
     for creature in &world.creatures {
         assert_eq!(creature.curves, curves, "placed creatures carry the curves");
     }

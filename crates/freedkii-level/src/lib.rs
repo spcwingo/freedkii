@@ -955,6 +955,11 @@ impl LoadedLevel {
                 .map(|seconds| seconds as u64 * TICKS_PER_SECOND as u64)
                 .unwrap_or(5 * TICKS_PER_SECOND as u64);
             world.configure_imps(minimum, interval);
+            // The training room's cap is a variable as well; the shipped global
+            // is 4, and a level may override it like any other rule.
+            if let Some(cap) = variables.value(variables::id::TRAINING_ROOM_MAX_EXPERIENCE_LEVEL) {
+                world.configure_training_cap(cap as u32);
+            }
         }
         // The level's `AVAILABILITY` rows name the rooms its human Keeper may
         // build and the creatures its portal may recruit. Player 3 is the

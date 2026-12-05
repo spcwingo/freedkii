@@ -920,6 +920,9 @@ global has a file default at all, because both sit past `.data`'s raw size
 (`0x41200` bytes at file `0x27ca00` for a `0x1179d6`-byte virtual section), so
 their shipped values appear only when the variable loader runs.
 
+FreeDKII reads that variable at load and caps its training room there rather
+than at a fixed 4, so a level that overrides 126 moves the cap.
+
 Row 16 is the one row every level shares:
 the shipped id-65 cells carry 100 at levels 2..10 for it, so training is
 level-independent and the guide prints a single figure per creature.
