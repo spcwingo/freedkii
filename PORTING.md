@@ -396,7 +396,8 @@ The training room itself stops at `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL`
 (variable id 126, global 4), and the port reads it from the level's variables at
 load (`World::training_max_level`, `configure_training_cap`) instead of holding
 the shipped 4, so a `Variables.kld` that raises or lowers it moves the cap with
-it. Levels above the cap come from the combat pit, an experience-granting object
+it. No shipped level table overrides either rule: 126 is 4 and 179 is 8 in the
+globals and absent from every `Variables.kld`, which `real_install` checks. Levels above the cap come from the combat pit, an experience-granting object
 or the Increase Level spell. The port enforces the cap and no longer hands out
 experience to creatures that are not standing in a room; the combat pit keeps
 training past it, as the original does.

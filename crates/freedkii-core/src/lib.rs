@@ -117,7 +117,8 @@ pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
 /// per-creature rate instead: the tick `0x475f90` scales definition `+0x6b9`
 /// (record `+0xF06` / 4, the guide's `EPs/sec (Train)` column times ten) by
 /// level row 16 and stops at variable 126's level. Its call period is not
-/// established, so the port keeps this one grant.
+/// established, so the port keeps this one grant. No shipped `Variables.kld`
+/// overrides record 179, so 8 is the value the retail levels run with.
 pub const XP_PER_TRAINING_TICK: u32 = 8;
 /// Base experience needed per level.
 ///

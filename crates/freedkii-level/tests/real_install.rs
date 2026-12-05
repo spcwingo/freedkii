@@ -136,6 +136,39 @@ fn shipped_mana_variables_are_the_ones_the_tick_reads() {
     assert!(tables > 0, "the maps directory ships level tables");
 }
 
+/// The training room's two rules are shipped globals as well: 126 caps the
+/// room at level 4 and 179 pays 8 experience a tick. No level table overrides
+/// either, so the core's constants are the values the game runs with.
+#[test]
+fn shipped_training_variables_are_the_ones_the_tick_reads() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let loaded = load(&dir, 0).expect("level 1");
+    let variables = loaded.variables.as_ref().expect("variables table");
+    assert_eq!(variables.value(126), Some(4), "the training cap");
+    assert_eq!(
+        variables.value(179),
+        Some(8),
+        "experience a training tick pays"
+    );
+
+    let mut tables = 0;
+    for entry in std::fs::read_dir(&dir).expect("read maps").flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !name.ends_with("variables.kld") {
+            continue;
+        }
+        let bytes = std::fs::read(entry.path()).expect("read variables");
+        let table = freedkii_level::VariablesFile::parse(&bytes).expect("parse variables");
+        assert_eq!(table.value(126), None, "{name} overrides 126");
+        assert_eq!(table.value(179), None, "{name} overrides 179");
+        tables += 1;
+    }
+    assert!(tables > 0, "the maps directory ships level tables");
+}
+
 #[test]
 fn every_shipped_terrain_map_parses() {
     let Some(dir) = maps_dir() else {
