@@ -316,6 +316,14 @@ pub struct ScriptState {
     pub party_kills: BTreeMap<u8, u32>,
     /// Party members captured, by authored party id.
     pub party_captures: BTreeMap<u8, u32>,
+    /// Party members a `Turncoat` spell converted, by authored party id.
+    ///
+    /// The original's converted creature keeps the party byte it was born
+    /// with, so it is still in the level's thing list and conditions 44 and
+    /// 64 do not count it as missing. The core removes the hero from its own
+    /// list when it joins the dungeon, so the roster subtraction remembers
+    /// the ids here.
+    pub party_turncoats: BTreeMap<u8, Vec<u32>>,
     /// Objective lines, oldest first.
     pub objective: Vec<String>,
     /// Information lines shown to the player.
@@ -390,6 +398,7 @@ impl Default for ScriptState {
             party_members: BTreeMap::new(),
             party_kills: BTreeMap::new(),
             party_captures: BTreeMap::new(),
+            party_turncoats: BTreeMap::new(),
             objective: Vec::new(),
             information: Vec::new(),
             speeches: Vec::new(),
@@ -1147,9 +1156,12 @@ impl World {
             // from the party's authored roster (sixteen slots at
             // `Level + party*0x82 + 0xc35`, a slot counting when its first
             // byte is nonzero) and subtracts the members still present, so a
-            // member counts once it is down, killed or captured. The core has
-            // no corpse or prisoner things to subtract, so it counts the two
-            // fates it observed.
+            // member counts once it is down, killed or captured. It skips a
+            // thing whose `+0x28` equals `DAT_006dd5d4` (a corpse) and every
+            // thing with bit `0x200000` of `+0x3e5` set, which is why a corpse
+            // that case `0x2c` still sees does not hold case `0x40` back. The
+            // core keeps no corpse things, so it counts the fates it observed
+            // and remembers a `Turncoat` convert as still in its roster.
             64 => self.party_incapacitated(node.param_u8(1)),
             // A possessed creature entered: the point's own walk owns it.
             70 => return false,
@@ -1666,6 +1678,10 @@ impl World {
     /// all three author a roster for it, so it is an ordinary party. A party
     /// with no authored roster falls back to the fates the simulation
     /// recorded.
+    ///
+    /// A member a `Turncoat` spell converted still counts: the original's
+    /// converted creature keeps its party byte, so it is in the level's thing
+    /// list even after it changes sides.
     fn party_incapacitated(&self, party: u8) -> u32 {
         let Some(script) = self.script.as_ref() else {
             return self.script_state.party_casualties(party);
@@ -1673,13 +1689,19 @@ impl World {
         let Some(members) = script.parties.get(&party) else {
             return self.script_state.party_casualties(party);
         };
+        let converted = self.script_state.party_turncoats.get(&party);
         let live = self
             .script_state
             .party_members
             .get(&party)
             .map(|ids| {
                 ids.iter()
-                    .filter(|id| self.heroes.iter().any(|hero| hero.id == **id))
+                    .filter(|id| {
+                        self.heroes.iter().any(|hero| hero.id == **id)
+                            || converted
+                                .map(|ids| ids.contains(*id))
+                                .unwrap_or(false)
+                    })
                     .count()
             })
             .unwrap_or(0) as u32;
@@ -2565,6 +2587,69 @@ mod tests {
         assert!(
             !world.script_holds(&installed(&world, 2)),
             "party zero is its own roster, not the sum: one member misses three"
+        );
+    }
+
+    #[test]
+    fn a_turncoat_stays_in_its_authored_partys_roster() {
+        let mut world = world();
+        let mut script = Script::new();
+        // Party 1 authors one member; at least one of the party is
+        // incapacitated, and at least one is killed.
+        script.add(node(1, CONDITION, 64, 0, [5, 1, 0, 0, 1, 0, 0, 0]));
+        script.add(node(2, CONDITION, 44, 0, [5, 1, 0, 0, 1, 0, 0, 0]));
+        script.parties.insert(
+            1,
+            vec![ScriptHero {
+                kind: HeroKind::Guard,
+                level: 1,
+                health_percent: 100,
+                at: (4, 4),
+                boss: false,
+                gold: 0,
+            }],
+        );
+        script.finish();
+        world.install_script(script);
+
+        let id = world.next_id;
+        world.next_id += 1;
+        world.heroes.push(Hero {
+            id,
+            kind: HeroKind::Guard,
+            at: (4, 4),
+            hp: 10,
+            max_hp: 10,
+            boss: false,
+            damage: 1,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        world.script_state.party_members.insert(1, vec![id]);
+        assert!(
+            !world.script_holds(&installed(&world, 1)),
+            "the authored member is in play"
+        );
+
+        world.mana = 100_000;
+        world.research = 100_000;
+        world.cast(crate::Spell::Turncoat).unwrap();
+        assert!(
+            world.heroes.iter().all(|hero| hero.id != id),
+            "the convert joins the dungeon as a creature"
+        );
+        assert!(
+            !world.script_holds(&installed(&world, 1)),
+            "the original's convert keeps its party byte, so the roster still holds it"
+        );
+        assert!(
+            !world.script_holds(&installed(&world, 2)),
+            "a convert is not a party kill"
         );
     }
 

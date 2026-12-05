@@ -3945,6 +3945,27 @@ impl World {
         *count = count.saturating_add(1);
     }
 
+    /// Remember that a `Turncoat` spell converted a party member.
+    ///
+    /// The original's converted creature keeps its authored party byte, so
+    /// it is still present in the level's thing list and conditions 44 and 64
+    /// do not subtract it. The core takes the hero out of `heroes` when it
+    /// joins the dungeon; the roster subtraction reads this list instead.
+    fn note_party_turncoat(&mut self, hero_id: u32) {
+        let party = self
+            .script_state
+            .party_members
+            .iter()
+            .find_map(|(party, members)| members.contains(&hero_id).then_some(*party));
+        let Some(party) = party else {
+            return;
+        };
+        let converted = self.script_state.party_turncoats.entry(party).or_default();
+        if !converted.contains(&hero_id) {
+            converted.push(hero_id);
+        }
+    }
+
     /// A walkable tile near `near` that no creature or hero occupies.
     fn free_spot(&self, near: (i32, i32)) -> (i32, i32) {
         for radius in 0i32..=6 {
@@ -5153,6 +5174,7 @@ impl World {
                     return Err("there is no hero to strike".to_string());
                 };
                 self.mana -= spell.cost();
+                self.note_party_turncoat(self.heroes[index].id);
                 let hero = self.heroes.remove(index);
                 let kind = creature_for_hero(hero.kind);
                 self.spawn_creature(kind, hero.at);
@@ -6932,7 +6954,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 32\n");
+        out.push_str("freedkii-save 33\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -7013,6 +7035,12 @@ impl World {
         out.push_str("party_captures");
         for (party, count) in &self.script_state.party_captures {
             out.push_str(&format!(" {party}:{count}"));
+        }
+        out.push('\n');
+        out.push_str("party_converts");
+        for (party, ids) in &self.script_state.party_turncoats {
+            let ids: Vec<String> = ids.iter().map(u32::to_string).collect();
+            out.push_str(&format!(" {party}:{}", ids.join(",")));
         }
         out.push('\n');
         out.push_str("rooms");
@@ -7286,6 +7314,7 @@ impl World {
                 | "freedkii-save 30"
                 | "freedkii-save 31"
                 | "freedkii-save 32"
+                | "freedkii-save 33"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -7350,6 +7379,7 @@ impl World {
         let mut script_party_members = std::collections::BTreeMap::new();
         let mut script_party_kills = std::collections::BTreeMap::new();
         let mut script_party_captures = std::collections::BTreeMap::new();
+        let mut script_party_turncoats = std::collections::BTreeMap::new();
         let mut script_areas: Vec<u8> = Vec::new();
         let mut script_flashes: Vec<(u8, u8)> = Vec::new();
         let mut heart_hp = HEART_HP;
@@ -7539,6 +7569,21 @@ impl World {
                                 script_party_captures.insert(party, count);
                             }
                         }
+                    }
+                }
+                "party_converts" => {
+                    for entry in parts {
+                        let Some((party, ids)) = entry.split_once(':') else {
+                            continue;
+                        };
+                        let Ok(party) = party.parse::<u8>() else {
+                            continue;
+                        };
+                        let ids = ids
+                            .split(',')
+                            .filter_map(|id| id.parse::<u32>().ok())
+                            .collect();
+                        script_party_turncoats.insert(party, ids);
                     }
                 }
                 "script_areas" => {
@@ -8065,6 +8110,7 @@ impl World {
                 party_members: script_party_members,
                 party_kills: script_party_kills,
                 party_captures: script_party_captures,
+                party_turncoats: script_party_turncoats,
                 revealed: script_areas,
                 flashed_buttons: script_flashes,
                 ..script::ScriptState::default()
@@ -8718,6 +8764,7 @@ mod tests {
         world.script_state.party_members.insert(2, vec![41, 42]);
         world.script_state.party_kills.insert(2, 1);
         world.script_state.party_captures.insert(2, 1);
+        world.script_state.party_turncoats.insert(2, vec![42]);
         world.script_state.keeper_spells_cast.insert(12, 2);
         world.script_state.gui_buttons.insert((1, 2), 3);
         world.script_state.revealed.push(21);
@@ -8743,6 +8790,11 @@ mod tests {
         );
         assert_eq!(loaded.script_state.party_kills(2), 1);
         assert_eq!(loaded.script_state.party_captures(2), 1);
+        assert_eq!(
+            loaded.script_state.party_turncoats.get(&2),
+            Some(&vec![42]),
+            "a converted member survives the round trip"
+        );
         assert_eq!(loaded.script_state.keeper_spell_casts(12), 2);
         assert_eq!(loaded.script_state.gui_button_presses(1, 2), 3);
         assert_eq!(loaded.script_state.revealed, vec![21]);
@@ -10179,7 +10231,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 32", "freedkii-save 17", 1);
+            .replacen("freedkii-save 33", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();

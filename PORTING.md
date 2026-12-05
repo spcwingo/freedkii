@@ -1239,18 +1239,22 @@ realm 17 also asks for its kills. The core used to read zero as "every party",
 which made `party_incapacitated(0)` fold the same map back into itself and
 overflow the stack as soon as one of those triggers fired; it now looks the
 party up directly. The new `every_shipped_realm_steps_cleanly` test steps all
-twenty retail maps for ten seconds, which is how that crash surfaced.
+twenty retail maps for a full minute, which is how that crash surfaced; the
+minute also reaches the later scripted spawns, hero walks and traps.
 
-What a 1:1 replacement still has to close: 10, 12, 13 and 73, condition 44
-(the original compares the party's roster with the things still in the level;
-the core counts deaths, so a member the original still sees as present — a
-corpse between death and removal, a `Turncoat` convert that keeps its party
-byte — can differ) and the turncoat case of 64 (its roster, spawn and survivor
-counts are the original's, but the core treats a converted member as gone),
-condition 68's furniture objects (the core cannot see furniture that failed
+Conditions 10, 12, 13 and 73 already answer as the original does: the top
+condition layer reports zero for claimed, afraid and stealing creatures, and
+no layer handles 73, so both implementations say false. What a 1:1 replacement
+still has to close is condition 44's corpse window (the original subtracts the
+things still in the level, so a member's corpse holds the count back until it
+rots; the core has no corpse thing and counts the death at once) and condition
+68's furniture objects (the core cannot see furniture that failed
 to place or a tile held by a creature, and it does not build the Heart,
 bridges or hero gates as rooms, so a record naming their kinds reports 0),
-and the per-event identity of the bare hooks. Rooms themselves now have
+and the per-event identity of the bare hooks. A `Turncoat` convert is now
+remembered as still in its authored party's roster, because the original's
+converted creature keeps its party byte; 44 and 64 therefore agree on it, and
+the roster record is saved as format 33. Rooms themselves now have
 identity: 25, 26 and 68 count the connected rooms of a kind rather than
 folding a kind into one, so two libraries are two rooms with two `+ 1`s, and
 the kind byte each record filters on is honoured. The action point conditions (39..42, 62, 69 and 70) are now
@@ -1377,7 +1381,9 @@ Format 17 adds the map's identity: `level_code` (such as `11c`) and
 `map_part`. Format 18 adds the owning player beside every saved door and
 trap. Format 19 adds a magic door's remaining recharge; older saves load it
 as ready. Format 20 adds a sentry's recharge beside each saved trap. Format
-21 adds a creature's fear timer and a hero's frozen and fear timers. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
+21 adds a creature's fear timer and a hero's frozen and fear timers. Format
+33 adds the party members a `Turncoat` spell converted, beside the roster it
+subtracts them from; older saves load that list empty. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
 over `level11A`/`level11B`/`level11C` and realm 15 over
 `Level15a`/`level15b`; each map ships its own `_BRIEFING.str`, `LEVEL*.str`
 and speech bank, so each is a mission. `parts()` orders them (`a`, `b`, `c`)

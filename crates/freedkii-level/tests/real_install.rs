@@ -1202,12 +1202,14 @@ fn the_campaign_uses_exactly_these_action_kinds() {
 /// reading differently, or support that quietly regresses, shows up here
 /// instead of in play.
 ///
-/// Every shipped realm also steps for ten seconds without breaking a rule.
+/// Every shipped realm also steps for a full minute without breaking a rule.
 /// This is the smoke test the campaign's own maps never had: it runs their
-/// triggers and creature jobs (workshops included), then checks the
-/// invariants the rest of the core relies on and pins `ignored` at run time,
-/// so an action that starts firing unexpectedly fails here rather than only in
-/// the static vocabulary check.
+/// triggers, creature jobs (workshops included), hero walks and traps, then
+/// checks the invariants the rest of the core relies on and pins `ignored` at
+/// run time, so an action that starts firing unexpectedly fails here rather
+/// than only in the static vocabulary check. Ten seconds was enough to find
+/// the party-zero recursion; a minute also reaches payday-adjacent timers and
+/// the later scripted spawns.
 #[test]
 fn every_shipped_realm_steps_cleanly() {
     let Some(dir) = maps_dir() else {
@@ -1223,16 +1225,51 @@ fn every_shipped_realm_steps_cleanly() {
             .to_world(level, 7, Difficulty::Normal)
             .expect("a real build");
         realms += 1;
-        for _ in 0..10 * freedkii_core::TICKS_PER_SECOND {
+        for _ in 0..60 * freedkii_core::TICKS_PER_SECOND {
             world.step();
         }
         assert!(
             world.mana <= world.mana_max,
-            "level {}: mana {} over {} after ten seconds",
+            "level {}: mana {} over {} after a minute",
             level + 1,
             world.mana,
             world.mana_max
         );
+        assert!(
+            world.heart_hp >= 0 && world.heart_hp <= world.heart_max,
+            "level {}: heart {} of {} out of range",
+            level + 1,
+            world.heart_hp,
+            world.heart_max
+        );
+        for hero in &world.heroes {
+            assert!(
+                hero.hp > 0 && hero.hp <= hero.max_hp,
+                "level {}: a {} has {} of {} hit points",
+                level + 1,
+                hero.kind.name(),
+                hero.hp,
+                hero.max_hp
+            );
+        }
+        for trap in &world.traps {
+            assert!(
+                (0..=7).contains(&trap.owner),
+                "level {}: a {} trap belongs to player {}",
+                level + 1,
+                trap.kind.name(),
+                trap.owner
+            );
+        }
+        for door in &world.doors {
+            assert!(
+                (0..=7).contains(&door.owner),
+                "level {}: a {} door belongs to player {}",
+                level + 1,
+                door.kind.name(),
+                door.owner
+            );
+        }
         for creature in &world.creatures {
             assert!(
                 creature.hp > 0 && creature.hp <= creature.max_hp(),
