@@ -1635,7 +1635,12 @@ table.
    `0x462b10`). Rows 16 and 18 scale the training and manufacturing rates
    (`+0x6b9` at `0x475f90`, `+0x6bd` at `0x475e50`); row 16 holds 100 at every
    level, while row 18 repeats row 17's 125..700. How often the creature
-   actions run is still unproven: training and research both pay on every call
+   room-action gate is shared, not training-specific: `0x456fb0`, `0x457080`
+   and `0x475f90` all compare the level with `0x6dd984` and `-ds:0x6dd9a5`
+   with `[creature+0x2a]+0x7e`, and neither global has a default in `.data`
+   (both sit past its `0x41200` raw bytes), so their values come from the
+   variable loader. How often the creature actions run is still unproven:
+   training and research both pay on every call
    that clears their gates, but the Imp's 7 an award against a printed 3 leaves
    about 0.4 calls a second while the Warlock's 1 against a printed 5 leaves
    5, so neither column hands us a clock. Rows 9 and 10 are read at

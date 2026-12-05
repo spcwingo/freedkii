@@ -909,6 +909,17 @@ award itself lands on every call that clears the gates. The library tick is shap
 every time. So the three room ticks do not share a shape, and the cadence word
 `0x6dd618` that paces the training counters is not what paces its award.
 
+That pair is a shared preamble, not a training rule: `0x456fb0` and
+`0x457080` open with the same two comparisons (the level against `0x6dd984`,
+then `-ds:0x6dd9a5` against `[creature+0x2a]+0x7e`) before their own work, and
+all three handlers treat a failure as "this creature may not use the room".
+`0x6dd9a5` is a plain 16-bit global whose only writer is the one-instruction
+setter at `0x511010` (next to `0x511003`/`0x51101e`, which store bytes at
+`0x6dd9a4`/`0x6dd9a7`); the variable id behind it is not resolved, and neither
+global has a file default at all, because both sit past `.data`'s raw size
+(`0x41200` bytes at file `0x27ca00` for a `0x1179d6`-byte virtual section), so
+their shipped values appear only when the variable loader runs.
+
 Row 16 is the one row every level shares:
 the shipped id-65 cells carry 100 at levels 2..10 for it, so training is
 level-independent and the guide prints a single figure per creature.
