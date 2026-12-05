@@ -134,8 +134,9 @@ pub const TRAINING_ROOM_MAX_LEVEL: u32 = 4;
 /// rate in the file is the multiplayer 4 turns/s (`session[+8]`). `GameSpeed`
 /// does not feed that field: the option (`0x74ab6e`) has six readers (the
 /// front-end controls, a packed settings byte, two widget values and the
-/// per-update apply `0x501300`, which clamps it into `[[CWorld+4]+4]`), none of
-/// them the pacer. The port
+/// per-update apply `0x501300`, which clamps it into `[[CWorld+4]+8]`), none of
+/// them the pacer, and the `+8` field is on an object whose two readers never
+/// touch it. The port
 /// keeps this one grant on its own tick. No shipped `Variables.kld`
 /// overrides record 179, so 8 is the value the retail levels run with.
 pub const XP_PER_TRAINING_TICK: u32 = 8;

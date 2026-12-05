@@ -1750,8 +1750,14 @@ table.
    `Dungeon Keeper II\Configuration\Game`) has six readers only - the front-end
    controls (`0x428d39`, `0x428dae`), a packed settings byte (`0x5407c9`), two
    widget values (`0x5408c4`, `0x542353`) and the per-update apply `0x501300`,
-   which pushes it through `0x501730` (clamped 2..16) into `[[CWorld+4]+4]` -
-   and none reaches the pacer `0x515540` or the turn `0x4ff140`.
+   which pushes it through `0x501730` (clamped 2..16) into `[[CWorld+4]+8]` -
+   and none reaches the pacer `0x515540` or the turn `0x4ff140`. The object the
+   option reaches is a different one from the session the pacer divides by:
+   its `+0x18` is the communication (`0x6e71c8` in mode 3, `0x6e6f68`
+   otherwise), constructed by `0x518ef0`, which runs the session ctor
+   `0x519b50` on `comm+0x10`, the same `comm+0x10` the session loop `0x51abe0`
+   runs on. The two sites that follow `CWorld+4` (`0x500128`, `0x5044c7`) never
+   read `+8`, so the clamped option is write-only as far as the file shows.
    The guide columns supply none either: the Imp's 7
    award against a printed 3 implies about 0.4 calls a second, the Warlock's 1
    against a printed 5 implies 5. Rows 9 and

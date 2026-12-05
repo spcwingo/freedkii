@@ -1040,6 +1040,12 @@ interface itself (`[level+0x10]+0x24`, `+0x18`, `+0x28`, `+0x2c`, `+0x30`).
 Presentation therefore lives inside that interface and inside the turn, not in
 the frame loop.
 
+The transport is one of two static objects, chosen by the mode option
+`0x74aa3a` (options `0x74aa36+4`): value 3 selects the
+`CNetworkCommunication` at `0x6e71c8` (vtable `0x65fb04`, COL `0x6704d8`),
+anything else the `CLocalCommunication` at `0x6e6f68` (vtable `0x65fab4`, COL
+`0x670488`), as `0x5191a1`..`0x5191b5` pick and stash it.
+
 ### `GameSpeed` is an option, not the turn period
 
 The options singleton is `0x7481a0` (ctor `0x5544b0`); its game-settings
@@ -1049,16 +1055,30 @@ key `GameSpeed` (`0x6603f8`). The loader `0x554620` stores it at `0x5546d2`,
 the setter `0x554bd0` writes it back, and `0x554a3f` restores the default 4.
 The field has exactly six readers: `0x428d39` and `0x428dae` (front-end option
 controls, the second committing through `0x554bd0`), `0x5407c9`, `0x5408c4`
-and `0x542353`, and `0x501303`. The three `0x54xxxx` sites copy it into a
-packed settings byte (`0x5407c9` stores `value << 3` into `[esi+0x67cb]`) and
-into two widget values. `0x501303`, inside the per-update option apply
-`0x501300` (called from `0x500220`), passes it to `0x501730`, which clamps it
-to 2..16 and stores it at `[[CWorld+4]+4]` (`CWorld` is the static object at
-`0x6dda80`). What that field drives is open: the file reads `CWorld+4` only
-at `0x500128` and `0x5044c7`, the second reaching `[[CWorld+4]+0x18]` and
-calling its world slots `+0x40`/`+0x3c`. No read of `0x74ab6e` feeds the pacer
-`0x515540` or the turn `0x4ff140`, so the option cannot change the
-single-player cadence or the per-turn training award.
+and `0x542353`, and `0x501303`. The three `0x54xxxx` sites pack it into an
+option byte (`0x5407c9` stores `value << 3` into the three-high-bit field of
+`[esi+0x67cb]`) and into two widget values. `0x501303`, inside the per-update
+option apply `0x501300` (called from `0x500220`), loads `[CWorld+4]`, adds 4
+and calls `0x501730`, whose store is `[ecx+4]`: the clamp lands at
+`[[CWorld+4]+8]` (2..16), not at `+4`.
+
+The object the option reaches is not the transport session. `0x500128` and
+`0x5044c7` are the only sites that follow `CWorld+4` (the static object at
+`0x6dda80`). The first reads `[[CWorld+4]+0xc]` (vtable slot `+0x2c`),
+`[[CWorld+4]+0x10]` (slot `+0xc0`, handed to `0x475660`) and
+`[[CWorld+4]+0x18]` (handed to `0x5156a0`), then writes `+4` and `+0x280` from
+`[CWorld+0x6384]`; the second reaches `[[CWorld+4]+0x18]` only when the mode
+`0x74aa3a` is 3 and calls its slots `+0x40`/`+0x3c`. Neither reads `+8`, so
+within everything that reaches the object the clamped option is write-only.
+The session the pacer divides by is built elsewhere: the communication ctor
+`0x518ef0` runs the session ctor `0x519b50` on `comm+0x10`, and the session
+loop `0x51abe0` is called on that same `comm+0x10`, where `comm` is `0x6e71c8`
+in mode 3 and the local `0x6e6f68` otherwise (`0x5191a1`). Since
+`[[CWorld+4]+0x18]` is that communication, `[[CWorld+4]+8]` cannot be
+`session[+8]`. No read of `0x74ab6e` feeds the pacer `0x515540` or the turn
+`0x4ff140`, so the option cannot change the single-player cadence or the
+per-turn training award. Which class owns `[CWorld+4]`, and what its `+8`
+field would drive, stay open: only the write is observed.
 
 That is the cadence the training award rides on. The creature update
 `0x480e40` is slot `+0x14` of the creature vtable at `0x65e49c` (RTTI
