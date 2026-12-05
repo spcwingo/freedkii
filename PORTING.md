@@ -1733,8 +1733,10 @@ table.
    (`+ms` per applied packet), the divisor of the interpolation written to
    `session+0x27c` at `0x51a7d4`, and the resync horizon (`30 * rate` turns,
    `session+0x288`, initially 120). In single player a turn follows the
-   component frame loop `FUN_005190c0`, which has no wait or accumulator, and
-   how often that loop runs is not fixed in the file. The loop times the turn
+   component frame loop `FUN_005190c0`, which has no wait or accumulator and
+   calls neither `Sleep` nor `WaitForSingleObject` (it drains the message queue
+   through `0x5a7c90`, a `PeekMessageA` loop capped at 2000 messages), so
+   nothing in the exe paces it. The loop times the turn
    with the millisecond clock `0x5aad80` only for statistics: it counts turns
    slower than 25 ms in `0x6f74e0` and keeps running averages in
    `0x6f74d8`/`0x6f74e4`/`0x6f74f4`. The guide columns supply none either: the Imp's 7

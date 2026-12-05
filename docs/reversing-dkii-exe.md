@@ -999,8 +999,10 @@ interpolation written to `session+0x27c` at `0x51a7d4` (`min(now - last, ms)
 << 8 / ms`), and the resync horizon (`30 * rate` turns at `session+0x288`,
 initially 120). In single player a turn follows the session pass, one per pass
 of the in-level component frame loop `FUN_005190c0`, which waits on nothing and
-accumulates nothing. How often that loop runs is set outside the executable's
-simulation code and is not fixed in the file.
+accumulates nothing: each pass drains the Windows queue through `0x5a7c90` (a
+`PeekMessageA` loop capped at 2000 messages) and the loop calls neither
+`Sleep` nor `WaitForSingleObject`. Nothing in the executable paces it, so the
+single-player turn rate is the frame rate of the presentation it draws.
 
 `FUN_0051a0d0` reads the millisecond clock `0x5aad80` (a jump to `0x5aacf0`,
 which returns QueryPerformanceCounter-derived milliseconds and falls back to
