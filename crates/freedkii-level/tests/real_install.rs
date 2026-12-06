@@ -1217,11 +1217,11 @@ fn the_campaign_uses_exactly_these_action_kinds() {
 
 /// The campaign's action vocabulary, pinned against the real maps.
 ///
-/// The core performs every kind here except the seven it records as inert in
-/// `ScriptState::ignored` (2, 18, 20, 35, 38, 42 and 43 — object entities,
-/// inter-player alliances and front-end state the simulation has no entity
-/// for, see `PORTING.md`). Pinning the set means a map the loader starts
-/// reading differently, or support that quietly regresses, shows up here
+/// The core performs every kind here except 2 `Create Portal Gem`, the one it
+/// records as inert in `ScriptState::ignored` because the object furniture it
+/// creates needs an entity the simulation has no use for (see `PORTING.md`).
+/// Pinning the set means a map the loader starts reading differently, or
+/// support that quietly regresses, shows up here
 /// instead of in play.
 ///
 /// Every shipped realm also steps for a full minute without breaking a rule.
@@ -1311,7 +1311,7 @@ fn every_shipped_realm_steps_cleanly() {
         }
         for &kind in &world.script_state.ignored {
             assert!(
-                [2, 18, 20, 35, 38, 42, 43].contains(&kind),
+                kind == 2,
                 "level {}: action {kind} is ignored but not accounted for",
                 level + 1
             );
