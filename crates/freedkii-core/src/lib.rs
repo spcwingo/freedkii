@@ -6583,6 +6583,47 @@ impl World {
                 }
             }
 
+            // A Thief is after the gold before the heart: the level that
+            // introduces him says he will steal the Keeper's gold. The port's
+            // bank is a number rather than a roomful of chests, so the loose
+            // piles a level exposes as things are what he carries off, at the
+            // pile's own shipped amount. A pile he cannot reach falls through
+            // to the heart. The executable's condition layer answers every
+            // "Creature Steals" record with 0, so no script sees the theft.
+            if hero.kind == HeroKind::Thief {
+                let adjacent_loot = self.gold_piles.iter().position(|pile| {
+                    pile.amount > 0
+                        && (pile.at.0 - hero.at.0).abs() + (pile.at.1 - hero.at.1).abs() <= 1
+                });
+                if let Some(index) = adjacent_loot {
+                    if hero.cooldown == 0 {
+                        let pile = self.gold_piles.remove(index);
+                        self.log(&format!("A thief makes off with {} gold.", pile.amount));
+                        hero.cooldown = ATTACK_COOLDOWN;
+                    }
+                    continue;
+                }
+                if hero.move_cooldown == 0 {
+                    let target = self
+                        .gold_piles
+                        .iter()
+                        .filter(|pile| pile.amount > 0)
+                        .min_by_key(|pile| {
+                            (pile.at.0 - hero.at.0).abs() + (pile.at.1 - hero.at.1).abs()
+                        })
+                        .map(|pile| pile.at);
+                    if let Some(at) = target {
+                        if let Some(step) =
+                            path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, at)
+                        {
+                            hero.at = step;
+                            hero.move_cooldown = hero.kind.move_cooldown();
+                            continue;
+                        }
+                    }
+                }
+            }
+
             let heart_distance =
                 (self.heart_at.0 - hero.at.0).abs() + (self.heart_at.1 - hero.at.1).abs();
             if heart_distance <= 1 {
@@ -10127,6 +10168,58 @@ mod tests {
         assert!(
             world.doors[0].retaliate > 0,
             "the door is recharging after its fireball"
+        );
+    }
+
+    #[test]
+    fn a_thief_carries_off_a_gold_pile() {
+        let mut world = open_world();
+        // Two neighbouring floor tiles for the thief and his prize.
+        let mut spot = None;
+        'search: for y in 1..MAP_HEIGHT - 1 {
+            for x in 1..MAP_WIDTH - 1 {
+                if matches!(world.grid.get(x, y), Some(Tile::Floor))
+                    && matches!(world.grid.get(x + 1, y), Some(Tile::Floor))
+                {
+                    spot = Some(((x, y), (x + 1, y)));
+                    break 'search;
+                }
+            }
+        }
+        let (thief_at, pile_at) = spot.expect("the open world has two floor tiles");
+        world.gold_piles.push(GoldPile {
+            at: pile_at,
+            amount: 250,
+        });
+        world.gold = 500;
+        let id = world.next_id;
+        world.next_id += 1;
+        world.heroes.push(Hero {
+            id,
+            kind: HeroKind::Thief,
+            at: thief_at,
+            hp: 100,
+            max_hp: 100,
+            boss: false,
+            damage: 23,
+            bounty: 15,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        world.step();
+        assert!(world.gold_piles.is_empty(), "the thief took the pile");
+        assert_eq!(world.gold, 500, "the Keeper's bank is not a loose pile");
+        assert!(
+            world
+                .log
+                .iter()
+                .any(|line| line.contains("A thief makes off with 250 gold")),
+            "the log names the theft: {:?}",
+            world.log
         );
     }
 

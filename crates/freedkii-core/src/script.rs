@@ -1264,7 +1264,9 @@ impl World {
             // use is a bare event hook, so it holds once the fear began.
             12 => return self.script_state.creatures_afraid > 0,
             // Imprisoned, converted, claimed, angry, stealing, leaving,
-            // stunned, doors and claimed objects: not modelled.
+            // stunned, doors and claimed objects: not modelled. The top
+            // condition layer answers 10, 12 and 13 itself and always
+            // returns 0, so a steal is invisible to every shipped chain.
             7 | 9..=11 | 13..=15 | 17 | 18 => return false,
             // Player creatures, optionally of one type.
             19 => {

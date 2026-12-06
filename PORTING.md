@@ -697,6 +697,16 @@ decoded but not staged: their effects need magnitudes the executable
 hardcodes, which are not recovered, and guessing would put unverifiable gold
 or spells into a realm.
 
+A Thief hero goes for that loose gold before the Keeper's heart. The third
+realm's own briefing introduces him as the creature who "will ever try to
+steal your gold right from where you've stored it in your Treasuries", and
+the port has no roomful of chests — its bank is a number — so the piles the
+map exposes as things are what he carries off, at each pile's authored
+amount. The theft is behaviour only: the executable's top condition layer
+answers every `Creature Steals` record with 0 (see the condition table), so
+no shipped chain ever observes it, and the core leaves condition 13 false to
+match.
+
 The crate rows are staged, because the row itself says what the crate holds:
 `Crate Spike` (43), `Crate Gas` (40), `Crate Fear` (37) and `Crate Sentry`
 (42) are the ones the maps use, with alarm (5), boulder (36), fireburst (38),
