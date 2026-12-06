@@ -471,6 +471,7 @@ dependencies = [
  "font8x8",
  "freedkii-audio",
  "freedkii-core",
+ "freedkii-kwd",
  "freedkii-level",
  "freedkii-render",
  "freedkii-wad",

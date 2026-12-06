@@ -2081,7 +2081,11 @@ table.
   `TRAP_BOULDER(Rolling).kmf`, `Trap_Alarm.kmf`, `Trap_Sentry(Static).kmf`,
   `Trap_Freeze.kmf`, `fear_trap(idle).kmf`, `Trap_Trigger(static).kmf`,
   `guard_post.kmf`), drawn from the first frame when the model is animated,
-  the wall torches are `Torch1.kmf`, piles are `Gold Pile.kmf`, and the heart
+  the workshop's doors are drawn shut from the last frame of the `-Close`
+  model their own `Doors.kwd` row names (`DoorA` for Wooden, `DoorD` for
+  Steel, `DoorB` for Braced, `DoorC` for Magic, `DoorF` for Secret and
+  `HeroPort` for the heroes' portcullis; the two barricade rows name no model
+  and stay fences), the wall torches are `Torch1.kmf`, piles are `Gold Pile.kmf`, and the heart
   chamber draws its own `DHeart Arches.kmf` arch with `DHeartPlug.kmf` for the
   base the heart stands on (the models ship no heart body, so the beating
   heart stays FreeDKII's own pulsing shape); rock, gold

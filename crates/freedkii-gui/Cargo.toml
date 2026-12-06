@@ -11,6 +11,7 @@ freedkii-core = { path = "../freedkii-core" }
 freedkii-render = { path = "../freedkii-render" }
 freedkii-wad = { path = "../freedkii-wad" }
 freedkii-level = { path = "../freedkii-level" }
+freedkii-kwd = { path = "../freedkii-kwd" }
 png = "0.17"
 freedkii-audio = { path = "../freedkii-audio" }
 winit = "0.30"

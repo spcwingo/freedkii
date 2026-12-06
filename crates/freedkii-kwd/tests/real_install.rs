@@ -50,6 +50,33 @@ fn retail_tables_parse_with_known_counts() {
 }
 
 #[test]
+fn doors_name_their_own_mesh_stems() {
+    let Some(dir) = editor_dir() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+
+    let bytes = fs::read(dir.join("Doors.kwd")).unwrap();
+    let table = Table::parse(&bytes).unwrap();
+    // The shipped rows pair each door with its own opening and closing mesh;
+    // the barricades are fences and name none.
+    let expected = [
+        ("Wooden Door", Some(("DoorA-Open", "DoorA-Close"))),
+        ("Steel Door", Some(("DoorD-Open", "DoorD-Close"))),
+        ("Braced Door", Some(("DoorB-Open", "DoorB-Close"))),
+        ("Magic Door", Some(("DoorC-Open", "DoorC-Close"))),
+        ("Secret Door", Some(("DoorF-Open", "DoorF-Close"))),
+        ("Barricade", None),
+        ("Hero Barricade", None),
+        ("Hero Portcullis", Some(("heroport_open", "heroport_close"))),
+    ];
+    for (row, (name, meshes)) in expected.iter().enumerate() {
+        assert_eq!(table.name(row).unwrap(), *name, "row {row}");
+        assert_eq!(table.door_meshes(row), *meshes, "row {row} meshes");
+    }
+}
+
+#[test]
 fn every_listed_table_exists_and_matches_its_kind() {
     let Some(dir) = editor_dir() else {
         eprintln!("skipped: set DK2_DATA to the game's Data directory");

@@ -762,6 +762,9 @@ struct UiArt {
     furniture: Vec<Option<StaticArt>>,
     /// The shipped model for each [`TrapKind::ALL`] entry, in that order.
     trap_meshes: Vec<Option<PropArt>>,
+    /// The closed door model for each [`DoorKind::ALL_ROWS`] entry, in that
+    /// order, named by the row's own `Doors.kwd` record.
+    door_meshes: Vec<Option<MeshArt>>,
     /// `Torch1.kmf`, the wall torch the engine hangs on lit rock.
     torch: Option<PropArt>,
     /// `Gold Pile.kmf`, the heap a dropped or mined pile is drawn as.
@@ -912,6 +915,7 @@ impl UiArt {
                     .and_then(|wad| PropArt::load(wad, trap_mesh_name(*kind)))
             })
             .collect();
+        let door_meshes = load_door_meshes(tile_art.as_ref());
         let torch = tile_art
             .as_ref()
             .and_then(|wad| PropArt::load(wad, "Torch1.kmf"));
@@ -988,6 +992,7 @@ impl UiArt {
             hero_gate,
             furniture,
             trap_meshes,
+            door_meshes,
             torch,
             gold_pile,
             heart_arch,
@@ -1033,6 +1038,13 @@ impl UiArt {
     fn furniture(&self, room: RoomKind) -> Option<&StaticArt> {
         let index = RoomKind::ALL.iter().position(|entry| *entry == room)?;
         self.furniture.get(index)?.as_ref()
+    }
+
+    /// The closed model for a door, when its row's mesh loaded.
+    fn door_mesh(&self, kind: DoorKind) -> Option<&MeshArt> {
+        self.door_meshes
+            .get(kind.kwd_index() as usize - 1)?
+            .as_ref()
     }
 
     /// The shipped model for a trap, when it loaded.
@@ -1091,7 +1103,7 @@ struct MeshArt {
 
 impl MeshArt {
     fn load(wad: &freedkii_wad::Wad<'_>, name: &str) -> Option<MeshArt> {
-        let index = wad.find(name)?;
+        let index = find_mesh(wad, name)?;
         let raw = wad.data(index).ok()?;
         let data = freedkii_wad::kmf::decompress(raw).ok()?;
         let kmf = freedkii_wad::kmf::parse(&data).ok()?;
@@ -1388,6 +1400,25 @@ fn load_retail(
     Some((world, loaded.path, briefing))
 }
 
+/// Resolve a `Meshes.WAD` entry from a name as a rule table writes it.
+///
+/// `Doors.kwd` names its models `DoorA-Close` and `heroport_open`, while the
+/// archive stores `DoorA-Close.kmf` and `HeroPort_Open.kmf`: the extension and
+/// the case belong to the archive, not to the table.
+fn find_mesh(wad: &freedkii_wad::Wad<'_>, name: &str) -> Option<usize> {
+    if let Some(index) = wad.find(name) {
+        return Some(index);
+    }
+    let mut candidates = vec![name.to_string(), format!("{name}.kmf")];
+    for swapped in [name.replace('_', "-"), name.replace('-', "_")] {
+        candidates.push(swapped.clone());
+        candidates.push(format!("{swapped}.kmf"));
+    }
+    candidates
+        .iter()
+        .find_map(|candidate| find_ci(wad, candidate))
+}
+
 /// Case-insensitive entry lookup, because the install mixes both spellings.
 fn find_ci(wad: &freedkii_wad::Wad<'_>, name: &str) -> Option<usize> {
     let want = name.to_ascii_lowercase();
@@ -1504,6 +1535,32 @@ fn load_meshes() -> (Vec<Option<MeshArt>>, Vec<Option<MeshArt>>) {
     };
     let load = |names: &[&str]| names.iter().map(|name| MeshArt::load(&wad, name)).collect();
     (load(&CREATURE_MESHES), load(&HERO_MESHES))
+}
+
+/// Load the closed models named by the shipped `Doors.kwd` rows.
+///
+/// The table is the authority: row 0 (Wooden) names `DoorA-Close`, row 1
+/// (Steel) `DoorD-Close`, row 2 (Braced) `DoorB-Close`, row 3 (Magic)
+/// `DoorC-Close`, row 4 (Secret) `DoorF-Close` and row 7 (Hero Portcullis)
+/// `heroport_close`. Both barricade rows name no model, so their slot stays
+/// empty and the procedural fence is drawn.
+fn load_door_meshes(wad: Option<&freedkii_wad::Wad<'_>>) -> Vec<Option<MeshArt>> {
+    let mut out = vec![None; DoorKind::ALL_ROWS.len()];
+    let Some(wad) = wad else {
+        return out;
+    };
+    let Some(bytes) = find_data("editor/Doors.kwd").and_then(|path| fs::read(path).ok()) else {
+        return out;
+    };
+    let Ok(table) = freedkii_kwd::Table::parse(&bytes) else {
+        return out;
+    };
+    for (row, slot) in out.iter_mut().enumerate() {
+        if let Some((_, close)) = table.door_meshes(row) {
+            *slot = MeshArt::load(wad, close);
+        }
+    }
+    out
 }
 
 fn load_icons(wad: &freedkii_wad::Wad<'_>, names: &[&str]) -> Vec<Option<Art>> {
@@ -3627,7 +3684,25 @@ impl Game {
                 }
                 Actor::Door(door) => {
                     let (cx, cy) = self.tile_centre(door.at.0, door.at.1);
-                    draw_door(canvas, door, cx, cy, half_w);
+                    match self.art.as_ref().and_then(|art| art.door_mesh(door.kind)) {
+                        Some(mesh) => {
+                            // The `-Close` cycle's last frame is the shut pose; a
+                            // door in the port is a standing obstacle, so it is
+                            // drawn shut.
+                            let frame = mesh.anim.frames.saturating_sub(1) as f32;
+                            draw_mesh(
+                                canvas,
+                                mesh,
+                                cx,
+                                cy + half_w / 3,
+                                door_colour(door.kind),
+                                half_w as f64 * 1.9,
+                                frame,
+                            );
+                            draw_door_health(canvas, door, cx, cy);
+                        }
+                        None => draw_door(canvas, door, cx, cy, half_w),
+                    }
                 }
                 Actor::Prisoner(prisoner) => {
                     let (cx, cy) = self.tile_centre(prisoner.at.0, prisoner.at.1);
@@ -5621,9 +5696,8 @@ fn draw_trap(canvas: &mut Canvas, trap: &Trap, cx: i32, cy: i32, half_w: i32) {
     }
 }
 
-fn draw_door(canvas: &mut Canvas, door: &Door, cx: i32, cy: i32, half_w: i32) {
-    let s = (half_w as f64 / 15.0).max(1.0);
-    let base = match door.kind {
+fn door_colour(kind: DoorKind) -> [u8; 4] {
+    match kind {
         DoorKind::Wooden => [122, 84, 48, 255],
         DoorKind::Steel => [120, 128, 140, 255],
         DoorKind::Braced => [100, 74, 46, 255],
@@ -5631,7 +5705,18 @@ fn draw_door(canvas: &mut Canvas, door: &Door, cx: i32, cy: i32, half_w: i32) {
         DoorKind::Secret => [88, 84, 76, 255],
         DoorKind::Barricade | DoorKind::HeroBarricade => [138, 108, 64, 255],
         DoorKind::HeroPortcullis => [128, 134, 144, 255],
-    };
+    }
+}
+
+fn draw_door_health(canvas: &mut Canvas, door: &Door, cx: i32, cy: i32) {
+    let health = ((door.hp.max(0) as i64 * 24) / 120).clamp(0, 24) as i32;
+    canvas.rect(cx - 12, cy + 6, 24, 2, [20, 14, 16, 255]);
+    canvas.rect(cx - 12, cy + 6, health, 2, GREEN);
+}
+
+fn draw_door(canvas: &mut Canvas, door: &Door, cx: i32, cy: i32, half_w: i32) {
+    let s = (half_w as f64 / 15.0).max(1.0);
+    let base = door_colour(door.kind);
     canvas.rect(
         cx - (12.0 * s) as i32,
         cy - (16.0 * s) as i32,
@@ -5663,9 +5748,7 @@ fn draw_door(canvas: &mut Canvas, door: &Door, cx: i32, cy: i32, half_w: i32) {
         3,
         shade(base, 32),
     );
-    let health = ((door.hp.max(0) as i64 * 24) / 120).clamp(0, 24) as i32;
-    canvas.rect(cx - 12, cy + 6, 24, 2, [20, 14, 16, 255]);
-    canvas.rect(cx - 12, cy + 6, health, 2, GREEN);
+    draw_door_health(canvas, door, cx, cy);
 }
 
 // ---------------------------------------------------------------------------
@@ -6759,6 +6842,48 @@ mod mesh_tests {
             .filter(|(a, b)| a != b)
             .count();
         assert!(changed > 200, "the cursor covered only {changed} pixels");
+    }
+
+    /// Every door the maps author is drawn from the model its own
+    /// `Doors.kwd` row names; the two barricades name none and stay fences.
+    #[test]
+    fn retail_door_models_load_and_draw() {
+        if find_wad("Meshes.WAD").is_none() {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        }
+        let art = UiArt::load().expect("UI art");
+        assert_eq!(art.door_meshes.len(), DoorKind::ALL_ROWS.len());
+        for kind in DoorKind::ALL_ROWS {
+            match kind {
+                DoorKind::Barricade | DoorKind::HeroBarricade => {
+                    assert!(art.door_mesh(kind).is_none(), "{kind:?} is a fence");
+                }
+                _ => {
+                    let mesh = art
+                        .door_mesh(kind)
+                        .unwrap_or_else(|| panic!("{kind:?} has no model"));
+                    assert!(mesh.anim.frames > 1, "{kind:?} is a single pose");
+                    assert!(mesh.max[2] - mesh.min[2] > 0.9, "{kind:?} has no height");
+                }
+            }
+        }
+        // The wooden row is `DoorA-Close`, a ten-frame closing cycle whose last
+        // frame is the shut door the port draws.
+        let wood = art.door_mesh(DoorKind::Wooden).unwrap();
+        assert_eq!(wood.anim.frames, 10);
+        let mut canvas = Canvas::new(240, 240);
+        draw_mesh(
+            &mut canvas,
+            wood,
+            120,
+            150,
+            door_colour(DoorKind::Wooden),
+            60.0,
+            9.0,
+        );
+        let covered = canvas.pixels.iter().filter(|pixel| **pixel != VOID).count();
+        assert!(covered > 1_000, "the door covered only {covered} pixels");
     }
 
     /// The world's own tile art: the shipped portal arch and hero gate.

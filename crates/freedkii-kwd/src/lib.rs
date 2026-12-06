@@ -27,8 +27,10 @@
 //! meaningless in the file and are never interpreted here.
 //!
 //! **Scope.** This reader exposes structure: table sizes, strides, record
-//! boundaries and names. The field offsets *inside* a record are not yet
-//! recovered, so no creature or room statistic is claimed from these tables.
+//! boundaries and names. The field offsets *inside* a record are recovered only
+//! where a table's own strings make them unambiguous; the two door mesh stems
+//! below are read this way, and no creature or room statistic is claimed from
+//! these tables.
 
 #![forbid(unsafe_code)]
 
@@ -38,6 +40,16 @@ pub const HEADER_SIZE: usize = 56;
 pub const INFO_SIZE: usize = 28;
 /// Longest name accepted from a record, in bytes.
 pub const MAX_NAME: usize = 64;
+/// Offset of the opening mesh stem inside a `Doors.kwd` record.
+///
+/// Every shipped row names its model here and at [`DOOR_CLOSE_MESH`]: Wooden
+/// `DoorA-Open`/`DoorA-Close`, Steel `DoorD-*`, Braced `DoorB-*`, Magic
+/// `DoorC-*`, Secret `DoorF-*` and Hero Portcullis `heroport_open`/
+/// `heroport_close`. Both barricade rows carry empty strings, because they are
+/// fences with no swinging model.
+pub const DOOR_OPEN_MESH: usize = 0x170;
+/// Offset of the closing mesh stem inside a `Doors.kwd` record.
+pub const DOOR_CLOSE_MESH: usize = 0x1C4;
 
 /// A rule table backed by the file's bytes.
 #[derive(Clone, Copy, Debug)]
@@ -154,6 +166,27 @@ impl<'a> Table<'a> {
             .position(|byte| *byte == 0)
             .ok_or(KwdError::BadName { index })?;
         core::str::from_utf8(&record[..end]).map_err(|_| KwdError::BadName { index })
+    }
+
+    /// A NUL-terminated string at `offset` inside a record.
+    pub fn string_field(&self, index: usize, offset: usize) -> Option<&'a str> {
+        let record = self.record(index).ok()?;
+        if offset >= record.len() {
+            return None;
+        }
+        let tail = &record[offset..];
+        let end = tail.iter().position(|byte| *byte == 0)?;
+        core::str::from_utf8(&tail[..end]).ok()
+    }
+
+    /// The opening and closing mesh stems a `Doors.kwd` row names.
+    ///
+    /// `None` for the two barricade rows, whose model fields are empty: the
+    /// game draws those as fences rather than as a swinging gate.
+    pub fn door_meshes(&self, index: usize) -> Option<(&'a str, &'a str)> {
+        let open = self.string_field(index, DOOR_OPEN_MESH)?;
+        let close = self.string_field(index, DOOR_CLOSE_MESH)?;
+        (!open.is_empty() && !close.is_empty()).then_some((open, close))
     }
 
     /// A little-endian `u32` at `offset` inside a record, if it fits.
