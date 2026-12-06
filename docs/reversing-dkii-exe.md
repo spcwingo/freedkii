@@ -405,7 +405,7 @@ level/global walk calls. `FUN_00491e30`, the top layer, has ten cases on top of
 | type | action | evidence in `FUN_00491e30` |
 | --- | --- | --- |
 | 15 | Set Objective | `FUN_00484360(kind, value, params[1])`, then `FUN_00483240(1)` |
-| 20 | Attach Portal Gem | `FUN_004ae5f0(0x1c, player, Level+0x1a, …)`, then bit 2 at `player+0x92` |
+| 20 | Attach Portal Gem | creates class 0x1c at `thing+0x1a` (`FUN_004ae5f0`), attaches it with `FUN_00483860` (object id to `thing+0x3c2`), then bit 2 at `thing+0x92` |
 | 21 | Force First Person | `FUN_00485fd0(1)`, possession bit at `player+0x76`, `FUN_004b4a80` 1/0, message 0xb/0xc |
 | 29 | Make Hungry | `definition+0x66d` scaled by level row 9 (`0x4540fb`), added to the subject's `HungerNeed` (`+0x299`) by `FUN_00472a10`; only reachable from a creature's own tree |
 | 30 | Show Health Flower | `player+0x4aa = now + params[0]*DAT_006dd618` |
@@ -413,13 +413,14 @@ level/global walk calls. `FUN_00491e30`, the top layer, has ten cases on top of
 | 35 | Remove From Map | clears 0x20 and sets 0x40 at `Level+0x3e5` and calls vtable slot 0x20, or `FUN_00458ec0()` |
 | 36 | Set Fight Flag | `FUN_00486040(params[0] == 1)` |
 | 42 | Make Objective | six slots; add with `(Level+4, params[0])`, clear when `params[0]` is zero |
-| 43 | Zoom To | `FUN_00503000` message 4 carrying the camera tile and `Level+4` |
+| 43 | Zoom To | `FUN_00503000` message 4 carrying the tile from `thing+0x1a`/`+0x1e` (12.12, shifted) and the id at `thing+0x4` |
 
-Two of the ten act on the thing whose tree fired: 29 makes that creature
-hungry and 35 takes it off the map, so the port performs both with the tree's
-subject. The rest are player-, camera- or HUD-facing: the two offset creators
-(15, 20), possession and camera (21, 43), the health-flower timer (30), the
-level rate (33), the fight attribute (36) and the six objective slots (42).
+Four of the ten act on the thing whose tree fired: 29 makes that creature
+hungry, 35 takes it off the map, 20 hands it the realm's Gem and 43 looks at
+it, so the port performs those with the tree's subject; 21 possesses the
+subject creature. The rest are HUD-facing: the offset creator (15), the
+health-flower timer (30), the level rate (33), the fight attribute (36) and
+the six objective slots (42).
 None of them is a world rule the core is missing: the port has no camera and
 no other players to mark, so it keeps ignoring them and records them in
 `ScriptState::ignored` rather than inventing state nobody reads.

@@ -3142,6 +3142,14 @@ pub struct World {
     /// [`Hero`] is a combat record with no tree, so the world keeps it here.
     /// A chain runs every tick with that hero as the subject.
     pub hero_trees: std::collections::BTreeMap<u32, u16>,
+    /// The creatures and heroes holding a realm's Portal Gem.
+    ///
+    /// Action 20 `Attach Portal Gem` gives the thing whose tree fired it a
+    /// carried object (class 0x1c) and stores its id at the thing's `+0x3c2`.
+    /// The core keeps no carried-object things; it records the holder here so
+    /// the Gem falls with it. The shipped campaign gives the Gem to a good
+    /// creature or party member this way in fourteen of its map files.
+    pub gem_carriers: std::collections::BTreeSet<script::Subject>,
     /// Computer Keepers the level placed.
     pub rivals: Vec<RivalKeeper>,
     /// Traps.
@@ -3560,6 +3568,7 @@ impl World {
             creatures: Vec::new(),
             heroes: Vec::new(),
             hero_trees: std::collections::BTreeMap::new(),
+            gem_carriers: std::collections::BTreeSet::new(),
             rivals: Vec::new(),
             traps: Vec::new(),
             doors: Vec::new(),
@@ -6810,6 +6819,16 @@ impl World {
                 survivors.push(hero);
                 continue;
             }
+            if self
+                .gem_carriers
+                .remove(&script::Subject::Hero(hero.id))
+            {
+                self.gem_claimed = true;
+                self.log(format!(
+                    "A {} falls with the Portal Gem.",
+                    hero.kind.name()
+                ));
+            }
             if hero.boss {
                 self.boss_slain = true;
                 self.gem_claimed = true;
@@ -6878,6 +6897,21 @@ impl World {
                 theirs += 1;
             } else {
                 yours += 1;
+            }
+        }
+        let fallen: Vec<(u32, &'static str)> = self
+            .creatures
+            .iter()
+            .filter(|creature| creature.hp <= 0)
+            .map(|creature| (creature.id, creature.kind.name()))
+            .collect();
+        for (id, name) in fallen {
+            if self
+                .gem_carriers
+                .remove(&script::Subject::Creature(id))
+            {
+                self.gem_claimed = true;
+                self.log(format!("A {name} falls with the Portal Gem."));
             }
         }
         self.creatures.retain(|creature| creature.hp > 0);
@@ -7088,7 +7122,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 36\n");
+        out.push_str("freedkii-save 37\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -7362,6 +7396,14 @@ impl World {
             out.push_str(&format!(" {id}:{trigger}"));
         }
         out.push('\n');
+        out.push_str("gem_carriers");
+        for carrier in &self.gem_carriers {
+            match carrier {
+                script::Subject::Creature(id) => out.push_str(&format!(" c:{id}")),
+                script::Subject::Hero(id) => out.push_str(&format!(" h:{id}")),
+            }
+        }
+        out.push('\n');
         for trap in &self.traps {
             out.push_str(&format!(
                 "trap {} {} {} {} {} {}\n",
@@ -7458,6 +7500,7 @@ impl World {
                 | "freedkii-save 34"
                 | "freedkii-save 35"
                 | "freedkii-save 36"
+                | "freedkii-save 37"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -7552,6 +7595,7 @@ impl World {
         let mut heroes = Vec::new();
         let mut hero_trees: std::collections::BTreeMap<u32, u16> =
             std::collections::BTreeMap::new();
+        let mut gem_carriers = std::collections::BTreeSet::new();
         let mut rivals: Vec<RivalKeeper> = Vec::new();
         let mut traps = Vec::new();
         let mut doors = Vec::new();
@@ -8102,6 +8146,25 @@ impl World {
                         hero_trees.insert(id, trigger);
                     }
                 }
+                "gem_carriers" => {
+                    for token in parts {
+                        let (kind, id) = token
+                            .split_once(':')
+                            .ok_or_else(|| format!("{key}: bad carrier '{token}'"))?;
+                        let id = id
+                            .parse()
+                            .map_err(|_| format!("{key}: bad carrier id '{id}'"))?;
+                        match kind {
+                            "c" => {
+                                gem_carriers.insert(script::Subject::Creature(id));
+                            }
+                            "h" => {
+                                gem_carriers.insert(script::Subject::Hero(id));
+                            }
+                            _ => return Err(format!("{key}: bad carrier kind '{kind}'")),
+                        }
+                    }
+                }
                 "trap" => {
                     let at = (
                         take_num(&mut parts, key)? as i32,
@@ -8298,6 +8361,7 @@ impl World {
             creatures,
             heroes,
             hero_trees,
+            gem_carriers,
             rivals,
             traps,
             doors,
@@ -9507,7 +9571,7 @@ mod tests {
                 legacy.push('\n');
             }
         }
-        let legacy = legacy.replacen("freedkii-save 36", "freedkii-save 28", 1);
+        let legacy = legacy.replacen("freedkii-save 37", "freedkii-save 28", 1);
         let loaded = World::load_text(&legacy).unwrap();
         assert_eq!(loaded.curves.health_percent(2), 125);
         assert_eq!(loaded.curves.research_percent(10), 100, "old saves default");
@@ -10479,7 +10543,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 36", "freedkii-save 17", 1);
+            .replacen("freedkii-save 37", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();

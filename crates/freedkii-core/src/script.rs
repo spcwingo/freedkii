@@ -42,9 +42,11 @@
 //! tick calls `FUN_00491b30` with it, so the top action layer runs with that
 //! creature as the subject. Those chains are cut out of the level's roots,
 //! like action points, and walked once per creature or hero. Actions that need
-//! a subject act on it: 29 `Make Hungry` feeds a creature, and 35
+//! a subject act on it: 29 `Make Hungry` feeds a creature, 35
 //! `Remove From Map` takes the creature or hero whose tree fired out of the
-//! realm. The top condition layer reads the thing only for 36 `Creature
+//! realm, 20 `Attach Portal Gem` hands that thing the realm's Gem, 21 `Force
+//! First Person` possesses a creature, and 43 `Zoom To` looks at it. The top
+//! condition layer reads the thing only for 36 `Creature
 //! Health`, 37 `Creature Gold Held` and 49 `Creature Experience Level`;
 //! every other kind is handed the level, so only those three are answered
 //! from the subject.
@@ -131,7 +133,7 @@ impl ScriptNode {
 }
 
 /// The thing whose own trigger tree fired an action.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Subject {
     /// A Keeper or wild creature, by its [`crate::Creature::id`].
     Creature(u32),
@@ -1823,6 +1825,87 @@ impl World {
                     }
                 }
             }
+            // Attach Portal Gem: `FUN_00491e30` case 0x14 (`0x491f22`). The
+            // case creates a thing of class 0x1c at the subject's position
+            // (`FUN_004ae5f0`), gives it the subject's type word (`+0x28`),
+            // attaches it with `FUN_00483860` — which stores its id at the
+            // subject's `+0x3c2` — and sets bit 1 of the subject's `+0x92`.
+            // The editor names the action Attach Portal Gem, and the shipped
+            // good-creature and party trees use it on the members that carry
+            // each realm's Gem. The core keeps no carried-object things, so
+            // it records the subject as a Gem holder.
+            20 => {
+                let Some(subject) = subject else {
+                    self.note_ignored(20);
+                    return;
+                };
+                let name = match subject {
+                    Subject::Creature(id) => self
+                        .creatures
+                        .iter()
+                        .find(|creature| creature.id == id)
+                        .map(|creature| creature.kind.name()),
+                    Subject::Hero(id) => self
+                        .heroes
+                        .iter()
+                        .find(|hero| hero.id == id)
+                        .map(|hero| hero.kind.name()),
+                };
+                let Some(name) = name else { return };
+                if self.gem_carriers.insert(subject) {
+                    self.log(format!("A {name} takes up the Portal Gem."));
+                }
+            }
+            // Force First Person: `FUN_00491e30` case 0x15 (`0x491f7c`). The
+            // case refuses a thing already held (bit 0x80 of the thing's
+            // `+0x3e5`), calls `FUN_00485fd0(thing, 1)` and posts the front
+            // end's first-person message. Only a dungeon creature can be
+            // possessed; a hero subject is recorded as unperformed.
+            21 => {
+                let Some(Subject::Creature(id)) = subject else {
+                    self.note_ignored(21);
+                    return;
+                };
+                if self.possessed_creature() == Some(id) {
+                    return;
+                }
+                let name = self
+                    .creatures
+                    .iter()
+                    .find(|creature| creature.id == id)
+                    .map(|creature| creature.kind.name());
+                let Some(name) = name else { return };
+                self.note_possession(id);
+                self.log(format!("You look through the eyes of a {name}."));
+            }
+            // Zoom To: `FUN_00491e30` case 0x2b (`0x492289`). The case reads
+            // the thing's fixed-point position — `+0x1a` x and `+0x1e` y,
+            // 12.12 — shifts each down to a tile and posts the viewport a
+            // zoom message carrying the tile and the thing's id at `+0x4`,
+            // the same request action 26 makes for an action point. Only a
+            // thing's own tree reaches the top layer, so the subject is the
+            // thing to look at.
+            43 => {
+                let Some(subject) = subject else {
+                    self.note_ignored(43);
+                    return;
+                };
+                let at = match subject {
+                    Subject::Creature(id) => self
+                        .creatures
+                        .iter()
+                        .find(|creature| creature.id == id)
+                        .map(|creature| creature.at),
+                    Subject::Hero(id) => self
+                        .heroes
+                        .iter()
+                        .find(|hero| hero.id == id)
+                        .map(|hero| hero.at),
+                };
+                if let Some(at) = at {
+                    self.script_state.camera_target = Some(at);
+                }
+            }
             other => self.note_ignored(other),
         }
     }
@@ -2287,6 +2370,99 @@ mod tests {
             world.creatures.iter().any(|creature| creature.id == healthy),
             "the healthy creature's tree does not"
         );
+    }
+
+    #[test]
+    fn a_creature_tree_attaches_the_portal_gem() {
+        let mut world = world();
+        // "At least zero creatures" always holds, so its child fires at once.
+        let mut script = Script::new();
+        script.add(node(10, CONDITION, 19, 11, [5, 0, 0, 0, 0, 0, 0, 0]));
+        script.add(node(11, ACTION, 20, 0, [0; 8]));
+        script.thing_triggers.insert(10);
+        script.finish();
+        world.install_script(script);
+        let holder = world.spawn_creature_at(CreatureKind::Goblin, (6, 6), 1);
+        let other = world.spawn_creature_at(CreatureKind::Goblin, (7, 6), 1);
+        for creature in &mut world.creatures {
+            if creature.id == holder {
+                creature.trigger = 10;
+            }
+        }
+        world.run_script();
+        assert!(
+            world.gem_carriers.contains(&Subject::Creature(holder)),
+            "the tree gives its own creature the Gem"
+        );
+        assert!(
+            !world.gem_carriers.contains(&Subject::Creature(other)),
+            "a creature with no tree holds nothing"
+        );
+        assert!(!world.gem_claimed);
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(
+            loaded.gem_carriers, world.gem_carriers,
+            "the save keeps the holder"
+        );
+        for creature in &mut world.creatures {
+            if creature.id == holder {
+                creature.hp = 0;
+            }
+        }
+        world.cleanup();
+        assert!(world.gem_claimed, "the Gem falls with its holder");
+        assert!(world.gem_carriers.is_empty());
+    }
+
+    #[test]
+    fn a_creature_tree_zooms_to_its_own_creature() {
+        let mut world = world();
+        let mut script = Script::new();
+        script.add(node(10, CONDITION, 19, 11, [5, 0, 0, 0, 0, 0, 0, 0]));
+        script.add(node(11, ACTION, 43, 0, [0; 8]));
+        script.thing_triggers.insert(10);
+        script.finish();
+        world.install_script(script);
+        let id = world.spawn_creature_at(CreatureKind::Goblin, (9, 4), 1);
+        for creature in &mut world.creatures {
+            if creature.id == id {
+                creature.trigger = 10;
+            }
+        }
+        world.run_script();
+        let at = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == id)
+            .map(|creature| creature.at);
+        assert_eq!(
+            world.script_state.camera_target,
+            at,
+            "the viewport looks at the thing whose tree fired"
+        );
+        assert!(!world.script_state.ignored.contains(&43));
+    }
+
+    #[test]
+    fn a_creature_tree_possesses_its_own_creature() {
+        let mut world = world();
+        let mut script = Script::new();
+        script.add(node(10, CONDITION, 19, 11, [5, 0, 0, 0, 0, 0, 0, 0]));
+        script.add(node(11, ACTION, 21, 0, [0; 8]));
+        script.thing_triggers.insert(10);
+        script.finish();
+        world.install_script(script);
+        let id = world.spawn_creature_at(CreatureKind::Goblin, (5, 7), 1);
+        let other = world.spawn_creature_at(CreatureKind::Goblin, (6, 7), 1);
+        for creature in &mut world.creatures {
+            if creature.id == id {
+                creature.trigger = 10;
+            }
+        }
+        world.run_script();
+        assert_eq!(world.possessed_creature(), Some(id));
+        assert_ne!(world.possessed_creature(), Some(other));
+        assert!(!world.script_state.ignored.contains(&21));
     }
 
     #[test]

@@ -1232,6 +1232,26 @@ drops the thing from the level's list; the core removes the creature or hero
 whose tree fired. The campaign attaches no such chain to a creature, so the
 action changes no retail outcome yet.
 
+The same tree's other subject actions are performed too. 20 `Attach Portal
+Gem` (`FUN_00491e30` case 0x14, `0x491f22`) calls
+`FUN_004ae5f0(0x6cfedc, 0x1c, thing+0x28, thing+0x1a, &out)` to create a thing
+of class 0x1c at the subject's fixed-point position, then hands its id to
+`FUN_00483860`, which refuses a thing already carrying something
+(`+0x3c2 != 0`), stores the object id at `thing+0x3c2` and calls the object's
+slot 0x78; the case then sets bit 1 of `thing+0x92`. The core keeps no
+carried-object things, so it records the subject in `World::gem_carriers`
+and the save writes it (format 37). The shipped good-creature and party trees
+use the action on the members that hold each realm's Gem, so a holder's death
+now sets `gem_claimed`; the boss path stays for the realms whose scripts do
+not attach one. 21 `Force First Person` (case 0x15, `0x491f7c`) refuses a
+thing with bit 0x80 of `+0x3e5` already set, calls `FUN_00485fd0(thing, 1)`
+and posts message 0xb/0xc from the player's `+0x76` bit 0x80; the core
+records the possession (a hero subject stays unperformed). 43 `Zoom To` (case
+0x2b, `0x492289`) shifts the thing's 12.12 coordinates at `+0x1a` and `+0x1e`
+down to a tile and posts camera message 4 with that tile and the thing id at
+`+0x4`; the core stores it as the viewport's camera target, the request
+action 26 already makes.
+
 A thing's own walk also runs the top condition layer, `FUN_00491c50`, with the
 thing in `ecx`. Its switch reads the thing for exactly three kinds — 36
 `Creature Health`, 37 `Creature Gold Held` and 49 `Creature Experience Level`
@@ -1599,8 +1619,11 @@ The middle action layer is what gives the table its remaining entries: 10
 `FUN_00491e30` adds ten: 15 `Set Objective`, 20 `Attach Portal Gem`, 21 `Force
 First Person`, 29 `Make Hungry`, 30 `Show Health Flower`, 33 `Alter Speed`, 35
 `Remove From Map`, 36 `Set Fight Flag`, 42 `Make Objective` and 43 `Zoom To`.
-Of these the port performs 29 and 35: a creature's or hero's own tree makes
-that creature hungry at once, or takes it off the map.
+Of these the port performs 29, 35, 20, 21 and 43: a creature's or hero's own
+tree makes that creature hungry at once, takes it off the map, gives it the
+realm's Portal Gem, possesses it, or looks at it. 30 and 42 stay recorded:
+the first is a health-flower display timer and the second fills six HUD
+objective slots.
 No action kind the campaign performs is unhandled by all three.
 
 Action 15 (`Set Objective`) is used 554 times in the campaign and is handled
