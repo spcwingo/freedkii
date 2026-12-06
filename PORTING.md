@@ -1100,7 +1100,7 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 8 `Creature Tortured` | 88 | event hook |
 | 16 `Creature Dying` | 32 | event hook |
 | 10 `Creature Claimed` | 2 | the original returns 0 |
-| 12 `Creature Afraid` | 2 | the original returns 0 |
+| 12 `Creature Afraid` | 2 | a fear trap's first victim |
 | 13 `Creature Steals` | 4 | the original returns 0 |
 | 19 `Player Creatures` | 183 | modelled |
 | 20 `Player Happy Creatures` | 2 | morale 70 |
@@ -1240,7 +1240,7 @@ of class 0x1c at the subject's fixed-point position, then hands its id to
 (`+0x3c2 != 0`), stores the object id at `thing+0x3c2` and calls the object's
 slot 0x78; the case then sets bit 1 of `thing+0x92`. The core keeps no
 carried-object things, so it records the subject in `World::gem_carriers`
-and the save writes it (format 37). The shipped good-creature and party trees
+and the save writes it (format 38). The shipped good-creature and party trees
 use the action on the members that hold each realm's Gem, so a holder's death
 now sets `gem_claimed`; the boss path stays for the realms whose scripts do
 not attach one. 21 `Force First Person` (case 0x15, `0x491f7c`) refuses a
@@ -1299,9 +1299,12 @@ party up directly. The new `every_shipped_realm_steps_cleanly` test steps all
 twenty retail maps for a full minute, which is how that crash surfaced; the
 minute also reaches the later scripted spawns, hero walks and traps.
 
-Conditions 10, 12, 13 and 73 already answer as the original does: the top
-condition layer reports zero for claimed, afraid and stealing creatures, and
-no layer handles 73, so both implementations say false. What a 1:1 replacement
+Conditions 10, 13 and 73 answer as the original does: the top condition
+layer reports zero for claimed and stealing creatures, and no layer handles
+73, so both implementations say false. 12 is the port's own approximation:
+the executable's raiser is unfound and the top layer reports zero, but the
+port counts the first victim of a fear trap, the only thing in its simulation
+that makes a creature afraid. What a 1:1 replacement
 still has to close is condition 44's corpse window (the original subtracts the
 things still in the level, so a member's corpse holds the count back until it
 rots; the core has no corpse thing and counts the death at once) and condition
@@ -2004,13 +2007,16 @@ table.
     kinds 3..16: `FUN_00491c50` returns 0 for them and `FUN_004bdbb0` starts at
     19, so they are not polled like the counted conditions. The port models
     them as counters incremented by the simulation (`creatures_created`,
-    `creatures_killed`, ...) and treats a non-zero counter as the event. Three
+    `creatures_killed`, ...) and treats a non-zero counter as the event. Two
     of them have no source in the port because the simulation has no such
-    event: **10** `Creature Claimed` (2 nodes, 2 maps), **12** `Creature Afraid`
-    (2 nodes, 1 map) and **13** `Creature Steals` (4 nodes, 1 map). The code
-    that raises a condition row is still unfound; `0x4fd0a0`, `0x4fd0c0` and
-    `0x4fd280` only toggle or clear the row's state, and their sole caller is
-    the node lookup at `0x50d860`. Until the raiser is traced, the port     must not invent claimed/afraid/steal events.
+    event: **10** `Creature Claimed` (2 nodes, 2 maps) and **13** `Creature
+    Steals` (4 nodes, 1 map). **12** `Creature Afraid` (2 nodes, 1 map) is
+    raised from a fear trap's first victim: the trap is the only thing that
+    sets a thing's fear timer, so a thing that was not afraid and is now is
+    the port's stand-in for the missing raiser. That mapping is a modelling
+    choice, not an exe reading. The code that raises a condition row is still
+    unfound; `0x4fd0a0`, `0x4fd0c0` and `0x4fd280` only toggle or clear the
+    row's state, and their sole caller is the node lookup at `0x50d860`.
 12. (Settled.) The `0x6974c8` descriptor list is the **global-variable setter
     registry**, not a trigger action table. `0x515170`, a section callback of
     the trigger-file loader, reads the record id at `+0x10`, bounds it at 241

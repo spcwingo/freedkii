@@ -340,10 +340,13 @@ keeper creature, a good creature and each party member carry a trigger id at
 keeping its nodes out of the level's roots; 29 `Make Hungry` makes the
 creature whose tree fired hungry at once, 35 `Remove From Map` takes that
 creature or hero off the map, 20 `Attach Portal Gem` gives it the realm's
-Gem (the Gem falls with its holder), 21 `Force First Person` possesses that
+Gem (the Gem falls with its holder, and a holder the tree then removes
+leaves it in the realm), 21 `Force First Person` possesses that
 creature and 43 `Zoom To` looks at it; a tree's 36 `Creature Health` and 49
 `Creature Experience Level` conditions read the creature they belong to,
-while every other condition still asks the level. Keeper
+while every other condition still asks the level. A bare 12 `Creature
+Afraid` hook holds once a fear trap catches something, the only fear the
+simulation deals out. Keeper
 spell casts and build-menu
 presses feed their own authored hooks: `Create Imp`, `Summon Horny` and
 possession report the matching `KeeperSpells.kwd` record, and every palette
@@ -429,7 +432,7 @@ approximate.
 | Asset classification (PNG / `PSFB` / compressed `.kmf` / text) | working |
 | `.kmf` decompression and chunk parsing | working, verified against all 1,950 retail meshes |
 | Install inspection CLI, extraction | working |
-| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells, portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 152 core tests |
+| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells, portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 153 core tests |
 | Save/load | working, round-trip tested, carries any map size |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |
 | Water, lava and bridges | **working** — water and lava are impassable tiles (7,616 and 4,309 in the campaign) and the 255 authored bridge tiles carry the paths; wooden bridges (200 a tile, water) and stone bridges (500 a tile, water or lava) can be built, and selling restores the hazard |

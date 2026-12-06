@@ -6630,6 +6630,7 @@ impl World {
         let mut heroes = std::mem::take(&mut self.heroes);
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut logs = Vec::new();
+        let mut afraid = 0u32;
         // Traps a trigger has set off, by index in `traps`, and the tile the
         // trigger caught its intruder on. Every trap in the chain fires at
         // that target, as the manual describes.
@@ -6704,6 +6705,7 @@ impl World {
                 keeper,
                 &mut heroes,
                 &mut creatures,
+                &mut afraid,
                 &mut logs,
             ) {
                 traps[index].charges -= 1;
@@ -6746,6 +6748,7 @@ impl World {
                         keeper,
                         &mut heroes,
                         &mut creatures,
+                        &mut afraid,
                         &mut logs,
                     );
                 }
@@ -6754,6 +6757,8 @@ impl World {
         }
 
         traps.retain(|trap| trap.charges > 0);
+        self.script_state.creatures_afraid =
+            self.script_state.creatures_afraid.saturating_add(afraid);
         self.heroes = heroes;
         self.creatures = creatures;
         self.traps = traps;
@@ -7004,6 +7009,12 @@ impl World {
         mix(self.waves_total as u64);
         mix(self.heroes_slain as u64);
         mix(self.gem_claimed as u64);
+        for carrier in &self.gem_carriers {
+            match carrier {
+                script::Subject::Creature(id) => mix(*id as u64 + 1),
+                script::Subject::Hero(id) => mix(*id as u64 + 0x1_0000_0000),
+            }
+        }
         mix(self.boss_slain as u64);
         mix(self.portal_arrivals as u64);
         for (record, count) in &self.script_state.keeper_spells_cast {
@@ -7122,7 +7133,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 37\n");
+        out.push_str("freedkii-save 38\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -7155,7 +7166,7 @@ impl World {
         }
         out.push('\n');
         out.push_str(&format!(
-            "script_events {} {} {} {} {} {} {} {}\n",
+            "script_events {} {} {} {} {} {} {} {} {}\n",
             self.script_state.creatures_attacked,
             self.script_state.creatures_killed,
             self.script_state.creatures_created,
@@ -7163,7 +7174,8 @@ impl World {
             self.script_state.creatures_tortured,
             self.script_state.slaps,
             self.script_state.creatures_picked_up,
-            self.script_state.creatures_dropped
+            self.script_state.creatures_dropped,
+            self.script_state.creatures_afraid
         ));
         out.push_str(&format!(
             "script_transition {}\n",
@@ -7501,6 +7513,7 @@ impl World {
                 | "freedkii-save 35"
                 | "freedkii-save 36"
                 | "freedkii-save 37"
+                | "freedkii-save 38"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -7554,6 +7567,7 @@ impl World {
         let mut script_created = 0u32;
         let mut script_dying = 0u32;
         let mut script_tortured = 0u32;
+        let mut script_afraid = 0u32;
         let mut script_slaps = 0u32;
         let mut script_picked_up = 0u32;
         let mut script_dropped = 0u32;
@@ -7699,6 +7713,7 @@ impl World {
                     script_slaps = take_opt_num(&mut parts);
                     script_picked_up = take_opt_num(&mut parts);
                     script_dropped = take_opt_num(&mut parts);
+                    script_afraid = take_opt_num(&mut parts);
                 }
                 "script_transition" => {
                     script_transition = parts.next().and_then(|n| n.parse().ok()).unwrap_or(1) != 0;
@@ -8329,6 +8344,7 @@ impl World {
                 creatures_created: script_created,
                 creatures_dying: script_dying,
                 creatures_tortured: script_tortured,
+                creatures_afraid: script_afraid,
                 slaps: script_slaps,
                 creatures_picked_up: script_picked_up,
                 creatures_dropped: script_dropped,
@@ -8593,6 +8609,7 @@ fn fire_trap_effect(
     keeper: u8,
     heroes: &mut Vec<Hero>,
     creatures: &mut Vec<Creature>,
+    afraid: &mut u32,
     logs: &mut Vec<&'static str>,
 ) -> bool {
     let radius = kind.radius();
@@ -8676,9 +8693,15 @@ fn fire_trap_effect(
         }
         TrapKind::Fear => {
             for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+                if hero.fear == 0 {
+                    *afraid += 1;
+                }
                 hero.fear = hero.fear.max(FEAR_DURATION);
             }
             for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+                if creature.fear == 0 {
+                    *afraid += 1;
+                }
                 creature.fear = creature.fear.max(FEAR_DURATION);
             }
             logs.push("A wave of dread sends the intruders fleeing.");
@@ -9571,7 +9594,7 @@ mod tests {
                 legacy.push('\n');
             }
         }
-        let legacy = legacy.replacen("freedkii-save 37", "freedkii-save 28", 1);
+        let legacy = legacy.replacen("freedkii-save 38", "freedkii-save 28", 1);
         let loaded = World::load_text(&legacy).unwrap();
         assert_eq!(loaded.curves.health_percent(2), 125);
         assert_eq!(loaded.curves.research_percent(10), 100, "old saves default");
@@ -10447,6 +10470,10 @@ mod tests {
         });
         world.step();
         assert_eq!(world.heroes[0].fear, FEAR_DURATION);
+        assert_eq!(
+            world.script_state.creatures_afraid, 1,
+            "the trap makes a thing afraid once"
+        );
         let before = world.heroes[0].at;
         world.step();
         assert_ne!(world.heroes[0].at, before, "the hero runs for the gate");
@@ -10543,7 +10570,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 37", "freedkii-save 17", 1);
+            .replacen("freedkii-save 38", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();

@@ -347,6 +347,12 @@ pub struct ScriptState {
     pub creatures_dying: u32,
     /// Prisoners broken in a torture chamber since the level began.
     pub creatures_tortured: u32,
+    /// Creatures and intruders that became afraid since the level began.
+    ///
+    /// The only fear the simulation deals out is a fear trap, which sets the
+    /// thing's fear timer; a thing that was not afraid before and is now
+    /// counts once.
+    pub creatures_afraid: u32,
     /// Creatures slapped by the player.
     pub slaps: u32,
     /// Creatures picked up with the hand.
@@ -438,6 +444,7 @@ impl Default for ScriptState {
             creatures_created: 0,
             creatures_dying: 0,
             creatures_tortured: 0,
+            creatures_afraid: 0,
             slaps: 0,
             creatures_picked_up: 0,
             creatures_dropped: 0,
@@ -1102,9 +1109,12 @@ impl World {
             8 => return self.script_state.creatures_tortured > 0,
             // Creature dying: one reached zero health this level.
             16 => return self.script_state.creatures_dying > 0,
-            // Imprisoned, converted, claimed, angry, afraid, stealing, leaving,
+            // Creature afraid: a fear trap caught something. Every shipped
+            // use is a bare event hook, so it holds once the fear began.
+            12 => return self.script_state.creatures_afraid > 0,
+            // Imprisoned, converted, claimed, angry, stealing, leaving,
             // stunned, doors and claimed objects: not modelled.
-            7 | 9..=15 | 17 | 18 => return false,
+            7 | 9..=11 | 13..=15 | 17 | 18 => return false,
             // Player creatures, optionally of one type.
             19 => {
                 let kind = self
@@ -1810,6 +1820,19 @@ impl World {
                     self.note_ignored(35);
                     return;
                 };
+                // The two shipped trees that attach the Gem and remove their
+                // thing both do it from the holder's own chain, so a removed
+                // holder must not leave a stale entry behind. The original's
+                // vtable slot 0x20 takes the thing out of the level and its
+                // carried object stays behind; the core has no dropped-object
+                // things, so the Gem is secured as it is when its holder falls.
+                if self.gem_carriers.remove(&subject) {
+                    self.gem_claimed = true;
+                    self.log("The Portal Gem is left where its holder stood.");
+                }
+                if let Subject::Hero(id) = subject {
+                    self.hero_trees.remove(&id);
+                }
                 match subject {
                     Subject::Creature(id) => {
                         if let Some(index) = self.creatures.iter().position(|c| c.id == id) {
@@ -2412,6 +2435,56 @@ mod tests {
         world.cleanup();
         assert!(world.gem_claimed, "the Gem falls with its holder");
         assert!(world.gem_carriers.is_empty());
+    }
+
+    #[test]
+    fn a_removed_gem_holder_leaves_the_gem_behind() {
+        let mut world = world();
+        let mut script = Script::new();
+        script.add(node(10, CONDITION, 19, 11, [5, 0, 0, 0, 0, 0, 0, 0]));
+        let mut attach = node(11, ACTION, 20, 0, [0; 8]);
+        attach.next = 12;
+        script.add(attach);
+        script.add(node(12, ACTION, 35, 0, [0; 8]));
+        script.thing_triggers.insert(10);
+        script.finish();
+        world.install_script(script);
+        let holder = world.spawn_creature_at(CreatureKind::Goblin, (6, 6), 1);
+        for creature in &mut world.creatures {
+            if creature.id == holder {
+                creature.trigger = 10;
+            }
+        }
+        world.run_script();
+        assert!(
+            world.creatures.iter().all(|creature| creature.id != holder),
+            "the tree takes its own creature off the map"
+        );
+        assert!(world.gem_carriers.is_empty(), "no stale holder is left");
+        assert!(
+            world.gem_claimed,
+            "the Gem the holder carried stays in the realm"
+        );
+    }
+
+    #[test]
+    fn a_creature_afraid_condition_reads_the_fear_event() {
+        let mut world = world();
+        let mut script = Script::new();
+        script.add(node(10, CONDITION, 12, 11, [0; 8]));
+        script.add(node(11, ACTION, 7, 0, [5, 0x0A, 0, 0, 1, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+        world.run_script();
+        assert_eq!(world.script_state.flags[5], 0, "nothing is afraid yet");
+        world.script_state.creatures_afraid = 1;
+        world.run_script();
+        assert_eq!(
+            world.script_state.flags[5], 1,
+            "a fear trap's victim holds the bare event hook"
+        );
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.script_state.creatures_afraid, 1);
     }
 
     #[test]

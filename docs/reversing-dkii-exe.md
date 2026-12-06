@@ -553,9 +553,12 @@ model.
 The top condition layer (`FUN_00491c50`) groups kinds 3 through 16, 50, 54,
 55, 63 and 65 into one `return 0` arm: it answers "false" for them itself
 instead of passing them down, so a walk entering at the top never reports a
-creature claimed (10), afraid (12) or stealing (13) — the three rows the port
-used to mark `not modelled`. Chains entered lower still reach 50, which the
-middle layer handles, so the core's creature-entered counting is right.
+creature claimed (10), afraid (12) or stealing (13). The port still answers
+10 and 13 as the executable does (false) and, because its simulation has no
+other fear, raises 12 from the first victim of a fear trap; that counter is a
+modelling choice and not a reading of this arm. Chains entered lower still
+reach 50, which the middle layer handles, so the core's creature-entered
+counting is right.
 Condition 73 is handled by no layer and falls to the base's unhandled default,
 which also returns 0.
 
