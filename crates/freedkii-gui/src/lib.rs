@@ -2246,6 +2246,44 @@ impl Game {
         ZOOMS[self.zoom.min(ZOOMS.len() - 1)]
     }
 
+    /// Whether the script asked for the cinematic widescreen view (action 38).
+    fn widescreen(&self) -> bool {
+        self.world.widescreen()
+    }
+
+    /// Top of the isometric view: the whole window while the script's
+    /// widescreen view is on.
+    fn view_top(&self) -> i32 {
+        if self.widescreen() {
+            0
+        } else {
+            VIEW_Y
+        }
+    }
+
+    /// Bottom of the isometric view.
+    fn view_bottom(&self) -> i32 {
+        if self.widescreen() {
+            LOGICAL_H
+        } else {
+            VIEW_Y + VIEW_H
+        }
+    }
+
+    /// Height of the isometric view.
+    fn view_height(&self) -> i32 {
+        self.view_bottom() - self.view_top()
+    }
+
+    /// The vertical centre the isometric projection turns around.
+    fn view_centre_y(&self) -> i32 {
+        if self.widescreen() {
+            LOGICAL_H / 2
+        } else {
+            VIEW_CY
+        }
+    }
+
     /// Screen position of a tile's top diamond.
     pub fn tile_centre(&self, x: i32, y: i32) -> (i32, i32) {
         let (half_w, half_h) = self.half_size();
@@ -2253,7 +2291,7 @@ impl Game {
         let dy = y as f64 - self.cam_y;
         (
             VIEW_CX + ((dx - dy) * half_w as f64).round() as i32,
-            VIEW_CY + ((dx + dy) * half_h as f64).round() as i32,
+            self.view_centre_y() + ((dx + dy) * half_h as f64).round() as i32,
         )
     }
 
@@ -2261,7 +2299,7 @@ impl Game {
     pub fn screen_to_tile(&self, px: i32, py: i32) -> (i32, i32) {
         let (half_w, half_h) = self.half_size();
         let dx = (px - VIEW_CX) as f64 / half_w as f64;
-        let dy = (py - VIEW_CY) as f64 / half_h as f64;
+        let dy = (py - self.view_centre_y()) as f64 / half_h as f64;
         (
             (self.cam_x + (dx + dy) / 2.0).round() as i32,
             (self.cam_y + (dy - dx) / 2.0).round() as i32,
@@ -2467,7 +2505,11 @@ impl Game {
     /// Set the hovered tile from a screen point.
     pub fn hover_at(&mut self, px: i32, py: i32) {
         self.pointer = Some((px, py));
-        self.hover = if px >= 0 && py >= VIEW_Y && px < VIEW_W && py < VIEW_Y + VIEW_H {
+        self.hover = if px >= 0
+            && py >= self.view_top()
+            && px < VIEW_W
+            && py < self.view_bottom()
+        {
             self.pick_tile(px, py)
         } else {
             None
@@ -2504,15 +2546,17 @@ impl Game {
             return;
         }
 
-        if minimap_rect().contains(x, y) {
-            self.click_minimap(x, y);
-            return;
+        if !self.widescreen() {
+            if minimap_rect().contains(x, y) {
+                self.click_minimap(x, y);
+                return;
+            }
+            if y >= VIEW_Y + VIEW_H {
+                self.click_bar(x, y);
+                return;
+            }
         }
-        if y >= VIEW_Y + VIEW_H {
-            self.click_bar(x, y);
-            return;
-        }
-        if y < VIEW_Y {
+        if y < self.view_top() {
             return;
         }
         let Some((tx, ty)) = self.pick_tile(x, y) else {
@@ -2632,7 +2676,11 @@ impl Game {
         let Some((sx, sy)) = self.drag.take() else {
             return;
         };
-        let (ex, ey) = if x >= 0 && y >= VIEW_Y && x < VIEW_W && y < VIEW_Y + VIEW_H {
+        let (ex, ey) = if x >= 0
+            && y >= self.view_top()
+            && x < VIEW_W
+            && y < self.view_bottom()
+        {
             self.pick_tile(x, y).unwrap_or((sx, sy))
         } else {
             (sx, sy)
@@ -3267,7 +3315,7 @@ impl Game {
         let message = fit(text, 110);
         let width = ((message.chars().count() as i32 * 8) + 24).min(LOGICAL_W - 40);
         let x = (LOGICAL_W - width) / 2;
-        let y = VIEW_Y + VIEW_H - 64;
+        let y = self.view_bottom() - 64;
         canvas.rect(x, y, width, 22, [12, 9, 7, 235]);
         canvas.hline(x, x + width - 1, y, GOLD_DARK);
         canvas.hline(x, x + width - 1, y + 21, GOLD_DARK);
@@ -3287,8 +3335,12 @@ impl Game {
             return canvas;
         }
         self.draw_world(&mut canvas);
-        self.draw_top(&mut canvas);
-        self.draw_bar(&mut canvas);
+        // The script's widescreen view (action 38) gives the realm the whole
+        // window: the interface strips make way for it.
+        if !self.widescreen() {
+            self.draw_top(&mut canvas);
+            self.draw_bar(&mut canvas);
+        }
         self.draw_subtitle(&mut canvas);
         if self.showing_briefing() {
             self.draw_briefing(&mut canvas);
@@ -3487,10 +3539,11 @@ impl Game {
     /// Solid rock beyond the map edge, so a panned view never falls into a
     /// black void. The real tiles are painted over this later.
     fn draw_bedrock(&self, canvas: &mut Canvas) {
-        canvas.rect(0, VIEW_Y, LOGICAL_W, VIEW_H, [19, 15, 12, 255]);
+        let (top, height) = (self.view_top(), self.view_height());
+        canvas.rect(0, top, LOGICAL_W, height, [19, 15, 12, 255]);
         let mut row = 0;
-        let mut y = VIEW_Y + 6;
-        while y < VIEW_Y + VIEW_H {
+        let mut y = top + 6;
+        while y < top + height {
             canvas.hline(0, LOGICAL_W - 1, y, [12, 9, 7, 255]);
             let offset = (row % 2) * 23;
             let mut x = -offset;
@@ -3504,7 +3557,7 @@ impl Game {
         for i in 0..110 {
             let n = hash(i * 17 + 3, i * 5 + 11);
             let px = (n % LOGICAL_W as u32) as i32;
-            let py = VIEW_Y + ((n >> 9) % VIEW_H as u32) as i32;
+            let py = top + ((n >> 9) % height as u32) as i32;
             let w = 6 + ((n >> 17) % 26) as i32;
             let h = 2 + ((n >> 23) % 5) as i32;
             let delta = if i % 2 == 0 { 5 } else { -4 };
@@ -3525,8 +3578,8 @@ impl Game {
                 let (cx, cy) = self.tile_centre(x, y);
                 if cx < -half_w * 3
                     || cx > LOGICAL_W + half_w * 3
-                    || cy < VIEW_Y - half_h * 5
-                    || cy > VIEW_Y + VIEW_H + half_h * 5
+                    || cy < self.view_top() - half_h * 5
+                    || cy > self.view_bottom() + half_h * 5
                 {
                     continue;
                 }
@@ -3937,8 +3990,8 @@ impl Game {
                         let (cx, cy) = self.tile_centre(x, y);
                         if cx < -half_w * 3
                             || cx > LOGICAL_W + half_w * 3
-                            || cy < VIEW_Y - half_h * 5
-                            || cy > VIEW_Y + VIEW_H + half_h * 5
+                            || cy < self.view_top() - half_h * 5
+                            || cy > self.view_bottom() + half_h * 5
                         {
                             continue;
                         }
@@ -3955,10 +4008,10 @@ impl Game {
         for (x, y) in &self.world.dig_orders {
             let (cx, cy) = self.tile_centre(*x, *y);
             let top = cy - self.tile_height(Tile::Rock);
-            if cx < -half_w || cx > VIEW_W + half_w || top < VIEW_Y - 40 {
+            if cx < -half_w || cx > VIEW_W + half_w || top < self.view_top() - 40 {
                 continue;
             }
-            if top > VIEW_Y + VIEW_H + 40 {
+            if top > self.view_bottom() + 40 {
                 continue;
             }
             canvas.outline_diamond(cx, top, (half_w / 2).max(2), (half_h / 2).max(2), GOLD);
@@ -4007,7 +4060,7 @@ impl Game {
                     tiles as u32 * room.cost()
                 )
             };
-            canvas.text(14, VIEW_Y + VIEW_H - 22, &label, 1, GOLD);
+            canvas.text(14, self.view_bottom() - 22, &label, 1, GOLD);
         }
 
         if let Some(carried) = &self.carried {
@@ -6290,6 +6343,39 @@ mod tests {
         // The isometric heart room is visible in the middle of the view.
         let unique = frame.pixels.iter().filter(|pixel| **pixel != VOID).count();
         assert!(unique > LOGICAL_W as usize * 200);
+    }
+
+    #[test]
+    fn the_widescreen_action_gives_the_realm_the_whole_window() {
+        let mut game = game();
+        let normal = game.draw();
+        let pixel =
+            |frame: &Canvas, x: i32, y: i32| frame.pixels[(y * LOGICAL_W + x) as usize];
+        assert_ne!(pixel(&normal, 4, 4), VOID, "the status strip is drawn");
+        assert_ne!(
+            pixel(&normal, 4, LOGICAL_H - 4),
+            VOID,
+            "the command bar is drawn"
+        );
+
+        game.world.script_state.widescreen = true;
+        let wide = game.draw();
+        assert_ne!(
+            pixel(&wide, 4, 4),
+            [30, 24, 20, 255],
+            "the status strip makes way"
+        );
+        assert_ne!(
+            pixel(&wide, 4, LOGICAL_H - 4),
+            [34, 27, 22, 255],
+            "the command bar makes way"
+        );
+        // The view now reaches the top of the window.
+        assert_ne!(
+            pixel(&wide, LOGICAL_W / 2, 4),
+            VOID,
+            "the realm covers the top row"
+        );
     }
 
     #[test]

@@ -27,8 +27,9 @@
 //! rejected rather than guessed at. Actions that change
 //! visible state — flags, timers, objective and information text, speeches,
 //! hero parties, creature objectives, portal state, terrain, room
-//! availability, win/lose — are performed; camera and effect actions are
-//! recorded and ignored.
+//! availability, win/lose — are performed, as are the camera requests, 30's
+//! health flower and 38 `Set Widescreen Mode`; the actions whose things the
+//! port has no entity for are recorded and ignored.
 //!
 //! Action points have a second, private walk of their own: the original runs
 //! each point's trigger chain every tick with the point as the subject, and
@@ -443,6 +444,19 @@ pub struct ScriptState {
     /// the handler at `0x50c980` case 0x12, which writes the same byte into
     /// both players' records.
     pub alliances: Vec<(u8, u8)>,
+    /// Whether the script turned the cinematic widescreen view on (action 38).
+    ///
+    /// The middle action layer handles the kind at `FUN_004be6b0` case 0x26
+    /// (`0x4be9fd`): after the current-player check it posts the front end
+    /// message 0x74 carrying a one, a zero, a zero and the player id, then
+    /// calls the screen object's vtable slot 0x38 when `params[0]` is one and
+    /// slot 0x34 otherwise. The level intro at `0x4b5fbc` sends the same
+    /// message and calls slot 0x38 when it starts its fly-in, so the pair
+    /// switches that view on and off. All 34 records in the campaign store 0
+    /// or 1 in the first parameter. What the screen object does with the flag lives
+    /// in the renderer, which the port does not have; the GUI hides its
+    /// interface and widens the view to the whole window for it.
+    pub widescreen: bool,
     /// Things the script marked as objectives (action 42), in slot order.
     ///
     /// `FUN_00491e30` case 0x2a (`0x4921a7`) keeps six slots in the level. A
@@ -495,6 +509,7 @@ impl Default for ScriptState {
             toggles: 0b111,
             health_flower: 0,
             alliances: Vec::new(),
+            widescreen: false,
             objective_marks: Vec::new(),
             ignored: Vec::new(),
         }
@@ -622,6 +637,13 @@ impl World {
     /// Keeper owns.
     pub fn health_flowers_visible(&self) -> bool {
         self.script_state.health_flower > 0
+    }
+
+    /// Whether the script switched the cinematic widescreen view on (action
+    /// 38). While it is on the GUI hides its interface and shows the realm
+    /// over the whole window.
+    pub fn widescreen(&self) -> bool {
+        self.script_state.widescreen
     }
 
     /// The things the script marked as objectives (action 42), in slot order.
@@ -1826,6 +1848,15 @@ impl World {
                     }
                 }
             }
+            // Set Widescreen Mode: `FUN_004be6b0` case 0x26 (`0x4be9fd`).
+            // The case acts only for the current player (the vtable +0x264
+            // getter matches), posts the front end message 0x74 with a one, a
+            // zero, a zero and the player id, then calls the screen object's
+            // vtable slot 0x38 when the first parameter is one and slot 0x34
+            // otherwise. The level intro (`0x4b5fbc`) sends the same message
+            // and calls slot 0x38 to start its fly-in, so the pair is the
+            // widescreen on/off switch. Every campaign record stores 0 or 1.
+            38 => self.script_state.widescreen = node.param_u8(0) == 1,
             // Alter Speed: `FUN_00491e30` case 0x21 calls
             // `FUN_00480ce0(params[0] != 0, 0)`, which stores the mode at
             // `Level + 0x3ba` and asks the renderer for the level's matching
@@ -2624,6 +2655,28 @@ mod tests {
         world.script_perform(node(14, ACTION, 42, 0, [3, 0, 26, 0, 0, 0, 0, 0]));
         assert!(world.script_state.objective_marks.is_empty());
         assert!(world.script_state.ignored.contains(&42));
+    }
+
+    #[test]
+    fn the_widescreen_action_switches_the_cinematic_view() {
+        let mut world = world();
+        assert!(!world.widescreen());
+        world.script_perform(node(1, ACTION, 38, 0, [1, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(world.widescreen());
+        assert!(
+            !world.script_state.ignored.contains(&38),
+            "the action is performed, not recorded as ignored"
+        );
+
+        // The flag survives a save and load.
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert!(loaded.widescreen());
+
+        // A first parameter other than one switches the view back off.
+        world.script_perform(node(2, ACTION, 38, 0, [0; 8]));
+        assert!(!world.widescreen());
+        world.script_perform(node(3, ACTION, 38, 0, [2, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(!world.widescreen(), "only one means on");
     }
 
     #[test]

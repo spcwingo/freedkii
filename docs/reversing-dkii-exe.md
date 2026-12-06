@@ -343,9 +343,18 @@ log `Unhandled Trigger Action`. Types 3, 10..13, 15, 19..21, 24, 26..31, 33..38,
 | 31 | Follow Camera Path | posts message 0x73 with the AP centre and `params[0]`, bit 31 set when `params[2]` is nonzero |
 | 34 | Set Music Level | calls the level vtable at `+0x264` with no parameter read |
 | 37 | Set Portal Status | sets or clears bit 0x400 at player `+0x76` |
-| 38 | Set Widescreen Mode | current-player check, then `FUN_00503000` |
+| 38 | Set Widescreen Mode | case 0x26 at `0x4be9fd`: current-player check, message 0x74 `[1,0,0,player]`, then the screen object's vtable slot 0x38 (on) or 0x34 (off) |
 | 42 | Make Objective | six slots; the first free gets the word at `Level+4` and type 0 |
 | 50 | Set Slaps Limit | applies `params[1]` to the slaps-limit setter |
+
+**38 Set Widescreen Mode.** Case 0x26 (`0x4be9fd`) is the switch for the view
+the level intro uses. After the current-player check it builds a message with
+id 0x74 and the words one, zero, zero and the player id, hands it to
+`FUN_00503000`, then reads the screen object at `[[Level+4]+0xc]` and calls its
+vtable slot 0x38 when `params[0]` is one, slot 0x34 otherwise. The intro path at
+`0x4b5fbc` sends the same message and calls slot 0x38 before its fly-in, so
+0x38 starts that view and 0x34 ends it. All 34 records in the campaign store 0
+or 1 in the first parameter; the rest of the record is zero.
 
 The camera rows' operands are settled by the shipped trees, which spell them
 out consistently across the campaign:

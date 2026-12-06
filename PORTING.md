@@ -1188,11 +1188,11 @@ requests described above. 33 `Alter Speed` is the one with a simulation
 effect, so the core performs it: `FUN_00491e30` case 0x21 calls
 `FUN_00480ce0(params[0] != 0, 0)`, which stores the mode at `Level + 0x3ba`
 and asks the renderer for the level's rate at `+0x5b4`/`+0x5b8`, so a trigger
-can only ask for normal or fast. `ScriptState::speed` carries that request and the GUI applies it to its own speed button. The remaining kinds with no full simulation: 2 `Create Portal Gem` creates one `Objects.kwd` object at an authored tile for a
+can only ask for normal or fast. `ScriptState::speed` carries that request and the GUI applies it to its own speed button. 38 `Set Widescreen Mode` is a view request the core performs as well: `FUN_004be6b0` case 0x26 (`0x4be9fd`) acts for the current player, posts the front end message 0x74 with a one, a zero, a zero and the player id, then calls the screen object's (`[[Level+4]+0xc]`) vtable slot 0x38 when `params[0]` is one and slot 0x34 otherwise. The level intro at `0x4b5fbc` sends the same message and calls slot 0x38 to start its fly-in, so the pair switches that view on and off; all 34 campaign records store 0 or 1. `ScriptState::widescreen` carries the flag through saves, and the GUI hides its interface and gives the realm the whole window while it is on — the port's rendering, since what the screen object draws with the flag lives in the renderer and is not recovered. The remaining kinds with no full simulation: 2 `Create Portal Gem` creates one `Objects.kwd` object at an authored tile for a
 player — the record is `[object type][player][0][0][x u16][y u16]` and the
 original creates the thing through `FUN_004ae5f0` — and all five shipped
 records place Portal Gem 28 for the Good Player, so the core would need
-object entities to stage them; 38 `Set Widescreen Mode` posts `FUN_00503000` message 0x74; 42 `Make
+object entities to stage them; 42 `Make
 Objective` keeps six slots — a thing's own tree stores that thing's id and
 `params[0]` in the first free slot, and a zero first parameter clears the slot
 holding that thing (`FUN_00491e30` case 0x2a), which the port performs and
@@ -1628,8 +1628,9 @@ pair is the schema and the upper pairs are the extra cases.
 The middle action layer is what gives the table its remaining entries: 10
 `Win Game` (`FUN_004b5020(2)`), 11 `Lose Game` (`FUN_004b5020(3)`), 24
 `Play Speech` (`FUN_004ba8e0(0x14, player, params[0], 0, params[1] == 0)`), 25,
-26 `Zoom To Action Point`, 37 `Set Portal Status`, 38 `Set Widescreen Mode`,
-42 `Make Objective` and 50 `Set Slaps Limit`. The base performer it wraps covers
+26 `Zoom To Action Point`, 37 `Set Portal Status`, 38 `Set Widescreen Mode`
+(performed, described above), 42 `Make Objective` and 50 `Set Slaps Limit`.
+The base performer it wraps covers
 22 `Alter Terrain Type` and the rest of the visible-state actions, and logs
 `Unhandled Trigger Action` for everything no layer claims. The top layer
 `FUN_00491e30` adds ten: 15 `Set Objective`, 20 `Attach Portal Gem`, 21 `Force
