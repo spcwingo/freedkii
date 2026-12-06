@@ -344,7 +344,7 @@ log `Unhandled Trigger Action`. Types 3, 10..13, 15, 19..21, 24, 26..31, 33..38,
 | 34 | Set Music Level | calls the level vtable at `+0x264` with no parameter read |
 | 37 | Set Portal Status | sets or clears bit 0x400 at player `+0x76` |
 | 38 | Set Widescreen Mode | case 0x26 at `0x4be9fd`: current-player check, message 0x74 `[1,0,0,player]`, then the screen object's vtable slot 0x38 (on) or 0x34 (off) |
-| 42 | Make Objective | six slots; the first free gets the word at `Level+4` and type 0 |
+| 42 | Make Objective | six slots; the first free gets the word at the player's `+4` (its id) and type 0, the player's dungeon heart |
 | 50 | Set Slaps Limit | case 0x32 at `0x4beace` pushes `[record+4]` through vtable `+0x36c`; setter `0x4fe2d0` stores at `Level+0x6338`, initialised to `0xffffffff` at `0x4fed58`; HUD reads it at `0x425a64`/`0x426142` as `max - Level+0xec2` |
 
 **38 Set Widescreen Mode.** Case 0x26 (`0x4be9fd`) is the switch for the view
@@ -421,7 +421,7 @@ level/global walk calls. `FUN_00491e30`, the top layer, has ten cases on top of
 | 33 | Alter Speed | `FUN_00480ce0(params[0] != 0, 0)` |
 | 35 | Remove From Map | clears 0x20 and sets 0x40 at `Level+0x3e5` and calls vtable slot 0x20, or `FUN_00458ec0()` |
 | 36 | Set Fight Flag | `FUN_00486040(params[0] == 1)` |
-| 42 | Make Objective | six slots; add the subject's id (`thing+0x4`) and `params[0]` to the first free slot; `params[0]` zero clears the slot holding the subject's id |
+| 42 | Make Objective | six slots; add the subject's id (`thing+0x4`) and `params[0]` to the first free slot; `params[0]` zero clears the slot holding the subject's id; an action point is a thing, so its chain marks the point |
 | 43 | Zoom To | `FUN_00503000` message 4 carrying the tile from `thing+0x1a`/`+0x1e` (12.12, shifted) and the id at `thing+0x4` |
 
 Four of the ten act on the thing whose tree fired: 29 makes that creature

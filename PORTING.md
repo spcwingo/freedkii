@@ -1196,9 +1196,13 @@ object entities to stage them; 42 `Make
 Objective` keeps six slots — a thing's own tree stores that thing's id and
 `params[0]` in the first free slot, and a zero first parameter clears the slot
 holding that thing (`FUN_00491e30` case 0x2a), which the port performs and
-draws a gold marker for, while the level's own walk fills a slot with the
-level's player id at `+4` and a zero type (`FUN_004be6b0` case 0x2a) and stays
-recorded because the target that type picks is not recovered; and 50 `Set
+draws a gold marker for. An action point is a thing, so its own chain marks
+the point itself; the player walk fills the first free slot with the player's
+own id word at `+4` and a zero type (`FUN_004be6b0` case 0x2a), ignoring the
+record, the human Keeper's dungeon heart, which the port marks too. The retail
+table stores runtime thing ids; the port keys each mark by the thing or point
+it stands for, keeps one mark per subject, and saves the type byte beside it;
+and 50 `Set
 Slaps Limit` is performed: `FUN_004be6b0` case 0x32 (`0x4beace`) pushes the
 record's dword at `+4` (`params[1..5]`) through the level's vtable slot
 `+0x36c`, whose setter (`0x4fe2d0`) stores it at `Level+0x6338`; the getter
@@ -1650,8 +1654,9 @@ gives it the realm's Portal Gem, possesses it, marks it as an objective (or
 clears that mark), or looks at it, and 30 raises the health flower over the
 Keeper's creatures for its authored seconds. The six-slot objective table is
 `ScriptState::objective_marks`, saved with the game and drawn as a gold marker
-over the thing; the level's own walk fills a slot with the level word at `+4`,
-which the port cannot resolve, so those records stay recorded.
+over the thing, the action point or the Keeper's heart; the player walk's own
+form fills a slot with the player's id at `+4` and type zero, which the port
+marks over the human Keeper's dungeon heart.
 No action kind the campaign performs is unhandled by all three.
 
 Action 15 (`Set Objective`) is used 554 times in the campaign and is handled

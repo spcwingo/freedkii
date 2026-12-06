@@ -7024,6 +7024,7 @@ impl World {
             match carrier {
                 script::Subject::Creature(id) => mix(*id as u64 + 1),
                 script::Subject::Hero(id) => mix(*id as u64 + 0x1_0000_0000),
+                script::Subject::ActionPoint(_) | script::Subject::Player(_) => {}
             }
         }
         mix(self.boss_slain as u64);
@@ -7144,7 +7145,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 41\n");
+        out.push_str("freedkii-save 42\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -7207,6 +7208,8 @@ impl World {
             match subject {
                 script::Subject::Creature(id) => out.push_str(&format!(" c:{id}:{kind}")),
                 script::Subject::Hero(id) => out.push_str(&format!(" h:{id}:{kind}")),
+                script::Subject::ActionPoint(id) => out.push_str(&format!(" a:{id}:{kind}")),
+                script::Subject::Player(id) => out.push_str(&format!(" p:{id}:{kind}")),
             }
         }
         out.push('\n');
@@ -7442,6 +7445,7 @@ impl World {
             match carrier {
                 script::Subject::Creature(id) => out.push_str(&format!(" c:{id}")),
                 script::Subject::Hero(id) => out.push_str(&format!(" h:{id}")),
+                script::Subject::ActionPoint(_) | script::Subject::Player(_) => {}
             }
         }
         out.push('\n');
@@ -7546,6 +7550,7 @@ impl World {
                 | "freedkii-save 39"
                 | "freedkii-save 40"
                 | "freedkii-save 41"
+                | "freedkii-save 42"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -7793,6 +7798,18 @@ impl World {
                             "c" => script_objective_marks
                                 .push((script::Subject::Creature(id), kind)),
                             "h" => script_objective_marks.push((script::Subject::Hero(id), kind)),
+                            "a" => {
+                                if let Ok(id) = u8::try_from(id) {
+                                    script_objective_marks
+                                        .push((script::Subject::ActionPoint(id), kind));
+                                }
+                            }
+                            "p" => {
+                                if let Ok(id) = u8::try_from(id) {
+                                    script_objective_marks
+                                        .push((script::Subject::Player(id), kind));
+                                }
+                            }
                             _ => {}
                         }
                     }
@@ -9680,7 +9697,7 @@ mod tests {
                 legacy.push('\n');
             }
         }
-        let legacy = legacy.replacen("freedkii-save 41", "freedkii-save 28", 1);
+        let legacy = legacy.replacen("freedkii-save 42", "freedkii-save 28", 1);
         let loaded = World::load_text(&legacy).unwrap();
         assert_eq!(loaded.curves.health_percent(2), 125);
         assert_eq!(loaded.curves.research_percent(10), 100, "old saves default");
@@ -10656,7 +10673,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 41", "freedkii-save 17", 1);
+            .replacen("freedkii-save 42", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();

@@ -3933,8 +3933,33 @@ impl Game {
                         }
                     }
                     draw_heart(canvas, cx, cy, self.world.tick, half_w);
+                    if self
+                        .world
+                        .objective_kind(Subject::Player(self.world.keeper_id()))
+                        .is_some()
+                    {
+                        draw_objective_marker(
+                            canvas,
+                            cx,
+                            cy - 24 * half_w / 15,
+                            self.world.tick,
+                        );
+                    }
                 }
             }
+        }
+
+        // An action point is a thing too, so its own chain's Make Objective
+        // raises the same marker over the point's centre.
+        for (subject, _) in self.world.objective_marks() {
+            let Subject::ActionPoint(id) = subject else {
+                continue;
+            };
+            let Some((start, end)) = self.world.script_action_point(*id) else {
+                continue;
+            };
+            let (cx, cy) = self.tile_centre((start.0 + end.0) / 2, (start.1 + end.1) / 2);
+            draw_objective_marker(canvas, cx, cy - 22 * half_w / 15, self.world.tick);
         }
 
         // Warm light from the heart and torches.
@@ -6331,6 +6356,39 @@ mod tests {
         assert!(
             changed > 20,
             "the objective marker changed only {changed} pixels"
+        );
+    }
+
+    /// An action point is a thing, so its own chain can mark the point, and
+    /// the frame raises the same arrow over the point's centre.
+    #[test]
+    fn the_scripted_objective_marker_is_drawn_over_a_marked_action_point() {
+        if find_wad("Meshes.WAD").is_none() {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        }
+        let mut game = game();
+        assert!(game.key("h"), "a key dismisses the briefing");
+        game.update(0.5);
+        let before = game.draw();
+        let at = game.world.heart_at;
+        let mut script = freedkii_core::script::Script::new();
+        script.action_points.insert(4, (at, at));
+        game.world.install_script(script);
+        game.world
+            .script_state
+            .objective_marks
+            .push((Subject::ActionPoint(4), 3));
+        let after = game.draw();
+        let changed = before
+            .pixels
+            .iter()
+            .zip(after.pixels.iter())
+            .filter(|(left, right)| left != right)
+            .count();
+        assert!(
+            changed > 20,
+            "the action point marker changed only {changed} pixels"
         );
     }
 

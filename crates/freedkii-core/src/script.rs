@@ -47,7 +47,9 @@
 //! `Remove From Map` takes the creature or hero whose tree fired out of the
 //! realm, 20 `Attach Portal Gem` hands that thing the realm's Gem, 21 `Force
 //! First Person` possesses a creature, 42 `Make Objective` marks it in one of
-//! the level's six objective slots, and 43 `Zoom To` looks at it. The top
+//! the level's six objective slots, and 43 `Zoom To` looks at it. An action
+//! point is a thing as well, so its own chain marks the point; the player
+//! walk's Make Objective marks the player's dungeon heart. The top
 //! condition layer reads the thing only for 36 `Creature
 //! Health`, 37 `Creature Gold Held` and 49 `Creature Experience Level`;
 //! every other kind is handed the level, so only those three are answered
@@ -141,6 +143,18 @@ pub enum Subject {
     Creature(u32),
     /// A hero, by its [`crate::Hero::id`].
     Hero(u32),
+    /// An action point, by the authored `Things.kld` id its chain runs for.
+    ///
+    /// An action point is a thing, so its own chain's `Make Objective` marks
+    /// the point itself. The retail slot stores the point thing's runtime id;
+    /// the port keys the mark by the authored id its walk already carries.
+    ActionPoint(u8),
+    /// A player, by `Players.kld` id.
+    ///
+    /// The player walk `FUN_004be6b0` stores the word at the player's own
+    /// `+4`, its id, with type zero, ignoring the record: the objective is
+    /// that player's dungeon heart.
+    Player(u8),
 }
 
 /// A hero party member stored in `Things.kld` and spawned by a trigger.
@@ -472,11 +486,12 @@ pub struct ScriptState {
     /// `FUN_00491e30` case 0x2a (`0x4921a7`) keeps six slots in the level. A
     /// trigger with a thing as its subject finds the first free slot and
     /// stores the thing's id and `params[0]`; a record whose first parameter
-    /// is zero finds the slot holding its own thing's id and clears it. The
-    /// level's own walk (`FUN_004be6b0` case 0x2a) fills a slot with the
-    /// level word at `+4` and a zero type instead, which the port cannot
-    /// resolve, so those records stay ignored. The GUI draws a marker over
-    /// each marked thing.
+    /// is zero finds the slot holding its own thing's id and clears it. An
+    /// action point is a thing, so its own chain marks the point. The player
+    /// walk (`FUN_004be6b0` case 0x2a) fills the first free slot with the
+    /// player's own id word at `+4` and type zero, ignoring the record: the
+    /// human Keeper's dungeon heart. The GUI draws a marker over the marked
+    /// thing, point or heart.
     pub objective_marks: Vec<(Subject, u8)>,
     /// Actions the interpreter saw but does not model.
     pub ignored: Vec<u8>,
@@ -685,6 +700,13 @@ impl World {
             .map(|(_, kind)| *kind)
     }
 
+    /// The tiles of an authored action point, when the level carries one.
+    pub fn script_action_point(&self, id: u8) -> Option<((i32, i32), (i32, i32))> {
+        self.script
+            .as_ref()
+            .and_then(|script| script.action_point(id))
+    }
+
     /// The level time in whole seconds, the clock the trigger timers keep.
     fn level_seconds(&self) -> u32 {
         (self.tick / TICKS_PER_SECOND as u64) as u32
@@ -709,24 +731,35 @@ impl World {
             }
         }
 
-        let mut actions: Vec<(ScriptNode, Option<Subject>)> = Vec::new();
+        let mut actions: Vec<(ScriptNode, Option<Subject>, Option<u8>)> = Vec::new();
         let mut fired: Vec<u16> = Vec::new();
         if let Some(script) = &self.script {
             let roots = script.roots.clone();
             for root in roots {
-                self.walk_chain(root, None, None, &mut actions, &mut fired);
+                self.walk_chain(root, None, None, None, &mut actions, &mut fired);
             }
             // Each action point runs its own chain with itself as the
-            // subject: the point's tiles are what its conditions count.
-            let points: Vec<(u16, ((i32, i32), (i32, i32)))> = script
+            // subject: the point's tiles are what its conditions count, and
+            // its id names the thing an action there marks.
+            let points: Vec<(u8, u16, ((i32, i32), (i32, i32)))> = script
                 .action_point_triggers
                 .iter()
                 .filter_map(|(id, trigger)| {
-                    script.action_points.get(id).map(|rect| (*trigger, *rect))
+                    script
+                        .action_points
+                        .get(id)
+                        .map(|rect| (*id, *trigger, *rect))
                 })
                 .collect();
-            for (trigger, rect) in points {
-                self.walk_chain(trigger, Some(rect), None, &mut actions, &mut fired);
+            for (id, trigger, rect) in points {
+                self.walk_chain(
+                    trigger,
+                    Some(rect),
+                    Some(id),
+                    None,
+                    &mut actions,
+                    &mut fired,
+                );
             }
             // Every creature with a tree of its own walks it with itself as
             // the subject, the way the original's creature update does.
@@ -739,6 +772,7 @@ impl World {
             for (id, trigger) in own {
                 self.walk_chain(
                     trigger,
+                    None,
                     None,
                     Some(Subject::Creature(id)),
                     &mut actions,
@@ -763,6 +797,7 @@ impl World {
                 self.walk_chain(
                     trigger,
                     None,
+                    None,
                     Some(Subject::Hero(id)),
                     &mut actions,
                     &mut fired,
@@ -774,22 +809,23 @@ impl World {
             let count = self.script_state.fired.entry(id).or_insert(0);
             *count = count.saturating_add(1);
         }
-        for (node, subject) in actions {
-            self.script_perform_for(node, subject);
+        for (node, subject, ap) in actions {
+            self.script_perform_for(node, subject, ap);
         }
         self.prune_objective_marks();
     }
 
     /// Walk one chain from `start`, collecting the actions whose conditions
     /// hold. `ap` is the action point the chain belongs to, when it is the
-    /// point's own walk, and `subject` is the creature or hero whose tree it
-    /// is, when it is a placed thing's own walk.
+    /// point's own walk, `ap_id` its authored id, and `subject` the creature
+    /// or hero whose tree it is, when it is a placed thing's own walk.
     fn walk_chain(
         &self,
         start: u16,
         ap: Option<((i32, i32), (i32, i32))>,
+        ap_id: Option<u8>,
         subject: Option<Subject>,
-        actions: &mut Vec<(ScriptNode, Option<Subject>)>,
+        actions: &mut Vec<(ScriptNode, Option<Subject>, Option<u8>)>,
         fired: &mut Vec<u16>,
     ) {
         let Some(script) = &self.script else {
@@ -802,7 +838,7 @@ impl World {
             let Some(node) = script.get(id) else { break };
             if node.is_action() {
                 if self.script_may_fire(node) {
-                    actions.push((*node, subject));
+                    actions.push((*node, subject, ap_id));
                     fired.push(node.id);
                 }
                 id = node.next;
@@ -811,7 +847,7 @@ impl World {
             if self.script_may_fire(node) && self.script_holds_at(node, ap, subject) {
                 fired.push(node.id);
                 if node.child != 0 {
-                    self.script_children(node.child, 0, ap, subject, actions, fired);
+                    self.script_children(node.child, 0, ap, ap_id, subject, actions, fired);
                 }
             }
             id = node.next;
@@ -827,8 +863,9 @@ impl World {
         start: u16,
         depth: usize,
         ap: Option<((i32, i32), (i32, i32))>,
+        ap_id: Option<u8>,
         subject: Option<Subject>,
-        actions: &mut Vec<(ScriptNode, Option<Subject>)>,
+        actions: &mut Vec<(ScriptNode, Option<Subject>, Option<u8>)>,
         fired: &mut Vec<u16>,
     ) {
         if depth > 32 {
@@ -845,14 +882,22 @@ impl World {
                 break;
             };
             if node.is_action() {
-                actions.push((*node, subject));
+                actions.push((*node, subject, ap_id));
             } else if node.is_condition()
                 && self.script_may_fire(node)
                 && self.script_holds_at(node, ap, subject)
             {
                 fired.push(node.id);
                 if node.child != 0 {
-                    self.script_children(node.child, depth + 1, ap, subject, actions, fired);
+                    self.script_children(
+                        node.child,
+                        depth + 1,
+                        ap,
+                        ap_id,
+                        subject,
+                        actions,
+                        fired,
+                    );
                 }
             }
             id = node.next;
@@ -1456,12 +1501,19 @@ impl World {
     /// Perform an action node in a walk with no subject.
     #[cfg(test)]
     fn script_perform(&mut self, node: ScriptNode) {
-        self.script_perform_for(node, None);
+        self.script_perform_for(node, None, None);
     }
 
     /// Perform an action node. `subject` is the creature or hero whose own
-    /// tree fired it, when that is where it came from.
-    fn script_perform_for(&mut self, node: ScriptNode, subject: Option<Subject>) {
+    /// tree fired it, when that is where it came from, and `ap` the authored
+    /// id of the action point whose chain fired it, when it is the point's
+    /// own walk.
+    fn script_perform_for(
+        &mut self,
+        node: ScriptNode,
+        subject: Option<Subject>,
+        ap: Option<u8>,
+    ) {
         match node.kind {
             1 => {
                 // Create creature: `[creature][player][level][flags][x u16]
@@ -1993,6 +2045,7 @@ impl World {
                             self.log(format!("A {} leaves the map.", hero.kind.name()));
                         }
                     }
+                    Subject::ActionPoint(_) | Subject::Player(_) => {}
                 }
             }
             // Attach Portal Gem: `FUN_00491e30` case 0x14 (`0x491f22`). The
@@ -2020,6 +2073,7 @@ impl World {
                         .iter()
                         .find(|hero| hero.id == id)
                         .map(|hero| hero.kind.name()),
+                    Subject::ActionPoint(_) | Subject::Player(_) => None,
                 };
                 let Some(name) = name else { return };
                 if self.gem_carriers.insert(subject) {
@@ -2071,40 +2125,35 @@ impl World {
                         .iter()
                         .find(|hero| hero.id == id)
                         .map(|hero| hero.at),
+                    Subject::ActionPoint(_) | Subject::Player(_) => None,
                 };
                 if let Some(at) = at {
                     self.script_state.camera_target = Some(at);
                 }
             }
-            // Make Objective: `FUN_00491e30` case 0x2a (`0x4921a7`). The
-            // case keeps six slots. With a nonzero `params[0]` it scans for
-            // the first slot whose word is zero and stores the subject's thing
-            // id (`thing+0x4`) and that byte. With `params[0]` zero it scans
-            // for the slot holding the subject's own id and clears it, then
-            // drops the objective bit from the thing. Only a thing's own tree
-            // reaches this case; the level's walk (`FUN_004be6b0`) fills a
-            // slot with the level word at `+4` instead, which is not the
-            // authored value this port can resolve, so those records stay
-            // ignored.
+            // Make Objective: two performers keep the same six slots.
+            // `FUN_00491e30` case 0x2a (`0x4921a7`) stores the subject thing's
+            // id (`thing+0x4`) with `params[0]`, the marker type, and clears
+            // the slot holding the subject when that byte is zero. An action
+            // point is a thing, so its own chain marks the point itself. The
+            // player walk `FUN_004be6b0` case 0x2a (`0x4bea8d`) fills the
+            // first free slot with the word at the player's own `+4`, its id,
+            // and type zero, ignoring the record; every level-chain record
+            // therefore points at the human Keeper's dungeon heart. The
+            // retail table stores the runtime thing id; the port keys the
+            // mark by the thing it stands for and keeps the type byte beside
+            // it. A repeating trigger would add the same player slot again
+            // every time it fires, so the port keeps one mark per subject.
             42 => {
-                let Some(subject) = subject else {
-                    self.note_ignored(42);
+                let (subject, add_only) = match (subject, ap) {
+                    (Some(subject), _) => (subject, false),
+                    (None, Some(id)) => (Subject::ActionPoint(id), false),
+                    (None, None) => (Subject::Player(self.keeper_id()), true),
+                };
+                let Some(name) = self.objective_subject_name(subject) else {
                     return;
                 };
-                let name = match subject {
-                    Subject::Creature(id) => self
-                        .creatures
-                        .iter()
-                        .find(|creature| creature.id == id)
-                        .map(|creature| creature.kind.name()),
-                    Subject::Hero(id) => self
-                        .heroes
-                        .iter()
-                        .find(|hero| hero.id == id)
-                        .map(|hero| hero.kind.name()),
-                };
-                let Some(name) = name else { return };
-                if node.param_u8(0) == 0 {
+                if !add_only && node.param_u8(0) == 0 {
                     if let Some(index) = self
                         .script_state
                         .objective_marks
@@ -2114,14 +2163,43 @@ impl World {
                         self.script_state.objective_marks.remove(index);
                         self.log(format!("A {name} is no longer an objective."));
                     }
-                } else if self.script_state.objective_marks.len() < 6 {
-                    self.script_state
-                        .objective_marks
-                        .push((subject, node.param_u8(0)));
+                } else if !self
+                    .script_state
+                    .objective_marks
+                    .iter()
+                    .any(|(marked, _)| *marked == subject)
+                    && self.script_state.objective_marks.len() < 6
+                {
+                    let kind = if add_only { 0 } else { node.param_u8(0) };
+                    self.script_state.objective_marks.push((subject, kind));
                     self.log(format!("A {name} is marked as an objective."));
                 }
             }
             other => self.note_ignored(other),
+        }
+    }
+
+    /// The noun a Make Objective log line calls one marked subject.
+    fn objective_subject_name(&self, subject: Subject) -> Option<&'static str> {
+        match subject {
+            Subject::Creature(id) => self
+                .creatures
+                .iter()
+                .find(|creature| creature.id == id)
+                .map(|creature| creature.kind.name()),
+            Subject::Hero(id) => self
+                .heroes
+                .iter()
+                .find(|hero| hero.id == id)
+                .map(|hero| hero.kind.name()),
+            Subject::ActionPoint(id) => self
+                .script
+                .as_ref()
+                .and_then(|script| script.action_point(id))
+                .map(|_| "action point"),
+            Subject::Player(id) => (id == self.keeper_id()
+                || self.rivals.iter().any(|rival| rival.id == id))
+            .then_some("dungeon heart"),
         }
     }
 
@@ -2130,11 +2208,20 @@ impl World {
     fn prune_objective_marks(&mut self) {
         let creatures = &self.creatures;
         let heroes = &self.heroes;
+        let rivals = &self.rivals;
+        let keeper = self.keeper_id();
+        let script = self.script.as_ref();
         self.script_state
             .objective_marks
             .retain(|(subject, _)| match subject {
                 Subject::Creature(id) => creatures.iter().any(|creature| creature.id == *id),
                 Subject::Hero(id) => heroes.iter().any(|hero| hero.id == *id),
+                Subject::ActionPoint(id) => script
+                    .and_then(|script| script.action_point(*id))
+                    .is_some(),
+                Subject::Player(id) => {
+                    *id == keeper || rivals.iter().any(|rival| rival.id == *id)
+                }
             });
     }
 
@@ -2666,25 +2753,72 @@ mod tests {
         world.script_perform_for(
             node(12, ACTION, 42, 0, [0; 8]),
             Some(Subject::Creature(marked)),
+            None,
         );
         assert!(world.objective_marks().is_empty());
 
-        // Six slots: later marks are dropped once the table is full.
-        for id in 0..7u32 {
-            let subject = if id % 2 == 0 { marked } else { other };
+        // Six slots: later marks are dropped once the table is full. A
+        // repeating trigger that names the same thing again keeps its single
+        // mark instead of filling the table with copies of it.
+        world.script_state.objective_marks.clear();
+        for _ in 0..3 {
             world.script_perform_for(
                 node(13, ACTION, 42, 0, [1, 0, 0, 0, 0, 0, 0, 0]),
-                Some(Subject::Creature(subject)),
+                Some(Subject::Creature(marked)),
+                None,
+            );
+        }
+        assert_eq!(world.objective_marks().len(), 1);
+        let mut six = Vec::new();
+        for i in 0..7i32 {
+            six.push(world.spawn_creature_at(CreatureKind::Goblin, (8 + i, 6), 1));
+        }
+        for id in &six {
+            world.script_perform_for(
+                node(13, ACTION, 42, 0, [1, 0, 0, 0, 0, 0, 0, 0]),
+                Some(Subject::Creature(*id)),
+                None,
             );
         }
         assert_eq!(world.objective_marks().len(), 6);
+        assert_eq!(
+            world.objective_kind(Subject::Creature(six[6])),
+            None,
+            "the seventh subject finds the table full"
+        );
 
-        // The level's walk has no subject, and the port does not know the
-        // level word `FUN_004be6b0` stores there, so it stays recorded.
+        // The player walk ignores the record and stores the player's own id
+        // with type zero: the human Keeper's dungeon heart.
         world.script_state.objective_marks.clear();
         world.script_perform(node(14, ACTION, 42, 0, [3, 0, 26, 0, 0, 0, 0, 0]));
-        assert!(world.script_state.objective_marks.is_empty());
-        assert!(world.script_state.ignored.contains(&42));
+        assert_eq!(world.objective_marks(), &[(Subject::Player(3), 0)]);
+        assert!(
+            !world.script_state.ignored.contains(&42),
+            "the player form is performed too"
+        );
+    }
+
+    /// An action point is a thing, so its own chain's Make Objective marks
+    /// the point itself and a zero parameter clears that mark again.
+    #[test]
+    fn an_action_point_marks_itself_as_an_objective() {
+        let mut world = world();
+        let mut script = Script::new();
+        script.action_points.insert(7, ((2, 2), (4, 4)));
+        world.install_script(script);
+        world.script_perform_for(
+            node(1, ACTION, 42, 0, [3, 0, 0, 0, 0, 0, 0, 0]),
+            None,
+            Some(7),
+        );
+        assert_eq!(world.objective_marks(), &[(Subject::ActionPoint(7), 3)]);
+        assert_eq!(world.script_action_point(7), Some(((2, 2), (4, 4))));
+
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.objective_marks(), world.objective_marks());
+
+        world.script_perform_for(node(2, ACTION, 42, 0, [0; 8]), None, Some(7));
+        assert!(world.objective_marks().is_empty());
     }
 
     #[test]
