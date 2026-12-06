@@ -766,6 +766,10 @@ struct UiArt {
     torch: Option<PropArt>,
     /// `Gold Pile.kmf`, the heap a dropped or mined pile is drawn as.
     gold_pile: Option<PropArt>,
+    /// `DHeart Arches.kmf`, the stone arch the heart chamber is built around.
+    heart_arch: Option<StaticArt>,
+    /// `DHeartPlug.kmf`, the round disc the heart stands on.
+    heart_plug: Option<StaticArt>,
     /// Idle animations from `Meshes.WAD`, in [`CreatureKind::ALL`] order.
     meshes: Vec<Option<MeshArt>>,
     /// Idle animations from `Meshes.WAD`, in [`HeroKind::ALL`] order plus the
@@ -914,6 +918,12 @@ impl UiArt {
         let gold_pile = tile_art
             .as_ref()
             .and_then(|wad| PropArt::load(wad, "Gold Pile.kmf"));
+        let heart_arch = tile_art
+            .as_ref()
+            .and_then(|wad| StaticArt::load(wad, "DHeart Arches.kmf"));
+        let heart_plug = tile_art
+            .as_ref()
+            .and_then(|wad| StaticArt::load(wad, "DHeartPlug.kmf"));
         let frontend_bytes = find_wad("Frontend.WAD");
         let frontend = frontend_bytes
             .as_ref()
@@ -980,6 +990,8 @@ impl UiArt {
             trap_meshes,
             torch,
             gold_pile,
+            heart_arch,
+            heart_plug,
             meshes: meshes.0,
             hero_meshes: meshes.1,
             logo,
@@ -3752,6 +3764,30 @@ impl Game {
                 }
                 Actor::Heart => {
                     let (cx, cy) = self.tile_centre(self.world.heart_at.0, self.world.heart_at.1);
+                    // The chamber's own stone: the round plug the heart stands
+                    // on, then the arch behind it, then the beating heart.
+                    if let Some(art) = self.art.as_ref() {
+                        if let Some(plug) = art.heart_plug.as_ref() {
+                            draw_static(
+                                canvas,
+                                plug,
+                                cx,
+                                cy + half_h,
+                                [140, 116, 108, 255],
+                                half_w as f64 * 0.85,
+                            );
+                        }
+                        if let Some(arch) = art.heart_arch.as_ref() {
+                            draw_static(
+                                canvas,
+                                arch,
+                                cx,
+                                cy + half_h,
+                                [168, 138, 128, 255],
+                                half_w as f64 * 2.4,
+                            );
+                        }
+                    }
                     draw_heart(canvas, cx, cy, self.world.tick, half_w);
                 }
             }
@@ -6518,6 +6554,25 @@ mod mesh_tests {
         pile.draw_prop(&mut canvas, 120, 140, [214, 176, 64, 255], 24.0);
         let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
         assert!(covered > 20, "the pile only covered {covered} pixels");
+    }
+
+    /// The heart chamber's own arch and base disc parse and draw.
+    #[test]
+    fn retail_heart_chamber_models_load_and_draw() {
+        let Some(bytes) = find_wad("Meshes.WAD") else {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        };
+        let wad = freedkii_wad::Wad::parse(&bytes).unwrap();
+        let mut canvas = Canvas::new(240, 200);
+        for name in ["DHeart Arches.kmf", "DHeartPlug.kmf"] {
+            let art = StaticArt::load(&wad, name).unwrap_or_else(|| panic!("{name}"));
+            assert!(!art.triangles.is_empty(), "{name} has no triangles");
+            assert!(art.max[2] > art.min[2], "{name} has no height");
+            draw_static(&mut canvas, &art, 120, 150, [168, 138, 128, 255], 48.0);
+        }
+        let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
+        assert!(covered > 300, "the heart chamber only covered {covered} pixels");
     }
 
     /// The engine's own wall torch parses and projects to the canvas.
