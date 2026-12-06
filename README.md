@@ -253,8 +253,9 @@ Spells: `sightofevil`, `calltoarms`, `thunderbolt`, `heal`, `chicken`,
 `oneshotreaper`, `tremor`, `creategold`, `inferno`, `turncoat`, `summonhorny`.
 Traps: `spike`, `lightning`, `gas`, `fireburst`, `boulder`, `alarm`,
 `sentry`, `freeze`, `fear`, `trigger`, `guardpost`.
-Doors: `wooden`, `steel`, `magic`. Heroes break doors down rather than walk
-around them — if it is the only way in.
+Doors: `wooden`, `steel`, `braced`, `magic`, `secret`, `barricade`; each
+realm's own `Variables.kld` availability picks which it offers. Heroes break
+doors down rather than walk around them — if it is the only way in.
 
 ### The campaign
 
