@@ -2071,7 +2071,17 @@ table.
   end's own `2dFEcrop.txt` offsets and sizes. In the world, the portal is the
   shipped static `PORTAL0.kmf` arch (the higher `PORTALn` files are small
   fragments) and the hero gate tile is `3Tile_Hero_Gate0.kmf`, both projected
-  and flat-shaded like the creature meshes; rock, gold and gem tiles still
+  and flat-shaded like the creature meshes; a room tile every third tile also
+  carries that room's shipped furniture model (`Gold Chest2.kmf`,
+  `Training Dummy.kmf`, `WorkShop Anvil.kmf`, `Library Book2.kmf`,
+  `Guard_Post_Weapons.kmf`, `Temple_Hand.kmf`, `Torture_Pendulum.kmf`,
+  `TombStone1.kmf` and the rooms' own `*_Pillar.kmf` corner pillars), and every
+  trap is its own shipped model (`Trap_spikes(activated).kmf`,
+  `TRAP_LIGHTNING.kmf`, `TRAP_GAS.kmf`, `TRAP_FIREBURST.kmf`,
+  `TRAP_BOULDER(Rolling).kmf`, `Trap_Alarm.kmf`, `Trap_Sentry(Static).kmf`,
+  `Trap_Freeze.kmf`, `fear_trap(idle).kmf`, `Trap_Trigger(static).kmf`,
+  `guard_post.kmf`), drawn from the first frame when the model is animated;
+  rock, gold and gem tiles still
   sample `MapRock.png`/`Map-BG.PNG` with FreeDKII's own grain. Front-end text is set in the
   game's own `FONT_FRONTEND*.bf4` typefaces, decoded in
   `crates/freedkii-gui/src/font.rs` (4-bit coverage, with the format's RLE4 and

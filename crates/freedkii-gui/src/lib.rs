@@ -757,6 +757,11 @@ struct UiArt {
     /// tiles instead of flat shapes.
     portal: Option<StaticArt>,
     hero_gate: Option<StaticArt>,
+    /// The shipped furniture model for each [`RoomKind::ALL`] entry, in that
+    /// order. Bridges have none.
+    furniture: Vec<Option<StaticArt>>,
+    /// The shipped model for each [`TrapKind::ALL`] entry, in that order.
+    trap_meshes: Vec<Option<PropArt>>,
     /// Idle animations from `Meshes.WAD`, in [`CreatureKind::ALL`] order.
     meshes: Vec<Option<MeshArt>>,
     /// Idle animations from `Meshes.WAD`, in [`HeroKind::ALL`] order plus the
@@ -882,6 +887,23 @@ impl UiArt {
         let hero_gate = tile_art
             .as_ref()
             .and_then(|wad| StaticArt::load(wad, "3Tile_Hero_Gate0.kmf"));
+        let furniture = RoomKind::ALL
+            .iter()
+            .map(|room| {
+                let (name, _) = room_furniture(*room)?;
+                tile_art
+                    .as_ref()
+                    .and_then(|wad| StaticArt::load(wad, name))
+            })
+            .collect();
+        let trap_meshes = TrapKind::ALL
+            .iter()
+            .map(|kind| {
+                tile_art
+                    .as_ref()
+                    .and_then(|wad| PropArt::load(wad, trap_mesh_name(*kind)))
+            })
+            .collect();
         let frontend_bytes = find_wad("Frontend.WAD");
         let frontend = frontend_bytes
             .as_ref()
@@ -944,6 +966,8 @@ impl UiArt {
             ground,
             portal,
             hero_gate,
+            furniture,
+            trap_meshes,
             meshes: meshes.0,
             hero_meshes: meshes.1,
             logo,
@@ -979,6 +1003,18 @@ impl UiArt {
             .iter()
             .find(|(name, _)| name == key)
             .map(|(_, art)| art)
+    }
+
+    /// The shipped furniture model for a room, when its mesh loaded.
+    fn furniture(&self, room: RoomKind) -> Option<&StaticArt> {
+        let index = RoomKind::ALL.iter().position(|entry| *entry == room)?;
+        self.furniture.get(index)?.as_ref()
+    }
+
+    /// The shipped model for a trap, when it loaded.
+    fn trap_mesh(&self, kind: TrapKind) -> Option<&PropArt> {
+        let index = TrapKind::ALL.iter().position(|entry| *entry == kind)?;
+        self.trap_meshes.get(index)?.as_ref()
     }
 
     fn icon(&self, mode: Mode, index: usize) -> Option<&Art> {
@@ -1093,7 +1129,7 @@ struct StaticArt {
 
 impl StaticArt {
     fn load(wad: &freedkii_wad::Wad<'_>, name: &str) -> Option<StaticArt> {
-        let index = wad.find(name)?;
+        let index = wad.find(name).or_else(|| find_ci(wad, name))?;
         let raw = wad.data(index).ok()?;
         let data = freedkii_wad::kmf::decompress(raw).ok()?;
         let kmf = freedkii_wad::kmf::parse(&data).ok()?;
@@ -1137,6 +1173,37 @@ impl StaticArt {
             min,
             max,
         })
+    }
+}
+
+/// A shipped model drawn in the world: either a baked static mesh or the
+/// first frame of an animated one.
+#[derive(Clone, Debug)]
+enum PropArt {
+    Static(StaticArt),
+    Animated(MeshArt),
+}
+
+impl PropArt {
+    fn load(wad: &freedkii_wad::Wad<'_>, name: &str) -> Option<PropArt> {
+        if let Some(anim) = MeshArt::load(wad, name) {
+            return Some(PropArt::Animated(anim));
+        }
+        StaticArt::load(wad, name).map(PropArt::Static)
+    }
+
+    fn draw_prop(
+        &self,
+        canvas: &mut Canvas,
+        cx: i32,
+        cy: i32,
+        colour: [u8; 4],
+        height_px: f64,
+    ) {
+        match self {
+            PropArt::Static(art) => draw_static(canvas, art, cx, cy, colour, height_px),
+            PropArt::Animated(art) => draw_mesh(canvas, art, cx, cy, colour, height_px, 0.0),
+        }
     }
 }
 
@@ -1195,6 +1262,48 @@ fn draw_static(
     for (_, points, light) in faces {
         canvas.triangle(points, shade(colour, (light * 60.0) as i32 - 45));
     }
+}
+
+/// The shipped furniture model drawn on a room tile, with its height in tile
+/// units.
+///
+/// Every name is a `Meshes.WAD` entry: the rooms' own chests, dummies, anvils,
+/// books, weapon racks, hands, tombstones and corner pillars. Bridges lay flat,
+/// so they draw no prop.
+/// The shipped model drawn for a trap, by the name `Meshes.WAD` carries.
+fn trap_mesh_name(kind: TrapKind) -> &'static str {
+    match kind {
+        TrapKind::Spike => "Trap_spikes(activated).kmf",
+        TrapKind::Lightning => "TRAP_LIGHTNING.kmf",
+        TrapKind::Gas => "TRAP_GAS.kmf",
+        TrapKind::Fireburst => "TRAP_FIREBURST.kmf",
+        TrapKind::Boulder => "TRAP_BOULDER(Rolling).kmf",
+        TrapKind::Alarm => "Trap_Alarm.kmf",
+        TrapKind::Sentry => "Trap_Sentry(Static).kmf",
+        TrapKind::Freeze => "Trap_Freeze.kmf",
+        TrapKind::Fear => "fear_trap(idle).kmf",
+        TrapKind::Trigger => "Trap_Trigger(static).kmf",
+        TrapKind::GuardPost => "guard_post.kmf",
+    }
+}
+
+fn room_furniture(room: RoomKind) -> Option<(&'static str, f64)> {
+    Some(match room {
+        RoomKind::Treasury => ("Gold Chest2.kmf", 1.0),
+        RoomKind::Lair => ("Lair_Pillar.kmf", 2.6),
+        RoomKind::TrainingRoom => ("Training Dummy.kmf", 2.0),
+        RoomKind::Hatchery => ("Hatchery Coup.kmf", 1.4),
+        RoomKind::Library => ("Library Book2.kmf", 1.0),
+        RoomKind::GuardRoom => ("Guard_Post_Weapons.kmf", 1.8),
+        RoomKind::Workshop => ("WorkShop Anvil.kmf", 1.2),
+        RoomKind::Casino => ("Casino_Pillar.kmf", 2.6),
+        RoomKind::Temple => ("Temple_Hand.kmf", 1.8),
+        RoomKind::Prison => ("Prison_Pillar.kmf", 2.6),
+        RoomKind::CombatPit => ("Pit_Pillar.kmf", 2.6),
+        RoomKind::Graveyard => ("TombStone1.kmf", 1.5),
+        RoomKind::TortureChamber => ("Torture_Pendulum.kmf", 2.4),
+        RoomKind::WoodenBridge | RoomKind::StoneBridge => return None,
+    })
 }
 
 /// Idle animation for each [`HeroKind::ALL`] entry, plus the chicken last.
@@ -3453,7 +3562,16 @@ impl Game {
                 }
                 Actor::Trap(trap) => {
                     let (cx, cy) = self.tile_centre(trap.at.0, trap.at.1);
-                    draw_trap(canvas, trap, cx, cy, half_w);
+                    match self.art.as_ref().and_then(|art| art.trap_mesh(trap.kind)) {
+                        Some(mesh) => mesh.draw_prop(
+                            canvas,
+                            cx,
+                            cy + half_w / 3,
+                            trap_colour(trap.kind),
+                            half_w as f64 * 1.4,
+                        ),
+                        None => draw_trap(canvas, trap, cx, cy, half_w),
+                    }
                 }
                 Actor::Door(door) => {
                     let (cx, cy) = self.tile_centre(door.at.0, door.at.1);
@@ -4006,7 +4124,17 @@ impl Game {
                 shade(room_colour(room), 30),
             );
             if hash(x, y) % 3 == 0 {
-                draw_room_prop(canvas, room, cx, top, half_w);
+                match self.art.as_ref().and_then(|art| art.furniture(room)) {
+                    Some(mesh) => draw_static(
+                        canvas,
+                        mesh,
+                        cx,
+                        cy + half_h,
+                        shade(room_colour(room), 24),
+                        half_w as f64 * room_furniture(room).map_or(1.5, |(_, height)| height),
+                    ),
+                    None => draw_room_prop(canvas, room, cx, top, half_w),
+                }
             }
         }
     }
@@ -5391,9 +5519,8 @@ fn draw_heart(canvas: &mut Canvas, cx: i32, cy: i32, tick: u64, half_w: i32) {
     canvas.rect(cx - d(7), base - d(21), d(14), 4, [255, 136, 132, 255]);
 }
 
-fn draw_trap(canvas: &mut Canvas, trap: &Trap, cx: i32, cy: i32, half_w: i32) {
-    let s = (half_w as f64 / 15.0).max(1.0);
-    let colour = match trap.kind {
+fn trap_colour(kind: TrapKind) -> [u8; 4] {
+    match kind {
         TrapKind::Spike => [220, 220, 230, 255],
         TrapKind::Lightning => [148, 206, 255, 255],
         TrapKind::Gas => [136, 212, 114, 255],
@@ -5405,7 +5532,12 @@ fn draw_trap(canvas: &mut Canvas, trap: &Trap, cx: i32, cy: i32, half_w: i32) {
         TrapKind::Fear => [160, 126, 188, 255],
         TrapKind::Trigger => [212, 184, 120, 255],
         TrapKind::GuardPost => [186, 170, 138, 255],
-    };
+    }
+}
+
+fn draw_trap(canvas: &mut Canvas, trap: &Trap, cx: i32, cy: i32, half_w: i32) {
+    let s = (half_w as f64 / 15.0).max(1.0);
+    let colour = trap_colour(trap.kind);
     for i in -1..=1 {
         let x = cx + (i as f64 * 6.0 * s) as i32;
         canvas.line(x, cy + 2, x, cy - (6.0 * s) as i32, colour);
@@ -6274,6 +6406,63 @@ mod mesh_tests {
         }
         let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
         assert!(covered > 2_000, "meshes only covered {covered} pixels");
+    }
+
+    /// Every room's furniture is a shipped model that projects to the canvas.
+    #[test]
+    fn retail_room_furniture_loads_and_draws() {
+        let Some(bytes) = find_wad("Meshes.WAD") else {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        };
+        let wad = freedkii_wad::Wad::parse(&bytes).unwrap();
+        let mut canvas = Canvas::new(240, 200);
+        for room in RoomKind::ALL {
+            match room_furniture(room) {
+                Some((name, _)) => {
+                    let art = StaticArt::load(&wad, name)
+                        .unwrap_or_else(|| panic!("{name} ({room:?}) is not a static mesh"));
+                    assert!(!art.triangles.is_empty(), "{name} has no triangles");
+                    assert!(art.max[2] > art.min[2], "{name} has no height");
+                    draw_static(&mut canvas, &art, 120, 120, [160, 150, 130, 255], 60.0);
+                }
+                None => assert!(
+                    matches!(room, RoomKind::WoodenBridge | RoomKind::StoneBridge),
+                    "{room:?} has no furniture"
+                ),
+            }
+        }
+        let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
+        assert!(covered > 500, "furniture only covered {covered} pixels");
+    }
+
+    /// Every trap is drawn from the model `Meshes.WAD` ships for it.
+    #[test]
+    fn retail_trap_models_load_and_draw() {
+        let Some(bytes) = find_wad("Meshes.WAD") else {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        };
+        let wad = freedkii_wad::Wad::parse(&bytes).unwrap();
+        let mut canvas = Canvas::new(240, 200);
+        for kind in TrapKind::ALL {
+            let name = trap_mesh_name(kind);
+            let art = PropArt::load(&wad, name)
+                .unwrap_or_else(|| panic!("{name} ({kind:?}) does not parse"));
+            match &art {
+                PropArt::Static(art) => {
+                    assert!(!art.triangles.is_empty(), "{name} has no triangles");
+                    assert!(art.max[2] > art.min[2], "{name} has no height");
+                }
+                PropArt::Animated(art) => {
+                    assert!(art.anim.frames > 0, "{name} has no frames");
+                    assert!(art.max[2] > art.min[2], "{name} has no height");
+                }
+            }
+            art.draw_prop(&mut canvas, 120, 120, trap_colour(kind), 40.0);
+        }
+        let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
+        assert!(covered > 500, "trap models only covered {covered} pixels");
     }
 
     /// The front end draws with the typefaces the game itself ships.
