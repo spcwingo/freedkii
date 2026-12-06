@@ -1474,7 +1474,20 @@ shipped: each of the Keeper's creatures pays the `Creatures.kwd` word at
 `+0xF18` (250 in every row) once a second, scaled by mana row 10 and capped
 at variable 235's 500. The original clamps its heart, basic and creature
 terms together; the port's room income stands in for the first two and stays
-outside that cap, so only the creature payment is bounded by it. An imp that stands on
+outside that cap, so only the creature payment is bounded by it. What the
+executable calls the pool is player `+0xfe6`: the mana clock at `0x4b7380`
+adds it to basic mana `+0xfea` and one-shot gain `+0xff2`, caps the sum at
+variable 235's 500 and subtracts maintenance, which `0x4b7a60` sums from
+the imp and trap upkeep words `+0xfda`/`+0xfde`. Claiming a tile adds a signed word `+0x187` from the claimed
+thing's definition record (the table at `0x6cd1a0`, indexed by the tile's
+type byte `+0xa`) to the pool (`0x44e5d7`, `0x44e61f`), and `0x4b7db0` moves a
+creature type's `+0x5c` word between imp upkeep and the pool when an imp
+comes or goes; the room and vault payments above are the port's reading of
+that per-tile term, not a separate heart rate. Variables 166 and 167 are
+named "Dungeon Heart max mana increase" and "Dungeon Heart mana generation
+increase per second" and hold 32000 and 30, while the clock's gain cap is variable 235's 500 and
+the full bar is variable 222's 200000, so an "increase" value is not the
+pool itself and 30 is not established as a per-second heart rate. An imp that stands on
 an unowned vault claims it (owner written, tile unchanged), which is the
 only route the 53 authored unclaimed reservoirs have to a first Keeper;
 vaults already owned by a player cannot be taken this way.

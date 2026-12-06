@@ -5575,9 +5575,11 @@ impl World {
             // feeds it in hundreds rather than units.
             let vaults = self.claimed_mana_vaults();
             // Manual 7.8: a vault generates far more mana than a regular tile.
-            // The exe's per-vault rate is not recovered, so each claimed vault
-            // adds five hundred to the bar per income tick, again in hundreds
-            // rather than units.
+            // The exe adds a signed word `+0x187` from the claimed tile type's
+            // runtime definition record (`0x44e5d7`); that table is built at
+            // startup and not read from the shipped files, so the rate is not
+            // recovered and each claimed vault adds five hundred to the bar
+            // per income tick, again in hundreds rather than units.
             self.mana = (self.mana + 100 * (1 + treasuries) + 500 * vaults).min(self.mana_max);
         }
         if self.tick % 40 == 0 {
