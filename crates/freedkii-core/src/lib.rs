@@ -1155,6 +1155,34 @@ impl CreatureKind {
         }
     }
 
+    /// Chickens it takes to give this kind a square meal, from
+    /// `Creatures.kwd` `+0xF4E` and printed by the Prima guide as
+    /// `Chickens to Fill`.
+    ///
+    /// The byte is the hunger step the settings filler lands in `+0x66d`: one
+    /// hunger period adds it to the creature's `HungerNeed`, the hungry check
+    /// compares the counter with the same step, and `Make Hungry` adds one.
+    /// **Zero switches the check off**, so the Imp, the undead (Skeleton and
+    /// Vampire) and Horny never eat; their `health_per_chicken` is zero for
+    /// the same reason. The shipped values for the Keeper's kinds are Goblin,
+    /// Dark Elf and Salamander 1, Mistress, Warlock, Black Knight and Dark
+    /// Angel 2, Troll 3 and Bile Demon 5.
+    pub fn hunger_step(self) -> u8 {
+        match self {
+            CreatureKind::Imp
+            | CreatureKind::Skeleton
+            | CreatureKind::Vampire
+            | CreatureKind::Horny => 0,
+            CreatureKind::DarkElf | CreatureKind::Goblin | CreatureKind::Salamander => 1,
+            CreatureKind::Mistress
+            | CreatureKind::Warlock
+            | CreatureKind::BlackKnight
+            | CreatureKind::DarkAngel => 2,
+            CreatureKind::Troll => 3,
+            CreatureKind::BileDemon => 5,
+        }
+    }
+
     /// Health one chicken restores, in whole hit points.
     ///
     /// All four eating paths heal by definition `+0x694`, which the settings
@@ -6011,16 +6039,21 @@ impl World {
                 }
                 continue;
             }
-            if creature.kind != CreatureKind::Imp {
-                if tick % 12 == 0 {
-                    creature.hunger = (creature.hunger + 1).min(100);
-                }
-                if tick % 14 == 0 {
-                    creature.fatigue = (creature.fatigue + 1).min(100);
-                }
-                if creature.hunger >= 100 && tick % 30 == 0 && creature.hp > 1 {
-                    creature.take_damage(1);
-                }
+            // A kind whose shipped hunger step is zero never eats: the Imp,
+            // the undead and Horny. Fatigue is the port's own state and still
+            // reaches every non-Imp.
+            if creature.kind.hunger_step() > 0 && tick % 12 == 0 {
+                creature.hunger = (creature.hunger + 1).min(100);
+            }
+            if creature.kind != CreatureKind::Imp && tick % 14 == 0 {
+                creature.fatigue = (creature.fatigue + 1).min(100);
+            }
+            if creature.kind.hunger_step() > 0
+                && creature.hunger >= 100
+                && tick % 30 == 0
+                && creature.hp > 1
+            {
+                creature.take_damage(1);
             }
 
             let mut fighting = false;
@@ -6152,7 +6185,12 @@ impl World {
                 && creature.hunger > 0
                 && grid.get(creature.at.0, creature.at.1) == Some(Tile::Hatchery)
             {
-                creature.hunger = creature.hunger.saturating_sub(4);
+                // The shipped byte is the number of chickens a full meal
+                // takes, so one chicken sates a `step`th of the port's 0..100
+                // bar (rounded up): a one-chicken eater is full at once.
+                let step = creature.kind.hunger_step().max(1);
+                let bite = (100 + step - 1) / step;
+                creature.hunger = creature.hunger.saturating_sub(bite);
                 let max = creature.max_hp();
                 creature.hp = (creature.hp + creature.kind.health_per_chicken()).min(max);
                 if creature.hunger == 0 {
@@ -6173,7 +6211,7 @@ impl World {
                 continue;
             }
 
-            if creature.hunger >= HUNGER_LIMIT {
+            if creature.kind.hunger_step() > 0 && creature.hunger >= HUNGER_LIMIT {
                 if let Some(target) = grid.find_nearest(creature.at, Tile::Hatchery) {
                     creature.job = Job::Eat;
                     step_creature(creature, &mut grid, &mut doors, keeper, target);
@@ -9279,6 +9317,27 @@ mod tests {
         assert_eq!(CreatureKind::Horny.base_damage(), 70);
         assert_eq!(CreatureKind::BlackKnight.pay(), 750);
         assert_eq!(CreatureKind::Skeleton.pay(), 0);
+        assert_eq!(CreatureKind::BileDemon.hunger_step(), 5);
+        assert_eq!(CreatureKind::Goblin.hunger_step(), 1);
+        assert_eq!(CreatureKind::Skeleton.hunger_step(), 0);
+    }
+
+    #[test]
+    fn a_kind_with_no_hunger_step_never_gets_hungry() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.spawn_creature(CreatureKind::Skeleton, world.heart_at);
+        let index = world.creatures.len() - 1;
+        world.creatures[index].hunger = 0;
+        for _ in 0..600 {
+            world.step();
+        }
+        assert_eq!(
+            world.creatures[index].hunger, 0,
+            "a zero hunger step switches the hunger clock off"
+        );
+        assert_ne!(world.creatures[index].job, Job::Eat);
     }
 
     #[test]

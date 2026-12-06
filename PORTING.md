@@ -371,8 +371,12 @@ and the remembered source are missing. `+0xF0E` is **health per chicken**: the
 definition word `+0x694` that all four eating paths heal by, capped by the
 missing health, and the Prima guide's `Health/Chicken` column (Bile Demon 200,
 Knight 500, Troll 83, zero for the Imp, the Firefly, the undead, Horny and the
-Stone Knight). The port eats on its own 0..100 hunger scale, four points a bite, and heals
-by the row's tenths rounded to whole points (`CreatureKind::health_per_chicken`). `+0xF0A` is the **manufacturing rate**: filler `0x55f49e` stores it
+Stone Knight). The port keeps its own 0..100 hunger scale and clock, but now
+uses the shipped hunger step (`Creatures.kwd` `+0x0F4E`): a kind with step 0
+(the Imp, the undead and Horny) never hungers and never eats, and one chicken
+sates a `step`th of the bar rounded up, so a full bar takes `step` chickens. It
+heals by the health-per-chicken row rounded to whole points
+(`CreatureKind::health_per_chicken`). `+0xF0A` is the **manufacturing rate**: filler `0x55f49e` stores it
 in settings `+0x12fa` (flag `+0x128`), the definition copier divides it by the
 level cadence (`game+0x40`, 4) into `definition+0x6bd` alongside the research
 skill `+0xF08` -> `+0x6bb`, and the workshop tick `0x475e50` scales it by level
@@ -1921,10 +1925,11 @@ table.
    matches the Prima guide's `Chickens to Fill` column on all 31 named
    creatures),
    and row 10 scales the word `+0x6a2` into the mana its owner gains (`+0x6a2`
-   is `Creatures.kwd` `+0x0F18`, 250 in every shipped row). The port has no
-   per-creature hunger counter or mana generation and no entity for the
-   behaviour whose tick pays them, so it keeps its own hunger model and applies
-   neither. The port does not model per-level fear/threat growth: its
+   is `Creatures.kwd` `+0x0F18`, 250 in every shipped row). Row 10 is applied
+   (the per-creature mana payment above). The port has no per-creature
+   `HungerNeed` counter, so row 9's counter and level scaling remain its own
+   0..100 clock, but it uses the shipped byte for who eats and how many
+   chickens a full meal takes. The port does not model per-level fear/threat growth: its
    morale and fear are simulation state, not definition statistics, so those
    rows stay unapplied until the original's stat model is recovered.
 10. Which creature stat is which. The file's `stat` field is the grid row:

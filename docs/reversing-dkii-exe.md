@@ -1705,8 +1705,10 @@ creature wants food, and `Make Hungry` adds it. Row 10's field is identified
 too, and FreeDKII applies it: each of the Keeper's creatures pays the shipped
 250 scaled by row 10 once a second (`MANA_PER_CREATURE`), and the gross is
 capped at variable 235's 500 (`MANA_INCOME_CAP`). The port still has no
-per-creature hunger counter and no entity for the behaviour tick itself, so
-row 9 and the hunger model remain its own.
+per-creature `HungerNeed` counter and no entity for the behaviour tick
+itself, so the counter and row 9's level scaling remain its own 0..100 clock;
+the shipped byte does decide which kinds never eat and how many chickens a
+full meal takes (`CreatureKind::hunger_step`).
 
 The row number is the **attribute id** of the definition-attribute setter
 (`FUN_0048c7e0`, table at `0x48c9e4`): row 1 is `+0x692` (health), row 2

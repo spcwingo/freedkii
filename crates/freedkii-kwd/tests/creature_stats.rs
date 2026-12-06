@@ -86,6 +86,11 @@ fn keeper_creature_stats_match_the_core() {
             MANA_PER_CREATURE as i32,
             "{name} mana contribution"
         );
+        assert_eq!(
+            record[0x0F4E],
+            kind.hunger_step(),
+            "{name} hunger step"
+        );
         let skill = word(record, 0x0F08);
         let rate = if skill == 0 {
             0
