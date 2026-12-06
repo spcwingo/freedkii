@@ -41,7 +41,10 @@ hungry minions walk to a hatchery, tired ones sleep in a lair, and the rest
 train between waves. Hover a creature and press `V` to possess it, `B` to slap
 it back to work, or `Esc` to let go. `H` picks a creature up; click any open
 floor to drop it, and non-imps are briefly stunned by the fall as in the
-original. The top strip tracks Portal Gems and the panel shows the current
+original. The command bar's SAVE and LOAD buttons open a six-slot window over
+the paused dungeon (`freedkii-save1.txt` … `freedkii-save6.txt`), each slot
+showing the realm and tick its file records; `F5`/`F9` and `G`/`L` keep the
+separate quick slot. The top strip tracks Portal Gems and the panel shows the current
 objective. The simulation runs in real time at twelve ticks per second; `F`
 cycles 1x, 2x and 4x speed.
 
@@ -445,7 +448,7 @@ approximate.
 | `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature- and hero-owned trees, creature attacked/killed/captured/dropped events, Keeper spell casts, GUI palette presses, objectives, speeches, hero parties, creature orders, room availability, portals, terrain, time limits, win/lose, 29 `Make Hungry`, 35 `Remove From Map`, 20 `Attach Portal Gem`, 21 `Force First Person`, 18 `Set Alliance`, 30 `Show Health Flower`, 38 `Set Widescreen Mode`, 42 `Make Objective`, 43 `Zoom To`, 50 `Set Slaps Limit` |
 | `Data/Text` string tables | **working** — `BFST` tables decoded through the shipped `MBToUni.dat` glyph map; level objectives and speech subtitles are the original English |
 | Install high-score table | **working** — `Data/Settings/HiScores.dat` is read and rewritten in the original ten 76-byte rows (score, UTF-16 name, map code), and a won realm is offered to it |
-| Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, the shipped level picture and DK2 logo on each briefing, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, scripted objective markers, the script's widescreen view, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, quicksave |
+| Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, the shipped level picture and DK2 logo on each briefing, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, scripted objective markers, the script's widescreen view, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, a six-slot save/load window and quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — the shipped `.sdt` waves and `.tgq` film soundtracks decoded with FFmpeg, synthesised cues as fallback |
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |

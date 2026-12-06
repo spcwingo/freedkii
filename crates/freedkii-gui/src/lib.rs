@@ -1842,6 +1842,64 @@ struct Menu {
     page: MenuPage,
 }
 
+/// Numbered save slots the in-game SAVE and LOAD buttons offer.
+const SAVE_SLOTS: usize = 6;
+
+/// The in-game save/load window, while it is open.
+#[derive(Clone, Debug)]
+struct SlotMenu {
+    /// Whether a click writes a slot (`true`) or reads one (`false`).
+    saving: bool,
+    /// What each slot held when the window opened, one entry per slot.
+    summaries: [Option<String>; SAVE_SLOTS],
+}
+
+/// File backing one numbered slot. Slot zero is `freedkii-save1.txt`; the
+/// quicksave keeps its own `freedkii-quicksave.txt`.
+fn slot_file(slot: usize) -> String {
+    format!("freedkii-save{}.txt", slot + 1)
+}
+
+/// A slot's realm and tick, read from the save's own header lines.
+fn slot_summary(slot: usize) -> Option<String> {
+    let text = fs::read_to_string(slot_file(slot)).ok()?;
+    let mut lines = text.lines();
+    if !lines.next()?.starts_with("freedkii-save ") {
+        return None;
+    }
+    let mut realm = None;
+    let mut tick = None;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("level ") {
+            realm = rest.trim().parse::<u32>().ok();
+        } else if let Some(rest) = line.strip_prefix("tick ") {
+            tick = rest.trim().parse::<u64>().ok();
+        }
+        if realm.is_some() && tick.is_some() {
+            break;
+        }
+    }
+    Some(match (realm, tick) {
+        (Some(level), Some(tick)) => format!("REALM {}  TICK {tick}", level + 1),
+        (Some(level), None) => format!("REALM {}", level + 1),
+        _ => "SAVED GAME".to_string(),
+    })
+}
+
+fn slot_panel() -> Rect {
+    Rect::new((LOGICAL_W - 640) / 2, 130, 640, 470)
+}
+
+fn slot_row(slot: usize) -> Rect {
+    let panel = slot_panel();
+    Rect::new(panel.x + 24, panel.y + 86 + slot as i32 * 48, panel.w - 48, 42)
+}
+
+fn slot_cancel() -> Rect {
+    let panel = slot_panel();
+    Rect::new(panel.x + panel.w - 150, panel.y + panel.h - 54, 126, 34)
+}
+
 const MENU_ITEMS: [&str; 6] = [
     "NEW CAMPAIGN",
     "LEVEL SELECT",
@@ -1924,6 +1982,10 @@ pub struct Game {
     outro_queued: bool,
     /// The front end, while it is open.
     menu: Option<Menu>,
+    /// The in-game save/load window, while it is open.
+    slot_menu: Option<SlotMenu>,
+    /// Whether the simulation was paused before the window opened.
+    slot_pause_before: bool,
     /// Set by the menu's Quit button; the window loop reads it.
     quit_requested: bool,
 }
@@ -1998,6 +2060,8 @@ impl Game {
             movies,
             outro_queued: false,
             menu: None,
+            slot_menu: None,
+            slot_pause_before: false,
             quit_requested: false,
         };
         if options.menu {
@@ -2526,6 +2590,10 @@ impl Game {
             self.menu_press(x, y);
             return;
         }
+        if self.slots_open() {
+            self.slot_press(x, y, button);
+            return;
+        }
         if let Some(outcome) = self.world.outcome {
             if button == Click::Right {
                 return;
@@ -2604,11 +2672,11 @@ impl Game {
             return;
         }
         if save_rect().contains(x, y) {
-            self.quicksave();
+            self.open_slots(true);
             return;
         }
         if load_rect().contains(x, y) {
-            self.quickload();
+            self.open_slots(false);
             return;
         }
         if restart_rect().contains(x, y) {
@@ -3221,6 +3289,122 @@ impl Game {
         }
     }
 
+    /// Those slots as a window is open, the simulation waits behind it.
+    pub fn slots_open(&self) -> bool {
+        self.slot_menu.is_some()
+    }
+
+    /// Open the in-game save/load window, remembering the pause state.
+    fn open_slots(&mut self, saving: bool) {
+        self.slot_pause_before = self.paused;
+        self.paused = true;
+        self.slot_menu = Some(SlotMenu {
+            saving,
+            summaries: std::array::from_fn(slot_summary),
+        });
+    }
+
+    /// Close the window and put the simulation back as it was.
+    fn close_slots(&mut self) {
+        self.slot_menu = None;
+        self.paused = self.slot_pause_before;
+    }
+
+    /// Write the world into one numbered slot.
+    pub fn save_slot(&mut self, slot: usize) -> bool {
+        if self.carried.is_some() {
+            self.toast = Some((
+                "Drop what you are carrying before saving.".to_string(),
+                Instant::now(),
+            ));
+            return false;
+        }
+        match fs::write(slot_file(slot), self.world.save_text()) {
+            Ok(()) => {
+                self.toast = Some((format!("Saved slot {}.", slot + 1), Instant::now()));
+                true
+            }
+            Err(error) => {
+                self.toast = Some((format!("Could not save: {error}"), Instant::now()));
+                false
+            }
+        }
+    }
+
+    /// Read one numbered slot back into the world.
+    pub fn load_slot(&mut self, slot: usize) -> bool {
+        let text = match fs::read_to_string(slot_file(slot)) {
+            Ok(text) => text,
+            Err(_) => {
+                self.toast = Some((
+                    format!("Slot {} is empty.", slot + 1),
+                    Instant::now(),
+                ));
+                return false;
+            }
+        };
+        match self.apply_save(&text, &format!("Slot {} loaded.", slot + 1)) {
+            Ok(()) => true,
+            Err(message) => {
+                self.toast = Some((message, Instant::now()));
+                false
+            }
+        }
+    }
+
+    /// A press inside the save/load window.
+    fn slot_press(&mut self, x: i32, y: i32, button: Click) {
+        let Some(saving) = self.slot_menu.as_ref().map(|menu| menu.saving) else {
+            return;
+        };
+        if button == Click::Right || slot_cancel().contains(x, y) {
+            self.close_slots();
+            return;
+        }
+        for slot in 0..SAVE_SLOTS {
+            if !slot_row(slot).contains(x, y) {
+                continue;
+            }
+            if saving {
+                if self.save_slot(slot) {
+                    self.close_slots();
+                }
+            } else if self.load_slot(slot) {
+                // A loaded world starts unpaused, whatever the window was
+                // opened over.
+                self.slot_menu = None;
+            }
+            return;
+        }
+    }
+
+    /// Replace the world with a save's, reattaching the level's script.
+    fn apply_save(&mut self, text: &str, note: &str) -> Result<(), String> {
+        let mut world = World::load_text(text)?;
+        // The save carries flags and timers but no trigger nodes, so attach
+        // the level's authored script again.
+        if let Some(script) = self
+            .maps
+            .as_deref()
+            .and_then(|dir| freedkii_level::load_part(dir, world.level, world.map_part).ok())
+            .and_then(|level| level.script())
+        {
+            world.reattach_script(script);
+        }
+        self.world = world;
+        // A loaded game skips the opening transition.
+        self.world.script_state.transition_ended = true;
+        self.accumulator = 0.0;
+        self.paused = false;
+        self.drag = None;
+        self.possessed = None;
+        self.carried = None;
+        self.centre_heart();
+        self.subtitle = None;
+        self.toast = Some((note.to_string(), Instant::now()));
+        Ok(())
+    }
+
     /// React to a character key; returns whether it was consumed.
     pub fn key(&mut self, key: &str) -> bool {
         if self.showing_movie() {
@@ -3235,6 +3419,10 @@ impl Game {
                     menu.page = MenuPage::Main;
                 }
             }
+            return true;
+        }
+        if self.slots_open() {
+            // The window is modal; the window loop closes it on Escape.
             return true;
         }
         if self.showing_briefing() {
@@ -3347,6 +3535,9 @@ impl Game {
         } else if let Some(outcome) = self.world.outcome {
             self.draw_overlay(&mut canvas, outcome);
         }
+        if self.slots_open() {
+            self.draw_slots(&mut canvas);
+        }
         self.draw_pointer(&mut canvas);
         canvas
     }
@@ -3368,6 +3559,78 @@ impl Game {
         if let Some(held) = held {
             canvas.sprite(held, x - 8, y - 32, 2);
         }
+    }
+
+    /// The in-game save/load window: six numbered slots over the paused
+    /// dungeon, each showing the realm and tick its file records.
+    fn draw_slots(&self, canvas: &mut Canvas) {
+        let Some(slots) = self.slot_menu.as_ref() else {
+            return;
+        };
+        canvas.blend_rect(0, 0, LOGICAL_W, LOGICAL_H, [0, 0, 0, 150]);
+        let panel = slot_panel();
+        canvas.rect(panel.x, panel.y, panel.w, panel.h, [14, 10, 8, 245]);
+        canvas.frame_rect(panel.x, panel.y, panel.w, panel.h, 2, GOLD_DARK);
+        let art = self.art.as_ref();
+        canvas.text_auto_centred(
+            art.and_then(|art| art.font_heading.as_ref()),
+            VIEW_CX,
+            panel.y + 20,
+            if slots.saving { "SAVE GAME" } else { "LOAD GAME" },
+            2,
+            GOLD,
+        );
+        for slot in 0..SAVE_SLOTS {
+            let rect = slot_row(slot);
+            let hovered = self
+                .pointer
+                .map(|(x, y)| rect.contains(x, y))
+                .unwrap_or(false);
+            canvas.rect(
+                rect.x,
+                rect.y,
+                rect.w,
+                rect.h,
+                if hovered { [38, 29, 20, 255] } else { PANEL_DARK },
+            );
+            canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 1, GOLD_DARK);
+            canvas.text_auto(
+                art.and_then(|art| art.font_label.as_ref()),
+                rect.x + 12,
+                rect.y + 8,
+                &format!("SLOT {}", slot + 1),
+                2,
+                PARCHMENT,
+            );
+            let summary = slots.summaries[slot].as_deref().unwrap_or("EMPTY");
+            canvas.text_auto(
+                art.and_then(|art| art.font_small.as_ref()),
+                rect.x + 150,
+                rect.y + 13,
+                summary,
+                1,
+                gold_or_dim(slots.summaries[slot].is_some()),
+            );
+        }
+        let cancel = slot_cancel();
+        canvas.rect(cancel.x, cancel.y, cancel.w, cancel.h, PANEL_DARK);
+        canvas.frame_rect(cancel.x, cancel.y, cancel.w, cancel.h, 1, GOLD_DARK);
+        canvas.text_auto_centred(
+            art.and_then(|art| art.font_label.as_ref()),
+            cancel.x + cancel.w / 2,
+            cancel.y + 6,
+            "CANCEL",
+            2,
+            PARCHMENT,
+        );
+        canvas.text_auto(
+            art.and_then(|art| art.font_small.as_ref()),
+            panel.x + 24,
+            panel.y + panel.h - 44,
+            "ESC OR RIGHT CLICK TO CANCEL",
+            1,
+            DIM,
+        );
     }
 
     /// The front end: the shipped backdrop, logo and menu pages.
@@ -6159,6 +6422,14 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                // The save/load window is modal: Escape closes it and every
+                // other key is swallowed, so nothing moves under it.
+                if self.game.slots_open() {
+                    if matches!(&event.logical_key, Key::Named(NamedKey::Escape)) {
+                        self.game.close_slots();
+                    }
+                    return;
+                }
                 match &event.logical_key {
                     Key::Named(NamedKey::Escape) => {
                         if self.game.showing_movie() {
@@ -7282,5 +7553,61 @@ mod mesh_tests {
             assert_eq!(art.width, 144, "level {key} picture width");
             assert_eq!(art.height, 112, "level {key} picture height");
         }
+    }
+
+    /// The HUD's SAVE and LOAD buttons open a six-slot window that pauses the
+    /// realm, writes the chosen slot and reads it back.
+    #[test]
+    fn the_save_window_round_trips_a_slot() {
+        let options = GuiOptions {
+            seed: 5,
+            level: 2,
+            part: 0,
+            difficulty: Difficulty::Normal,
+            sound: false,
+            screenshot: None,
+            maps: None,
+            movies: false,
+            menu: false,
+        };
+        let mut game = Game::new(&options);
+        game.begin_level();
+        let slot = SAVE_SLOTS - 1;
+        let path = slot_file(slot);
+        fs::remove_file(&path).ok();
+        let gold = game.world.gold;
+
+        let rect = save_rect();
+        game.press(rect.x + 4, rect.y + 4, Click::Left);
+        assert!(game.slots_open(), "SAVE opens the window");
+        assert!(game.paused, "the window pauses the realm");
+        let row = slot_row(slot);
+        game.press(row.x + 4, row.y + 4, Click::Left);
+        assert!(!game.slots_open(), "a slot press closes the window");
+        assert!(!game.paused, "closing resumes the realm");
+        let summary = slot_summary(slot).expect("the slot file exists");
+        assert!(summary.starts_with("REALM 3"), "{summary}");
+
+        // Wreck the live world, then read the slot back through LOAD.
+        game.world.gold = gold + 1;
+        let rect = load_rect();
+        game.press(rect.x + 4, rect.y + 4, Click::Left);
+        assert!(game.slots_open(), "LOAD opens the window");
+        let row = slot_row(slot);
+        game.press(row.x + 4, row.y + 4, Click::Left);
+        assert!(!game.slots_open());
+        assert_eq!(game.world.level, 2);
+        assert_eq!(game.world.gold, gold, "the slot restores the saved gold");
+
+        // An empty slot is refused and the window stays up.
+        fs::remove_file(&path).ok();
+        let rect = load_rect();
+        game.press(rect.x + 4, rect.y + 4, Click::Left);
+        let row = slot_row(slot);
+        game.press(row.x + 4, row.y + 4, Click::Left);
+        assert!(game.slots_open(), "an empty slot keeps the window open");
+        let cancel = slot_cancel();
+        game.press(cancel.x + 4, cancel.y + 4, Click::Left);
+        assert!(!game.slots_open(), "CANCEL closes the window");
     }
 }

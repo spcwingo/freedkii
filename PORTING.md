@@ -2147,8 +2147,11 @@ table.
   game's own `FONT_FRONTEND*.bf4` typefaces, decoded in
   `crates/freedkii-gui/src/font.rs` (4-bit coverage, with the format's RLE4 and
   one-bit rows); the in-game HUD still uses the built-in bitmap font. The `PSFB`
-  palette, the skirmish/setup screens, the save/load windows and the original's
-  3D menu scenes are still open.
+  palette, the skirmish/setup screens and the original's 3D menu scenes are
+  still open. A FreeDKII save/load window stands in for the original's: the
+  command bar's SAVE and LOAD buttons open six numbered slots, each labelled
+  with the realm and tick it holds, and the window pauses the realm until it
+  closes.
 - **M2 (partly done)** — the `*.kld` terrain, `Things` and `Players` layers are
   decoded and the twenty campaign levels are playable with their authored
   creatures, heroes, gold and mana; the global and level variables set the
