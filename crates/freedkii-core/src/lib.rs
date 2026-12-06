@@ -175,7 +175,10 @@ pub const MANA_PER_CREATURE: u32 = 250;
 /// Variable 235's cap on a player's gross mana income per mana clock; the
 /// shipped value is 500. The clock runs on the level's `game+0x40` cadence
 /// and the player fields are named "per second", so the port pays its
-/// creatures and applies the cap once per second.
+/// creatures and applies the cap once per second. The original sums its
+/// heart, basic and creature terms before clamping; FreeDKII's room income
+/// stands in for the first two and stays outside this cap, so the creature
+/// payment is the only term the cap bounds.
 pub const MANA_INCOME_CAP: u32 = 500;
 
 /// The shipped per-level percentage curves.
@@ -5476,8 +5479,9 @@ impl World {
         let keeper = self.keeper_id();
         // The original's per-creature tick at `0x476600` pays each creature's
         // `Creatures.kwd` `+0xF18` word (250) into its owner's mana, scaled by
-        // level row 10 and clamped with the rest of the gross to variable 235
-        // (500) on each mana clock. Rivals have no mana economy here, so only
+        // level row 10 and capped at variable 235 (500) on each mana clock.
+        // The port's own room income stands in for the heart and basic terms
+        // and is not folded into that cap. Rivals have no mana economy here, so only
         // the human Keeper's creatures pay. The converted-creature uplift is
         // variable 112 + 100 %, shipped as 0 %, so it changes nothing.
         if self.tick % TICKS_PER_SECOND as u64 == 0 {

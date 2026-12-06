@@ -1253,8 +1253,8 @@ to place or a tile held by a creature, and it does not build the Heart,
 bridges or hero gates as rooms, so a record naming their kinds reports 0),
 and the per-event identity of the bare hooks. Per-creature mana is now
 shipped too: every Keeper creature pays 250 a second scaled by row 10, with
-the original's 500 gross cap, so the port no longer relies on room income
-alone. A `Turncoat` convert is now
+the original's 500 cap on that payment, so the port no longer relies on room
+income alone. A `Turncoat` convert is now
 remembered as still in its authored party's roster, because the original's
 converted creature keeps its party byte; 44 and 64 therefore agree on it, and
 the roster record is saved as format 33. Rooms themselves now have
@@ -1376,8 +1376,10 @@ tile's stored owner is the Keeper — the handwritten terrain is the claim
 vault adds 500 to the bar per income tick, in the same hundreds-scale the treasury contribution already uses; that amount is FreeDKII's own and is
 marked here rather than presented as the original's. Creature income is
 shipped: each of the Keeper's creatures pays the `Creatures.kwd` word at
-`+0xF18` (250 in every row) once a second, scaled by mana row 10 and clamped
-with the rest of the gross to variable 235's 500. An imp that stands on
+`+0xF18` (250 in every row) once a second, scaled by mana row 10 and capped
+at variable 235's 500. The original clamps its heart, basic and creature
+terms together; the port's room income stands in for the first two and stays
+outside that cap, so only the creature payment is bounded by it. An imp that stands on
 an unowned vault claims it (owner written, tile unchanged), which is the
 only route the 53 authored unclaimed reservoirs have to a first Keeper;
 vaults already owned by a player cannot be taken this way.
