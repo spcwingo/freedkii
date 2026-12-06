@@ -2149,9 +2149,10 @@ table.
   one-bit rows); the in-game HUD still uses the built-in bitmap font. The `PSFB`
   palette, the skirmish/setup screens and the original's 3D menu scenes are
   still open. A FreeDKII save/load window stands in for the original's: the
-  command bar's SAVE and LOAD buttons open six numbered slots, each labelled
-  with the realm and tick it holds, and the window pauses the realm until it
-  closes.
+  command bar's SAVE and LOAD buttons and the front end's LOAD GAME entry open
+  six numbered slots, each labelled with the realm and tick it holds; the
+  window pauses the realm until it closes, and a load from the front end
+  enters the saved realm.
 - **M2 (partly done)** — the `*.kld` terrain, `Things` and `Players` layers are
   decoded and the twenty campaign levels are playable with their authored
   creatures, heroes, gold and mana; the global and level variables set the

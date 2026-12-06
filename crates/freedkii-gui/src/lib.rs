@@ -1900,8 +1900,9 @@ fn slot_cancel() -> Rect {
     Rect::new(panel.x + panel.w - 150, panel.y + panel.h - 54, 126, 34)
 }
 
-const MENU_ITEMS: [&str; 6] = [
+const MENU_ITEMS: [&str; 7] = [
     "NEW CAMPAIGN",
+    "LOAD GAME",
     "LEVEL SELECT",
     "CAMPAIGN MAP",
     "SOUND",
@@ -1911,7 +1912,7 @@ const MENU_ITEMS: [&str; 6] = [
 
 fn menu_button(index: usize) -> Rect {
     // Shaped to the front end's own `Bigbutton.PNG` frame, 298x58.
-    Rect::new(64, 292 + index as i32 * 62, 332, 56)
+    Rect::new(64, 250 + index as i32 * 62, 332, 56)
 }
 
 fn menu_back() -> Rect {
@@ -2222,8 +2223,9 @@ impl Game {
                     }
                     match index {
                         0 => self.start_level(0, 0),
-                        1 | 2 => {
-                            let page = if index == 1 {
+                        1 => self.open_slots(false),
+                        2 | 3 => {
+                            let page = if index == 2 {
                                 MenuPage::Levels
                             } else {
                                 MenuPage::Map
@@ -2232,14 +2234,14 @@ impl Game {
                                 menu.page = page;
                             }
                         }
-                        3 => {
+                        4 => {
                             self.sound = !self.sound;
                             self.toast = Some((
                                 format!("Sound {}", if self.sound { "on" } else { "muted" }),
                                 Instant::now(),
                             ));
                         }
-                        4 => {
+                        5 => {
                             self.movies = !self.movies;
                             self.toast = Some((
                                 format!("Films {}", if self.movies { "on" } else { "off" }),
@@ -2586,12 +2588,12 @@ impl Game {
             self.skip_movie();
             return;
         }
-        if self.menu_active() {
-            self.menu_press(x, y);
-            return;
-        }
         if self.slots_open() {
             self.slot_press(x, y, button);
+            return;
+        }
+        if self.menu_active() {
+            self.menu_press(x, y);
             return;
         }
         if let Some(outcome) = self.world.outcome {
@@ -3371,8 +3373,9 @@ impl Game {
                 }
             } else if self.load_slot(slot) {
                 // A loaded world starts unpaused, whatever the window was
-                // opened over.
+                // opened over; loading from the front end enters the realm.
                 self.slot_menu = None;
+                self.menu = None;
             }
             return;
         }
@@ -3411,6 +3414,10 @@ impl Game {
             self.skip_movie();
             return true;
         }
+        if self.slots_open() {
+            // The window is modal; the window loop closes it on Escape.
+            return true;
+        }
         if self.menu_active() {
             // The title picture is the original's first screen: any key
             // opens the main menu over the hall.
@@ -3419,10 +3426,6 @@ impl Game {
                     menu.page = MenuPage::Main;
                 }
             }
-            return true;
-        }
-        if self.slots_open() {
-            // The window is modal; the window loop closes it on Escape.
             return true;
         }
         if self.showing_briefing() {
@@ -3519,6 +3522,9 @@ impl Game {
         }
         if self.menu_active() {
             self.draw_menu(&mut canvas);
+            if self.slots_open() {
+                self.draw_slots(&mut canvas);
+            }
             self.draw_pointer(&mut canvas);
             return canvas;
         }
@@ -6409,6 +6415,15 @@ impl ApplicationHandler for App {
                 if event.state != ElementState::Pressed {
                     return;
                 }
+                // The save/load window is modal over both the front end and
+                // the dungeon: Escape closes it and every other key is
+                // swallowed, so nothing moves under it.
+                if self.game.slots_open() {
+                    if matches!(&event.logical_key, Key::Named(NamedKey::Escape)) {
+                        self.game.close_slots();
+                    }
+                    return;
+                }
                 // The front end owns the keyboard: any key leaves the title
                 // picture, every other key is ignored there.
                 if self.game.menu_active() {
@@ -6419,14 +6434,6 @@ impl ApplicationHandler for App {
                         _ => {
                             self.game.key("");
                         }
-                    }
-                    return;
-                }
-                // The save/load window is modal: Escape closes it and every
-                // other key is swallowed, so nothing moves under it.
-                if self.game.slots_open() {
-                    if matches!(&event.logical_key, Key::Named(NamedKey::Escape)) {
-                        self.game.close_slots();
                     }
                     return;
                 }
@@ -7296,7 +7303,7 @@ mod mesh_tests {
         let mut game = Game::new(&options);
         // The title picture is drawn first; a click opens the main menu.
         game.press(640, 360, Click::Left);
-        let rect = menu_button(2);
+        let rect = menu_button(3);
         game.press(rect.x + 4, rect.y + 4, Click::Left);
         assert!(game.menu_active());
         let markers = game
@@ -7344,7 +7351,7 @@ mod mesh_tests {
 
         let mut game = Game::new(&options);
         game.press(640, 360, Click::Left);
-        let rect = menu_button(1);
+        let rect = menu_button(2);
         game.press(rect.x + 4, rect.y + 4, Click::Left);
         assert!(game.menu_active(), "Level Select stays in the menu");
         let rect = menu_cell(4);
@@ -7609,5 +7616,44 @@ mod mesh_tests {
         let cancel = slot_cancel();
         game.press(cancel.x + 4, cancel.y + 4, Click::Left);
         assert!(!game.slots_open(), "CANCEL closes the window");
+    }
+
+    /// LOAD GAME on the front end opens the same six slots and enters the
+    /// realm a slot holds.
+    #[test]
+    fn the_front_end_loads_a_numbered_slot() {
+        let options = GuiOptions {
+            seed: 3,
+            level: 0,
+            part: 0,
+            difficulty: Difficulty::Normal,
+            sound: false,
+            screenshot: None,
+            maps: None,
+            movies: false,
+            menu: true,
+        };
+        let mut game = Game::new(&options);
+        let saved = Game::new(&GuiOptions {
+            menu: false,
+            level: 4,
+            ..options
+        });
+        let slot = 0;
+        let path = slot_file(slot);
+        fs::write(&path, saved.world.save_text()).unwrap();
+
+        // The title picture is drawn first; a click opens the main menu.
+        game.press(640, 360, Click::Left);
+        let rect = menu_button(1);
+        game.press(rect.x + 4, rect.y + 4, Click::Left);
+        assert!(game.slots_open(), "LOAD GAME opens the window");
+        assert!(game.menu_active(), "the front end stays behind it");
+        let row = slot_row(slot);
+        game.press(row.x + 4, row.y + 4, Click::Left);
+        fs::remove_file(&path).ok();
+        assert!(!game.slots_open());
+        assert!(!game.menu_active(), "a load leaves the front end");
+        assert_eq!(game.world.level, 4);
     }
 }

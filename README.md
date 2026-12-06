@@ -43,8 +43,9 @@ it back to work, or `Esc` to let go. `H` picks a creature up; click any open
 floor to drop it, and non-imps are briefly stunned by the fall as in the
 original. The command bar's SAVE and LOAD buttons open a six-slot window over
 the paused dungeon (`freedkii-save1.txt` … `freedkii-save6.txt`), each slot
-showing the realm and tick its file records; `F5`/`F9` and `G`/`L` keep the
-separate quick slot. The top strip tracks Portal Gems and the panel shows the current
+showing the realm and tick its file records; the front end's LOAD GAME entry
+opens the same window, and loading from it enters that realm. `F5`/`F9` and
+`G`/`L` keep the separate quick slot. The top strip tracks Portal Gems and the panel shows the current
 objective. The simulation runs in real time at twelve ticks per second; `F`
 cycles 1x, 2x and 4x speed.
 
