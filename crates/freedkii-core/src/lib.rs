@@ -7144,7 +7144,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 40\n");
+        out.push_str("freedkii-save 41\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -7196,6 +7196,7 @@ impl World {
             "script_widescreen {}\n",
             u8::from(self.script_state.widescreen)
         ));
+        out.push_str(&format!("script_slap_limit {}\n", self.script_state.slap_limit));
         out.push_str("script_alliances");
         for (a, b) in &self.script_state.alliances {
             out.push_str(&format!(" {a}:{b}"));
@@ -7544,6 +7545,7 @@ impl World {
                 | "freedkii-save 38"
                 | "freedkii-save 39"
                 | "freedkii-save 40"
+                | "freedkii-save 41"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -7605,6 +7607,7 @@ impl World {
         // straight into the level, which is past it.
         let mut script_transition = true;
         let mut script_widescreen = false;
+        let mut script_slap_limit = u32::MAX;
         let mut script_alliances: Vec<(u8, u8)> = Vec::new();
         let mut script_objective_marks: Vec<(script::Subject, u8)> = Vec::new();
         let mut script_keeper_spells = std::collections::BTreeMap::new();
@@ -7754,6 +7757,12 @@ impl World {
                 "script_widescreen" => {
                     script_widescreen =
                         parts.next().and_then(|n| n.parse().ok()).unwrap_or(0) != 0;
+                }
+                "script_slap_limit" => {
+                    script_slap_limit = parts
+                        .next()
+                        .and_then(|n| n.parse().ok())
+                        .unwrap_or(u32::MAX);
                 }
                 "script_alliances" => {
                     for entry in parts {
@@ -8420,6 +8429,7 @@ impl World {
                 creatures_dropped: script_dropped,
                 transition_ended: script_transition,
                 widescreen: script_widescreen,
+                slap_limit: script_slap_limit,
                 alliances: script_alliances,
                 objective_marks: script_objective_marks,
                 keeper_spells_cast: script_keeper_spells,
@@ -9670,7 +9680,7 @@ mod tests {
                 legacy.push('\n');
             }
         }
-        let legacy = legacy.replacen("freedkii-save 40", "freedkii-save 28", 1);
+        let legacy = legacy.replacen("freedkii-save 41", "freedkii-save 28", 1);
         let loaded = World::load_text(&legacy).unwrap();
         assert_eq!(loaded.curves.health_percent(2), 125);
         assert_eq!(loaded.curves.research_percent(10), 100, "old saves default");
@@ -10646,7 +10656,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 40", "freedkii-save 17", 1);
+            .replacen("freedkii-save 41", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();

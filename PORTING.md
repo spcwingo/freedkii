@@ -1197,9 +1197,17 @@ Objective` keeps six slots — a thing's own tree stores that thing's id and
 `params[0]` in the first free slot, and a zero first parameter clears the slot
 holding that thing (`FUN_00491e30` case 0x2a), which the port performs and
 draws a gold marker for, while the level's own walk fills a slot with the
-level word at `+4` and a zero type (`FUN_004be6b0` case 0x2a) and stays
-recorded because that word is not an authored value this port resolves; and
-50 `Set Slaps Limit` is one call through the level's vtable at `+0x36c`. Action 18 `Set Alliance` writes the mode
+level's player id at `+4` and a zero type (`FUN_004be6b0` case 0x2a) and stays
+recorded because the target that type picks is not recovered; and 50 `Set
+Slaps Limit` is performed: `FUN_004be6b0` case 0x32 (`0x4beace`) pushes the
+record's dword at `+4` (`params[1..5]`) through the level's vtable slot
+`+0x36c`, whose setter (`0x4fe2d0`) stores it at `Level+0x6338`; the getter
+(`0x4fe2c0`) is what the HUD reads at `0x425a64` and `0x426142`, showing
+`max - Level+0xec2`, the level's slap count. The field starts as
+`0xffffffff` (`0x4fed58`), which is unlimited, and no campaign record sets it.
+`ScriptState::slap_limit` saves the value and `slaps_left()` counts the same
+slap events the script's conditions read; the GUI shows `SLAPS n` while the
+limit is finite. Action 18 `Set Alliance` writes the mode
 byte into both players' records — zero allies them and anything else breaks
 the pair — and the core stores the symmetric pair and stands allied Keepers'
 creatures down. The subject actions are performed too: 20
@@ -1629,8 +1637,8 @@ The middle action layer is what gives the table its remaining entries: 10
 `Win Game` (`FUN_004b5020(2)`), 11 `Lose Game` (`FUN_004b5020(3)`), 24
 `Play Speech` (`FUN_004ba8e0(0x14, player, params[0], 0, params[1] == 0)`), 25,
 26 `Zoom To Action Point`, 37 `Set Portal Status`, 38 `Set Widescreen Mode`
-(performed, described above), 42 `Make Objective` and 50 `Set Slaps Limit`.
-The base performer it wraps covers
+and 50 `Set Slaps Limit` (both performed, described above), 42 `Make
+Objective`. The base performer it wraps covers
 22 `Alter Terrain Type` and the rest of the visible-state actions, and logs
 `Unhandled Trigger Action` for everything no layer claims. The top layer
 `FUN_00491e30` adds ten: 15 `Set Objective`, 20 `Attach Portal Gem`, 21 `Force

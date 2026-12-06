@@ -4477,6 +4477,10 @@ impl Game {
             DIM,
         );
 
+        if let Some(left) = self.world.slaps_left() {
+            canvas.text(1010, 37, &format!("SLAPS {left}"), 1, GOLD);
+        }
+
         let rect = Rect::new(1232, 6, 36, 36);
         canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
         canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 1, GOLD_DARK);
@@ -6376,6 +6380,18 @@ mod tests {
             VOID,
             "the realm covers the top row"
         );
+    }
+
+    #[test]
+    fn a_scripted_slaps_limit_is_shown() {
+        let mut game = game();
+        game.world.script_state.slap_limit = 2;
+        let frame = game.draw();
+        let drawn = (37..45).any(|y| {
+            (1010..1080)
+                .any(|x| frame.pixels[(y * LOGICAL_W + x) as usize] != [30, 24, 20, 255])
+        });
+        assert!(drawn, "the remaining slaps are drawn in the status strip");
     }
 
     #[test]

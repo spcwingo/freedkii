@@ -345,7 +345,7 @@ log `Unhandled Trigger Action`. Types 3, 10..13, 15, 19..21, 24, 26..31, 33..38,
 | 37 | Set Portal Status | sets or clears bit 0x400 at player `+0x76` |
 | 38 | Set Widescreen Mode | case 0x26 at `0x4be9fd`: current-player check, message 0x74 `[1,0,0,player]`, then the screen object's vtable slot 0x38 (on) or 0x34 (off) |
 | 42 | Make Objective | six slots; the first free gets the word at `Level+4` and type 0 |
-| 50 | Set Slaps Limit | applies `params[1]` to the slaps-limit setter |
+| 50 | Set Slaps Limit | case 0x32 at `0x4beace` pushes `[record+4]` through vtable `+0x36c`; setter `0x4fe2d0` stores at `Level+0x6338`, initialised to `0xffffffff` at `0x4fed58`; HUD reads it at `0x425a64`/`0x426142` as `max - Level+0xec2` |
 
 **38 Set Widescreen Mode.** Case 0x26 (`0x4be9fd`) is the switch for the view
 the level intro uses. After the current-player check it builds a message with

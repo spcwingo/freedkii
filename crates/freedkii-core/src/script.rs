@@ -457,6 +457,16 @@ pub struct ScriptState {
     /// in the renderer, which the port does not have; the GUI hides its
     /// interface and widens the view to the whole window for it.
     pub widescreen: bool,
+    /// The most slaps the script allows this realm (action 50).
+    ///
+    /// `FUN_004be6b0` case 0x32 (`0x4beace`) pushes `[record+4]` — the dword
+    /// in `params[1..5]` — through the level's vtable slot `+0x36c`; the
+    /// setter `0x4fe2d0` stores it at `Level+0x6338` and the getter
+    /// `0x4fe2c0` reads it back. The field is set to `0xffffffff` when the
+    /// level is reset (`0x4fed58`), which is no limit, and no campaign record
+    /// uses the action. The HUD reads the getter at `0x425a64` and `0x426142`
+    /// and shows `max - Level+0xec2`, the level's slap count.
+    pub slap_limit: u32,
     /// Things the script marked as objectives (action 42), in slot order.
     ///
     /// `FUN_00491e30` case 0x2a (`0x4921a7`) keeps six slots in the level. A
@@ -510,6 +520,7 @@ impl Default for ScriptState {
             health_flower: 0,
             alliances: Vec::new(),
             widescreen: false,
+            slap_limit: u32::MAX,
             objective_marks: Vec::new(),
             ignored: Vec::new(),
         }
@@ -644,6 +655,20 @@ impl World {
     /// over the whole window.
     pub fn widescreen(&self) -> bool {
         self.script_state.widescreen
+    }
+
+    /// The slaps the script allows this realm (action 50), `u32::MAX` when it
+    /// set none.
+    pub fn slap_limit(&self) -> u32 {
+        self.script_state.slap_limit
+    }
+
+    /// Slaps left under the script's limit, when one was set. The count is
+    /// `ScriptState::slaps`, the same slap events the script's conditions
+    /// read.
+    pub fn slaps_left(&self) -> Option<u32> {
+        (self.script_state.slap_limit != u32::MAX)
+            .then(|| self.script_state.slap_limit.saturating_sub(self.script_state.slaps))
     }
 
     /// The things the script marked as objectives (action 42), in slot order.
@@ -1857,6 +1882,11 @@ impl World {
             // and calls slot 0x38 to start its fly-in, so the pair is the
             // widescreen on/off switch. Every campaign record stores 0 or 1.
             38 => self.script_state.widescreen = node.param_u8(0) == 1,
+            // Set Slaps Limit: `FUN_004be6b0` case 0x32 (`0x4beace`) pushes
+            // the record's dword at `+4` (`params[1..5]`) through the level's
+            // vtable slot `+0x36c`; the setter `0x4fe2d0` stores it at
+            // `Level+0x6338`, where the getter `0x4fe2c0` and the HUD read it.
+            50 => self.script_state.slap_limit = node.param_u32(1),
             // Alter Speed: `FUN_00491e30` case 0x21 calls
             // `FUN_00480ce0(params[0] != 0, 0)`, which stores the mode at
             // `Level + 0x3ba` and asks the renderer for the level's matching
@@ -2677,6 +2707,29 @@ mod tests {
         assert!(!world.widescreen());
         world.script_perform(node(3, ACTION, 38, 0, [2, 0, 0, 0, 0, 0, 0, 0]));
         assert!(!world.widescreen(), "only one means on");
+    }
+
+    #[test]
+    fn the_slaps_limit_action_sets_a_ceiling() {
+        let mut world = world();
+        assert_eq!(world.slap_limit(), u32::MAX);
+        assert_eq!(world.slaps_left(), None, "no limit means no count");
+        world.script_perform(node(1, ACTION, 50, 0, [0, 3, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(world.slap_limit(), 3);
+        assert_eq!(world.slaps_left(), Some(3));
+        assert!(
+            !world.script_state.ignored.contains(&50),
+            "the action is performed, not recorded as ignored"
+        );
+
+        // Each slap spends one, and the count stops at zero.
+        world.script_state.slaps = 1;
+        assert_eq!(world.slaps_left(), Some(2));
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.slap_limit(), 3);
+        assert_eq!(loaded.slaps_left(), Some(2));
+        world.script_state.slaps = 5;
+        assert_eq!(world.slaps_left(), Some(0));
     }
 
     #[test]
