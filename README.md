@@ -419,12 +419,12 @@ approximate.
 | Asset classification (PNG / `PSFB` / compressed `.kmf` / text) | working |
 | `.kmf` decompression and chunk parsing | working, verified against all 1,950 retail meshes |
 | Install inspection CLI, extraction | working |
-| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells, portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 142 core tests |
+| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells, portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 144 core tests |
 | Save/load | working, round-trip tested, carries any map size |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |
 | Water, lava and bridges | **working** — water and lava are impassable tiles (7,616 and 4,309 in the campaign) and the 255 authored bridge tiles carry the paths; wooden bridges (200 a tile, water) and stone bridges (500 a tile, water or lava) can be built, and selling restores the hazard |
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |
-| Creature health / damage / pay / training / chicken heal from those tables | **working** — offsets 0x0F0C, 0x0F14, 0x0F1C, 0x0F06, 0x0F0E, verified |
+| Creature health / damage / pay / training / chicken heal / mana contribution from those tables | **working** — offsets 0x0F0C, 0x0F14, 0x0F1C, 0x0F06, 0x0F0E, 0x0F18, verified |
 | Room costs and Keeper spell mana costs from those tables | **working** — `Rooms.kwd` 0x0378, `KeeperSpells.kwd` 0x011C |
 | `.kld` `Things` and `Players` layers | **working** — placed creatures, hero parties with their authored purses, loose gold piles and trap/door crates an imp hauls in, traps, doors, starting gold and mana for all 20 levels |
 | `.kld` `Variables` layer and `GlobalVariables.kwd` | **working** — every shipped scalar, pool, availability, research, sacrifice, stat and alliance record; mana ceiling, pay period and the library's research order and costs now drive the game |

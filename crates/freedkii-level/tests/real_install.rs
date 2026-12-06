@@ -42,6 +42,13 @@ fn shipped_level_curves_drive_the_world() {
     );
     assert_eq!(curves.xp_to_next_level(2), 3900);
 
+    // Row 10 scales each creature's mana contribution (definition `+0x6a2`,
+    // per-creature tick `0x476600`). It is 100 % everywhere but level 4,
+    // where the shipped cell is 25 %.
+    assert_eq!(curves.mana_percent(2), 100, "mana row 10");
+    assert_eq!(curves.mana_percent(4), 25, "mana row 10 at level 4");
+    assert_eq!(curves.mana_percent(10), 100, "mana row 10 at level 10");
+
     // Row 18 scales the manufacturing rate at the workshop tick `0x475e50`
     // and repeats the research curve; the port reads it into
     // `LevelCurves::manufacturing_percent`. Row 16 scales the training rate at
@@ -61,6 +68,21 @@ fn shipped_level_curves_drive_the_world() {
         cells.sort_unstable();
         cells
     };
+    assert_eq!(
+        curve(10),
+        vec![
+            (2, 100),
+            (3, 100),
+            (4, 25),
+            (5, 100),
+            (6, 100),
+            (7, 100),
+            (8, 100),
+            (9, 100),
+            (10, 100)
+        ],
+        "mana contribution row 10"
+    );
     assert_eq!(
         curve(18),
         vec![

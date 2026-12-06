@@ -1251,7 +1251,10 @@ rots; the core has no corpse thing and counts the death at once) and condition
 68's furniture objects (the core cannot see furniture that failed
 to place or a tile held by a creature, and it does not build the Heart,
 bridges or hero gates as rooms, so a record naming their kinds reports 0),
-and the per-event identity of the bare hooks. A `Turncoat` convert is now
+and the per-event identity of the bare hooks. Per-creature mana is now
+shipped too: every Keeper creature pays 250 a second scaled by row 10, with
+the original's 500 gross cap, so the port no longer relies on room income
+alone. A `Turncoat` convert is now
 remembered as still in its authored party's roster, because the original's
 converted creature keeps its party byte; 44 and 64 therefore agree on it, and
 the roster record is saved as format 33. Rooms themselves now have
@@ -1370,9 +1373,11 @@ them and gave no mana. Both `Mana Vault` 31 and `Claimed Vault` 32 are now
 not be built upon" (7.8), and counted for the Keeper's mana supply when the
 tile's stored owner is the Keeper — the handwritten terrain is the claim
 (10.1.1.3). The exe's per-vault rate was not recovered, so each claimed
-vault adds 500 to the bar per income tick, in the same hundreds-scale the
-treasury contribution already uses; that amount is FreeDKII's own and is
-marked here rather than presented as the original's. An imp that stands on
+vault adds 500 to the bar per income tick, in the same hundreds-scale the treasury contribution already uses; that amount is FreeDKII's own and is
+marked here rather than presented as the original's. Creature income is
+shipped: each of the Keeper's creatures pays the `Creatures.kwd` word at
+`+0xF18` (250 in every row) once a second, scaled by mana row 10 and clamped
+with the rest of the gross to variable 235's 500. An imp that stands on
 an unowned vault claims it (owner written, tile unchanged), which is the
 only route the 53 authored unclaimed reservoirs have to a first Keeper;
 vaults already owned by a player cannot be taken this way.
@@ -1383,7 +1388,9 @@ trap. Format 19 adds a magic door's remaining recharge; older saves load it
 as ready. Format 20 adds a sentry's recharge beside each saved trap. Format
 21 adds a creature's fear timer and a hero's frozen and fear timers. Format
 33 adds the party members a `Turncoat` spell converted, beside the roster it
-subtracts them from; older saves load that list empty. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
+subtracts them from; older saves load that list empty. Format 34 appends row
+10 (the mana contribution) to the saved curves; older saves default it to
+100 %. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
 over `level11A`/`level11B`/`level11C` and realm 15 over
 `Level15a`/`level15b`; each map ships its own `_BRIEFING.str`, `LEVEL*.str`
 and speech bank, so each is a mission. `parts()` orders them (`a`, `b`, `c`)
@@ -1826,7 +1833,9 @@ table.
    threshold 130, 180, 250, 350, 470, 600, 720, 850, 1000. FreeDKII applies all
    four rows (`LevelCurves`), carried in the world and in each creature, and in
    the text save (format 29; a format 28 save loads with the research default),
-   together with manufacturing row 18 (format 32; older saves default it to 100).
+   together with manufacturing row 18 (format 32; older saves default it to
+   100) and the mana-contribution row 10 (format 34; older saves default it to
+   100; the shipped cells are 100 everywhere but level 4's 25).
    Four more rows are read the same way and scale other
    statistics: row 2 (fear, definition `+0x696`), row 3 (threat, `+0x698`), row
    4 (creature `+0x5c4`) and row 6 (`+0x69c`, used by a gold check at

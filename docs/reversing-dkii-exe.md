@@ -1702,9 +1702,11 @@ pins both values and the absence of overrides.
 Row 9's `+0x66d` is the shipped hunger step (`Creatures.kwd` `+0xF4E`): one
 hunger period adds it to `HungerNeed`, the counter must reach it before the
 creature wants food, and `Make Hungry` adds it. Row 10's field is identified
-too, but FreeDKII has neither a per-creature hunger counter nor per-creature
-mana generation and no entity for the behaviour whose tick pays them, so the
-port applies neither row and keeps its own hunger model.
+too, and FreeDKII applies it: each of the Keeper's creatures pays the shipped
+250 scaled by row 10 once a second (`MANA_PER_CREATURE`), and the gross is
+capped at variable 235's 500 (`MANA_INCOME_CAP`). The port still has no
+per-creature hunger counter and no entity for the behaviour tick itself, so
+row 9 and the hunger model remain its own.
 
 The row number is the **attribute id** of the definition-attribute setter
 (`FUN_0048c7e0`, table at `0x48c9e4`): row 1 is `+0x692` (health), row 2

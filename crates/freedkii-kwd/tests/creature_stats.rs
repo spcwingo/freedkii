@@ -14,7 +14,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use freedkii_core::{CreatureKind, HeroKind};
+use freedkii_core::{CreatureKind, HeroKind, MANA_PER_CREATURE};
 use freedkii_kwd::Table;
 
 fn editor_dir() -> Option<PathBuf> {
@@ -81,6 +81,11 @@ fn keeper_creature_stats_match_the_core() {
             "{name} damage"
         );
         assert_eq!(word(record, 0x0F1C), kind.pay() as i32, "{name} pay");
+        assert_eq!(
+            word(record, 0x0F18),
+            MANA_PER_CREATURE as i32,
+            "{name} mana contribution"
+        );
         let skill = word(record, 0x0F08);
         let rate = if skill == 0 {
             0

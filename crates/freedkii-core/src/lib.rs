@@ -159,16 +159,37 @@ pub const XP_PER_TRAINING_TICK: u32 = 8;
 /// creature here.
 pub const XP_PER_LEVEL: u32 = 3000;
 
+/// The mana a creature hands its Keeper on each tick of the behaviour at
+/// `0x476600`: the `Creatures.kwd` word at `+0xF18`. Every one of the 44
+/// shipped rows holds **250**, and the definition attribute setter's id 10
+/// writes the same word, so the port keeps one constant instead of a per-kind
+/// column. The routine scales it by the creature's own level (row 10 of
+/// [`LevelCurves`]) and, when its `+0x3e9` flag carries bit 4, by
+/// `variable 112 + 100 %`; the shipped variable is 0, so that uplift changes
+/// nothing and only the level curve is applied.
+///
+/// The shipped player dump names the pool: the payment lands in
+/// `OneShotManaGain` (`player+0xff2`), which the mana clock folds into mana.
+pub const MANA_PER_CREATURE: u32 = 250;
+
+/// Variable 235's cap on a player's gross mana income per mana clock; the
+/// shipped value is 500. The clock runs on the level's `game+0x40` cadence
+/// and the player fields are named "per second", so the port pays its
+/// creatures and applies the cap once per second.
+pub const MANA_INCOME_CAP: u32 = 500;
+
 /// The shipped per-level percentage curves.
 ///
 /// `GlobalVariables.kwd` carries them as variable id 65 records
 /// `[stat][value][level]` (288 of them, levels 2..=10), and the level's own
 /// `Variables.kld` may override single cells. The executable writes them
 /// through `0x511972` into the settings grid at `0x6dd6a7 + 2*(stat + 9*level)`
-/// and reads four rows back: health at row 1 (`settings + 0xe1`, `0x407bb5`),
-/// damage at row 5 (`+0x129`, `FUN_00483bc0`), the experience threshold at
-/// row 13 (`+0x1b9`, `FUN_004501b0`) and the research skill at row 17
-/// (`+0x201`, library tick `0x475ce0`). The row number is the definition
+/// and reads six rows back: health at row 1 (`settings + 0xe1`, `0x407bb5`),
+/// damage at row 5 (`+0x129`, `FUN_00483bc0`), the mana contribution at row
+/// 10 (`+0x6a2`, per-creature tick `0x476600`), the experience threshold at
+/// row 13 (`+0x1b9`, `FUN_004501b0`), the research skill at row 17
+/// (`+0x201`, library tick `0x475ce0`) and the manufacturing rate at row 18
+/// (workshop tick `0x475e50`). The row number is the definition
 /// attribute id of `FUN_0048c7e0`; fear, threat and `+0x69c` have rows too.
 /// Level 1 is special-cased by each reader to the definition's own value, so
 /// only 2..=10 ever consult a cell.
@@ -178,7 +199,8 @@ pub const XP_PER_LEVEL: u32 = 3000;
 /// 150, 180, 250, the experience threshold rises 130, 180, 250, 350, 470,
 /// 600, 720, 850, 1000, the research skill rises 125, 150, 175, 200, 250,
 /// 300, 400, 500, 700 and the manufacturing rate (row 18) repeats that
-/// ladder exactly: 125, 150, 175, 200, 250, 300, 400, 500, 700.
+/// ladder exactly: 125, 150, 175, 200, 250, 300, 400, 500, 700. Row 10 holds
+/// 100 everywhere except level 4, whose shipped cell is 25.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LevelCurves {
     health: [u16; MAX_LEVEL as usize + 1],
@@ -186,6 +208,7 @@ pub struct LevelCurves {
     experience: [u16; MAX_LEVEL as usize + 1],
     research: [u16; MAX_LEVEL as usize + 1],
     manufacturing: [u16; MAX_LEVEL as usize + 1],
+    mana: [u16; MAX_LEVEL as usize + 1],
 }
 
 impl Default for LevelCurves {
@@ -196,6 +219,7 @@ impl Default for LevelCurves {
             experience: [100; MAX_LEVEL as usize + 1],
             research: [100; MAX_LEVEL as usize + 1],
             manufacturing: [100; MAX_LEVEL as usize + 1],
+            mana: [100; MAX_LEVEL as usize + 1],
         }
     }
 }
@@ -216,6 +240,7 @@ impl LevelCurves {
         let row = match stat {
             1 => &mut self.health,
             5 => &mut self.damage,
+            10 => &mut self.mana,
             13 => &mut self.experience,
             17 => &mut self.research,
             18 => &mut self.manufacturing,
@@ -254,6 +279,14 @@ impl LevelCurves {
         u32::from(self.manufacturing[level.min(MAX_LEVEL) as usize])
     }
 
+    /// Mana-contribution percentage at `level` (row 10, definition `+0x6a2`).
+    ///
+    /// The shipped cells are 100 % at every level but 4, where the global
+    /// table holds 25 %, so a level-4 creature pays a quarter of its 250.
+    pub fn mana_percent(&self, level: u32) -> u32 {
+        u32::from(self.mana[level.min(MAX_LEVEL) as usize])
+    }
+
     /// Experience needed to leave `level`, given the creature's definition
     /// threshold in [`XP_PER_LEVEL`].
     pub fn xp_to_next_level(&self, level: u32) -> u32 {
@@ -266,8 +299,11 @@ impl LevelCurves {
         (1..level).map(|l| self.xp_to_next_level(l)).sum()
     }
 
-    /// The percentages in save order: health, damage, experience, research
-    /// and manufacturing for levels 1..=10.
+    /// The percentages in save order: health, damage, experience, research,
+    /// manufacturing and mana for levels 1..=10.
+    ///
+    /// The mana row is appended last so a save written before it (50 words)
+    /// still maps its first five rows and leaves mana at 100.
     pub fn save_words(&self) -> String {
         let mut out = String::new();
         for row in [
@@ -276,6 +312,7 @@ impl LevelCurves {
             &self.experience,
             &self.research,
             &self.manufacturing,
+            &self.mana,
         ] {
             for level in 1..=MAX_LEVEL as usize {
                 out.push_str(&format!(" {}", row[level]));
@@ -286,7 +323,8 @@ impl LevelCurves {
 
     /// Read [`LevelCurves::save_words`] back. Saves from before the research
     /// row carry 30 words and keep the research default of 100; saves from
-    /// before the manufacturing row carry 40 and keep its default of 100.
+    /// before the manufacturing row carry 40 and keep its default of 100;
+    /// saves from before the mana row carry 50 and keep its default of 100.
     pub fn set_save_words(&mut self, words: &[u16]) -> bool {
         let width = MAX_LEVEL as usize;
         if words.len() < 3 * width || words.len() % width != 0 {
@@ -298,6 +336,7 @@ impl LevelCurves {
             &mut self.experience,
             &mut self.research,
             &mut self.manufacturing,
+            &mut self.mana,
         ];
         for (row, slot) in rows.into_iter().enumerate() {
             if row * width >= words.len() {
@@ -5435,6 +5474,25 @@ impl World {
 
     fn income(&mut self) {
         let keeper = self.keeper_id();
+        // The original's per-creature tick at `0x476600` pays each creature's
+        // `Creatures.kwd` `+0xF18` word (250) into its owner's mana, scaled by
+        // level row 10 and clamped with the rest of the gross to variable 235
+        // (500) on each mana clock. Rivals have no mana economy here, so only
+        // the human Keeper's creatures pay. The converted-creature uplift is
+        // variable 112 + 100 %, shipped as 0 %, so it changes nothing.
+        if self.tick % TICKS_PER_SECOND as u64 == 0 {
+            let paid: u32 = self
+                .creatures
+                .iter()
+                .filter(|creature| !creature.is_rival(keeper))
+                .fold(0u32, |total, creature| {
+                    let share = MANA_PER_CREATURE
+                        * creature.curves.mana_percent(creature.level())
+                        / 100;
+                    total.saturating_add(share)
+                });
+            self.mana = (self.mana + paid.min(MANA_INCOME_CAP)).min(self.mana_max);
+        }
         if self.tick % 10 == 0 {
             let treasuries = self.room_count(RoomKind::Treasury) as u32;
             // The mana bar is configured from the level variables, so a treasury
@@ -6954,7 +7012,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 33\n");
+        out.push_str("freedkii-save 34\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -7315,6 +7373,7 @@ impl World {
                 | "freedkii-save 31"
                 | "freedkii-save 32"
                 | "freedkii-save 33"
+                | "freedkii-save 34"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -9165,6 +9224,50 @@ mod tests {
     }
 
     #[test]
+    fn creatures_pay_mana_once_a_second_with_the_shipped_cap() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.mana = 0;
+        world.spawn_creature(CreatureKind::Imp, world.heart_at);
+        world.spawn_creature(CreatureKind::Imp, world.heart_at);
+        world.tick = TICKS_PER_SECOND as u64 - 1;
+        world.step();
+        assert_eq!(
+            world.mana,
+            2 * MANA_PER_CREATURE,
+            "two imps pay 250 each on the mana clock"
+        );
+
+        // Variable 235 caps the gross at 500, so a third creature adds
+        // nothing on the same clock.
+        world.spawn_creature(CreatureKind::Imp, world.heart_at);
+        world.mana = 0;
+        world.tick = 2 * TICKS_PER_SECOND as u64 - 1;
+        world.step();
+        assert_eq!(world.mana, MANA_INCOME_CAP, "the gross income is capped");
+    }
+
+    #[test]
+    fn the_mana_curve_scales_a_creatures_contribution() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        assert!(world.curves.set(10, 4, 25), "row 10 is a curve");
+        world.mana = 0;
+        world.spawn_creature(CreatureKind::Imp, world.heart_at);
+        let index = world.creatures.len() - 1;
+        world.creatures[index].xp = world.curves.total_xp_for(4);
+        world.tick = TICKS_PER_SECOND as u64 - 1;
+        world.step();
+        assert_eq!(world.creatures[index].level(), 4);
+        assert_eq!(world.mana, MANA_PER_CREATURE * 25 / 100);
+
+        let loaded = World::load_text(&world.save_text()).expect("a readable save");
+        assert_eq!(loaded.curves.mana_percent(4), 25);
+    }
+
+    #[test]
     fn creature_stats_are_the_shipped_values() {
         assert_eq!(CreatureKind::Imp.base_hp(), 50);
         assert_eq!(CreatureKind::BileDemon.base_hp(), 600);
@@ -9256,7 +9359,7 @@ mod tests {
         for line in text.lines() {
             if let Some(words) = line.strip_prefix("curves") {
                 let words: Vec<&str> = words.split_whitespace().collect();
-                assert_eq!(words.len(), 50, "five rows of ten levels");
+                assert_eq!(words.len(), 60, "six rows of ten levels");
                 legacy.push_str("curves");
                 for word in &words[..30] {
                     legacy.push(' ');
@@ -9268,7 +9371,7 @@ mod tests {
                 legacy.push('\n');
             }
         }
-        let legacy = legacy.replacen("freedkii-save 29", "freedkii-save 28", 1);
+        let legacy = legacy.replacen("freedkii-save 34", "freedkii-save 28", 1);
         let loaded = World::load_text(&legacy).unwrap();
         assert_eq!(loaded.curves.health_percent(2), 125);
         assert_eq!(loaded.curves.research_percent(10), 100, "old saves default");
@@ -9276,6 +9379,11 @@ mod tests {
             loaded.curves.manufacturing_percent(10),
             100,
             "old saves default the manufacturing row too"
+        );
+        assert_eq!(
+            loaded.curves.mana_percent(4),
+            100,
+            "old saves default the mana row"
         );
     }
 
@@ -10231,7 +10339,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 33", "freedkii-save 17", 1);
+            .replacen("freedkii-save 34", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
