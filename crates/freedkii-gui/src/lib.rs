@@ -762,6 +762,8 @@ struct UiArt {
     furniture: Vec<Option<StaticArt>>,
     /// The shipped model for each [`TrapKind::ALL`] entry, in that order.
     trap_meshes: Vec<Option<PropArt>>,
+    /// `Torch1.kmf`, the wall torch the engine hangs on lit rock.
+    torch: Option<PropArt>,
     /// Idle animations from `Meshes.WAD`, in [`CreatureKind::ALL`] order.
     meshes: Vec<Option<MeshArt>>,
     /// Idle animations from `Meshes.WAD`, in [`HeroKind::ALL`] order plus the
@@ -904,6 +906,9 @@ impl UiArt {
                     .and_then(|wad| PropArt::load(wad, trap_mesh_name(*kind)))
             })
             .collect();
+        let torch = tile_art
+            .as_ref()
+            .and_then(|wad| PropArt::load(wad, "Torch1.kmf"));
         let frontend_bytes = find_wad("Frontend.WAD");
         let frontend = frontend_bytes
             .as_ref()
@@ -968,6 +973,7 @@ impl UiArt {
             hero_gate,
             furniture,
             trap_meshes,
+            torch,
             meshes: meshes.0,
             hero_meshes: meshes.1,
             logo,
@@ -3476,7 +3482,25 @@ impl Game {
                 }
                 let (cx, cy) = self.tile_centre(x, y);
                 let top = cy - self.tile_height(tile);
-                draw_torch(canvas, cx, top - 2, half_w);
+                match self.art.as_ref().and_then(|art| art.torch.as_ref()) {
+                    Some(torch) => {
+                        torch.draw_prop(
+                            canvas,
+                            cx,
+                            top,
+                            [206, 176, 132, 255],
+                            half_w as f64 * 1.5,
+                        );
+                        canvas.light(
+                            cx,
+                            top - half_w / 2,
+                            half_w,
+                            [255, 178, 92, 255],
+                            0.30,
+                        );
+                    }
+                    None => draw_torch(canvas, cx, top - 2, half_w),
+                }
             }
         }
 
@@ -6463,6 +6487,21 @@ mod mesh_tests {
         }
         let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
         assert!(covered > 500, "trap models only covered {covered} pixels");
+    }
+
+    /// The engine's own wall torch parses and projects to the canvas.
+    #[test]
+    fn retail_torch_model_loads_and_draws() {
+        let Some(bytes) = find_wad("Meshes.WAD") else {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        };
+        let wad = freedkii_wad::Wad::parse(&bytes).unwrap();
+        let torch = PropArt::load(&wad, "Torch1.kmf").expect("Torch1.kmf");
+        let mut canvas = Canvas::new(240, 200);
+        torch.draw_prop(&mut canvas, 120, 150, [206, 176, 132, 255], 30.0);
+        let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
+        assert!(covered > 20, "the torch only covered {covered} pixels");
     }
 
     /// The front end draws with the typefaces the game itself ships.

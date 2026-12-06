@@ -2080,8 +2080,8 @@ table.
   `TRAP_LIGHTNING.kmf`, `TRAP_GAS.kmf`, `TRAP_FIREBURST.kmf`,
   `TRAP_BOULDER(Rolling).kmf`, `Trap_Alarm.kmf`, `Trap_Sentry(Static).kmf`,
   `Trap_Freeze.kmf`, `fear_trap(idle).kmf`, `Trap_Trigger(static).kmf`,
-  `guard_post.kmf`), drawn from the first frame when the model is animated;
-  rock, gold and gem tiles still
+  `guard_post.kmf`), drawn from the first frame when the model is animated,
+  and the wall torches are `Torch1.kmf`; rock, gold and gem tiles still
   sample `MapRock.png`/`Map-BG.PNG` with FreeDKII's own grain. Front-end text is set in the
   game's own `FONT_FRONTEND*.bf4` typefaces, decoded in
   `crates/freedkii-gui/src/font.rs` (4-bit coverage, with the format's RLE4 and
