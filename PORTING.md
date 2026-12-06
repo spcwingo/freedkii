@@ -1195,9 +1195,7 @@ Alliance` writes a symmetric pair into the players' 0x1029-stride records
 (nothing in the core reads alliances); 20 `Attach Portal Gem` creates object 28
 and sets a bit at `player+0x92`; 21 `Force First Person` toggles possession
 through `FUN_00485fd0`/`FUN_004b4a80`; 30 `Show Health Flower` stores a
-timestamp at `player+0x4aa`; 35
-`Remove From Map` toggles bits at `Level + 0x3e5` and calls the level's
-vtable; 38 `Set Widescreen Mode` posts `FUN_00503000` message 0x74; 42 `Make
+timestamp at `player+0x4aa`; 38 `Set Widescreen Mode` posts `FUN_00503000` message 0x74; 42 `Make
 Objective` fills the first free of six slots with the level's current thing at
 `Level + 4` and a type byte; 43 `Zoom To` posts the camera tile through
 `FUN_00503000`; and 50 `Set Slaps Limit` is one call through the level's
@@ -1219,6 +1217,20 @@ tests, the port makes the creature hungry at once (its bar reaches
 shipped action-29 chains are unattached, so this changes no retail map's
 outcome yet, but it stops unrelated creature chains from firing globally the
 way the old every-root walk did.
+
+Heroes carry one too. A placed good creature's record (199) and each 32-byte
+member record of a hero party (201) keep a condition id at +24, the same word
+and offset, and every non-zero value the campaign ships resolves to a
+condition node in its map's `Triggers.kld` (274 good-creature and 159
+party-member chains). The core stages those roots in
+`Script::thing_triggers`, keeps their nodes out of the level walk and runs
+each chain from its own hero; `World::hero_trees` holds the root because
+`Hero` is a combat record with no tree of its own, and the save writes it.
+Action 35 `Remove From Map` (`FUN_00491e30` case 0x23) clears bit 0x20 and
+sets bit 0x40 of `Level+0x3e5` and calls the level's vtable slot 0x20, which
+drops the thing from the level's list; the core removes the creature or hero
+whose tree fired. The campaign attaches no such chain to a creature, so the
+action changes no retail outcome yet.
 
 `Create Creature` (action 1) is the one creator that names a place, and the
 core had it wrong. `FUN_0050c980` case 1 reads the record as
@@ -1578,8 +1590,8 @@ The middle action layer is what gives the table its remaining entries: 10
 `FUN_00491e30` adds ten: 15 `Set Objective`, 20 `Attach Portal Gem`, 21 `Force
 First Person`, 29 `Make Hungry`, 30 `Show Health Flower`, 33 `Alter Speed`, 35
 `Remove From Map`, 36 `Set Fight Flag`, 42 `Make Objective` and 43 `Zoom To`.
-Of these the port performs 29: a creature's own tree makes that creature
-hungry at once.
+Of these the port performs 29 and 35: a creature's or hero's own tree makes
+that creature hungry at once, or takes it off the map.
 No action kind the campaign performs is unhandled by all three.
 
 Action 15 (`Set Objective`) is used 554 times in the campaign and is handled

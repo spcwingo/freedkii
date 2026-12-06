@@ -3134,6 +3134,14 @@ pub struct World {
     pub creatures: Vec<Creature>,
     /// Heroes.
     pub heroes: Vec<Hero>,
+    /// Trigger chain each hero runs, by hero id.
+    ///
+    /// A placed good creature and every party member carry a condition id at
+    /// +24 of their `Things.kld` record, the same word a keeper creature
+    /// keeps its `TriggerRoot` in. The original stores it on the behaviour;
+    /// [`Hero`] is a combat record with no tree, so the world keeps it here.
+    /// A chain runs every tick with that hero as the subject.
+    pub hero_trees: std::collections::BTreeMap<u32, u16>,
     /// Computer Keepers the level placed.
     pub rivals: Vec<RivalKeeper>,
     /// Traps.
@@ -3272,6 +3280,9 @@ pub struct PlacedHero {
     pub health_percent: u32,
     /// Whether this is a named lord rather than a common soldier.
     pub boss: bool,
+    /// Condition node the hero's own trigger tree starts at, the record's
+    /// word at +24. Zero means the hero runs no tree.
+    pub trigger: u16,
     /// Gold the author gave it, the record's gold field.
     ///
     /// This is the manual's Hero Bounty: "certain enemy creatures and heroes
@@ -3548,6 +3559,7 @@ impl World {
             grid,
             creatures: Vec::new(),
             heroes: Vec::new(),
+            hero_trees: std::collections::BTreeMap::new(),
             rivals: Vec::new(),
             traps: Vec::new(),
             doors: Vec::new(),
@@ -3676,6 +3688,9 @@ impl World {
                 frozen: 0,
                 fear: 0,
             });
+            if placed.trigger != 0 {
+                world.hero_trees.insert(id, placed.trigger);
+            }
         }
 
         // The level author's doors and traps stand on the floor tiles they
@@ -7073,7 +7088,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 35\n");
+        out.push_str("freedkii-save 36\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -7342,6 +7357,11 @@ impl World {
                 hero.fear
             ));
         }
+        out.push_str("hero_trees");
+        for (id, trigger) in &self.hero_trees {
+            out.push_str(&format!(" {id}:{trigger}"));
+        }
+        out.push('\n');
         for trap in &self.traps {
             out.push_str(&format!(
                 "trap {} {} {} {} {} {}\n",
@@ -7437,6 +7457,7 @@ impl World {
                 | "freedkii-save 33"
                 | "freedkii-save 34"
                 | "freedkii-save 35"
+                | "freedkii-save 36"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -7529,6 +7550,8 @@ impl World {
         let (mut map_w, mut map_h) = (MAP_WIDTH, MAP_HEIGHT);
         let mut creatures = Vec::new();
         let mut heroes = Vec::new();
+        let mut hero_trees: std::collections::BTreeMap<u32, u16> =
+            std::collections::BTreeMap::new();
         let mut rivals: Vec<RivalKeeper> = Vec::new();
         let mut traps = Vec::new();
         let mut doors = Vec::new();
@@ -8065,6 +8088,20 @@ impl World {
                         fear,
                     });
                 }
+                "hero_trees" => {
+                    for pair in parts {
+                        let (id, trigger) = pair
+                            .split_once(':')
+                            .ok_or_else(|| format!("{key}: bad pair '{pair}'"))?;
+                        let id = id
+                            .parse()
+                            .map_err(|_| format!("{key}: bad hero id '{id}'"))?;
+                        let trigger = trigger
+                            .parse()
+                            .map_err(|_| format!("{key}: bad trigger '{trigger}'"))?;
+                        hero_trees.insert(id, trigger);
+                    }
+                }
                 "trap" => {
                     let at = (
                         take_num(&mut parts, key)? as i32,
@@ -8260,6 +8297,7 @@ impl World {
             grid,
             creatures,
             heroes,
+            hero_trees,
             rivals,
             traps,
             doors,
@@ -9439,6 +9477,14 @@ mod tests {
     }
 
     #[test]
+    fn a_save_keeps_hero_trees() {
+        let mut world = open_world();
+        world.hero_trees.insert(70, 42);
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.hero_trees.get(&70), Some(&42));
+    }
+
+    #[test]
     fn a_format_28_save_loads_with_the_research_default() {
         let mut world = open_world();
         assert!(world.curves.set(1, 2, 125));
@@ -9461,7 +9507,7 @@ mod tests {
                 legacy.push('\n');
             }
         }
-        let legacy = legacy.replacen("freedkii-save 35", "freedkii-save 28", 1);
+        let legacy = legacy.replacen("freedkii-save 36", "freedkii-save 28", 1);
         let loaded = World::load_text(&legacy).unwrap();
         assert_eq!(loaded.curves.health_percent(2), 125);
         assert_eq!(loaded.curves.research_percent(10), 100, "old saves default");
@@ -9568,6 +9614,7 @@ mod tests {
                 health_percent: 100,
                 boss: false,
                 gold: 250,
+                trigger: 0,
             }],
             ..Scenario::default()
         };
@@ -10432,7 +10479,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 35", "freedkii-save 17", 1);
+            .replacen("freedkii-save 36", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();

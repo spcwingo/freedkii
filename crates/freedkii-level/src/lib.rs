@@ -826,6 +826,7 @@ impl LoadedLevel {
                     health_percent: good.creature.health.clamp(1, 100) as u32,
                     boss: is_lord(good.creature.creature_id),
                     gold: good.creature.gold as u32,
+                    trigger: good.creature.trigger,
                 });
             }
             // Doors and traps carry the record id the editor writes, which is
@@ -930,7 +931,14 @@ impl LoadedLevel {
                     // level's roots and the world walks them per creature.
                     Thing::Creature(creature) if creature.trigger != 0 => {
                         if keeper_creature(creature.creature_id).is_some() {
-                            script.creature_triggers.insert(creature.trigger);
+                            script.thing_triggers.insert(creature.trigger);
+                        }
+                    }
+                    // A good creature the map places keeps its tree in the
+                    // same word, and so does every party member below.
+                    Thing::GoodCreature(good) if good.creature.trigger != 0 => {
+                        if hero_kind(good.creature.creature_id).is_some() {
+                            script.thing_triggers.insert(good.creature.trigger);
                         }
                     }
                     Thing::HeroParty { id, members, .. } => {
@@ -945,9 +953,15 @@ impl LoadedLevel {
                                     at: member.at,
                                     boss: is_lord(member.creature_id),
                                     gold: member.gold as u32,
+                                    trigger: member.trigger,
                                 })
                             })
                             .collect();
+                        for member in members {
+                            if member.trigger != 0 && hero_kind(member.creature_id).is_some() {
+                                script.thing_triggers.insert(member.trigger);
+                            }
+                        }
                         if !party.is_empty() {
                             script.parties.insert(*id, party);
                         }

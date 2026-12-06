@@ -415,12 +415,13 @@ level/global walk calls. `FUN_00491e30`, the top layer, has ten cases on top of
 | 42 | Make Objective | six slots; add with `(Level+4, params[0])`, clear when `params[0]` is zero |
 | 43 | Zoom To | `FUN_00503000` message 4 carrying the camera tile and `Level+4` |
 
-Everything the top layer claims is player-, camera- or HUD-facing: the two
-offset creators (15, 20), possession and camera (21, 43), the hunger clock
-(29), the health-flower timer (30), the level rate (33), removing the player
-(35), the fight attribute (36) and the six objective slots (42). None of them
-is a world rule the core is missing: the port has no camera and no other
-players to mark, so it keeps ignoring them and records them in
+Two of the ten act on the thing whose tree fired: 29 makes that creature
+hungry and 35 takes it off the map, so the port performs both with the tree's
+subject. The rest are player-, camera- or HUD-facing: the two offset creators
+(15, 20), possession and camera (21, 43), the health-flower timer (30), the
+level rate (33), the fight attribute (36) and the six objective slots (42).
+None of them is a world rule the core is missing: the port has no camera and
+no other players to mark, so it keeps ignoring them and records them in
 `ScriptState::ignored` rather than inventing state nobody reads.
 
 `FUN_00480ce0(mode, 0)` itself stores the mode at `Level + 0x3ba` and asks the
@@ -525,12 +526,15 @@ at `Level+0x12b4`: `FUN_005123a0` copies it to `+0x6390`, and the tick calls
 resolves to (`+0x639a`). The trigger files have many unreferenced roots — 27
 in `level1`, 117 in `Level10` — so that one word cannot be the entry of every
 chain; whether it names the chain to run or a tag is still open, which is why
-the core starts from every level root rather than guessing. A creature's tree
+the core starts from every level root rather than guessing. A placed creature's tree
 is the exception: the thing record's word at +24 is written to the
 behaviour's `TriggerRoot` (`+0x418`) and the creature tick calls
 `FUN_00491b30` on it, so those nodes run from the creature and the core keeps
-them out of the level's roots (the keeper-creature record is 28 bytes and the
-word sits just before its `Creatures.kwd` id at +26).
+them out of the level's roots. The keeper-creature record is 28 bytes and the
+word sits just before its `Creatures.kwd` id at +26; the good-creature record
+(199, 32 bytes) and each 32-byte member record of a hero party (201) carry
+the same word at the same offset, and every non-zero value the campaign ships
+resolves to a condition node in its map's `Triggers.kld`.
 
 ## Verified: three condition kinds the executable never reports
 

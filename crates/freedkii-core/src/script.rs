@@ -36,13 +36,15 @@
 //! kinds are false in the level's walk, exactly as the original's level
 //! evaluators (which have no case for them) behave.
 //!
-//! Creatures have one too. A keeper creature's `Things.kld` record carries a
-//! condition id at +24; the original stores it as the behaviour's
-//! `TriggerRoot` (`+0x418`) and its tick calls `FUN_00491b30` with it, so the
-//! top action layer runs with that creature as the subject. Those chains are
-//! cut out of the level's roots, like action points, and walked once per
-//! creature. Actions that need a subject — 29 `Make Hungry` is the one this
-//! module performs — feed the creature whose tree fired.
+//! Placed things have one too. A keeper creature's, a good creature's and a
+//! party member's `Things.kld` record all carry a condition id at +24; the
+//! original stores it as the behaviour's `TriggerRoot` (`+0x418`) and its
+//! tick calls `FUN_00491b30` with it, so the top action layer runs with that
+//! creature as the subject. Those chains are cut out of the level's roots,
+//! like action points, and walked once per creature or hero. Actions that need
+//! a subject act on it: 29 `Make Hungry` feeds a creature, and 35
+//! `Remove From Map` takes the creature or hero whose tree fired out of the
+//! realm.
 
 use std::collections::BTreeMap;
 
@@ -125,6 +127,15 @@ impl ScriptNode {
     }
 }
 
+/// The thing whose own trigger tree fired an action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Subject {
+    /// A Keeper or wild creature, by its [`crate::Creature::id`].
+    Creature(u32),
+    /// A hero, by its [`crate::Hero::id`].
+    Hero(u32),
+}
+
 /// A hero party member stored in `Things.kld` and spawned by a trigger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScriptHero {
@@ -141,6 +152,9 @@ pub struct ScriptHero {
     /// Gold the author gave it, the record's gold field. It joins the kind's
     /// bounty, so the purse is collected when the member falls.
     pub gold: u32,
+    /// Condition node the member's own trigger tree starts at, the record's
+    /// word at +24. Zero means the member runs no tree.
+    pub trigger: u16,
 }
 
 /// The authored script plus the level data its actions address.
@@ -163,12 +177,13 @@ pub struct Script {
     /// They belong to the point's walk, so the level's walk skips them (the
     /// original starts the two at different entries).
     pub action_point_nodes: std::collections::BTreeSet<u16>,
-    /// Roots of the trees placed creatures carry, the thing record's word at
-    /// +24. Each chain runs every tick with its own creature as the subject.
-    pub creature_triggers: std::collections::BTreeSet<u16>,
-    /// Nodes reachable from a creature's own tree, kept out of the level walk
-    /// for the same reason an action point's nodes are.
-    pub creature_nodes: std::collections::BTreeSet<u16>,
+    /// Roots of the trees placed things carry, the thing record's word at
+    /// +24: keeper creatures, good creatures and party members. Each chain
+    /// runs every tick with its own creature or hero as the subject.
+    pub thing_triggers: std::collections::BTreeSet<u16>,
+    /// Nodes reachable from a placed thing's own tree, kept out of the level
+    /// walk for the same reason an action point's nodes are.
+    pub thing_nodes: std::collections::BTreeSet<u16>,
     /// `Players.kld` id of the human Keeper, the owner the action point
     /// conditions test.
     pub human_player: u8,
@@ -218,11 +233,11 @@ impl Script {
                 }
             }
         }
-        self.creature_nodes.clear();
-        for trigger in self.creature_triggers.iter().copied() {
+        self.thing_nodes.clear();
+        for trigger in self.thing_triggers.iter().copied() {
             let mut stack = vec![trigger];
             while let Some(id) = stack.pop() {
-                if id == 0 || !self.creature_nodes.insert(id) {
+                if id == 0 || !self.thing_nodes.insert(id) {
                     continue;
                 }
                 if let Some(node) = self.nodes.get(&id) {
@@ -246,7 +261,7 @@ impl Script {
             .copied()
             .filter(|id| !referenced.contains(id))
             .filter(|id| !self.action_point_nodes.contains(id))
-            .filter(|id| !self.creature_nodes.contains(id))
+            .filter(|id| !self.thing_nodes.contains(id))
             .collect();
     }
 
@@ -577,7 +592,7 @@ impl World {
             }
         }
 
-        let mut actions: Vec<(ScriptNode, Option<u32>)> = Vec::new();
+        let mut actions: Vec<(ScriptNode, Option<Subject>)> = Vec::new();
         let mut fired: Vec<u16> = Vec::new();
         if let Some(script) = &self.script {
             let roots = script.roots.clone();
@@ -605,7 +620,36 @@ impl World {
                 .map(|creature| (creature.id, creature.trigger))
                 .collect();
             for (id, trigger) in own {
-                self.walk_chain(trigger, None, Some(id), &mut actions, &mut fired);
+                self.walk_chain(
+                    trigger,
+                    None,
+                    Some(Subject::Creature(id)),
+                    &mut actions,
+                    &mut fired,
+                );
+            }
+            // Heroes carry one as well: a placed good creature and every
+            // party member store the same +24 word, and the original's hero
+            // update runs the chain from the hero itself.
+            let heroes: Vec<(u32, u16)> = self
+                .heroes
+                .iter()
+                .filter_map(|hero| {
+                    self.hero_trees
+                        .get(&hero.id)
+                        .copied()
+                        .filter(|trigger| *trigger != 0)
+                        .map(|trigger| (hero.id, trigger))
+                })
+                .collect();
+            for (id, trigger) in heroes {
+                self.walk_chain(
+                    trigger,
+                    None,
+                    Some(Subject::Hero(id)),
+                    &mut actions,
+                    &mut fired,
+                );
             }
         }
 
@@ -620,14 +664,14 @@ impl World {
 
     /// Walk one chain from `start`, collecting the actions whose conditions
     /// hold. `ap` is the action point the chain belongs to, when it is the
-    /// point's own walk, and `subject` is the creature whose tree it is, when
-    /// it is a creature's own walk.
+    /// point's own walk, and `subject` is the creature or hero whose tree it
+    /// is, when it is a placed thing's own walk.
     fn walk_chain(
         &self,
         start: u16,
         ap: Option<((i32, i32), (i32, i32))>,
-        subject: Option<u32>,
-        actions: &mut Vec<(ScriptNode, Option<u32>)>,
+        subject: Option<Subject>,
+        actions: &mut Vec<(ScriptNode, Option<Subject>)>,
         fired: &mut Vec<u16>,
     ) {
         let Some(script) = &self.script else {
@@ -665,8 +709,8 @@ impl World {
         start: u16,
         depth: usize,
         ap: Option<((i32, i32), (i32, i32))>,
-        subject: Option<u32>,
-        actions: &mut Vec<(ScriptNode, Option<u32>)>,
+        subject: Option<Subject>,
+        actions: &mut Vec<(ScriptNode, Option<Subject>)>,
         fired: &mut Vec<u16>,
     ) {
         if depth > 32 {
@@ -1242,9 +1286,9 @@ impl World {
         self.script_perform_for(node, None);
     }
 
-    /// Perform an action node. `subject` is the creature whose own tree fired
-    /// it, when that is where it came from.
-    fn script_perform_for(&mut self, node: ScriptNode, subject: Option<u32>) {
+    /// Perform an action node. `subject` is the creature or hero whose own
+    /// tree fired it, when that is where it came from.
+    fn script_perform_for(&mut self, node: ScriptNode, subject: Option<Subject>) {
         match node.kind {
             1 => {
                 // Create creature: `[creature][player][level][flags][x u16]
@@ -1686,7 +1730,7 @@ impl World {
             // why the action does nothing for the Imp, the undead and the
             // Stone Knight.
             29 => {
-                let Some(id) = subject else {
+                let Some(Subject::Creature(id)) = subject else {
                     self.note_ignored(29);
                     return;
                 };
@@ -1698,6 +1742,31 @@ impl World {
                 }
                 self.creatures[index].hunger =
                     self.creatures[index].hunger.max(crate::HUNGER_LIMIT);
+            }
+            // Remove From Map: `FUN_00491e30` case 0x23. The case clears bit
+            // 0x20 and sets bit 0x40 of `Level+0x3e5` and calls the level's
+            // vtable slot 0x20, which for a creature is `FUN_00458ec0`: the
+            // thing leaves the level's list. Only a placed thing's own tree
+            // reaches the top layer, so the subject is the thing that goes.
+            35 => {
+                let Some(subject) = subject else {
+                    self.note_ignored(35);
+                    return;
+                };
+                match subject {
+                    Subject::Creature(id) => {
+                        if let Some(index) = self.creatures.iter().position(|c| c.id == id) {
+                            let creature = self.creatures.remove(index);
+                            self.log(format!("A {} leaves the map.", creature.kind.name()));
+                        }
+                    }
+                    Subject::Hero(id) => {
+                        if let Some(index) = self.heroes.iter().position(|hero| hero.id == id) {
+                            let hero = self.heroes.remove(index);
+                            self.log(format!("A {} leaves the map.", hero.kind.name()));
+                        }
+                    }
+                }
             }
             other => self.note_ignored(other),
         }
@@ -1841,6 +1910,9 @@ impl World {
                 frozen: 0,
                 fear: 0,
             });
+            if member.trigger != 0 {
+                self.hero_trees.insert(id, member.trigger);
+            }
         }
         self.log(format!("Hero party {party_id} enters the realm."));
     }
@@ -2132,13 +2204,68 @@ mod tests {
     }
 
     #[test]
+    fn a_hero_tree_removes_its_own_hero() {
+        let mut world = world();
+        // "At least zero creatures" always holds, so its child fires at once.
+        let mut script = Script::new();
+        script.add(node(10, CONDITION, 19, 11, [5, 0, 0, 0, 0, 0, 0, 0]));
+        script.add(node(11, ACTION, 35, 0, [0; 8]));
+        script.thing_triggers.insert(10);
+        script.parties.insert(
+            1,
+            vec![
+                ScriptHero {
+                    kind: HeroKind::Guard,
+                    level: 1,
+                    health_percent: 100,
+                    at: (5, 5),
+                    boss: false,
+                    gold: 0,
+                    trigger: 10,
+                },
+                ScriptHero {
+                    kind: HeroKind::Guard,
+                    level: 1,
+                    health_percent: 100,
+                    at: (6, 5),
+                    boss: false,
+                    gold: 0,
+                    trigger: 0,
+                },
+            ],
+        );
+        script.finish();
+        assert!(
+            !script.roots.contains(&10),
+            "a hero's tree is not one of the level's chains"
+        );
+        world.install_script(script);
+        world.spawn_party(node(20, ACTION, 14, 0, [0, 1, 0, 0, 0, 0, 0, 0]));
+        let ids: Vec<u32> = world.heroes.iter().map(|hero| hero.id).collect();
+        assert_eq!(ids.len(), 2, "the party brings both members in");
+        assert_eq!(world.hero_trees.get(&ids[0]), Some(&10));
+        assert_eq!(
+            world.hero_trees.get(&ids[1]),
+            None,
+            "a member with no authored tree runs none"
+        );
+        world.run_script();
+        assert_eq!(
+            world.heroes.len(),
+            1,
+            "the tree takes its own hero off the map"
+        );
+        assert_eq!(world.heroes[0].id, ids[1], "the other hero stays");
+    }
+
+    #[test]
     fn a_creature_tree_feeds_its_own_creature() {
         let mut world = world();
         // "At least zero creatures" always holds, so its child fires at once.
         let mut script = Script::new();
         script.add(node(10, CONDITION, 19, 11, [5, 0, 0, 0, 0, 0, 0, 0]));
         script.add(node(11, ACTION, 29, 0, [0; 8]));
-        script.creature_triggers.insert(10);
+        script.thing_triggers.insert(10);
         script.finish();
         assert!(
             !script.roots.contains(&10),
@@ -2439,6 +2566,7 @@ mod tests {
                 at: (1, 1),
                 boss: false,
                 gold: 250,
+                trigger: 0,
             }],
         );
         // Level time >= 0: create hero party 1 in place.
@@ -2694,6 +2822,7 @@ mod tests {
                         at: (4 + index as i32, 4),
                         boss: false,
                         gold: 0,
+                        trigger: 0,
                     })
                     .collect(),
             );
@@ -2728,6 +2857,7 @@ mod tests {
                 at: (4, 4),
                 boss: false,
                 gold: 0,
+                trigger: 0,
             }],
         );
         script.finish();

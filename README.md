@@ -334,10 +334,12 @@ paydays and defeat all feed the authored conditions, and the actions set
 flags, start timers, show objective and information text, queue speeches,
 spawn the authored hero parties, order creatures to action points, open rooms
 with the original's `Make` action, open or close portals, alter terrain, set
-time limits and win or lose the level. A creature's tree is separate: a
-keeper-creature record carries a trigger id at +24, and the port walks that
-tree from the creature each tick, keeping its nodes out of the level's roots;
-29 `Make Hungry` makes the creature whose tree fired hungry at once. Keeper
+time limits and win or lose the level. A placed creature's tree is separate: a
+keeper creature, a good creature and each party member carry a trigger id at
++24, and the port walks that tree from the creature or hero each tick,
+keeping its nodes out of the level's roots; 29 `Make Hungry` makes the
+creature whose tree fired hungry at once, and 35 `Remove From Map` takes that
+creature or hero off the map. Keeper
 spell casts and build-menu
 presses feed their own authored hooks: `Create Imp`, `Summon Horny` and
 possession report the matching `KeeperSpells.kwd` record, and every palette
@@ -423,7 +425,7 @@ approximate.
 | Asset classification (PNG / `PSFB` / compressed `.kmf` / text) | working |
 | `.kmf` decompression and chunk parsing | working, verified against all 1,950 retail meshes |
 | Install inspection CLI, extraction | working |
-| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells, portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 145 core tests |
+| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells, portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 148 core tests |
 | Save/load | working, round-trip tested, carries any map size |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |
 | Water, lava and bridges | **working** — water and lava are impassable tiles (7,616 and 4,309 in the campaign) and the 255 authored bridge tiles carry the paths; wooden bridges (200 a tile, water) and stone bridges (500 a tile, water or lava) can be built, and selling restores the hazard |
@@ -432,7 +434,7 @@ approximate.
 | Room costs and Keeper spell mana costs from those tables | **working** — `Rooms.kwd` 0x0378, `KeeperSpells.kwd` 0x011C |
 | `.kld` `Things` and `Players` layers | **working** — placed creatures, hero parties with their authored purses, loose gold piles and trap/door crates an imp hauls in, traps, doors, starting gold and mana for all 20 levels |
 | `.kld` `Variables` layer and `GlobalVariables.kwd` | **working** — every shipped scalar, pool, availability, research, sacrifice, stat and alliance record; mana ceiling, pay period and the library's research order and costs now drive the game |
-| `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature-owned trees, creature attacked/killed/captured/dropped events, Keeper spell casts, GUI palette presses, objectives, speeches, hero parties, creature orders, room availability, portals, terrain, time limits, win/lose, 29 `Make Hungry` |
+| `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature- and hero-owned trees, creature attacked/killed/captured/dropped events, Keeper spell casts, GUI palette presses, objectives, speeches, hero parties, creature orders, room availability, portals, terrain, time limits, win/lose, 29 `Make Hungry`, 35 `Remove From Map` |
 | `Data/Text` string tables | **working** — `BFST` tables decoded through the shipped `MBToUni.dat` glyph map; level objectives and speech subtitles are the original English |
 | Install high-score table | **working** — `Data/Settings/HiScores.dat` is read and rewritten in the original ten 76-byte rows (score, UTF-16 name, map code), and a won realm is offered to it |
 | Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, the shipped level picture and DK2 logo on each briefing, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, quicksave |

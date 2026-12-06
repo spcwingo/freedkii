@@ -6,7 +6,7 @@
 use freedkii_core::{
     CreatureKind, Difficulty, DoorKind, ResearchStep, ResearchTarget, RoomKind, Spell, Tile, World,
 };
-use freedkii_level::{load, LevelMap, TriggersFile};
+use freedkii_level::{load, LevelMap, Thing, TriggersFile};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
@@ -1519,6 +1519,83 @@ fn shipped_camera_actions_name_real_action_points() {
     }
     assert!(rotations > 0, "the campaign rotates the camera");
     assert!(paths > 0, "the campaign follows camera paths");
+}
+
+/// Every tree a placed thing carries starts at a condition in the same map's
+/// `Triggers.kld`. Keeper creatures, good creatures and party members all keep
+/// the condition id at +24 of their record, the word the original stores as
+/// the behaviour's `TriggerRoot`.
+#[test]
+fn every_placed_tree_starts_at_a_condition() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let mut maps = 0;
+    let mut trees = 0;
+    for level in 0..freedkii_core::CAMPAIGN_LEVELS {
+        for part in 0..freedkii_level::part_count(&dir, level) {
+            let Ok(loaded) = freedkii_level::load_part(&dir, level, part) else {
+                continue;
+            };
+            let (Some(triggers), Some(things)) = (&loaded.triggers, &loaded.things) else {
+                continue;
+            };
+            let mut check = |id: u16, what: &str, at: (i32, i32)| {
+                if id == 0 {
+                    return;
+                }
+                let node = triggers.nodes.get(&id).unwrap_or_else(|| {
+                    panic!(
+                        "{}: {what} at {at:?} starts its tree at {id}, which the map's triggers do not define",
+                        loaded.path.display()
+                    )
+                });
+                assert!(
+                    node.is_generic(),
+                    "{}: {what} at {at:?} starts its tree at {id}, an action node",
+                    loaded.path.display()
+                );
+                trees += 1;
+            };
+            for thing in &things.things {
+                match thing {
+                    Thing::Creature(creature) => {
+                        check(creature.trigger, "a keeper creature", creature.at)
+                    }
+                    Thing::GoodCreature(good) => {
+                        check(good.creature.trigger, "a good creature", good.creature.at)
+                    }
+                    Thing::HeroParty { members, .. } => {
+                        for member in members {
+                            check(member.trigger, "a party member", member.at);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(script) = loaded.script() {
+                for trigger in &script.thing_triggers {
+                    assert!(
+                        !script.roots.contains(trigger),
+                        "{}: a placed tree is walked by its own creature, not the level",
+                        loaded.path.display()
+                    );
+                    assert!(
+                        script.thing_nodes.contains(trigger),
+                        "{}: a placed tree's nodes are cut out of the level walk",
+                        loaded.path.display()
+                    );
+                }
+            }
+            maps += 1;
+        }
+    }
+    assert!(maps >= 20, "the campaign ships more than {maps} maps");
+    assert!(
+        trees > 100,
+        "only {trees} placed things carry a tree; the campaign ships hundreds"
+    );
 }
 
 
