@@ -764,6 +764,8 @@ struct UiArt {
     trap_meshes: Vec<Option<PropArt>>,
     /// `Torch1.kmf`, the wall torch the engine hangs on lit rock.
     torch: Option<PropArt>,
+    /// `Gold Pile.kmf`, the heap a dropped or mined pile is drawn as.
+    gold_pile: Option<PropArt>,
     /// Idle animations from `Meshes.WAD`, in [`CreatureKind::ALL`] order.
     meshes: Vec<Option<MeshArt>>,
     /// Idle animations from `Meshes.WAD`, in [`HeroKind::ALL`] order plus the
@@ -909,6 +911,9 @@ impl UiArt {
         let torch = tile_art
             .as_ref()
             .and_then(|wad| PropArt::load(wad, "Torch1.kmf"));
+        let gold_pile = tile_art
+            .as_ref()
+            .and_then(|wad| PropArt::load(wad, "Gold Pile.kmf"));
         let frontend_bytes = find_wad("Frontend.WAD");
         let frontend = frontend_bytes
             .as_ref()
@@ -974,6 +979,7 @@ impl UiArt {
             furniture,
             trap_meshes,
             torch,
+            gold_pile,
             meshes: meshes.0,
             hero_meshes: meshes.1,
             logo,
@@ -3549,6 +3555,16 @@ impl Game {
                 Actor::Gold(pile) => {
                     let (cx, cy) = self.tile_centre(pile.at.0, pile.at.1);
                     let gold = [214, 176, 64, 255];
+                    if let Some(mesh) = self.art.as_ref().and_then(|art| art.gold_pile.as_ref()) {
+                        mesh.draw_prop(
+                            canvas,
+                            cx,
+                            cy + half_w / 3,
+                            gold,
+                            half_w as f64 * 1.1,
+                        );
+                        continue;
+                    }
                     canvas.ellipse(
                         cx,
                         cy + 5 * half_w / 15,
@@ -6487,6 +6503,21 @@ mod mesh_tests {
         }
         let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
         assert!(covered > 500, "trap models only covered {covered} pixels");
+    }
+
+    /// The engine's own gold heap parses and projects to the canvas.
+    #[test]
+    fn retail_gold_pile_model_loads_and_draws() {
+        let Some(bytes) = find_wad("Meshes.WAD") else {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        };
+        let wad = freedkii_wad::Wad::parse(&bytes).unwrap();
+        let pile = PropArt::load(&wad, "Gold Pile.kmf").expect("Gold Pile.kmf");
+        let mut canvas = Canvas::new(240, 200);
+        pile.draw_prop(&mut canvas, 120, 140, [214, 176, 64, 255], 24.0);
+        let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
+        assert!(covered > 20, "the pile only covered {covered} pixels");
     }
 
     /// The engine's own wall torch parses and projects to the canvas.
