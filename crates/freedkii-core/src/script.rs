@@ -429,6 +429,14 @@ pub struct ScriptState {
     /// (`or cl,7` then the store, 0x4fe7cf), and each action sets its bit from
     /// the action's first parameter being exactly one.
     pub toggles: u8,
+    /// Ticks left on the scripted health-flower display (action 30).
+    ///
+    /// The original stores one player-level expiry, `player+0x4aa = now +
+    /// params[0]*DAT_006dd618` (`FUN_00491e30` case 0x1e), so the action
+    /// needs no subject and covers every creature the player owns. The
+    /// shipped tutorial asks for 60 seconds while the voice explains the
+    /// petals, and the mystery level asks for the same.
+    pub health_flower: u32,
     /// Actions the interpreter saw but does not model.
     pub ignored: Vec<u8>,
 }
@@ -468,6 +476,7 @@ impl Default for ScriptState {
             music_level: 0,
             time_limit: None,
             toggles: 0b111,
+            health_flower: 0,
             ignored: Vec::new(),
         }
     }
@@ -578,6 +587,13 @@ impl World {
     /// The current authored objective, when the script has shown one.
     pub fn script_objective(&self) -> Option<&str> {
         self.script_state.objective_line()
+    }
+
+    /// Whether the script's health-flower display is still running (action
+    /// 30). While it is, the GUI draws the flower over every creature the
+    /// Keeper owns.
+    pub fn health_flowers_visible(&self) -> bool {
+        self.script_state.health_flower > 0
     }
 
     /// The level time in whole seconds, the clock the trigger timers keep.
@@ -1810,6 +1826,17 @@ impl World {
                 self.creatures[index].hunger =
                     self.creatures[index].hunger.max(crate::HUNGER_LIMIT);
             }
+            // Show Health Flower: `FUN_00491e30` case 0x1e stores one
+            // player-level expiry, `player+0x4aa = now + params[0] *
+            // DAT_006dd618`. The shipped tutorial raises it for 60 seconds
+            // above the imps while the voice explains the petals, so the
+            // port keeps the same count and the GUI draws the flowers while
+            // it runs. No subject is involved: the field belongs to the
+            // player, not to a thing's tree.
+            30 => {
+                self.script_state.health_flower = u32::from(node.param_u8(0))
+                    .saturating_mul(crate::TICKS_PER_SECOND);
+            }
             // Remove From Map: `FUN_00491e30` case 0x23. The case clears bit
             // 0x20 and sets bit 0x40 of `Level+0x3e5` and calls the level's
             // vtable slot 0x20, which for a creature is `FUN_00458ec0`: the
@@ -2362,6 +2389,35 @@ mod tests {
         // The coordinates are 1-based in the file and one tile wide: the tile
         // next door is untouched.
         assert_ne!(world.grid.get(7, 20), Some(crate::Tile::Floor));
+    }
+
+    /// Action 30 stores the authored seconds as a countdown, and the step
+    /// spends one tick of it; it is no longer an ignored action.
+    #[test]
+    fn the_health_flower_action_runs_for_its_authored_seconds() {
+        let mut world = world();
+        world.script_perform(node(1, ACTION, 30, 0, [60, 0, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(
+            world.script_state.health_flower,
+            60 * crate::TICKS_PER_SECOND,
+            "the shipped tutorial asks for sixty seconds"
+        );
+        assert!(
+            world.health_flowers_visible(),
+            "the flowers are shown while the count runs"
+        );
+        assert!(
+            !world.script_state.ignored.contains(&30),
+            "the action is performed, not recorded as ignored"
+        );
+        world.step();
+        assert_eq!(
+            world.script_state.health_flower,
+            60 * crate::TICKS_PER_SECOND - 1
+        );
+        world.script_state.health_flower = 1;
+        world.step();
+        assert!(!world.health_flowers_visible(), "the display expires");
     }
 
     #[test]

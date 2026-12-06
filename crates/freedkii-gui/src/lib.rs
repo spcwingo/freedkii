@@ -3784,6 +3784,10 @@ impl Game {
                     if self.possessed == Some(creature.id) {
                         canvas.ring(cx, cy, radius + 5, 2, [255, 224, 142, 255]);
                     }
+                    if !rival && self.world.health_flowers_visible() {
+                        let top = cy - (radius as f64 * 2.7) as i32 - 4;
+                        draw_health_flower(canvas, creature, cx, top, half_w);
+                    }
                 }
                 Actor::Hero(hero) => {
                     let (cx, cy) = self.tile_centre(hero.at.0, hero.at.1);
@@ -5714,6 +5718,65 @@ fn draw_door_health(canvas: &mut Canvas, door: &Door, cx: i32, cy: i32) {
     canvas.rect(cx - 12, cy + 6, health, 2, GREEN);
 }
 
+/// The health flower the script raises over the Keeper's creatures (action
+/// 30).
+///
+/// The retail picture ships no flower sprite or model, so FreeDKII draws its
+/// own: one petal per fifth of health and a twelve-dot clock around the
+/// centre for progress toward the next experience level, matching the Prima
+/// guide's description ("all creatures have a flower over their head, to
+/// track their current Health and experience ... the clock display on the
+/// flower tells you how close your creatures are to reaching their next
+/// level"). A lost petal is dim, so a nearly dead creature shows two bright
+/// petals as the guide's conversion advice expects.
+fn draw_health_flower(
+    canvas: &mut Canvas,
+    creature: &Creature,
+    cx: i32,
+    cy: i32,
+    half_w: i32,
+) {
+    let petal = (half_w / 12).max(2);
+    let ring = petal * 2 + 1;
+    let lit = ((creature.hp.max(0) as i64 * 5) / creature.max_hp().max(1) as i64).clamp(0, 5);
+    for index in 0..5 {
+        let angle =
+            -std::f64::consts::FRAC_PI_2 + index as f64 * std::f64::consts::TAU / 5.0;
+        let px = cx + (angle.cos() * ring as f64).round() as i32;
+        let py = cy + (angle.sin() * ring as f64).round() as i32;
+        let colour = if i64::from(index) < lit {
+            [214, 46, 46, 255]
+        } else {
+            [86, 40, 40, 255]
+        };
+        canvas.circle(px, py, petal, colour);
+    }
+    // The experience clock: twelve dots around the centre, filled up to the
+    // creature's progress between its current and next level thresholds.
+    let level = creature.level();
+    let start = creature.curves.total_xp_for(level);
+    let next = creature.curves.total_xp_for(level + 1);
+    let progress = if next > start {
+        (creature.xp.saturating_sub(start) as f64 / (next - start) as f64).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let dots = (progress * 12.0).round() as usize;
+    for dot in 0..12 {
+        let angle =
+            -std::f64::consts::FRAC_PI_2 + dot as f64 * std::f64::consts::TAU / 12.0;
+        let px = cx + (angle.cos() * (petal + 1) as f64).round() as i32;
+        let py = cy + (angle.sin() * (petal + 1) as f64).round() as i32;
+        let colour = if dot < dots {
+            [250, 226, 120, 255]
+        } else {
+            [84, 76, 48, 255]
+        };
+        canvas.put(px, py, colour);
+    }
+    canvas.circle(cx, cy, (petal - 1).max(1), [244, 238, 208, 255]);
+}
+
 fn draw_door(canvas: &mut Canvas, door: &Door, cx: i32, cy: i32, half_w: i32) {
     let s = (half_w as f64 / 15.0).max(1.0);
     let base = door_colour(door.kind);
@@ -6128,6 +6191,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Action 30 raises the health flower over the Keeper's creatures for the
+    /// authored number of seconds; nothing else on the frame changes.
+    #[test]
+    fn the_scripted_health_flower_is_drawn_over_the_keepers_creatures() {
+        if find_wad("Meshes.WAD").is_none() {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        }
+        let mut game = game();
+        assert!(game.key("h"), "a key dismisses the briefing");
+        game.update(0.5);
+        let before = game.draw();
+        game.world.script_state.health_flower = 60 * freedkii_core::TICKS_PER_SECOND;
+        let after = game.draw();
+        let changed = before
+            .pixels
+            .iter()
+            .zip(after.pixels.iter())
+            .filter(|(left, right)| left != right)
+            .count();
+        assert!(
+            changed > 20,
+            "the health flowers changed only {changed} pixels"
+        );
     }
 
     #[test]

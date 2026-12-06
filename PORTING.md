@@ -1192,14 +1192,18 @@ original creates the thing through `FUN_004ae5f0` — and all five shipped
 records place Portal Gem 28 for the Good Player, so the core would need
 object entities to stage them; 18 `Set
 Alliance` writes a symmetric pair into the players' 0x1029-stride records
-(nothing in the core reads alliances); 20 `Attach Portal Gem` creates object 28
-and sets a bit at `player+0x92`; 21 `Force First Person` toggles possession
-through `FUN_00485fd0`/`FUN_004b4a80`; 30 `Show Health Flower` stores a
-timestamp at `player+0x4aa`; 38 `Set Widescreen Mode` posts `FUN_00503000` message 0x74; 42 `Make
+(nothing in the core reads alliances); 38 `Set Widescreen Mode` posts `FUN_00503000` message 0x74; 42 `Make
 Objective` fills the first free of six slots with the level's current thing at
-`Level + 4` and a type byte; 43 `Zoom To` posts the camera tile through
-`FUN_00503000`; and 50 `Set Slaps Limit` is one call through the level's
-vtable at `+0x36c`. The same top layer also has 29 `Make Hungry` (scales
+`Level + 4` and a type byte; and 50 `Set Slaps Limit` is one call through
+the level's vtable at `+0x36c`. The subject actions are performed too: 20
+hands the tree's thing the realm's Gem, 21 possesses it, 43 points the camera
+at it, and 30 `Show Health Flower` stores a player-level expiry at
+`player+0x4aa`, `now + params[0]*DAT_006dd618`, which
+`ScriptState::health_flower` counts down in ticks while the GUI draws the
+flower over every creature the Keeper owns. The retail picture ships no flower sprite or model, so the flower's
+petals and experience clock are FreeDKII's own shape, with one petal per fifth
+of health and twelve dots for progress to the next level, as the Prima guide
+describes the original's meaning. The same top layer also has 29 `Make Hungry` (scales
 `definition+0x66d` — the creature's hunger step, shipped as `Creatures.kwd`
 `+0xF4E` and printed by the Prima guide as `Chickens to Fill` — by level
 row 9, 100 at every shipped level, and adds it to the subject's `HungerNeed`
@@ -1622,11 +1626,11 @@ The middle action layer is what gives the table its remaining entries: 10
 `FUN_00491e30` adds ten: 15 `Set Objective`, 20 `Attach Portal Gem`, 21 `Force
 First Person`, 29 `Make Hungry`, 30 `Show Health Flower`, 33 `Alter Speed`, 35
 `Remove From Map`, 36 `Set Fight Flag`, 42 `Make Objective` and 43 `Zoom To`.
-Of these the port performs 29, 35, 20, 21 and 43: a creature's or hero's own
-tree makes that creature hungry at once, takes it off the map, gives it the
-realm's Portal Gem, possesses it, or looks at it. 30 and 42 stay recorded:
-the first is a health-flower display timer and the second fills six HUD
-objective slots.
+Of these the port performs 29, 35, 20, 21, 30 and 43: a creature's or hero's
+own tree makes that creature hungry at once, takes it off the map, gives it
+the realm's Portal Gem, possesses it, or looks at it, and 30 raises the health
+flower over the Keeper's creatures for its authored seconds. 42 stays
+recorded: it fills six HUD objective slots the port has no reader for.
 No action kind the campaign performs is unhandled by all three.
 
 Action 15 (`Set Objective`) is used 554 times in the campaign and is handled

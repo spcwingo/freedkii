@@ -5353,6 +5353,7 @@ impl World {
             return;
         }
         self.tick += 1;
+        self.script_state.health_flower = self.script_state.health_flower.saturating_sub(1);
         for door in &mut self.doors {
             door.retaliate = door.retaliate.saturating_sub(1);
         }

@@ -419,11 +419,11 @@ Four of the ten act on the thing whose tree fired: 29 makes that creature
 hungry, 35 takes it off the map, 20 hands it the realm's Gem and 43 looks at
 it, so the port performs those with the tree's subject; 21 possesses the
 subject creature. The rest are HUD-facing: the offset creator (15), the
-health-flower timer (30), the level rate (33), the fight attribute (36) and
-the six objective slots (42).
-None of them is a world rule the core is missing: the port has no camera and
-no other players to mark, so it keeps ignoring them and records them in
-`ScriptState::ignored` rather than inventing state nobody reads.
+level rate (33), the fight attribute (36) and the six objective slots (42).
+30's health-flower timer is performed too: `ScriptState::health_flower`
+counts its player-level expiry down in ticks and the GUI draws the flowers
+while it runs. The HUD actions the port has no state for stay ignored and
+recorded in `ScriptState::ignored` rather than inventing state nobody reads.
 
 `FUN_00480ce0(mode, 0)` itself stores the mode at `Level + 0x3ba` and asks the
 renderer for the rate at `definition + 0x5b4/0x5b8/0x5bc`, so the level's
