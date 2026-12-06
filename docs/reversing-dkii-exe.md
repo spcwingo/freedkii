@@ -344,7 +344,7 @@ log `Unhandled Trigger Action`. Types 3, 10..13, 15, 19..21, 24, 26..31, 33..38,
 | 34 | Set Music Level | calls the level vtable at `+0x264` with no parameter read |
 | 37 | Set Portal Status | sets or clears bit 0x400 at player `+0x76` |
 | 38 | Set Widescreen Mode | current-player check, then `FUN_00503000` |
-| 42 | Make Objective | fills the first free of six slots with `params[0..1]` |
+| 42 | Make Objective | six slots; the first free gets the word at `Level+4` and type 0 |
 | 50 | Set Slaps Limit | applies `params[1]` to the slaps-limit setter |
 
 The camera rows' operands are settled by the shipped trees, which spell them
@@ -412,14 +412,15 @@ level/global walk calls. `FUN_00491e30`, the top layer, has ten cases on top of
 | 33 | Alter Speed | `FUN_00480ce0(params[0] != 0, 0)` |
 | 35 | Remove From Map | clears 0x20 and sets 0x40 at `Level+0x3e5` and calls vtable slot 0x20, or `FUN_00458ec0()` |
 | 36 | Set Fight Flag | `FUN_00486040(params[0] == 1)` |
-| 42 | Make Objective | six slots; add with `(Level+4, params[0])`, clear when `params[0]` is zero |
+| 42 | Make Objective | six slots; add the subject's id (`thing+0x4`) and `params[0]` to the first free slot; `params[0]` zero clears the slot holding the subject's id |
 | 43 | Zoom To | `FUN_00503000` message 4 carrying the tile from `thing+0x1a`/`+0x1e` (12.12, shifted) and the id at `thing+0x4` |
 
 Four of the ten act on the thing whose tree fired: 29 makes that creature
 hungry, 35 takes it off the map, 20 hands it the realm's Gem and 43 looks at
 it, so the port performs those with the tree's subject; 21 possesses the
 subject creature. The rest are HUD-facing: the offset creator (15), the
-level rate (33), the fight attribute (36) and the six objective slots (42).
+level rate (33), the fight attribute (36) and the six objective slots (42),
+which mark the thing whose tree fired so the front end can point at it.
 30's health-flower timer is performed too: `ScriptState::health_flower`
 counts its player-level expiry down in ticks and the GUI draws the flowers
 while it runs. The HUD actions the port has no state for stay ignored and

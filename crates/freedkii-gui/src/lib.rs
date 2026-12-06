@@ -22,9 +22,9 @@ use std::time::{Duration, Instant};
 use font8x8::{UnicodeFonts, BASIC_FONTS};
 use freedkii_audio::Cue;
 use freedkii_core::{
-    Crate, Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, GoldPile, Hero, HeroKind,
-    Outcome, Prisoner, ResearchTarget, RoomKind, SacrificeOutcome, Spell, Tile, Trap, TrapKind,
-    World,
+    script::Subject, Crate, Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, GoldPile,
+    Hero, HeroKind, Outcome, Prisoner, ResearchTarget, RoomKind, SacrificeOutcome, Spell, Tile,
+    Trap, TrapKind, World,
 };
 use freedkii_render::Framebuffer;
 use freedkii_render::{creature_colour, room_colour};
@@ -3788,6 +3788,14 @@ impl Game {
                         let top = cy - (radius as f64 * 2.7) as i32 - 4;
                         draw_health_flower(canvas, creature, cx, top, half_w);
                     }
+                    if self
+                        .world
+                        .objective_kind(Subject::Creature(creature.id))
+                        .is_some()
+                    {
+                        let top = cy - (radius as f64 * 2.9) as i32 - 20;
+                        draw_objective_marker(canvas, cx, top, self.world.tick);
+                    }
                 }
                 Actor::Hero(hero) => {
                     let (cx, cy) = self.tile_centre(hero.at.0, hero.at.1);
@@ -3839,6 +3847,10 @@ impl Game {
                         canvas.ring(cx, cy, 14 * half_w / 15, 2, GOLD);
                         canvas.diamond(cx, cy - 22, 3, 4, [224, 142, 250, 255]);
                         canvas.put(cx, cy - 22, [255, 240, 255, 255]);
+                    }
+                    if self.world.objective_kind(Subject::Hero(hero.id)).is_some() {
+                        let top = cy - (radius as f64 * 2.9) as i32 - 12;
+                        draw_objective_marker(canvas, cx, top, self.world.tick);
                     }
                 }
                 Actor::Heart => {
@@ -5777,6 +5789,22 @@ fn draw_health_flower(
     canvas.circle(cx, cy, (petal - 1).max(1), [244, 238, 208, 255]);
 }
 
+/// The objective marker a script's Make Objective action raises over the
+/// thing whose tree fired it (action 42).
+///
+/// The retail level files carry no marker sprite, so FreeDKII draws its own:
+/// a gold arrow bobbing above the thing, the shape the HUD uses for a target.
+/// The script's six slots name only the thing and keep the type byte at
+/// `params[0]`, which no shipped table turns into a different picture.
+fn draw_objective_marker(canvas: &mut Canvas, cx: i32, cy: i32, tick: u64) {
+    let top = cy - ((tick / 4) % 6) as i32;
+    for row in 0..7 {
+        let half = 6 - row;
+        canvas.rect(cx - half, top + row, half * 2 + 1, 1, [250, 206, 92, 255]);
+    }
+    canvas.rect(cx, top + 7, 1, 4, [168, 132, 52, 255]);
+}
+
 fn draw_door(canvas: &mut Canvas, door: &Door, cx: i32, cy: i32, half_w: i32) {
     let s = (half_w as f64 / 15.0).max(1.0);
     let base = door_colour(door.kind);
@@ -6216,6 +6244,36 @@ mod tests {
         assert!(
             changed > 20,
             "the health flowers changed only {changed} pixels"
+        );
+    }
+
+    /// Action 42 marks the thing whose tree fired it; the frame draws a gold
+    /// objective arrow over that thing.
+    #[test]
+    fn the_scripted_objective_marker_is_drawn_over_the_marked_thing() {
+        if find_wad("Meshes.WAD").is_none() {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        }
+        let mut game = game();
+        assert!(game.key("h"), "a key dismisses the briefing");
+        game.update(0.5);
+        let before = game.draw();
+        let id = game.world.creatures[0].id;
+        game.world
+            .script_state
+            .objective_marks
+            .push((Subject::Creature(id), 1));
+        let after = game.draw();
+        let changed = before
+            .pixels
+            .iter()
+            .zip(after.pixels.iter())
+            .filter(|(left, right)| left != right)
+            .count();
+        assert!(
+            changed > 20,
+            "the objective marker changed only {changed} pixels"
         );
     }
 

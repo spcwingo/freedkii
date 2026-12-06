@@ -45,7 +45,8 @@
 //! a subject act on it: 29 `Make Hungry` feeds a creature, 35
 //! `Remove From Map` takes the creature or hero whose tree fired out of the
 //! realm, 20 `Attach Portal Gem` hands that thing the realm's Gem, 21 `Force
-//! First Person` possesses a creature, and 43 `Zoom To` looks at it. The top
+//! First Person` possesses a creature, 42 `Make Objective` marks it in one of
+//! the level's six objective slots, and 43 `Zoom To` looks at it. The top
 //! condition layer reads the thing only for 36 `Creature
 //! Health`, 37 `Creature Gold Held` and 49 `Creature Experience Level`;
 //! every other kind is handed the level, so only those three are answered
@@ -442,6 +443,17 @@ pub struct ScriptState {
     /// the handler at `0x50c980` case 0x12, which writes the same byte into
     /// both players' records.
     pub alliances: Vec<(u8, u8)>,
+    /// Things the script marked as objectives (action 42), in slot order.
+    ///
+    /// `FUN_00491e30` case 0x2a (`0x4921a7`) keeps six slots in the level. A
+    /// trigger with a thing as its subject finds the first free slot and
+    /// stores the thing's id and `params[0]`; a record whose first parameter
+    /// is zero finds the slot holding its own thing's id and clears it. The
+    /// level's own walk (`FUN_004be6b0` case 0x2a) fills a slot with the
+    /// level word at `+4` and a zero type instead, which the port cannot
+    /// resolve, so those records stay ignored. The GUI draws a marker over
+    /// each marked thing.
+    pub objective_marks: Vec<(Subject, u8)>,
     /// Actions the interpreter saw but does not model.
     pub ignored: Vec<u8>,
 }
@@ -483,6 +495,7 @@ impl Default for ScriptState {
             toggles: 0b111,
             health_flower: 0,
             alliances: Vec::new(),
+            objective_marks: Vec::new(),
             ignored: Vec::new(),
         }
     }
@@ -611,6 +624,20 @@ impl World {
         self.script_state.health_flower > 0
     }
 
+    /// The things the script marked as objectives (action 42), in slot order.
+    pub fn objective_marks(&self) -> &[(Subject, u8)] {
+        &self.script_state.objective_marks
+    }
+
+    /// The marker type of one marked thing, when a trigger marked it.
+    pub fn objective_kind(&self, subject: Subject) -> Option<u8> {
+        self.script_state
+            .objective_marks
+            .iter()
+            .find(|(marked, _)| *marked == subject)
+            .map(|(_, kind)| *kind)
+    }
+
     /// The level time in whole seconds, the clock the trigger timers keep.
     fn level_seconds(&self) -> u32 {
         (self.tick / TICKS_PER_SECOND as u64) as u32
@@ -703,6 +730,7 @@ impl World {
         for (node, subject) in actions {
             self.script_perform_for(node, subject);
         }
+        self.prune_objective_marks();
     }
 
     /// Walk one chain from `start`, collecting the actions whose conditions
@@ -1987,8 +2015,66 @@ impl World {
                     self.script_state.camera_target = Some(at);
                 }
             }
+            // Make Objective: `FUN_00491e30` case 0x2a (`0x4921a7`). The
+            // case keeps six slots. With a nonzero `params[0]` it scans for
+            // the first slot whose word is zero and stores the subject's thing
+            // id (`thing+0x4`) and that byte. With `params[0]` zero it scans
+            // for the slot holding the subject's own id and clears it, then
+            // drops the objective bit from the thing. Only a thing's own tree
+            // reaches this case; the level's walk (`FUN_004be6b0`) fills a
+            // slot with the level word at `+4` instead, which is not the
+            // authored value this port can resolve, so those records stay
+            // ignored.
+            42 => {
+                let Some(subject) = subject else {
+                    self.note_ignored(42);
+                    return;
+                };
+                let name = match subject {
+                    Subject::Creature(id) => self
+                        .creatures
+                        .iter()
+                        .find(|creature| creature.id == id)
+                        .map(|creature| creature.kind.name()),
+                    Subject::Hero(id) => self
+                        .heroes
+                        .iter()
+                        .find(|hero| hero.id == id)
+                        .map(|hero| hero.kind.name()),
+                };
+                let Some(name) = name else { return };
+                if node.param_u8(0) == 0 {
+                    if let Some(index) = self
+                        .script_state
+                        .objective_marks
+                        .iter()
+                        .position(|(marked, _)| *marked == subject)
+                    {
+                        self.script_state.objective_marks.remove(index);
+                        self.log(format!("A {name} is no longer an objective."));
+                    }
+                } else if self.script_state.objective_marks.len() < 6 {
+                    self.script_state
+                        .objective_marks
+                        .push((subject, node.param_u8(0)));
+                    self.log(format!("A {name} is marked as an objective."));
+                }
+            }
             other => self.note_ignored(other),
         }
+    }
+
+    /// Drop objective marks whose thing has left the realm, the way the
+    /// original clears the slot when a thing is removed (`0x4808f1`).
+    fn prune_objective_marks(&mut self) {
+        let creatures = &self.creatures;
+        let heroes = &self.heroes;
+        self.script_state
+            .objective_marks
+            .retain(|(subject, _)| match subject {
+                Subject::Creature(id) => creatures.iter().any(|creature| creature.id == *id),
+                Subject::Hero(id) => heroes.iter().any(|hero| hero.id == *id),
+            });
     }
 
     /// Record an action kind the core cannot perform.
@@ -2478,6 +2564,66 @@ mod tests {
         // A player paired with itself changes nothing.
         world.script_perform(node(4, ACTION, 18, 0, [4, 4, 0, 0, 0, 0, 0, 0]));
         assert!(world.script_state.alliances.is_empty());
+    }
+
+    /// Action 42 marks the thing whose tree fired it in one of six slots and
+    /// clears that slot when its first parameter is zero.
+    #[test]
+    fn a_creature_tree_marks_and_clears_an_objective() {
+        let mut world = world();
+        let mut script = Script::new();
+        script.add(node(10, CONDITION, 19, 11, [5, 0, 0, 0, 0, 0, 0, 0]));
+        script.add(node(11, ACTION, 42, 0, [1, 0, 0, 0, 0, 0, 0, 0]));
+        script.thing_triggers.insert(10);
+        script.finish();
+        world.install_script(script);
+        let marked = world.spawn_creature_at(CreatureKind::Goblin, (6, 6), 1);
+        let other = world.spawn_creature_at(CreatureKind::Goblin, (7, 6), 1);
+        for creature in &mut world.creatures {
+            if creature.id == marked {
+                creature.trigger = 10;
+            }
+        }
+        world.run_script();
+        assert_eq!(
+            world.objective_marks(),
+            &[(Subject::Creature(marked), 1)],
+            "the tree marks its own creature and nothing else"
+        );
+        assert_eq!(world.objective_kind(Subject::Creature(marked)), Some(1));
+        assert_eq!(world.objective_kind(Subject::Creature(other)), None);
+        assert!(
+            !world.script_state.ignored.contains(&42),
+            "the thing form is performed, not recorded as ignored"
+        );
+
+        // The save keeps the marks and the type byte beside them.
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.objective_marks(), world.objective_marks());
+
+        // A zero first parameter clears the slot holding this thing.
+        world.script_perform_for(
+            node(12, ACTION, 42, 0, [0; 8]),
+            Some(Subject::Creature(marked)),
+        );
+        assert!(world.objective_marks().is_empty());
+
+        // Six slots: later marks are dropped once the table is full.
+        for id in 0..7u32 {
+            let subject = if id % 2 == 0 { marked } else { other };
+            world.script_perform_for(
+                node(13, ACTION, 42, 0, [1, 0, 0, 0, 0, 0, 0, 0]),
+                Some(Subject::Creature(subject)),
+            );
+        }
+        assert_eq!(world.objective_marks().len(), 6);
+
+        // The level's walk has no subject, and the port does not know the
+        // level word `FUN_004be6b0` stores there, so it stays recorded.
+        world.script_state.objective_marks.clear();
+        world.script_perform(node(14, ACTION, 42, 0, [3, 0, 26, 0, 0, 0, 0, 0]));
+        assert!(world.script_state.objective_marks.is_empty());
+        assert!(world.script_state.ignored.contains(&42));
     }
 
     #[test]
