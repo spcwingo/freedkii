@@ -35,6 +35,14 @@
 //! its conditions 39..42, 62, 69 and 70 count the point's own tiles. Those
 //! kinds are false in the level's walk, exactly as the original's level
 //! evaluators (which have no case for them) behave.
+//!
+//! Creatures have one too. A keeper creature's `Things.kld` record carries a
+//! condition id at +24; the original stores it as the behaviour's
+//! `TriggerRoot` (`+0x418`) and its tick calls `FUN_00491b30` with it, so the
+//! top action layer runs with that creature as the subject. Those chains are
+//! cut out of the level's roots, like action points, and walked once per
+//! creature. Actions that need a subject — 29 `Make Hungry` is the one this
+//! module performs — feed the creature whose tree fired.
 
 use std::collections::BTreeMap;
 
@@ -155,6 +163,12 @@ pub struct Script {
     /// They belong to the point's walk, so the level's walk skips them (the
     /// original starts the two at different entries).
     pub action_point_nodes: std::collections::BTreeSet<u16>,
+    /// Roots of the trees placed creatures carry, the thing record's word at
+    /// +24. Each chain runs every tick with its own creature as the subject.
+    pub creature_triggers: std::collections::BTreeSet<u16>,
+    /// Nodes reachable from a creature's own tree, kept out of the level walk
+    /// for the same reason an action point's nodes are.
+    pub creature_nodes: std::collections::BTreeSet<u16>,
     /// `Players.kld` id of the human Keeper, the owner the action point
     /// conditions test.
     pub human_player: u8,
@@ -204,6 +218,19 @@ impl Script {
                 }
             }
         }
+        self.creature_nodes.clear();
+        for trigger in self.creature_triggers.iter().copied() {
+            let mut stack = vec![trigger];
+            while let Some(id) = stack.pop() {
+                if id == 0 || !self.creature_nodes.insert(id) {
+                    continue;
+                }
+                if let Some(node) = self.nodes.get(&id) {
+                    stack.push(node.next);
+                    stack.push(node.child);
+                }
+            }
+        }
         let mut referenced = std::collections::BTreeSet::new();
         for node in self.nodes.values() {
             if node.next != 0 {
@@ -219,6 +246,7 @@ impl Script {
             .copied()
             .filter(|id| !referenced.contains(id))
             .filter(|id| !self.action_point_nodes.contains(id))
+            .filter(|id| !self.creature_nodes.contains(id))
             .collect();
     }
 
@@ -549,12 +577,12 @@ impl World {
             }
         }
 
-        let mut actions: Vec<ScriptNode> = Vec::new();
+        let mut actions: Vec<(ScriptNode, Option<u32>)> = Vec::new();
         let mut fired: Vec<u16> = Vec::new();
         if let Some(script) = &self.script {
             let roots = script.roots.clone();
             for root in roots {
-                self.walk_chain(root, None, &mut actions, &mut fired);
+                self.walk_chain(root, None, None, &mut actions, &mut fired);
             }
             // Each action point runs its own chain with itself as the
             // subject: the point's tiles are what its conditions count.
@@ -566,7 +594,18 @@ impl World {
                 })
                 .collect();
             for (trigger, rect) in points {
-                self.walk_chain(trigger, Some(rect), &mut actions, &mut fired);
+                self.walk_chain(trigger, Some(rect), None, &mut actions, &mut fired);
+            }
+            // Every creature with a tree of its own walks it with itself as
+            // the subject, the way the original's creature update does.
+            let own: Vec<(u32, u16)> = self
+                .creatures
+                .iter()
+                .filter(|creature| creature.trigger != 0)
+                .map(|creature| (creature.id, creature.trigger))
+                .collect();
+            for (id, trigger) in own {
+                self.walk_chain(trigger, None, Some(id), &mut actions, &mut fired);
             }
         }
 
@@ -574,19 +613,21 @@ impl World {
             let count = self.script_state.fired.entry(id).or_insert(0);
             *count = count.saturating_add(1);
         }
-        for node in actions {
-            self.script_perform(node);
+        for (node, subject) in actions {
+            self.script_perform_for(node, subject);
         }
     }
 
     /// Walk one chain from `start`, collecting the actions whose conditions
     /// hold. `ap` is the action point the chain belongs to, when it is the
-    /// point's own walk.
+    /// point's own walk, and `subject` is the creature whose tree it is, when
+    /// it is a creature's own walk.
     fn walk_chain(
         &self,
         start: u16,
         ap: Option<((i32, i32), (i32, i32))>,
-        actions: &mut Vec<ScriptNode>,
+        subject: Option<u32>,
+        actions: &mut Vec<(ScriptNode, Option<u32>)>,
         fired: &mut Vec<u16>,
     ) {
         let Some(script) = &self.script else {
@@ -599,7 +640,7 @@ impl World {
             let Some(node) = script.get(id) else { break };
             if node.is_action() {
                 if self.script_may_fire(node) {
-                    actions.push(*node);
+                    actions.push((*node, subject));
                     fired.push(node.id);
                 }
                 id = node.next;
@@ -608,7 +649,7 @@ impl World {
             if self.script_may_fire(node) && self.script_holds_at(node, ap) {
                 fired.push(node.id);
                 if node.child != 0 {
-                    self.script_children(node.child, 0, ap, actions, fired);
+                    self.script_children(node.child, 0, ap, subject, actions, fired);
                 }
             }
             id = node.next;
@@ -624,7 +665,8 @@ impl World {
         start: u16,
         depth: usize,
         ap: Option<((i32, i32), (i32, i32))>,
-        actions: &mut Vec<ScriptNode>,
+        subject: Option<u32>,
+        actions: &mut Vec<(ScriptNode, Option<u32>)>,
         fired: &mut Vec<u16>,
     ) {
         if depth > 32 {
@@ -641,14 +683,14 @@ impl World {
                 break;
             };
             if node.is_action() {
-                actions.push(*node);
+                actions.push((*node, subject));
             } else if node.is_condition()
                 && self.script_may_fire(node)
                 && self.script_holds_at(node, ap)
             {
                 fired.push(node.id);
                 if node.child != 0 {
-                    self.script_children(node.child, depth + 1, ap, actions, fired);
+                    self.script_children(node.child, depth + 1, ap, subject, actions, fired);
                 }
             }
             id = node.next;
@@ -1194,8 +1236,15 @@ impl World {
         compare(got, op, want)
     }
 
-    /// Perform an action node.
+    /// Perform an action node in a walk with no subject.
+    #[cfg(test)]
     fn script_perform(&mut self, node: ScriptNode) {
+        self.script_perform_for(node, None);
+    }
+
+    /// Perform an action node. `subject` is the creature whose own tree fired
+    /// it, when that is where it came from.
+    fn script_perform_for(&mut self, node: ScriptNode, subject: Option<u32>) {
         match node.kind {
             1 => {
                 // Create creature: `[creature][player][level][flags][x u16]
@@ -1623,13 +1672,41 @@ impl World {
                 let y = node.param_u16(6) as i32 - 1;
                 self.change_room_owner(x, y, player);
             }
-            other => {
-                if self.script_state.ignored.len() < 64
-                    && !self.script_state.ignored.contains(&other)
-                {
-                    self.script_state.ignored.push(other);
+            // Make Hungry: `FUN_00491e30` case 0x1d (`0x49203d`). Only a
+            // creature's own tree reaches it: the top layer is entered from
+            // `FUN_00491b30(creature, creature+0x418, creature+0x4ec)` in the
+            // creature tick, so the action feeds the creature whose tree
+            // fired. The argument at `0x492097` is the definition's hunger
+            // step byte (`+0x66d`, `Creatures.kwd +0xF4E`) scaled by level row
+            // 9, which is exactly the threshold the hungry check tests
+            // (`0x45415a`), and `FUN_00472a10` is `HungerNeed (+0x299) += arg`.
+            // The action therefore makes a fed creature hungry at once; the
+            // port's 0..100 hunger bar keeps that outcome as the threshold
+            // its tick already uses. A step of 0 switches hunger off, which is
+            // why the action does nothing for the Imp, the undead and the
+            // Stone Knight.
+            29 => {
+                let Some(id) = subject else {
+                    self.note_ignored(29);
+                    return;
+                };
+                let Some(index) = self.creatures.iter().position(|c| c.id == id) else {
+                    return;
+                };
+                if self.creatures[index].kind.hunger_step() == 0 {
+                    return;
                 }
+                self.creatures[index].hunger =
+                    self.creatures[index].hunger.max(crate::HUNGER_LIMIT);
             }
+            other => self.note_ignored(other),
+        }
+    }
+
+    /// Record an action kind the core cannot perform.
+    fn note_ignored(&mut self, kind: u8) {
+        if self.script_state.ignored.len() < 64 && !self.script_state.ignored.contains(&kind) {
+            self.script_state.ignored.push(kind);
         }
     }
 
@@ -2052,6 +2129,50 @@ mod tests {
         // The coordinates are 1-based in the file and one tile wide: the tile
         // next door is untouched.
         assert_ne!(world.grid.get(7, 20), Some(crate::Tile::Floor));
+    }
+
+    #[test]
+    fn a_creature_tree_feeds_its_own_creature() {
+        let mut world = world();
+        // "At least zero creatures" always holds, so its child fires at once.
+        let mut script = Script::new();
+        script.add(node(10, CONDITION, 19, 11, [5, 0, 0, 0, 0, 0, 0, 0]));
+        script.add(node(11, ACTION, 29, 0, [0; 8]));
+        script.creature_triggers.insert(10);
+        script.finish();
+        assert!(
+            !script.roots.contains(&10),
+            "a creature's tree is not one of the level's chains"
+        );
+        world.install_script(script);
+        let fed = world.spawn_creature_at(CreatureKind::Goblin, (6, 6), 1);
+        let other = world.spawn_creature_at(CreatureKind::Goblin, (7, 6), 1);
+        for creature in &mut world.creatures {
+            creature.hunger = 0;
+        }
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == fed)
+            .unwrap();
+        world.creatures[index].trigger = 10;
+        world.run_script();
+        assert!(CreatureKind::Goblin.hunger_step() > 0, "the Goblin eats");
+        let hunger = |id: u32| {
+            world
+                .creatures
+                .iter()
+                .find(|creature| creature.id == id)
+                .unwrap()
+                .hunger
+        };
+        assert_eq!(
+            hunger(fed),
+            crate::HUNGER_LIMIT,
+            "the creature's own tree makes it hungry"
+        );
+        assert_eq!(hunger(other), 0, "another creature's tree is not its own");
+        assert!(!world.script_state.ignored.contains(&29));
     }
 
     #[test]

@@ -1483,6 +1483,12 @@ pub struct Creature {
     /// Keeper, and the level's own id for a rival computer Keeper placed by
     /// its author.
     pub owner: u8,
+    /// The `Triggers.kld` condition this creature's own tree starts at: the
+    /// `Things.kld` keeper-creature record's word at +24, stored as the
+    /// behaviour's `TriggerRoot` (`+0x418`). Zero runs no tree. The original's
+    /// creature update calls `FUN_00491b30` with this root every tick, so its
+    /// top-layer actions run with the creature as their subject.
+    pub trigger: u16,
     /// Tile.
     pub at: (i32, i32),
     /// Current hit points.
@@ -1602,6 +1608,7 @@ impl Creature {
             id,
             kind,
             owner: 0,
+            trigger: 0,
             at,
             hp: kind.base_hp(),
             xp: 0,
@@ -3192,6 +3199,10 @@ pub struct PlacedCreature {
     pub at: (i32, i32),
     /// Hit points as a percentage of the maximum, as `Things.kld` stores it.
     pub health_percent: u32,
+    /// The creature's own trigger tree, the thing record's word at +24; zero
+    /// runs none. The port walks it every tick with this creature as the
+    /// subject.
+    pub trigger: u16,
 }
 
 /// A computer Keeper a level places, with the army its author gave it.
@@ -3435,6 +3446,7 @@ impl World {
                 level: 1,
                 at: heart_at,
                 health_percent: 100,
+                trigger: 0,
             });
         }
         for _ in 0..2 + level as usize / 2 {
@@ -3443,6 +3455,7 @@ impl World {
                 level: 1,
                 at: heart_at,
                 health_percent: 100,
+                trigger: 0,
             });
         }
         World::from_scenario(level, seed, difficulty, grid, heart_at, gate_at, scenario)
@@ -3568,6 +3581,7 @@ impl World {
             let at = world.free_spot(placed.at);
             let mut creature = Creature::new(id, placed.kind, at);
             creature.owner = world.keeper_id();
+            creature.trigger = placed.trigger;
             creature.curves = curves;
             creature.xp = curves.total_xp_for(placed.level.min(MAX_LEVEL));
             let max = creature.max_hp();
@@ -3596,6 +3610,7 @@ impl World {
                 let at = world.free_spot(unit.at);
                 let mut creature = Creature::new(id, unit.kind, at);
                 creature.owner = placed.id;
+                creature.trigger = unit.trigger;
                 creature.curves = curves;
                 creature.xp = curves.total_xp_for(unit.level.min(MAX_LEVEL));
                 let max = creature.max_hp();
@@ -3621,6 +3636,7 @@ impl World {
             let at = world.free_spot(placed.at);
             let mut creature = Creature::new(id, placed.kind, at);
             creature.owner = NEUTRAL_PLAYER;
+            creature.trigger = placed.trigger;
             creature.curves = curves;
             creature.xp = curves.total_xp_for(placed.level.min(MAX_LEVEL));
             let max = creature.max_hp();
@@ -3787,6 +3803,9 @@ impl World {
             creature.job = Job::Idle;
             creature.stun = 0;
             creature.frozen = 0;
+            // A trigger root names a node in the level it came from; the
+            // next map's trigger file would give that id a different meaning.
+            creature.trigger = 0;
             next.creatures.push(creature);
         }
         if carried_count > 0 {
@@ -7054,7 +7073,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 34\n");
+        out.push_str("freedkii-save 35\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -7264,7 +7283,7 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -7285,7 +7304,8 @@ impl World {
                 creature.purse,
                 creature.sacrificing as u8,
                 creature.frozen,
-                creature.owner
+                creature.owner,
+                creature.trigger
             ));
         }
         for rival in &self.rivals {
@@ -7416,6 +7436,7 @@ impl World {
                 | "freedkii-save 32"
                 | "freedkii-save 33"
                 | "freedkii-save 34"
+                | "freedkii-save 35"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -7940,10 +7961,16 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    // Appended in v35; older saves carry no creature tree.
+                    let trigger = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     creatures.push(Creature {
                         id,
                         kind,
                         owner,
+                        trigger,
                         at,
                         hp,
                         xp,
@@ -9434,7 +9461,7 @@ mod tests {
                 legacy.push('\n');
             }
         }
-        let legacy = legacy.replacen("freedkii-save 34", "freedkii-save 28", 1);
+        let legacy = legacy.replacen("freedkii-save 35", "freedkii-save 28", 1);
         let loaded = World::load_text(&legacy).unwrap();
         assert_eq!(loaded.curves.health_percent(2), 125);
         assert_eq!(loaded.curves.research_percent(10), 100, "old saves default");
@@ -9504,6 +9531,7 @@ mod tests {
                 level: 1,
                 at: (1, 1),
                 health_percent: 100,
+                trigger: 0,
             }],
             gold_piles: vec![GoldPile {
                 at: (3, 1),
@@ -9597,6 +9625,7 @@ mod tests {
                 level: 1,
                 at: (1, 1),
                 health_percent: 100,
+                trigger: 0,
             }],
             ..Scenario::default()
         };
@@ -9633,6 +9662,7 @@ mod tests {
                 level: 1,
                 at: (1, 1),
                 health_percent: 100,
+                trigger: 0,
             }],
             crates: vec![
                 Crate {
@@ -10402,7 +10432,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 34", "freedkii-save 17", 1);
+            .replacen("freedkii-save 35", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -10920,6 +10950,7 @@ mod tests {
                     level: 1,
                     at: (7, 3),
                     health_percent: 100,
+                    trigger: 0,
                 }],
             }],
             ..Scenario::default()
@@ -10973,6 +11004,7 @@ mod tests {
                 level: 1,
                 at: (6, 2),
                 health_percent: 100,
+                trigger: 0,
             }],
             ..Scenario::default()
         };
@@ -11036,6 +11068,7 @@ mod tests {
                     level: 1,
                     at: (5, 3),
                     health_percent: 100,
+                    trigger: 0,
                 }],
             }],
             ..Scenario::default()

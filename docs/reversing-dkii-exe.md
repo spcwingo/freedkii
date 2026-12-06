@@ -407,7 +407,7 @@ level/global walk calls. `FUN_00491e30`, the top layer, has ten cases on top of
 | 15 | Set Objective | `FUN_00484360(kind, value, params[1])`, then `FUN_00483240(1)` |
 | 20 | Attach Portal Gem | `FUN_004ae5f0(0x1c, player, Level+0x1a, …)`, then bit 2 at `player+0x92` |
 | 21 | Force First Person | `FUN_00485fd0(1)`, possession bit at `player+0x76`, `FUN_004b4a80` 1/0, message 0xb/0xc |
-| 29 | Make Hungry | `definition+0x66d` scaled by the player's percentage, `FUN_00472a10` |
+| 29 | Make Hungry | `definition+0x66d` scaled by level row 9 (`0x4540fb`), added to the subject's `HungerNeed` (`+0x299`) by `FUN_00472a10`; only reachable from a creature's own tree |
 | 30 | Show Health Flower | `player+0x4aa = now + params[0]*DAT_006dd618` |
 | 33 | Alter Speed | `FUN_00480ce0(params[0] != 0, 0)` |
 | 35 | Remove From Map | clears 0x20 and sets 0x40 at `Level+0x3e5` and calls vtable slot 0x20, or `FUN_00458ec0()` |
@@ -525,7 +525,12 @@ at `Level+0x12b4`: `FUN_005123a0` copies it to `+0x6390`, and the tick calls
 resolves to (`+0x639a`). The trigger files have many unreferenced roots — 27
 in `level1`, 117 in `Level10` — so that one word cannot be the entry of every
 chain; whether it names the chain to run or a tag is still open, which is why
-the core starts from every root rather than guessing.
+the core starts from every level root rather than guessing. A creature's tree
+is the exception: the thing record's word at +24 is written to the
+behaviour's `TriggerRoot` (`+0x418`) and the creature tick calls
+`FUN_00491b30` on it, so those nodes run from the creature and the core keeps
+them out of the level's roots (the keeper-creature record is 28 bytes and the
+word sits just before its `Creatures.kwd` id at +26).
 
 ## Verified: three condition kinds the executable never reports
 

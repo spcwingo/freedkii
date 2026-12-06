@@ -248,6 +248,11 @@ pub struct CreatureThing {
     pub player_id: u8,
     /// Behaviour flags.
     pub flags: u8,
+    /// Condition node the creature's own trigger tree starts at, the word at
+    /// +24. The original stores it as the behaviour's `TriggerRoot`
+    /// (`+0x418`) and walks it every creature tick. Record 198 ends before
+    /// this word, so a wild creature has none.
+    pub trigger: u16,
 }
 
 /// A hero placed by the editor, with its objective.
@@ -516,6 +521,7 @@ fn decode(kind: u32, body: &[u8]) -> Thing {
             health: i32_at(body, 16).unwrap_or(100),
             creature_id: body[22],
             player_id: 0,
+            trigger: 0,
         }),
         199 if body.len() >= 32 => {
             let creature = CreatureThing {
@@ -526,6 +532,7 @@ fn decode(kind: u32, body: &[u8]) -> Thing {
                 health: i32_at(body, 20).unwrap_or(100),
                 creature_id: body[28],
                 player_id: 0,
+                trigger: u16_at(body, 24).unwrap_or(0),
             };
             Thing::GoodCreature(GoodCreatureThing {
                 creature,
@@ -542,6 +549,7 @@ fn decode(kind: u32, body: &[u8]) -> Thing {
             health: i32_at(body, 16).unwrap_or(100),
             creature_id: body[26],
             player_id: body[27],
+            trigger: u16_at(body, 24).unwrap_or(0),
         }),
         201 if body.len() >= 42 => {
             let name_end = body[..32].iter().position(|byte| *byte == 0).unwrap_or(32);
@@ -559,6 +567,7 @@ fn decode(kind: u32, body: &[u8]) -> Thing {
                     health: i32_at(body, offset + 20).unwrap_or(100),
                     creature_id: body[offset + 28],
                     player_id: 0,
+                    trigger: u16_at(body, offset + 24).unwrap_or(0),
                 });
                 offset += 32;
             }
@@ -791,6 +800,7 @@ mod tests {
         body[14] = 2; // level
         body[15] = 1; // flags
         body[16..20].copy_from_slice(&100i32.to_le_bytes());
+        body[24..26].copy_from_slice(&0x1234u16.to_le_bytes()); // trigger root
         body[26] = 7; // Goblin
         body[27] = 3; // human player
         let mut content = Vec::new();
@@ -804,6 +814,7 @@ mod tests {
         assert_eq!(creature.creature_id, 7);
         assert_eq!(creature.player_id, 3);
         assert_eq!(creature.health, 100);
+        assert_eq!(creature.trigger, 0x1234);
     }
 
     #[test]

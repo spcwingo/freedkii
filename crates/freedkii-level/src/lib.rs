@@ -777,6 +777,7 @@ impl LoadedLevel {
                             level: creature.level.max(1) as u32,
                             at: creature.at,
                             health_percent: creature.health.clamp(1, 100) as u32,
+                            trigger: creature.trigger,
                         });
                     }
                 }
@@ -797,6 +798,7 @@ impl LoadedLevel {
                     level: creature.level.max(1) as u32,
                     at: creature.at,
                     health_percent: creature.health.clamp(1, 100) as u32,
+                    trigger: creature.trigger,
                 });
             }
         }
@@ -810,6 +812,7 @@ impl LoadedLevel {
                     level: creature.level.max(1) as u32,
                     at: creature.at,
                     health_percent: creature.health.clamp(1, 100) as u32,
+                    trigger: creature.trigger,
                 });
             }
             for good in things.good_creatures() {
@@ -919,6 +922,15 @@ impl LoadedLevel {
                         script.action_points.insert(*id, (*start, *end));
                         if *trigger != 0 {
                             script.action_point_triggers.insert(*id, *trigger);
+                        }
+                    }
+                    // A keeper creature's own tree is not part of the level
+                    // walk: the original runs it from the creature's tick. The
+                    // core marks its nodes so `finish` keeps them out of the
+                    // level's roots and the world walks them per creature.
+                    Thing::Creature(creature) if creature.trigger != 0 => {
+                        if keeper_creature(creature.creature_id).is_some() {
+                            script.creature_triggers.insert(creature.trigger);
                         }
                     }
                     Thing::HeroParty { id, members, .. } => {

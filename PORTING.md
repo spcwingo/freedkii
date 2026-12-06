@@ -1203,10 +1203,22 @@ Objective` fills the first free of six slots with the level's current thing at
 `FUN_00503000`; and 50 `Set Slaps Limit` is one call through the level's
 vtable at `+0x36c`. The same top layer also has 29 `Make Hungry` (scales
 `definition+0x66d` — the creature's hunger step, shipped as `Creatures.kwd`
-`+0xF4E` and printed by the Prima guide as `Chickens to Fill` — by the
-player's percentage and adds it to the target's `HungerNeed` through
-`FUN_00472a10`) and 36 `Set Fight Flag` (`FUN_00486040`), which the
-core does not perform either.
+`+0xF4E` and printed by the Prima guide as `Chickens to Fill` — by level
+row 9, 100 at every shipped level, and adds it to the subject's `HungerNeed`
+through `FUN_00472a10`) and 36 `Set Fight Flag` (`FUN_00486040`), which the
+core does not perform.
+
+The port performs 29 from a creature's own tree. `Things.kld`'s keeper-
+creature record carries a condition id at +24; the original stores it as the
+behaviour's `TriggerRoot` (`+0x418`) and its tick calls `FUN_00491b30` with
+it, so the top layer's subject is that creature. The core now loads the word
+into `Creature::trigger`, keeps its chain out of the level walk and runs it
+per creature. Because the action adds exactly the threshold the hungry check
+tests, the port makes the creature hungry at once (its bar reaches
+`HUNGER_LIMIT`) rather than modelling the scaled step a second time. The
+shipped action-29 chains are unattached, so this changes no retail map's
+outcome yet, but it stops unrelated creature chains from firing globally the
+way the old every-root walk did.
 
 `Create Creature` (action 1) is the one creator that names a place, and the
 core had it wrong. `FUN_0050c980` case 1 reads the record as
@@ -1566,6 +1578,8 @@ The middle action layer is what gives the table its remaining entries: 10
 `FUN_00491e30` adds ten: 15 `Set Objective`, 20 `Attach Portal Gem`, 21 `Force
 First Person`, 29 `Make Hungry`, 30 `Show Health Flower`, 33 `Alter Speed`, 35
 `Remove From Map`, 36 `Set Fight Flag`, 42 `Make Objective` and 43 `Zoom To`.
+Of these the port performs 29: a creature's own tree makes that creature
+hungry at once.
 No action kind the campaign performs is unhandled by all three.
 
 Action 15 (`Set Objective`) is used 554 times in the campaign and is handled
