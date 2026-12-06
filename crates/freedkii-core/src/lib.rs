@@ -6041,7 +6041,9 @@ impl World {
         // mutable borrow; the damage is applied once the loop is done.
         let rival_units: Vec<(u32, (i32, i32))> = creatures
             .iter()
-            .filter(|creature| creature.is_rival(keeper))
+            .filter(|creature| {
+                creature.is_rival(keeper) && !self.script_state.allied(keeper, creature.owner)
+            })
             .map(|creature| (creature.id, creature.at))
             .collect();
         let mut rival_hits: Vec<(u32, i32)> = Vec::new();
@@ -6437,7 +6439,15 @@ impl World {
                 }
             }
             for (slot, unit) in creatures.iter().enumerate() {
-                if unit.is_rival(keeper) {
+                // Another rival is a target too, unless the script allied the
+                // two Keepers; the human Keeper is an enemy unless a script
+                // allied it as well.
+                let hostile = if unit.is_rival(keeper) {
+                    unit.owner != owner && !self.script_state.allied(owner, unit.owner)
+                } else {
+                    !self.script_state.allied(owner, keeper)
+                };
+                if !hostile {
                     continue;
                 }
                 let distance = (unit.at.0 - at.0).abs() + (unit.at.1 - at.1).abs();
@@ -7182,6 +7192,11 @@ impl World {
             "script_transition {}\n",
             u8::from(self.script_state.transition_ended)
         ));
+        out.push_str("script_alliances");
+        for (a, b) in &self.script_state.alliances {
+            out.push_str(&format!(" {a}:{b}"));
+        }
+        out.push('\n');
         out.push_str("keeper_spells");
         for (record, count) in &self.script_state.keeper_spells_cast {
             out.push_str(&format!(" {record}:{count}"));
@@ -7575,6 +7590,7 @@ impl World {
         // Saves written before the front end reported its transition load
         // straight into the level, which is past it.
         let mut script_transition = true;
+        let mut script_alliances: Vec<(u8, u8)> = Vec::new();
         let mut script_keeper_spells = std::collections::BTreeMap::new();
         let mut script_gui_buttons = std::collections::BTreeMap::new();
         let mut script_party_members = std::collections::BTreeMap::new();
@@ -7718,6 +7734,19 @@ impl World {
                 }
                 "script_transition" => {
                     script_transition = parts.next().and_then(|n| n.parse().ok()).unwrap_or(1) != 0;
+                }
+                "script_alliances" => {
+                    for entry in parts {
+                        let Some((a, b)) = entry.split_once(':') else {
+                            continue;
+                        };
+                        if let (Ok(a), Ok(b)) = (a.parse::<u8>(), b.parse::<u8>()) {
+                            let pair = (a.min(b), a.max(b));
+                            if a != b && !script_alliances.contains(&pair) {
+                                script_alliances.push(pair);
+                            }
+                        }
+                    }
                 }
                 "keeper_spells" => {
                     for entry in parts {
@@ -8350,6 +8379,7 @@ impl World {
                 creatures_picked_up: script_picked_up,
                 creatures_dropped: script_dropped,
                 transition_ended: script_transition,
+                alliances: script_alliances,
                 keeper_spells_cast: script_keeper_spells,
                 gui_buttons: script_gui_buttons,
                 party_members: script_party_members,
@@ -9023,6 +9053,7 @@ mod tests {
         world.script_state.gui_buttons.insert((1, 2), 3);
         world.script_state.revealed.push(21);
         world.script_state.flashed_buttons.push((1, 2));
+        world.script_state.alliances.push((4, 7));
 
         let text = world.save_text();
         let loaded = World::load_text(&text).unwrap();
@@ -9038,6 +9069,8 @@ mod tests {
             !loaded.script_state.transition_ended,
             "a save holds the front end's transition"
         );
+        assert_eq!(loaded.script_state.alliances, vec![(4, 7)]);
+        assert!(loaded.script_state.allied(7, 4));
         assert_eq!(
             loaded.script_state.party_members.get(&2),
             Some(&vec![41, 42])
@@ -11126,6 +11159,69 @@ mod tests {
             .expect("the imp")
             .hp;
         assert!(after < full, "the guard fights the intruder");
+    }
+
+    /// Two rival Keepers are enemies by default; a scripted alliance stands
+    /// their creatures down. Realm 11 uses players 4–7 this way.
+    #[test]
+    fn rival_keepers_fight_each_other_unless_allied() {
+        let mut grid = Grid::filled(13, 5, Tile::Floor);
+        grid.set(1, 2, Tile::Heart);
+        grid.set_owner(1, 2, 3);
+        grid.set(2, 2, Tile::Heart);
+        grid.set_owner(2, 2, 4);
+        grid.set(10, 2, Tile::Heart);
+        grid.set_owner(10, 2, 5);
+        let keeper = |id, name: &str, heart_at, goblin_at| PlacedKeeper {
+            id,
+            name: name.to_string(),
+            personality: 4,
+            gold: 0,
+            mana: 0,
+            heart_at,
+            creatures: vec![PlacedCreature {
+                kind: CreatureKind::Goblin,
+                level: 1,
+                at: goblin_at,
+                health_percent: 100,
+                trigger: 0,
+            }],
+        };
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![
+                keeper(4, "Fabian", (2, 2), (5, 2)),
+                keeper(5, "Faust", (10, 2), (6, 2)),
+            ],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 2), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        let hp = |world: &World, owner: u8| {
+            world
+                .creatures
+                .iter()
+                .find(|creature| creature.owner == owner)
+                .expect("the rival's goblin")
+                .hp
+        };
+        let (fabian, faust) = (hp(&world, 4), hp(&world, 5));
+        world.step();
+        assert!(
+            hp(&world, 4) < fabian && hp(&world, 5) < faust,
+            "unallied Keepers trade blows"
+        );
+
+        world.script_state.alliances.push((4, 5));
+        for creature in &mut world.creatures {
+            creature.hp = creature.max_hp();
+        }
+        let (fabian, faust) = (hp(&world, 4), hp(&world, 5));
+        world.step();
+        assert_eq!(hp(&world, 4), fabian, "allies do not strike each other");
+        assert_eq!(hp(&world, 5), faust, "allies do not strike each other");
     }
 
     /// Wild creatures belong to no Keeper: they draw no wages, are not the

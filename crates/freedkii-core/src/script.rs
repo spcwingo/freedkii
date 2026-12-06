@@ -437,6 +437,11 @@ pub struct ScriptState {
     /// shipped tutorial asks for 60 seconds while the voice explains the
     /// petals, and the mystery level asks for the same.
     pub health_flower: u32,
+    /// Player alliances the script set (action 18), as ordered player-id
+    /// pairs. Mode 0 allies the pair and any other mode clears it, matching
+    /// the handler at `0x50c980` case 0x12, which writes the same byte into
+    /// both players' records.
+    pub alliances: Vec<(u8, u8)>,
     /// Actions the interpreter saw but does not model.
     pub ignored: Vec<u8>,
 }
@@ -477,6 +482,7 @@ impl Default for ScriptState {
             time_limit: None,
             toggles: 0b111,
             health_flower: 0,
+            alliances: Vec::new(),
             ignored: Vec::new(),
         }
     }
@@ -496,6 +502,15 @@ impl ScriptState {
     /// The newest objective line.
     pub fn objective_line(&self) -> Option<&str> {
         self.objective.last().map(String::as_str)
+    }
+
+    /// Whether two players are allied. The stored pairs are symmetric and
+    /// ordered smallest-first.
+    pub fn allied(&self, a: u8, b: u8) -> bool {
+        if a == b {
+            return true;
+        }
+        self.alliances.contains(&(a.min(b), a.max(b)))
     }
 
     /// Whether the script wants system messages shown.
@@ -1619,6 +1634,22 @@ impl World {
                     self.script_state.revealed.push(id);
                 }
             }
+            18 => {
+                // Set Alliance: `[player A][player B][mode]`. The handler at
+                // `0x50c980` case 0x12 writes the mode byte into both
+                // players' records; zero allies the pair, anything else
+                // clears it. The record is symmetric, so the pair is stored
+                // smallest-first and once.
+                let (a, b) = (node.param_u8(0), node.param_u8(1));
+                if a == b {
+                    return;
+                }
+                let pair = (a.min(b), a.max(b));
+                self.script_state.alliances.retain(|&set| set != pair);
+                if node.param_u8(2) == 0 {
+                    self.script_state.alliances.push(pair);
+                }
+            }
             26 | 27 => {
                 // Zoom to and rotate around an action point. The point id is
                 // the first parameter; the original centres the camera on the
@@ -2418,6 +2449,35 @@ mod tests {
         world.script_state.health_flower = 1;
         world.step();
         assert!(!world.health_flowers_visible(), "the display expires");
+    }
+
+    /// Action 18 is symmetric, allies on mode zero and breaks the alliance on
+    /// any other mode, as the shipped handler does.
+    #[test]
+    fn the_set_alliance_action_allies_and_breaks_in_both_directions() {
+        let mut world = world();
+        world.script_perform(node(1, ACTION, 18, 0, [7, 5, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(world.script_state.alliances, vec![(5, 7)]);
+        assert!(world.script_state.allied(5, 7));
+        assert!(world.script_state.allied(7, 5), "the pair is symmetric");
+        assert!(!world.script_state.allied(5, 6));
+        assert!(
+            !world.script_state.ignored.contains(&18),
+            "the action is performed, not recorded as ignored"
+        );
+
+        // A second add does not duplicate the pair.
+        world.script_perform(node(2, ACTION, 18, 0, [5, 7, 0, 0, 0, 0, 0, 0]));
+        assert_eq!(world.script_state.alliances, vec![(5, 7)]);
+
+        // Mode 1 dissolves it; the realm 11 record `7,5,1` does exactly this.
+        world.script_perform(node(3, ACTION, 18, 0, [7, 5, 1, 0, 0, 0, 0, 0]));
+        assert!(world.script_state.alliances.is_empty());
+        assert!(!world.script_state.allied(5, 7));
+
+        // A player paired with itself changes nothing.
+        world.script_perform(node(4, ACTION, 18, 0, [4, 4, 0, 0, 0, 0, 0, 0]));
+        assert!(world.script_state.alliances.is_empty());
     }
 
     #[test]

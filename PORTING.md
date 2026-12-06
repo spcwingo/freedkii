@@ -830,9 +830,11 @@ are staged this way — level 10 is Asmodeus with ten creatures, level 13
 Malleus with 43, level 18 Nemesis, Fabian and Faust.
 
 The rival AI is FreeDKII's own, not the shipped policy bytes: a rival's
-creatures engage the nearest hero or human-Keeper creature within twelve
-tiles, always answer an intruder standing on the rival's own ground, and
-strike the human's heart when they reach it. Rival mining, building,
+creatures engage the nearest hero or creature of a Keeper they are not allied
+with within twelve tiles, always answer an intruder standing on the rival's
+own ground, and strike the human's heart when they reach it. Action 18's
+alliances are respected, so a realm that pairs its rivals sees them stop
+fighting each other. Rival mining, building,
 recruiting, spells and research are not modelled, so a rival never grows back.
 A fallen heart kills its remaining army, and razing every rival heart wins the
 realm. Creature ownership is `owner == 0` for the human Keeper and the rival's
@@ -1190,12 +1192,13 @@ can only ask for normal or fast. `ScriptState::speed` carries that request and t
 player — the record is `[object type][player][0][0][x u16][y u16]` and the
 original creates the thing through `FUN_004ae5f0` — and all five shipped
 records place Portal Gem 28 for the Good Player, so the core would need
-object entities to stage them; 18 `Set
-Alliance` writes a symmetric pair into the players' 0x1029-stride records
-(nothing in the core reads alliances); 38 `Set Widescreen Mode` posts `FUN_00503000` message 0x74; 42 `Make
+object entities to stage them; 38 `Set Widescreen Mode` posts `FUN_00503000` message 0x74; 42 `Make
 Objective` fills the first free of six slots with the level's current thing at
 `Level + 4` and a type byte; and 50 `Set Slaps Limit` is one call through
-the level's vtable at `+0x36c`. The subject actions are performed too: 20
+the level's vtable at `+0x36c`. Action 18 `Set Alliance` writes the mode
+byte into both players' records — zero allies them and anything else breaks
+the pair — and the core stores the symmetric pair and stands allied Keepers'
+creatures down. The subject actions are performed too: 20
 hands the tree's thing the realm's Gem, 21 possesses it, 43 points the camera
 at it, and 30 `Show Health Flower` stores a player-level expiry at
 `player+0x4aa`, `now + params[0]*DAT_006dd618`, which
@@ -1290,9 +1293,11 @@ handler (`0x50c980`, `case 0x12`) reads the first four parameter bytes as
 player A, player B and a mode byte, and writes the same alliance byte into
 both players' manager records (`+0x1ae + other * 0x1029`): mode 0 makes them
 allies, any other mode clears it. The shipped records use players 4–7 and
-mostly mode 0, with one `7,5,1` that dissolves an alliance. The core has no
-player entities or inter-player combat for 4–7 to ally, so 18 stays recorded;
-the handler's symmetry is now established for whenever it does.
+mostly mode 0, with one `7,5,1` that dissolves an alliance. The core now performs it:
+`ScriptState::alliances` keeps the ordered pair, and the rival pass treats
+another Keeper's creatures as enemies unless the two players are allied. Realm
+11's four-way war therefore plays out, and the one `7,5,1` record ends the
+pact between Fabian and Faust.
 
 Party ids in conditions 44, 45 and 64 are the authored ones, zero included:
 realms 13, 14 and 17 ask about party 0, all three author a roster for it and
