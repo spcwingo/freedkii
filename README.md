@@ -339,7 +339,9 @@ keeper creature, a good creature and each party member carry a trigger id at
 +24, and the port walks that tree from the creature or hero each tick,
 keeping its nodes out of the level's roots; 29 `Make Hungry` makes the
 creature whose tree fired hungry at once, and 35 `Remove From Map` takes that
-creature or hero off the map. Keeper
+creature or hero off the map; a tree's 36 `Creature Health` and 49 `Creature
+Experience Level` conditions read the creature they belong to, while every
+other condition still asks the level. Keeper
 spell casts and build-menu
 presses feed their own authored hooks: `Create Imp`, `Summon Horny` and
 possession report the matching `KeeperSpells.kwd` record, and every palette
@@ -425,7 +427,7 @@ approximate.
 | Asset classification (PNG / `PSFB` / compressed `.kmf` / text) | working |
 | `.kmf` decompression and chunk parsing | working, verified against all 1,950 retail meshes |
 | Install inspection CLI, extraction | working |
-| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells, portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 148 core tests |
+| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells, portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 149 core tests |
 | Save/load | working, round-trip tested, carries any map size |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |
 | Water, lava and bridges | **working** — water and lava are impassable tiles (7,616 and 4,309 in the campaign) and the 255 authored bridge tiles carry the paths; wooden bridges (200 a tile, water) and stone bridges (500 a tile, water or lava) can be built, and selling restores the hazard |

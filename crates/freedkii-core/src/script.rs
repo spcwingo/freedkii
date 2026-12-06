@@ -44,7 +44,10 @@
 //! like action points, and walked once per creature or hero. Actions that need
 //! a subject act on it: 29 `Make Hungry` feeds a creature, and 35
 //! `Remove From Map` takes the creature or hero whose tree fired out of the
-//! realm.
+//! realm. The top condition layer reads the thing only for 36 `Creature
+//! Health`, 37 `Creature Gold Held` and 49 `Creature Experience Level`;
+//! every other kind is handed the level, so only those three are answered
+//! from the subject.
 
 use std::collections::BTreeMap;
 
@@ -690,7 +693,7 @@ impl World {
                 id = node.next;
                 continue;
             }
-            if self.script_may_fire(node) && self.script_holds_at(node, ap) {
+            if self.script_may_fire(node) && self.script_holds_at(node, ap, subject) {
                 fired.push(node.id);
                 if node.child != 0 {
                     self.script_children(node.child, 0, ap, subject, actions, fired);
@@ -730,7 +733,7 @@ impl World {
                 actions.push((*node, subject));
             } else if node.is_condition()
                 && self.script_may_fire(node)
-                && self.script_holds_at(node, ap)
+                && self.script_holds_at(node, ap, subject)
             {
                 fired.push(node.id);
                 if node.child != 0 {
@@ -772,22 +775,74 @@ impl World {
 
     /// Whether a condition node's target holds now, in the level's walk.
     pub fn script_holds(&self, node: &ScriptNode) -> bool {
-        self.script_holds_at(node, None)
+        self.script_holds_at(node, None, None)
     }
 
     /// Whether a condition holds, with `ap` as its subject when the chain is
-    /// an action point's own.
+    /// an action point's own, and `subject` as its subject when a creature or
+    /// hero's tree is running.
     pub(crate) fn script_holds_at(
         &self,
         node: &ScriptNode,
         ap: Option<((i32, i32), (i32, i32))>,
+        subject: Option<Subject>,
     ) -> bool {
+        if let Some(subject) = subject {
+            if let Some(holds) = self.subject_holds(node, subject) {
+                return holds;
+            }
+        }
         if let Some(rect) = ap {
             if let Some(holds) = self.action_point_holds(node, rect) {
                 return holds;
             }
         }
         self.script_holds_global(node)
+    }
+
+    /// The conditions the top layer answers from the thing whose tree runs
+    /// (`FUN_00491c50`). Its switch has exactly three cases that read the
+    /// thing: 36 `Creature Health`, 37 `Creature Gold Held` and 49 `Creature
+    /// Experience Level`. Everything else — including the default arm at
+    /// `0x491db8` — hands `FUN_004bdbb0` the level pointer the thing keeps at
+    /// `+0x2a`, so the level's evaluator decides. `None` means the kind is not
+    /// one of the three and the level's walk should answer it.
+    fn subject_holds(&self, node: &ScriptNode, subject: Subject) -> Option<bool> {
+        let op = node.comparison();
+        let want = node.value();
+        let health_percent = |hp: i32, max: i32| {
+            (hp.max(0) as u32)
+                .saturating_mul(100)
+                .checked_div(max.max(1) as u32)
+                .unwrap_or(0)
+        };
+        match (node.kind, subject) {
+            // Creature Health: `100 * hp / (base hp * health row)`, the
+            // percentage the level walk also reports, read from this thing.
+            (36, Subject::Creature(id)) => {
+                let creature = self.creatures.iter().find(|creature| creature.id == id)?;
+                Some(compare(
+                    health_percent(creature.hp, creature.max_hp()),
+                    op,
+                    want,
+                ))
+            }
+            (36, Subject::Hero(id)) => {
+                let hero = self.heroes.iter().find(|hero| hero.id == id)?;
+                Some(compare(health_percent(hero.hp, hero.max_hp), op, want))
+            }
+            // Creature Experience Level: the byte at `+0x402`, which the
+            // health case also uses to index the level's health row.
+            (49, Subject::Creature(id)) => {
+                let creature = self.creatures.iter().find(|creature| creature.id == id)?;
+                Some(compare(creature.level(), op, want))
+            }
+            // Creature Gold Held compares the thing's carried gold, which the
+            // core does not model; a thing's tree never reports the level's
+            // own count for it.
+            (37, _) => Some(false),
+            _ => None,
+        }
     }
 
     /// The human Keeper's `Players.kld` id, the owner the action point
@@ -2201,6 +2256,37 @@ mod tests {
         // The coordinates are 1-based in the file and one tile wide: the tile
         // next door is untouched.
         assert_ne!(world.grid.get(7, 20), Some(crate::Tile::Floor));
+    }
+
+    #[test]
+    fn a_creature_trees_health_condition_reads_its_own_creature() {
+        let mut world = world();
+        // "Creature Health <= 50 %" removes the thing whose tree fired.
+        let mut script = Script::new();
+        script.add(node(10, CONDITION, 36, 11, [2, 0, 0, 0, 50, 0, 0, 0]));
+        script.add(node(11, ACTION, 35, 0, [0; 8]));
+        script.thing_triggers.insert(10);
+        script.finish();
+        world.install_script(script);
+        let wounded = world.spawn_creature_at(CreatureKind::Goblin, (6, 6), 1);
+        let healthy = world.spawn_creature_at(CreatureKind::Goblin, (7, 6), 1);
+        for creature in &mut world.creatures {
+            if creature.id == wounded || creature.id == healthy {
+                creature.trigger = 10;
+            }
+            if creature.id == wounded {
+                creature.hp = (creature.max_hp() / 2).max(1);
+            }
+        }
+        world.run_script();
+        assert!(
+            !world.creatures.iter().any(|creature| creature.id == wounded),
+            "the wounded creature's own tree holds"
+        );
+        assert!(
+            world.creatures.iter().any(|creature| creature.id == healthy),
+            "the healthy creature's tree does not"
+        );
     }
 
     #[test]

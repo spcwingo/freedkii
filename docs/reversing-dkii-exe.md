@@ -536,6 +536,17 @@ word sits just before its `Creatures.kwd` id at +26; the good-creature record
 the same word at the same offset, and every non-zero value the campaign ships
 resolves to a condition node in its map's `Triggers.kld`.
 
+That walker is also the only one that runs the top condition layer:
+`FUN_00491b30` calls `FUN_00491c50` with the thing in `ecx` and the node on
+the stack. `FUN_00491c50` has just three cases that read the thing — 36
+`Creature Health` (`0x491c81`, `100 * [+0x40] / (definition+0x692 scaled by
+the level's health row)`), 37 `Creature Gold Held` (`0x491d09`) and 49
+`Creature Experience Level` (`0x491d91`, the level byte at `+0x402`) — and its
+default arm loads the level pointer at `thing+0x2a` and calls `FUN_004bdbb0`,
+so every other kind is the level's own condition. The port answers 36 and 49
+from the subject and leaves 37 false, because creatures carry no gold in its
+model.
+
 ## Verified: three condition kinds the executable never reports
 
 The top condition layer (`FUN_00491c50`) groups kinds 3 through 16, 50, 54,

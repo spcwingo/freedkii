@@ -1232,6 +1232,15 @@ drops the thing from the level's list; the core removes the creature or hero
 whose tree fired. The campaign attaches no such chain to a creature, so the
 action changes no retail outcome yet.
 
+A thing's own walk also runs the top condition layer, `FUN_00491c50`, with the
+thing in `ecx`. Its switch reads the thing for exactly three kinds — 36
+`Creature Health`, 37 `Creature Gold Held` and 49 `Creature Experience Level`
+— and hands the default arm the level pointer at `thing+0x2a`, so every other
+condition is the level's. The core answers 36 (health percentage) and 49
+(experience level) from the creature whose tree fired, keeps 37 false because
+creatures carry no gold in its model, and leaves the rest to the level's
+evaluators.
+
 `Create Creature` (action 1) is the one creator that names a place, and the
 core had it wrong. `FUN_0050c980` case 1 reads the record as
 `[Creatures.kwd id][player][level][flags][x u16][y u16]`: it takes the
