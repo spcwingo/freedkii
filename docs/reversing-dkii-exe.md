@@ -532,6 +532,34 @@ this executable, not a claim that those actions do nothing in the game — the
 front end and other subsystems may drive them — so it is recorded rather than
 used to delete behaviour.
 
+## Verified: what fires the portal effect `0x4510e0`
+
+`0x4510e0` is not the arrival spawner. It is a class callback registered by the
+table setup at `0x479a9b` (`0x6ce881`), and its sibling entry `0x450d80` is
+installed beside it at `0x479ab9` (`0x6ce89a`); the only direct call is
+`0x450de4`, at the end of `FUN_00450d80`. That method decides when a thing has
+reached a portal:
+
+- if the thing's state `+0x1c` is 1, `0x486cf0` clears bits 0x60000 of
+  `+0x3e5` and notifies the animation object at `+0x123` through `0x4c71d0`;
+- it resolves the room at the thing's position (`+0x1a`) and asks
+  `0x44c500(room, 3, thing player, 0)`, the claim/kind test whose third
+  argument also accepts an ally; the test compares the room's player word with
+  the thing's and the referenced definition's `+0x18` byte with 3, the Portal;
+- it also requires byte `+0xc` of the resolved object to be 4;
+- when both hold it raises condition 63 on the thing (`0x491be0(thing, 0x3f,
+  0, 0)`), posts player message 0x3d, and calls `0x4510e0`.
+
+The effect then raises 63 a second time, posts the same player message, calls
+`0x4d1c20(player_thing, thing+0x36e)` — the write that stores the owner colour
+at slot `+0xb47` and 10.0 (`0xa000`) at the arrival charge `+0xb65` of every
+slot with that colour — spawns visual effect 0xdf, plays player record 0x13,
+clears bit 0x20 of `+0x3e5` and refreshes the thing.
+
+So a creature leaving through the portal is what recharges the portal. The
+effect belongs to the departure side of the cycle; arrivals are drawn by
+`FUN_004d1400` and spawned by `FUN_004d1de0`.
+
 ## Verified: the runtime trigger tables and the node state word
 
 A level runs its script from the runtime copies of the nodes, not from the

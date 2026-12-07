@@ -2271,17 +2271,29 @@ table.
     and `0xa000` at `+0xb65` of every slot with that owner. Its only caller is
     the portal effect routine `0x4510e0`, which the thing-class table also
     installs at `0x6ce881` and which the class's event path reaches from
-    `0x450de4`. Action 37 is *not* a caller: case 0x25 (`0x4be9d5`) only sets
-    or clears the `+0x76` bit 0x400 that `FUN_004d1de0` tests.
+    `0x450de4`. `FUN_00450d80` is the departure test in front of it: it
+    resolves the room at the thing's tile, accepts it only when
+    `0x44c500(room, 3, thing player, 0)` and the object's `+0xc` byte of 4
+    both hold, raises 63, and only then calls the effect. The effect is
+    therefore the sacking/portal-leave path, not the arrival spawner. Action
+    37 is *not* a caller: case 0x25 (`0x4be9d5`) only sets or clears the
+    `+0x76` bit 0x400 that `FUN_004d1de0` tests.
     This replaces an earlier reading: the 9-byte `0x736d18` table is rebuilt
     scratch, not one record per portal, and the two state words are per player
     colour. `FUN_004d2250` returns the room's furniture word at `+0x64`, except
     the Prison (11) and Graveyard (14), which count tiles through the level
     vtable, and the Temple (13), which returns 2 only while it holds the thing
-    with `+0x12b == 0x42`. The port still approximates the arrival with a
-    room-to-creature table, a flat 180-tick clock and an army cap
-    (`World::run_portal`); the weighted draw, the room-kind match and the
-    creature selected inside `0x4ae430` remain open.
+    with `+0x12b == 0x42`. **Decision: arrivals are charges, not a permanent
+    gate.** The executable rations them with the per-player charge `+0xb65`
+    (10.0 maximum), spent one unit per creature by `0x4d1400`, refilled to
+    10.0 by `0x4d1220` while the player is under `0x4d2210(player, 3)`'s
+    room-derived allowance, and forced back to 10.0 whenever a creature
+    leaves through the portal. The port's flat 180-tick clock, its
+    `8 + level*2` lifetime cap and its `10 + level` army cap
+    (`World::run_portal`) have no counterpart in the executable and stand in
+    for the charge until it lands. Still open: `0x4d2210`'s allowance
+    arithmetic, the weighted draw, the room-kind match and the creature
+    selected inside `0x4ae430`.
 
 ## Milestones
 

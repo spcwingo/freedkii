@@ -5833,9 +5833,15 @@ impl World {
     /// `FUN_004d10a0` schedules that walk from
     /// `creature_count * creature_count * variable 19`, and every shipped
     /// Variables file leaves variable 19 at zero, so the shipped cadence comes
-    /// from the charge rather than a timer. This port still uses a
-    /// room-to-creature table, a flat clock and an army cap; the weighted draw
-    /// and the creature chosen inside `0x4ae430` are open.
+    /// from the charge rather than a timer. A creature leaving through the
+    /// portal is the other writer: `0x450d80` tests the room at the thing's
+    /// tile, raises 63 and calls the effect `0x4510e0`, which runs `0x4d1c20`
+    /// and puts the charge back to ten.
+    ///
+    /// Decision: arrivals are rationed by that charge, not by a permanent
+    /// gate. This port still uses a room-to-creature table, a flat clock and
+    /// an army cap; the weighted draw and the creature chosen inside
+    /// `0x4ae430` are open.
     fn run_portal(&mut self) {
         if self.tick % 180 != 0 {
             return;
