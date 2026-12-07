@@ -285,7 +285,21 @@ as 52.5 — the original's own truncation, not a transcription error.
 `freedkii tables Data/editor --creatures` reads and prints these fields from the
 user's copy, and `freedkii-core` uses the recovered health and damage values
 for all thirteen Keeper creatures (`CreatureKind::base_hp`, `base_damage`,
-`pay`). Movement speed was not recovered; it remains an abstraction.
+`pay`). Movement speed was not recovered; it remains an abstraction. The
+move tick itself is `FUN_0046dc00`: it decrements the thing's `+0xf5` and,
+when that reaches zero, builds a step at `0x46e08f`..`0x46e09b` from the
+nibble at `+0x51c` — 0x2000 when the nibble is zero and 0x400 when it is not,
+so the non-default state moves at an eighth of the default — scales that step
+by the sine/cosine tables at `0x6b59e8`/`0x6b61e8` (0x10000 is one unit),
+offers the resulting vector to `0x4aa140`, and on a successful move reloads
+`+0xf5` with 10 and writes the destination to `+0xe3`/`+0xe7`. The unit of the
+vector is still not pinned: placement and picking code turns a position into
+a tile with `sar ...,0xc` (`0x48ebc5`, `0x48ebda`) and a tile back into a
+position with `shl ...,0xc` (`0x48ec3a`), which suggests 0x1000 units per
+tile, while the move step is 0x2000 or 0x400. Without knowing whether both
+sites use the same space — and how often the move tick runs — changing
+`CreatureKind::move_cooldown` would trade one guess for another, so it stays
+FreeDKII's own.
 
 A fifth field, the `u16` at `+0xF20`, is a rate the record dwarfs: 4096 for
 the imp, fireflies and the fairy, 2048 for the goblin, dark elf, mistress,
