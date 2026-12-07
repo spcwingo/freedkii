@@ -2295,7 +2295,10 @@ table.
     `max(1.0, +0xb65)`. A slot whose `+0xb65` is exactly 10.0 has its record
     zeroed at `0x4d17b9` and is skipped by the selection at `0x4d1a3e`, while
     the tail of the draw spends one unit of `+0xb65` per pass regardless, so
-    the     ten that `0x4d1c20` writes on a departure is a block, not credit. The
+    the ten that `0x4d1c20` writes on a departure is a block, not credit. The
+    port now models it: a creature whose morale reaches zero sets the
+    `Leaving` job, walks to its nearest claimed portal and disappears there,
+    and the arrival clock holds for ten ticks (`PORTAL_DEPARTURE_BLOCK`). The
     port's flat 180-tick clock still paces the walk: the original schedules it
     from variable 19, which no shipped file carries, so the shipped interval is
     zero and only the block and the allowance bound a player. The cap in front

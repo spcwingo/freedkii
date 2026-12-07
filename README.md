@@ -249,7 +249,8 @@ creatures fire over the front line.
 Pay is the shipped payday wage. Every payday the treasury pays the whole army
 at once, on the period `Variables.kld` sets (600 seconds globally, 1200 on
 level 1); a paid payday raises morale, while a short treasury lowers it by
-25. A creature whose morale reaches zero abandons the dungeon. Free creatures
+25. A creature whose morale reaches zero gives up, walks to a claimed portal
+and leaves through it, holding the portal's next arrivals for a moment. Free creatures
 (imps, skeletons, Horny) draw no wages. Creatures earn experience from fighting
 and training, and level up to 10, gaining hit points and damage. Skeletons,
 warlocks, vampires and dark angels can also research: each walks to a library
@@ -492,7 +493,7 @@ approximate.
 | Asset classification (PNG / `PSFB` / compressed `.kmf` / text) | working |
 | `.kmf` decompression and chunk parsing | working, verified against all 1,950 retail meshes |
 | Install inspection CLI, extraction | working |
-| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells (aimed spells act on the clicked tile), portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 179 core tests |
+| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells (aimed spells act on the clicked tile), portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 180 core tests |
 | Save/load | working, round-trip tested, carries any map size and names the single map it belongs to |
 | Skirmish and secret maps | **working** — `freedkii maps` lists all 55 maps and `play --map NAME` / `gui --map NAME` starts any of them on its own `.kld` with its authored army and trigger tree (the window's RESTART rebuilds the same map); the 19 Setup maps and Secret5 stage rival Keepers, so razing their hearts wins; the 11 maps with no rival Keeper (Secret1–4, Sec, mpd1–6) run only their own trigger trees: Secret1, Secret3 and Secret4 end on their scripts' Lose Game, Secret2 and Sec win shortly after the front end's transition, mpd1–mpd5 set a 60-second limit that defeats the player when it expires, and MPD6 wins on its script's own score threshold — two Dark Angels and 25 Temple slabs pay 22,500 each, a 50,000 score plays its speech and a three-second timer then sends Win Game. The original multiplayer rules for those demo maps are not modelled |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |

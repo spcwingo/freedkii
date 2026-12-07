@@ -364,6 +364,15 @@ pub const CAMPAIGN_LEVELS: u32 = 20;
 /// Default ticks between paydays: the shipped 600 seconds at twelve ticks a
 /// second. Levels override this from `PAY_DAY_FREQUENCY_SECONDS`.
 pub const PAYDAY_INTERVAL: u64 = 600 * TICKS_PER_SECOND as u64;
+
+/// Ticks the portal draw is held after a creature leaves through it.
+///
+/// The departure `0x450d80` runs the effect `0x4510e0`, which calls
+/// `0x4d1c20` and puts the player's `+0xb65` back to 10.0. A player whose
+/// `+0xb65` is 10.0 gets no wheel record, and the tail of the walk spends one
+/// unit per pass, so the block lasts ten passes; the port counts them in
+/// ticks.
+pub const PORTAL_DEPARTURE_BLOCK: u32 = 10;
 /// Morale a creature starts with. Below this, unpaid wages make it unhappy.
 pub const STARTING_MORALE: u8 = 70;
 /// Heart hit points.
@@ -1427,6 +1436,8 @@ pub enum Job {
     Manufacture,
     /// Fighting a hero.
     Fight,
+    /// Giving up: walking to the portal to leave the dungeon.
+    Leaving,
 }
 
 impl Job {
@@ -1440,6 +1451,7 @@ impl Job {
             Job::Research => "researching",
             Job::Manufacture => "manufacturing",
             Job::Fight => "fighting",
+            Job::Leaving => "leaving",
         }
     }
 
@@ -1453,6 +1465,7 @@ impl Job {
             Job::Research => "research",
             Job::Manufacture => "manufacture",
             Job::Fight => "fight",
+            Job::Leaving => "leaving",
         }
     }
 
@@ -1466,6 +1479,7 @@ impl Job {
             Job::Research,
             Job::Manufacture,
             Job::Fight,
+            Job::Leaving,
         ]
         .into_iter()
         .find(|job| job.token() == text)
@@ -3200,6 +3214,8 @@ pub struct World {
     pub boss_slain: bool,
     /// Creatures that have come through the portal.
     pub portal_arrivals: u32,
+    /// Ticks left on the draw block a departure sets (`0x4510e0`).
+    pub portal_block: u32,
     /// Heroes slain (captured heroes do not count).
     pub heroes_slain: u32,
     /// Campaign score.
@@ -3600,6 +3616,7 @@ impl World {
             gem_claimed: false,
             boss_slain: false,
             portal_arrivals: 0,
+            portal_block: 0,
             heroes_slain: 0,
             score: 0,
             events: Vec::new(),
@@ -5687,22 +5704,21 @@ impl World {
 
         let mut leaving = Vec::new();
         for creature in &mut self.creatures {
-            if unpaid.contains(&creature.id) {
+            if unpaid.contains(&creature.id) && creature.job != Job::Leaving {
                 creature.morale = creature.morale.saturating_sub(25);
                 if creature.morale == 0 {
-                    leaving.push((creature.id, creature.kind.name()));
+                    // It walks to the portal instead of vanishing here; the
+                    // departure itself blocks the draw.
+                    creature.job = Job::Leaving;
+                    leaving.push(creature.kind.name());
                 }
             }
-        }
-        if !leaving.is_empty() {
-            self.creatures
-                .retain(|creature| !leaving.iter().any(|(id, _)| *id == creature.id));
         }
         self.log(format!(
             "Payday: {owed} gold is owed and the treasury is short. Morale falls."
         ));
-        for (_, name) in leaving {
-            self.log(format!("A {name} gives up and leaves your dungeon."));
+        for name in leaving {
+            self.log(format!("A {name} gives up and heads for the portal."));
         }
     }
 
@@ -5863,8 +5879,9 @@ impl World {
     /// from the two bytes at `0x6dd93c`, and variables 73 and 177 ship as 15
     /// and 5, so one portal supports fifteen creatures and every additional
     /// portal five more. The original counts things whose `+0x3e5` bit 2 is
-    /// set; the port counts every non-rival creature. The per-player weight,
-    /// its departure block remain the port's own. A level with `CREATURE_POOL`
+    /// set; the port counts every non-rival creature. The departure block is
+    /// modelled as a ten-tick hold after a creature that gave up reaches the
+    /// portal; the per-player weight remains the port's own. A level with `CREATURE_POOL`
     /// rows supplies the roster itself, consumed in table order; the
     /// room-to-creature table remains for generated levels. `0x4ae430` only
     /// allocates the pooled thing.
@@ -5876,6 +5893,12 @@ impl World {
     /// `+0x12b`; the arrival keeps the type its slot was given before it was
     /// pooled. No draw or portal instruction chooses a creature type.
     fn run_portal(&mut self) {
+        // A departure holds the draw for ten passes; the original's walks run
+        // every update, so ten ticks is the shipped delay.
+        if self.portal_block > 0 {
+            self.portal_block -= 1;
+            return;
+        }
         if self.tick % 180 != 0 {
             return;
         }
@@ -6300,6 +6323,7 @@ impl World {
             .collect();
         let mut rival_hits: Vec<(u32, i32)> = Vec::new();
         let mut fallen_heart: Option<String> = None;
+        let mut departed: Vec<(u32, &'static str)> = Vec::new();
 
         for creature in creatures.iter_mut() {
             if creature.is_rival(keeper) {
@@ -6322,6 +6346,20 @@ impl World {
             // A creature offered to the temple kneels there until the recipe
             // completes or the player lifts it back out.
             if creature.sacrificing {
+                continue;
+            }
+            // A creature that gave up walks to its Keeper's portal and leaves
+            // through it. `0x450d80` is the departure; its effect `0x4510e0`
+            // runs `0x4d1c20` and puts the player's `+0xb65` back to ten.
+            if creature.job == Job::Leaving {
+                match nearest_owned_portal(&grid, self.heart_at, keeper) {
+                    Some(portal) if creature.at == portal => {
+                        departed.push((creature.id, creature.kind.name()));
+                    }
+                    Some(portal) => step_creature(creature, &mut grid, &mut doors, keeper, portal),
+                    // A Keeper with no portal still loses the creature.
+                    None => departed.push((creature.id, creature.kind.name())),
+                }
                 continue;
             }
             // A feared creature runs for home instead of working or fighting.
@@ -6624,6 +6662,15 @@ impl World {
         doors.retain(|door| door.hp > 0);
         if doors.len() < standing {
             self.log("A door splinters under your creatures' blows.");
+        }
+        if !departed.is_empty() {
+            creatures.retain(|creature| !departed.iter().any(|(id, _)| *id == creature.id));
+            self.portal_block = PORTAL_DEPARTURE_BLOCK;
+            for (_, name) in departed {
+                self.log(format!(
+                    "A {name} walks into the portal and leaves your dungeon."
+                ));
+            }
         }
         self.grid = grid;
         self.doors = doors;
@@ -7657,6 +7704,7 @@ impl World {
         out.push_str(&format!("gem_claimed {}\n", self.gem_claimed as u8));
         out.push_str(&format!("boss_slain {}\n", self.boss_slain as u8));
         out.push_str(&format!("portal_arrivals {}\n", self.portal_arrivals));
+        out.push_str(&format!("portal_block {}\n", self.portal_block));
         out.push_str(&format!("next_id {}\n", self.next_id));
         out.push_str(&format!("rng {}\n", self.rng.0));
         out.push_str(&format!(
@@ -7973,6 +8021,7 @@ impl World {
         let mut gem_claimed = false;
         let mut boss_slain = false;
         let mut portal_arrivals = 0u32;
+        let mut portal_block = 0u32;
         let mut next_id = 1u32;
         let mut rng_state = 1u64;
         let mut heart_at = (0, 0);
@@ -8290,6 +8339,7 @@ impl World {
                 "gem_claimed" => gem_claimed = take_num(&mut parts, key)? != 0,
                 "boss_slain" => boss_slain = take_num(&mut parts, key)? != 0,
                 "portal_arrivals" => portal_arrivals = take_num(&mut parts, key)?,
+                "portal_block" => portal_block = take_num(&mut parts, key)?,
                 "next_id" => next_id = take_num(&mut parts, key)?,
                 "rng" => {
                     rng_state = parts
@@ -8855,6 +8905,7 @@ impl World {
             gem_claimed,
             boss_slain,
             portal_arrivals,
+            portal_block,
             heroes_slain,
             score,
             events: Vec::new(),
@@ -11775,6 +11826,50 @@ mod tests {
         let plain = World::start(5, 0);
         let loaded = World::load_text(&plain.save_text()).expect("save loads");
         assert_eq!(loaded.portal_roster, None);
+    }
+
+    /// A creature that gives up walks to the portal, leaves through it and
+    /// holds the draw for the ten-pass block.
+    #[test]
+    fn a_departure_walks_to_the_portal_and_blocks_the_draw() {
+        let mut world = World::start(5, 0);
+        let portal = (world.heart_at.0 + 3, world.heart_at.1);
+        world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
+        world.spawn_creature(CreatureKind::Troll, portal);
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.kind == CreatureKind::Troll)
+            .expect("the Troll spawned");
+        world.creatures[index].job = Job::Leaving;
+        world.set_portal_roster(vec![CreatureKind::Skeleton]);
+
+        world.step();
+        assert!(
+            !world
+                .creatures
+                .iter()
+                .any(|creature| creature.kind == CreatureKind::Troll),
+            "the Troll left through the portal"
+        );
+        assert_eq!(world.portal_block, PORTAL_DEPARTURE_BLOCK);
+
+        // The block still holds the next scheduled draw.
+        world.tick = 179;
+        world.step();
+        assert_eq!(world.portal_arrivals, 0, "a departure holds the draw");
+        for _ in 0..PORTAL_DEPARTURE_BLOCK {
+            world.step();
+        }
+        assert_eq!(world.portal_block, 0, "the block ages out");
+
+        world.tick = 359;
+        world.step();
+        assert_eq!(world.portal_arrivals, 1, "the block expires");
+        assert!(world
+            .creatures
+            .iter()
+            .any(|creature| creature.kind == CreatureKind::Skeleton));
     }
 
     /// A rival Keeper's authored army is hostile, guards its own heart and

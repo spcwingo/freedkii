@@ -621,6 +621,22 @@ player's colour and four zero dwords (`+0xb59`, `+0xb5d`, `+0xb61`, `+0xb65`).
 So both portal words begin at 0, and the first refresh is what lifts `+0xb5d`
 to 10.0.
 
+### The departure block
+
+When a creature reaches a portal to leave, the departure test `0x450d80`
+resolves the room at its tile, accepts it only when `0x44c500(room, 3,
+player, 0)` and a byte of 4 both hold, raises 63, and calls the effect
+`0x4510e0`. That effect runs `0x4d1c20`, which stores the owner colour and
+writes `0xa000` into the player's `+0xb65`. In the weight function a slot
+whose `+0xb65` is exactly 10.0 has its record zeroed and is skipped, while
+the tail of the walk spends one unit of `+0xb65` per pass, so ten passes
+must elapse before the player can be picked again. The port models the block
+as ten ticks in `World::portal_block`: a creature whose morale reaches zero
+takes the new `Leaving` job, walks to the nearest claimed portal and
+disappears there, and the arrival clock skips while the block lasts. A
+Keeper with no portal still loses the creature, since the port has no other
+departure route.
+
 ### The spawn and `0x4ae430`
 
 `0x4d1de0` first requires bit 0x400 of `player_thing+0x76`, the bit action 37
