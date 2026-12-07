@@ -5843,6 +5843,13 @@ impl World {
     /// permanent gate and not a bank of ten arrivals. This port still uses a
     /// room-to-creature table, a flat clock and an army cap; the weight is not
     /// implemented here, and `0x4ae430` only allocates the pooled thing.
+    ///
+    /// That pool is built once per level by `0x4ac580` (`0x4fe652`,
+    /// `0x50782c`): 448 slots of 0x532 bytes, every slot linked into a free
+    /// list at `+0x1c` by its own handle. `0x4ae460` pops one and `0x47f730`
+    /// initialises owner and position, but neither writes the species byte
+    /// `+0x12b`; the arrival keeps the type its slot was given before it was
+    /// pooled. No draw or portal instruction chooses a creature type.
     fn run_portal(&mut self) {
         if self.tick % 180 != 0 {
             return;

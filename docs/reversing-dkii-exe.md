@@ -617,6 +617,37 @@ After the call, `0x4d1de0` stamps the arrival state on the thing (`+0xf3` =
 `+0x4de`, and posts player event 0x50 with parameter 0x1b when the event
 check at `0x4b12c0` returns `0xa`.
 
+### The free list's pool
+
+`0x4ae430`'s `this` is the object at `game + 0x8` (`[0x6d850c] + 8`). The
+level loader constructs it at `0x4fe652` and `0x50782c`, both calling
+`0x4ac580(game + 8, game)`. That constructor allocates `0x91784` bytes for
+**448 entries of `0x532` bytes** — the capacity `0x1c0` that `0x4ae460`
+tests against the live count at `+0x1e` — stores the vector base at `+0x18`,
+and links every entry into the free list at `+0x1c`. Each entry carries its
+own 16-bit handle at `+0x4`; the links at `+0x249` (previous) and `+0x24b`
+(next) resolve through the game's thing table at `0x6d95c8`, and the
+constructor's repeated push-to-head leaves the last entry as the head.
+Allocation pops the head in `0x4ae460`; `0x4ae580` is the exact inverse and
+runs when a thing is removed (the death path at `0x4d4ef6` and the generic
+release at `0x483490`), decrementing `+0x1e`. The pool is a level-lifetime
+bank of pre-made creature objects, not a per-arrival allocation.
+
+`0x47f730` is the slot initialiser reached from `0x4ae460`. It writes the
+player thing at `+0x36f`, copies the coords, resets health and the
+per-creature state words, and leaves the owner colour already written at
+`+0x36e`. **It never writes the creature type byte `+0x12b`.** Only three
+instructions in the executable write that byte: `0x493991` (inside the
+setter `0x493960`, called from the creature state machine at `0x4b3083`),
+`0x4ad6ee` (the level script's
+`Generate Creature` reader, which builds a new `0x188`-byte object through
+`0x4add10` and stamps the type before placing it), and `0x4ae63c` (the
+separate creator at `0x4ae5f0`, which also sets `+0x12b` from its own
+argument). None is on the portal path, so an arrival keeps whatever species
+its slot already carried. The level-side code that stamps the roster before
+it enters the free list was not located; what is excluded is any choice of
+species in the draw, in `0x4ae430` or in `0x47f730`.
+
 ## Verified: the runtime trigger tables and the node state word
 
 A level runs its script from the runtime copies of the nodes, not from the

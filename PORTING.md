@@ -2299,11 +2299,23 @@ table.
     port's flat 180-tick clock, its `8 + level*2` lifetime cap and its
     `10 + level` army cap have no counterpart and should give way to that
     weight and block. Still open: the pair read at `0x6dd93c`, `0x4d2210`'s
-    arithmetic, where a fresh slot's two words start, and which code pre-fills
-    the pool the arriving thing comes from. The draw itself is now recovered
-    (docs): the 9-byte records, the 100 × weight / total normalisation, the
-    LCG pick and the first-record selection. `0x4ae430` is only the free-list
-    allocator and chooses no creature type.
+    arithmetic, where a fresh slot's two words start, and which level-side
+    code stamps the creature types before they enter the free list. The draw
+    itself is recovered (docs): the 9-byte records, the 100 × weight / total
+    normalisation, the LCG pick and the first-record selection. `0x4ae430` is
+    only the free-list allocator and chooses no creature type.
+    The pool behind it is now recovered: `0x4ac580(game + 8, game)`, called by
+    the level loader at `0x4fe652` and `0x50782c`, allocates 448 entries of
+    `0x532` bytes, stores the vector at `+0x18`, and links each entry's own
+    handle (at `+0x4`) into the free list at `+0x1c` through `+0x249`/`+0x24b`
+    and the thing table at `0x6d95c8`. `0x4ae460` pops the head, `0x4ae580`
+    pushes a removed thing back, and the live count at `+0x1e` is capped at
+    the same 448. The slot initialiser `0x47f730` sets owner, coords and state
+    but never the type byte `+0x12b`; only `0x493991` (`0x493960`'s setter),
+    `0x4ad6ee` and
+    `0x4ae63c` write that byte, and none is on the portal path, so an arrival
+    keeps its slot's species. The port's room-to-creature table therefore
+    stands in for a pool whose ordering and typing we have not observed.
 
 ## Milestones
 
