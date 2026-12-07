@@ -5827,8 +5827,9 @@ impl World {
     ///
     /// The original keeps one attraction slot per player colour at
     /// `player_thing + 0xb57`. `+0xb5d` is a 1/4096 attraction scale that
-    /// `0x4d1220` refreshes to ten, and `+0xb65` is a pending-arrival charge
-    /// that `0x4d1c20` sets to ten; `FUN_004d1400` consumes one arrival and
+    /// `0x4d1220` refreshes the attraction word `+0xb5d` to ten, and `+0xb65`
+    /// is a pending-arrival charge that `0x4d1c20` sets to ten;
+    /// `FUN_004d1400` consumes one arrival and
     /// subtracts one unit from both whenever a player is drawn. The update
     /// `FUN_004d10a0` schedules that walk from
     /// `creature_count * creature_count * variable 19`, and every shipped

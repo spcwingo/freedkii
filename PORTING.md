@@ -2283,17 +2283,17 @@ table.
     colour. `FUN_004d2250` returns the room's furniture word at `+0x64`, except
     the Prison (11) and Graveyard (14), which count tiles through the level
     vtable, and the Temple (13), which returns 2 only while it holds the thing
-    with `+0x12b == 0x42`. **Decision: arrivals are charges, not a permanent
-    gate.** The executable rations them with the per-player charge `+0xb65`
-    (10.0 maximum), spent one unit per creature by `0x4d1400`, refilled to
-    10.0 by `0x4d1220` while the player is under `0x4d2210(player, 3)`'s
-    room-derived allowance, and forced back to 10.0 whenever a creature
-    leaves through the portal. The port's flat 180-tick clock, its
-    `8 + level*2` lifetime cap and its `10 + level` army cap
-    (`World::run_portal`) have no counterpart in the executable and stand in
-    for the charge until it lands. Still open: `0x4d2210`'s allowance
-    arithmetic, the weighted draw, the room-kind match and the creature
-    selected inside `0x4ae430`.
+    with `+0x12b == 0x42`.     **Decision: arrivals are charges, not a permanent gate.** The executable
+    rations them with the per-player charge `+0xb65` (10.0 maximum), spent
+    one unit per creature by `0x4d1400` and written back to 10.0 only when a
+    creature leaves through the portal (`0x4510e0` -> `0x4d1c20`); the
+    refresh `0x4d1220` fills the *attraction* word `+0xb5d`, not the charge.
+    The port's flat 180-tick clock, its `8 + level*2` lifetime cap and its
+    `10 + level` army cap (`World::run_portal`) have no counterpart in the
+    executable and stand in for the charge until it lands. Still open: where
+    `+0xb65` starts before the first departure, the exact meaning of the
+    full-charge branch, `0x4d2210`'s allowance arithmetic, the weighted draw,
+    the room-kind match and the creature selected inside `0x4ae430`.
 
 ## Milestones
 
