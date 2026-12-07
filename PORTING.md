@@ -1274,7 +1274,12 @@ can only ask for normal or fast. `ScriptState::speed` carries that request and t
 player — the record is `[object type][player][0][0][x u16][y u16]` and the
 original creates the thing through `FUN_004ae5f0` — and all five shipped
 records place Portal Gem 28 for the Good Player, so the core would need
-object entities to stage them; 42 `Make
+object entities to stage them. The five records fire from a Level 15a
+creature's own kill tree at `(0,0)`, a Level 19 speech-and-objective chain at
+`(61,41)`, a Level 20 enemy-breach chain at `(49,5)`, and two Level 18 flag
+chains at `(47,53)`. The `(0,0)` pair is the literal map corner: the
+thing-layer walk's switch covers only kinds 15 through 43 (`0x491e53`), so
+action 2 never reaches that subject-aware handler. 42 `Make
 Objective` keeps six slots — a thing's own tree stores that thing's id and
 `params[0]` in the first free slot, and a zero first parameter clears the slot
 holding that thing (`FUN_00491e30` case 0x2a), which the port performs and
