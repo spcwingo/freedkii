@@ -2164,14 +2164,14 @@ table.
     raised from a fear trap's first victim: the trap is the only thing that
     sets a thing's fear timer, so a thing that was not afraid and is now is
     the port's stand-in for the missing raiser. That mapping is a modelling
-    choice, not an exe reading. The code that raises a condition row is still
-    unfound; `0x4fd0a0`, `0x4fd0c0` and `0x4fd280` only toggle or clear the
-    row's state, and their only caller is the node lookup at `0x50d860`, whose
-    own callers are the tile-placement path (`0x50dff5`, `0x50e38e`) and the
-    clear pass over 24 blocks of `0x208` bytes at `0x500ef5`–`0x500f1d`.
-    The lookup itself matches a row's `+0x8` id against the node id on a map
-    tile and recurses through the row's child ids before setting bit 0, so the
-    tags are attached to map nodes rather than to global event counters.
+    choice, not an exe reading. The raiser itself is the node lookup at
+    `0x50d860`: it matches a row's `+0x8` id against the node id on a map tile,
+    recurses through the row's child ids, and sets bit 0 through `0x4fd0c0`
+    (`0x4fd280` for the action list, `0x4fd0a0` to count the row's own down
+    timer). What is still unfound is the code that turns a creature event into
+    a node id: the lookup's only callers are the tile-placement path
+    (`0x50dff5`, `0x50e38e`) and the clear pass over 24 blocks of `0x208`
+    bytes at `0x500ef5`–`0x500f1d`.
 12. (Settled.) The `0x6974c8` descriptor list is the **global-variable setter
     registry**, not a trigger action table. `0x515170`, a section callback of
     the trigger-file loader, reads the record id at `+0x10`, bounds it at 241
