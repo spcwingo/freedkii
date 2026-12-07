@@ -454,6 +454,7 @@ approximate.
 | Audio | working — the shipped `.sdt` waves and `.tgq` film soundtracks decoded with FFmpeg, synthesised cues as fallback |
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |
 | `.kmf` meshes | **working** — the WAD compressor is reversed and all 1,950 meshes decompress and parse byte-exactly (1,102 animated, 840 static, 8 groups); the GUI draws every creature and hero from its shipped animation, blending between the recorded keyframes, as a posed flat-shaded model |
+| `.KCS` camera paths | **decoded** — `Paths.WAD`'s 79 paths parse as 56-byte keyframes (position, a verified 3x3 rotation and two unexplained scalars); `wad paths` lists each path and its bounds. Interpolation, the trailing scalars and the world scale remain open, so the port does not fly them yet |
 | Original in-world art | **partly done** — the portal arch and the hero gate are drawn from their shipped `PORTAL0.kmf` and `3Tile_Hero_Gate0.kmf` meshes, each room tile carries its own shipped furniture (`Gold Chest2.kmf`, `Training Dummy.kmf`, `WorkShop Anvil.kmf`, `Temple_Hand.kmf`, `Torture_Pendulum.kmf`, `TombStone1.kmf` and the rooms' `*_Pillar.kmf` models), all eleven traps are drawn from their own `Trap_*.kmf`/`TRAP_*.kmf` models, each workshop door is drawn shut from the `-Close` model its own `Doors.kwd` row names (`DoorA`, `DoorD`, `DoorB`, `DoorC`, `DoorF`; the barricade rows name none and stay fences), the wall torches are `Torch1.kmf`, gold piles are `Gold Pile.kmf`, and the dungeon heart stands under its own `DHeart Arches.kmf` with `DHeartPlug.kmf` as its base (the beating heart itself is still FreeDKII's own shape, since the models ship no single heart body); rock, gold and gem tiles still use the engine's `MapRock.png`/`Map-BG.PNG` sheets and FreeDKII's own shading |
 | Camera and effect trigger actions | **partly done** — 26 `Zoom To Action Point`, 27 `Rotate Around Action Point` and 31 `Follow Camera Path` centre the viewport and carry the scripted turn and path; the native view keeps its fixed isometric angle, so the turn is reported rather than rendered, and the effect actions are recorded |
 | Rival Keepers | **working** — a map's named computer Keepers field their authored armies, guard their own hearts and fight other rival Keepers unless the level's script allies them; their economy (mining, building, recruiting) is not modelled |
@@ -485,6 +486,9 @@ cargo run --release -- wad extract "/path/to/Dungeon Keeper 2/Data/Frontend.WAD"
 
 # Decode every PSFB sprite sheet to one PNG per frame
 cargo run --release -- wad sprites "/path/to/Dungeon Keeper 2/Data/Sprite.WAD" out/sprites
+
+# List the scripted camera paths and their keyframes
+cargo run --release -- wad paths "/path/to/Dungeon Keeper 2/Data/Paths.WAD"
 
 # List the game's real rule tables
 cargo run --release -- tables "/path/to/Dungeon Keeper 2/Data/editor"

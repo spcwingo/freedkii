@@ -51,6 +51,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod kcs;
 pub mod kmf;
 pub mod sprite;
 
@@ -326,6 +327,8 @@ pub enum AssetKind {
     /// `Meshes.WAD` do **not** share a common header, so magic alone cannot
     /// classify them.
     Mesh,
+    /// A `.KCS` camera path, identified by name; see [`kcs`].
+    CameraPath,
     /// Text, such as the camera-path notes in `Paths.WAD`.
     Text,
     /// Not recognised.
@@ -336,8 +339,11 @@ impl AssetKind {
     /// Classify an entry from its name and payload. The name decides meshes;
     /// everything else is recognised by signature.
     pub fn of_entry(name: &str, data: &[u8]) -> AssetKind {
-        if name.to_ascii_lowercase().ends_with(".kmf") {
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".kmf") {
             AssetKind::Mesh
+        } else if lower.ends_with(".kcs") {
+            AssetKind::CameraPath
         } else {
             AssetKind::of(data)
         }

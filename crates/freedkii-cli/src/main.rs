@@ -45,6 +45,7 @@ usage:
   freedkii wad list <archive>               list entries with sizes and kinds
   freedkii wad extract <archive> <out-dir>  extract every entry
   freedkii wad sprites <archive> <out-dir>  decode every PSFB sheet to PNG frames
+  freedkii wad paths <archive>             list the KCS camera paths and their keyframes
   freedkii tables <editor-dir> [--all] [--creatures]
                                             list the game's .kwd rule tables
 ";
@@ -132,7 +133,8 @@ fn run(args: &[String]) -> Result<(), String> {
                 Path::new(args.get(2).ok_or("wad sprites needs a file")?),
                 Path::new(args.get(3).ok_or("wad sprites needs an output directory")?),
             ),
-            _ => Err("wad needs a subcommand: list, extract or sprites".to_string()),
+            Some("paths") => wad_paths(Path::new(args.get(2).ok_or("wad paths needs a file")?)),
+            _ => Err("wad needs a subcommand: list, extract, sprites or paths".to_string()),
         },
         _ => Err("no command given".to_string()),
     }
@@ -1204,7 +1206,7 @@ fn inspect(dir: &Path) -> Result<(), String> {
         let archive = Wad::parse(&bytes).map_err(|e| format!("{name}: {e}"))?;
         let violations = archive.validate();
 
-        let (mut png, mut sprite, mut mesh, mut text, mut other) = (0, 0, 0, 0, 0);
+        let (mut png, mut sprite, mut mesh, mut camera, mut text, mut other) = (0, 0, 0, 0, 0, 0);
         let mut payload_bytes = 0u64;
 
         for index in 0..archive.entries().len() {
@@ -1215,6 +1217,7 @@ fn inspect(dir: &Path) -> Result<(), String> {
                     AssetKind::Png => png += 1,
                     AssetKind::SpriteSheet => sprite += 1,
                     AssetKind::Mesh => mesh += 1,
+                    AssetKind::CameraPath => camera += 1,
                     AssetKind::Text => text += 1,
                     AssetKind::Unknown => other += 1,
                 }
@@ -1225,13 +1228,14 @@ fn inspect(dir: &Path) -> Result<(), String> {
         total_bytes += payload_bytes;
 
         println!(
-            "{name:<20} v{}  {:>5} entries  {:>9} bytes  png {}  spr {}  mesh {}  text {}  other {}  {}",
+            "{name:<20} v{}  {:>5} entries  {:>9} bytes  png {}  spr {}  mesh {}  cam {}  text {}  other {}  {}",
             archive.version(),
             archive.entries().len(),
             payload_bytes,
             png,
             sprite,
             mesh,
+            camera,
             text,
             other,
             if violations.is_empty() {
@@ -1477,6 +1481,53 @@ fn wad_sprites(path: &Path, out_dir: &Path) -> Result<(), String> {
         out_dir.display()
     );
     println!("note: the original sheet palette is not in the retail data; colours use a halftone approximation");
+    Ok(())
+}
+
+/// Print every `.KCS` camera path with its keyframe count and bounds.
+///
+/// `Paths.WAD`'s own `Engine Path Info.txt` names what each path is for; the
+/// reader is in `freedkii-wad::kcs`.
+fn wad_paths(path: &Path) -> Result<(), String> {
+    let bytes = read_archive(path)?;
+    let archive = Wad::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+
+    let mut paths = 0usize;
+    let mut frames = 0usize;
+    for index in 0..archive.entries().len() {
+        let (Ok(name), Ok(data)) = (archive.name(index), archive.data(index)) else {
+            continue;
+        };
+        if !name.to_ascii_lowercase().ends_with(".kcs") {
+            continue;
+        }
+        let path = freedkii_wad::kcs::CameraPath::parse(data)
+            .map_err(|e| format!("{name}: {e}"))?;
+        let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for frame in path.frames() {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(frame.position[axis]);
+                max[axis] = max[axis].max(frame.position[axis]);
+            }
+        }
+        println!(
+            "{name}: {} keyframes, position x {:.2}..{:.2} y {:.2}..{:.2} z {:.2}..{:.2}",
+            path.len(),
+            min[0],
+            max[0],
+            min[1],
+            max[1],
+            min[2],
+            max[2]
+        );
+        paths += 1;
+        frames += path.len();
+    }
+
+    if paths == 0 {
+        return Err(format!("no .KCS camera paths in {}", path.display()));
+    }
+    println!("{frames} keyframes across {paths} camera paths");
     Ok(())
 }
 

@@ -128,6 +128,31 @@ id  hash   name                       data_off  data_len  magic
    0 0x1171 GUI\Traps\w-tba.png       0xdcbe8      10856  \x89PNG\r\n\x1a\n
 ```
 
+## Verified: `.KCS` camera paths
+
+`Paths.WAD`'s 79 `.KCS` entries are the cameras its own
+`Engine Path Info.txt` lists: level entrances (`EnginePath201` is level 1),
+creature intros, the heart explosion, end-of-level cuts and the 3D front end.
+Every retail entry has the same layout:
+
+```text
+0x00  4      keyframe count (u32)
+0x04  12     zero
+0x10  56 * count  keyframes
+```
+
+One keyframe is fourteen little-endian floats: three position floats, then
+nine basis floats, then two scalars. The nine basis floats are a rotation —
+across all 79 files and 34,176 keyframes every row is unit length and every
+pair is perpendicular, worst deviation 2.4e-7. The trailing pair varies per
+file (1.5 and 3600, or 12000 on static shots) and nothing shipped explains
+it, so `freedkii-wad::kcs` exposes it as `trailing` instead of naming it.
+`freedkii wad paths` prints every path's count and coordinate bounds.
+
+Not established: how keyframes interpolate, what the trailing pair means, and
+the world scale of the positions — entrance cameras stay within a few units of
+the origin — so the port does not fly the camera yet.
+
 ## Verified: payload kinds
 
 | Signature | Kind | Seen in |

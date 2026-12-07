@@ -228,3 +228,50 @@ fn engine_textures_are_png_payloads() {
         wad.entries().len()
     );
 }
+
+/// Every `.KCS` in `Paths.WAD` frames into 56-byte keyframes whose nine
+/// basis floats form a rotation.
+#[test]
+fn camera_paths_parse_as_rotation_frames() {
+    let Some(dir) = data_dir() else {
+        eprintln!("skipped: set DK2_DATA to the DK2 data directory to run this test");
+        return;
+    };
+    let path = dir.join("Paths.WAD");
+    if !path.is_file() {
+        eprintln!("Paths.WAD: not present, skipping");
+        return;
+    }
+
+    let bytes = fs::read(&path).unwrap();
+    let wad = Wad::parse(&bytes).unwrap();
+    let mut paths = 0usize;
+    let mut frames = 0usize;
+
+    for index in 0..wad.entries().len() {
+        let name = wad.name(index).unwrap();
+        if !name.to_ascii_lowercase().ends_with(".kcs") {
+            continue;
+        }
+        let path = freedkii_wad::kcs::CameraPath::parse(wad.data(index).unwrap())
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(
+            AssetKind::of_entry(name, wad.data(index).unwrap()),
+            AssetKind::CameraPath
+        );
+        assert!(!path.is_empty(), "{name} has no keyframes");
+        for frame in path.frames() {
+            assert!(
+                frame.basis_is_orthonormal(1e-4),
+                "{name}: a basis row is not a rotation: {:?}",
+                frame.basis
+            );
+        }
+        paths += 1;
+        frames += path.len();
+    }
+
+    assert_eq!(paths, 79, "camera path count");
+    assert!(frames > 30_000, "only {frames} keyframes");
+    println!("parsed {frames} camera keyframes from {paths} paths");
+}
