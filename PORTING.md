@@ -2308,7 +2308,16 @@ table.
     `World::portal_allowance`, one group of connected claimed-portal tiles per
     portal, and both earlier caps (`8 + level*2` lifetime and `10 + level`
     army) are gone. The original counts things whose `+0x3e5` bit 2 is set;
-    the core counts every non-rival creature, the closest set it models. A
+    the core counts every non-rival creature, the closest set it models. The
+    species are level data too: `CREATURE_POOL` rows (id 1, payload
+    `creature`/`count`/`player` as three `i32`) give each Keeper's portal
+    roster, and the level loader fills `World::portal_roster` from the human
+    player's rows, so a shipped level brings exactly its own creatures and
+    counts (level 1: fifteen Goblins; level 5: ten each of Warlock, Dark Elf
+    and Goblin, five Trolls, and the hero Fairy, which has no Keeper type).
+    Rows are consumed in table order; the original pre-creates slots and pops
+    the newest, so its exact sequence is unproven. Generated campaign levels
+    ship no rows and keep the room table. A
     fresh table starts with
     both portal words at zero: `0x4af6f9` zeroes the whole 44 × 18-byte table
     and then writes the colour plus four zero dwords per player, and `0x4d1220`

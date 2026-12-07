@@ -3123,6 +3123,11 @@ pub struct World {
     pub available_rooms: Vec<RoomKind>,
     /// Creatures a claimed portal may recruit in this realm.
     pub available_creatures: Vec<CreatureKind>,
+    /// The level's `CREATURE_POOL` rows for the Keeper: the creatures its
+    /// portal still owes, one entry per creature, in table order. `None` when
+    /// the realm ships no pool (generated campaign levels), which leaves the
+    /// room-and-availability table to choose.
+    pub portal_roster: Option<Vec<CreatureKind>>,
     /// Traps the realm's workshop may make.
     pub available_traps: Vec<TrapKind>,
     /// Doors the realm's workshop may make.
@@ -3565,6 +3570,7 @@ impl World {
             sacrifices_made: 0,
             available_rooms: RoomKind::ALL.to_vec(),
             available_creatures: CreatureKind::ALL.to_vec(),
+            portal_roster: None,
             available_traps: TrapKind::ALL.to_vec(),
             available_doors: DoorKind::ALL.to_vec(),
             available_spells: Spell::ALL.to_vec(),
@@ -4559,6 +4565,13 @@ impl World {
             .copied()
             .filter(|kind| creatures.contains(kind))
             .collect();
+    }
+
+    /// Replace the portal's roster with the level's `CREATURE_POOL` rows.
+    /// Later arrivals consume it in table order; an empty roster brings
+    /// nothing.
+    pub fn set_portal_roster(&mut self, roster: Vec<CreatureKind>) {
+        self.portal_roster = Some(roster);
     }
 
     /// Whether the realm's workshop may make this trap.
@@ -5851,8 +5864,10 @@ impl World {
     /// and 5, so one portal supports fifteen creatures and every additional
     /// portal five more. The original counts things whose `+0x3e5` bit 2 is
     /// set; the port counts every non-rival creature. The per-player weight,
-    /// its departure block and the room-to-creature table are still the
-    /// port's own, and `0x4ae430` only allocates the pooled thing.
+    /// its departure block remain the port's own. A level with `CREATURE_POOL`
+    /// rows supplies the roster itself, consumed in table order; the
+    /// room-to-creature table remains for generated levels. `0x4ae430` only
+    /// allocates the pooled thing.
     ///
     /// That pool is built once per level by `0x4ac580` (`0x4fe652`,
     /// `0x50782c`): 448 slots of 0x532 bytes, every slot linked into a free
@@ -5883,6 +5898,21 @@ impl World {
             .count();
         let allowance = self.portal_allowance();
         if allowance == 0 || army >= allowance {
+            return;
+        }
+
+        // A level with `CREATURE_POOL` rows names the portal's roster itself;
+        // the rows are the creatures a Keeper may attract and how many of
+        // each. Consume them in table order. The original pre-creates the
+        // slots and its free list pops the newest, so the exact order depends
+        // on the slot-creation order, which is not recovered.
+        let roster_kind = match self.portal_roster.as_mut() {
+            Some(roster) if roster.is_empty() => return,
+            Some(roster) => Some(roster.remove(0)),
+            None => None,
+        };
+        if let Some(kind) = roster_kind {
+            self.summon_through_portal(kind, portal);
             return;
         }
 
@@ -5927,6 +5957,11 @@ impl World {
             return;
         }
         let kind = pool[self.rng.range(0, pool.len() as i32 - 1) as usize];
+        self.summon_through_portal(kind, portal);
+    }
+
+    /// Place one arriving creature and record the arrival.
+    fn summon_through_portal(&mut self, kind: CreatureKind, portal: (i32, i32)) {
         self.spawn_creature(kind, portal);
         self.portal_arrivals += 1;
         self.log(format!(
@@ -7563,6 +7598,13 @@ impl World {
             out.push_str(&format!(" {}", kind.token()));
         }
         out.push('\n');
+        if let Some(roster) = &self.portal_roster {
+            out.push_str("portal_roster");
+            for kind in roster {
+                out.push_str(&format!(" {}", kind.token()));
+            }
+            out.push('\n');
+        }
         out.push_str("traps");
         for kind in &self.available_traps {
             out.push_str(&format!(" {}", kind.token()));
@@ -7893,6 +7935,7 @@ impl World {
         let mut available_rooms = RoomKind::ALL.to_vec();
         // Likewise a save from before the recruit list and the spell book.
         let mut available_creatures = CreatureKind::ALL.to_vec();
+        let mut portal_roster: Option<Vec<CreatureKind>> = None;
         let mut available_traps = TrapKind::ALL.to_vec();
         let mut available_doors = DoorKind::ALL.to_vec();
         let mut available_spells = Spell::ALL.to_vec();
@@ -8348,6 +8391,18 @@ impl World {
                     }
                     available_creatures = creatures;
                 }
+                "portal_roster" => {
+                    let mut roster = Vec::new();
+                    for token in parts {
+                        let kind = CreatureKind::ALL
+                            .iter()
+                            .copied()
+                            .find(|kind| kind.token() == token)
+                            .ok_or_else(|| format!("portal_roster: unknown creature '{token}'"))?;
+                        roster.push(kind);
+                    }
+                    portal_roster = Some(roster);
+                }
                 "traps" => {
                     let mut traps = Vec::new();
                     for token in parts {
@@ -8770,6 +8825,7 @@ impl World {
             sacrifices_made: 0,
             available_rooms,
             available_creatures,
+            portal_roster,
             available_traps,
             available_doors,
             available_spells,
@@ -11672,6 +11728,53 @@ mod tests {
         world.tick = 539;
         world.step();
         assert_eq!(world.portal_arrivals, 1, "space in the army draws again");
+    }
+
+    /// A level's `CREATURE_POOL` rows are the portal's roster, consumed in
+    /// table order until it runs out.
+    #[test]
+    fn a_levels_portal_roster_is_consumed_in_order() {
+        let mut world = World::start(5, 0);
+        let portal = (world.heart_at.0 + 3, world.heart_at.1);
+        world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
+        world.set_portal_roster(vec![CreatureKind::Troll, CreatureKind::Skeleton]);
+
+        world.tick = 179;
+        world.step();
+        assert_eq!(world.portal_arrivals, 1);
+        assert!(world
+            .creatures
+            .iter()
+            .any(|creature| creature.kind == CreatureKind::Troll));
+
+        world.tick = 359;
+        world.step();
+        assert_eq!(world.portal_arrivals, 2);
+        assert!(world
+            .creatures
+            .iter()
+            .any(|creature| creature.kind == CreatureKind::Skeleton));
+
+        world.tick = 539;
+        world.step();
+        assert_eq!(world.portal_arrivals, 2, "an empty roster draws no more");
+    }
+
+    /// The roster survives a save; a world without one keeps `None`.
+    #[test]
+    fn a_save_keeps_the_portal_roster() {
+        let mut world = World::start(5, 0);
+        world.set_portal_roster(vec![CreatureKind::Mistress, CreatureKind::Vampire]);
+        let text = world.save_text();
+        let loaded = World::load_text(&text).expect("save loads");
+        assert_eq!(
+            loaded.portal_roster,
+            Some(vec![CreatureKind::Mistress, CreatureKind::Vampire])
+        );
+
+        let plain = World::start(5, 0);
+        let loaded = World::load_text(&plain.save_text()).expect("save loads");
+        assert_eq!(loaded.portal_roster, None);
     }
 
     /// A rival Keeper's authored army is hostile, guards its own heart and

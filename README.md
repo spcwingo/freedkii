@@ -282,10 +282,12 @@ Twenty realms in the original campaign order: *Warcry — Smilesville*,
 Butterscotch*, and *Regicide — Heartland*.
 
 Each realm hides a Portal in rock. Dig it out and let an imp claim it, then the
-portal starts bringing creatures according to the rooms you own — a Library
-attracts warlocks, a Guard Room dark elves, a Workshop trolls, and so on. A
-claimed portal supports fifteen creatures and each additional portal five
-more, the shipped portal-capacity variables. Each
+portal starts bringing creatures: a shipped map sends exactly the species
+and counts its Creature Pool names, while the generated campaign realms bring
+what the rooms you own attract — a Library warlocks, a Guard Room dark elves,
+a Workshop trolls. A claimed portal supports fifteen creatures and each
+additional portal five more, the shipped capacity variables, and a level's
+pool is all it will ever send. Each
 realm sends up to ten waves, 400 ticks apart, drawn from a hero pool that
 widens as the campaign advances; the last wave carries the realm's guardian.
 Kill the guardian and Horny claims its Portal Gem. Later hearts have more hit
@@ -490,7 +492,7 @@ approximate.
 | Asset classification (PNG / `PSFB` / compressed `.kmf` / text) | working |
 | `.kmf` decompression and chunk parsing | working, verified against all 1,950 retail meshes |
 | Install inspection CLI, extraction | working |
-| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells (aimed spells act on the clicked tile), portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 177 core tests |
+| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells (aimed spells act on the clicked tile), portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 179 core tests |
 | Save/load | working, round-trip tested, carries any map size and names the single map it belongs to |
 | Skirmish and secret maps | **working** — `freedkii maps` lists all 55 maps and `play --map NAME` / `gui --map NAME` starts any of them on its own `.kld` with its authored army and trigger tree (the window's RESTART rebuilds the same map); the 19 Setup maps and Secret5 stage rival Keepers, so razing their hearts wins; the 11 maps with no rival Keeper (Secret1–4, Sec, mpd1–6) run only their own trigger trees: Secret1, Secret3 and Secret4 end on their scripts' Lose Game, Secret2 and Sec win shortly after the front end's transition, mpd1–mpd5 set a 60-second limit that defeats the player when it expires, and MPD6 wins on its script's own score threshold — two Dark Angels and 25 Temple slabs pay 22,500 each, a 50,000 score plays its speech and a three-second timer then sends Win Game. The original multiplayer rules for those demo maps are not modelled |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |

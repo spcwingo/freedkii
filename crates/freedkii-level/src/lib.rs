@@ -1108,6 +1108,30 @@ impl LoadedLevel {
             .unwrap_or(3);
         if let Some(variables) = &self.variables {
             world.set_available_rooms(&variables.available_rooms(keeper));
+            // `CREATURE_POOL` rows are the portal's own roster: each row names
+            // a `Creatures.kwd` id and how many of that creature the Keeper
+            // may still attract. Rows for other players are that player's
+            // portal. A level with no row for this Keeper brings nothing, so
+            // the generated campaign levels, which ship no rows, keep the
+            // room table instead.
+            if variables
+                .creature_pools
+                .iter()
+                .any(|pool| pool.player == keeper as i32)
+            {
+                let roster: Vec<CreatureKind> = variables
+                    .creature_pools
+                    .iter()
+                    .filter(|pool| pool.player == keeper as i32 && pool.value > 0)
+                    .flat_map(|pool| {
+                        let count = pool.value.max(0) as usize;
+                        keeper_creature(pool.creature as u8)
+                            .into_iter()
+                            .flat_map(move |kind| std::iter::repeat(kind).take(count))
+                    })
+                    .collect();
+                world.set_portal_roster(roster);
+            }
             // A level with no availability table at all keeps the previous
             // behaviour (every room and creature); every shipped level ships
             // one, so its rows are the truth.

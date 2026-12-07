@@ -1029,6 +1029,29 @@ fn availability_rows_open_the_menu_each_level_teaches() {
         vec![CreatureKind::Goblin],
         "level 1 brings only Goblins"
     );
+    // Its `CREATURE_POOL` row is fifteen Goblins, the portal's whole roster.
+    let roster = first
+        .portal_roster
+        .as_ref()
+        .expect("level 1 carries a creature pool");
+    assert_eq!(roster.len(), 15, "level 1's pool is fifteen creatures");
+    assert!(
+        roster.iter().all(|kind| *kind == CreatureKind::Goblin),
+        "level 1's pool is all Goblins"
+    );
+
+    // Level 5's rows add the Warlock, Dark Elf, Goblin, Troll and the hero
+    // Fairy, whose id has no Keeper creature, so the Troll keeps five.
+    let fifth = world(4);
+    let roster = fifth
+        .portal_roster
+        .as_ref()
+        .expect("level 5 carries a creature pool");
+    assert_eq!(
+        roster.iter().filter(|kind| **kind == CreatureKind::Troll).count(),
+        5,
+        "level 5 pools five Trolls"
+    );
     // The global rows leave traps, doors and spells researchable and level
     // 1's own rows hide them, so the workshop and the spell book start empty.
     assert!(first.available_traps.is_empty(), "level 1 offers no traps");

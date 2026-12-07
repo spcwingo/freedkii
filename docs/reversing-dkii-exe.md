@@ -675,6 +675,31 @@ its slot already carried. The level-side code that stamps the roster before
 it enters the free list was not located; what is excluded is any choice of
 species in the draw, in `0x4ae430` or in `0x47f730`.
 
+### The roster is the level's creature pool
+
+The species a portal brings are level data, not a choice made at arrival.
+Each level's `Variables.kld` carries `CREATURE_POOL` records (id 1) whose
+12-byte payload is three little-endian `i32`s: the `Creatures.kwd` id, a
+count, and the owning player. `VariablesFile.creature_pools` decodes them.
+Measured from the shipped editor maps:
+
+- `level1Variables.kld`: `(7, 15, 3)` — fifteen Goblins.
+- `level2Variables.kld`: `(5, 15, 3)`, `(7, 15, 3)` — Warlocks and Goblins.
+- `level5Variables.kld`: 5, 6 and 7 at ten each, 10 at five, 12 at two.
+- `WarrensVariables.kld`: 33 rows of 60, including player-4 rows for that
+  rival Keeper.
+- `Level19Variables.kld`: eleven rows of twenty.
+
+Level 1's fifteen is the same number the one-portal allowance works out to,
+which is why the two constants coincide there; the pool is a total the level
+will ever send, while the allowance is how many it supports at once. The
+count is per species and falls as that creature is used, so the port models
+the rows as a roster of one entry per creature. The original pre-creates the
+448 slots, but no code that turns a pool row into a slot was found, and the
+free list pops the newest slot; the exact arrival order therefore remains
+unproven, and the port consumes the rows in table order. `Creatures.kwd` id
+12 (the Fairy) has no Keeper type and is dropped.
+
 ## Verified: the runtime trigger tables and the node state word
 
 A level runs its script from the runtime copies of the nodes, not from the
