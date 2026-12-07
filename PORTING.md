@@ -2295,16 +2295,21 @@ table.
     `max(1.0, +0xb65)`. A slot whose `+0xb65` is exactly 10.0 has its record
     zeroed at `0x4d17b9` and is skipped by the selection at `0x4d1a3e`, while
     the tail of the draw spends one unit of `+0xb65` per pass regardless, so
-    the ten that `0x4d1c20` writes on a departure is a block, not credit. The
-    port's flat 180-tick clock, its `8 + level*2` lifetime cap and its
-    `10 + level` army cap have no counterpart and should give way to that
-    weight and block. The cap in front of the weight is recovered too: a player
-    gets no wheel record once the flagged count of its `+0x6` chain reaches
-    `A + (N-1) × B`, where `N` is its kind-3 (Portal) count from `0x4d2210`
-    and `A`/`B` are bytes of `0x6dd93c`, set as variables 73 and 177
-    (`0x510d26`, `0x510d33`). `GlobalVariables.kwd` ships 15 and 5, so the
-    shipped allowance is `15 + 5 × (portals - 1)`; the port's `10 + level` cap
-    has no counterpart and should give way to it. A fresh table starts with
+    the     ten that `0x4d1c20` writes on a departure is a block, not credit. The
+    port's flat 180-tick clock still paces the walk: the original schedules it
+    from variable 19, which no shipped file carries, so the shipped interval is
+    zero and only the block and the allowance bound a player. The cap in front
+    of the weight is recovered: a player gets no wheel record once the flagged
+    count of its `+0x6` chain reaches `A + (N-1) × B`, where `N` is its
+    kind-3 (Portal) count from `0x4d2210` and `A`/`B` are bytes of `0x6dd93c`,
+    set as variables 73 and 177 (`0x510d26`, `0x510d33`).
+    `GlobalVariables.kwd` ships 15 and 5, so the shipped allowance is
+    `15 + 5 × (portals - 1)`. The core now enforces exactly that through
+    `World::portal_allowance`, one group of connected claimed-portal tiles per
+    portal, and both earlier caps (`8 + level*2` lifetime and `10 + level`
+    army) are gone. The original counts things whose `+0x3e5` bit 2 is set;
+    the core counts every non-rival creature, the closest set it models. A
+    fresh table starts with
     both portal words at zero: `0x4af6f9` zeroes the whole 44 × 18-byte table
     and then writes the colour plus four zero dwords per player, and `0x4d1220`
     raises `+0xb5d` to 10.0 on the next refresh. Still open: which level-side

@@ -5844,9 +5844,15 @@ impl World {
     /// runs `0x4d1c20` and puts `+0xb65` back to ten.
     ///
     /// Decision: model the per-player weight and the departure block, not a
-    /// permanent gate and not a bank of ten arrivals. This port still uses a
-    /// room-to-creature table, a flat clock and an army cap; the weight is not
-    /// implemented here, and `0x4ae430` only allocates the pooled thing.
+    /// permanent gate and not a bank of ten arrivals. The capacity the draw
+    /// enforces is implemented: `0x4d2210(player_thing, 3)` counts the
+    /// player's kind-3 (Portal) things, the allowance is `A + (N - 1) * B`
+    /// from the two bytes at `0x6dd93c`, and variables 73 and 177 ship as 15
+    /// and 5, so one portal supports fifteen creatures and every additional
+    /// portal five more. The original counts things whose `+0x3e5` bit 2 is
+    /// set; the port counts every non-rival creature. The per-player weight,
+    /// its departure block and the room-to-creature table are still the
+    /// port's own, and `0x4ae430` only allocates the pooled thing.
     ///
     /// That pool is built once per level by `0x4ac580` (`0x4fe652`,
     /// `0x50782c`): 448 slots of 0x532 bytes, every slot linked into a free
@@ -5875,7 +5881,8 @@ impl World {
             .iter()
             .filter(|creature| !creature.is_rival(keeper))
             .count();
-        if self.portal_arrivals >= 8 + self.level * 2 || army >= 10 + self.level as usize {
+        let allowance = self.portal_allowance();
+        if allowance == 0 || army >= allowance {
             return;
         }
 
@@ -5927,6 +5934,30 @@ impl World {
             kind.name()
         ));
         self.event(GameEvent::Summon);
+    }
+
+    /// The creature capacity the player's portals support.
+    ///
+    /// `0x4d2210(player_thing, 3)` counts the player's kind-3 (Portal) things
+    /// and the draw builds `A + (N - 1) * B` from the two bytes at
+    /// `0x6dd93c`, written as variables 73 and 177 by `0x510d26` and
+    /// `0x510d33`; both ship as 15 and 5. Each connected claimed-portal group
+    /// is one portal here, so a lone portal supports fifteen creatures and
+    /// each further portal raises the allowance by five.
+    ///
+    /// The original compares the allowance with the player's things that have
+    /// bit 2 of `+0x3e5` set (`0x4d14ec`-`0x4d153d`). The core has no such
+    /// flag and its `run_portal` compares every non-rival creature.
+    fn portal_allowance(&self) -> usize {
+        let portals = self
+            .room_list()
+            .iter()
+            .filter(|(kind, _)| *kind == 3)
+            .count();
+        if portals == 0 {
+            return 0;
+        }
+        15 + 5 * (portals - 1)
     }
 
     fn spawn_wave(&mut self) {
@@ -11601,6 +11632,46 @@ mod tests {
         world.tick = 719;
         world.step();
         assert_eq!(world.portal_arrivals, 2, "the reopened portal draws again");
+    }
+
+    /// One portal supports fifteen creatures and every additional portal adds
+    /// five: variables 73 and 177, the two bytes of `0x6dd93c`.
+    #[test]
+    fn portal_capacity_scales_with_each_portal() {
+        let mut world = World::start(5, 0);
+        let (x, y) = (world.heart_at.0 + 3, world.heart_at.1);
+        world.grid.set(x, y, Tile::ClaimedPortal);
+        assert_eq!(world.portal_allowance(), 15);
+        world.grid.set(x + 2, y, Tile::ClaimedPortal);
+        assert_eq!(world.portal_allowance(), 20);
+        world.grid.set(x + 4, y, Tile::ClaimedPortal);
+        assert_eq!(world.portal_allowance(), 25);
+    }
+
+    /// The draw stops at the allowance and resumes once the army drops, with
+    /// no lifetime limit on arrivals.
+    #[test]
+    fn the_portal_fills_to_its_allowance_and_stops() {
+        let mut world = World::start(5, 0);
+        let portal = (world.heart_at.0 + 3, world.heart_at.1);
+        world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
+        while world
+            .creatures
+            .iter()
+            .filter(|creature| !creature.is_rival(world.keeper_id()))
+            .count()
+            < world.portal_allowance()
+        {
+            world.spawn_creature(CreatureKind::Goblin, portal);
+        }
+        world.tick = 179;
+        world.step();
+        assert_eq!(world.portal_arrivals, 0, "a full portal draws nothing");
+
+        world.creatures.clear();
+        world.tick = 539;
+        world.step();
+        assert_eq!(world.portal_arrivals, 1, "space in the army draws again");
     }
 
     /// A rival Keeper's authored army is hostile, guards its own heart and
