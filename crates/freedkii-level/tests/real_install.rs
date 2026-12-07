@@ -1310,8 +1310,11 @@ fn every_shipped_realm_steps_cleanly() {
             );
         }
         for &kind in &world.script_state.ignored {
+            // 2 is speech with no audio subsystem; 34 (`Set Music Level`) calls
+            // the game's current-player getter and does nothing else in the
+            // shipped executable, so there is nothing to perform.
             assert!(
-                kind == 2,
+                kind == 2 || kind == 34,
                 "level {}: action {kind} is ignored but not accounted for",
                 level + 1
             );

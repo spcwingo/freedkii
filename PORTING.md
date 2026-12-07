@@ -2193,9 +2193,14 @@ table.
     sets it to one before it ever clears it, and the player reset at `0x4af170`
     clears a dozen other `+0x76` bits without touching 0x400; the original's
     literal initial value is not directly observable. Action 34 (`Set Music
-    Level`) is case 0x22: it calls the level vtable at `+0x264` and reads no
-    parameter at all, while the core stores `params[0]` in `music_level`; that
-    stands until the vtable call's effect is identified.
+    Level`) is case 0x22 (`0x4be9bd`): it calls the game's vtable slot `+0x264`
+    — `0x4fd680`, which only returns the current-player word at `+0x62c3` —
+    discards that result and returns success, reading no parameter at all. It
+    is a no-op in this build; its two shipped records (level 2 and level 19)
+    both store 1. The core used to keep the first parameter as `music_level`;
+    that field is gone and the action is recorded as ignored instead. The same
+    `+0x264` getter guards action 31 (`Follow Camera Path`), which compares it
+    with its first parameter — camera paths are per player.
 
 ## Milestones
 

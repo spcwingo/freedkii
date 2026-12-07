@@ -340,8 +340,8 @@ log `Unhandled Trigger Action`. Types 3, 10..13, 15, 19..21, 24, 26..31, 33..38,
 | 26 | Zoom To Action Point | centres the camera on the AP rect at `+0x38..0x3e` |
 | 27 | Rotate Around Action Point | same AP rect; angle is the word at `params[2..3] * 0x800 / 0x168`, duration `params[4..7] * 1000` |
 | 28 | Generate Creature | `FUN_004d1d30(params[0], params[1])`: one creature from the player's type-3 thing, levelled to `params[1]` |
-| 31 | Follow Camera Path | posts message 0x73 with the AP centre and `params[0]`, bit 31 set when `params[2]` is nonzero |
-| 34 | Set Music Level | calls the level vtable at `+0x264` with no parameter read |
+| 31 | Follow Camera Path | acts only when the game's current-player word (`0x4fd680`, `game+0x62c3`) equals `params[0]`, then posts message 0x73 with the AP centre and `params[0]`, bit 31 set when `params[2]` is nonzero |
+| 34 | Set Music Level | no-op: calls the game vtable at `+0x264` (`0x4fd680`, which only reads the current-player word at `+0x62c3`), discards the result and reads no parameter |
 | 37 | Set Portal Status | sets or clears bit 0x400 at player `+0x76`; `FUN_004d1de0` refuses to create an arriving creature while it is clear (`0x4d1deb`), and `FUN_004d1d30` restores it after action 28's own spawn |
 | 38 | Set Widescreen Mode | case 0x26 at `0x4be9fd`: current-player check, message 0x74 `[1,0,0,player]`, then the screen object's vtable slot 0x38 (on) or 0x34 (off) |
 | 42 | Make Objective | six slots; the first free gets the word at the player's `+4` (its id) and type 0, the player's dungeon heart |

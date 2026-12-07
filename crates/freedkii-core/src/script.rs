@@ -439,8 +439,6 @@ pub struct ScriptState {
     /// front end a level is already past the transition, so the core starts
     /// true and the GUI clears it while its briefing screen is up.
     pub transition_ended: bool,
-    /// Music level the script asked for.
-    pub music_level: u8,
     /// Bit `0x400` of the player word at `+0x76`: whether the player's portal
     /// draws creatures. Action 37 (`Set Portal Status`) sets or clears it, and
     /// `FUN_004d1de0` — the routine that creates the arriving creature —
@@ -546,7 +544,6 @@ impl Default for ScriptState {
             flashed_buttons: Vec::new(),
             parties_spawned: Vec::new(),
             transition_ended: true,
-            music_level: 0,
             portal_status: true,
             time_limit: None,
             toggles: 0b111,
@@ -1985,7 +1982,13 @@ impl World {
                 self.log("A hero gate collapses.");
             }
             34 => {
-                self.script_state.music_level = node.param_u8(0);
+                // Set Music Level: `FUN_004be6b0` case 0x22 (`0x4be9bd`) calls
+                // the game's vtable slot `+0x264` — `0x4fd680`, which only
+                // reads the current-player word at `+0x62c3` — discards the
+                // result and returns success. It reads no parameter at all, so
+                // there is no music level to record; the action is a no-op in
+                // this build (both shipped records store 1).
+                self.note_ignored(34);
             }
             37 => {
                 // Set Portal Status: `FUN_004be6b0` case 0x25 sets or clears bit
@@ -2740,6 +2743,18 @@ mod tests {
         world.script_perform(node(2, ACTION, 37, 0, [0, 0, 0, 0, 0, 0, 0, 0]));
         assert!(!world.script_state.portal_status);
         assert_eq!(world.grid.get(3, 3), Some(crate::Tile::Portal));
+    }
+
+    /// Action 34 (`Set Music Level`) is a no-op in this build: the handler
+    /// calls the game's `+0x264` vtable slot (`0x4fd680`), which only returns
+    /// the current-player word at `+0x62c3`, ignores that result and reads no
+    /// parameter. The core records it as ignored rather than inventing a
+    /// music level.
+    #[test]
+    fn the_music_level_action_is_a_recorded_no_op() {
+        let mut world = world();
+        world.script_perform(node(1, ACTION, 34, 0, [6, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(world.script_state.ignored.contains(&34));
     }
 
     /// Action 30 stores the authored seconds as a countdown, and the step
