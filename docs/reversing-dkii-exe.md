@@ -807,10 +807,20 @@ is clear, follow `next` when the test fails and `child` when it holds, and
 pass the node's repeats byte down as the mode. The per-tick entry is the word
 at `Level+0x12b4`: `FUN_005123a0` copies it to `+0x6390`, and the tick calls
 `FUN_0050c000` with it and with the repeats byte of whatever node that id
-resolves to (`+0x639a`). The trigger files have many unreferenced roots — 27
-in `level1`, 117 in `Level10` — so that one word cannot be the entry of every
-chain; whether it names the chain to run or a tag is still open, which is why
-the core starts from every level root rather than guessing. A placed creature's tree
+resolves to (`+0x639a`). The word is copied from the level file's record 223
+at payload `+0x1180` (`<Name>.kwd`, whose record id and size sit at `0x30` and
+`0x34`); `+0x1182` holds the cadence 4 every shipped file writes. Reading all
+56 maps settles it: the trigger files have many unreferenced roots — 27 in
+`level1`, 117 in `Level10` — and the entry word starts one of them, not every
+chain. The rest of the level's own chains are the 24 slots at
+`Level+0x30b0`, stride `0x208`, filled from each `Players.kld` record's word 39
+bytes before its end (player id at `-37`); the tick calls `FUN_0050c000` with
+mode 1 on every non-zero slot. mpd3 is the clearest case: its entry word is
+zero, player 3's slot holds 2, and node 2's sibling chain carries the whole
+mpd3 script — condition 52, condition 73, the `+8000` score flag and the win.
+Nodes reachable from neither the entry nor a player slot are editor leftovers
+or are started by a trigger-group action the port does not model, so the core
+now walks only the entry and player chains. A placed creature's tree
 is the exception: the thing record's word at +24 is written to the
 behaviour's `TriggerRoot` (`+0x418`) and the creature tick calls
 `FUN_00491b30` on it, so those nodes run from the creature and the core keeps
@@ -829,8 +839,11 @@ the level's health row)`), 37 `Creature Gold Held` (`0x491d09`) and 49
 default arm loads the owner player at `thing+0x2a` and calls `FUN_004bdbb0`
 with it, so every other kind is the player-facing middle layer's condition.
 (`thing+0x2a` is the owner player stored beside the owner id at `+0x28`; see
-the mana-contribution section below.) The port answers 36 and 49 from the
-subject and leaves 37 false, because creatures carry no gold in its model.
+the mana-contribution section below.) The port answers all three from the
+subject: 37 divides the gold the creature carries (`+0x3fa`, the port's treat
+purse, which an authored creature's record gold seeds) by the definition's
+shipped capacity (`Creatures.kwd` `+0xF1E`, mapped through `+0x69C`) scaled by
+the level's row at `settings+0x13b` (`0xe1 + 5 * 18`, so stat row 6).
 
 ## Verified: how a creature event reaches its node
 
@@ -887,7 +900,13 @@ torture, conversion, claim, anger, theft, leaving or non-drop stun of a
 placed thing — so they stay unraised; 11, 14 and 15 have no shipped node at
 all. Condition 73 is not one of them: the middle layer's case `0x4be58b`
 reads the player's grouped-creature counter (see the dispatch table above),
-so it is state, not a raised event.
+so it is state, not a raised event. The counter is the dword at `player+0x47b`:
+the add sites `0x508bac`/`0x50ac8f` test the low byte of `0x6dda58` (variable
+223, shipped 8) and insert the creature id into the per-player set at
+`+0x24d`, `0x48601f` and `0x50acf0` clear it, and `0x45e719`/`0x480403`/
+`0x50ad3d` drop a member that dies or leaves. The original's selection gesture
+was not recovered; the port forms groups by Shift-dragging a tile box and
+counts the living Keeper creatures still in it.
 
 ## Verified: the fourth evaluator, an action point's own walk
 

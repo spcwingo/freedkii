@@ -40,6 +40,8 @@ use std::fmt;
 pub const THINGS: u32 = 190;
 /// Signature of `Players.kld`.
 pub const PLAYERS: u32 = 180;
+/// Signature of a level definition file, `<Name>.kwd`.
+pub const LEVEL: u32 = 220;
 /// Bytes of the fixed container header before the signature-specific block.
 pub const FIXED_HEADER: usize = 0x14;
 /// Bytes of the trailer that precedes the content (`signature + 2`, size).
@@ -229,6 +231,38 @@ impl<'a> Layer<'a> {
             content: &bytes[start..start + size],
         })
     }
+}
+
+/// The level file's entry trigger chain, the word the executable reads from
+/// record 223 at payload `+0x1180` into `Level+0x12b4`.
+///
+/// `<Name>.kwd` is a level-definition container: signature 220, the usual
+/// 28-byte extra header, then one record whose id and size are written in the
+/// trailer at `0x30`/`0x34` and whose payload starts at `0x38`. Record 223 is
+/// the level record. The word at `+0x1180` is a `Triggers.kld` condition id;
+/// zero means the level has no entry chain. The paired `+0x1182` cadence is 4
+/// in every shipped file and is the repeats byte the level tick passes to
+/// `FUN_0050c000`.
+///
+/// Returns `None` for a file that is not a level record, or one too short to
+/// hold the word.
+pub fn level_entry(bytes: &[u8]) -> Option<u16> {
+    if bytes.len() < FIXED_HEADER + CONTENT_TRAILER {
+        return None;
+    }
+    if u32_at(bytes, 0) != LEVEL {
+        return None;
+    }
+    let extra = u32_at(bytes, 0x10) as usize;
+    let start = FIXED_HEADER.checked_add(extra)?.checked_add(CONTENT_TRAILER)?;
+    if start > bytes.len() || u32_at(bytes, start - 8) != 223 {
+        return None;
+    }
+    let size = u32_at(bytes, start - 4) as usize;
+    if size <= 0x1182 || start + size > bytes.len() {
+        return None;
+    }
+    u16_at(bytes, start + 0x1180)
 }
 
 /// A creature placed by the editor.
@@ -622,6 +656,10 @@ pub struct Player {
     pub is_ai: bool,
     /// Computer personality.
     pub ai_type: u8,
+    /// The player's trigger chain, the `Players.kld` record's word 39 bytes
+    /// before its end. The original copies it into the player's slot in the
+    /// 24-chain table at `Level+0x30b0`; zero means the player has none.
+    pub trigger: u16,
 }
 
 /// Every player in a `Players.kld`.
@@ -669,6 +707,7 @@ impl PlayersFile {
                 starting_mana: u32_opt(record, stride - 59).unwrap_or(0),
                 is_ai: u32_opt(record, 4).unwrap_or(0) != 0,
                 ai_type: record.get(8).copied().unwrap_or(0),
+                trigger: u16_at(record, stride - 39).unwrap_or(0),
             });
         }
         Ok(PlayersFile { players })
@@ -793,6 +832,24 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_level_entry_word() {
+        let mut payload = vec![0u8; 0x1184];
+        payload[0x1180..0x1182].copy_from_slice(&89u16.to_le_bytes());
+        let mut bytes = vec![0u8; 0x38];
+        bytes[0..4].copy_from_slice(&LEVEL.to_le_bytes());
+        bytes[4..8].copy_from_slice(&4u32.to_le_bytes());
+        let size = (0x38 + payload.len()) as u32;
+        bytes[8..12].copy_from_slice(&size.to_le_bytes());
+        bytes[16..20].copy_from_slice(&28u32.to_le_bytes());
+        bytes[0x30..0x34].copy_from_slice(&223u32.to_le_bytes());
+        bytes[0x34..0x38].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&payload);
+        assert_eq!(level_entry(&bytes), Some(89));
+        // A container that is not a level record has no entry word.
+        assert_eq!(level_entry(&container(THINGS, 0, &[])), None);
+    }
+
+    #[test]
     fn reads_a_keeper_creature() {
         let mut body = vec![0u8; 28];
         body[0..4].copy_from_slice(&16i32.to_le_bytes());
@@ -822,6 +879,7 @@ mod tests {
         let mut content = vec![0u8; 205 * 2];
         // Player 3, named Player, 16000 gold.
         content[0..4].copy_from_slice(&16000u32.to_le_bytes());
+        content[205 - 39..205 - 37].copy_from_slice(&1u16.to_le_bytes());
         content[205 - 37] = 3;
         content[205 - 32..205 - 26].copy_from_slice(b"Player");
         // Player 1, an AI named Malachai.
@@ -834,6 +892,7 @@ mod tests {
         let human = file.human().unwrap();
         assert_eq!(human.id, 3);
         assert_eq!(human.starting_gold, 16000);
+        assert_eq!(human.trigger, 1);
         assert!(file.players[1].is_ai);
     }
 

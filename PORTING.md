@@ -1212,7 +1212,8 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 31 `Player Gold Mined` | 9 | modelled |
 | 32 `Player Mana` | 1 | modelled |
 | 34 `Level Time` | 278 | seconds |
-| 36 `Creature Health` | 40 | worst percentage |
+| 36 `Creature Health` | 40 | worst percentage on a level chain; the subject's own percentage in a creature tree |
+| 37 `Creature Gold Held` | 0 | carried gold as a percentage of the shipped capacity, scaled by the level's gold row |
 | 39 `AP Creature Count` | 181 | action point walk: owner, kind, category |
 | 40 `AP Claim Part Of` | 77 | action point walk: owned tiles |
 | 41 `AP Claim All Of` | 53 | action point walk: owned == area |
@@ -1233,7 +1234,7 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 70 `Possessed Creature Enters` | 6 | action point walk: possession |
 | 71 `Player Slaps` | 2 | modelled |
 | 72 `GUI Transition Ends` | 137 | front-end briefing screen |
-| 73 `Player Creatures Grouped` | 1 | the player's group count at `+0x47b`; zero in FreeDKII, which forms no groups |
+| 73 `Player Creatures Grouped` | 1 | living Keeper creatures in the port's group; capped by variable 223 (shipped 8) |
 
 Every use of 3, 4, 5, 6, 8, 16, 29, 47, 58..60 and 65 leaves its parameters
 at zero: those are bare event hooks that return a value instead of resolving
@@ -1331,6 +1332,22 @@ row 9, 100 at every shipped level, and adds it to the subject's `HungerNeed`
 through `FUN_00472a10`) and 36 `Set Fight Flag` (`FUN_00486040`), which the
 core does not perform.
 
+The level's own walk now starts from the two places the original does.
+`Level+0x12b4` is a `Triggers.kld` condition id copied from the level file's
+record 223 at `+0x1180` (`<Name>.kwd`); the tick calls `FUN_0050c000` with it
+and its repeats byte, and nothing else. The other 24 chains are the player
+slots at `Level+0x30b0`, filled from each `Players.kld` record's word at
+`stride-39`, and `FUN_0050c000` runs each non-zero one with mode 1. The core
+now reads both words (`LoadedLevel::level_entry`, `Player::trigger`), walks
+them in `run_script`, and no longer walks every unreferenced root the map
+happens to contain. Level 1 proves the entry: its word is 89. mpd3 proves the
+player path: its entry is zero, player 3's slot is 2, and node 2's chain is
+the one that carries its condition 73, score and win. A map that names neither
+(a hand-built script with no level files) still falls back to its graph heads
+so test worlds keep working. Nodes started only by a trigger-group action
+remain unmodelled; the maps that leave roots that way are listed in the
+reversing notes.
+
 The port performs 29 from a creature's own tree. `Things.kld`'s keeper-
 creature record carries a condition id at +24; the original stores it as the
 behaviour's `TriggerRoot` (`+0x418`) and its tick calls `FUN_00491b30` with
@@ -1381,10 +1398,11 @@ A thing's own walk also runs the top condition layer, `FUN_00491c50`, with the
 thing in `ecx`. Its switch reads the thing for exactly three kinds — 36
 `Creature Health`, 37 `Creature Gold Held` and 49 `Creature Experience Level`
 — and hands the default arm the level pointer at `thing+0x2a`, so every other
-condition is the level's. The core answers 36 (health percentage) and 49
-(experience level) from the creature whose tree fired, keeps 37 false because
-creatures carry no gold in its model, and leaves the rest to the level's
-evaluators.
+condition is the level's. The core answers all three from the creature whose
+tree fired: 36 is its health percentage, 49 its experience level and 37 the
+carried gold (its treat purse, seeded by an authored record's gold) over the
+shipped capacity scaled by the level's gold row. Every other kind is still
+the level's.
 
 `Create Creature` (action 1) is the one creator that names a place, and the
 core had it wrong. `FUN_0050c980` case 1 reads the record as
@@ -1426,9 +1444,16 @@ party up directly. The new `every_shipped_realm_steps_cleanly` test steps all
 twenty retail maps for a full minute, which is how that crash surfaced; the
 minute also reaches the later scripted spawns, hero walks and traps.
 
-Conditions 10, 13 and 73 answer as the original does: the top condition
-layer reports zero for claimed and stealing creatures, and no layer handles
-73, so both implementations say false. 12 is the port's own approximation:
+Conditions 10 and 13 answer as the original does: the top condition layer
+reports zero for claimed and stealing creatures. 73 now reads the port's
+group: Shift-dragging a box selects up to variable 223's ceiling (the low byte
+of `0x6dda58`, shipped 8) and `World::group_count` is the number of living
+Keeper creatures still in it, so mpd3's `>= 5` record is satisfiable. The
+original's own selection gesture is not recovered; this is a port convention.
+37 likewise reads the creature's carried gold — the treat purse, seeded from a
+placed creature's record gold — against `Creatures.kwd` `+0xF1E` scaled by the
+level's gold row (stat 6), which is the top layer's `0x491d09` calculation. 12
+is the port's own approximation:
 the executable's raiser is unfound and the top layer reports zero, but the
 port counts the first victim of a fear trap, the only thing in its simulation
 that makes a creature afraid. What a 1:1 replacement
@@ -1597,7 +1622,9 @@ as ready. Format 20 adds a sentry's recharge beside each saved trap. Format
 33 adds the party members a `Turncoat` spell converted, beside the roster it
 subtracts them from; older saves load that list empty. Format 34 appends row
 10 (the mana contribution) to the saved curves; older saves default it to
-100 %. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
+100 %. Format 44 adds row 6 (the gold-capacity row) to those curves, defaulting
+it to 100 % in older saves, and a `group` line of creature ids; older saves
+load an empty group. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
 over `level11A`/`level11B`/`level11C` and realm 15 over
 `Level15a`/`level15b`; each map ships its own `_BRIEFING.str`, `LEVEL*.str`
 and speech bank, so each is a mission. `parts()` orders them (`a`, `b`, `c`)

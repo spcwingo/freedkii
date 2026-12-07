@@ -353,19 +353,28 @@ paydays and defeat all feed the authored conditions, and the actions set
 flags, start timers, show objective and information text, queue speeches,
 spawn the authored hero parties, order creatures to action points, open rooms
 with the original's `Make` action, open or close portals, alter terrain, set
-time limits and win or lose the level. A placed creature's tree is separate: a
-keeper creature, a good creature and each party member carry a trigger id at
-+24, and the port walks that tree from the creature or hero each tick,
-keeping its nodes out of the level's roots; 29 `Make Hungry` makes the
-creature whose tree fired hungry at once, 35 `Remove From Map` takes that
-creature or hero off the map, 20 `Attach Portal Gem` gives it the realm's
-Gem (the Gem falls with its holder, and a holder the tree then removes
-leaves it in the realm), 21 `Force First Person` possesses that
-creature and 43 `Zoom To` looks at it; a tree's 36 `Creature Health` and 49
-`Creature Experience Level` conditions read the creature they belong to,
-while every other condition still asks the level. A bare 12 `Creature
-Afraid` hook holds once a fear trap catches something, the only fear the
-simulation deals out. Keeper
+time limits and win or lose the level. The walk starts where the original's
+does: the level file's entry word (`levelN.kwd` record 223 at +0x1180, level
+1's is 89) plus each player's own chain from `Players.kld`; unreferenced roots
+the map leaves behind are no longer run, which is why mpd3 runs its real
+script from player 3's chain even though its entry is zero. A placed
+creature's tree is separate: a keeper creature, a good creature and each
+party member carry a trigger id at +24, and the port walks that tree from the
+creature or hero each tick, keeping its nodes out of the level's roots; 29
+`Make Hungry` makes the creature whose tree fired hungry at once, 35 `Remove
+From Map` takes that creature or hero off the map, 20 `Attach Portal Gem`
+gives it the realm's Gem (the Gem falls with its holder, and a holder the tree
+then removes leaves it in the realm), 21 `Force First Person` possesses that
+creature and 43 `Zoom To` looks at it; a tree's 36 `Creature Health`, 37
+`Creature Gold Held` and 49 `Creature Experience Level` conditions read the
+creature they belong to, while every other condition still asks the level.
+The carried gold 37 reads is the creature's treat purse, seeded from an
+authored creature's record; its ceiling comes from `Creatures.kwd` scaled by
+the level's own gold row. The Keeper's group is real too: Shift-dragging a
+box in the GUI selects up to variable 223's 8 creatures, condition 73 counts
+the living ones, and mpd3's `>= 5` record now holds when five are grouped. A
+bare 12 `Creature Afraid` hook holds once a fear trap catches something, the
+only fear the simulation deals out. Keeper
 spell casts and build-menu
 presses feed their own authored hooks: `Create Imp`, `Summon Horny` and
 possession report the matching `KeeperSpells.kwd` record, and every palette
@@ -493,8 +502,8 @@ approximate.
 | Asset classification (PNG / `PSFB` / compressed `.kmf` / text) | working |
 | `.kmf` decompression and chunk parsing | working, verified against all 1,950 retail meshes |
 | Install inspection CLI, extraction | working |
-| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells (aimed spells act on the clicked tile), portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 183 core tests |
-| Save/load | working, round-trip tested, carries any map size and names the single map it belongs to |
+| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells (aimed spells act on the clicked tile), portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over, creature groups | working, 187 core tests |
+| Save/load | working, round-trip tested, carries any map size, the creature group and names the single map it belongs to |
 | Skirmish and secret maps | **working** — `freedkii maps` lists all 55 maps and `play --map NAME` / `gui --map NAME` starts any of them on its own `.kld` with its authored army and trigger tree (the window's RESTART rebuilds the same map); the 19 Setup maps and Secret5 stage rival Keepers, so razing their hearts wins; the 11 maps with no rival Keeper (Secret1–4, Sec, mpd1–6) run only their own trigger trees: Secret1, Secret3 and Secret4 end on their scripts' Lose Game, Secret2 and Sec win shortly after the front end's transition, mpd1–mpd5 set a 60-second limit that defeats the player when it expires, and MPD6 wins on its script's own score threshold — two Dark Angels and 25 Temple slabs pay 22,500 each, a 50,000 score plays its speech and a three-second timer then sends Win Game. The original multiplayer rules for those demo maps are not modelled |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |
 | Water, lava and bridges | **working** — water and lava are impassable tiles (7,616 and 4,309 in the campaign) and the 255 authored bridge tiles carry the paths; wooden bridges (200 a tile, water) and stone bridges (500 a tile, water or lava) can be built, and selling restores the hazard |
@@ -506,7 +515,7 @@ approximate.
 | `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature- and hero-owned trees, creature attacked/killed/captured/dropped events, Keeper spell casts, GUI palette presses, objectives, speeches, hero parties, creature orders, room availability, portals, terrain, time limits, win/lose, 29 `Make Hungry`, 35 `Remove From Map`, 20 `Attach Portal Gem`, 21 `Force First Person`, 18 `Set Alliance`, 30 `Show Health Flower`, 38 `Set Widescreen Mode`, 42 `Make Objective`, 43 `Zoom To`, 50 `Set Slaps Limit` |
 | `Data/Text` string tables | **working** — `BFST` tables decoded through the shipped `MBToUni.dat` glyph map; level objectives and speech subtitles are the original English |
 | Install high-score table | **working** — `Data/Settings/HiScores.dat` is read and rewritten in the original ten 76-byte rows (score, UTF-16 name, map code), and a won realm is offered to it |
-| Native GUI | working — campaign realms and named maps (`--map`), a front-end skirmish/secret map picker, original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, the shipped level picture and DK2 logo on each briefing, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, scripted objective markers, the script's widescreen view, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, a six-slot save/load window and quicksave |
+| Native GUI | working — campaign realms and named maps (`--map`), a front-end skirmish/secret map picker, original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, the shipped level picture and DK2 logo on each briefing, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, scripted objective markers, the script's widescreen view, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, Shift-drag creature groups, speed, a six-slot save/load window and quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — the shipped `.sdt` waves and `.tgq` film soundtracks decoded with FFmpeg, synthesised cues as fallback |
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |

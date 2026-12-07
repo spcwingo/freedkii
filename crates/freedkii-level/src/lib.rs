@@ -710,6 +710,9 @@ pub struct LoadedLevel {
     /// The level's authored script tree, when the install ships
     /// `<Name>Triggers.kld`.
     pub triggers: Option<TriggersFile>,
+    /// The level's entry trigger chain, from `<Name>.kwd` record 223's word
+    /// at `+0x1180` (`Level+0x12b4`). Zero runs no level chain.
+    pub level_entry: u16,
     /// The merged global and level simulation variables, when the install
     /// ships them.
     pub variables: Option<VariablesFile>,
@@ -803,6 +806,7 @@ impl LoadedLevel {
                             level: creature.level.max(1) as u32,
                             at: creature.at,
                             health_percent: creature.health.clamp(1, 100) as u32,
+                            gold: creature.gold as u32,
                             trigger: creature.trigger,
                         });
                     }
@@ -824,6 +828,7 @@ impl LoadedLevel {
                     level: creature.level.max(1) as u32,
                     at: creature.at,
                     health_percent: creature.health.clamp(1, 100) as u32,
+                    gold: creature.gold as u32,
                     trigger: creature.trigger,
                 });
             }
@@ -838,6 +843,7 @@ impl LoadedLevel {
                     level: creature.level.max(1) as u32,
                     at: creature.at,
                     health_percent: creature.health.clamp(1, 100) as u32,
+                    gold: creature.gold as u32,
                     trigger: creature.trigger,
                 });
             }
@@ -996,6 +1002,18 @@ impl LoadedLevel {
                 }
             }
         }
+        script.entry = self.level_entry;
+        script.player_triggers = self
+            .players
+            .as_ref()
+            .map(|players| {
+                players
+                    .players
+                    .iter()
+                    .filter_map(|player| (player.trigger != 0).then_some(player.trigger))
+                    .collect()
+            })
+            .unwrap_or_default();
         script.human_player = self
             .players
             .as_ref()
@@ -1095,6 +1113,12 @@ impl LoadedLevel {
             // is 4, and a level may override it like any other rule.
             if let Some(cap) = variables.value(variables::id::TRAINING_ROOM_MAX_EXPERIENCE_LEVEL) {
                 world.configure_training_cap(cap as u32);
+            }
+            // Condition 73's group ceiling, the low byte of `0x6dda58`.
+            if let Some(cap) = variables.value(variables::id::MAXIMUM_GROUP_NUMBER_OF_FOLLOWERS) {
+                if cap >= 0 {
+                    world.set_group_cap(cap as u32);
+                }
             }
         }
         // The level's `AVAILABILITY` rows name the rooms its human Keeper may
@@ -1452,6 +1476,9 @@ fn read_level(path: PathBuf, part: u8) -> Result<LoadedLevel, String> {
             TriggersFile::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))
         })
         .transpose()?;
+    let level_entry = read_sibling(dir, prefix, ".kwd")?
+        .and_then(|(_, bytes)| data::level_entry(&bytes))
+        .unwrap_or(0);
     let level_variables = read_sibling(dir, prefix, "Variables.kld")?
         .map(|(path, bytes)| {
             VariablesFile::parse(&bytes).map_err(|e| format!("{}: {e}", path.display()))
@@ -1483,6 +1510,7 @@ fn read_level(path: PathBuf, part: u8) -> Result<LoadedLevel, String> {
         things,
         players,
         triggers,
+        level_entry,
         variables,
         strings,
         briefing,

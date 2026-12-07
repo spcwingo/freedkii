@@ -2034,6 +2034,8 @@ pub struct Game {
     sound: bool,
     hover: Option<(i32, i32)>,
     drag: Option<(i32, i32)>,
+    /// The first tile of a shift-drag group selection.
+    group_drag: Option<(i32, i32)>,
     possessed: Option<u32>,
     carried: Option<Carried>,
     cam_x: f64,
@@ -2145,6 +2147,7 @@ impl Game {
             sound: options.sound,
             hover: None,
             drag: None,
+            group_drag: None,
             possessed: None,
             carried: None,
             cam_x,
@@ -2237,6 +2240,7 @@ impl Game {
         self.accumulator = 0.0;
         self.paused = false;
         self.drag = None;
+        self.group_drag = None;
         self.possessed = None;
         self.carried = None;
         self.centre_heart();
@@ -2275,6 +2279,7 @@ impl Game {
         self.accumulator = 0.0;
         self.paused = false;
         self.drag = None;
+        self.group_drag = None;
         self.possessed = None;
         self.carried = None;
         self.centre_heart();
@@ -2849,6 +2854,16 @@ impl Game {
 
     /// Handle a mouse press in logical frame coordinates.
     pub fn press(&mut self, x: i32, y: i32, button: Click) {
+        self.press_with(x, y, button, false);
+    }
+
+    /// Handle a mouse press, with `group` set while Shift is held: a left
+    /// drag then replaces the Keeper's creature group instead of using the
+    /// current mode's tool.
+    ///
+    /// The original's grouping input gesture could not be recovered from the
+    /// shipped executable, so Shift-drag is this port's convention.
+    pub fn press_with(&mut self, x: i32, y: i32, button: Click, group: bool) {
         if self.showing_movie() {
             self.skip_movie();
             return;
@@ -2909,6 +2924,11 @@ impl Game {
         }
         if self.possessed.is_some() && button == Click::Left {
             self.possessed_attack();
+            return;
+        }
+        if group && button == Click::Left {
+            self.group_drag = Some((tx, ty));
+            self.drag = None;
             return;
         }
         if button == Click::Right {
@@ -3008,6 +3028,27 @@ impl Game {
 
     /// Finish a drag on mouse release.
     pub fn release(&mut self, x: i32, y: i32) {
+        if let Some((sx, sy)) = self.group_drag.take() {
+            let (ex, ey) = if x >= 0
+                && y >= self.view_top()
+                && x < VIEW_W
+                && y < self.view_bottom()
+            {
+                self.pick_tile(x, y).unwrap_or((sx, sy))
+            } else {
+                (sx, sy)
+            };
+            let count = self.world.select_group((sx, sy), (ex, ey));
+            self.toast = Some((
+                if count == 0 {
+                    "Group cleared.".to_string()
+                } else {
+                    format!("Group: {count} creature{}.", if count == 1 { "" } else { "s" })
+                },
+                Instant::now(),
+            ));
+            return;
+        }
         let Some((sx, sy)) = self.drag.take() else {
             return;
         };
@@ -3467,6 +3508,7 @@ impl Game {
         self.accumulator = 0.0;
         self.paused = false;
         self.drag = None;
+        self.group_drag = None;
         self.possessed = None;
         self.carried = None;
         self.centre_heart();
@@ -4719,6 +4761,32 @@ impl Game {
                 )
             };
             canvas.text(14, self.view_bottom() - 22, &label, 1, GOLD);
+        }
+
+        if let Some((sx, sy)) = self.group_drag {
+            let (ex, ey) = self.hover.unwrap_or((sx, sy));
+            let left = sx.min(ex);
+            let right = sx.max(ex);
+            let top = sy.min(ey);
+            let bottom = sy.max(ey);
+            for y in top..=bottom {
+                for x in left..=right {
+                    let (cx, cy) = self.tile_centre(x, y);
+                    canvas.outline_diamond(
+                        cx,
+                        cy - self.tile_height(Tile::Rock),
+                        half_w,
+                        half_h,
+                        PARCHMENT,
+                    );
+                }
+            }
+            let label = format!(
+                "GROUP  {} X {}",
+                right - left + 1,
+                bottom - top + 1
+            );
+            canvas.text(14, self.view_bottom() - 22, &label, 1, PARCHMENT);
         }
 
         if let Some(carried) = &self.carried {
@@ -6576,6 +6644,8 @@ struct App {
     last_frame: Instant,
     cursor: Option<PhysicalPosition<f64>>,
     pan_last: Option<PhysicalPosition<f64>>,
+    /// Whether Shift is held, for the group-selection drag.
+    shift: bool,
     shown_level: u32,
     fatal: Option<String>,
 }
@@ -6591,6 +6661,7 @@ impl App {
             last_frame: Instant::now(),
             cursor: None,
             pan_last: None,
+            shift: false,
             shown_level: options.level,
             fatal: None,
         }
@@ -6732,6 +6803,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => self.present(),
+            WindowEvent::ModifiersChanged(modifiers) => {
+                self.shift = modifiers.state().shift_key();
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = Some(position);
                 if let Some(last) = self.pan_last {
@@ -6763,7 +6837,7 @@ impl ApplicationHandler for App {
                                 MouseButton::Right => Click::Right,
                                 _ => Click::Left,
                             };
-                            self.game.press(x, y, click);
+                            self.game.press_with(x, y, click, self.shift);
                         }
                         ElementState::Released => self.game.release(x, y),
                     }

@@ -190,6 +190,17 @@ pub struct Script {
     pub nodes: BTreeMap<u16, ScriptNode>,
     /// Chain heads.
     pub roots: Vec<u16>,
+    /// The level's entry chain, `Level+0x12b4`, from the `levelN.kwd` record
+    /// 223 word at `+0x1180`. Zero runs none.
+    ///
+    /// The original's level tick calls `FUN_0050c000(id, repeats)` with this
+    /// word and nothing else; the other unreferenced nodes in a map are
+    /// editor leftovers or are started by trigger-group actions.
+    pub entry: u16,
+    /// Per-player trigger chains, from each `Players.kld` record's word 39
+    /// bytes before its end. The original keeps 24 slots at `Level+0x30b0`
+    /// and runs every nonzero chain with mode 1, beside the level entry.
+    pub player_triggers: Vec<u16>,
     /// Action points by authored id, as inclusive tile boxes.
     pub action_points: BTreeMap<u8, ((i32, i32), (i32, i32))>,
     /// Trigger chain each action point runs every tick, by authored id.
@@ -768,12 +779,36 @@ impl World {
         let mut actions: Vec<(ScriptNode, Option<Subject>, Option<u8>)> = Vec::new();
         let mut fired: Vec<u16> = Vec::new();
         if let Some(script) = &self.script {
-            let roots = script.roots.clone();
-            for root in roots {
+            // The original's level tick starts exactly two kinds of chain:
+            // the level entry word (`Level+0x12b4`, `FUN_005123a0`) and the
+            // per-player slots at `Level+0x30b0`. A map's other unreferenced
+            // nodes are editor leftovers or are started by a trigger-group
+            // action the port does not model, so they are not walked.
+            let mut chains: Vec<(u16, u8)> = Vec::new();
+            if script.entry != 0 {
+                let mode = script
+                    .get(script.entry)
+                    .map(|node| node.repeats)
+                    .unwrap_or(1);
+                chains.push((script.entry, mode));
+            }
+            for trigger in &script.player_triggers {
+                // `FUN_0050c000` is called with mode 1 for a player chain.
+                chains.push((*trigger, 1));
+            }
+            // A hand-built script that names neither word has no authored
+            // entry to honour; walking its graph heads keeps callers that
+            // only know the nodes working.
+            if chains.is_empty() {
+                for root in &script.roots {
+                    let mode = script.get(*root).map(|node| node.repeats).unwrap_or(1);
+                    chains.push((*root, mode));
+                }
+            }
+            for (root, mode) in chains {
                 // The walker's mode starts as the root's repeats byte and is
                 // handed down to its children (`DKII.exe` 0x50c06b), as
                 // `walk_chain` explains.
-                let mode = script.get(root).map(|node| node.repeats).unwrap_or(1);
                 self.walk_chain(root, mode, None, None, None, &mut actions, &mut fired);
             }
             // Each action point runs its own chain with itself as the
@@ -1156,9 +1191,23 @@ impl World {
                 let creature = self.creatures.iter().find(|creature| creature.id == id)?;
                 Some(compare(creature.level(), op, want))
             }
-            // Creature Gold Held compares the thing's carried gold, which the
-            // core does not model; a thing's tree never reports the level's
-            // own count for it.
+            // Creature Gold Held: `100 * +0x3fa / (definition +0x69c scaled
+            // by the level's gold row at settings + 0x13b)`, compared with
+            // the record. The port's treat gold is that carried gold: the
+            // manual's "paid in advance" and anything else a creature picks
+            // up. A creature whose definition cannot hold gold (Skeleton,
+            // Horny) answers false rather than dividing by zero.
+            (37, Subject::Creature(id)) => {
+                let creature = self.creatures.iter().find(|creature| creature.id == id)?;
+                Some(
+                    creature
+                        .gold_held_percent()
+                        .map(|percent| compare(percent, op, want))
+                        .unwrap_or(false),
+                )
+            }
+            // Heroes keep their authored bounty in a separate record, not the
+            // creature gold field, so a hero's tree answers false.
             (37, _) => Some(false),
             _ => None,
         }
@@ -1585,10 +1634,9 @@ impl World {
             // grouping code increments at `0x508c0c` and `0x50acce`, clears
             // at `0x48601f` and decrements when a member leaves the set at
             // `0x50ad3d`; the record's own operator and value compare against
-            // it. FreeDKII forms no groups, so the count is zero and the
-            // comparison still runs (a `<`/`<=` record holds, as the
-            // original's would with an empty group).
-            73 => 0,
+            // it. The port counts the living Keeper creatures in its group,
+            // so a member that died no longer holds the count up.
+            73 => self.group_count(),
             // The player's dying creatures. `FUN_004bdbb0` case 0x4a
             // (`0x4bde09`) walks the player's list and counts the creatures
             // carrying the dying bit `0x200000` of `+0x3e5`, the bit the
@@ -2607,7 +2655,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Difficulty;
+    use crate::{Difficulty, LevelCurves};
 
     fn node(id: u16, tag: u32, kind: u8, child: u16, params: [u8; 8]) -> ScriptNode {
         ScriptNode {
@@ -3973,28 +4021,37 @@ mod tests {
         assert!(!realm.script_holds(&three_at_level_one));
     }
 
-    /// The group counter at `player+0x47b` and the dying-creature count at
-    /// `+0x3e5` bit 0x200000 are both zero in FreeDKII, which forms no groups
-    /// and removes a creature the tick it dies, but the record's comparison
-    /// still runs rather than the condition failing outright.
+    /// The group counter at `player+0x47b` is the living Keeper creatures in
+    /// the group; the dying-creature count stays zero because the port
+    /// removes a creature the tick it dies.
     #[test]
-    fn the_group_and_dying_counts_compare_at_zero() {
-        let world = world();
-        // mpd3's own record: five grouped creatures, which no port action can
-        // reach, so the flag under it stays unset.
-        assert!(!world.script_holds(&node(
+    fn a_group_of_five_satisfies_mpd3s_record() {
+        let mut world = world();
+        world.creatures.clear();
+        for i in 0..5u32 {
+            let mut creature = Creature::new(100 + i, CreatureKind::Troll, (6 + i as i32, 6));
+            creature.owner = world.keeper_id();
+            world.creatures.push(creature);
+        }
+        assert_eq!(world.select_group((5, 5), (11, 7)), 5);
+        assert_eq!(world.group_count(), 5);
+        // mpd3's own record: five grouped creatures.
+        assert!(world.script_holds(&node(
             1,
             CONDITION,
             73,
             0,
             [5, 0, 1, 0, 5, 0, 0, 0]
         )));
-        assert!(world.script_holds(&node(
+        // A group that shrank below the target no longer holds it.
+        world.creatures.retain(|creature| creature.at != (6, 6));
+        assert_eq!(world.group_count(), 4);
+        assert!(!world.script_holds(&node(
             2,
             CONDITION,
             73,
             0,
-            [1, 0, 0, 0, 5, 0, 0, 0]
+            [5, 0, 1, 0, 5, 0, 0, 0]
         )));
         assert!(world.script_holds(&node(
             3,
@@ -4003,6 +4060,88 @@ mod tests {
             0,
             [2, 0, 0, 0, 0, 0, 0, 0]
         )));
+    }
+
+    /// Variable 223 caps a group; the shipped value is 8, and a box holding
+    /// more creatures than that selects only the cap.
+    #[test]
+    fn a_group_stops_at_its_configured_cap() {
+        let mut world = world();
+        world.creatures.clear();
+        for i in 0..6u32 {
+            let mut creature = Creature::new(100 + i, CreatureKind::Imp, (6 + i as i32, 6));
+            creature.owner = world.keeper_id();
+            world.creatures.push(creature);
+        }
+        assert_eq!(world.group_cap, 8, "the shipped maximum");
+        assert_eq!(world.select_group((5, 5), (12, 7)), 6);
+        world.set_group_cap(4);
+        assert_eq!(world.select_group((5, 5), (12, 7)), 4);
+        assert_eq!(world.group_count(), 4);
+        world.clear_group();
+        assert_eq!(world.group_count(), 0);
+    }
+
+    /// Condition 37 reads the creature's carried gold against its shipped
+    /// capacity scaled by the level's gold row. A Troll holds 5000 at level 1.
+    #[test]
+    fn carried_gold_is_a_percentage_of_capacity() {
+        let mut world = world();
+        world.creatures.clear();
+        let id = world.spawn_creature_at(CreatureKind::Troll, (6, 6), 1);
+        world.creatures[0].purse = 2500;
+        assert_eq!(world.creatures[0].gold_capacity(), 5000);
+        assert_eq!(world.creatures[0].gold_held_percent(), Some(50));
+        assert!(world.script_holds_at(
+            &node(1, CONDITION, 37, 0, [3, 0, 0, 0, 50, 0, 0, 0]),
+            None,
+            Some(Subject::Creature(id)),
+        ));
+        assert!(!world.script_holds_at(
+            &node(2, CONDITION, 37, 0, [4, 0, 0, 0, 50, 0, 0, 0]),
+            None,
+            Some(Subject::Creature(id)),
+        ));
+        // Level 10 scales the capacity by 120 %, so 2500 is below 50 %.
+        world.curves = LevelCurves::default();
+        world.curves.set(6, 10, 120);
+        world.creatures[0].curves = world.curves;
+        world.creatures[0].xp = world.curves.total_xp_for(10);
+        assert_eq!(world.creatures[0].gold_capacity(), 6000);
+        assert_eq!(world.creatures[0].gold_held_percent(), Some(41));
+        // A Skeleton cannot carry gold at all.
+        let skeleton = world.spawn_creature_at(CreatureKind::Skeleton, (7, 6), 1);
+        world.creatures[1].purse = 100;
+        assert!(!world.script_holds_at(
+            &node(3, CONDITION, 37, 0, [1, 0, 0, 0, 100, 0, 0, 0]),
+            None,
+            Some(Subject::Creature(skeleton)),
+        ));
+    }
+
+    /// The level tick walks the entry chain and the player chains, not every
+    /// unreferenced node a map happens to contain.
+    #[test]
+    fn only_the_entry_and_player_chains_run() {
+        let mut world = world();
+        world.creatures.clear();
+        let mut script = Script::new();
+        script.creature_kinds[1] = Some(CreatureKind::Imp);
+        // Create Imp for player 3 at (6, 6), (9, 9) and (12, 9).
+        script.add(node(10, ACTION, 1, 0, [1, 3, 1, 0, 6, 0, 6, 0]));
+        script.add(node(20, ACTION, 1, 0, [1, 3, 1, 0, 9, 0, 9, 0]));
+        script.add(node(30, ACTION, 1, 0, [1, 3, 1, 0, 12, 0, 9, 0]));
+        script.entry = 10;
+        script.player_triggers = vec![20];
+        script.finish();
+        assert_eq!(script.roots.len(), 3, "the graph still has three heads");
+        world.install_script(script);
+        world.run_script();
+        assert_eq!(
+            world.creatures.len(),
+            2,
+            "the entry and the player chain run; the third root is left alone"
+        );
     }
 
     #[test]

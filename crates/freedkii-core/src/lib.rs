@@ -212,6 +212,7 @@ pub struct LevelCurves {
     research: [u16; MAX_LEVEL as usize + 1],
     manufacturing: [u16; MAX_LEVEL as usize + 1],
     mana: [u16; MAX_LEVEL as usize + 1],
+    gold: [u16; MAX_LEVEL as usize + 1],
 }
 
 impl Default for LevelCurves {
@@ -223,6 +224,7 @@ impl Default for LevelCurves {
             research: [100; MAX_LEVEL as usize + 1],
             manufacturing: [100; MAX_LEVEL as usize + 1],
             mana: [100; MAX_LEVEL as usize + 1],
+            gold: [100; MAX_LEVEL as usize + 1],
         }
     }
 }
@@ -231,9 +233,10 @@ impl LevelCurves {
     /// Apply one `GlobalVariables.kwd`/`Variables.kld` creature-stat row.
     ///
     /// Returns false for a stat this port does not read (the grid has 32 rows;
-    /// only health, damage and experience matter) or a level the readers never
-    /// consult: every reader special-cases level 1 to the definition's own
-    /// value, so its cells are inert and the shipped table starts at level 2.
+    /// only health, damage, gold capacity and the other six rows below
+    /// matter) or a level the readers never consult: every reader
+    /// special-cases level 1 to the definition's own value, so its cells are
+    /// inert and the shipped table starts at level 2.
     pub fn set(&mut self, stat: i32, level: i32, value: i32) -> bool {
         if !(2..=MAX_LEVEL as i32).contains(&level) {
             return false;
@@ -243,6 +246,7 @@ impl LevelCurves {
         let row = match stat {
             1 => &mut self.health,
             5 => &mut self.damage,
+            6 => &mut self.gold,
             10 => &mut self.mana,
             13 => &mut self.experience,
             17 => &mut self.research,
@@ -282,6 +286,16 @@ impl LevelCurves {
         u32::from(self.manufacturing[level.min(MAX_LEVEL) as usize])
     }
 
+    /// Gold-capacity percentage at `level` (row 6, definition `+0x69c`).
+    ///
+    /// Condition 37 reads `settings + 0x13b + 2 * level`, which is
+    /// `0xe1 + 5 * 18`: five stat rows past health at row 1. The shipped cells
+    /// are 105, 110, 115 and then 120 from level 5 on, so a level-10 creature
+    /// can carry 1.2 times the `Creatures.kwd` capacity.
+    pub fn gold_percent(&self, level: u32) -> u32 {
+        u32::from(self.gold[level.min(MAX_LEVEL) as usize])
+    }
+
     /// Mana-contribution percentage at `level` (row 10, definition `+0x6a2`).
     ///
     /// The shipped cells are 100 % at every level but 4, where the global
@@ -303,10 +317,10 @@ impl LevelCurves {
     }
 
     /// The percentages in save order: health, damage, experience, research,
-    /// manufacturing and mana for levels 1..=10.
+    /// manufacturing, mana and gold capacity for levels 1..=10.
     ///
-    /// The mana row is appended last so a save written before it (50 words)
-    /// still maps its first five rows and leaves mana at 100.
+    /// Each row is appended after the earlier ones so a save written before
+    /// it maps the words it has and leaves the rest at 100.
     pub fn save_words(&self) -> String {
         let mut out = String::new();
         for row in [
@@ -316,6 +330,7 @@ impl LevelCurves {
             &self.research,
             &self.manufacturing,
             &self.mana,
+            &self.gold,
         ] {
             for level in 1..=MAX_LEVEL as usize {
                 out.push_str(&format!(" {}", row[level]));
@@ -327,7 +342,8 @@ impl LevelCurves {
     /// Read [`LevelCurves::save_words`] back. Saves from before the research
     /// row carry 30 words and keep the research default of 100; saves from
     /// before the manufacturing row carry 40 and keep its default of 100;
-    /// saves from before the mana row carry 50 and keep its default of 100.
+    /// saves from before the mana row carry 50 and keep its default of 100;
+    /// saves from before the gold row carry 60 and keep its default of 100.
     pub fn set_save_words(&mut self, words: &[u16]) -> bool {
         let width = MAX_LEVEL as usize;
         if words.len() < 3 * width || words.len() % width != 0 {
@@ -340,6 +356,7 @@ impl LevelCurves {
             &mut self.research,
             &mut self.manufacturing,
             &mut self.mana,
+            &mut self.gold,
         ];
         for (row, slot) in rows.into_iter().enumerate() {
             if row * width >= words.len() {
@@ -1120,6 +1137,27 @@ impl CreatureKind {
         }
     }
 
+    /// Shipped gold capacity, recovered from the `Creatures.kwd` record's word
+    /// at `+0xF1E` (the block's definition field at `+0x69C`).
+    ///
+    /// Condition 37 compares the gold the creature carries with this capacity
+    /// scaled by the level's gold row. Skeletons and Horny ship zero; a
+    /// creature of either kind cannot satisfy a gold-held condition because
+    /// any carried amount is infinitely more than nothing — the original
+    /// would divide by zero, so the port treats the record as false.
+    pub fn gold_capacity(self) -> u32 {
+        match self {
+            CreatureKind::Imp => 1400,
+            CreatureKind::Goblin | CreatureKind::Troll | CreatureKind::Salamander => 5000,
+            CreatureKind::Warlock
+            | CreatureKind::DarkElf
+            | CreatureKind::Mistress
+            | CreatureKind::BileDemon => 6000,
+            CreatureKind::Vampire | CreatureKind::BlackKnight | CreatureKind::DarkAngel => 7500,
+            CreatureKind::Skeleton | CreatureKind::Horny => 0,
+        }
+    }
+
     /// Attack range in tiles.
     pub fn range(self) -> i32 {
         match self {
@@ -1614,6 +1652,31 @@ impl Creature {
     /// damage.
     pub fn damage(&self) -> i32 {
         (self.kind.base_damage() * self.curves.damage_percent(self.level()) as i32 / 100).max(1)
+    }
+
+    /// Gold this creature can carry, the denominator of condition 37.
+    ///
+    /// Level 1 uses the definition's shipped capacity; higher levels scale it
+    /// by the level's gold row (`settings + 0x13b + 2 * level`). Zero means the
+    /// creature cannot hold gold at all.
+    pub fn gold_capacity(&self) -> u32 {
+        let base = self.kind.gold_capacity();
+        let level = self.level();
+        if level <= 1 {
+            return base;
+        }
+        base.saturating_mul(self.curves.gold_percent(level)) / 100
+    }
+
+    /// Gold carried as a percentage of capacity, the number condition 37
+    /// compares. `None` when the creature cannot carry gold, which the
+    /// original would answer by dividing by zero.
+    pub fn gold_held_percent(&self) -> Option<u32> {
+        let capacity = self.gold_capacity();
+        if capacity == 0 {
+            return None;
+        }
+        Some(self.purse.saturating_mul(100) / capacity)
     }
 
     /// Call a creature new: level 1, full health.
@@ -3156,6 +3219,15 @@ pub struct World {
     pub grid: Grid,
     /// Creatures.
     pub creatures: Vec<Creature>,
+    /// The Keeper's selected creature group, in selection order.
+    ///
+    /// The original keeps a per-player set (`player+0x24d`) plus a cached
+    /// count (`+0x47b`) that condition 73 compares against. Only the human
+    /// Keeper's set is modelled, as there is no AI grouping.
+    pub group: Vec<u32>,
+    /// Most creatures one group may hold, from variable 223
+    /// `MAXIMUM_GROUP_NUMBER_OF_FOLLOWERS` (shipped 8).
+    pub group_cap: u32,
     /// Heroes.
     pub heroes: Vec<Hero>,
     /// Trigger chain each hero runs, by hero id.
@@ -3241,6 +3313,10 @@ pub struct PlacedCreature {
     pub at: (i32, i32),
     /// Hit points as a percentage of the maximum, as `Things.kld` stores it.
     pub health_percent: u32,
+    /// Gold the author gave it, the thing record's gold field. The original
+    /// starts the creature's carried gold (`+0x3fa`) with it, which condition
+    /// 37 reads and payday spends before the treasury.
+    pub gold: u32,
     /// The creature's own trigger tree, the thing record's word at +24; zero
     /// runs none. The port walks it every tick with this creature as the
     /// subject.
@@ -3491,6 +3567,7 @@ impl World {
                 level: 1,
                 at: heart_at,
                 health_percent: 100,
+                gold: 0,
                 trigger: 0,
             });
         }
@@ -3500,6 +3577,7 @@ impl World {
                 level: 1,
                 at: heart_at,
                 health_percent: 100,
+                gold: 0,
                 trigger: 0,
             });
         }
@@ -3594,6 +3672,8 @@ impl World {
             heart_max: HEART_HP + level as i32 * 300,
             grid,
             creatures: Vec::new(),
+            group: Vec::new(),
+            group_cap: 8,
             heroes: Vec::new(),
             hero_trees: std::collections::BTreeMap::new(),
             gem_carriers: std::collections::BTreeSet::new(),
@@ -3632,6 +3712,7 @@ impl World {
             let mut creature = Creature::new(id, placed.kind, at);
             creature.owner = world.keeper_id();
             creature.trigger = placed.trigger;
+            creature.purse = placed.gold;
             creature.curves = curves;
             creature.xp = curves.total_xp_for(placed.level.min(MAX_LEVEL));
             let max = creature.max_hp();
@@ -3661,6 +3742,7 @@ impl World {
                 let mut creature = Creature::new(id, unit.kind, at);
                 creature.owner = placed.id;
                 creature.trigger = unit.trigger;
+                creature.purse = unit.gold;
                 creature.curves = curves;
                 creature.xp = curves.total_xp_for(unit.level.min(MAX_LEVEL));
                 let max = creature.max_hp();
@@ -3687,6 +3769,7 @@ impl World {
             let mut creature = Creature::new(id, placed.kind, at);
             creature.owner = NEUTRAL_PLAYER;
             creature.trigger = placed.trigger;
+            creature.purse = placed.gold;
             creature.curves = curves;
             creature.xp = curves.total_xp_for(placed.level.min(MAX_LEVEL));
             let max = creature.max_hp();
@@ -4099,6 +4182,78 @@ impl World {
                 Err("gold can only be dropped on open ground, a treasury or the heart".to_string())
             }
         }
+    }
+
+    /// Set the most creatures one group may hold.
+    ///
+    /// The original reads variable 223
+    /// `MAXIMUM_GROUP_NUMBER_OF_FOLLOWERS` as the low byte of `0x6dda58`;
+    /// the shipped value is 8. Zero is kept: the original then forms no
+    /// group, which is a real authoring choice.
+    pub fn set_group_cap(&mut self, cap: u32) {
+        self.group_cap = cap & 0xff;
+        self.prune_group();
+    }
+
+    /// Drop group members that died, changed owner or no longer exist.
+    fn prune_group(&mut self) {
+        let keeper = self.keeper_id();
+        let creatures = &self.creatures;
+        self.group.retain(|id| {
+            creatures
+                .iter()
+                .any(|creature| creature.id == *id && !creature.is_rival(keeper) && creature.hp > 0)
+        });
+    }
+
+    /// The living Keeper creatures in the group, in selection order.
+    pub fn grouped_creatures(&self) -> Vec<u32> {
+        let keeper = self.keeper_id();
+        self.group
+            .iter()
+            .copied()
+            .filter(|id| {
+                self.creatures
+                    .iter()
+                    .any(|creature| creature.id == *id && !creature.is_rival(keeper) && creature.hp > 0)
+            })
+            .collect()
+    }
+
+    /// How many living creatures the group holds, the value condition 73
+    /// compares with. The original caches this on the player at `+0x47b`.
+    pub fn group_count(&self) -> u32 {
+        self.grouped_creatures().len() as u32
+    }
+
+    /// Empty the group.
+    pub fn clear_group(&mut self) {
+        self.group.clear();
+    }
+
+    /// Replace the group with the Keeper's creatures inside an inclusive tile
+    /// box, up to [`World::group_cap`], returning how many were selected.
+    ///
+    /// An empty box clears the group, the way a click on bare ground does.
+    pub fn select_group(&mut self, start: (i32, i32), end: (i32, i32)) -> usize {
+        let (x0, x1) = (start.0.min(end.0), start.0.max(end.0));
+        let (y0, y1) = (start.1.min(end.1), start.1.max(end.1));
+        let keeper = self.keeper_id();
+        let cap = self.group_cap as usize;
+        self.group = self
+            .creatures
+            .iter()
+            .filter(|creature| !creature.is_rival(keeper) && creature.hp > 0)
+            .filter(|creature| {
+                creature.at.0 >= x0
+                    && creature.at.0 <= x1
+                    && creature.at.1 >= y0
+                    && creature.at.1 <= y1
+            })
+            .map(|creature| creature.id)
+            .take(cap)
+            .collect();
+        self.group.len()
     }
 
     /// Record a Keeper spell by its 1-based `KeeperSpells.kwd` record.
@@ -7522,7 +7677,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 43\n");
+        out.push_str("freedkii-save 44\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -7789,6 +7944,11 @@ impl World {
                 creature.trigger
             ));
         }
+        out.push_str("group");
+        for id in &self.group {
+            out.push_str(&format!(" {id}"));
+        }
+        out.push('\n');
         for rival in &self.rivals {
             out.push_str(&format!(
                 "rival {} {} {} {} {} {} {} {} {}\n",
@@ -7940,6 +8100,7 @@ impl World {
                 | "freedkii-save 41"
                 | "freedkii-save 42"
                 | "freedkii-save 43"
+                | "freedkii-save 44"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -8039,6 +8200,8 @@ impl World {
         let mut bridges: Option<Vec<((i32, i32), Tile)>> = None;
         let (mut map_w, mut map_h) = (MAP_WIDTH, MAP_HEIGHT);
         let mut creatures = Vec::new();
+        // Appended in v44; older saves have no group.
+        let mut group: Vec<u32> = Vec::new();
         let mut heroes = Vec::new();
         let mut hero_trees: std::collections::BTreeMap<u32, u16> =
             std::collections::BTreeMap::new();
@@ -8574,6 +8737,15 @@ impl World {
                         curves: LevelCurves::default(),
                     });
                 }
+                "group" => {
+                    for token in parts {
+                        group.push(
+                            token
+                                .parse()
+                                .map_err(|_| format!("group: bad creature id '{token}'"))?,
+                        );
+                    }
+                }
                 "rival" => {
                     let id = take_num(&mut parts, key)? as u8;
                     let gold = take_num(&mut parts, key)?;
@@ -8883,6 +9055,8 @@ impl World {
             heart_max,
             grid,
             creatures,
+            group,
+            group_cap: 8,
             heroes,
             hero_trees,
             gem_carriers,
@@ -10062,6 +10236,16 @@ mod tests {
     }
 
     #[test]
+    fn saves_keep_the_creature_group() {
+        let mut world = open_world();
+        let ids: Vec<u32> = world.creatures.iter().take(3).map(|creature| creature.id).collect();
+        world.group = ids.clone();
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.group, ids);
+        assert_eq!(loaded.group_count(), 3);
+    }
+
+    #[test]
     fn saves_keep_the_level_curves() {
         let mut world = open_world();
         assert!(world.curves.set(5, 10, 250));
@@ -10100,7 +10284,7 @@ mod tests {
         for line in text.lines() {
             if let Some(words) = line.strip_prefix("curves") {
                 let words: Vec<&str> = words.split_whitespace().collect();
-                assert_eq!(words.len(), 60, "six rows of ten levels");
+                assert_eq!(words.len(), 70, "seven rows of ten levels");
                 legacy.push_str("curves");
                 for word in &words[..30] {
                     legacy.push(' ');
@@ -10112,7 +10296,7 @@ mod tests {
                 legacy.push('\n');
             }
         }
-        let legacy = legacy.replacen("freedkii-save 43", "freedkii-save 28", 1);
+        let legacy = legacy.replacen("freedkii-save 44", "freedkii-save 28", 1);
         let loaded = World::load_text(&legacy).unwrap();
         assert_eq!(loaded.curves.health_percent(2), 125);
         assert_eq!(loaded.curves.research_percent(10), 100, "old saves default");
@@ -10182,6 +10366,7 @@ mod tests {
                 level: 1,
                 at: (1, 1),
                 health_percent: 100,
+                gold: 0,
                 trigger: 0,
             }],
             gold_piles: vec![GoldPile {
@@ -10277,6 +10462,7 @@ mod tests {
                 level: 1,
                 at: (1, 1),
                 health_percent: 100,
+                gold: 0,
                 trigger: 0,
             }],
             ..Scenario::default()
@@ -10314,6 +10500,7 @@ mod tests {
                 level: 1,
                 at: (1, 1),
                 health_percent: 100,
+                gold: 0,
                 trigger: 0,
             }],
             crates: vec![
@@ -11234,7 +11421,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 43", "freedkii-save 17", 1);
+            .replacen("freedkii-save 44", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -11896,6 +12083,7 @@ mod tests {
                     level: 1,
                     at: (7, 3),
                     health_percent: 100,
+                    gold: 0,
                     trigger: 0,
                 }],
             }],
@@ -11958,6 +12146,7 @@ mod tests {
                 level: 1,
                 at: goblin_at,
                 health_percent: 100,
+                gold: 0,
                 trigger: 0,
             }],
         };
@@ -12013,6 +12202,7 @@ mod tests {
                 level: 1,
                 at: (6, 2),
                 health_percent: 100,
+                gold: 0,
                 trigger: 0,
             }],
             ..Scenario::default()
@@ -12077,6 +12267,7 @@ mod tests {
                     level: 1,
                     at: (5, 3),
                     health_percent: 100,
+                    gold: 0,
                     trigger: 0,
                 }],
             }],

@@ -6,7 +6,7 @@
 use freedkii_core::{
     CreatureKind, Difficulty, DoorKind, ResearchStep, ResearchTarget, RoomKind, Spell, Tile, World,
 };
-use freedkii_level::{load, LevelMap, Thing, TriggersFile};
+use freedkii_level::{load, load_named, LevelMap, Thing, TriggersFile};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
@@ -19,6 +19,35 @@ fn maps_dir() -> Option<PathBuf> {
         eprintln!("skipping: {data} does not contain editor/maps");
         None
     }
+}
+
+/// The level file's entry word and each player's trigger word are the real
+/// chains the original runs; the rest of a map's unreferenced roots are not.
+#[test]
+fn level_files_name_their_entry_and_player_chains() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let level1 = load(&dir, 0).expect("level 1");
+    assert_eq!(level1.level_entry, 89, "level 1's entry condition");
+    let script = level1.script().expect("level 1 trigger tree");
+    assert_eq!(script.entry, 89);
+    assert_eq!(script.player_triggers, vec![1]);
+
+    // mpd3 names no level entry; its whole authored script hangs off player
+    // 3's trigger, the chain that carries 19 -> 52 -> 73 -> score -> win.
+    let mpd3 = load_named(&dir, "mpd3").expect("mpd3");
+    assert_eq!(mpd3.level_entry, 0);
+    let script = mpd3.script().expect("mpd3 trigger tree");
+    assert_eq!(script.entry, 0);
+    assert_eq!(script.player_triggers, vec![2]);
+    assert!(script.get(2).is_some(), "the player chain is a real node");
+
+    let world = mpd3
+        .to_map_world(1, Difficulty::Normal)
+        .expect("mpd3 world");
+    assert_eq!(world.group_cap, 8, "variable 223's shipped ceiling");
 }
 
 /// `GlobalVariables.kwd`'s id-65 cells are real curves, and the loader must
