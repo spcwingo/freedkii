@@ -1885,12 +1885,16 @@ enum MenuPage {
     Levels,
     /// The campaign map, with each realm placed by the front end's own table.
     Map,
+    /// Every shipped map that is not a campaign realm, as a picker.
+    Maps,
 }
 
 /// The front end, while it is on screen.
 #[derive(Clone, Debug)]
 struct Menu {
     page: MenuPage,
+    /// The names the map page offers, in the order it draws them.
+    maps: Vec<String>,
 }
 
 /// Numbered save slots the in-game SAVE and LOAD buttons offer.
@@ -1954,11 +1958,12 @@ fn slot_cancel() -> Rect {
     Rect::new(panel.x + panel.w - 150, panel.y + panel.h - 54, 126, 34)
 }
 
-const MENU_ITEMS: [&str; 7] = [
+const MENU_ITEMS: [&str; 8] = [
     "NEW CAMPAIGN",
     "LOAD GAME",
     "LEVEL SELECT",
     "CAMPAIGN MAP",
+    "SKIRMISH MAPS",
     "SOUND",
     "MOVIES",
     "QUIT",
@@ -1966,19 +1971,19 @@ const MENU_ITEMS: [&str; 7] = [
 
 /// The text on one main-menu button.
 ///
-/// The two toggles sit at indices 4 and 5, after the four pages, so their
+/// The two toggles sit at indices 5 and 6, after the five pages, so their
 /// labels have to track the same indices the press handler acts on.
 fn menu_label(index: usize, sound: bool, movies: bool) -> String {
     match index {
-        4 => format!("SOUND: {}", if sound { "ON" } else { "OFF" }),
-        5 => format!("FILMS: {}", if movies { "ON" } else { "OFF" }),
+        5 => format!("SOUND: {}", if sound { "ON" } else { "OFF" }),
+        6 => format!("FILMS: {}", if movies { "ON" } else { "OFF" }),
         _ => MENU_ITEMS.get(index).copied().unwrap_or_default().to_string(),
     }
 }
 
 fn menu_button(index: usize) -> Rect {
     // Shaped to the front end's own `Bigbutton.PNG` frame, 298x58.
-    Rect::new(64, 250 + index as i32 * 62, 332, 56)
+    Rect::new(64, 236 + index as i32 * 56, 332, 56)
 }
 
 fn menu_back() -> Rect {
@@ -1989,6 +1994,15 @@ fn menu_cell(level: u32) -> Rect {
     let column = (level % 5) as i32;
     let row = (level / 5) as i32;
     Rect::new(90 + column * 212, 186 + row * 118, 200, 104)
+}
+
+/// Four columns fit the thirty-one shipped non-campaign maps on one page.
+const MAP_COLUMNS: usize = 4;
+
+fn map_cell(index: usize) -> Rect {
+    let column = (index % MAP_COLUMNS) as i32;
+    let row = (index / MAP_COLUMNS) as i32;
+    Rect::new(40 + column * 300, 190 + row * 56, 292, 48)
 }
 
 // ---------------------------------------------------------------------------
@@ -2160,7 +2174,8 @@ impl Game {
             } else {
                 MenuPage::Main
             };
-            game.menu = Some(Menu { page });
+            let maps = game.skirmish_maps();
+            game.menu = Some(Menu { page, maps });
         }
         // The front end opens the way the original does: the Bullfrog mark
         // once at the start of a campaign, then the realm's own cutscene.
@@ -2185,6 +2200,20 @@ impl Game {
     /// Whether the menu's Quit button was pressed.
     pub fn quit_requested(&self) -> bool {
         self.quit_requested
+    }
+
+    /// Every shipped map that is not one of the campaign's twenty realms.
+    ///
+    /// That is the 19 Setup maps, `Secret5`, the four other secret levels,
+    /// `Sec` and `mpd1`-`MPD6`: thirty-one maps in this install.
+    fn skirmish_maps(&self) -> Vec<String> {
+        let Some(dir) = self.maps.as_deref() else {
+            return Vec::new();
+        };
+        freedkii_level::map_names(dir)
+            .into_iter()
+            .filter(|name| !name.to_ascii_lowercase().starts_with("level"))
+            .collect()
     }
 
     /// Close the front end and open a realm.
@@ -2217,6 +2246,47 @@ impl Game {
             self.queue_cutscene(level);
             self.play_queued_movie();
         }
+    }
+
+    /// Close the front end and open one shipped map as its own game.
+    ///
+    /// A map is not a realm: it starts on its own trigger tree and keeps the
+    /// campaign's films away. A map that will not build leaves the front end
+    /// up with a note rather than starting something else.
+    fn start_map(&mut self, name: &str) {
+        let seed = self.world.seed;
+        let difficulty = self.world.difficulty;
+        let Some((world, path, briefing)) =
+            load_map(self.maps.as_deref(), name, seed, difficulty)
+        else {
+            self.toast = Some((format!("Cannot open map {name}."), Instant::now()));
+            return;
+        };
+        let label = if world.is_skirmish() {
+            world.level_name().to_string()
+        } else {
+            name.to_string()
+        };
+        self.world = world;
+        self.original_map = Some(path);
+        self.briefing = briefing;
+        self.world.script_state.transition_ended = false;
+        self.menu = None;
+        self.accumulator = 0.0;
+        self.paused = false;
+        self.drag = None;
+        self.possessed = None;
+        self.carried = None;
+        self.centre_heart();
+        self.subtitle = None;
+        self.toast = Some((
+            format!(
+                "Map {label}: {}x{}.",
+                self.world.grid.width(),
+                self.world.grid.height()
+            ),
+            Instant::now(),
+        ));
     }
 
     /// Queue a film from `Data/Movies`, when the install ships it.
@@ -2333,24 +2403,24 @@ impl Game {
                     match index {
                         0 => self.start_level(0, 0),
                         1 => self.open_slots(false),
-                        2 | 3 => {
-                            let page = if index == 2 {
-                                MenuPage::Levels
-                            } else {
-                                MenuPage::Map
+                        2 | 3 | 4 => {
+                            let page = match index {
+                                2 => MenuPage::Levels,
+                                3 => MenuPage::Map,
+                                _ => MenuPage::Maps,
                             };
                             if let Some(menu) = self.menu.as_mut() {
                                 menu.page = page;
                             }
                         }
-                        4 => {
+                        5 => {
                             self.sound = !self.sound;
                             self.toast = Some((
                                 format!("Sound {}", if self.sound { "on" } else { "muted" }),
                                 Instant::now(),
                             ));
                         }
-                        5 => {
+                        6 => {
                             self.movies = !self.movies;
                             self.toast = Some((
                                 format!("Films {}", if self.movies { "on" } else { "off" }),
@@ -2362,14 +2432,26 @@ impl Game {
                     return;
                 }
             }
-            MenuPage::Levels | MenuPage::Map => {
+            MenuPage::Levels | MenuPage::Map | MenuPage::Maps => {
                 if menu_back().contains(x, y) {
                     if let Some(menu) = self.menu.as_mut() {
                         menu.page = MenuPage::Main;
                     }
                     return;
                 }
-                if page == MenuPage::Levels {
+                if page == MenuPage::Maps {
+                    let names = self
+                        .menu
+                        .as_ref()
+                        .map(|menu| menu.maps.clone())
+                        .unwrap_or_default();
+                    for (index, name) in names.iter().enumerate() {
+                        if map_cell(index).contains(x, y) {
+                            self.start_map(name);
+                            return;
+                        }
+                    }
+                } else if page == MenuPage::Levels {
                     for level in 0..20 {
                         if menu_cell(level).contains(x, y) {
                             self.start_level(level, 0);
@@ -3982,6 +4064,65 @@ impl Game {
                         FLASH,
                     );
                 }
+            }
+            Some(MenuPage::Maps) => {
+                if let Some(logo) = art.and_then(|art| art.logo.as_ref()) {
+                    canvas.art(logo, VIEW_CX - 200, 14, 400, 150);
+                }
+                canvas.text_auto_centred(
+                    art.and_then(|art| art.font_heading.as_ref()),
+                    VIEW_CX,
+                    158,
+                    "CHOOSE A MAP",
+                    2,
+                    GOLD,
+                );
+                let maps = self
+                    .menu
+                    .as_ref()
+                    .map(|menu| menu.maps.as_slice())
+                    .unwrap_or(&[]);
+                if maps.is_empty() {
+                    canvas.text_auto_centred(
+                        art.and_then(|art| art.font_small.as_ref()),
+                        VIEW_CX,
+                        LOGICAL_H / 2,
+                        "NO SHIPPED MAPS FOUND",
+                        1,
+                        DIM,
+                    );
+                }
+                for (index, name) in maps.iter().enumerate() {
+                    let rect = map_cell(index);
+                    let hovered = self
+                        .pointer
+                        .map(|(x, y)| rect.contains(x, y))
+                        .unwrap_or(false);
+                    canvas.rect(
+                        rect.x,
+                        rect.y,
+                        rect.w,
+                        rect.h,
+                        if hovered { PANEL_LIGHT } else { PANEL_DARK },
+                    );
+                    canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 1, GOLD_DARK);
+                    canvas.text_auto_centred(
+                        art.and_then(|art| art.font_small.as_ref()),
+                        rect.x + rect.w / 2,
+                        rect.y + 12,
+                        &name.to_uppercase(),
+                        1,
+                        PARCHMENT,
+                    );
+                }
+                canvas.text_auto_centred(
+                    art.and_then(|art| art.font_small.as_ref()),
+                    VIEW_CX,
+                    LOGICAL_H - 34,
+                    &format!("{} SHIPPED MAPS", maps.len()),
+                    1,
+                    DIM,
+                );
             }
             Some(MenuPage::Title) | None => {}
         }
@@ -7574,11 +7715,14 @@ mod mesh_tests {
         assert_eq!(menu_label(1, false, false), "LOAD GAME");
         assert_eq!(menu_label(2, false, false), "LEVEL SELECT");
         assert_eq!(menu_label(3, false, false), "CAMPAIGN MAP");
-        assert_eq!(menu_label(4, false, false), "SOUND: OFF");
-        assert_eq!(menu_label(4, true, false), "SOUND: ON");
-        assert_eq!(menu_label(5, false, false), "FILMS: OFF");
-        assert_eq!(menu_label(5, false, true), "FILMS: ON");
-        assert_eq!(menu_label(6, false, false), "QUIT");
+        assert_eq!(menu_label(4, false, false), "SKIRMISH MAPS");
+        assert_eq!(menu_label(5, false, false), "SOUND: OFF");
+        assert_eq!(menu_label(5, true, false), "SOUND: ON");
+        assert_eq!(menu_label(6, false, false), "FILMS: OFF");
+        assert_eq!(menu_label(6, false, true), "FILMS: ON");
+        assert_eq!(menu_label(7, false, false), "QUIT");
+        // The eight buttons share the left column without overlapping.
+        assert!(menu_button(7).y + menu_button(7).h <= LOGICAL_H);
     }
 
     /// The campaign map places all twenty realms from the front end's table.
@@ -7660,6 +7804,67 @@ mod mesh_tests {
         assert!(!game.menu_active());
         assert_eq!(game.world.level, 4, "the fifth cell opens realm five");
         assert!(game.showing_briefing());
+    }
+
+    /// The front end's map page offers every shipped non-campaign map and
+    /// opens the one that is clicked.
+    #[test]
+    fn the_front_end_opens_a_skirmish_map() {
+        let Some(dir) = freedkii_level::autodetect() else {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        };
+        let expected: Vec<String> = freedkii_level::map_names(&dir)
+            .into_iter()
+            .filter(|name| !name.to_ascii_lowercase().starts_with("level"))
+            .collect();
+        if expected.is_empty() {
+            eprintln!("skipped: the install ships no non-campaign maps");
+            return;
+        }
+        let options = GuiOptions {
+            seed: 3,
+            level: 0,
+            part: 0,
+            map: None,
+            difficulty: Difficulty::Normal,
+            sound: false,
+            screenshot: None,
+            maps: Some(dir),
+            movies: false,
+            menu: true,
+        };
+        let mut game = Game::new(&options);
+        // The title picture may come first; a click opens the main menu.
+        game.press(640, 360, Click::Left);
+        let rect = menu_button(4);
+        game.press(rect.x + 4, rect.y + 4, Click::Left);
+        assert!(game.menu_active(), "the map page stays in the menu");
+        assert_eq!(
+            game.menu.as_ref().map(|menu| menu.page),
+            Some(MenuPage::Maps)
+        );
+        let names = game
+            .menu
+            .as_ref()
+            .map(|menu| menu.maps.clone())
+            .unwrap_or_default();
+        assert_eq!(names, expected, "every non-campaign map is offered");
+        // Every cell the page draws fits inside the window.
+        let last = map_cell(names.len() - 1);
+        assert!(last.y + last.h <= LOGICAL_H, "the last cell is on screen");
+
+        let index = names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("King Of The Hill"))
+            .unwrap_or(0);
+        let cell = map_cell(index);
+        game.press(cell.x + 4, cell.y + 4, Click::Left);
+        assert!(!game.menu_active(), "a map starts its own game");
+        assert_eq!(game.world.map_name.as_deref(), Some(names[index].as_str()));
+        assert!(game.world.is_skirmish());
+        assert!(game.showing_briefing());
+        assert!(game.original_map.is_some(), "the map is the retail one");
     }
 
     /// `--map` opens one shipped map as its own game, and RESTART rebuilds

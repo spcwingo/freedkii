@@ -89,7 +89,9 @@ shipped title picture (`TitleScreen\Titlescreen.png`), dismissed by any key or
 click, then the shipped hall backdrop under the DK2 logo, with New Campaign,
 Level Select (the twenty realm pictures from `Frontend.WAD`), Campaign Map
 (the shipped map table with every realm placed by the front end's own
-`2dFEcrop.txt` coordinates), sound and film toggles and Quit. Each menu button
+`2dFEcrop.txt` coordinates), Skirmish Maps (every one of the thirty-one
+non-campaign maps in `Data/editor/maps`, secret and `mpd` levels included),
+sound and film toggles and Quit. Each menu button
 is drawn with the front end's own `Bigbutton.PNG` frame, lit by
 `BigBtonSel.PNG` while the Hand is over it. Front-end lettering uses the
 shipped `FONT_FRONTEND*.bf4` typefaces (`crates/freedkii-gui/src/font.rs`),
@@ -496,7 +498,7 @@ approximate.
 | `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature- and hero-owned trees, creature attacked/killed/captured/dropped events, Keeper spell casts, GUI palette presses, objectives, speeches, hero parties, creature orders, room availability, portals, terrain, time limits, win/lose, 29 `Make Hungry`, 35 `Remove From Map`, 20 `Attach Portal Gem`, 21 `Force First Person`, 18 `Set Alliance`, 30 `Show Health Flower`, 38 `Set Widescreen Mode`, 42 `Make Objective`, 43 `Zoom To`, 50 `Set Slaps Limit` |
 | `Data/Text` string tables | **working** — `BFST` tables decoded through the shipped `MBToUni.dat` glyph map; level objectives and speech subtitles are the original English |
 | Install high-score table | **working** — `Data/Settings/HiScores.dat` is read and rewritten in the original ten 76-byte rows (score, UTF-16 name, map code), and a won realm is offered to it |
-| Native GUI | working — campaign realms and named maps (`--map`), original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, the shipped level picture and DK2 logo on each briefing, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, scripted objective markers, the script's widescreen view, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, a six-slot save/load window and quicksave |
+| Native GUI | working — campaign realms and named maps (`--map`), a front-end skirmish/secret map picker, original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, the shipped level picture and DK2 logo on each briefing, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, scripted objective markers, the script's widescreen view, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, a six-slot save/load window and quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — the shipped `.sdt` waves and `.tgq` film soundtracks decoded with FFmpeg, synthesised cues as fallback |
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |

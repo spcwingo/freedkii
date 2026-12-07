@@ -2210,10 +2210,13 @@ table.
   (`TitleScreen\Titlescreen.png`, any key or click), then the shipped hall
   backdrop and logo frame a main menu whose buttons use the front end's own
   `Bigbutton.PNG`/`BigBtonSel.PNG` frames
-  (New Campaign, Level Select, sound and film toggles, Quit), a twenty-cell
-  level select built from the frontend's own realm pictures, and the campaign
-  map: `BackdropMap.png` with each realm's painted shape placed by the front
-  end's own `2dFEcrop.txt` offsets and sizes. In the world, the portal is the
+  (New Campaign, Level Select, Skirmish Maps, sound and film toggles, Quit), a
+  twenty-cell level select built from the frontend's own realm pictures, the
+  campaign map: `BackdropMap.png` with each realm's painted shape placed by
+  the front end's own `2dFEcrop.txt` offsets and sizes, and a map page listing
+  every shipped non-campaign map (`freedkii-level`'s `map_names` filtered) as
+  a button that opens that map with the same path `--map` takes. In the world,
+  the portal is the
   shipped static `PORTAL0.kmf` arch (the higher `PORTALn` files are small
   fragments) and the hero gate tile is `3Tile_Hero_Gate0.kmf`, both projected
   and flat-shaded like the creature meshes; a room tile every third tile also
@@ -2253,9 +2256,11 @@ table.
   `load_named`/`to_map_world` and runs it as its own game (`World::as_skirmish`)
   — the campaign's wave clock, Portal Gem goal and descent are off, the map's
   own trigger tree runs, and the win is razing every rival Keeper's heart.
-  The native window takes the same option (`freedkii gui --map NAME`); there
-  RESTART rebuilds the named map instead of realm one, a loaded `map_name`
-  save reattaches that map's script, and a victory offers no next realm.
+  The native window takes the same option (`freedkii gui --map NAME`) and its
+  front end's Skirmish Maps page opens any of the thirty-one non-campaign
+  maps without a command line; there RESTART rebuilds the named map instead
+  of realm one, a loaded `map_name` save reattaches that map's script, and a
+  victory offers no next realm.
   The 19 Setup maps and `Secret5` stage one to three rival Keepers; the other
   eleven (`Secret1`–`Secret4`, `Sec`, `mpd1`–`MPD6`) stage none, so they play
   but have no traced win condition yet. Save format 43 writes the `map_name`
