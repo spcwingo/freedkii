@@ -1673,3 +1673,39 @@ fn every_shipped_map_starts_as_its_own_game() {
         assert!(world.is_skirmish());
     }
 }
+
+/// MPD6 has no rival Keeper: its own tree wins it once the level score passes
+/// 50,000, through a three-second timer nested under that score condition.
+/// The timer only runs if the walker keeps polling a once-only condition's
+/// children, so this pins the walker against the shipped map.
+#[test]
+fn mpd6_wins_on_its_own_score_timer() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let loaded = freedkii_level::load_named(&dir, "MPD6").expect("MPD6");
+    let mut world = loaded
+        .to_map_world(1, Difficulty::Normal)
+        .expect("MPD6 world");
+    // The opening tick spends the script's score reset and speech.
+    world.step();
+    assert_eq!(world.outcome, None);
+    // Two Dark Angels and 25 Temple slabs pay 22,500 each; combat makes up
+    // the rest of the script's 50,000 threshold. Start after the first second
+    // so the timer can record a non-zero start.
+    world.score = 50_000;
+    world.tick = 2 * freedkii_core::TICKS_PER_SECOND as u64;
+    for _ in 0..5 * freedkii_core::TICKS_PER_SECOND {
+        world.step();
+        if world.outcome.is_some() {
+            break;
+        }
+    }
+    assert_eq!(world.outcome, Some(freedkii_core::Outcome::Victory));
+    assert!(
+        world.log.iter().any(|line| line.contains("The realm is yours")),
+        "the script's Win Game ends the map: {:?}",
+        world.log
+    );
+}

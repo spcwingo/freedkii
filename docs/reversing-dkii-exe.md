@@ -519,11 +519,26 @@ runtime state: `params` at `+0`, `id` at `+8`, `next` at `+0xa`, `child` at
 Bit 0 of the state word is *enabled*. `FUN_004fd060` copies a loaded entry and
 sets the word to 3 when the repeats byte is non-zero and 2 when it is zero, so
 a node with `repeats == 0` never runs. `FUN_004fd0a0` decrements the repeats
-byte at each firing and clears bit 0 when it reaches zero; a count of 255
-(223 shipped records) is effectively forever. This is the model the core
-already implements: 0 never fires, `n` fires `n` times, 255 always. (The core
-keeps its own count rather than mutating the node, which is equivalent because
-nothing else reads the byte.)
+byte and clears bit 0 when it reaches zero, but the generic walker never
+reaches that call: the test at `0x50c07b` reads the return of the child walk,
+and `FUN_0050c000` returns zero on every path (`0x50c107`), so the decrement at
+`0x50c081` is unreachable and a condition stays enabled for the whole level.
+What limits repetition is the walk's *mode* argument: a condition passes its
+own repeats byte to its child chain (`0x50c06b`), and an action whose mode is 1
+clears its own state bit after one run (`0x50c0dd`); any other mode leaves the
+action enabled, so it runs on every tick its condition holds. A condition's
+repeats byte is therefore the mode for its children, not a count for itself.
+The core models exactly that: `repeats == 0` never runs, otherwise conditions
+stay live and an action under mode 1 runs once.
+
+That distinction is what makes MPD6's win reachable. Its tree adds the level
+score through two `Flag` actions (`id 0x80`, `+22,500` each): condition 17
+names two `Creatures.kwd` 23 (Dark Angels) and condition 11 names 25 slabs of
+room 13 (the Temple). Once the score reaches 50,000, condition 18 plays speech
+12, starts timer 0 and wins when the timer passes three seconds — but the
+timer condition is a *child* of condition 18, so a walker that retired its
+conditions after one repeat would never poll it. The old port did, and the map
+could never be won.
 
 Two walkers run the chains: `FUN_0050c000(tag, mode)` evaluates generic nodes
 with `FUN_0050c120` and performs actions with `FUN_0050c980`, while

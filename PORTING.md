@@ -1501,10 +1501,15 @@ live in the action point's own trigger walk, not the level's (see "the action
 point's own trigger walk" below).
 
 The repeats model the core implements was checked against the same code: a
-node with repeats 0 is created disabled, one fires `n` times, 255 is
-effectively forever; the walkers index the nodes by signed id in two 0x14-byte
-tables, skip entries whose state bit 0 is clear, and obey the repeats byte as a
-countdown.
+node with repeats 0 is created disabled; the walkers index the nodes by signed
+id in two 0x14-byte tables, skip entries whose state bit 0 is clear, and hand
+a condition's repeats byte to its child chain as the walk's mode. An action
+under mode 1 clears its own state bit after one run, while any other mode
+leaves it running for as long as the condition holds. The generic walker's
+condition decrement (`0x50c081`) is unreachable because the child walk it
+tests answers zero on every path (`0x50c107`), so conditions stay live for the
+whole level. That is what lets MPD6's three-second win timer sit under a
+`repeats = 1` score condition and still be polled.
 
 ## Recovered: the action point's own trigger walk
 
@@ -2262,8 +2267,12 @@ table.
   of realm one, a loaded `map_name` save reattaches that map's script, and a
   victory offers no next realm.
   The 19 Setup maps and `Secret5` stage one to three rival Keepers; the other
-  eleven (`Secret1`–`Secret4`, `Sec`, `mpd1`–`MPD6`) stage none, so they play
-  but have no traced win condition yet. Save format 43 writes the `map_name`
+  eleven (`Secret1`–`Secret4`, `Sec`, `mpd1`–`MPD6`) stage none. Their own
+  trigger trees end them: `Secret1`, `Secret3` and `Secret4` lose, `Secret2`
+  and `Sec` win after the transition, `mpd1`–`mpd5` set a 60-second limit, and
+  `MPD6` wins on its level score — two Dark Angels and 25 Temple slabs add
+  22,500 each, the score threshold of 50,000 plays speech 12, and a three-second
+  timer under that condition then sends `Win Game`. Save format 43 writes the `map_name`
   line those games reload from; older saves have none and stay campaign saves; the global and level variables set the
   mana ceiling and pay period; the trigger tree runs against the simulation
   and the shipped `Data/Text` tables supply its objectives and subtitles. The

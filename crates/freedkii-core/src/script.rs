@@ -5,9 +5,13 @@
 //! condition's `child` starts its own child list: actions run when the
 //! condition holds, and nested conditions must hold too before their children
 //! run, so a spine of children is one trigger whose conditions are all
-//! required. Child lists are walked with the same `next` links. A condition
-//! with `repeats == 255` may fire forever; any other node fires at most that
-//! many times.
+//! required. Child lists are walked with the same `next` links. A node with
+//! `repeats == 0` never runs. Otherwise the byte is the walk's *mode*: a
+//! condition's mode is handed to its children, and an action under mode 1 is
+//! cleared after it runs once, while any other mode leaves it running for as
+//! long as its condition holds. Conditions stay enabled, so a timer nested
+//! under a once-only trigger keeps being polled until it expires (the walk
+//! `FUN_0050c000` never reaches its condition decrement at 0x50c081).
 //!
 //! Condition targets and action ids are the original's byte codes; the names
 //! are the editor's own table (see `freedkii-level::triggers`). This module
@@ -736,7 +740,11 @@ impl World {
         if let Some(script) = &self.script {
             let roots = script.roots.clone();
             for root in roots {
-                self.walk_chain(root, None, None, None, &mut actions, &mut fired);
+                // The walker's mode starts as the root's repeats byte and is
+                // handed down to its children (`DKII.exe` 0x50c06b), as
+                // `walk_chain` explains.
+                let mode = script.get(root).map(|node| node.repeats).unwrap_or(1);
+                self.walk_chain(root, mode, None, None, None, &mut actions, &mut fired);
             }
             // Each action point runs its own chain with itself as the
             // subject: the point's tiles are what its conditions count, and
@@ -752,8 +760,13 @@ impl World {
                 })
                 .collect();
             for (id, trigger, rect) in points {
+                let mode = script
+                    .get(trigger)
+                    .map(|node| node.repeats)
+                    .unwrap_or(1);
                 self.walk_chain(
                     trigger,
+                    mode,
                     Some(rect),
                     Some(id),
                     None,
@@ -770,8 +783,15 @@ impl World {
                 .map(|creature| (creature.id, creature.trigger))
                 .collect();
             for (id, trigger) in own {
+                let mode = self
+                    .script
+                    .as_ref()
+                    .and_then(|script| script.get(trigger))
+                    .map(|node| node.repeats)
+                    .unwrap_or(1);
                 self.walk_chain(
                     trigger,
+                    mode,
                     None,
                     None,
                     Some(Subject::Creature(id)),
@@ -794,8 +814,15 @@ impl World {
                 })
                 .collect();
             for (id, trigger) in heroes {
+                let mode = self
+                    .script
+                    .as_ref()
+                    .and_then(|script| script.get(trigger))
+                    .map(|node| node.repeats)
+                    .unwrap_or(1);
                 self.walk_chain(
                     trigger,
+                    mode,
                     None,
                     None,
                     Some(Subject::Hero(id)),
@@ -822,6 +849,7 @@ impl World {
     fn walk_chain(
         &self,
         start: u16,
+        mode: u8,
         ap: Option<((i32, i32), (i32, i32))>,
         ap_id: Option<u8>,
         subject: Option<Subject>,
@@ -836,18 +864,42 @@ impl World {
         while id != 0 && guard < 4096 {
             guard += 1;
             let Some(node) = script.get(id) else { break };
+            // A node whose repeats byte is zero is loaded with its state bit
+            // clear and never runs (`DKII.exe` 0x4fd060).
+            if node.repeats == 0 {
+                id = node.next;
+                continue;
+            }
             if node.is_action() {
-                if self.script_may_fire(node) {
+                if self.script_action_ready(node, mode) {
                     actions.push((*node, subject, ap_id));
                     fired.push(node.id);
                 }
                 id = node.next;
                 continue;
             }
-            if self.script_may_fire(node) && self.script_holds_at(node, ap, subject) {
+            if self.script_holds_at(node, ap, subject) {
                 fired.push(node.id);
                 if node.child != 0 {
-                    self.script_children(node.child, 0, ap, ap_id, subject, actions, fired);
+                    // A condition's own repeats byte is the mode its child
+                    // chain runs under (pushed at 0x50c06b). Conditions stay
+                    // live: the decrement after a successful child walk at
+                    // 0x50c081 is never reached because the walk answers
+                    // zero, so a `repeats = 1` condition keeps gating its
+                    // children instead of disabling after one tick. MPD6's
+                    // win timer depends on exactly that: the timer sits
+                    // under the score condition and must be polled until it
+                    // expires.
+                    self.script_children(
+                        node.child,
+                        0,
+                        node.repeats,
+                        ap,
+                        ap_id,
+                        subject,
+                        actions,
+                        fired,
+                    );
                 }
             }
             id = node.next;
@@ -862,6 +914,7 @@ impl World {
         &self,
         start: u16,
         depth: usize,
+        mode: u8,
         ap: Option<((i32, i32), (i32, i32))>,
         ap_id: Option<u8>,
         subject: Option<Subject>,
@@ -881,17 +934,22 @@ impl World {
             let Some(node) = script.get(id) else {
                 break;
             };
+            if node.repeats == 0 {
+                id = node.next;
+                continue;
+            }
             if node.is_action() {
-                actions.push((*node, subject, ap_id));
-            } else if node.is_condition()
-                && self.script_may_fire(node)
-                && self.script_holds_at(node, ap, subject)
-            {
+                if self.script_action_ready(node, mode) {
+                    actions.push((*node, subject, ap_id));
+                    fired.push(node.id);
+                }
+            } else if node.is_condition() && self.script_holds_at(node, ap, subject) {
                 fired.push(node.id);
                 if node.child != 0 {
                     self.script_children(
                         node.child,
                         depth + 1,
+                        node.repeats,
                         ap,
                         ap_id,
                         subject,
@@ -904,11 +962,15 @@ impl World {
         }
     }
 
-    fn script_may_fire(&self, node: &ScriptNode) -> bool {
-        if node.repeats == 255 {
-            return true;
-        }
-        self.script_state.fired.get(&node.id).copied().unwrap_or(0) < node.repeats as u32
+    /// Whether an action runs on this walk.
+    ///
+    /// The walker hands the chain's mode down to each action: with mode 1 the
+    /// action's state bit is cleared the first time it runs (`DKII.exe`
+    /// 0x50c0dd), while any other mode leaves it enabled, so an action under
+    /// a `repeats = 255` condition keeps running while that condition holds.
+    /// The action's own repeats byte is a mode for its children, not a count.
+    fn script_action_ready(&self, node: &ScriptNode, mode: u8) -> bool {
+        mode != 1 || self.script_state.fired.get(&node.id).copied().unwrap_or(0) == 0
     }
 
     /// Count the player's creatures inside an action point.
@@ -1298,7 +1360,7 @@ impl World {
             // room tiles: with a `Rooms.kwd` record in `params[1]` it sums
             // `room+0xa4` over the rooms of that kind through
             // `FUN_004bcf50(kind)`, and with a zero it sums every room in the
-            // list. The first tutorial level uses both — `Lair < 15`,
+            // list. The first tutorial level uses both — `Lair >= 15`,
             // `Hatchery >= 9`, and a zero kind at `<= 10` — so the kind byte
             // filters, and the count is the player's own rooms.
             24 => {
@@ -3566,6 +3628,79 @@ mod tests {
         assert_eq!(open.script_objective(), Some("The portal is open."));
         assert_eq!(open.script_state.fired.get(&1), Some(&1));
         assert_eq!(open.script_state.fired.get(&2), Some(&1));
+    }
+
+    #[test]
+    fn a_timer_under_a_once_only_condition_is_still_polled() {
+        // MPD6's win: score >= 50,000 starts a 3-second timer whose condition
+        // sits under the score condition. The once-only parent must keep its
+        // child chain live or the timer never runs.
+        let mut world = world();
+        let mut script = Script::new();
+        // Flag 1 == 1, repeats 1: set flag 2, start timer 0, then timer >= 3
+        // wins. The whole spine is one child chain.
+        let mut first = node(1, CONDITION, 1, 2, [3, 1, 1, 0, 1, 0, 0, 0]);
+        first.next = 0;
+        script.add(first);
+        let mut flag = node(2, ACTION, 7, 3, [2, 0x0a, 0, 0, 1, 0, 0, 0]);
+        flag.next = 3;
+        script.add(flag);
+        let mut init = node(3, ACTION, 8, 4, [0, 0, 0, 0, 0, 0, 0, 0]);
+        init.next = 4;
+        script.add(init);
+        let mut timer = node(4, CONDITION, 2, 5, [5, 0, 1, 0, 3, 0, 0, 0]);
+        timer.next = 0;
+        script.add(timer);
+        let mut win = node(5, ACTION, 10, 0, [0; 8]);
+        win.next = 0;
+        script.add(win);
+        script.finish();
+        world.tick = TICKS_PER_SECOND as u64;
+        world.install_script(script);
+        world.script_state.flags[1] = 1;
+        world.step();
+        assert_eq!(world.script_state.flag(2), 1, "the child action ran once");
+        assert_eq!(world.script_state.timer(0), 1, "the timer started");
+        assert_eq!(world.outcome, None, "one second is not three");
+        for _ in 0..3 * TICKS_PER_SECOND {
+            world.step();
+        }
+        assert_eq!(
+            world.outcome,
+            Some(Outcome::Victory),
+            "the timer under the once-only condition expired"
+        );
+    }
+
+    #[test]
+    fn a_child_action_repeats_while_its_condition_says_forever() {
+        // Mode 255 leaves the action enabled, so it runs on every tick the
+        // condition holds; the action's own repeats byte is not a count.
+        let mut world = world();
+        let mut script = Script::new();
+        let mut condition = node(1, CONDITION, 34, 2, [5, 0, 0, 0, 0, 0, 0, 0]);
+        condition.repeats = 255;
+        script.add(condition);
+        script.add(node(2, ACTION, 7, 0, [3, 0x12, 0, 0, 1, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+        world.step();
+        world.step();
+        assert_eq!(world.script_state.flag(3), 2);
+    }
+
+    #[test]
+    fn a_zero_repeat_condition_never_runs_its_children() {
+        let mut world = world();
+        let mut script = Script::new();
+        let mut condition = node(1, CONDITION, 34, 2, [5, 0, 0, 0, 0, 0, 0, 0]);
+        condition.repeats = 0;
+        script.add(condition);
+        script.add(node(2, ACTION, 7, 0, [3, 0x0a, 0, 0, 9, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+        world.step();
+        assert_eq!(world.script_state.flag(3), 0);
     }
 
     fn installed(world: &World, id: u16) -> ScriptNode {

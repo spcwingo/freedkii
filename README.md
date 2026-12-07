@@ -411,9 +411,12 @@ The nineteen Setup maps (*Alcatraz*, *Bottleneck*, *Caverns*, *Clover*,
 *Platform*, *Siege*, *Small*, *Spiral*, *Swiss Cheese*, *The Deep End*,
 *The Pass*, *U Turn*, *Warrens*) stage one to three rival Keepers each, as
 does *Secret5*. The other eleven — *Secret1*–*Secret4*, *Sec* and
-*mpd1*–*MPD6* — stage none, so they play but cannot be won yet: whatever ends
-them is in their own trigger trees and has not been traced, and the objective
-line says so rather than inventing a goal.
+*mpd1*–*MPD6* — stage none; their own trigger trees end them. *Secret1*,
+*Secret3* and *Secret4* lose, *Secret2* and *Sec* win after the transition,
+*mpd1*–*mpd5* set a 60-second limit, and *MPD6* is won on score: two Dark
+Angels and 25 Temple slabs add 22,500 each, and at 50,000 the script speaks,
+starts a three-second timer and sends Win Game. The mpd maps' original
+multiplayer rules are still not modelled.
 
 The original's Setup screen (map picker, player slots and rules) is still
 open; `--map` starts a map directly, in either front end: `freedkii play
@@ -487,7 +490,7 @@ approximate.
 | Install inspection CLI, extraction | working |
 | Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells (aimed spells act on the clicked tile), portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 165 core tests |
 | Save/load | working, round-trip tested, carries any map size and names the single map it belongs to |
-| Skirmish and secret maps | **working** — `freedkii maps` lists all 55 maps and `play --map NAME` / `gui --map NAME` starts any of them on its own `.kld` with its authored army and trigger tree (the window's RESTART rebuilds the same map); the 19 Setup maps and Secret5 stage rival Keepers, so razing their hearts wins; the 11 maps with no rival Keeper (Secret1–4, Sec, mpd1–6) run only their own trigger trees: Secret1, Secret3 and Secret4 end on their scripts' Lose Game, Secret2 and Sec win shortly after the front end's transition, and mpd1–mpd5 set a 60-second limit that defeats the player when it expires — the original multiplayer rules for those demo maps are not modelled, and MPD6's own win has not been reached |
+| Skirmish and secret maps | **working** — `freedkii maps` lists all 55 maps and `play --map NAME` / `gui --map NAME` starts any of them on its own `.kld` with its authored army and trigger tree (the window's RESTART rebuilds the same map); the 19 Setup maps and Secret5 stage rival Keepers, so razing their hearts wins; the 11 maps with no rival Keeper (Secret1–4, Sec, mpd1–6) run only their own trigger trees: Secret1, Secret3 and Secret4 end on their scripts' Lose Game, Secret2 and Sec win shortly after the front end's transition, mpd1–mpd5 set a 60-second limit that defeats the player when it expires, and MPD6 wins on its script's own score threshold — two Dark Angels and 25 Temple slabs pay 22,500 each, a 50,000 score plays its speech and a three-second timer then sends Win Game. The original multiplayer rules for those demo maps are not modelled |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |
 | Water, lava and bridges | **working** — water and lava are impassable tiles (7,616 and 4,309 in the campaign) and the 255 authored bridge tiles carry the paths; wooden bridges (200 a tile, water) and stone bridges (500 a tile, water or lava) can be built, and selling restores the hazard |
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |
