@@ -2234,15 +2234,24 @@ table.
   game's own `FONT_FRONTEND*.bf4` typefaces, decoded in
   `crates/freedkii-gui/src/font.rs` (4-bit coverage, with the format's RLE4 and
   one-bit rows); the in-game HUD still uses the built-in bitmap font. The `PSFB`
-  palette, the skirmish/setup screens and the original's 3D menu scenes are
-  still open. A FreeDKII save/load window stands in for the original's: the
+  palette, the Setup screen itself and the original's 3D menu scenes are
+  still open; the maps that screen offers are playable without it (see M2). A FreeDKII save/load window stands in for the original's: the
   command bar's SAVE and LOAD buttons and the front end's LOAD GAME entry open
   six numbered slots, each labelled with the realm and tick it holds; the
   window pauses the realm until it closes, and a load from the front end
   enters the saved realm.
 - **M2 (partly done)** — the `*.kld` terrain, `Things` and `Players` layers are
   decoded and the twenty campaign levels are playable with their authored
-  creatures, heroes, gold and mana; the global and level variables set the
+  creatures, heroes, gold and mana; every shipped map is startable as well,
+  not just the campaign's: `freedkii maps` lists all 55 (`freedkii-level`'s
+  `map_names`), and `freedkii play --map NAME` reads one with
+  `load_named`/`to_map_world` and runs it as its own game (`World::as_skirmish`)
+  — the campaign's wave clock, Portal Gem goal and descent are off, the map's
+  own trigger tree runs, and the win is razing every rival Keeper's heart.
+  The 19 Setup maps and `Secret5` stage one to three rival Keepers; the other
+  eleven (`Secret1`–`Secret4`, `Sec`, `mpd1`–`MPD6`) stage none, so they play
+  but have no traced win condition yet. Save format 43 writes the `map_name`
+  line those games reload from; older saves have none and stay campaign saves; the global and level variables set the
   mana ceiling and pay period; the trigger tree runs against the simulation
   and the shipped `Data/Text` tables supply its objectives and subtitles. The
   variables' free-imp rule tops a dungeon up to its authored minimum, which

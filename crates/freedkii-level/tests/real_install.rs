@@ -1599,3 +1599,77 @@ fn every_placed_tree_starts_at_a_condition() {
 }
 
 
+
+/// Every map the install ships can be started as its own game, and the Setup
+/// screen's skirmish maps all stage at least one rival Keeper to fight.
+#[test]
+fn every_shipped_map_starts_as_its_own_game() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let names = freedkii_level::map_names(&dir);
+    assert!(names.len() >= 50, "only {} maps listed", names.len());
+    assert!(
+        names.iter().any(|name| name == "Alcatraz"),
+        "the Setup screen's maps are listed by name"
+    );
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("FrontEnd3DLevel")),
+        "the front end's own scene is not a playable map"
+    );
+
+    // The maps the original's Setup screen offers, in its own order.
+    let skirmish = [
+        "Alcatraz",
+        "Bottleneck",
+        "Caverns",
+        "Clover",
+        "Gonzalez",
+        "HeroCove",
+        "Hopping",
+        "Islands",
+        "King Of The Hill",
+        "Onslaught",
+        "Platform",
+        "Siege",
+        "Small",
+        "Spiral",
+        "Swiss Cheese",
+        "The Deep End",
+        "The Pass",
+        "U Turn",
+        "Warrens",
+    ];
+    for name in skirmish {
+        let loaded = freedkii_level::load_named(&dir, name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let world = loaded
+            .to_map_world(name.len() as u64, Difficulty::Normal)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(world.is_skirmish(), "{name}: not a map game");
+        assert!(!world.campaign, "{name}: still a campaign level");
+        assert_eq!(world.level_name(), name, "{name}: wrong name");
+        assert_eq!(world.waves_total, 0, "{name}: campaign wave clock is on");
+        assert!(
+            !world.rivals.is_empty(),
+            "{name}: a skirmish map stages a rival Keeper"
+        );
+        assert!(
+            world.objective().contains("rival"),
+            "{name}: objective is {}",
+            world.objective()
+        );
+    }
+
+    // Every other map loads and starts too, named after its own file.
+    for name in &names {
+        let loaded = freedkii_level::load_named(&dir, name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(&loaded.name(), name);
+        let world = loaded
+            .to_map_world(1, Difficulty::Easy)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(world.is_skirmish());
+    }
+}

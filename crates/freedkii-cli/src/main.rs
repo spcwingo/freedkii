@@ -28,9 +28,10 @@ const ARCHIVES: [&str; 5] = [
 
 const USAGE: &str = "\
 usage:
-  freedkii play [--seed N] [--level N] [--difficulty easy|normal|hard]
-                [--script FILE] [--plain] [--tiles] [--sound] [--maps DIR]
-                                            play the campaign (interactive or scripted)
+  freedkii play [--seed N] [--level N] [--map NAME]
+                [--difficulty easy|normal|hard] [--script FILE] [--plain]
+                [--tiles] [--sound] [--maps DIR]
+                                            play the campaign or one map (interactive or scripted)
   freedkii gui [--seed N] [--level N] [--difficulty D] [--mute] [--no-movies]
                [--shot FILE] [--maps DIR]    open the native window (no --level: main menu)
   freedkii render <out.png> [--seed N] [--level N] [--difficulty D] [--maps DIR]
@@ -39,6 +40,10 @@ usage:
   --maps DIR is the install's Data/editor/maps directory. It is found
   automatically when the game data sits beside the binary or above it;
   with it, levels are the original .kld maps instead of generated ones.
+  --map NAME plays one shipped map instead of a campaign realm: the Setup
+  screen's skirmish maps (Alcatraz, King Of The Hill, ...) and the secret
+  levels. `freedkii maps` lists them.
+  freedkii maps [--maps DIR]                list every shipped map by name
   freedkii hiscores [--maps DIR]            list the install's high-score table
   freedkii sound <out-dir>                  write every sound cue as a WAV
   freedkii inspect <data-dir>               summarise every DWFB archive
@@ -109,6 +114,7 @@ fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("play") => play(&args[1..]),
         Some("gui") => gui(&args[1..]),
+        Some("maps") => maps_command(&args[1..]),
         Some("render") => render_command(&args[1..]),
         Some("hiscores") => hiscores_command(&args[1..]),
         Some("sound") => sound_command(args.get(1).ok_or("sound needs an output directory")?),
@@ -221,9 +227,76 @@ fn world_for(
     }
 }
 
+/// Build a single-map game from a named shipped map.
+///
+/// Unlike [`world_for`], a missing or unreadable map is always an error:
+/// the player named it.
+fn world_for_map(
+    seed: u64,
+    difficulty: Difficulty,
+    name: &str,
+    maps: Option<&Path>,
+) -> Result<World, String> {
+    let dir = maps
+        .map(Path::to_path_buf)
+        .or_else(freedkii_level::autodetect)
+        .ok_or("no install found; pass --maps DIR")?;
+    let loaded = freedkii_level::load_named(&dir, name)?;
+    let world = loaded.to_map_world(seed, difficulty)?;
+    println!(
+        "Using the original map {} ({}).",
+        loaded.path.display(),
+        loaded.map.summary()
+    );
+    Ok(world)
+}
+
+/// `freedkii maps`: list every map the install ships.
+fn maps_command(args: &[String]) -> Result<(), String> {
+    let mut maps: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--maps" => {
+                maps = Some(PathBuf::from(args.get(i + 1).ok_or("--maps needs a path")?));
+                i += 2;
+            }
+            other => return Err(format!("unknown maps argument {other}")),
+        }
+    }
+    let dir = maps
+        .or_else(freedkii_level::autodetect)
+        .ok_or("no install found; pass --maps DIR")?;
+    let names = freedkii_level::map_names(&dir);
+    if names.is_empty() {
+        return Err(format!("{} holds no maps", dir.display()));
+    }
+    for name in names {
+        if name.to_ascii_lowercase().starts_with("level") {
+            println!("{name} (campaign)");
+            continue;
+        }
+        // Skirmish maps are won by razing the rival Keeper hearts the map
+        // stages; a map that stages none has no such win.
+        match freedkii_level::load_named(&dir, &name) {
+            Ok(loaded) => {
+                let rivals = loaded.scenario().rivals.len();
+                match rivals {
+                    0 => println!("{name} (map, no rival Keeper)"),
+                    1 => println!("{name} (map, 1 rival Keeper)"),
+                    n => println!("{name} (map, {n} rival Keepers)"),
+                }
+            }
+            Err(error) => println!("{name} (map, unreadable: {error})"),
+        }
+    }
+    Ok(())
+}
+
 fn play(args: &[String]) -> Result<(), String> {
     let mut seed: u64 = 1;
     let mut level: u32 = 0;
+    let mut map: Option<String> = None;
     let mut difficulty = Difficulty::Normal;
     let mut script: Option<PathBuf> = None;
     let mut maps: Option<PathBuf> = None;
@@ -242,6 +315,10 @@ fn play(args: &[String]) -> Result<(), String> {
             }
             "--level" => {
                 level = parse_level(args.get(i + 1).ok_or("--level needs a value")?)?;
+                i += 2;
+            }
+            "--map" => {
+                map = Some(args.get(i + 1).ok_or("--map needs a name")?.clone());
                 i += 2;
             }
             "--difficulty" => {
@@ -275,7 +352,10 @@ fn play(args: &[String]) -> Result<(), String> {
         }
     }
 
-    let mut world = world_for(seed, level, difficulty, maps.as_deref())?;
+    let mut world = match &map {
+        Some(name) => world_for_map(seed, difficulty, name, maps.as_deref())?,
+        None => world_for(seed, level, difficulty, maps.as_deref())?,
+    };
     match script {
         Some(path) => run_script(&mut world, &path, options, maps.as_deref()),
         None => run_interactive(&mut world, options, maps.as_deref()),
@@ -627,10 +707,15 @@ fn execute(
             let text = fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
             let mut loaded = World::load_text(&text)?;
             // The save carries the script's flags and timers, not its nodes.
-            if let Some(script) = maps
-                .and_then(|dir| freedkii_level::load(dir, loaded.level).ok())
-                .and_then(|level| level.script())
-            {
+            // A single-map save names its map; a campaign save names its
+            // level, which the parts rule turns back into a map file.
+            let level = loaded.level;
+            let map = loaded.map_name.clone();
+            let source = maps.map(|dir| match &map {
+                Some(name) => freedkii_level::load_named(dir, name),
+                None => freedkii_level::load(dir, level),
+            });
+            if let Some(script) = source.and_then(Result::ok).and_then(|level| level.script()) {
                 loaded.reattach_script(script);
             }
             *world = loaded;
@@ -638,6 +723,9 @@ fn execute(
             Ok(Action::Handled)
         }
         "next" => {
+            if world.is_skirmish() {
+                return Err("this map has no next realm".to_string());
+            }
             if world.campaign_complete {
                 println!("The campaign is complete. Nothing left to conquer.");
                 return Ok(Action::Handled);
@@ -666,11 +754,15 @@ fn execute(
         }
         "restart" => {
             let (seed, level, difficulty) = (world.seed, world.level, world.difficulty);
-            *world = maps
-                .and_then(|dir| freedkii_level::load(dir, level).ok())
-                .and_then(|loaded| loaded.to_world(level, seed, difficulty).ok())
-                .unwrap_or_else(|| World::start_with(seed, level, difficulty));
-            println!("Level {} restarted.", world.level + 1);
+            let map = world.map_name.clone();
+            *world = match map {
+                Some(name) => world_for_map(seed, difficulty, &name, maps)?,
+                None => maps
+                    .and_then(|dir| freedkii_level::load(dir, level).ok())
+                    .and_then(|loaded| loaded.to_world(level, seed, difficulty).ok())
+                    .unwrap_or_else(|| World::start_with(seed, level, difficulty)),
+            };
+            println!("{} restarted.", world.level_name());
             Ok(Action::Handled)
         }
         other => Err(format!("unknown command '{other}'; type 'help'")),
@@ -819,9 +911,8 @@ fn creature_colour(kind: CreatureKind) -> &'static str {
 fn render(world: &World, plain: bool) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "FreeDKII - Level {}: {}  [{}]  score {}\n",
-        world.level + 1,
-        world.level_name(),
+        "FreeDKII - {}  [{}]  score {}\n",
+        world.title(),
         world.difficulty.name(),
         world.score
     ));
@@ -905,9 +996,8 @@ fn render(world: &World, plain: bool) -> String {
 fn render_tiles(world: &World) -> String {
     let mut out = String::new();
     out.push_str(&format!(
-        "FreeDKII - Level {}: {}  [{}]  score {}\n",
-        world.level + 1,
-        world.level_name(),
+        "FreeDKII - {}  [{}]  score {}\n",
+        world.title(),
         world.difficulty.name(),
         world.score
     ));

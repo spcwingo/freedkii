@@ -3063,6 +3063,11 @@ pub struct World {
     /// The retail map's own code — `20`, `11c`, `6a` — once the level was read
     /// from `Data/editor/maps`, for the install's high-score table.
     pub level_code: Option<String>,
+    /// The shipped map's name when this game is a single map rather than a
+    /// campaign level: the Setup screen's skirmish maps and the secret
+    /// levels, which are not part of the twenty-realm campaign. `None` in
+    /// the campaign.
+    pub map_name: Option<String>,
     /// Which part of a split campaign level this map is: 0 for the first and
     /// unsuffixed map, 1 for `b`, 2 for `c`. The original's realm 6 is two
     /// maps, 11 is three and 15 is two; every part is a mission of its own.
@@ -3529,6 +3534,7 @@ impl World {
         let mut world = World {
             level,
             level_code: None,
+            map_name: None,
             map_part: 0,
             campaign: true,
             difficulty,
@@ -3777,9 +3783,50 @@ impl World {
         world
     }
 
+    /// Make this a single-map game: a skirmish map or a secret level.
+    ///
+    /// Those maps run their own trigger tree, so the campaign's wave clock
+    /// is stopped and its Portal Gem objective and "next realm" do not
+    /// apply; the skirmish win is every rival Keeper's heart razed. The
+    /// constructor has already greeted the player as a campaign level, so
+    /// that first log line is replaced with the map's own name.
+    pub fn as_skirmish(mut self, name: impl Into<String>) -> World {
+        let name = name.into();
+        self.campaign = false;
+        self.waves_spawned = 0;
+        self.waves_total = 0;
+        if self
+            .log
+            .first()
+            .is_some_and(|line| line.starts_with("Level "))
+        {
+            self.log[0] = format!("Map {name}. Your dungeon awaits.");
+        }
+        self.map_name = Some(name);
+        self
+    }
+
+    /// Whether this game is one shipped map rather than a campaign level.
+    pub fn is_skirmish(&self) -> bool {
+        self.map_name.is_some()
+    }
+
+    /// The banner line: `Level 6: Besieged — Sweetwater` in the campaign,
+    /// `Map Alcatraz` for a single map.
+    pub fn title(&self) -> String {
+        if self.is_skirmish() {
+            format!("Map {}", self.level_name())
+        } else {
+            format!("Level {}: {}", self.level + 1, self.level_name())
+        }
+    }
+
     /// The next campaign level, if this one was won. Surviving creatures
     /// follow you down, keeping their experience and wounds.
     pub fn next_level(&self) -> Result<World, String> {
+        if self.is_skirmish() {
+            return Err("this map has no next realm".to_string());
+        }
         if self.outcome != Some(Outcome::Victory) {
             return Err("you must win this level first".to_string());
         }
@@ -3862,13 +3909,17 @@ impl World {
         }
     }
 
-    /// Level name.
-    pub fn level_name(&self) -> &'static str {
-        LEVEL_NAMES[self.level.min(CAMPAIGN_LEVELS - 1) as usize]
+    /// Level name: the map's own for a skirmish map, the realm title in the
+    /// campaign.
+    pub fn level_name(&self) -> &str {
+        match &self.map_name {
+            Some(name) => name,
+            None => LEVEL_NAMES[self.level.min(CAMPAIGN_LEVELS - 1) as usize],
+        }
     }
 
     /// Realm portion of the level name, without the mission title.
-    pub fn realm_name(&self) -> &'static str {
+    pub fn realm_name(&self) -> &str {
         self.level_name()
             .split_once(" — ")
             .map(|(_, realm)| realm)
@@ -3888,6 +3939,26 @@ impl World {
 
     /// One-line level objective for the HUD and terminal.
     pub fn objective(&self) -> String {
+        if !self.campaign {
+            if self.outcome.is_none() {
+                if let Some(text) = self.script_objective() {
+                    return text.to_string();
+                }
+            }
+            return match self.outcome {
+                Some(Outcome::Victory) => {
+                    "Every rival Keeper's heart is rubble. This map is yours.".to_string()
+                }
+                Some(Outcome::Defeat) => "Your dungeon heart is destroyed.".to_string(),
+                None if self.rivals.is_empty() => {
+                    // A secret level with no rival Keeper has no skirmish
+                    // win; its own trigger tree ends it, if anything does.
+                    "The map's own script sets its end; it names no rival Keeper."
+                        .to_string()
+                }
+                None => "Raze every rival Keeper's dungeon heart.".to_string(),
+            };
+        }
         if self.outcome.is_none() {
             if let Some(text) = self.script_objective() {
                 return text.to_string();
@@ -7008,8 +7079,9 @@ impl World {
             self.score = self.score.saturating_add(1000 * (self.level + 1));
             self.event(GameEvent::Victory);
             self.log("Every rival Keeper's heart is rubble. The realm is yours.");
-        } else if self.boss_slain
-            || (self.waves_spawned >= self.waves_total && self.heroes.is_empty())
+        } else if self.campaign
+            && (self.boss_slain
+                || (self.waves_spawned >= self.waves_total && self.heroes.is_empty()))
         {
             self.outcome = Some(Outcome::Victory);
             self.score = self.score.saturating_add(1000 * (self.level + 1));
@@ -7027,13 +7099,28 @@ impl World {
 
     /// Short status line.
     pub fn status(&self) -> String {
+        let realm = if self.campaign {
+            format!("level {}/{}", self.level + 1, CAMPAIGN_LEVELS)
+        } else {
+            self.level_name().to_string()
+        };
+        let gems = if self.campaign {
+            format!("  gems {}/{}", self.portal_gems(), CAMPAIGN_LEVELS)
+        } else {
+            String::new()
+        };
+        let waves = if self.campaign {
+            format!(
+                "  wave {}/{}",
+                self.waves_spawned.min(self.waves_total),
+                self.waves_total
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "tick {:>5}  level {}/{}  gems {}/{}  gold {:>5}  mana {:>4}  research {:>3}  workshop {:>3}  heart {:>4}/{}  creatures {}  heroes {}  wave {}/{}",
+            "tick {:>5}  {realm}{gems}  gold {:>5}  mana {:>4}  research {:>3}  workshop {:>3}  heart {:>4}/{}  creatures {}  heroes {}{waves}",
             self.tick,
-            self.level + 1,
-            CAMPAIGN_LEVELS,
-            self.portal_gems(),
-            CAMPAIGN_LEVELS,
             self.gold,
             self.mana,
             self.research,
@@ -7041,9 +7128,7 @@ impl World {
             self.heart_hp,
             self.heart_max,
             self.creatures.len(),
-            self.heroes.len(),
-            self.waves_spawned.min(self.waves_total),
-            self.waves_total
+            self.heroes.len()
         )
     }
 
@@ -7199,7 +7284,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 42\n");
+        out.push_str("freedkii-save 43\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -7207,6 +7292,9 @@ impl World {
             out.push_str(&format!("level_code {code}\n"));
         }
         out.push_str(&format!("campaign {}\n", self.campaign as u8));
+        if let Some(name) = &self.map_name {
+            out.push_str(&format!("map_name {name}\n"));
+        }
         out.push_str(&format!("difficulty {}\n", self.difficulty.token()));
         out.push_str(&format!("score {}\n", self.score));
         out.push_str(&format!("seed {}\n", self.seed));
@@ -7605,6 +7693,7 @@ impl World {
                 | "freedkii-save 40"
                 | "freedkii-save 41"
                 | "freedkii-save 42"
+                | "freedkii-save 43"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -7621,6 +7710,7 @@ impl World {
         let mut level = 0u32;
         let mut map_part = 0u8;
         let mut level_code: Option<String> = None;
+        let mut map_name: Option<String> = None;
         let mut campaign = true;
         let mut difficulty = Difficulty::Normal;
         let mut score = 0u32;
@@ -7748,6 +7838,7 @@ impl World {
                 "level" => level = take_num(&mut parts, key)?,
                 "map_part" => map_part = take_num(&mut parts, key)? as u8,
                 "level_code" => level_code = parts.next().map(str::to_string),
+                "map_name" => map_name = parts.next().map(str::to_string),
                 "campaign" => campaign = take_num(&mut parts, key)? != 0,
                 "difficulty" => {
                     let value = parts.next().ok_or("difficulty: missing value")?;
@@ -8471,6 +8562,7 @@ impl World {
         let mut world = World {
             level,
             level_code,
+            map_name,
             map_part,
             campaign,
             difficulty,
@@ -9751,7 +9843,7 @@ mod tests {
                 legacy.push('\n');
             }
         }
-        let legacy = legacy.replacen("freedkii-save 42", "freedkii-save 28", 1);
+        let legacy = legacy.replacen("freedkii-save 43", "freedkii-save 28", 1);
         let loaded = World::load_text(&legacy).unwrap();
         assert_eq!(loaded.curves.health_percent(2), 125);
         assert_eq!(loaded.curves.research_percent(10), 100, "old saves default");
@@ -10629,6 +10721,32 @@ mod tests {
     }
 
     #[test]
+    fn a_single_map_game_has_its_own_objective_and_no_descent() {
+        let mut world = World::start_with(7, 0, Difficulty::Normal).as_skirmish("Alcatraz");
+        assert!(world.is_skirmish());
+        assert!(!world.campaign);
+        assert_eq!(world.level_name(), "Alcatraz");
+        assert_eq!(world.title(), "Map Alcatraz");
+        assert!(!world.objective().contains("Portal Gem"));
+        assert!(world.next_level().is_err());
+
+        // The campaign wins when its wave clock runs out or its gem is
+        // claimed. A map's clock is stopped and its gem is not a goal, so
+        // neither rule can end a map game.
+        for _ in 0..40 {
+            world.step();
+        }
+        assert_eq!(world.outcome, None);
+
+        let text = world.save_text();
+        assert!(text.contains("map_name Alcatraz"));
+        let loaded = World::load_text(&text).expect("reload");
+        assert_eq!(loaded.map_name.as_deref(), Some("Alcatraz"));
+        assert!(!loaded.campaign);
+        assert_eq!(loaded.level_name(), "Alcatraz");
+    }
+
+    #[test]
     fn a_heal_needs_a_wounded_creature() {
         let mut world = open_world();
         world.mana = 100_000;
@@ -10785,7 +10903,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 42", "freedkii-save 17", 1);
+            .replacen("freedkii-save 43", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();

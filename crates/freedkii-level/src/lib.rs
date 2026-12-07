@@ -730,6 +730,32 @@ impl LoadedLevel {
         Some(freedkii_core::hiscores::level_code(stem))
     }
 
+    /// The map's own file stem without the trailing `Map`: `level6b`,
+    /// `Alcatraz`.
+    pub fn name(&self) -> String {
+        let stem = self
+            .path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or_default();
+        if stem.len() > 3 && stem[stem.len() - 3..].eq_ignore_ascii_case("map") {
+            stem[..stem.len() - 3].to_string()
+        } else {
+            stem.to_string()
+        }
+    }
+
+    /// Build a single-map game from this map — one of the Setup screen's
+    /// skirmish maps or a secret level — instead of a campaign realm.
+    ///
+    /// The map is read exactly as the campaign reads it; the only difference
+    /// is the goal: the map's own trigger tree and rival Keepers run it, and
+    /// the campaign's wave clock, Portal Gem objective and descent do not.
+    pub fn to_map_world(&self, seed: u64, difficulty: Difficulty) -> Result<World, String> {
+        self.to_world(0, seed, difficulty)
+            .map(|world| world.as_skirmish(self.name()))
+    }
+
     /// The starting state the level author wrote down.
     ///
     /// The human Keeper in the campaign is the player named `Player` (id 3).
@@ -1278,6 +1304,73 @@ pub fn parts(dir: &Path, level: u32) -> Vec<PathBuf> {
 /// no map for it.
 pub fn part_count(dir: &Path, level: u32) -> u8 {
     parts(dir, level).len().min(u8::MAX as usize) as u8
+}
+
+/// Every map in an install's `Data/editor/maps`, sorted by name.
+///
+/// That is the campaign's twenty realms (some split over two or three maps),
+/// the five secret levels and the Setup screen's skirmish maps: every
+/// `<name>Map.kld` with its sibling layers. `FrontEnd3DLevel` is the front
+/// end's own scene rather than a playable map, so it is left out.
+pub fn map_names(dir: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("kld"))
+        {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if stem.len() <= 3 || !stem[stem.len() - 3..].eq_ignore_ascii_case("map") {
+            continue;
+        }
+        let name = &stem[..stem.len() - 3];
+        if name.eq_ignore_ascii_case("FrontEnd3DLevel") {
+            continue;
+        }
+        if !names.iter().any(|known| known.eq_ignore_ascii_case(name)) {
+            names.push(name.to_string());
+        }
+    }
+    names.sort_by_key(|name| name.to_ascii_lowercase());
+    names
+}
+
+/// Read one shipped map by name, case-insensitively — `level6b`, `Alcatraz`,
+/// `King Of The Hill`.
+pub fn load_named(dir: &Path, name: &str) -> Result<LoadedLevel, String> {
+    let want = name.trim();
+    let want_stem = if want.len() > 3 && want[want.len() - 3..].eq_ignore_ascii_case("map") {
+        want.to_string()
+    } else {
+        format!("{want}Map")
+    };
+    let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("kld"))
+        {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if stem.eq_ignore_ascii_case(&want_stem) {
+            return read_level(path, 0);
+        }
+    }
+    Err(format!("no map named '{name}' in {}", dir.display()))
 }
 
 /// Read one campaign level from `Data/editor/maps`.

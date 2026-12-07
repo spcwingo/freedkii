@@ -139,6 +139,8 @@ freedkii play --tiles          # truecolour ANSI tile view
 freedkii play --sound          # play synthesised cues for game events
 freedkii play --script FILE
 freedkii play --plain
+freedkii play --map "King Of The Hill"   # one shipped map, not a realm
+freedkii maps                             # every map the install ships
 ```
 
 Difficulty changes the heroes' hit points and damage (+25% on hard, −20% on
@@ -377,6 +379,39 @@ subtitle above the command bar for its length. Timed waves from the
 script and FreeDKII's fallback waves can both run; the fallback remains for
 levels whose scripts do not script every wave.
 
+### Skirmish and secret maps
+
+`freedkii maps` lists every map the install ships: the campaign's own realm
+files, marked `(campaign)`, and the maps the original's Setup screen offers
+plus the secret levels, each labelled with the rival Keepers it stages.
+
+```sh
+freedkii maps
+freedkii play --map "King Of The Hill"
+freedkii play --map Secret3 --difficulty hard
+```
+
+A map is read exactly as the campaign reads it — the same terrain, `Things`,
+`Players`, `Triggers` and `Variables` layers, the same authored army and gold.
+Only the game around it differs: the campaign's wave clock, Portal Gem
+objective and descent do not apply. The map's own trigger tree sends whatever
+it sends, and the win is the skirmish one — raze every rival Keeper's dungeon
+heart. `next` refuses, `restart` reloads the same map, and a save records the
+map's name so a load reattaches its script.
+
+The nineteen Setup maps (*Alcatraz*, *Bottleneck*, *Caverns*, *Clover*,
+*Gonzalez*, *HeroCove*, *Hopping*, *Islands*, *King Of The Hill*, *Onslaught*,
+*Platform*, *Siege*, *Small*, *Spiral*, *Swiss Cheese*, *The Deep End*,
+*The Pass*, *U Turn*, *Warrens*) stage one to three rival Keepers each, as
+does *Secret5*. The other eleven — *Secret1*–*Secret4*, *Sec* and
+*mpd1*–*MPD6* — stage none, so they play but cannot be won yet: whatever ends
+them is in their own trigger trees and has not been traced, and the objective
+line says so rather than inventing a goal.
+
+The original's Setup screen (map picker, player slots and rules) is still
+open; `--map` starts a map directly. The native GUI is campaign-only for now,
+so maps are played through the terminal front end.
+
 ### Scripted play
 
 The same commands run non-interactively, which makes a whole game reproducible:
@@ -442,7 +477,8 @@ approximate.
 | `.kmf` decompression and chunk parsing | working, verified against all 1,950 retail meshes |
 | Install inspection CLI, extraction | working |
 | Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells, portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 162 core tests |
-| Save/load | working, round-trip tested, carries any map size |
+| Save/load | working, round-trip tested, carries any map size and names the single map it belongs to |
+| Skirmish and secret maps | **working** — `freedkii maps` lists all 55 maps and `play --map NAME` starts any of them on its own `.kld` with its authored army and trigger tree; the 19 Setup maps and Secret5 stage rival Keepers, so razing their hearts wins; the 11 maps with no rival Keeper (Secret1–4, Sec, mpd1–6) play but have no traced win condition |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |
 | Water, lava and bridges | **working** — water and lava are impassable tiles (7,616 and 4,309 in the campaign) and the 255 authored bridge tiles carry the paths; wooden bridges (200 a tile, water) and stone bridges (500 a tile, water or lava) can be built, and selling restores the hazard |
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |
