@@ -2180,15 +2180,16 @@ table.
     `ScriptState::ignored`, matching the base performer's `Unhandled Trigger
     Action` path.
 
-13. Two player-performer cases disagree with the core's arms. Action 37
-    (`Set Portal Status`) is `FUN_004be6b0` case 0x25: it sets or clears bit
-    0x400 of the player word at `+0x76` and touches no tile, while the core
-    flips every `Portal` tile to `ClaimedPortal` and back — an invented
-    mapping. Action 34 (`Set Music Level`) is case 0x22: it calls the level
-    vtable at `+0x264` and reads no parameter at all, while the core stores
-    `params[0]` in `music_level`. Both stay as they are until the reader of
-    player `+0x76` bit 0x400 is found and until the vtable call's effect is
-    identified.
+13. Action 37 (`Set Portal Status`) is `FUN_004be6b0` case 0x25: it sets or
+    clears bit 0x400 of the player word at `+0x76` and touches no tile. The
+    core used to flip every `Portal` tile to `ClaimedPortal` and back — an
+    invented mapping that changed pathing and showed portals as taken. It now
+    stores the flag as `ScriptState::portal_status` and leaves the grid alone;
+    nothing reads the flag yet, so its effect on portal use is still open (the
+    spawn path `FUN_004d1d30` brackets itself with the same bit). Action 34
+    (`Set Music Level`) is case 0x22: it calls the level vtable at `+0x264` and
+    reads no parameter at all, while the core stores `params[0]` in
+    `music_level`; that stands until the vtable call's effect is identified.
 
 ## Milestones
 

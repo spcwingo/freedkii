@@ -441,6 +441,12 @@ pub struct ScriptState {
     pub transition_ended: bool,
     /// Music level the script asked for.
     pub music_level: u8,
+    /// Bit `0x400` of the player word at `+0x76`, which action 37
+    /// (`Set Portal Status`) sets or clears. `FUN_004d1d30` brackets its own
+    /// portal spawn with the same bit, so it marks a portal as busy; the port
+    /// keeps the trigger's setting rather than rewriting every portal tile,
+    /// and no code reads it yet.
+    pub portal_status: bool,
     /// Seconds left when the script set a time limit.
     pub time_limit: Option<u32>,
     /// The script's three per-level toggles, the byte the original keeps at
@@ -534,6 +540,7 @@ impl Default for ScriptState {
             parties_spawned: Vec::new(),
             transition_ended: true,
             music_level: 0,
+            portal_status: false,
             time_limit: None,
             toggles: 0b111,
             health_flower: 0,
@@ -1973,21 +1980,12 @@ impl World {
                 self.script_state.music_level = node.param_u8(0);
             }
             37 => {
-                // Open or close every portal.
-                let open = node.param_u8(0) == 1;
-                for y in 0..self.grid.height() {
-                    for x in 0..self.grid.width() {
-                        match (open, self.grid.get(x, y)) {
-                            (true, Some(crate::Tile::Portal)) => {
-                                self.grid.set(x, y, crate::Tile::ClaimedPortal);
-                            }
-                            (false, Some(crate::Tile::ClaimedPortal)) => {
-                                self.grid.set(x, y, crate::Tile::Portal);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+                // Set Portal Status: `FUN_004be6b0` case 0x25 sets or clears bit
+                // 0x400 of the player word at `+0x76` and touches no tile. The
+                // old arm flipped every Portal tile to ClaimedPortal and back,
+                // which changed pathing and showed other players' portals as
+                // taken; keep the flag instead.
+                self.script_state.portal_status = node.param_u8(0) != 0;
             }
             // Set Widescreen Mode: `FUN_004be6b0` case 0x26 (`0x4be9fd`).
             // The case acts only for the current player (the vtable +0x264
@@ -2718,6 +2716,22 @@ mod tests {
         // The coordinates are 1-based in the file and one tile wide: the tile
         // next door is untouched.
         assert_ne!(world.grid.get(7, 20), Some(crate::Tile::Floor));
+    }
+
+    /// Action 37 writes only the player's portal flag (`DKII.exe`
+    /// `FUN_004be6b0` case 0x25); it must not rewrite portal tiles.
+    #[test]
+    fn the_portal_status_action_sets_a_flag_and_leaves_the_map_alone() {
+        let mut world = world();
+        world.grid.set(3, 3, crate::Tile::Portal);
+        world.grid.set(4, 3, crate::Tile::ClaimedPortal);
+        world.script_perform(node(1, ACTION, 37, 0, [1, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(world.script_state.portal_status);
+        assert_eq!(world.grid.get(3, 3), Some(crate::Tile::Portal));
+        assert_eq!(world.grid.get(4, 3), Some(crate::Tile::ClaimedPortal));
+        world.script_perform(node(2, ACTION, 37, 0, [0, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(!world.script_state.portal_status);
+        assert_eq!(world.grid.get(3, 3), Some(crate::Tile::Portal));
     }
 
     /// Action 30 stores the authored seconds as a countdown, and the step
