@@ -564,6 +564,59 @@ departure side of the cycle; arrivals are drawn by `FUN_004d1400` and spawned
 by `FUN_004d1de0`, weighted by owned rooms and the `+0xb5d` attraction word and
 reduced by owned creatures.
 
+## Verified: the arrival draw and the spawn call
+
+### The wheel in `0x736d18`
+
+`FUN_004d1400` works on scratch records of 9 bytes at `0x736d20`: byte 0 is
+the player colour, the dword at +1 the wheel value and the dword at +5 the
+weight saved before normalisation; `[ebp-0x1c]` is the record count and the
+base `0x736d18` is used to read the last cumulative value. Each player that
+passes the room and creature test gets a weight. When the first word of the
+record returned at `0x4d1589` has low byte 2 the weight is a flat `0x1000`,
+or `0x3000` if `player_thing+0x771` is `0x16`, with no room or creature
+terms. Otherwise it is the sum of `FUN_004d2250(room) << 12` over the
+player's owned rooms whose `+0x18` byte matches, minus `0x1000` for every
+owned thing carrying the slot's colour (`+0x36e`). The result is multiplied
+by `+0xb5d` (200x when that word is 10.0) and divided by
+`max(1.0, +0xb65)`; a slot whose `+0xb65` is exactly 10.0 is written as zero
+instead and cannot be selected.
+
+The records are then turned into percentages: `0x42f650` multiplies the
+weight by 100.0 and `0x43ab00` divides by the summed total, so each record
+holds `100 × weight / total` in 1/4096 units (`0x4d1929`). A cumulative pass
+at `0x4d1968` makes them a wheel whose last value is the total, normally
+`0x64000` (100.0). The pick comes from the global generator at
+`game+0x15a0`: multiply by `0x19660d`, add `0x3c6ef35f`, rotate right 13,
+take the remainder modulo the wheel total and round it to whole 1/4096 units
+(`0x4d199d`–`0x4d19ec`). The first record whose cumulative value is at least
+the pick supplies the player colour (`0x4d19fe`), and `0x4d1de0` spawns for
+it. The draw's tail then subtracts one unit from `+0xb5d` and `+0xb65` for
+every player, whether or not that player was picked.
+
+### The spawn and `0x4ae430`
+
+`0x4d1de0` first requires bit 0x400 of `player_thing+0x76`, the bit action 37
+sets. It then builds the portal's map position from bytes `+0x2d`/`+0x2e`,
+shifted up by 12 and offset by `0x1800` (one and a half tiles), and calls
+`0x4ae430`.
+
+`0x4ae430` selects nothing. It reads the word at `[this+0x1c]` — the thing
+manager's free-list head — and forwards the player colour, player word,
+position and the out pointer to `0x4ae460`. That routine looks the player up
+by colour through vtable `+0x1c8`, honours a colour override at `+0x5b3` when
+the player flag 0x8000000 is set, refuses once the live count at `+0x1e`
+reaches `0x1c0` (448), unlinks the slot through its `+0x249`/`+0x24b` links,
+stamps the owner colour at `+0x36e`, calls `0x47f730` to place and initialise
+it, increments the count and returns the thing. The arriving creature is
+whatever that pooled slot already is; no creature type is chosen in the draw
+or in `0x4ae430`.
+
+After the call, `0x4d1de0` stamps the arrival state on the thing (`+0xf3` =
+0x400, `+0x95`, `+0x97`, `+0x99` = 0x1000), writes the player word at
+`+0x4de`, and posts player event 0x50 with parameter 0x1b when the event
+check at `0x4b12c0` returns `0xa`.
+
 ## Verified: the runtime trigger tables and the node state word
 
 A level runs its script from the runtime copies of the nodes, not from the

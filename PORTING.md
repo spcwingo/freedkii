@@ -2299,8 +2299,11 @@ table.
     port's flat 180-tick clock, its `8 + level*2` lifetime cap and its
     `10 + level` army cap have no counterpart and should give way to that
     weight and block. Still open: the pair read at `0x6dd93c`, `0x4d2210`'s
-    arithmetic, where a fresh slot's two words start, and the creature chosen
-    inside `0x4ae430`.
+    arithmetic, where a fresh slot's two words start, and which code pre-fills
+    the pool the arriving thing comes from. The draw itself is now recovered
+    (docs): the 9-byte records, the 100 × weight / total normalisation, the
+    LCG pick and the first-record selection. `0x4ae430` is only the free-list
+    allocator and chooses no creature type.
 
 ## Milestones
 

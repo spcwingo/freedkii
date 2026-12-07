@@ -5841,8 +5841,8 @@ impl World {
     ///
     /// Decision: model the per-player weight and the departure block, not a
     /// permanent gate and not a bank of ten arrivals. This port still uses a
-    /// room-to-creature table, a flat clock and an army cap; the weight and
-    /// the creature chosen inside `0x4ae430` are open.
+    /// room-to-creature table, a flat clock and an army cap; the weight is not
+    /// implemented here, and `0x4ae430` only allocates the pooled thing.
     fn run_portal(&mut self) {
         if self.tick % 180 != 0 {
             return;
