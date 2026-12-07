@@ -1340,13 +1340,17 @@ slots at `Level+0x30b0`, filled from each `Players.kld` record's word at
 `stride-39`, and `FUN_0050c000` runs each non-zero one with mode 1. The core
 now reads both words (`LoadedLevel::level_entry`, `Player::trigger`), walks
 them in `run_script`, and no longer walks every unreferenced root the map
-happens to contain. Level 1 proves the entry: its word is 89. mpd3 proves the
-player path: its entry is zero, player 3's slot is 2, and node 2's chain is
-the one that carries its condition 73, score and win. A map that names neither
+happens to contain. Across the 49 shipped trigger trees, 16 name an entry
+and 100 player slots resolve to real condition nodes
+(`every_shipped_map_names_chains_that_exist`).
+Level 1 proves the entry: its word is 89. mpd3 proves the player path: its
+entry is zero, player 3's slot is 2, and node 2's chain is the one that
+carries its condition 73, score and win. A map that names neither
 (a hand-built script with no level files) still falls back to its graph heads
-so test worlds keep working. Nodes started only by a trigger-group action
-remain unmodelled; the maps that leave roots that way are listed in the
-reversing notes.
+so test worlds keep working. A root reachable from neither word is dead
+editor data, not a missing action: the executable calls `FUN_0050c000` only
+from the tick's entry and 24-slot loop, and the other walker only from the
+player reset, so the core leaves those roots out.
 
 The port performs 29 from a creature's own tree. `Things.kld`'s keeper-
 creature record carries a condition id at +24; the original stores it as the

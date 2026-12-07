@@ -818,10 +818,13 @@ bytes before its end (player id at `-37`); the tick calls `FUN_0050c000` with
 mode 1 on every non-zero slot. mpd3 is the clearest case: its entry word is
 zero, player 3's slot holds 2, and node 2's sibling chain carries the whole
 mpd3 script — condition 52, condition 73, the `+8000` score flag and the win.
-Nodes reachable from neither the entry nor a player slot are editor leftovers
-or are started by a trigger-group action the port does not model, so the core
-now walks only the entry and player chains. A placed creature's tree
-is the exception: the thing record's word at +24 is written to the
+Nodes reachable from neither the entry nor a player slot are dead editor data,
+not a missing action: the only calls to `FUN_0050c000` are `0x4ff3d7` (the
+entry) and `0x4ff3f4` (the 24-slot loop), and `FUN_004bda30`'s only caller
+outside its own recursion is the player reset at `0x4b0a92`. No trigger action
+calls either walker, so the core now walks only the entry and player chains.
+A placed creature's tree is the exception: the thing record's word at +24 is
+written to the
 behaviour's `TriggerRoot` (`+0x418`) and the creature tick calls
 `FUN_00491b30` on it, so those nodes run from the creature and the core keeps
 them out of the level's roots. The keeper-creature record is 28 bytes and the

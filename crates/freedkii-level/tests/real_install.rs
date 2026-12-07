@@ -50,6 +50,53 @@ fn level_files_name_their_entry_and_player_chains() {
     assert_eq!(world.group_cap, 8, "variable 223's shipped ceiling");
 }
 
+/// Every shipped map's entry word and player trigger words resolve to real
+/// condition nodes. The tick has no other way to start a chain: the only
+/// callers of `FUN_0050c000` are its own entry call (`0x4ff3d7`) and the
+/// 24-slot loop (`0x4ff3f4`), so a map that named a missing id would never
+/// run that part of its script.
+#[test]
+fn every_shipped_map_names_chains_that_exist() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let mut maps = 0;
+    let mut entries = 0;
+    let mut player_chains = 0;
+    for name in freedkii_level::map_names(&dir) {
+        let level = load_named(&dir, &name).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let Some(script) = level.script() else {
+            continue;
+        };
+        maps += 1;
+        if script.entry != 0 {
+            let node = script
+                .get(script.entry)
+                .unwrap_or_else(|| panic!("{name}: entry {} names no node", script.entry));
+            assert!(
+                node.is_condition(),
+                "{name}: entry {} is not a condition",
+                script.entry
+            );
+            entries += 1;
+        }
+        for &id in &script.player_triggers {
+            let node = script
+                .get(id)
+                .unwrap_or_else(|| panic!("{name}: player trigger {id} names no node"));
+            assert!(
+                node.is_condition(),
+                "{name}: player trigger {id} is not a condition"
+            );
+            player_chains += 1;
+        }
+    }
+    assert!(maps >= 45, "only {maps} maps carried a trigger tree");
+    assert!(entries > 0 && player_chains > 0);
+    eprintln!("{maps} maps: {entries} entries, {player_chains} player chains");
+}
+
 /// `GlobalVariables.kwd`'s id-65 cells are real curves, and the loader must
 /// hand them to the world (and to every creature it places).
 #[test]
