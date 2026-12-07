@@ -2298,10 +2298,16 @@ table.
     the ten that `0x4d1c20` writes on a departure is a block, not credit. The
     port's flat 180-tick clock, its `8 + level*2` lifetime cap and its
     `10 + level` army cap have no counterpart and should give way to that
-    weight and block. Still open: the pair read at `0x6dd93c`, `0x4d2210`'s
-    arithmetic, where a fresh slot's two words start, and which level-side
-    code stamps the creature types before they enter the free list. The draw
-    itself is recovered (docs): the 9-byte records, the 100 × weight / total
+    weight and block. The cap in front of the weight is recovered too: a player
+    gets no wheel record once the flagged count of its `+0x6` chain reaches
+    `A + (N-1) × B`, where `N` is its kind-3 (Portal) count from `0x4d2210`
+    and `A`/`B` are bytes of `0x6dd93c`, set as variables 73 and 177
+    (`0x510d26`, `0x510d33`). `GlobalVariables.kwd` ships 15 and 5, so the
+    shipped allowance is `15 + 5 × (portals - 1)`; the port's `10 + level` cap
+    has no counterpart and should give way to it. Still open: where a fresh
+    slot's two portal words start, and which level-side code stamps the
+    creature types before they enter the free list. The draw itself is
+    recovered (docs): the 9-byte records, the 100 × weight / total
     normalisation, the LCG pick and the first-record selection. `0x4ae430` is
     only the free-list allocator and chooses no creature type.
     The pool behind it is now recovered: `0x4ac580(game + 8, game)`, called by

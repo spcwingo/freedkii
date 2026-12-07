@@ -594,6 +594,26 @@ the pick supplies the player colour (`0x4d19fe`), and `0x4d1de0` spawns for
 it. The draw's tail then subtracts one unit from `+0xb5d` and `+0xb65` for
 every player, whether or not that player was picked.
 
+### The per-player allowance
+
+Before a player earns a weight, `0x4d1400` applies a cap
+(`0x4d14ec`–`0x4d1553`). It counts the things in the chain whose head is the
+word at `(player thing)+0x6`, following the `+0x10` links, that have bit 2 of
+`+0x3e5` set (`[ebp-0x20]`). It then calls `0x4d2210(player_thing, 3)`,
+which walks the handle at `player_thing+0x36` through the `+0x8` links and
+counts things whose definition byte `+0x18` is 3, the Portal; the same count
+is inlined at `0x4d1bd0`. With *N* portals the allowance is
+`A + (N - 1) × B`, where `A` is the low byte and `B` the second byte of the
+dword at `0x6dd93c`, and it is zero when *N* is zero. A player whose flagged
+count reaches the allowance jumps to `0x4d1861`, gets no wheel record and
+cannot be picked; on that branch the game also posts creature message 0xe or
+0xf (`0x4ba8e0`), but not for the first row of the walk.
+
+`0x510d26` and `0x510d33` write `A` and `B` as variables 73 and 177;
+`GlobalVariables.kwd` ships 15 and 5, so the shipped allowance is
+**15 + 5 × (portals - 1)**. Variable 19, the walk interval, is absent from
+the same file, which is why the cadence is due every update.
+
 ### The spawn and `0x4ae430`
 
 `0x4d1de0` first requires bit 0x400 of `player_thing+0x76`, the bit action 37
