@@ -441,11 +441,18 @@ pub struct ScriptState {
     pub transition_ended: bool,
     /// Music level the script asked for.
     pub music_level: u8,
-    /// Bit `0x400` of the player word at `+0x76`, which action 37
-    /// (`Set Portal Status`) sets or clears. `FUN_004d1d30` brackets its own
-    /// portal spawn with the same bit, so it marks a portal as busy; the port
-    /// keeps the trigger's setting rather than rewriting every portal tile,
-    /// and no code reads it yet.
+    /// Bit `0x400` of the player word at `+0x76`: whether the player's portal
+    /// draws creatures. Action 37 (`Set Portal Status`) sets or clears it, and
+    /// `FUN_004d1de0` — the routine that creates the arriving creature —
+    /// returns zero immediately unless the bit is set (`0x4d1deb-0x4d1e00`).
+    /// `FUN_004d1d30` (action 28) forces the bit on for its own spawn and
+    /// restores the previous state, so a scripted creature still arrives
+    /// through a closed portal.
+    ///
+    /// The port starts it open. Only nine of the shipped maps ever issue
+    /// action 37 — levels 1-4, 7-9, 11A and 11B — and every one of them sets
+    /// the flag to one before it ever clears it; the player reset at
+    /// `0x4af170` clears a dozen other `+0x76` bits but leaves this one alone.
     pub portal_status: bool,
     /// Seconds left when the script set a time limit.
     pub time_limit: Option<u32>,
@@ -540,7 +547,7 @@ impl Default for ScriptState {
             parties_spawned: Vec::new(),
             transition_ended: true,
             music_level: 0,
-            portal_status: false,
+            portal_status: true,
             time_limit: None,
             toggles: 0b111,
             health_flower: 0,
@@ -1950,8 +1957,9 @@ impl World {
                 // (the portal: its tile is at `+0x2d/+0x2e` and its species at
                 // `+0x1d`), spawns one creature there with `FUN_004d1de0` and
                 // raises it with `FUN_00483630` until it reaches the authored
-                // level. `FUN_004d1d30` brackets the call with player `+0x76`
-                // bit 0x400, the same portal flag action 37 writes. The ten
+                // level. `FUN_004d1d30` sets player `+0x76` bit 0x400 around
+                // the call and restores it afterwards, so this action still
+                // spawns while action 37 has the portal closed. The ten
                 // shipped nodes name records 3, 5, 7, 10, 12 and 24 with level
                 // 1 or 3, so the second byte is the experience level.
                 let creature = node.param_u8(0);

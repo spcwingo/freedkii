@@ -5830,6 +5830,14 @@ impl World {
         let Some(portal) = nearest_owned_portal(&self.grid, self.heart_at, keeper) else {
             return;
         };
+        // `FUN_004d1de0` creates the arriving creature only while the player's
+        // `+0x76` bit 0x400 is set (`0x4d1deb`); action 37 (`Set Portal
+        // Status`) is the switch. A scripted Generate Creature still works
+        // through a closed portal because `FUN_004d1d30` forces the bit around
+        // its own spawn.
+        if !self.script_state.portal_status {
+            return;
+        }
         let army = self
             .creatures
             .iter()
@@ -11519,6 +11527,19 @@ mod tests {
             .creatures
             .iter()
             .any(|creature| manhattan(creature.at, portal) <= 2));
+
+        // `FUN_004d1de0` bails out while the player's portal flag is clear, so
+        // action 37's close silences the portal; reopening it resumes the
+        // attraction.
+        world.script_state.portal_status = false;
+        world.tick = 539;
+        world.step();
+        assert_eq!(world.portal_arrivals, 1, "a closed portal draws nothing");
+
+        world.script_state.portal_status = true;
+        world.tick = 719;
+        world.step();
+        assert_eq!(world.portal_arrivals, 2, "the reopened portal draws again");
     }
 
     /// A rival Keeper's authored army is hostile, guards its own heart and

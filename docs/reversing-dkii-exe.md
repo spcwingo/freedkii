@@ -342,7 +342,7 @@ log `Unhandled Trigger Action`. Types 3, 10..13, 15, 19..21, 24, 26..31, 33..38,
 | 28 | Generate Creature | `FUN_004d1d30(params[0], params[1])`: one creature from the player's type-3 thing, levelled to `params[1]` |
 | 31 | Follow Camera Path | posts message 0x73 with the AP centre and `params[0]`, bit 31 set when `params[2]` is nonzero |
 | 34 | Set Music Level | calls the level vtable at `+0x264` with no parameter read |
-| 37 | Set Portal Status | sets or clears bit 0x400 at player `+0x76` |
+| 37 | Set Portal Status | sets or clears bit 0x400 at player `+0x76`; `FUN_004d1de0` refuses to create an arriving creature while it is clear (`0x4d1deb`), and `FUN_004d1d30` restores it after action 28's own spawn |
 | 38 | Set Widescreen Mode | case 0x26 at `0x4be9fd`: current-player check, message 0x74 `[1,0,0,player]`, then the screen object's vtable slot 0x38 (on) or 0x34 (off) |
 | 42 | Make Objective | six slots; the first free gets the word at the player's `+4` (its id) and type 0, the player's dungeon heart |
 | 50 | Set Slaps Limit | case 0x32 at `0x4beace` pushes `[record+4]` through vtable `+0x36c`; setter `0x4fe2d0` stores at `Level+0x6338`, initialised to `0xffffffff` at `0x4fed58`; HUD reads it at `0x425a64`/`0x426142` as `max - Level+0xec2` |
@@ -491,10 +491,13 @@ Three of the base cases settle shipped behaviour:
   level, not a player: the ten shipped records name `Creatures.kwd` 3, 5, 7,
   10, 12 and 24 with level 1 or 3. The thing is the portal: `FUN_004d1de0`
   reads its tile from `+0x2d/+0x2e`, its species from `+0x1d` and posts the
-  creature-arrived messages 0xc/0xd, and `FUN_004d1d30` brackets the spawn
-  with player `+0x76` bit 0x400 — the flag action 37 sets. The core spawns at
-  the claimed portal nearest the heart instead of the hero gate, falling back
-  to the gate only when a map has no claimed portal.
+  creature-arrived messages 0xc/0xd. `FUN_004d1de0` starts with the player's
+  `+0x76` bit 0x400 (`0x4d1deb`) and returns zero when it is clear, so the
+  attraction tick at `0x4d1a28` draws nothing from a portal action 37 closed;
+  `FUN_004d1d30` sets the bit itself and restores the previous state, which is
+  why this action still works through a closed portal. The core spawns at the
+  claimed portal nearest the heart instead of the hero gate, falling back to
+  the gate only when a map has no claimed portal.
 * **Type 22** (`Alter Terrain Type`) is the handler at 0x50d278: it compares the
   terrain byte of the tile at `(params[4..5] - 1, params[6..7] - 1)` with
   `params[0]` and writes that terrain when they differ; `params[1]` is a 1-based

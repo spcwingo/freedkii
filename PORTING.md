@@ -2181,15 +2181,21 @@ table.
     Action` path.
 
 13. Action 37 (`Set Portal Status`) is `FUN_004be6b0` case 0x25: it sets or
-    clears bit 0x400 of the player word at `+0x76` and touches no tile. The
-    core used to flip every `Portal` tile to `ClaimedPortal` and back — an
-    invented mapping that changed pathing and showed portals as taken. It now
-    stores the flag as `ScriptState::portal_status` and leaves the grid alone;
-    nothing reads the flag yet, so its effect on portal use is still open (the
-    spawn path `FUN_004d1d30` brackets itself with the same bit). Action 34
-    (`Set Music Level`) is case 0x22: it calls the level vtable at `+0x264` and
-    reads no parameter at all, while the core stores `params[0]` in
-    `music_level`; that stands until the vtable call's effect is identified.
+    clears bit 0x400 of the player word at `+0x76` and touches no tile. It is
+    the portal switch. `FUN_004d1de0`, which creates the creature arriving at
+    the portal (the attraction tick calls it at `0x4d1a28`), begins by reading
+    that bit and returns zero when it is clear (`0x4d1deb-0x4d1e00`).
+    `FUN_004d1d30` (action 28) forces the bit on for its own spawn and restores
+    the previous state, so a scripted `Generate Creature` still arrives through
+    a closed portal. The core now gates `run_portal` on
+    `ScriptState::portal_status`. That flag starts open in the port: only nine
+    shipped maps (levels 1-4, 7-9, 11A and 11B) issue action 37 at all, each
+    sets it to one before it ever clears it, and the player reset at `0x4af170`
+    clears a dozen other `+0x76` bits without touching 0x400; the original's
+    literal initial value is not directly observable. Action 34 (`Set Music
+    Level`) is case 0x22: it calls the level vtable at `+0x264` and reads no
+    parameter at all, while the core stores `params[0]` in `music_level`; that
+    stands until the vtable call's effect is identified.
 
 ## Milestones
 
