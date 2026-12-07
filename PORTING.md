@@ -2166,7 +2166,12 @@ table.
     the port's stand-in for the missing raiser. That mapping is a modelling
     choice, not an exe reading. The code that raises a condition row is still
     unfound; `0x4fd0a0`, `0x4fd0c0` and `0x4fd280` only toggle or clear the
-    row's state, and their sole caller is the node lookup at `0x50d860`.
+    row's state, and their only caller is the node lookup at `0x50d860`, whose
+    own callers are the tile-placement path (`0x50dff5`, `0x50e38e`) and the
+    clear pass over 24 blocks of `0x208` bytes at `0x500ef5`–`0x500f1d`.
+    The lookup itself matches a row's `+0x8` id against the node id on a map
+    tile and recurses through the row's child ids before setting bit 0, so the
+    tags are attached to map nodes rather than to global event counters.
 12. (Settled.) The `0x6974c8` descriptor list is the **global-variable setter
     registry**, not a trigger action table. `0x515170`, a section callback of
     the trigger-file loader, reads the record id at `+0x10`, bounds it at 241
