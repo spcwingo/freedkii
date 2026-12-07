@@ -1852,6 +1852,9 @@ struct SlotMenu {
     saving: bool,
     /// What each slot held when the window opened, one entry per slot.
     summaries: [Option<String>; SAVE_SLOTS],
+    /// The last refusal, shown in the window because no other toast is
+    /// visible over the front end.
+    note: Option<String>,
 }
 
 /// File backing one numbered slot. Slot zero is `freedkii-save1.txt`; the
@@ -3303,6 +3306,7 @@ impl Game {
         self.slot_menu = Some(SlotMenu {
             saving,
             summaries: std::array::from_fn(slot_summary),
+            note: None,
         });
     }
 
@@ -3376,6 +3380,13 @@ impl Game {
                 // opened over; loading from the front end enters the realm.
                 self.slot_menu = None;
                 self.menu = None;
+                return;
+            }
+            // Keep the refusal visible inside the window: the HUD's toast
+            // sits behind it, and the front end has no toast strip at all.
+            let note = self.toast.as_ref().map(|(note, _)| note.clone());
+            if let Some(menu) = self.slot_menu.as_mut() {
+                menu.note = note;
             }
             return;
         }
@@ -3629,6 +3640,16 @@ impl Game {
             2,
             PARCHMENT,
         );
+        if let Some(note) = slots.note.as_deref() {
+            canvas.text_auto(
+                art.and_then(|art| art.font_small.as_ref()),
+                panel.x + 24,
+                panel.y + panel.h - 70,
+                &fit(note, 88),
+                1,
+                RED,
+            );
+        }
         canvas.text_auto(
             art.and_then(|art| art.font_small.as_ref()),
             panel.x + 24,
@@ -7613,6 +7634,12 @@ mod mesh_tests {
         let row = slot_row(slot);
         game.press(row.x + 4, row.y + 4, Click::Left);
         assert!(game.slots_open(), "an empty slot keeps the window open");
+        let note = game
+            .slot_menu
+            .as_ref()
+            .and_then(|menu| menu.note.clone())
+            .expect("the refusal is shown in the window");
+        assert!(note.contains("empty"), "{note}");
         let cancel = slot_cancel();
         game.press(cancel.x + 4, cancel.y + 4, Click::Left);
         assert!(!game.slots_open(), "CANCEL closes the window");
