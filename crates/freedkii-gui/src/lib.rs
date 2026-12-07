@@ -2034,8 +2034,8 @@ pub struct Game {
     sound: bool,
     hover: Option<(i32, i32)>,
     drag: Option<(i32, i32)>,
-    /// The first tile of a shift-drag group selection.
-    group_drag: Option<(i32, i32)>,
+    /// Whether the possessed group-select key is waiting for clicks.
+    group_select: bool,
     possessed: Option<u32>,
     carried: Option<Carried>,
     cam_x: f64,
@@ -2147,7 +2147,7 @@ impl Game {
             sound: options.sound,
             hover: None,
             drag: None,
-            group_drag: None,
+            group_select: false,
             possessed: None,
             carried: None,
             cam_x,
@@ -2240,7 +2240,7 @@ impl Game {
         self.accumulator = 0.0;
         self.paused = false;
         self.drag = None;
-        self.group_drag = None;
+        self.group_select = false;
         self.possessed = None;
         self.carried = None;
         self.centre_heart();
@@ -2279,7 +2279,7 @@ impl Game {
         self.accumulator = 0.0;
         self.paused = false;
         self.drag = None;
-        self.group_drag = None;
+        self.group_select = false;
         self.possessed = None;
         self.carried = None;
         self.centre_heart();
@@ -2668,6 +2668,8 @@ impl Game {
                 }
                 None => {
                     self.possessed = None;
+                    self.group_select = false;
+                    self.world.clear_group();
                     self.toast = Some((
                         "Your possessed creature has fallen.".to_string(),
                         Instant::now(),
@@ -2854,16 +2856,13 @@ impl Game {
 
     /// Handle a mouse press in logical frame coordinates.
     pub fn press(&mut self, x: i32, y: i32, button: Click) {
-        self.press_with(x, y, button, false);
+        self.press_with(x, y, button);
     }
 
-    /// Handle a mouse press, with `group` set while Shift is held: a left
-    /// drag then replaces the Keeper's creature group instead of using the
-    /// current mode's tool.
-    ///
-    /// The original's grouping input gesture could not be recovered from the
-    /// shipped executable, so Shift-drag is this port's convention.
-    pub fn press_with(&mut self, x: i32, y: i32, button: Click, group: bool) {
+    /// Handle a mouse press. A left click while the possessed group-select
+    /// key is active adds the creature under the cursor to the group instead
+    /// of attacking it, the gesture in the shipped manual's 15.3.1.
+    pub fn press_with(&mut self, x: i32, y: i32, button: Click) {
         if self.showing_movie() {
             self.skip_movie();
             return;
@@ -2923,12 +2922,11 @@ impl Game {
             return;
         }
         if self.possessed.is_some() && button == Click::Left {
-            self.possessed_attack();
-            return;
-        }
-        if group && button == Click::Left {
-            self.group_drag = Some((tx, ty));
-            self.drag = None;
+            if self.group_select {
+                self.add_to_possessed_group((tx, ty));
+            } else {
+                self.possessed_attack();
+            }
             return;
         }
         if button == Click::Right {
@@ -3028,27 +3026,6 @@ impl Game {
 
     /// Finish a drag on mouse release.
     pub fn release(&mut self, x: i32, y: i32) {
-        if let Some((sx, sy)) = self.group_drag.take() {
-            let (ex, ey) = if x >= 0
-                && y >= self.view_top()
-                && x < VIEW_W
-                && y < self.view_bottom()
-            {
-                self.pick_tile(x, y).unwrap_or((sx, sy))
-            } else {
-                (sx, sy)
-            };
-            let count = self.world.select_group((sx, sy), (ex, ey));
-            self.toast = Some((
-                if count == 0 {
-                    "Group cleared.".to_string()
-                } else {
-                    format!("Group: {count} creature{}.", if count == 1 { "" } else { "s" })
-                },
-                Instant::now(),
-            ));
-            return;
-        }
         let Some((sx, sy)) = self.drag.take() else {
             return;
         };
@@ -3314,13 +3291,54 @@ impl Game {
         ));
     }
 
-    /// Leave possession. Returns whether a creature was possessed.
+    /// Leave possession. The party disbands, as manual 15.3.1 says.
     pub fn release_possession(&mut self) -> bool {
         let had = self.possessed.take().is_some();
+        self.group_select = false;
         if had {
+            self.world.clear_group();
             self.toast = Some(("Possession released.".to_string(), Instant::now()));
         }
         had
+    }
+
+    /// Add the creature under the cursor to the possessed group.
+    fn add_to_possessed_group(&mut self, at: (i32, i32)) {
+        let Some(creature) = self.world.creature_at(at) else {
+            self.toast = Some((
+                "Click a creature to add it; 7 again stops selecting.".to_string(),
+                Instant::now(),
+            ));
+            return;
+        };
+        let id = creature.id;
+        match self.world.add_to_group(id) {
+            Ok(true) => {
+                let count = self.world.group_count();
+                self.toast = Some((
+                    format!("Group: {count} follower{}.", if count == 1 { "" } else { "s" }),
+                    Instant::now(),
+                ));
+            }
+            Ok(false) => {
+                self.toast = Some(("That creature already follows.".to_string(), Instant::now()));
+            }
+            Err(message) => self.toast = Some((message, Instant::now())),
+        }
+    }
+
+    /// Release the possessed group (Ctrl+G).
+    pub fn release_possessed_group(&mut self) -> usize {
+        let count = self.world.group_count() as usize;
+        self.world.clear_group();
+        self.group_select = false;
+        if count > 0 {
+            self.toast = Some((
+                format!("Released {count} follower{}.", if count == 1 { "" } else { "s" }),
+                Instant::now(),
+            ));
+        }
+        count
     }
 
     /// Pick up the creature under the cursor, or drop the carried one.
@@ -3508,7 +3526,7 @@ impl Game {
         self.accumulator = 0.0;
         self.paused = false;
         self.drag = None;
-        self.group_drag = None;
+        self.group_select = false;
         self.possessed = None;
         self.carried = None;
         self.centre_heart();
@@ -3552,6 +3570,7 @@ impl Game {
                 self.accumulator = 0.0;
                 self.paused = false;
                 self.drag = None;
+                self.group_select = false;
                 self.possessed = None;
                 self.carried = None;
                 self.centre_heart();
@@ -3614,6 +3633,7 @@ impl Game {
                 self.accumulator = 0.0;
                 self.paused = false;
                 self.drag = None;
+                self.group_select = false;
                 self.possessed = None;
                 self.carried = None;
                 self.centre_heart();
@@ -3741,6 +3761,7 @@ impl Game {
         self.accumulator = 0.0;
         self.paused = false;
         self.drag = None;
+        self.group_select = false;
         self.possessed = None;
         self.carried = None;
         self.centre_heart();
@@ -3774,6 +3795,17 @@ impl Game {
             return true;
         }
         match key.to_ascii_lowercase().as_str() {
+            "7" if self.possessed.is_some() => {
+                self.group_select = !self.group_select;
+                self.toast = Some((
+                    if self.group_select {
+                        "Group select: click creatures to add them. 7 ends selection.".to_string()
+                    } else {
+                        "Group selection ended.".to_string()
+                    },
+                    Instant::now(),
+                ));
+            }
             "1" => self.mode = Mode::Creatures,
             "2" => self.mode = Mode::Rooms,
             "3" => self.mode = Mode::Spells,
@@ -4761,32 +4793,6 @@ impl Game {
                 )
             };
             canvas.text(14, self.view_bottom() - 22, &label, 1, GOLD);
-        }
-
-        if let Some((sx, sy)) = self.group_drag {
-            let (ex, ey) = self.hover.unwrap_or((sx, sy));
-            let left = sx.min(ex);
-            let right = sx.max(ex);
-            let top = sy.min(ey);
-            let bottom = sy.max(ey);
-            for y in top..=bottom {
-                for x in left..=right {
-                    let (cx, cy) = self.tile_centre(x, y);
-                    canvas.outline_diamond(
-                        cx,
-                        cy - self.tile_height(Tile::Rock),
-                        half_w,
-                        half_h,
-                        PARCHMENT,
-                    );
-                }
-            }
-            let label = format!(
-                "GROUP  {} X {}",
-                right - left + 1,
-                bottom - top + 1
-            );
-            canvas.text(14, self.view_bottom() - 22, &label, 1, PARCHMENT);
         }
 
         if let Some(carried) = &self.carried {
@@ -6644,8 +6650,8 @@ struct App {
     last_frame: Instant,
     cursor: Option<PhysicalPosition<f64>>,
     pan_last: Option<PhysicalPosition<f64>>,
-    /// Whether Shift is held, for the group-selection drag.
-    shift: bool,
+    /// Whether Ctrl is held, for the original's Ctrl+G release.
+    control: bool,
     shown_level: u32,
     fatal: Option<String>,
 }
@@ -6661,7 +6667,7 @@ impl App {
             last_frame: Instant::now(),
             cursor: None,
             pan_last: None,
-            shift: false,
+            control: false,
             shown_level: options.level,
             fatal: None,
         }
@@ -6804,7 +6810,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => self.present(),
             WindowEvent::ModifiersChanged(modifiers) => {
-                self.shift = modifiers.state().shift_key();
+                self.control = modifiers.state().control_key();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = Some(position);
@@ -6837,7 +6843,7 @@ impl ApplicationHandler for App {
                                 MouseButton::Right => Click::Right,
                                 _ => Click::Left,
                             };
-                            self.game.press_with(x, y, click, self.shift);
+                            self.game.press_with(x, y, click);
                         }
                         ElementState::Released => self.game.release(x, y),
                     }
@@ -6899,7 +6905,11 @@ impl ApplicationHandler for App {
                     Key::Named(NamedKey::ArrowUp) => self.game.pan(0.0, -1.5),
                     Key::Named(NamedKey::ArrowDown) => self.game.pan(0.0, 1.5),
                     Key::Character(text) => {
-                        self.game.key(text);
+                        if self.control && text.eq_ignore_ascii_case("g") {
+                            self.game.release_possessed_group();
+                        } else {
+                            self.game.key(text);
+                        }
                     }
                     _ => {}
                 }
@@ -7316,13 +7326,31 @@ mod tests {
             .find(|creature| creature.kind != CreatureKind::Imp)
             .map(|creature| (creature.id, creature.at))
             .expect("a starting warlock");
+        let follower = game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.id != id)
+            .map(|creature| (creature.id, creature.at))
+            .expect("another creature to follow");
         game.hover = Some(at);
         assert!(game.key("v"));
         assert_eq!(game.possessed, Some(id));
         assert_eq!(game.world.script_state.keeper_spell_casts(2), 1);
         assert_eq!((game.cam_x, game.cam_y), (at.0 as f64, at.1 as f64));
+
+        // Manual 15.3.1: the group-select key, then a click on a creature.
+        assert!(game.key("7"));
+        assert!(game.group_select);
+        game.add_to_possessed_group(follower.1);
+        assert!(game.world.group.contains(&follower.0));
+        assert_eq!(game.world.group_count(), 1);
+
+        // Leaving possession disbands the party and releases the key mode.
         assert!(game.release_possession());
         assert_eq!(game.possessed, None);
+        assert!(!game.group_select);
+        assert_eq!(game.world.group_count(), 0);
     }
 
     #[test]

@@ -4231,6 +4231,32 @@ impl World {
         self.group.clear();
     }
 
+    /// Add one living Keeper creature to the group, returning whether it was
+    /// new. Possession is the only place the original forms a group: the
+    /// shipped manual's section 15.3.1 says to press the possessed group
+    /// select key and click a creature, and Ctrl+G releases the followers.
+    pub fn add_to_group(&mut self, id: u32) -> Result<bool, String> {
+        self.prune_group();
+        let keeper = self.keeper_id();
+        let Some(creature) = self.creatures.iter().find(|creature| creature.id == id) else {
+            return Err("that creature is gone".to_string());
+        };
+        if creature.is_rival(keeper) {
+            return Err("that creature serves another Keeper".to_string());
+        }
+        if creature.hp <= 0 {
+            return Err("that creature is dead".to_string());
+        }
+        if self.group.contains(&id) {
+            return Ok(false);
+        }
+        if self.group.len() >= self.group_cap as usize {
+            return Err("the group is full".to_string());
+        }
+        self.group.push(id);
+        Ok(true)
+    }
+
     /// Replace the group with the Keeper's creatures inside an inclusive tile
     /// box, up to [`World::group_cap`], returning how many were selected.
     ///
@@ -6479,6 +6505,17 @@ impl World {
         let mut rival_hits: Vec<(u32, i32)> = Vec::new();
         let mut fallen_heart: Option<String> = None;
         let mut departed: Vec<(u32, &'static str)> = Vec::new();
+        // A possessed creature's group follows its leader. The shipped manual
+        // (15.3.1) says a clicked creature "will attack anything that you
+        // attack"; its ordinary sighting already does that, so the missing
+        // half is walking after the leader.
+        let leader = self.possessed;
+        let leader_at = leader.and_then(|id| {
+            creatures
+                .iter()
+                .find(|creature| creature.id == id)
+                .map(|creature| creature.at)
+        });
 
         for creature in creatures.iter_mut() {
             if creature.is_rival(keeper) {
@@ -6545,6 +6582,21 @@ impl World {
                 && creature.hp > 1
             {
                 creature.take_damage(1);
+            }
+
+            if Some(creature.id) != leader && self.group.contains(&creature.id) {
+                if let Some(goal) = leader_at {
+                    let distance = (goal.0 - creature.at.0).abs()
+                        + (goal.1 - creature.at.1).abs();
+                    if distance > 1 && creature.move_cooldown == 0 {
+                        if let Some(step) =
+                            path_step_for(&grid, &doors, keeper, creature.at, goal)
+                        {
+                            creature.at = step;
+                            creature.move_cooldown = creature.kind.move_cooldown();
+                        }
+                    }
+                }
             }
 
             let mut fighting = false;

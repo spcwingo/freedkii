@@ -907,9 +907,13 @@ so it is state, not a raised event. The counter is the dword at `player+0x47b`:
 the add sites `0x508bac`/`0x50ac8f` test the low byte of `0x6dda58` (variable
 223, shipped 8) and insert the creature id into the per-player set at
 `+0x24d`, `0x48601f` and `0x50acf0` clear it, and `0x45e719`/`0x480403`/
-`0x50ad3d` drop a member that dies or leaves. The original's selection gesture
-was not recovered; the port forms groups by Shift-dragging a tile box and
-counts the living Keeper creatures still in it.
+`0x50ad3d` drop a member that dies or leaves. The gesture is the shipped
+manual's 15.3.1: while possessing, press 7 and click the creature to add it;
+Ctrl+G releases the followers and leaving possession disbands the party. The
+executable's command table at `0x696d4c` registers the click handler
+`0x5083e0` for command `0x1a` (entry id at `0x697194`), whose `ebx == 3`
+branch at `0x508bac` does the add; the port counts the living Keeper creatures
+still in the group and walks them toward the possessed leader.
 
 ## Verified: the fourth evaluator, an action point's own walk
 

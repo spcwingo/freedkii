@@ -1449,11 +1449,14 @@ twenty retail maps for a full minute, which is how that crash surfaced; the
 minute also reaches the later scripted spawns, hero walks and traps.
 
 Conditions 10 and 13 answer as the original does: the top condition layer
-reports zero for claimed and stealing creatures. 73 now reads the port's
-group: Shift-dragging a box selects up to variable 223's ceiling (the low byte
-of `0x6dda58`, shipped 8) and `World::group_count` is the number of living
-Keeper creatures still in it, so mpd3's `>= 5` record is satisfiable. The
-original's own selection gesture is not recovered; this is a port convention.
+reports zero for claimed and stealing creatures. 73 reads the port's group:
+while possessing, 7 selects followers and a click adds the creature under the
+cursor, up to variable 223's ceiling (the low byte of `0x6dda58`, shipped 8);
+Ctrl+G releases them and leaving possession disbands the party, as the shipped
+manual's 15.3.1 says. A grouped creature walks one step per move cooldown
+toward its possessed leader until adjacent, and `World::group_count` is the
+number of living Keeper creatures still in it, so mpd3's `>= 5` record is
+satisfiable.
 37 likewise reads the creature's carried gold — the treat purse, seeded from a
 placed creature's record gold — against `Creatures.kwd` `+0xF1E` scaled by the
 level's gold row (stat 6), which is the top layer's `0x491d09` calculation. 12

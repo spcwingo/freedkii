@@ -4082,6 +4082,80 @@ mod tests {
         assert_eq!(world.group_count(), 0);
     }
 
+    /// The possessed group is built one click at a time, as manual 15.3.1
+    /// describes: only the Keeper's living creatures join, a duplicate click
+    /// changes nothing, and variable 223 still caps the party.
+    #[test]
+    fn possession_group_is_built_one_creature_at_a_time() {
+        let mut world = world();
+        world.creatures.clear();
+        for i in 0..3u32 {
+            let mut creature = Creature::new(40 + i, CreatureKind::Goblin, (6 + i as i32, 6));
+            creature.owner = world.keeper_id();
+            world.creatures.push(creature);
+        }
+        world.creatures[2].owner = 4;
+        world.set_group_cap(2);
+
+        assert!(world.add_to_group(40).expect("the first follower"));
+        assert!(!world.add_to_group(40).expect("a second click"));
+        assert!(
+            world.add_to_group(42).is_err(),
+            "another Keeper's creature cannot join"
+        );
+        assert!(world.add_to_group(41).expect("the second follower"));
+        assert_eq!(world.group_count(), 2);
+        assert!(
+            world.add_to_group(40).is_ok(),
+            "a duplicate may be clicked again"
+        );
+        assert_eq!(world.group_count(), 2, "the party still holds two");
+
+        world.creatures[0].hp = 0;
+        assert_eq!(world.group_count(), 1, "a dead member is pruned");
+        world.clear_group();
+        assert_eq!(world.group_count(), 0);
+    }
+
+    /// Manual 15.3.1: a grouped creature follows the possessed leader.
+    #[test]
+    fn a_group_walks_after_its_possessed_leader() {
+        let mut world = world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let keeper = world.keeper_id();
+        for x in 3..=12 {
+            world.grid.set(x, 10, Tile::Dirt);
+        }
+        let (leader, follower) = (90, 91);
+        let mut lead = Creature::new(leader, CreatureKind::Goblin, (12, 10));
+        lead.owner = keeper;
+        world.creatures.push(lead);
+        let mut follow = Creature::new(follower, CreatureKind::Goblin, (4, 10));
+        follow.owner = keeper;
+        world.creatures.push(follow);
+        world.note_possession(leader);
+        assert!(world.add_to_group(follower).expect("the follower joins"));
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == follower)
+            .expect("the follower is in the world");
+        let before = world.creatures[index].at;
+        world.step();
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == follower)
+            .expect("the follower is still in the world");
+        let after = world.creatures[index].at;
+        assert!(
+            (after.0 - 12).abs() + (after.1 - 10).abs()
+                < (before.0 - 12).abs() + (before.1 - 10).abs(),
+            "the follower moved from {before:?} toward the leader, not {after:?}"
+        );
+    }
+
     /// Condition 37 reads the creature's carried gold against its shipped
     /// capacity scaled by the level's gold row. A Troll holds 5000 at level 1.
     #[test]
