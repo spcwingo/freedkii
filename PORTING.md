@@ -2185,12 +2185,17 @@ table.
     false; 11, 14 and 15 do not appear at all.
     The port now has `World::script_raise(subject, kind)`: it scans the
     subject's own chain and runs the matching node's children with the same
-    mode rule. It raises 12 from the fear trap's newly afraid things (standing
-    in for the original's fear code at `0x48209c`) and 16 when a creature or
-    hero reaches zero health. The older counter model still answers 3, 4, 5, 6
-    and 8 globally, an approximation this raise path will replace; 7, 9, 10,
-    11, 13, 14 and 15 stay unraised because the simulation has no imprison,
-    convert, claim, anger, theft, leaving or non-drop stun event. `0x50d860`
+    mode rule. Installing a level's script raises 3 once for every authored
+    creature and party member, the tile-placement push at `0x500a0c`; a
+    creature's death raises 16 and then 4; a slap raises 5 on the creature it
+    lands on; a hero's blow raises 6; the fear trap raises 12 on each newly
+    afraid thing (standing in for the original's fear code at `0x48209c`).
+    Conditions 3..16 no longer answer from the level's counters, so a level
+    chain that polls one is false, as in the executable. Kinds 7, 9, 10, 11,
+    13, 14 and 15 stay unraised because the simulation has no imprison,
+    convert, claim, anger, theft, leaving or non-drop stun event of its own;
+    8 has no placed thing to raise it on because the torture chamber acts on a
+    prisoner record. `0x50d860`
     is a different mechanism: it enables the node a map tile names when the
     tile is placed or cleared (`0x50dff5`, `0x50e38e`, `0x500f02`,
     `0x500f1d`), not an event push.

@@ -641,14 +641,18 @@ not the nodes a creature event names.
 
 The core follows the event path: `World::script_raise(subject, kind)` scans
 the subject's own sibling chain and runs the matching node's children with
-the node's repeats byte as the mode. The fear trap raises 12 on each thing
-that was not afraid before it fired, standing in for the original's fear code
-at `0x48209c`, and the death path raises 16 for each creature and hero that
-reaches zero health. Kinds 11, 13, 14 and 15 have no source in the port's
-simulation yet — no anger transition, theft, leaving or non-drop stun — so
-they stay unraised; 11, 14 and 15 have no shipped node at all. Condition 73
-is handled by no layer and falls to the base's unhandled default, which also
-returns 0.
+the node's repeats byte as the mode. Installing a level's script raises 3
+once for each authored creature and party member, the tile-placement push at
+`0x500a0c`; a creature's death raises 16 and then 4; a slap raises 5 on the
+creature it lands on; a hero's blow raises 6; the fear trap raises 12 on each
+thing that was not afraid before it fired, standing in for the original's
+fear code at `0x48209c`. No condition in 3..16 is polled from the level's
+counters any more, matching `0x491c78` and `0x50c7d9`. Kinds 7, 8, 9, 10, 11,
+13, 14 and 15 have no source in the port's simulation yet — no imprison,
+torture, conversion, claim, anger, theft, leaving or non-drop stun of a
+placed thing — so they stay unraised; 11, 14 and 15 have no shipped node at
+all. Condition 73 is handled by no layer and falls to the base's unhandled
+default, which also returns 0.
 
 ## Verified: the fourth evaluator, an action point's own walk
 

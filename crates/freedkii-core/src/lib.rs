@@ -5128,7 +5128,9 @@ impl World {
         self.creatures[index].take_damage(1);
         self.creatures[index].move_cooldown = 0;
         self.creatures[index].cooldown = 0;
+        let id = self.creatures[index].id;
         self.script_state.slaps = self.script_state.slaps.saturating_add(1);
+        self.script_raise(script::Subject::Creature(id), 5);
         self.log(format!(
             "You slap the {} back to work.",
             self.creatures[index].kind.name()
@@ -6688,6 +6690,7 @@ impl World {
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut doors = std::mem::take(&mut self.doors);
         let mut grid = std::mem::take(&mut self.grid);
+        let mut attacked: Vec<u32> = Vec::new();
 
         for hero in heroes.iter_mut() {
             if hero.cooldown > 0 {
@@ -6731,6 +6734,7 @@ impl World {
                     hero.cooldown = ATTACK_COOLDOWN;
                     self.script_state.creatures_attacked =
                         self.script_state.creatures_attacked.saturating_add(1);
+                    attacked.push(creatures[index].id);
                 }
                 continue;
             }
@@ -6837,6 +6841,11 @@ impl World {
         self.doors = doors;
         self.heroes = heroes;
         self.creatures = creatures;
+        // Kind 6 is raised on the creature a hero struck, once the taken
+        // lists are back in the world.
+        for id in attacked {
+            self.script_raise(script::Subject::Creature(id), 6);
+        }
     }
 
     fn run_traps(&mut self) {
@@ -7144,6 +7153,7 @@ impl World {
             .collect();
         for (id, name) in fallen {
             self.script_raise(script::Subject::Creature(id), 16);
+            self.script_raise(script::Subject::Creature(id), 4);
             if self
                 .gem_carriers
                 .remove(&script::Subject::Creature(id))
@@ -9345,10 +9355,16 @@ mod tests {
         );
         assert!(!world.script_holds(&node(4)), "nothing has died yet");
         world.script_state.creatures_attacked = 1;
-        assert!(world.script_holds(&node(6)));
+        assert!(
+            !world.script_holds(&node(6)),
+            "an attack is raised on the creature's tree, not polled"
+        );
         assert!(!world.script_holds(&node(4)));
         world.script_state.creatures_killed = 1;
-        assert!(world.script_holds(&node(4)));
+        assert!(
+            !world.script_holds(&node(4)),
+            "a death is raised too, so the level hook stays false"
+        );
 
         world.script_state.creatures_created = 4;
         world.script_state.creatures_dying = 1;
