@@ -40,7 +40,12 @@
 //! [`KEYFRAMES_PER_SECOND`]. `0x58e401` samples the frame at the counter and
 //! the one after it: positions are mixed linearly (`0x41ad40`), rotations are
 //! slerped, and the field of view is mixed linearly. `0x446620` snaps the
-//! camera to the last keyframe when the path ends.
+//! camera to the last keyframe when the path ends and resets the counter to
+//! zero (`0x446827`); what happens next depends on the controller's state.
+//!
+//! Path start (`0x4432f0`) initialises the fraction to [`START_FRACTION`] and
+//! puts the counter on [`start_frame`]: keyframe zero for most paths, but
+//! seven for the creature-intro paths 50..99.
 //!
 //! The position is in tiles but relative to the script action point: the path
 //! start (`0x4432f0`) stores that point's two coordinates as `+0xeb2` and
@@ -67,6 +72,23 @@ pub const HEADER_SIZE: usize = 16;
 pub const FRAME_SIZE: usize = 56;
 /// Keyframes the retail player consumes per second (`0.03` per millisecond).
 pub const KEYFRAMES_PER_SECOND: f32 = 30.0;
+/// Playback starts this far into the first keyframe: `+0xeca` is initialised
+/// to `0.5` at path start (`0x4433f2`).
+pub const START_FRACTION: f32 = 0.5;
+/// Keyframe paths with ids 50..99 begin on; the shipped creature intros are
+/// `EnginePath50`..`66`. The start routine (`0x4433d6`) compares the path id
+/// with `0x32` and `0x64` and stores `7` in the counter inside that range.
+pub const CREATURE_INTRO_START: usize = 7;
+
+/// Keyframe a path begins on: `7` for ids `50..99` (the creature intros among
+/// them), zero for every other path, exactly as the start routine chooses.
+pub fn start_frame(path_id: u8) -> usize {
+    if (50..100).contains(&path_id) {
+        CREATURE_INTRO_START
+    } else {
+        0
+    }
+}
 
 /// Why a camera path could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -193,7 +215,13 @@ impl CameraPath {
 
     /// Playback length in seconds at the retail [`KEYFRAMES_PER_SECOND`].
     pub fn duration_seconds(&self) -> f32 {
-        self.frames.len() as f32 / KEYFRAMES_PER_SECOND
+        self.duration_seconds_from(0)
+    }
+
+    /// Playback length in seconds when starting at keyframe `start`, which
+    /// is what an intro path that skips its first frames actually runs for.
+    pub fn duration_seconds_from(&self, start: usize) -> f32 {
+        self.frames.len().saturating_sub(start) as f32 / KEYFRAMES_PER_SECOND
     }
 
     /// Linearly mix the positions of keyframes `frame` and `frame + 1`, as the
@@ -268,6 +296,26 @@ mod tests {
         assert_eq!(path.sample_position(0, 0.5), Some([15.0, 0.0, -2.0]));
         assert_eq!(path.sample_position(1, 0.5), Some([30.0, -10.0, 0.0]));
         assert_eq!(path.sample_position(9, 0.5), None);
+    }
+
+    #[test]
+    fn intro_paths_start_seven_frames_in() {
+        assert_eq!(start_frame(0), 0);
+        assert_eq!(start_frame(49), 0);
+        assert_eq!(start_frame(50), CREATURE_INTRO_START);
+        assert_eq!(start_frame(66), CREATURE_INTRO_START);
+        assert_eq!(start_frame(99), CREATURE_INTRO_START);
+        assert_eq!(start_frame(100), 0);
+        assert_eq!(start_frame(201), 0);
+
+        let bytes = synthetic(&[
+            ([0.0; 3], IDENTITY, [0.0; 2]),
+            ([0.0; 3], IDENTITY, [0.0; 2]),
+        ]);
+        let path = CameraPath::parse(&bytes).unwrap();
+        assert_eq!(path.duration_seconds(), 2.0 / 30.0);
+        assert_eq!(path.duration_seconds_from(1), 1.0 / 30.0);
+        assert_eq!(path.duration_seconds_from(9), 0.0);
     }
 
     #[test]

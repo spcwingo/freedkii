@@ -2513,8 +2513,9 @@ impl Game {
 
     /// Begin a `Follow Camera Path` (script action 31). The action point is
     /// the origin the shipped coordinates are relative to; the original adds
-    /// its centre and half a tile, then 30 keyframes/s carry the camera along
-    /// the path. Looping is not established, so a path always plays once.
+    /// its centre and half a tile, starts intro paths seven keyframes in and
+    /// every path half a keyframe in, then 30 keyframes/s carry the camera
+    /// along. Looping is not established, so a path always plays once.
     fn begin_camera_path(&mut self, id: u8, point: u8, once: bool) {
         let anchor = self
             .world
@@ -2536,11 +2537,15 @@ impl Game {
             ));
             return;
         };
-        if let Some(first) = path.frames().first() {
-            self.cam_x = anchor.0 + f64::from(first.position[0]) + 0.5;
-            self.cam_y = anchor.1 + f64::from(first.position[1]) + 0.5;
+        // The original starts intro paths (50..99) seven keyframes in and
+        // every path half a frame in (`0x4433d6`, `0x4433f2`).
+        let start = freedkii_wad::kcs::start_frame(id).min(path.len().saturating_sub(1));
+        let fraction = freedkii_wad::kcs::START_FRACTION;
+        if let Some(position) = path.sample_position(start, fraction) {
+            self.cam_x = anchor.0 + f64::from(position[0]) + 0.5;
+            self.cam_y = anchor.1 + f64::from(position[1]) + 0.5;
         }
-        let seconds = path.duration_seconds();
+        let seconds = path.duration_seconds_from(start);
         self.toast = Some((
             format!(
                 "Following camera path {id} for {seconds:.1}s{}",
@@ -2550,8 +2555,8 @@ impl Game {
         ));
         self.camera_flight = Some(CameraFlight {
             path,
-            frame: 0,
-            fraction: 0.0,
+            frame: start,
+            fraction,
             anchor,
         });
     }
@@ -7223,6 +7228,19 @@ mod tests {
             }
         }
         bytes
+    }
+
+    #[test]
+    fn an_intro_camera_path_starts_seven_frames_in() {
+        if find_wad("Paths.WAD").is_none() {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        }
+        let mut game = game();
+        game.begin_camera_path(66, 1, true);
+        let flight = game.camera_flight.as_ref().expect("intro path 66 exists");
+        assert_eq!(flight.frame, freedkii_wad::kcs::CREATURE_INTRO_START);
+        assert_eq!(flight.fraction, freedkii_wad::kcs::START_FRACTION);
     }
 
     #[test]

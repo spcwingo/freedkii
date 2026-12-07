@@ -2210,7 +2210,12 @@ Playback is the state case at `0x444efd`. Each update computes
 adds the remainder to the fraction at `+0xeca`, and rolls the fraction at 1.0
 (`0x65e12c`/`0x65e130`). A path therefore runs at 30 keyframes per second.
 When the counter reaches `count - 1` it calls `0x446620`, which sets the final
-camera from the last keyframe and ends the path.
+camera from the last keyframe, copies the return state at `+0xed2` into
+`+0xda8`, and resets the counter at `+0xec6` to zero (`0x446827`). Whether
+that restarts the path or hands control back depends on the saved state, so
+looping is not established. The start routine `0x4432f0` compares the path id
+with 50 and 100 and starts ids 50..99 on keyframe 7 (`0x4433d6`); every path
+starts with fraction `0.5` at `+0xeca` (`0x4433f2`).
 
 The sampler `0x58e401` (and the front-end copy at `0x446f4c`) reads frame `i`
 and `i + 1`, adds the action-point offsets at `+0xeb2`/`+0xeb6`, mixes the two

@@ -154,7 +154,11 @@ The player is recovered too. `0x444efd` advances the keyframe counter by
 `elapsed_ms * 0.03` and keeps the remainder, so a path runs at **30 keyframes
 per second**. `0x58e401` samples the current and next keyframe and mixes them:
 positions and field of view linearly (`0x41ad40` for the position), rotations
-by slerp. `0x446620` snaps to the last keyframe at the end. Positions are tile
+by slerp. `0x446620` snaps to the last keyframe at the end and resets the
+counter to zero (`0x446827`); the controller's state at `+0xed2` decides what
+follows, so the port leaves looping unproven and always stops. Path start
+(`0x4432f0`) puts path ids 50..99 (the shipped creature intros are 50..66) on
+keyframe 7 (`0x4433d6`) and starts every path half a keyframe in (`0x4433f2`). Positions are tile
 offsets relative to the script action point — `0x4432f0` adds the point's two
 coordinates and half a tile — and the conversion at `0x446620` scales by 4096
 (12.12 fixed point, one tile per 4096), mirrors the file's negative z around 1
