@@ -339,14 +339,19 @@ nibble at `+0x51c` — 0x2000 when the nibble is zero and 0x400 when it is not,
 so the non-default state moves at an eighth of the default — scales that step
 by the sine/cosine tables at `0x6b59e8`/`0x6b61e8` (0x10000 is one unit),
 offers the resulting vector to `0x4aa140`, and on a successful move reloads
-`+0xf5` with 10 and writes the destination to `+0xe3`/`+0xe7`. The unit of the
-vector is still not pinned: placement and picking code turns a position into
-a tile with `sar ...,0xc` (`0x48ebc5`, `0x48ebda`) and a tile back into a
-position with `shl ...,0xc` (`0x48ec3a`), which suggests 0x1000 units per
-tile, while the move step is 0x2000 or 0x400. Without knowing whether both
-sites use the same space — and how often the move tick runs — changing
-`CreatureKind::move_cooldown` would trade one guess for another, so it stays
-FreeDKII's own.
+`+0xf5` with 10 and writes the destination to `+0xe3`/`+0xe7`.
+
+The unit is now pinned. `0x4aa140` takes the candidate position, shifts both
+coordinates right by 12 (`sar 12`) before comparing them with the map size and
+indexing the walkability grid, so positions are 12.12 with 0x1000 units per
+tile, the same scale `0x446620` uses for the camera path. A 0x2000 step is
+therefore two tiles and 0x400 is a quarter tile. What the step does is not a
+per-tick velocity: the code subtracts it from the **target's** position along
+the target's facing before the walkability test, then commits the point
+through `0x4c70c0`, so it is the stand-off point the creature walks toward.
+The counter reload of 10 is exact, but the rate the move tick runs at is still
+unknown, so `CreatureKind::move_cooldown` stays FreeDKII's own rather than
+converting a two-tile stand-off into a speed.
 
 A fifth field, the `u16` at `+0xF20`, is a rate the record dwarfs: 4096 for
 the imp, fireflies and the fairy, 2048 for the goblin, dark elf, mistress,

@@ -814,24 +814,26 @@ storing them, which is why those three are fractions rather than counts.
 
 ## Recovered: how a creature steps toward a tile
 
-The creature think function `FUN_0046dc00` walks a creature one sub-tile at a
-time. It keeps its own countdown at `creature+0xf5`: each call decrements it,
-and when it reaches zero the function computes the next point on the way to
-the target tile and hands it to `FUN_004c70c0(thing, &point, 0)`, then reloads
-the countdown with **10**. The point is the current tile plus a fraction of a
-tile along the direction taken from two 4-byte-per-entry tables,
-`DAT_006b59e8` (x) and `DAT_006b61e8` (y), selected by the direction index at
-`tile record +0xf3` and scaled by 0x2000 (0x400 when a flag in
-`creature+0x51c` is set) in 16.16 fixed point. The two distances it tests
-before moving are also at 16.16: the squared tile distance is shifted right by
-0x0c and compared with `creature+0xf1`.
+The creature think function `FUN_0046dc00` keeps its own countdown at
+`creature+0xf5`. Each call decrements it, and when it reaches zero the
+function builds a candidate point from the **target's** position: it copies
+the target coordinates, then subtracts a step along the target's facing word
+at `target+0xf3` using `DAT_006b61e8` for x and `DAT_006b59e8` for y (4-byte
+entries, 16.16 fixed point). The step is 0x2000, or 0x400 when the low nibble
+of the mover's `+0x51c` is nonzero (`0x46e08f`..`0x46e09b`). It tests the
+candidate with `FUN_004aa140(thing, &point)`, falls back to the target itself
+when that is not walkable, commits through `FUN_004c70c0`, and on success
+reloads `+0xf5` with **10** and writes the destination to `+0xe3`/`+0xe7`.
 
-What is *not* recovered is the cadence in real time: it needs the world unit
-(eight sub-steps per tile is the ratio the 0x2000 implies, but the coordinate
-scale that 0x2000 is a fraction of is not established) and how often the
-think runs per second for each creature. Until those are known the port keeps
-its own `CREATURE_MOVE_COOLDOWN` scale, and the exe's `10` is recorded only so
-nobody re-derives it.
+`FUN_004aa140` settles the unit: it shifts both coordinates right by 12
+(`sar 12`) before comparing them with the map dimensions and indexing the
+walkability grid (bit 0x8 of the cell). Positions are therefore 12.12, with
+0x1000 units per tile, the same scale `0x446620` uses for camera paths. The
+step is two tiles in the default state and a quarter tile in the other, but
+because it is subtracted from the target it is a stand-off point, not a
+per-tick velocity. What is still unknown is the rate the think function runs
+at, so the port keeps its own `CREATURE_MOVE_COOLDOWN` scale and records the
+exe's `10` rather than converting it into a speed.
 
 ## Recovered: fear, threat and the dread a creature feels
 
