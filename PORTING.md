@@ -2206,27 +2206,55 @@ table.
     that field is gone and the action is recorded as ignored instead. The same
     `+0x264` getter guards action 31 (`Follow Camera Path`), which compares it
     with its first parameter — camera paths are per player.
-14. Portal attraction is a per-portal accumulator, not a timer. The walk at
-    `0x4d14a6`, run from the level tick over the thing list, keeps a 9-byte
-    record per portal in the runtime table at `0x736d18`: a species byte at
-    `+8` and two words. The record is rebuilt every tick, starting from
-    `0x1000` or `0x3000` (for a portal whose definition byte `+0x771` is
-    `0x16`), and each owned room adds `FUN_004d2250(room) << 12`; the sum is
-    then scaled in 1/4096 fixed point by the player's words at `+0xb5d` and
-    `+0xb65` (`imul`/`shrd 12` at `0x4d176d`). When the second word is
-    `0xa000` the record resets to zero and one creature is earned
-    (`0x4d17b9`), which the rest of the walk turns into the arrival messages
-    and a `FUN_004d1de0` call. `FUN_004d2250` returns the room's furniture
-    word at `+0x64` for most rooms; the Prison
-    (kind 11) and Graveyard (14) instead count through the room's tiles via
-    the level vtable, and the Temple (13) returns 2 only when the room holds a
-    thing whose `+0x12b` is `0x42` (the altar) and 0 otherwise.
-    `FUN_004d1c50(player)` filters each candidate by walking the player's
-    availability rows at `+0x788` — its kinds 0..4 compare room, creature,
-    gold and other counts before the row is allowed to attract. The port
-    still approximates all of this with a room-to-creature table, a flat
-    180-tick clock and an army cap (`World::run_portal`); the room rates, the
-    two per-player words and the weighted draw are open.
+14. Portal attraction is per player, not per portal. The state lives in the
+    18-byte slot table at `player_thing + 0xb57` (44 slots, one per player
+    colour). The reset at `0x4af6f9` clears 0xc6 dwords there, then writes the
+    owner byte of the first *player count* slots from the game's vtable slot
+    `+0xb8`; `0x4d1683` and `0x4d1a69` find a player's slot by that byte. Two
+    of its dwords are the portal values: `+0xb5d` is the attraction scale and
+    `+0xb65` the pending-arrival charge, both 1/4096 fixed point (`0x1000` =
+    1.0, `0xa000` = 10.0).
+    `FUN_004d1080` clears the player's creature counter `+0x4d` and stores the
+    game clock (`0x50b3c0`) at `+0x49`. The player update `FUN_004d10a0`
+    schedules the walk when the clock reaches `last + count*count * v`, where
+    `count` is `+0x4d` and `v` is global variable 19 (setter `0x510b2a` stores
+    it at `0x6dd618`); it then stores the clock and later calls
+    `FUN_004d1400(player, 0)`, while `FUN_004d1400(player, 1)` runs at
+    `count*count - 3` variable units. No shipped Variables file carries record
+    19, so the shipped `v` is zero, both calls are due on the next update, and
+    the second one returns before doing anything because it can never earn an
+    arrival.
+    `FUN_004d1400(player, refresh)`: with a non-zero refresh it first calls
+    `0x4d1220`, which writes `0xa000` to a slot's `+0xb5d` for every player
+    that passes `FUN_004d1c50` (availability rows at `+0x788`, kinds 0..4
+    compare counts) and is under `FUN_004d2210(player, 3)`. The walk then
+    rebuilds one 9-byte scratch record per player in the runtime table at
+    `0x736d18`: base `0x1000`, or `0x3000` when the thing's definition byte
+    `+0x771` is `0x16`; add `FUN_004d2250(room) << 12` for each room whose kind
+    byte `+0x18` equals the low byte of the first availability row's id;
+    subtract `0x1000` for each thing owned by that colour in the chain hung off
+    `+0x6`; multiply by `max(1, +0xb5d >> 12)` (200 when `+0xb5d` is exactly
+    `0xa000`); then either zero the record and count one earned arrival when
+    `+0xb65` is exactly `0xa000` (`0x4d17b9`), or divide by
+    `max(0x1000, +0xb65)`. With at least one earned player the walk draws one
+    by weight, calls `FUN_004d1de0` at the portal (`0x4d1a28`), and subtracts
+    `0x1000` from both words of every player. That subtraction sits in the
+    same branch as the successful draw, so one charge yields one arrival.
+    `0x4d1c20` is the charge writer: it stores the owner colour at `+0xb47`
+    and `0xa000` at `+0xb65` of every slot with that owner. Its only caller is
+    the portal effect routine `0x4510e0`, which the thing-class table also
+    installs at `0x6ce881` and which the class's event path reaches from
+    `0x450de4`. Action 37 is *not* a caller: case 0x25 (`0x4be9d5`) only sets
+    or clears the `+0x76` bit 0x400 that `FUN_004d1de0` tests.
+    This replaces an earlier reading: the 9-byte `0x736d18` table is rebuilt
+    scratch, not one record per portal, and the two state words are per player
+    colour. `FUN_004d2250` returns the room's furniture word at `+0x64`, except
+    the Prison (11) and Graveyard (14), which count tiles through the level
+    vtable, and the Temple (13), which returns 2 only while it holds the thing
+    with `+0x12b == 0x42`. The port still approximates the arrival with a
+    room-to-creature table, a flat 180-tick clock and an army cap
+    (`World::run_portal`); the weighted draw, the room-kind match and the
+    creature selected inside `0x4ae430` remain open.
 
 ## Milestones
 

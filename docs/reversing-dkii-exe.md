@@ -498,18 +498,28 @@ Three of the base cases settle shipped behaviour:
   why this action still works through a closed portal. The core spawns at the
   claimed portal nearest the heart instead of the hero gate, falling back to
   the gate only when a map has no claimed portal. The attraction walk itself
-  (`0x4d14a6`) rebuilds one 9-byte record per portal in the runtime table at
-  `0x736d18` every tick: the record starts at `0x1000` (`0x3000` when its
-  definition byte `+0x771` is `0x16`), each owned room adds
-  `FUN_004d2250(room) << 12`, and the sum is scaled in 1/4096 fixed point by
-  the player's words at `+0xb5d`/`+0xb65`; when the second word is `0xa000`
-  the record resets and one creature is earned, which posts the arrival
-  messages and calls `FUN_004d1de0`. `FUN_004d2250` returns the room's
-  furniture word at `+0x64`, except the Prison and Graveyard, which count
-  through the room's tiles, and the Temple, which returns 2 only while it
-  holds the altar thing (`+0x12b == 0x42`). `FUN_004d1c50(player)` then
-  filters the candidate species through the player's availability rows at
-  `+0x788`.
+  is per player colour, in the 18-byte slot table at `player_thing + 0xb57`:
+  `+0xb5d` is a 1/4096 attraction scale refreshed to ten by `0x4d1220`, and
+  `+0xb65` is a pending-arrival charge that the portal effect routine
+  `0x4510e0` sets to ten through `0x4d1c20`. `FUN_004d1400` rebuilds one
+  9-byte scratch record per player in `0x736d18`: base `0x1000` (`0x3000`
+  when the definition byte `+0x771` is `0x16`), each matching room adds
+  `FUN_004d2250(room) << 12`, each owned thing in the `+0x6` chain subtracts
+  `0x1000`, the sum is multiplied by `max(1, +0xb5d >> 12)` (200 at
+  `0xa000`), and a slot whose `+0xb65` is exactly `0xa000` earns one arrival
+  (its record is zeroed) while other slots divide by `max(0x1000, +0xb65)`.
+  A successful weighted draw then subtracts `0x1000` from both words of every
+  player, in the same branch as the draw, so one charge yields one arrival.
+  The update `FUN_004d10a0` schedules the walk from
+  `creature_count * creature_count * variable 19` (`0x6dd618`, setter
+  `0x510b2a`); no shipped Variables file carries record 19, so the shipped
+  interval is zero and the cadence comes from the charge instead. Action 37
+  is not the charge writer: `0x4be9d5` only sets or clears the `+0x76` bit
+  0x400 that `FUN_004d1de0` tests. `FUN_004d2250` returns the room's furniture
+  word at `+0x64`, except the Prison and Graveyard, which count through the
+  room's tiles, and the Temple, which returns 2 only while it holds the altar
+  thing (`+0x12b == 0x42`). `FUN_004d1c50(player)` then filters the candidate
+  players through the availability rows at `+0x788`.
 * **Type 22** (`Alter Terrain Type`) is the handler at 0x50d278: it compares the
   terrain byte of the tile at `(params[4..5] - 1, params[6..7] - 1)` with
   `params[0]` and writes that terrain when they differ; `params[1]` is a 1-based

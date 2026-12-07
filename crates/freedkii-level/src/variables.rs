@@ -56,6 +56,12 @@ pub mod id {
     pub const DIG_ROCK_HEALTH: u16 = 8;
     /// Damage a room takes per second of enemy claim. Global -4000.
     pub const CONVERT_ROOM_HEALTH: u16 = 14;
+    /// Clock units the portal walk waits per squared creature count. Setter
+    /// `0x510b2a` stores it into `0x6dd618`, and `FUN_004d10a0` multiplies
+    /// the player's squared `+0x4d` count by it at `0x4d10e3`. No shipped
+    /// `Variables` file carries record 19, so the shipped value is zero and
+    /// the walk is due on every player update.
+    pub const PORTAL_ATTRACTION_INTERVAL: u16 = 19;
     /// Gold one gem mining step yields. Global 25.
     pub const GOLD_MINED_FROM_GEMS: u16 = 20;
     /// Hit points a dead body keeps before it rots. Global 60 s.
