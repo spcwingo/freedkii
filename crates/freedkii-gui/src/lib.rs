@@ -1926,6 +1926,18 @@ const MENU_ITEMS: [&str; 7] = [
     "QUIT",
 ];
 
+/// The text on one main-menu button.
+///
+/// The two toggles sit at indices 4 and 5, after the four pages, so their
+/// labels have to track the same indices the press handler acts on.
+fn menu_label(index: usize, sound: bool, movies: bool) -> String {
+    match index {
+        4 => format!("SOUND: {}", if sound { "ON" } else { "OFF" }),
+        5 => format!("FILMS: {}", if movies { "ON" } else { "OFF" }),
+        _ => MENU_ITEMS.get(index).copied().unwrap_or_default().to_string(),
+    }
+}
+
 fn menu_button(index: usize) -> Rect {
     // Shaped to the front end's own `Bigbutton.PNG` frame, 298x58.
     Rect::new(64, 250 + index as i32 * 62, 332, 56)
@@ -3792,7 +3804,7 @@ impl Game {
                 if let Some(logo) = art.and_then(|art| art.logo.as_ref()) {
                     canvas.art(logo, VIEW_CX - 300, 54, 600, 168);
                 }
-                for (index, label) in MENU_ITEMS.iter().enumerate() {
+                for index in 0..MENU_ITEMS.len() {
                     let rect = menu_button(index);
                     let hovered = self
                         .pointer
@@ -3811,11 +3823,7 @@ impl Game {
                         Some(frame) => canvas.art(frame, rect.x, rect.y, rect.w, rect.h),
                         None => canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, GOLD_DARK),
                     }
-                    let text = match index {
-                        3 => format!("SOUND: {}", if self.sound { "ON" } else { "OFF" }),
-                        4 => format!("FILMS: {}", if self.movies { "ON" } else { "OFF" }),
-                        _ => (*label).to_string(),
-                    };
+                    let text = menu_label(index, self.sound, self.movies);
                     canvas.text_auto_centred(
                         art.and_then(|art| art.font_label.as_ref()),
                         rect.x + rect.w / 2,
@@ -7455,6 +7463,20 @@ mod mesh_tests {
             glyph.alpha.iter().any(|alpha| *alpha > 200),
             "run-length rows must decode to solid coverage"
         );
+    }
+
+    /// Every main-menu label names the action that button actually performs.
+    #[test]
+    fn the_main_menu_labels_match_their_buttons() {
+        assert_eq!(menu_label(0, false, false), "NEW CAMPAIGN");
+        assert_eq!(menu_label(1, false, false), "LOAD GAME");
+        assert_eq!(menu_label(2, false, false), "LEVEL SELECT");
+        assert_eq!(menu_label(3, false, false), "CAMPAIGN MAP");
+        assert_eq!(menu_label(4, false, false), "SOUND: OFF");
+        assert_eq!(menu_label(4, true, false), "SOUND: ON");
+        assert_eq!(menu_label(5, false, false), "FILMS: OFF");
+        assert_eq!(menu_label(5, false, true), "FILMS: ON");
+        assert_eq!(menu_label(6, false, false), "QUIT");
     }
 
     /// The campaign map places all twenty realms from the front end's table.
