@@ -364,6 +364,9 @@ pub struct ScriptState {
     /// Keeper creatures created since the level began.
     pub creatures_created: u32,
     /// Keeper creatures that have reached zero health since the level began.
+    ///
+    /// Kept for saves and the death log; kind 16 is raised on the dying
+    /// thing's own tree instead of being read from this count.
     pub creatures_dying: u32,
     /// Prisoners broken in a torture chamber since the level began.
     pub creatures_tortured: u32,
@@ -371,7 +374,8 @@ pub struct ScriptState {
     ///
     /// The only fear the simulation deals out is a fear trap, which sets the
     /// thing's fear timer; a thing that was not afraid before and is now
-    /// counts once.
+    /// counts once. Kept for saves and the GUI; kind 12 is raised on the
+    /// thing's own tree instead of being read from this count.
     pub creatures_afraid: u32,
     /// Creatures slapped by the player.
     pub slaps: u32,
@@ -853,6 +857,73 @@ impl World {
         self.prune_objective_marks();
     }
 
+    /// Raise a thing-event condition on the thing's own trigger tree, as the
+    /// original's `FUN_00491be0` does.
+    ///
+    /// Kinds 3..16 are never polled: the top layer answers them with zero
+    /// (`0x491c78`) and the base evaluator sends them to its unhandled arm
+    /// (`0x50c7d9`), so a level chain that polls one is false for the whole
+    /// level. The event path instead reads the thing's trigger root
+    /// (`thing+0x418`), walks the root's sibling chain, and for every node
+    /// whose kind byte is `kind` runs that node's child chain with the node's
+    /// repeats byte as the mode. The node itself is not tested; the raise is
+    /// what makes its children run. A zero repeats byte leaves the node
+    /// disabled (`0x4fd060`), so it is skipped, and the decrement after the
+    /// child walk never happens because `FUN_00491b30` always answers zero
+    /// (`0x491bd1`), so the tree stays armed for the next raise.
+    pub(crate) fn script_raise(&mut self, subject: Subject, kind: u8) {
+        let Some(root) = self.trigger_root(subject) else {
+            return;
+        };
+        let mut actions = Vec::new();
+        let mut fired = Vec::new();
+        {
+            let Some(script) = self.script.as_ref() else {
+                return;
+            };
+            let mut id = root;
+            let mut guard = 0;
+            while id != 0 && guard < 4096 {
+                guard += 1;
+                let Some(node) = script.get(id) else { break };
+                if node.kind == kind && node.is_condition() && node.repeats != 0 {
+                    self.script_children(
+                        node.child,
+                        0,
+                        node.repeats,
+                        None,
+                        None,
+                        Some(subject),
+                        &mut actions,
+                        &mut fired,
+                    );
+                }
+                id = node.next;
+            }
+        }
+        for id in fired {
+            let count = self.script_state.fired.entry(id).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+        for (node, subject, ap) in actions {
+            self.script_perform_for(node, subject, ap);
+        }
+    }
+
+    /// The trigger root of a thing's own tree, when it has one.
+    fn trigger_root(&self, subject: Subject) -> Option<u16> {
+        let root = match subject {
+            Subject::Creature(id) => self
+                .creatures
+                .iter()
+                .find(|creature| creature.id == id)
+                .map(|creature| creature.trigger),
+            Subject::Hero(id) => self.hero_trees.get(&id).copied(),
+            Subject::ActionPoint(_) | Subject::Player(_) => None,
+        }?;
+        (root != 0).then_some(root)
+    }
+
     /// Walk one chain from `start`, collecting the actions whose conditions
     /// hold. `ap` is the action point the chain belongs to, when it is the
     /// point's own walk, `ap_id` its authored id, and `subject` the creature
@@ -1331,15 +1402,16 @@ impl World {
             6 => return self.script_state.creatures_attacked > 0,
             // Creature tortured: the torture chamber breaks a prisoner.
             8 => return self.script_state.creatures_tortured > 0,
-            // Creature dying: one reached zero health this level.
-            16 => return self.script_state.creatures_dying > 0,
-            // Creature afraid: a fear trap caught something. Every shipped
-            // use is a bare event hook, so it holds once the fear began.
-            12 => return self.script_state.creatures_afraid > 0,
+            // Creature dying and creature afraid are raised, not polled. The
+            // top layer answers both with zero (`0x491c78`), as it does every
+            // kind 3..16, and the only way they run is `script_raise` on the
+            // thing's own tree (`FUN_00491be0`). A level chain is false.
+            16 | 12 => return false,
             // Imprisoned, converted, claimed, angry, stealing, leaving,
             // stunned, doors and claimed objects: not modelled. The top
-            // condition layer answers 10, 12 and 13 itself and always
-            // returns 0, so a steal is invisible to every shipped chain.
+            // condition layer answers 10 and 13 itself and always returns 0,
+            // so a steal is invisible to every level chain; a creature tree
+            // sees it only through `script_raise`.
             7 | 9..=11 | 13..=15 | 17 | 18 => return false,
             // Player creatures, optionally of one type.
             19 => {
@@ -3071,23 +3143,121 @@ mod tests {
     }
 
     #[test]
-    fn a_creature_afraid_condition_reads_the_fear_event() {
+    fn raising_a_creature_event_runs_its_nodes_children() {
+        let mut world = world();
+        let mut script = Script::new();
+        // The creature's own tree: "when afraid, set flag 5".
+        script.add(node(10, CONDITION, 12, 11, [0; 8]));
+        script.add(node(11, ACTION, 7, 0, [5, 0x0A, 0, 0, 1, 0, 0, 0]));
+        script.thing_triggers.insert(10);
+        script.finish();
+        world.install_script(script);
+        let id = world.spawn_creature_at(CreatureKind::Goblin, (9, 4), 1);
+        for creature in &mut world.creatures {
+            if creature.id == id {
+                creature.trigger = 10;
+            }
+        }
+        world.run_script();
+        assert_eq!(
+            world.script_state.flags[5], 0,
+            "the event condition is not polled"
+        );
+        world.script_raise(Subject::Creature(id), 12);
+        assert_eq!(
+            world.script_state.flags[5], 1,
+            "the raise runs the matching node's child chain"
+        );
+        world.run_script();
+        assert_eq!(
+            world.script_state.flags[5], 1,
+            "the event leaves no pollable state behind"
+        );
+    }
+
+    #[test]
+    fn a_fear_trap_raises_kind_twelve_on_the_victims_tree() {
         let mut world = world();
         let mut script = Script::new();
         script.add(node(10, CONDITION, 12, 11, [0; 8]));
         script.add(node(11, ACTION, 7, 0, [5, 0x0A, 0, 0, 1, 0, 0, 0]));
+        script.thing_triggers.insert(10);
         script.finish();
         world.install_script(script);
-        world.run_script();
-        assert_eq!(world.script_state.flags[5], 0, "nothing is afraid yet");
-        world.script_state.creatures_afraid = 1;
-        world.run_script();
+        let id = world.spawn_creature_at(CreatureKind::Goblin, (9, 4), 1);
+        let mut at = (9, 4);
+        for creature in &mut world.creatures {
+            if creature.id == id {
+                creature.trigger = 10;
+                at = creature.at;
+            }
+        }
+        world.traps.push(crate::Trap {
+            at,
+            kind: crate::TrapKind::Fear,
+            charges: 1,
+            owner: 4,
+            cooldown: 0,
+        });
+        world.step();
+        assert_eq!(world.script_state.creatures_afraid, 1, "the trap fired");
         assert_eq!(
             world.script_state.flags[5], 1,
-            "a fear trap's victim holds the bare event hook"
+            "the fear trap raises 12 on the thing it caught"
         );
-        let loaded = World::load_text(&world.save_text()).unwrap();
-        assert_eq!(loaded.script_state.creatures_afraid, 1);
+    }
+
+    #[test]
+    fn a_dying_creature_raises_kind_sixteen_on_its_tree() {
+        let mut world = world();
+        let mut script = Script::new();
+        script.add(node(10, CONDITION, 16, 11, [0; 8]));
+        script.add(node(11, ACTION, 7, 0, [5, 0x0A, 0, 0, 1, 0, 0, 0]));
+        script.thing_triggers.insert(10);
+        script.finish();
+        world.install_script(script);
+        let id = world.spawn_creature_at(CreatureKind::Goblin, (9, 4), 1);
+        for creature in &mut world.creatures {
+            if creature.id == id {
+                creature.trigger = 10;
+                creature.hp = 0;
+            }
+        }
+        world.step();
+        assert_eq!(
+            world.script_state.flags[5], 1,
+            "zero health raises 16 on the dying creature's own tree"
+        );
+    }
+
+    #[test]
+    fn a_raise_only_matches_the_named_kind_and_the_subjects_own_tree() {
+        let mut world = world();
+        let mut script = Script::new();
+        script.add(node(10, CONDITION, 16, 11, [0; 8]));
+        script.add(node(11, ACTION, 7, 0, [5, 0x0A, 0, 0, 1, 0, 0, 0]));
+        script.thing_triggers.insert(10);
+        script.finish();
+        world.install_script(script);
+        let dying = world.spawn_creature_at(CreatureKind::Goblin, (9, 4), 1);
+        let other = world.spawn_creature_at(CreatureKind::Goblin, (10, 4), 1);
+        for creature in &mut world.creatures {
+            if creature.id == dying {
+                creature.trigger = 10;
+            }
+        }
+        world.script_raise(Subject::Creature(other), 16);
+        assert_eq!(
+            world.script_state.flags[5], 0,
+            "another creature's raise does not touch this tree"
+        );
+        world.script_raise(Subject::Creature(dying), 12);
+        assert_eq!(
+            world.script_state.flags[5], 0,
+            "a different event kind does not run the node"
+        );
+        world.script_raise(Subject::Creature(dying), 16);
+        assert_eq!(world.script_state.flags[5], 1);
     }
 
     #[test]
@@ -3748,24 +3918,24 @@ mod tests {
     fn creature_events_hold_only_after_they_happen() {
         let mut world = world();
         let mut script = Script::new();
-        // One bare event hook per kind, all false at level start.
-        for (id, kind) in [(1, 3), (2, 5), (3, 8), (4, 16), (5, 58), (6, 59), (7, 60)] {
+        // One bare event hook per kind, all false at level start. Kinds 3..16
+        // are raised on a thing's own tree, so 16 is not polled here.
+        for (id, kind) in [(1, 3), (2, 5), (3, 8), (4, 58), (5, 59), (6, 60)] {
             script.add(node(id, CONDITION, kind, 0, [0; 8]));
         }
         script.finish();
         world.install_script(script);
 
-        for id in 1..=7 {
+        for id in 1..=6 {
             assert!(!world.script_holds(&installed(&world, id)), "kind {id}");
         }
 
         world.script_state.creatures_created = 1;
         world.script_state.slaps = 1;
         world.script_state.creatures_tortured = 1;
-        world.script_state.creatures_dying = 1;
         world.script_state.creatures_picked_up = 1;
         world.script_state.creatures_dropped = 1;
-        for id in 1..=7 {
+        for id in 1..=6 {
             assert!(world.script_holds(&installed(&world, id)), "kind {id}");
         }
     }

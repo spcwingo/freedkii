@@ -6848,7 +6848,7 @@ impl World {
         let mut heroes = std::mem::take(&mut self.heroes);
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut logs = Vec::new();
-        let mut afraid = 0u32;
+        let mut newly_afraid: Vec<script::Subject> = Vec::new();
         // Traps a trigger has set off, by index in `traps`, and the tile the
         // trigger caught its intruder on. Every trap in the chain fires at
         // that target, as the manual describes.
@@ -6923,7 +6923,7 @@ impl World {
                 keeper,
                 &mut heroes,
                 &mut creatures,
-                &mut afraid,
+                &mut newly_afraid,
                 &mut logs,
             ) {
                 traps[index].charges -= 1;
@@ -6966,7 +6966,7 @@ impl World {
                         keeper,
                         &mut heroes,
                         &mut creatures,
-                        &mut afraid,
+                        &mut newly_afraid,
                         &mut logs,
                     );
                 }
@@ -6975,11 +6975,18 @@ impl World {
         }
 
         traps.retain(|trap| trap.charges > 0);
-        self.script_state.creatures_afraid =
-            self.script_state.creatures_afraid.saturating_add(afraid);
+        self.script_state.creatures_afraid = self
+            .script_state
+            .creatures_afraid
+            .saturating_add(newly_afraid.len() as u32);
         self.heroes = heroes;
         self.creatures = creatures;
         self.traps = traps;
+        // Kind 12 is raised on each victim's own tree, now that the lists are
+        // back in the world and the actions can address them by id.
+        for subject in newly_afraid {
+            self.script_raise(subject, 12);
+        }
         for line in logs {
             self.log(line);
         }
@@ -7037,11 +7044,13 @@ impl World {
         let mut gold_gain = 0u32;
 
         let mut survivors = Vec::with_capacity(self.heroes.len());
+        let mut dying_heroes = Vec::new();
         for hero in std::mem::take(&mut self.heroes) {
             if hero.hp > 0 {
                 survivors.push(hero);
                 continue;
             }
+            dying_heroes.push(hero.id);
             if self
                 .gem_carriers
                 .remove(&script::Subject::Hero(hero.id))
@@ -7092,6 +7101,11 @@ impl World {
             }
         }
         self.heroes = survivors;
+        // Kind 16 is raised on the dying thing's own tree, as the original's
+        // death path does at `0x483d4d`.
+        for id in dying_heroes {
+            self.script_raise(script::Subject::Hero(id), 16);
+        }
         if gold_gain > 0 {
             self.gold = self.gold.saturating_add(gold_gain);
             self.log(format!("The dungeon collects {gold_gain} gold in bounty."));
@@ -7129,6 +7143,7 @@ impl World {
             .map(|creature| (creature.id, creature.kind.name()))
             .collect();
         for (id, name) in fallen {
+            self.script_raise(script::Subject::Creature(id), 16);
             if self
                 .gem_carriers
                 .remove(&script::Subject::Creature(id))
@@ -8937,7 +8952,7 @@ fn fire_trap_effect(
     keeper: u8,
     heroes: &mut Vec<Hero>,
     creatures: &mut Vec<Creature>,
-    afraid: &mut u32,
+    newly_afraid: &mut Vec<script::Subject>,
     logs: &mut Vec<&'static str>,
 ) -> bool {
     let radius = kind.radius();
@@ -9022,13 +9037,13 @@ fn fire_trap_effect(
         TrapKind::Fear => {
             for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
                 if hero.fear == 0 {
-                    *afraid += 1;
+                    newly_afraid.push(script::Subject::Hero(hero.id));
                 }
                 hero.fear = hero.fear.max(FEAR_DURATION);
             }
             for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
                 if creature.fear == 0 {
-                    *afraid += 1;
+                    newly_afraid.push(script::Subject::Creature(creature.id));
                 }
                 creature.fear = creature.fear.max(FEAR_DURATION);
             }

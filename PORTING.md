@@ -2153,25 +2153,47 @@ table.
    regardless of the cell. A level's own
    `Variables.kld` may override cells, and `VariablesFile::over` already merges
    those rows over the globals before the world is built.
-11. How creature-event conditions are raised. Neither level evaluator claims
-    kinds 3..16: `FUN_00491c50` returns 0 for them and `FUN_004bdbb0` starts at
-    19, so they are not polled like the counted conditions. The port models
-    them as counters incremented by the simulation (`creatures_created`,
-    `creatures_killed`, ...) and treats a non-zero counter as the event. Two
-    of them have no source in the port because the simulation has no such
-    event: **10** `Creature Claimed` (2 nodes, 2 maps) and **13** `Creature
-    Steals` (4 nodes, 1 map). **12** `Creature Afraid` (2 nodes, 1 map) is
-    raised from a fear trap's first victim: the trap is the only thing that
-    sets a thing's fear timer, so a thing that was not afraid and is now is
-    the port's stand-in for the missing raiser. That mapping is a modelling
-    choice, not an exe reading. The raiser itself is the node lookup at
-    `0x50d860`: it matches a row's `+0x8` id against the node id on a map tile,
-    recurses through the row's child ids, and sets bit 0 through `0x4fd0c0`
-    (`0x4fd280` for the action list, `0x4fd0a0` to count the row's own down
-    timer). What is still unfound is the code that turns a creature event into
-    a node id: the lookup's only callers are the tile-placement path
-    (`0x50dff5`, `0x50e38e`) and the clear pass over 24 blocks of `0x208`
-    bytes at `0x500ef5`–`0x500f1d`.
+11. Creature-event conditions are raised on a thing's own tree, not polled.
+    No evaluator answers kinds 3..16: the thing layer `FUN_00491c50` maps them
+    to its `return 0` arm (`0x491c78`, shared with 50, 54, 55, 63 and 65), the
+    middle layer `FUN_004bdbb0` starts at 19, and the base evaluator
+    `FUN_0050c120`'s jump table (`0x50c82c`) sends 3..16 to the unhandled arm
+    `0x50c7d9`, which logs through `0x697468` and answers zero. A level chain
+    that polls one is therefore false for the whole level.
+    The raiser is `FUN_00491be0(thing, kind, 0, 0)`. It reads the thing's
+    trigger root (`thing+0x418`), resolves ids through `FUN_0050bf40`, and
+    walks the root's sibling chain (`next` at `+0xa`): for every node whose
+    kind byte `+0xe` equals `kind` and whose state word `+0x10` has bit 0 set
+    (`0x4fd060` sets it whenever the repeats byte is non-zero), it runs the
+    node's child chain with `FUN_00491b30(thing, child, node.repeats)`.
+    Nested conditions are evaluated with the thing as subject, so the event's
+    actions run as if the condition held. The `0x4fd0a0` decrement after that
+    walk never runs, because `FUN_00491b30` answers zero on every path
+    (`0x491bd1`), so the node stays armed for the next raise.
+    The shipped call sites fix the numbers: 3 created (`0x500a0c`,
+    `0x50e39c`), 4 killed (`0x480285`), 5 slapped (`0x4841ec`, `0x48423f`), 6
+    attacked (`0x45993b`), 7 imprisoned (`0x476464`), 8 tortured (`0x455ffe`),
+    9 converted (`0x4e744e`), 10 claimed (`0x4855e9`), 11 angry (`0x4738a3`,
+    `0x483d95`), 12 afraid (`0x48209c`), 13 steals (`0x47d2a6`, `0x47d676`),
+    15 stunned (`0x489792`), 16 dying (`0x483d4d`), 54 hunger sated
+    (`0x4729fc`), 63 sacked (`0x450dcc`, `0x4510f1`) and 65 picked up
+    (`0x4b61ee`). Kind 14 has no raiser in this build.
+    The shipped trees agree with that split: creature and party records point
+    their +24 word at chains rooted at kinds 1, 2, 3, 4, 6, 8, 13, 16, 34, 36
+    and 65 (208, 3, 15, 12, 93, 70, 1, 8, 13, 16 and 1 roots). Kind 12 appears
+    once as a level root and kind 16 nine times, chains the original leaves
+    false; 11, 14 and 15 do not appear at all.
+    The port now has `World::script_raise(subject, kind)`: it scans the
+    subject's own chain and runs the matching node's children with the same
+    mode rule. It raises 12 from the fear trap's newly afraid things (standing
+    in for the original's fear code at `0x48209c`) and 16 when a creature or
+    hero reaches zero health. The older counter model still answers 3, 4, 5, 6
+    and 8 globally, an approximation this raise path will replace; 7, 9, 10,
+    11, 13, 14 and 15 stay unraised because the simulation has no imprison,
+    convert, claim, anger, theft, leaving or non-drop stun event. `0x50d860`
+    is a different mechanism: it enables the node a map tile names when the
+    tile is placed or cleared (`0x50dff5`, `0x50e38e`, `0x500f02`,
+    `0x500f1d`), not an event push.
 12. (Settled.) The `0x6974c8` descriptor list is the **global-variable setter
     registry**, not a trigger action table. `0x515170`, a section callback of
     the trigger-file loader, reads the record id at `+0x10`, bounds it at 241

@@ -598,19 +598,57 @@ so every other kind is the level's own condition. The port answers 36 and 49
 from the subject and leaves 37 false, because creatures carry no gold in its
 model.
 
-## Verified: three condition kinds the executable never reports
+## Verified: how a creature event reaches its node
 
-The top condition layer (`FUN_00491c50`) groups kinds 3 through 16, 50, 54,
-55, 63 and 65 into one `return 0` arm: it answers "false" for them itself
-instead of passing them down, so a walk entering at the top never reports a
-creature claimed (10), afraid (12) or stealing (13). The port still answers
-10 and 13 as the executable does (false) and, because its simulation has no
-other fear, raises 12 from the first victim of a fear trap; that counter is a
-modelling choice and not a reading of this arm. Chains entered lower still
-reach 50, which the middle layer handles, so the core's creature-entered
-counting is right.
-Condition 73 is handled by no layer and falls to the base's unhandled default,
-which also returns 0.
+Kinds 3 through 16 are the creature-event conditions, and no evaluator reports
+them. The top layer `FUN_00491c50` sends 3..16 to its `return 0` arm
+(`0x491c78`, shared with 50, 54, 55, 63 and 65), the middle layer
+`FUN_004bdbb0` starts at 19, and the base evaluator `FUN_0050c120`'s jump
+table at `0x50c82c` sends 3..16 to the unhandled arm `0x50c7d9`, which logs
+through `0x697468` and answers zero. A chain that polls one of them is dead:
+the campaign ships nine kind-16 level roots and one kind-12 root that the
+original never reports.
+
+The event itself is `FUN_00491be0(thing, kind, 0, 0)` at `0x491be0`. It takes
+the thing's trigger root from `thing+0x418`, the word the thing record stores
+at +24, resolves it through `FUN_0050bf40`, and walks the sibling chain at
+`+0xa` from that node. For every condition whose kind byte `+0xe` equals the
+argument and whose state word `+0x10` still has bit 0 set, it calls
+`FUN_00491b30(thing, node.child, node.repeats)` — the ordinary tree walk with
+the thing as the condition subject — so the matching node's children run as
+though the condition held. A node whose repeats byte is zero is skipped,
+because `FUN_004fd060` loads it with the enabled bit clear. The
+`FUN_004fd0a0` decrement after the child walk is never reached:
+`FUN_00491b30` returns zero on every path (`0x491bd1`). A raise therefore
+runs the event's actions and leaves the tree armed for the next one.
+
+The call sites name every kind: 3 created (`0x500a0c` in the tile-placement
+path, `0x50e39c` after a map tile is processed), 4 killed (`0x480285`),
+5 slapped (`0x4841ec`, `0x48423f`), 6 attacked (`0x45993b`), 7 imprisoned
+(`0x476464`), 8 tortured (`0x455ffe`), 9 converted (`0x4e744e`), 10 claimed
+(`0x4855e9`), 11 angry (`0x4738a3`, `0x483d95`), 12 afraid (`0x48209c`),
+13 steals (`0x47d2a6`, `0x47d676`), 15 stunned (`0x489792`), 16 dying
+(`0x483d4d`, which also sets bit `0x200000` of `thing+0x3e5`), 54 hunger
+sated (`0x4729fc`), 63 sacked (`0x450dcc`, `0x4510f1`) and 65 picked up
+(`0x4b61ee`). No site raises 14.
+
+`0x50d860` is a different path, not the event raiser: it looks a node id up
+in the condition or action table and enables or disables it (`0x4fd0c0` for
+conditions, `0x4fd280` for actions), recursing through the row's child and
+next ids. Its callers are the tile-placement and clear paths (`0x50dff5`,
+`0x50e38e`, `0x500f02`, `0x500f1d`), so it marks the nodes a map tile names,
+not the nodes a creature event names.
+
+The core follows the event path: `World::script_raise(subject, kind)` scans
+the subject's own sibling chain and runs the matching node's children with
+the node's repeats byte as the mode. The fear trap raises 12 on each thing
+that was not afraid before it fired, standing in for the original's fear code
+at `0x48209c`, and the death path raises 16 for each creature and hero that
+reaches zero health. Kinds 11, 13, 14 and 15 have no source in the port's
+simulation yet — no anger transition, theft, leaving or non-drop stun — so
+they stay unraised; 11, 14 and 15 have no shipped node at all. Condition 73
+is handled by no layer and falls to the base's unhandled default, which also
+returns 0.
 
 ## Verified: the fourth evaluator, an action point's own walk
 
