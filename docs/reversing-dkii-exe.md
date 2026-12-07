@@ -2213,9 +2213,13 @@ adds the remainder to the fraction at `+0xeca`, and rolls the fraction at 1.0
 (`0x65e12c`/`0x65e130`). A path therefore runs at 30 keyframes per second.
 When the counter reaches `count - 1` it calls `0x446620`, which sets the final
 camera from the last keyframe, copies the return state at `+0xed2` into
-`+0xda8`, and resets the counter at `+0xec6` to zero (`0x446827`). Whether
-that restarts the path or hands control back depends on the saved state, so
-looping is not established. The start routine `0x4432f0` compares the path id
+`+0xda8`, and resets the counter at `+0xec6` to zero (`0x446827`). The
+restored state is the **previous** controller state: entering state 0x12 goes
+through the transition table case at `0x4436d5`, which stores the outgoing
+state in `+0xed2`. The end routine never tests the `once` bit 5; it branches
+on bit 3 (finish the last frame) and bit 4 (recentre), then restores the
+recorded state. Bit 5 is read only by the busy query at `0x443ae0`, so there
+is no automatic loop. The start routine `0x4432f0` compares the path id
 with 50 and 100 and starts ids 50..99 on keyframe 7 (`0x4433d6`); every path
 starts with fraction `0.5` at `+0xeca` (`0x4433f2`).
 

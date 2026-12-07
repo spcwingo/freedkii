@@ -155,8 +155,12 @@ The player is recovered too. `0x444efd` advances the keyframe counter by
 per second**. `0x58e401` samples the current and next keyframe and mixes them:
 positions and field of view linearly (`0x41ad40` for the position), rotations
 by slerp. `0x446620` snaps to the last keyframe at the end and resets the
-counter to zero (`0x446827`); the controller's state at `+0xed2` decides what
-follows, so the port leaves looping unproven and always stops. Path start
+counter to zero (`0x446827`). Entering the path state records the previous
+controller state at `+0xed2` (`0x4436d5`), and the end routine restores it,
+so the path returns to what was playing before instead of restarting. The
+zero `once` argument only sets bit 5 of `+0xe3c`, which the busy query
+`0x443ae0` reads; the end routine ignores it. There is no automatic loop, and
+the port always stops. Path start
 (`0x4432f0`) puts path ids 50..99 (the shipped creature intros are 50..66) on
 keyframe 7 (`0x4433d6`) and starts every path half a keyframe in (`0x4433f2`). Positions are tile
 offsets relative to the script action point — `0x4432f0` adds the point's two

@@ -45,7 +45,11 @@
 //!
 //! Path start (`0x4432f0`) initialises the fraction to [`START_FRACTION`] and
 //! puts the counter on [`start_frame`]: keyframe zero for most paths, but
-//! seven for the creature-intro paths 50..99.
+//! seven for the creature-intro paths 50..99. Switching the controller to the
+//! path state records the previous state at `+0xed2` (`0x4436d5`), and the end
+//! routine restores it, so a path returns to what was playing before rather
+//! than restarting. The `once` argument's bit 5 is only read by the busy query
+//! `0x443ae0`, not by the end routine.
 //!
 //! The position is in tiles but relative to the script action point: the path
 //! start (`0x4432f0`) stores that point's two coordinates as `+0xeb2` and
@@ -62,9 +66,10 @@
 //!
 //! # What is *not* established
 //!
-//! Why the second scalar never rises above its clamp, and whether paths loop
-//! when their `once` flag is clear. The reader therefore exposes sampling and
-//! leaves looping to the front end.
+//! Why the second scalar never rises above its clamp. Looping is *not* a
+//! missing piece: the `once` flag only reaches the busy query, and the end
+//! routine restores the state that was playing before the path started. The
+//! reader therefore exposes sampling only.
 
 /// Offset of the first keyframe.
 pub const HEADER_SIZE: usize = 16;
