@@ -23,27 +23,50 @@
 //! +0x0C  3  first basis row
 //! +0x18  3  second basis row
 //! +0x24  3  third basis row
-//! +0x30  1  scalar, meaning not established
-//! +0x34  1  scalar, meaning not established
+//! +0x30  1  field of view in radians
+//! +0x34  1  distance-like scalar
 //! ```
 //!
 //! The nine basis floats are a rotation: over all 34,176 keyframes in the
 //! retail archive every row is unit length and every pair is perpendicular,
-//! with a worst deviation of 2.4e-7. The two trailing scalars vary per file
-//! (for example 1.5 and 3600, or 12000 on a static shot) and nothing in the
-//! shipped data explains them, so this reader keeps them as [`CameraFrame::trailing`]
-//! rather than naming them.
+//! with a worst deviation of 2.4e-7. `DKII.exe`'s loader (`0x445ce0`) copies
+//! that basis transposed and with the y/z signs flipped, so the file stores it
+//! in a different frame from the engine's camera matrix.
+//!
+//! # Playback
+//!
+//! `0x444efd` advances the camera's keyframe counter by `elapsed_ms * 0.03`
+//! and keeps the remainder in `+0xeca`; the path therefore runs at
+//! [`KEYFRAMES_PER_SECOND`]. `0x58e401` samples the frame at the counter and
+//! the one after it: positions are mixed linearly (`0x41ad40`), rotations are
+//! slerped, and the field of view is mixed linearly. `0x446620` snaps the
+//! camera to the last keyframe when the path ends.
+//!
+//! The position is in tiles but relative to the script action point: the path
+//! start (`0x4432f0`) stores that point's two coordinates as `+0xeb2` and
+//! `+0xeb6`, adds them to each sampled position, and `0x446620` converts the
+//! result to 12.12 fixed point with `4096` units per tile. It also mirrors z
+//! around 1 (`1 - z`) and swaps y into the engine's z slot, so the file's
+//! y is the ground plane and its (negative) z is height.
+//!
+//! The field of view feeds `viewport_width / (2 * tan(fov / 2))`. The second
+//! scalar is multiplied by 500, truncated and clamped to 8 in the front end
+//! (`0x44670f`), where it is stored as a 12.12 distance; the in-game player
+//! interpolates it too, but no shipped value changes what that distance does,
+//! so [`CameraFrame::distance`] keeps the raw number.
 //!
 //! # What is *not* established
 //!
-//! How keyframes interpolate, what the two trailing scalars mean, and the
-//! world scale of the positions. Parsing therefore exposes the frames and
-//! does not attempt a camera flight.
+//! Why the second scalar never rises above its clamp, and whether paths loop
+//! when their `once` flag is clear. The reader therefore exposes sampling and
+//! leaves looping to the front end.
 
 /// Offset of the first keyframe.
 pub const HEADER_SIZE: usize = 16;
 /// Size of one keyframe in bytes.
 pub const FRAME_SIZE: usize = 56;
+/// Keyframes the retail player consumes per second (`0.03` per millisecond).
+pub const KEYFRAMES_PER_SECOND: f32 = 30.0;
 
 /// Why a camera path could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,8 +109,11 @@ pub struct CameraFrame {
     pub position: [f32; 3],
     /// The three rows of the camera's rotation matrix.
     pub basis: [[f32; 3]; 3],
-    /// The two scalars after the rotation, meaning not established.
-    pub trailing: [f32; 2],
+    /// Horizontal field of view in radians.
+    pub fov_radians: f32,
+    /// Distance-like scalar after the field of view. The front end clamps it
+    /// to 8 tiles; its in-game effect is not established.
+    pub distance: f32,
 }
 
 impl CameraFrame {
@@ -148,7 +174,8 @@ impl CameraPath {
                     [values[6], values[7], values[8]],
                     [values[9], values[10], values[11]],
                 ],
-                trailing: [values[12], values[13]],
+                fov_radians: values[12],
+                distance: values[13],
             });
         }
         Ok(CameraPath { frames })
@@ -162,6 +189,28 @@ impl CameraPath {
     /// The number of keyframes.
     pub fn len(&self) -> usize {
         self.frames.len()
+    }
+
+    /// Playback length in seconds at the retail [`KEYFRAMES_PER_SECOND`].
+    pub fn duration_seconds(&self) -> f32 {
+        self.frames.len() as f32 / KEYFRAMES_PER_SECOND
+    }
+
+    /// Linearly mix the positions of keyframes `frame` and `frame + 1`, as the
+    /// retail player does. `fraction` is clamped to `0.0..1.0`; at or past the
+    /// last keyframe the last position is returned unchanged.
+    pub fn sample_position(&self, frame: usize, fraction: f32) -> Option<[f32; 3]> {
+        let first = self.frames.get(frame)?;
+        let fraction = fraction.clamp(0.0, 1.0);
+        let Some(next) = self.frames.get(frame + 1) else {
+            return Some(first.position);
+        };
+        let mut out = [0.0f32; 3];
+        for axis in 0..3 {
+            out[axis] = first.position[axis]
+                + (next.position[axis] - first.position[axis]) * fraction;
+        }
+        Some(out)
     }
 
     /// Whether the path holds no keyframes.
@@ -201,9 +250,24 @@ mod tests {
         let path = CameraPath::parse(&bytes).unwrap();
         assert_eq!(path.len(), 2);
         assert_eq!(path.frames()[0].position, [1.5, -2.0, 3.25]);
-        assert_eq!(path.frames()[0].trailing, [0.5, 3600.0]);
+        assert_eq!(path.frames()[0].fov_radians, 0.5);
+        assert_eq!(path.frames()[0].distance, 3600.0);
         assert_eq!(path.frames()[1].position, [-1.0, 0.0, 0.0]);
         assert!(path.frames()[0].basis_is_orthonormal(1e-6));
+    }
+
+    #[test]
+    fn positions_mix_between_neighbouring_keyframes() {
+        let bytes = synthetic(&[
+            ([0.0, 10.0, -4.0], IDENTITY, [0.0, 0.0]),
+            ([30.0, -10.0, 0.0], IDENTITY, [0.0, 0.0]),
+        ]);
+        let path = CameraPath::parse(&bytes).unwrap();
+        assert_eq!(path.duration_seconds(), 2.0 / 30.0);
+        assert_eq!(path.sample_position(0, 0.0), Some([0.0, 10.0, -4.0]));
+        assert_eq!(path.sample_position(0, 0.5), Some([15.0, 0.0, -2.0]));
+        assert_eq!(path.sample_position(1, 0.5), Some([30.0, -10.0, 0.0]));
+        assert_eq!(path.sample_position(9, 0.5), None);
     }
 
     #[test]

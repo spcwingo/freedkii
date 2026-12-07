@@ -142,16 +142,34 @@ Every retail entry has the same layout:
 ```
 
 One keyframe is fourteen little-endian floats: three position floats, then
-nine basis floats, then two scalars. The nine basis floats are a rotation —
-across all 79 files and 34,176 keyframes every row is unit length and every
-pair is perpendicular, worst deviation 2.4e-7. The trailing pair varies per
-file (1.5 and 3600, or 12000 on static shots) and nothing shipped explains
-it, so `freedkii-wad::kcs` exposes it as `trailing` instead of naming it.
-`freedkii wad paths` prints every path's count and coordinate bounds.
+nine basis floats, then the field of view in radians and a distance-like
+scalar. The nine basis floats are a rotation — across all 79 files and 34,176
+keyframes every row is unit length and every pair is perpendicular, worst
+deviation 2.4e-7. The loader (`0x445ce0`) transposes that basis and flips its
+y and z signs before storing it, so the file's frame is not the engine's.
+`freedkii wad paths` prints every path's count, coordinate bounds and field of
+view range.
 
-Not established: how keyframes interpolate, what the trailing pair means, and
-the world scale of the positions — entrance cameras stay within a few units of
-the origin — so the port does not fly the camera yet.
+The player is recovered too. `0x444efd` advances the keyframe counter by
+`elapsed_ms * 0.03` and keeps the remainder, so a path runs at **30 keyframes
+per second**. `0x58e401` samples the current and next keyframe and mixes them:
+positions and field of view linearly (`0x41ad40` for the position), rotations
+by slerp. `0x446620` snaps to the last keyframe at the end. Positions are tile
+offsets relative to the script action point — `0x4432f0` adds the point's two
+coordinates and half a tile — and the conversion at `0x446620` scales by 4096
+(12.12 fixed point, one tile per 4096), mirrors the file's negative z around 1
+and puts the file's y on the ground plane. The field of view feeds
+`viewport_width / (2 * tan(fov / 2))`; the second scalar is truncated after
+`* 500` and clamped to 8 in the front end (`0x44670f`), where it is a 12.12
+distance, but no shipped value gets below that clamp, so
+`CameraFrame::distance` keeps the raw number.
+
+The native port follows action 31 by panning the isometric camera through the
+file's x/y positions at the same 30/s; the fixed projection has no height, no
+free angle and a fixed lens, so the path's height, rotation and field of view
+stay decoded but unrendered. Whether a path
+loops when the script's `once` flag is clear is not established, so the port
+always plays one pass and leaves the camera on the last keyframe.
 
 ## Verified: payload kinds
 
@@ -1213,8 +1231,10 @@ seconds. 31 `Follow Camera Path` stores the path in the first byte, the action
 point in the second and the once flag in the third — `[58, 37, 0, …]`,
 `[207, 13, 1, …]` — and every shipped record names an action point the same
 script carries. The core sets `ScriptState::camera_target`, `camera_rotation`
-and `camera_path` from them; the GUI centres the view and reports the turn and
-the path, since its isometric angle is fixed. 43 `Zoom To`'s shipped records
+and `camera_path` from them; the GUI centres on the point and follows the path
+at the retail 30 keyframes/s by mixing its positions, while the fixed
+isometric angle means the turn, path rotation and lens are reported rather
+than rendered. 43 `Zoom To`'s shipped records
 are all zero, because its tile comes from the thing the action runs for
 (`Level + 4`), so it stays recorded rather than guessed.
 

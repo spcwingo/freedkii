@@ -1620,6 +1620,19 @@ fn find_wad(file: &str) -> Option<Vec<u8>> {
     find_data(file).and_then(|path| fs::read(path).ok())
 }
 
+/// Load `EnginePath<id>.KCS` from `Paths.WAD`.
+fn load_camera_path(id: u8) -> Option<freedkii_wad::kcs::CameraPath> {
+    let bytes = find_wad("Paths.WAD")?;
+    let wad = freedkii_wad::Wad::parse(&bytes).ok()?;
+    let wanted = format!("EnginePath{id}.KCS");
+    let index = (0..wad.entries().len()).find(|&index| {
+        wad.name(index)
+            .map(|name| name.eq_ignore_ascii_case(&wanted))
+            .unwrap_or(false)
+    })?;
+    freedkii_wad::kcs::CameraPath::parse(wad.data(index).ok()?).ok()
+}
+
 fn fit(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
@@ -1992,6 +2005,17 @@ pub struct Game {
     slot_pause_before: bool,
     /// Set by the menu's Quit button; the window loop reads it.
     quit_requested: bool,
+    /// The `.KCS` camera path being followed, while one is playing.
+    camera_flight: Option<CameraFlight>,
+}
+
+/// A scripted camera path in flight, sampled at the retail 30 keyframes/s.
+struct CameraFlight {
+    path: freedkii_wad::kcs::CameraPath,
+    frame: usize,
+    fraction: f32,
+    /// Script action point the path coordinates are relative to, in tiles.
+    anchor: (f64, f64),
 }
 
 impl Game {
@@ -2067,6 +2091,7 @@ impl Game {
             slot_menu: None,
             slot_pause_before: false,
             quit_requested: false,
+            camera_flight: None,
         };
         if options.menu {
             let page = if game.art.as_ref().and_then(|art| art.title_screen.as_ref()).is_some() {
@@ -2443,17 +2468,12 @@ impl Game {
             self.cam_x = x as f64;
             self.cam_y = y as f64;
         }
-        // The native view is fixed at the isometric angle the rest of the port
-        // draws, so a scripted rotation and a camera path only centre the view;
-        // the request is still consumed and told to the player.
+        // A scripted rotation still only centres the view, because the native
+        // projection has a fixed isometric angle. A camera path pans it: the
+        // retail player runs keyframes at 30/s and mixes neighbouring
+        // positions, which this follows; its rotation and lens stay unrendered.
         if let Some((path, point, once)) = self.world.script_state.camera_path.take() {
-            self.toast = Some((
-                format!(
-                    "Following camera path {path} to action point {point}{}.",
-                    if once { " once" } else { "" }
-                ),
-                Instant::now(),
-            ));
+            self.begin_camera_path(path, point, once);
         }
         if let Some((degrees, millis)) = self.world.script_state.camera_rotation.take() {
             self.toast = Some((
@@ -2487,7 +2507,81 @@ impl Game {
                 }
             }
         }
+        self.advance_camera_flight(dt);
         self.collect_sound();
+    }
+
+    /// Begin a `Follow Camera Path` (script action 31). The action point is
+    /// the origin the shipped coordinates are relative to; the original adds
+    /// its centre and half a tile, then 30 keyframes/s carry the camera along
+    /// the path. Looping is not established, so a path always plays once.
+    fn begin_camera_path(&mut self, id: u8, point: u8, once: bool) {
+        let anchor = self
+            .world
+            .script
+            .as_ref()
+            .and_then(|script| script.action_point(point))
+            .map(|(start, end)| {
+                (
+                    f64::from(start.0 + end.0) / 2.0,
+                    f64::from(start.1 + end.1) / 2.0,
+                )
+            })
+            .unwrap_or((self.cam_x, self.cam_y));
+        self.camera_flight = None;
+        let Some(path) = load_camera_path(id) else {
+            self.toast = Some((
+                format!("Camera path {id} is not in Paths.WAD."),
+                Instant::now(),
+            ));
+            return;
+        };
+        if let Some(first) = path.frames().first() {
+            self.cam_x = anchor.0 + f64::from(first.position[0]) + 0.5;
+            self.cam_y = anchor.1 + f64::from(first.position[1]) + 0.5;
+        }
+        let seconds = path.duration_seconds();
+        self.toast = Some((
+            format!(
+                "Following camera path {id} for {seconds:.1}s{}",
+                if once { " once" } else { "" }
+            ),
+            Instant::now(),
+        ));
+        self.camera_flight = Some(CameraFlight {
+            path,
+            frame: 0,
+            fraction: 0.0,
+            anchor,
+        });
+    }
+
+    /// Advance a camera flight by real time. The original's step is
+    /// `elapsed_ms * 0.03` keyframes, with the fraction kept for the next
+    /// update, and the last keyframe left on screen when the path ends.
+    fn advance_camera_flight(&mut self, dt: f64) {
+        let Some(flight) = self.camera_flight.as_mut() else {
+            return;
+        };
+        let last = flight.path.len().saturating_sub(1);
+        flight.fraction += dt.clamp(0.0, 0.1) as f32 * freedkii_wad::kcs::KEYFRAMES_PER_SECOND;
+        while flight.fraction >= 1.0 && flight.frame < last {
+            flight.fraction -= 1.0;
+            flight.frame += 1;
+        }
+        if flight.frame >= last {
+            flight.fraction = 0.0;
+        }
+        let position = flight.path.sample_position(flight.frame, flight.fraction);
+        let anchor = flight.anchor;
+        let finished = flight.frame >= last;
+        if let Some(position) = position {
+            self.cam_x = anchor.0 + f64::from(position[0]) + 0.5;
+            self.cam_y = anchor.1 + f64::from(position[1]) + 0.5;
+        }
+        if finished {
+            self.camera_flight = None;
+        }
     }
 
     fn collect_sound(&mut self) {
@@ -7100,7 +7194,9 @@ mod tests {
     fn a_script_camera_move_centres_the_viewport_once() {
         let mut game = game();
         game.world.script_state.camera_target = Some((7, 9));
-        game.world.script_state.camera_path = Some((208, 3, true));
+        // An id no shipped `Paths.WAD` uses: the move is still consumed and
+        // the camera stays on the action point rather than on the heart.
+        game.world.script_state.camera_path = Some((199, 3, true));
         game.world.script_state.camera_rotation = Some((180, 4000));
         game.update(0.2);
         assert_eq!((game.cam_x, game.cam_y), (7.0, 9.0));
@@ -7109,6 +7205,46 @@ mod tests {
         assert_eq!(game.world.script_state.camera_rotation, None);
         let (toast, _) = game.toast.as_ref().expect("the turn is reported");
         assert!(toast.contains("180 degrees"), "{toast}");
+    }
+
+    /// Two keyframes 30 tiles apart in the retail `.KCS` layout.
+    fn camera_path_bytes(positions: &[[f32; 3]]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&(positions.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 12]);
+        for position in positions {
+            for value in position
+                .iter()
+                .copied()
+                .chain([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])
+                .chain([1.0, 12000.0])
+            {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn a_camera_path_plays_thirty_keyframes_a_second() {
+        let mut game = game();
+        let path = freedkii_wad::kcs::CameraPath::parse(&camera_path_bytes(&[
+            [0.0, 0.0, 0.0],
+            [30.0, 0.0, 0.0],
+        ]))
+        .unwrap();
+        game.camera_flight = Some(CameraFlight {
+            path,
+            frame: 0,
+            fraction: 0.0,
+            anchor: (10.0, 20.0),
+        });
+        game.update(1.0 / 60.0);
+        assert!((game.cam_x - 25.5).abs() < 1e-6, "{}", game.cam_x);
+        assert!((game.cam_y - 20.5).abs() < 1e-6, "{}", game.cam_y);
+        game.update(1.0 / 60.0);
+        assert!((game.cam_x - 40.5).abs() < 1e-6, "{}", game.cam_x);
+        assert!(game.camera_flight.is_none(), "the last frame ends the path");
     }
 
     #[test]

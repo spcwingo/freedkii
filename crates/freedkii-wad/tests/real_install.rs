@@ -266,6 +266,12 @@ fn camera_paths_parse_as_rotation_frames() {
                 "{name}: a basis row is not a rotation: {:?}",
                 frame.basis
             );
+            assert!(
+                (0.3..2.6).contains(&frame.fov_radians),
+                "{name}: field of view {} rad is outside the shipped range",
+                frame.fov_radians
+            );
+            assert!(frame.distance > 0.0, "{name}: non-positive distance");
         }
         paths += 1;
         frames += path.len();

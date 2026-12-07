@@ -2196,6 +2196,36 @@ threat and dread above has the proof), and attribute 6 — `+0xF1E` to `+0x69c`
 than guess from the id order. Threat is consumed by `FUN_0045d8f0`, which
 broadcasts a creature's level-scaled threat to its neighbours as dread.
 
+## Camera paths (`Paths.WAD`)
+
+The `EnginePath%d.kcs` format string lives at `0x688364` and is reached from
+`0x443360` in the path starter `0x4432f0`: `sprintf("EnginePath%d.kcs", id)`,
+then `0x445ce0` loads it. That loader reads the `u32` count at `+0`, skips the
+16-byte header, allocates four per-frame tracks and copies each 56-byte
+keyframe into: positions (`(x, y, z)`), a rotation (nine floats, transposed
+and with the y/z signs flipped), a field of view and a distance scalar.
+
+Playback is the state case at `0x444efd`. Each update computes
+`elapsed_ms * 0.03` (`0x65e128`), floors it into the frame counter at `+0xec6`,
+adds the remainder to the fraction at `+0xeca`, and rolls the fraction at 1.0
+(`0x65e12c`/`0x65e130`). A path therefore runs at 30 keyframes per second.
+When the counter reaches `count - 1` it calls `0x446620`, which sets the final
+camera from the last keyframe and ends the path.
+
+The sampler `0x58e401` (and the front-end copy at `0x446f4c`) reads frame `i`
+and `i + 1`, adds the action-point offsets at `+0xeb2`/`+0xeb6`, mixes the two
+positions with `0x41ad40` by the fraction, slerps the two rotations, and mixes
+their fields of view. `0x446620` converts the position with `4096` (12.12
+fixed point), mirrors z as `1 - z` (`0x65e12c`) and writes x, y, `1 - z` in
+that order, so the file's y is the ground plane and its z is height. The
+field of view reaches the lens as `viewport_width / (2 * tan(fov / 2))`
+(`0x58e5a4`, `0x746d4c`). The second scalar is multiplied by 500 and
+floored/clamped to 8 at `0x44670f`, then stored as a 12.12 distance.
+
+`0x4432f0` also passes two doubles to the path object; the loader code shows
+`fild` + `fsub -0.5` (`0x65e120`), so the path's coordinates are offsets from
+the action point's centre plus half a tile. That is the mapping the GUI uses.
+
 ## Still open
 
 Condition 39's good-creature kind byte is compared with the good creature's

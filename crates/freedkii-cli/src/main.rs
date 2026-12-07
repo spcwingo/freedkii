@@ -1504,21 +1504,26 @@ fn wad_paths(path: &Path) -> Result<(), String> {
         let path = freedkii_wad::kcs::CameraPath::parse(data)
             .map_err(|e| format!("{name}: {e}"))?;
         let (mut min, mut max) = ([f32::MAX; 3], [f32::MIN; 3]);
+        let (mut fov_min, mut fov_max) = (f32::MAX, f32::MIN);
         for frame in path.frames() {
             for axis in 0..3 {
                 min[axis] = min[axis].min(frame.position[axis]);
                 max[axis] = max[axis].max(frame.position[axis]);
             }
+            fov_min = fov_min.min(frame.fov_radians);
+            fov_max = fov_max.max(frame.fov_radians);
         }
         println!(
-            "{name}: {} keyframes, position x {:.2}..{:.2} y {:.2}..{:.2} z {:.2}..{:.2}",
+            "{name}: {} keyframes, position x {:.2}..{:.2} y {:.2}..{:.2} z {:.2}..{:.2}, fov {:.2}..{:.2} rad",
             path.len(),
             min[0],
             max[0],
             min[1],
             max[1],
             min[2],
-            max[2]
+            max[2],
+            fov_min,
+            fov_max
         );
         paths += 1;
         frames += path.len();
