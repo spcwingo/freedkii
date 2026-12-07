@@ -63,7 +63,8 @@ commands:
   trap KIND X Y              place a trap (needs a workshop)
   door KIND X Y              place a door (needs a workshop)
   summon KIND                summon a creature at the heart
-  cast SPELL                 cast a Keeper spell
+  cast SPELL [X Y]           cast a Keeper spell; heal and the strikes name the
+                             tile they act on, creategold drops its pile there
   wait [N]                   advance N ticks (default 1)
   map / status               redraw the map / show the status line
   rooms / creatures          list your rooms and your creatures
@@ -654,20 +655,43 @@ fn execute(
             Ok(Action::Handled)
         }
         "cast" => {
-            let name = parts.get(1).ok_or("usage: cast <spell>")?;
+            let name = parts.get(1).ok_or("usage: cast <spell> [X Y]")?;
+            // A spell the original aims at a thing names its tile: the hero to
+            // strike, the creature to heal, or the floor to drop gold on.
+            let target = match (parts.get(2), parts.get(3)) {
+                (Some(x), Some(y)) => Some((
+                    x.parse::<i32>()
+                        .map_err(|_| "X must be a number".to_string())?,
+                    y.parse::<i32>()
+                        .map_err(|_| "Y must be a number".to_string())?,
+                )),
+                (None, None) => None,
+                _ => return Err("cast needs both X and Y, or neither".to_string()),
+            };
             if let Some(spell) = Spell::parse(name) {
-                world.cast(spell)?;
+                match target {
+                    Some(at) => world.cast_at(spell, at)?,
+                    None => world.cast(spell)?,
+                }
             } else if name.eq_ignore_ascii_case("create_imp")
                 || name.eq_ignore_ascii_case("createimp")
             {
                 // `create_imp` is the shipped spell name for an imp.
+                if target.is_some() {
+                    return Err("a summon takes no tile".to_string());
+                }
                 world.summon(CreatureKind::Imp)?;
             } else {
                 let stripped = name
                     .trim_start_matches("summon_")
                     .trim_start_matches("summon");
                 match CreatureKind::parse(stripped) {
-                    Some(kind) => world.summon(kind)?,
+                    Some(kind) => {
+                        if target.is_some() {
+                            return Err("a summon takes no tile".to_string());
+                        }
+                        world.summon(kind)?;
+                    }
                     None => return Err(format!("unknown spell '{name}'; type 'help'")),
                 }
             }
@@ -847,7 +871,12 @@ fn outcome_hint(world: &World) -> String {
             world.score_summary()
         ),
         Some(Outcome::Defeat) => format!(
-            "The heart is lost. Type 'restart' to try this level again.  {}",
+            "{} Type 'restart' to try this level again.  {}",
+            if world.heart_hp > 0 {
+                "The realm is lost."
+            } else {
+                "The heart is lost."
+            },
             world.score_summary()
         ),
         None => String::new(),

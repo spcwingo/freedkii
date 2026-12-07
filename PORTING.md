@@ -30,8 +30,10 @@ claims the Gem; twenty Gems complete the campaign. Creature health, melee
 damage and payday wages are now the shipped values (see "Recovered: creature
 record fields" below), as are room costs and Keeper spell mana costs; wave
 pacing, hero statistics, room effects and research tiers remain FreeDKII's
-own. `Heal` fills one creature in the original and every one in the port,
-which has no spell targeting.
+own. `Heal` names the one creature it is cast on, as in the original, and
+`Thunderbolt`, `Chicken`, `Turncoat` and `Create Gold` act on the clicked tile
+too; the whole-dungeon spells (Tremor, Inferno, Call to Arms) keep their own
+area.
 
 What is implemented and verified:
 
@@ -498,13 +500,15 @@ table carries two pairs: `+0xD0` for a bare cast and `+0x114` when the click
 names a creature. Thunderbolt is therefore 200 against a target (150 bare),
 while Tremor and Inferno land on the floor and keep 5 and 100. OneShotReaper's
 targeted pair is 0 because the original never offers the row, so the port keeps
-its own 99. `Heal` uses the targeted 25000 and refuses while every creature is
-already full — `FUN_004b2a40`'s guard for a health-modifying shot. The damage
-impact always passes `-Data1`; a heal instead reaches the `Modify Health` row's
-own handler (slot 3 at `0x4a4a80`), which clamps `Data1` to the target's
-missing health and calls `FUN_004a98b0` with the positive delta, so the bar
-never overfills. The port heals every creature of the player's rather than the
-clicked one, its own simplification; rival creatures are skipped. The shot
+its own 99. `Heal` uses the targeted 25000 and refuses while the clicked
+creature is already full — `FUN_004b2a40`'s guard for a health-modifying shot.
+The damage impact always passes `-Data1`; a heal instead reaches the `Modify
+Health` row's own handler (slot 3 at `0x4a4a80`), which clamps `Data1` to the
+target's missing health and calls `FUN_004a98b0` with the positive delta, so the
+bar never overfills. The port mends the one creature standing on the clicked
+tile, like the original, and a rival's creature there is not the player's to
+heal; a cast that names no tile is refused rather than healing the whole
+dungeon. The shot
 table's own `+0x98` column still holds the damage a shot spawned without a
 keeper spell applies (Fireball 50, Arrow 100). The two words at
 `+0xac`/`+0xae` are a different thing entirely and nothing reads them at
@@ -977,9 +981,10 @@ level's `startMana` replaces the difficulty default.
 
 Create Gold follows manual 10.2.11: the spell "dumps a pile of wealth in the
 spot where it is cast", which the Hand or an imp then banks, so it leaves a
-300-gold pile on the ground instead of crediting the treasury. FreeDKII has
-no spell targeting yet, so the pile lands beside the heart; repeated casts
-merge into the pile already there and the imps haul it in.
+300-gold pile on the ground instead of crediting the treasury. A cast names
+the tile and the pile lands there; a bare cast leaves it beside the heart,
+FreeDKII's stand-in for a click it was not given. Repeated casts merge into the
+pile already there and the imps haul it in.
 
 The Hand of Evil carries gold as well as creatures. Manual 3.7.1.1 says the
 Hand picks up and drops objects, 10.2.11 says a Create Gold pile is grabbed

@@ -2901,9 +2901,11 @@ impl Game {
             Mode::Creatures => self
                 .world
                 .summon(CreatureKind::ALL[self.creature_index.min(CreatureKind::ALL.len() - 1)]),
+            // A spell is cast where it is clicked, the way the hand aims it:
+            // Heal mends that creature, the strikes hit that hero.
             Mode::Spells => self
                 .world
-                .cast(Spell::ALL[self.spell_index.min(Spell::ALL.len() - 1)]),
+                .cast_at(Spell::ALL[self.spell_index.min(Spell::ALL.len() - 1)], (x, y)),
             Mode::Workshop => {
                 if self.workshop_index < TrapKind::ALL.len() {
                     self.world.place_trap(
@@ -5537,6 +5539,9 @@ impl Game {
                 "All twenty Portal Gems are yours. The overworld is open."
             }
             Outcome::Victory => "Horny claims the Portal Gem. Descend to the next realm.",
+            // A script's Lose Game or an expired time limit can end a map
+            // with the heart still standing.
+            Outcome::Defeat if self.world.heart_hp > 0 => "The realm is lost.",
             Outcome::Defeat => "Your dungeon heart is destroyed.",
         };
         canvas.text_centred(VIEW_CX, 262, message, 1, PARCHMENT);

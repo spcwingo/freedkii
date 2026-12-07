@@ -188,7 +188,7 @@ handed to the first installed player among `paplay`, `aplay`, `afplay` and
 | `trap KIND X Y` | place a trap; needs a workshop |
 | `door KIND X Y` | hang a door; needs a workshop and the points its workers banked |
 | `summon KIND` | summon a creature at the heart |
-| `cast SPELL` | cast a Keeper spell |
+| `cast SPELL [X Y]` | cast a Keeper spell; `heal`, the strikes and `creategold` name the tile they act on |
 | `wait [N]` | advance N ticks (default 1) |
 | `rooms`, `creatures` | list rooms, costs, creatures and prisoners |
 | `save FILE`, `load FILE` | write or read a save |
@@ -257,6 +257,9 @@ banks nothing. The rate is the creature's shipped skill (`Creatures.kwd`
 
 Spells: `sightofevil`, `calltoarms`, `thunderbolt`, `heal`, `chicken`,
 `oneshotreaper`, `tremor`, `creategold`, `inferno`, `turncoat`, `summonhorny`.
+`heal` names one creature (cast it on the creature's tile), and
+`thunderbolt`, `chicken`, `turncoat` and `creategold` act on the tile they are
+cast on; a bare cast keeps FreeDKII's nearest-hero / beside-the-heart stand-in.
 Traps: `spike`, `lightning`, `gas`, `fireburst`, `boulder`, `alarm`,
 `sentry`, `freeze`, `fear`, `trigger`, `guardpost`.
 Doors: `wooden`, `steel`, `braced`, `magic`, `secret`, `barricade`; each
@@ -476,9 +479,9 @@ approximate.
 | Asset classification (PNG / `PSFB` / compressed `.kmf` / text) | working |
 | `.kmf` decompression and chunk parsing | working, verified against all 1,950 retail meshes |
 | Install inspection CLI, extraction | working |
-| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells, portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 162 core tests |
+| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells (aimed spells act on the clicked tile), portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 165 core tests |
 | Save/load | working, round-trip tested, carries any map size and names the single map it belongs to |
-| Skirmish and secret maps | **working** — `freedkii maps` lists all 55 maps and `play --map NAME` starts any of them on its own `.kld` with its authored army and trigger tree; the 19 Setup maps and Secret5 stage rival Keepers, so razing their hearts wins; the 11 maps with no rival Keeper (Secret1–4, Sec, mpd1–6) play but have no traced win condition |
+| Skirmish and secret maps | **working** — `freedkii maps` lists all 55 maps and `play --map NAME` starts any of them on its own `.kld` with its authored army and trigger tree; the 19 Setup maps and Secret5 stage rival Keepers, so razing their hearts wins; the 11 maps with no rival Keeper (Secret1–4, Sec, mpd1–6) run only their own trigger trees: Secret1, Secret3 and Secret4 end on their scripts' Lose Game, Secret2 and Sec win shortly after the front end's transition, and mpd1–mpd5 set a 60-second limit that defeats the player when it expires — the original multiplayer rules for those demo maps are not modelled, and MPD6's own win has not been reached |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |
 | Water, lava and bridges | **working** — water and lava are impassable tiles (7,616 and 4,309 in the campaign) and the 255 authored bridge tiles carry the paths; wooden bridges (200 a tile, water) and stone bridges (500 a tile, water or lava) can be built, and selling restores the hazard |
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |

@@ -3949,6 +3949,11 @@ impl World {
                 Some(Outcome::Victory) => {
                     "Every rival Keeper's heart is rubble. This map is yours.".to_string()
                 }
+                Some(Outcome::Defeat) if self.heart_hp > 0 => {
+                    // A script's Lose Game or an expired time limit can end a
+                    // map with the heart still standing.
+                    "The map ends in defeat.".to_string()
+                }
                 Some(Outcome::Defeat) => "Your dungeon heart is destroyed.".to_string(),
                 None if self.rivals.is_empty() => {
                     // A secret level with no rival Keeper has no skirmish
@@ -5254,8 +5259,33 @@ impl World {
         Ok(())
     }
 
-    /// Cast a Keeper spell.
+    /// Cast a Keeper spell with no named target.
+    ///
+    /// The spells that act on one thing — `Heal` above all — need
+    /// [`World::cast_at`]; the others keep the port's nearest-hero or
+    /// beside-the-heart stand-in for a click.
     pub fn cast(&mut self, spell: Spell) -> Result<(), String> {
+        self.cast_targeted(spell, None)
+    }
+
+    /// Cast a Keeper spell at a map tile, the way the hand names its target.
+    ///
+    /// `Thunderbolt` and `OneShotReaper` strike the hero standing on `at`,
+    /// `Chicken` and `Turncoat` transform it, `Heal` mends the player's
+    /// creature there, and `Create Gold` drops its pile on the tile. A spell
+    /// that takes no target ignores `at`.
+    pub fn cast_at(&mut self, spell: Spell, at: (i32, i32)) -> Result<(), String> {
+        // Gold needs open floor to land on. The aimed spells report the thing
+        // they cannot find (`no hero stands on ...`) rather than the tile.
+        if spell == Spell::CreateGold
+            && self.grid.get(at.0, at.1).map(Tile::is_walkable) != Some(true)
+        {
+            return Err(format!("there is no floor to drop gold on at {}, {}", at.0, at.1));
+        }
+        self.cast_targeted(spell, Some(at))
+    }
+
+    fn cast_targeted(&mut self, spell: Spell, target: Option<(i32, i32)>) -> Result<(), String> {
         if !self.spell_available(spell) {
             return Err(format!("{} is not offered in this realm", spell.name()));
         }
@@ -5279,27 +5309,40 @@ impl World {
         match spell {
             Spell::SummonHorny => return self.summon(CreatureKind::Horny),
             Spell::CreateGold => {
-                self.mana -= spell.cost();
                 // The manual (10.2.11): the spell "dumps a pile of wealth in
                 // the spot where it is cast", which the Hand or an imp then
-                // banks. FreeDKII has no spell targeting yet, so the pile
-                // lands beside the heart and the imps haul it in.
-                let at = self.free_spot(self.heart_at);
+                // banks. A click names that spot; a bare cast keeps the
+                // port's beside-the-heart stand-in.
+                let at = match target {
+                    Some(at) => at,
+                    None => self.free_spot(self.heart_at),
+                };
+                self.mana -= spell.cost();
                 self.add_gold_pile(at, 300);
-                self.log("Mana hardens into a pile of 300 gold.");
+                self.log(format!(
+                    "Mana hardens into a pile of 300 gold at {}, {}.",
+                    at.0, at.1
+                ));
             }
             Spell::Thunderbolt | Spell::OneShotReaper => {
-                let Some(index) = self.nearest_hero_index() else {
-                    return Err("there is no hero to strike".to_string());
+                let index = match target {
+                    Some(at) => self.hero_at(at).ok_or_else(|| {
+                        format!("no hero stands on {}, {}", at.0, at.1)
+                    })?,
+                    None => self
+                        .nearest_hero_index()
+                        .ok_or_else(|| "there is no hero to strike".to_string())?,
                 };
                 self.mana -= spell.cost();
                 // `FUN_004b2a40` picks the runtime spell's pair by whether a
                 // thing was clicked: +0x4B/+0x4C (record +0x114) with a target,
                 // +0x42/+0x43 (record +0xD0) without. Thunderbolt is 200 against
-                // a creature, 150 on a bare cast, and this path always names
-                // one. OneShotReaper's targeted column is 0 because its row is
+                // a creature, 150 on a bare cast; a click names one, while a
+                // bare cast keeps the port's nearest-hero stand-in and its 200
+                // rather than a floor impact it cannot place. OneShotReaper's
+                // targeted column is 0 because its row is
                 // unfinished and the original never offers it, so the port
-                // keeps its own untargeted 99 rather than a spell that misses.
+                // keeps its own 99 rather than a spell that misses.
                 let damage = if spell == Spell::Thunderbolt { 200 } else { 99 };
                 self.heroes[index].hp -= damage;
                 self.log(format!(
@@ -5314,30 +5357,34 @@ impl World {
                 // a Heal with nothing to mend spends no mana. `Heal` casts
                 // `Modify Health`, and its handler (`0x4a4a80`) clamps the
                 // shipped 25000 (the `+0x114` column) to the target's missing
-                // health, so it fills any creature without overfilling.
-                // FreeDKII heals the whole dungeon because it has no spell
-                // targeting; the original heals the one clicked creature.
+                // health, so it fills the clicked creature without overfilling.
+                // The original has no untargeted Heal: the hand names one
+                // creature, so a bare cast is refused rather than healing the
+                // whole dungeon.
+                let Some(at) = target else {
+                    return Err(
+                        "Heal mends one creature: cast it on the creature's tile".to_string()
+                    );
+                };
                 let keeper = self.keeper_id();
                 // Only the player's creatures are mended; a rival's wounded
-                // creature neither heals nor keeps the spell from being told
-                // that every creature of the player's is already full.
-                if self
+                // creature on the tile is not the player's to heal.
+                let Some(index) = self
                     .creatures
                     .iter()
-                    .filter(|creature| !creature.is_rival(keeper))
-                    .all(|creature| creature.hp >= creature.max_hp())
-                {
-                    return Err("every creature is already at full health".to_string());
+                    .position(|creature| creature.at == at && !creature.is_rival(keeper))
+                else {
+                    return Err(format!("no creature of yours stands on {}, {}", at.0, at.1));
+                };
+                if self.creatures[index].hp >= self.creatures[index].max_hp() {
+                    return Err("that creature is already at full health".to_string());
                 }
                 self.mana -= spell.cost();
-                for creature in &mut self.creatures {
-                    if creature.is_rival(keeper) {
-                        continue;
-                    }
-                    let max = creature.max_hp();
-                    creature.hp = (creature.hp + 25_000).min(max);
-                }
-                self.log("Your creatures are healed.");
+                let name = self.creatures[index].kind.name().to_string();
+                let creature = &mut self.creatures[index];
+                let max = creature.max_hp();
+                creature.hp = (creature.hp + 25_000).min(max);
+                self.log(format!("The {name} is healed."));
             }
             Spell::Tremor | Spell::Inferno => {
                 if self.heroes.is_empty() {
@@ -5353,8 +5400,13 @@ impl World {
                 self.log(format!("{} shakes the dungeon for {damage}!", spell.name()));
             }
             Spell::Chicken => {
-                let Some(index) = self.nearest_hero_index() else {
-                    return Err("there is no hero to strike".to_string());
+                let index = match target {
+                    Some(at) => self.hero_at(at).ok_or_else(|| {
+                        format!("no hero stands on {}, {}", at.0, at.1)
+                    })?,
+                    None => self
+                        .nearest_hero_index()
+                        .ok_or_else(|| "there is no hero to strike".to_string())?,
                 };
                 self.mana -= spell.cost();
                 let hero = &mut self.heroes[index];
@@ -5365,8 +5417,13 @@ impl World {
                 self.log("A hero squawks: the Chicken spell lands.");
             }
             Spell::Turncoat => {
-                let Some(index) = self.nearest_hero_index() else {
-                    return Err("there is no hero to strike".to_string());
+                let index = match target {
+                    Some(at) => self.hero_at(at).ok_or_else(|| {
+                        format!("no hero stands on {}, {}", at.0, at.1)
+                    })?,
+                    None => self
+                        .nearest_hero_index()
+                        .ok_or_else(|| "there is no hero to strike".to_string())?,
                 };
                 self.mana -= spell.cost();
                 self.note_party_turncoat(self.heroes[index].id);
@@ -5417,6 +5474,11 @@ impl World {
         } else {
             self.gold_piles.push(GoldPile { at, amount });
         }
+    }
+
+    /// Index of the hero standing on `at`, when one does.
+    fn hero_at(&self, at: (i32, i32)) -> Option<usize> {
+        self.heroes.iter().position(|hero| hero.at == at)
     }
 
     fn nearest_hero_index(&self) -> Option<usize> {
@@ -10762,14 +10824,76 @@ mod tests {
         rival.hp = 10;
         world.creatures.push(rival);
 
-        world.cast(Spell::Heal).unwrap();
+        // The spell names one creature: the one standing on the tile.
+        world.cast_at(Spell::Heal, (20, 11)).unwrap();
         assert_eq!(world.creatures[0].hp, world.creatures[0].max_hp());
         assert_eq!(world.creatures[1].hp, 10, "a rival stays wounded");
 
         let mana = world.mana;
-        let error = world.cast(Spell::Heal).unwrap_err();
+        let error = world.cast_at(Spell::Heal, (20, 11)).unwrap_err();
         assert!(error.contains("full health"), "{error}");
         assert_eq!(world.mana, mana, "a refused cast spends nothing");
+
+        // A bare Heal names no creature, and the rival's tile holds nothing
+        // of the player's to mend.
+        let error = world.cast(Spell::Heal).unwrap_err();
+        assert!(error.contains("mends one creature"), "{error}");
+        let error = world.cast_at(Spell::Heal, (22, 11)).unwrap_err();
+        assert!(error.contains("no creature of yours"), "{error}");
+        let error = world.cast_at(Spell::Heal, (25, 11)).unwrap_err();
+        assert!(error.contains("no creature of yours"), "{error}");
+        assert_eq!(world.mana, mana, "refused casts spend nothing");
+    }
+
+    #[test]
+    fn a_targeted_strike_hits_the_hero_standing_there() {
+        let mut world = open_world();
+        world.mana = 100_000;
+        world.research = 100;
+        world.set_available_spells(&[Spell::Thunderbolt]);
+        world.heroes.clear();
+        let hero = |id, at| Hero {
+            id,
+            kind: HeroKind::Knight,
+            at,
+            hp: 500,
+            max_hp: 500,
+            boss: false,
+            damage: 40,
+            bounty: 0,
+            cooldown: 999,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        };
+        world.heroes.push(hero(1, (20, 11)));
+        world.heroes.push(hero(2, (30, 11)));
+
+        world.cast_at(Spell::Thunderbolt, (30, 11)).unwrap();
+        assert_eq!(
+            world.heroes[0].hp, 500,
+            "the hero beside the heart is untouched"
+        );
+        assert_eq!(world.heroes[1].hp, 300, "200 lands on the named hero");
+
+        let error = world.cast_at(Spell::Thunderbolt, (25, 12)).unwrap_err();
+        assert!(error.contains("no hero stands on"), "{error}");
+    }
+
+    #[test]
+    fn create_gold_lands_where_it_is_cast() {
+        let mut world = open_world();
+        world.mana = 100_000;
+        world.research = 100;
+        world.set_available_spells(&[Spell::CreateGold]);
+        world.gold_piles.clear();
+
+        world.cast_at(Spell::CreateGold, (17, 12)).unwrap();
+        assert_eq!(world.gold_piles.len(), 1);
+        assert_eq!(world.gold_piles[0].at, (17, 12));
+        assert_eq!(world.gold_piles[0].amount, 300);
     }
 
     #[test]
@@ -12111,7 +12235,18 @@ mod tests {
                     while world.summon(kind).is_ok() {}
                 }
                 while world.cast(Spell::Thunderbolt).is_ok() {}
-                while world.cast(Spell::Heal).is_ok() {}
+                // Heal names one creature, like the original: mend the
+                // worst-wounded one each pass.
+                let keeper = world.keeper_id();
+                if let Some(at) = world
+                    .creatures
+                    .iter()
+                    .filter(|creature| !creature.is_rival(keeper) && creature.hp < creature.max_hp())
+                    .min_by_key(|creature| creature.hp * 100 / creature.max_hp().max(1))
+                    .map(|creature| creature.at)
+                {
+                    let _ = world.cast_at(Spell::Heal, at);
+                }
                 while world.cast(Spell::Tremor).is_ok() {}
                 while world.cast(Spell::CreateGold).is_ok() {}
                 for _ in 0..20 {
