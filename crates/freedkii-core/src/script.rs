@@ -1560,21 +1560,40 @@ impl World {
                     .gui_button_presses(node.param_u8(0), node.param_u8(1))
                     > 0;
             }
-            // Portal gems, creature experience events, sacking, introduction,
-            // grouping and the remaining GUI hooks: not modelled.
-            48 | 49 | 51 | 54 | 55 | 61 | 63 | 66 | 73..=75 => {
+            // Portal gems, creature experience events, sacking, introduction
+            // and the remaining GUI hooks: not modelled.
+            48 | 49 | 51 | 54 | 55 | 61 | 63 | 66 | 75 => {
                 return false;
             }
-            // Creatures at a given experience level, optionally of one type.
+            // The player's grouped creatures. `FUN_004bdbb0` case 0x49
+            // (`0x4be58b`) reads the dword at `player+0x47b`, the counter the
+            // grouping code increments at `0x508c0c` and `0x50acce`, clears
+            // at `0x48601f` and decrements when a member leaves the set at
+            // `0x50ad3d`; the record's own operator and value compare against
+            // it. FreeDKII forms no groups, so the count is zero and the
+            // comparison still runs (a `<`/`<=` record holds, as the
+            // original's would with an empty group).
+            73 => 0,
+            // The player's dying creatures. `FUN_004bdbb0` case 0x4a
+            // (`0x4bde09`) walks the player's list and counts the creatures
+            // carrying the dying bit `0x200000` of `+0x3e5`, the bit the
+            // death path sets beside the kind-16 raise (`0x483d4d`). The
+            // port removes a creature in the tick its health reaches zero,
+            // so it never holds one mid-death and reports zero; a `<`/`<=`
+            // record compares against that zero instead of failing outright.
+            74 => 0,
+            // Creatures at a given experience level. `FUN_004bdbb0` case 0x34
+            // (`0x4bdecf`) takes the level from `params[3]` (`shr edx,0x18`)
+            // and the count from the u32 value at `params[4..7]`; the byte at
+            // `params[1]` is never read, so there is no creature-kind filter.
+            // The three shipped records are `>= 20 at level 4` (mpd4),
+            // `>= 1 at level 8` (mpd3) and `>= 1 at level 2` (level 2). It
+            // skips a creature whose definition sets bit 0 of `+0x686`, the
+            // good-creature bit, which this Keeper's own list does not reach.
             52 => {
-                let kind = self
-                    .script
-                    .as_ref()
-                    .and_then(|script| script.creature_kind(node.param_u8(1)));
-                let level = node.value();
+                let level = u32::from(node.param_u8(3));
                 self.creatures
                     .iter()
-                    .filter(|creature| kind.map(|kind| creature.kind == kind).unwrap_or(true))
                     .filter(|creature| creature.level() >= level)
                     .count() as u32
             }
@@ -3856,6 +3875,64 @@ mod tests {
         assert_eq!(world.script_state.toggles, 0b101);
         assert!(!world.script_state.ignored.contains(&44));
         assert!(!world.script_state.ignored.contains(&51));
+    }
+
+    /// mpd4 asks for twenty creatures at level 4. `FUN_004bdbb0` case 0x34
+    /// reads the level from `params[3]` and the count from `params[4..7]`;
+    /// the old reading took the count as the level, which made mpd4's record
+    /// unreachable (no creature passes level 20).
+    #[test]
+    fn condition_fifty_two_reads_its_level_from_parameter_three() {
+        let mut realm = world();
+        let twenty = node(1, CONDITION, 52, 0, [5, 0, 1, 4, 20, 0, 0, 0]);
+        let one = node(2, CONDITION, 52, 0, [5, 0, 1, 4, 1, 0, 0, 0]);
+        assert!(
+            !realm.script_holds(&twenty),
+            "no creature has reached level 4"
+        );
+        realm.spawn_creature_at(CreatureKind::Goblin, (6, 6), 4);
+        assert!(realm.script_holds(&one), "one goblin starts at level 4");
+        assert!(
+            !realm.script_holds(&twenty),
+            "one creature is not twenty"
+        );
+
+        // The level filter is real: a level-1 creature is not at level 4.
+        let mut fresh = world();
+        fresh.spawn_creature_at(CreatureKind::Goblin, (6, 6), 1);
+        assert!(!fresh.script_holds(&one));
+    }
+
+    /// The group counter at `player+0x47b` and the dying-creature count at
+    /// `+0x3e5` bit 0x200000 are both zero in FreeDKII, which forms no groups
+    /// and removes a creature the tick it dies, but the record's comparison
+    /// still runs rather than the condition failing outright.
+    #[test]
+    fn the_group_and_dying_counts_compare_at_zero() {
+        let world = world();
+        // mpd3's own record: five grouped creatures, which no port action can
+        // reach, so the flag under it stays unset.
+        assert!(!world.script_holds(&node(
+            1,
+            CONDITION,
+            73,
+            0,
+            [5, 0, 1, 0, 5, 0, 0, 0]
+        )));
+        assert!(world.script_holds(&node(
+            2,
+            CONDITION,
+            73,
+            0,
+            [1, 0, 0, 0, 5, 0, 0, 0]
+        )));
+        assert!(world.script_holds(&node(
+            3,
+            CONDITION,
+            74,
+            0,
+            [2, 0, 0, 0, 0, 0, 0, 0]
+        )));
     }
 
     #[test]

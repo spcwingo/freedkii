@@ -314,11 +314,51 @@ for whatever reaches them unclaimed.
 level time, **35** level creature count, **43**, **44**, **45**, **46** payday,
 **64** and **67**; everything else in 3..0x43 and everything above 0x43 jumps to
 0x50c7d9, which logs `Unhandled Trigger When [ Type %d, Index %d ]` and returns
-false. `FUN_004bdbb0` covers the player-facing half — 19..33 (creatures, happy
-and angry counts, kills, gold, mana, rooms, slabs), 47, 48, 52, 53, 56..61, 68
-and 71..74 — and resolves the comparison through `FUN_0050d7c0(value, op,
-target)`, which is `1 <`, `2 <=`, `3 ==`, `4 >`, `5 >=`, `6 !=`, anything else
-false. FreeDKII's `compare` matches it exactly.
+false. `FUN_004bdbb0` covers the player-facing half and resolves the
+comparison through `FUN_0050d7c0(value, op, target)`, which is `1 <`, `2 <=`,
+`3 ==`, `4 >`, `5 >=`, `6 !=`, anything else false. FreeDKII's `compare`
+matches it exactly. Its dispatch is a second two-table switch, `kind - 19`
+against `0x37` (`0x4bdbc0`), byte table `0x4be66c` and pointer table
+`0x4be604`:
+
+| kinds | target | meaning |
+| --- | --- | --- |
+| 19..33 | `0x4bdc2d`..`0x4be574` | the player-facing counts, one case each |
+| 34..46 | `0x4be5ed` | the base evaluator `FUN_0050c120` |
+| 47 | `0x4bdbdb` | a player was killed: the word at `Level+0x132`, filtered by `params[0]` |
+| 48 | `0x4be581` | shared false arm |
+| 49..51 | `0x4be5ed` | base (49 also has the creature-tree case in `FUN_00491c50`) |
+| 52 | `0x4bdecf` | level `params[3]`, count `params[4..7]` |
+| 53 | `0x4be581` | shared false arm |
+| 54, 55 | `0x4be5ed` | base |
+| 56..61 | `0x4be581` | shared false arm |
+| 62..67 | `0x4be5ed` | base (64 and 67 answer there) |
+| 68 | `0x4be0f4` | `Player Room Furniture`: sums `room+0x64` over the kind at `params[1]` |
+| 69, 70 | `0x4be5ed` | base |
+| 71 | `0x4be512` | `Level+0xec2`, the slap count |
+| 72 | `0x4be539` | the front end's screen words |
+| 73 | `0x4be58b` | the dword at `player+0x47b`, the grouped-creature count |
+| 74 | `0x4bde09` | creatures carrying dying bit `0x200000` of `+0x3e5` |
+
+`0x4be581` is `xor eax,eax; ret 4`, so 48, 53 and 56..61 answer zero when
+polled. They are action hooks raised by their own sites (the palette press,
+the breach, the hand and the sack) rather than state read back out of the
+player; a chain that merely polls one is dead, and FreeDKII's latches stand in
+for the raise. The two comparison cases this table settles are 52 and 73:
+
+* **52 `Player Creatures At Level`.** `0x4bdecf` keeps `params[0]` as the
+  operator, `shr edx,0x18` as the level (`params[3]`) and `[record+4]` as the
+  count, so mpd4's `05 00 01 04 14` is `20 creatures at level 4`, mpd3's is
+  `1 at level 8` and level 2's is `1 at level 2`. It reads no creature-kind
+  byte, and skips a creature whose definition sets bit 0 of `+0x686` (the
+  good-creature bit). The port had taken `params[4..7]` as the level, which
+  made mpd4's twenty unreachable.
+* **73 `Player Creatures Grouped`.** `0x4be58b` reads the player record's
+  dword at `+0x47b`; the grouping code increments it at `0x508c0c` and
+  `0x50acce` (capped by `0x6dda58 & 0xff`), clears it at `0x48601f` and
+  decrements it at `0x50ad3d` when a member leaves the set at `player+0x24d`.
+  mpd3's `05 00 01 00 05` asks for five. FreeDKII has no grouping, so it
+  compares zero.
 
 Neither evaluator has a case for **62** or **69**: both fall through to the
 false default. They are raised (state bit set, id queued) by the tagging code

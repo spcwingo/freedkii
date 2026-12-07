@@ -1220,7 +1220,7 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 44 `Party Members Killed` | 13 | event total |
 | 46 `Level Pay Day` | 1 | periodic tick |
 | 47 `Player Killed` | 72 | defeat |
-| 52 `Player Creatures At Level` | 3 | modelled |
+| 52 `Player Creatures At Level` | 3 | modelled: level `params[3]`, count `params[4..7]` |
 | 53 `GUI Button Pressed` | 139 | modelled |
 | 56 `Player Dungeon Breached` | 1 | modelled |
 | 58 `Player Creature Picked Up` | 1 | modelled |
@@ -1233,7 +1233,7 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 70 `Possessed Creature Enters` | 6 | action point walk: possession |
 | 71 `Player Slaps` | 2 | modelled |
 | 72 `GUI Transition Ends` | 137 | front-end briefing screen |
-| 73 `Player Creatures Grouped` | 1 | nobody handles it; unhandled returns 0 |
+| 73 `Player Creatures Grouped` | 1 | the player's group count at `+0x47b`; zero in FreeDKII, which forms no groups |
 
 Every use of 3, 4, 5, 6, 8, 16, 29, 47, 58..60 and 65 leaves its parameters
 at zero: those are bare event hooks that return a value instead of resolving
