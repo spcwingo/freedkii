@@ -56,8 +56,9 @@
 //! walk's Make Objective marks the player's dungeon heart. The top
 //! condition layer reads the thing only for 36 `Creature
 //! Health`, 37 `Creature Gold Held` and 49 `Creature Experience Level`;
-//! every other kind is handed the level, so only those three are answered
-//! from the subject.
+//! every other kind is handed the thing's owner player (`thing+0x2a`), so
+//! only those three are answered from the subject and the player-facing
+//! counts walk that player's own creatures.
 
 use std::collections::BTreeMap;
 
@@ -1413,28 +1414,42 @@ impl World {
             3..=16 => return false,
             // Doors and claimed objects are not modelled either.
             17 | 18 => return false,
-            // Player creatures, optionally of one type.
+            // Player creatures, optionally of one type. `FUN_004bdbb0` case
+            // `0x4bdc2d` walks the subject player's own thing list (`[player
+            // +0x6]` through the `+0x10` links), or with a creature id in
+            // `params[1]` reads that player's per-kind count table through
+            // `FUN_004b12c0`. A rival Keeper's army and the map's wild
+            // creatures are other owners' lists, so they do not count.
             19 => {
                 let kind = self
                     .script
                     .as_ref()
                     .and_then(|script| script.creature_kind(node.param_u8(1)));
+                let keeper = self.keeper_id();
                 self.creatures
                     .iter()
+                    .filter(|creature| !creature.is_rival(keeper))
                     .filter(|creature| kind.map(|kind| creature.kind == kind).unwrap_or(true))
                     .count() as u32
             }
-            // Happy and angry creatures.
-            20 => self
-                .creatures
-                .iter()
-                .filter(|creature| creature.morale >= 70)
-                .count() as u32,
-            21 => self
-                .creatures
-                .iter()
-                .filter(|creature| creature.morale <= 30)
-                .count() as u32,
+            // Happy and angry creatures. Cases `0x4bdcb3` and `0x4bdd28` walk
+            // the same subject-player list, so the count is the Keeper's own.
+            20 => {
+                let keeper = self.keeper_id();
+                self.creatures
+                    .iter()
+                    .filter(|creature| !creature.is_rival(keeper))
+                    .filter(|creature| creature.morale >= 70)
+                    .count() as u32
+            }
+            21 => {
+                let keeper = self.keeper_id();
+                self.creatures
+                    .iter()
+                    .filter(|creature| !creature.is_rival(keeper))
+                    .filter(|creature| creature.morale <= 30)
+                    .count() as u32
+            }
             // Player creatures killed.
             22 => self.script_state.creatures_killed,
             // Player kills creatures (heroes slain).
@@ -1588,12 +1603,15 @@ impl World {
             // `params[1]` is never read, so there is no creature-kind filter.
             // The three shipped records are `>= 20 at level 4` (mpd4),
             // `>= 1 at level 8` (mpd3) and `>= 1 at level 2` (level 2). It
-            // skips a creature whose definition sets bit 0 of `+0x686`, the
-            // good-creature bit, which this Keeper's own list does not reach.
+            // walks the subject player's own thing list and skips a creature
+            // whose definition sets bit 0 of `+0x686`, the good-creature bit,
+            // which this Keeper's own list does not reach.
             52 => {
                 let level = u32::from(node.param_u8(3));
+                let keeper = self.keeper_id();
                 self.creatures
                     .iter()
+                    .filter(|creature| !creature.is_rival(keeper))
                     .filter(|creature| creature.level() >= level)
                     .count() as u32
             }
@@ -3901,6 +3919,58 @@ mod tests {
         let mut fresh = world();
         fresh.spawn_creature_at(CreatureKind::Goblin, (6, 6), 1);
         assert!(!fresh.script_holds(&one));
+    }
+
+    /// The player-facing counts walk the Keeper's own creatures only: a
+    /// rival Keeper's army and the map's wild creatures belong to other
+    /// players' lists, so conditions 19, 20, 21 and 52 leave them out.
+    #[test]
+    fn player_creature_counts_leave_rival_and_wild_armies_out() {
+        let mut realm = world();
+        // The generated starting dungeon has its own creatures.
+        realm.creatures.clear();
+        realm.spawn_creature_at(CreatureKind::Goblin, (6, 6), 1);
+        realm.spawn_creature_at(CreatureKind::Goblin, (7, 6), 1);
+        let rival = realm.spawn_creature_at(CreatureKind::Goblin, (8, 6), 1);
+        let wild = realm.spawn_creature_at(CreatureKind::Goblin, (9, 6), 1);
+        for creature in &mut realm.creatures {
+            if creature.id == rival {
+                creature.owner = 4;
+                creature.morale = 90;
+            } else if creature.id == wild {
+                creature.owner = crate::NEUTRAL_PLAYER;
+                creature.morale = 10;
+            }
+        }
+
+        // Two of the four creatures are the Keeper's.
+        let some = node(1, CONDITION, 19, 0, [5, 0, 0, 0, 2, 0, 0, 0]);
+        let three = node(2, CONDITION, 19, 0, [5, 0, 0, 0, 3, 0, 0, 0]);
+        assert!(realm.script_holds(&some));
+        assert!(!realm.script_holds(&three));
+
+        // The rival's high morale and the wild one's low morale are not the
+        // Keeper's mood counts either.
+        assert!(realm.script_holds(&node(
+            3,
+            CONDITION,
+            20,
+            0,
+            [3, 0, 0, 0, 2, 0, 0, 0]
+        )));
+        assert!(realm.script_holds(&node(
+            4,
+            CONDITION,
+            21,
+            0,
+            [3, 0, 0, 0, 0, 0, 0, 0]
+        )));
+
+        // And so are the level-4 counts mpd4's records ask for.
+        let two_at_level_one = node(5, CONDITION, 52, 0, [5, 0, 1, 1, 2, 0, 0, 0]);
+        let three_at_level_one = node(6, CONDITION, 52, 0, [5, 0, 1, 1, 3, 0, 0, 0]);
+        assert!(realm.script_holds(&two_at_level_one));
+        assert!(!realm.script_holds(&three_at_level_one));
     }
 
     /// The group counter at `player+0x47b` and the dying-creature count at

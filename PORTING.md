@@ -1199,8 +1199,8 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 10 `Creature Claimed` | 2 | the original returns 0 |
 | 12 `Creature Afraid` | 2 | a fear trap's first victim |
 | 13 `Creature Steals` | 4 | the original returns 0 |
-| 19 `Player Creatures` | 183 | modelled |
-| 20 `Player Happy Creatures` | 2 | morale 70 |
+| 19 `Player Creatures` | 183 | modelled: the Keeper's own creatures, optionally of one kind |
+| 20 `Player Happy Creatures` | 2 | morale 70, the Keeper's own |
 | 22 `Player Creatures Killed` | 32 | modelled |
 | 23 `Player Kills Creatures` | 1 | heroes slain |
 | 24 `Player Room Slabs` | 23 | the player's room tiles of one kind |
@@ -1220,7 +1220,7 @@ whole demand a 1:1 replacement has to meet. In records per condition kind:
 | 44 `Party Members Killed` | 13 | event total |
 | 46 `Level Pay Day` | 1 | periodic tick |
 | 47 `Player Killed` | 72 | defeat |
-| 52 `Player Creatures At Level` | 3 | modelled: level `params[3]`, count `params[4..7]` |
+| 52 `Player Creatures At Level` | 3 | modelled: the Keeper's own, level `params[3]`, count `params[4..7]` |
 | 53 `GUI Button Pressed` | 139 | modelled |
 | 56 `Player Dungeon Breached` | 1 | modelled |
 | 58 `Player Creature Picked Up` | 1 | modelled |

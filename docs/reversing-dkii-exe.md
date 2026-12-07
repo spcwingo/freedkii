@@ -323,7 +323,7 @@ against `0x37` (`0x4bdbc0`), byte table `0x4be66c` and pointer table
 
 | kinds | target | meaning |
 | --- | --- | --- |
-| 19..33 | `0x4bdc2d`..`0x4be574` | the player-facing counts, one case each |
+| 19..33 | `0x4bdc2d`..`0x4be574` | the player-facing counts, one case each, over the subject player's own thing list |
 | 34..46 | `0x4be5ed` | the base evaluator `FUN_0050c120` |
 | 47 | `0x4bdbdb` | a player was killed: the word at `Level+0x132`, filtered by `params[0]` |
 | 48 | `0x4be581` | shared false arm |
@@ -359,6 +359,15 @@ for the raise. The two comparison cases this table settles are 52 and 73:
   decrements it at `0x50ad3d` when a member leaves the set at `player+0x24d`.
   mpd3's `05 00 01 00 05` asks for five. FreeDKII has no grouping, so it
   compares zero.
+
+Cases 19, 20, 21 and 52 all begin from the same player object in `esi` and
+walk its own thing list (`[player+0x6]` through the `+0x10` links). The
+subject is the owner player: a creature's tree reaches the middle layer with
+the player at `thing+0x2a`, and the player tick passes its player directly.
+A rival Keeper's army and the map's wild creatures are other players' lists,
+so no count condition includes them. The zero-kind branch of case 19 also
+skips a creature whose definition sets bit 0 of `+0x686` (the good-creature
+bit).
 
 Neither evaluator has a case for **62** or **69**: both fall through to the
 false default. They are raised (state bit set, id queued) by the tagging code
@@ -817,10 +826,11 @@ the stack. `FUN_00491c50` has just three cases that read the thing — 36
 `Creature Health` (`0x491c81`, `100 * [+0x40] / (definition+0x692 scaled by
 the level's health row)`), 37 `Creature Gold Held` (`0x491d09`) and 49
 `Creature Experience Level` (`0x491d91`, the level byte at `+0x402`) — and its
-default arm loads the level pointer at `thing+0x2a` and calls `FUN_004bdbb0`,
-so every other kind is the level's own condition. The port answers 36 and 49
-from the subject and leaves 37 false, because creatures carry no gold in its
-model.
+default arm loads the owner player at `thing+0x2a` and calls `FUN_004bdbb0`
+with it, so every other kind is the player-facing middle layer's condition.
+(`thing+0x2a` is the owner player stored beside the owner id at `+0x28`; see
+the mana-contribution section below.) The port answers 36 and 49 from the
+subject and leaves 37 false, because creatures carry no gold in its model.
 
 ## Verified: how a creature event reaches its node
 
@@ -875,8 +885,9 @@ counters any more, matching `0x491c78` and `0x50c7d9`. Kinds 7, 8, 9, 10, 11,
 13, 14 and 15 have no source in the port's simulation yet — no imprison,
 torture, conversion, claim, anger, theft, leaving or non-drop stun of a
 placed thing — so they stay unraised; 11, 14 and 15 have no shipped node at
-all. Condition 73 is handled by no layer and falls to the base's unhandled
-default, which also returns 0.
+all. Condition 73 is not one of them: the middle layer's case `0x4be58b`
+reads the player's grouped-creature counter (see the dispatch table above),
+so it is state, not a raised event.
 
 ## Verified: the fourth evaluator, an action point's own walk
 
