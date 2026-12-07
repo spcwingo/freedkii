@@ -609,10 +609,17 @@ count reaches the allowance jumps to `0x4d1861`, gets no wheel record and
 cannot be picked; on that branch the game also posts creature message 0xe or
 0xf (`0x4ba8e0`), but not for the first row of the walk.
 
-`0x510d26` and `0x510d33` write `A` and `B` as variables 73 and 177;
+`0x510d26` and `0x510d33` write `A` and `B` as variables 73 and 177 — the
+variable setter table at `0x511478` has ids three below their indices — and
 `GlobalVariables.kwd` ships 15 and 5, so the shipped allowance is
 **15 + 5 × (portals - 1)**. Variable 19, the walk interval, is absent from
 the same file, which is why the cadence is due every update.
+
+The table itself starts empty: the reset at `0x4af6f9` zeroes all `0xc6`
+dwords from `player_thing+0xb57` (44 slots of 18 bytes), then stores each
+player's colour and four zero dwords (`+0xb59`, `+0xb5d`, `+0xb61`, `+0xb65`).
+So both portal words begin at 0, and the first refresh is what lifts `+0xb5d`
+to 10.0.
 
 ### The spawn and `0x4ae430`
 

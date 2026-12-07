@@ -2304,9 +2304,12 @@ table.
     and `A`/`B` are bytes of `0x6dd93c`, set as variables 73 and 177
     (`0x510d26`, `0x510d33`). `GlobalVariables.kwd` ships 15 and 5, so the
     shipped allowance is `15 + 5 × (portals - 1)`; the port's `10 + level` cap
-    has no counterpart and should give way to it. Still open: where a fresh
-    slot's two portal words start, and which level-side code stamps the
-    creature types before they enter the free list. The draw itself is
+    has no counterpart and should give way to it. A fresh table starts with
+    both portal words at zero: `0x4af6f9` zeroes the whole 44 × 18-byte table
+    and then writes the colour plus four zero dwords per player, and `0x4d1220`
+    raises `+0xb5d` to 10.0 on the next refresh. Still open: which level-side
+    code stamps the creature types before they enter the free list. The draw
+    itself is
     recovered (docs): the 9-byte records, the 100 × weight / total
     normalisation, the LCG pick and the first-record selection. `0x4ae430` is
     only the free-list allocator and chooses no creature type.
