@@ -1269,8 +1269,16 @@ Shot/Skeleton Army Shot, 35 Drain, 36 Create Single Creature. Six slots —
 (`0x4a5550`) is the experience one: it grants the level-up threshold
 `def+0x6b5` scaled by row 13 (`0x6cf048+0x1b9`) when the shot's `Data1` is above
 1 and subtracts it otherwise, exactly the amount `0x4501b0` compares against.
-The `freedkii-kwd` test `the_impact_handler_slot_names_the_effect` pins the
-`+0xc7` slots, the `+0xa0` masks and the six unselected slots.
+Slot 3 (`0x4a4a80`) is the one the keeper `Heal` reaches: it clamps the shot's
+`Data1` to the target's missing health and adds it (see the spell section
+below). Slot 34 (`0x4a6bc0`), shared by the three instant rows, does not change
+health itself — it resolves the hit at the target's position (`0x4abb90`) and
+marks the shot (`+0x14c`), leaving the follow-up row it names to apply the
+effect. Slot 35 (`0x4a6c30`) is `Drain`: it moves `Data1` percent of the
+caster's level-scaled health out of the target and into the caster, clamped to
+what the target still has. The `freedkii-kwd` test
+`the_impact_handler_slot_names_the_effect` pins the `+0xc7` slots, the `+0xa0`
+masks and the six unselected slots.
 
 `Data1` (`+0x13c`) is the shot's damage — the impact subtracts it — and `Data2`
 is a second number no damage path reads. Both are dwords, and the thing's
@@ -1908,10 +1916,17 @@ the shot's category byte (`+0x6C`; record `+0xC6`, 3 for `Modify Health`) is 3
 and the amount is positive, `FUN_004b2a40` computes the target's level-scaled
 health and returns without casting while the target is already at it. That is
 `Heal`'s "nothing to mend" guard. Its amount is the same pair — 16000 on a
-bare cast, 25000 at a creature — and the `Modify Health` shot's own effect
-path, not the impact, is where that number is added; that handler is not yet
-located. `OneShotReaper`'s targeted pair is 0 because the row is unfinished
-and the original never offers the spell.
+bare cast, 25000 at a creature — and `Heal` casts `Modify Health` itself
+(`KeeperSpells.kwd` `+0xF0` = 4), so the number is added by that row's own
+impact handler, slot 3 at `0x4a4a80`, not by the damage path. There it takes
+the target's level-scaled maximum health, subtracts the current health to get
+the deficit, clamps `Data1` to the deficit, plays the heal effect through
+`0x483240` and calls `FUN_004a98b0` with the positive delta. The bar never
+overfills, a smaller `Data1` heals exactly that many points, and 25000 fills
+any creature. A second branch of the same handler, taken when the shot's
+`+0x123` field is `0x2b`, sets the target to five percent of its level-scaled
+health instead. `OneShotReaper`'s targeted pair is 0 because the row is
+unfinished and the original never offers the spell.
 
 ## Verified: the creature's runtime fields, from its own dump
 

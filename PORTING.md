@@ -28,8 +28,10 @@ creatures and casts spells, heroes arrive in waves at a gate, and the final
 wave carries the realm's Portal Gem guardian. Kill the guardian and Horny
 claims the Gem; twenty Gems complete the campaign. Creature health, melee
 damage and payday wages are now the shipped values (see "Recovered: creature
-record fields" below); wave pacing, hero statistics, room costs, spell costs
-and research tiers remain FreeDKII's own.
+record fields" below), as are room costs and Keeper spell mana costs; wave
+pacing, hero statistics, room effects and research tiers remain FreeDKII's
+own. `Heal` fills one creature in the original and every one in the port,
+which has no spell targeting.
 
 What is implemented and verified:
 
@@ -336,7 +338,9 @@ as 52.5 — the original's own truncation, not a transcription error.
 `freedkii tables Data/editor --creatures` reads and prints these fields from the
 user's copy, and `freedkii-core` uses the recovered health and damage values
 for all thirteen Keeper creatures (`CreatureKind::base_hp`, `base_damage`,
-`pay`). Movement speed was not recovered; it remains an abstraction. The
+`pay`). Movement is paced in turns, not seconds: `+0xF5` is reloaded with 10
+and the tick runs once per game turn, so there is no per-second speed to
+recover and `CreatureKind::move_cooldown` stays an abstraction. The
 move tick itself is `FUN_0046dc00`: it decrements the thing's `+0xf5` and,
 when that reaches zero, builds a step at `0x46e08f`..`0x46e09b` from the
 nibble at `+0x51c` — 0x2000 when the nibble is zero and 0x400 when it is not,
@@ -353,9 +357,12 @@ therefore two tiles and 0x400 is a quarter tile. What the step does is not a
 per-tick velocity: the code subtracts it from the **target's** position along
 the target's facing before the walkability test, then commits the point
 through `0x4c70c0`, so it is the stand-off point the creature walks toward.
-The counter reload of 10 is exact, but the rate the move tick runs at is still
-unknown, so `CreatureKind::move_cooldown` stays FreeDKII's own rather than
-converting a two-tile stand-off into a speed.
+The counter reload of 10 is exact, and it counts **turns**, not seconds: the
+move tick runs once per game turn, and a single-player turn is one session
+pass with nothing pacing it, so its rate is the frame rate (see "what a game
+turn is" in `docs/reversing-dkii-exe.md`). There is therefore no fixed
+per-second speed to recover, and `CreatureKind::move_cooldown` stays FreeDKII's
+own rather than converting a two-tile stand-off into a velocity.
 
 A fifth field, the `u16` at `+0xF20`, is a rate the record dwarfs: 4096 for
 the imp, fireflies and the fairy, 2048 for the goblin, dark elf, mistress,
@@ -492,9 +499,12 @@ names a creature. Thunderbolt is therefore 200 against a target (150 bare),
 while Tremor and Inferno land on the floor and keep 5 and 100. OneShotReaper's
 targeted pair is 0 because the original never offers the row, so the port keeps
 its own 99. `Heal` uses the targeted 25000 and refuses while every creature is
-already full — `FUN_004b2a40`'s guard for a health-modifying shot. The impact
-always passes `-Data1`, so a heal does not travel through it; the port heals
-the whole dungeon rather than one target, its own simplification. The shot
+already full — `FUN_004b2a40`'s guard for a health-modifying shot. The damage
+impact always passes `-Data1`; a heal instead reaches the `Modify Health` row's
+own handler (slot 3 at `0x4a4a80`), which clamps `Data1` to the target's
+missing health and calls `FUN_004a98b0` with the positive delta, so the bar
+never overfills. The port heals every creature of the player's rather than the
+clicked one, its own simplification; rival creatures are skipped. The shot
 table's own `+0x98` column still holds the damage a shot spawned without a
 keeper spell applies (Fireball 50, Arrow 100). The two words at
 `+0xac`/`+0xae` are a different thing entirely and nothing reads them at

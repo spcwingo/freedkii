@@ -214,6 +214,8 @@ fn the_impact_handler_slot_names_the_effect() {
         ("Gas Trap Cloud", 31),
         ("Create Reaper Shot", 33),
         ("Heal Instant Shot", 34),
+        ("Hail Storm Instant Hit", 34),
+        ("Skeleton Army Shot", 34),
         ("Drain", 35),
         ("Create Single Creature", 36),
     ];

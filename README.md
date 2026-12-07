@@ -416,14 +416,18 @@ Turncoat 20000, Inferno 50000 and Summon Horny 100000, read from
 the zero most realms ship with.
 
 The library now studies the shipped `RESEARCH_ORDER`: each realm's
-researchable records, in the table's order, at the table's 1000-point cost;
-the point rate is one per library per second because the room field the
-original reads was not recovered. Still FreeDKII's own numbers: the creature
-and spell research tiers beside that queue, room effects, hero statistics,
-wave pacing and scoring. Attracting a creature with mana stands in
-for the original's portal queues. Movement speed was not recovered and remains
-an abstraction. The world renderer is procedural and the dungeon is drawn from
-terrain rather than the original tile art; the panel icons are the original PNG
+researchable records, in the table's order, at the table's 1000-point cost.
+The rate is the researcher's own shipped skill — `Creatures.kwd` `+0xF08`
+over the level's cadence of 4, floored at one — multiplied by the level's
+row-17 percentage and banked once a second, so a level-10 warlock studies at
+seven points a second and a library without a researcher banks nothing.
+Still FreeDKII's own numbers: the creature and spell research tiers beside
+that queue, room effects, hero statistics, wave pacing and scoring.
+Attracting a creature with mana stands in for the original's portal queues.
+Creature movement uses the original's ten-turn speed reload, which counts
+turns rather than seconds, so there is no fixed tiles-per-second rate to
+recover; see `PORTING.md`. The world renderer is procedural and the dungeon
+is drawn from terrain rather than the original tile art; the panel icons are the original PNG
 art when the retail data is available, and the legacy `PSFB` sheets decode
 through `wad sprites`, though their palette is not shipped and remains
 approximate.

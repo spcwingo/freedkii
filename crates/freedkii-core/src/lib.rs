@@ -2295,7 +2295,7 @@ impl Spell {
             Spell::CallToArms => "pull every creature to the heart",
             Spell::Thunderbolt => "200 damage to the nearest hero",
             Spell::OneShotReaper => "99 damage to the nearest hero",
-            Spell::Heal => "restore every creature's health",
+            Spell::Heal => "restore your creatures' health",
             Spell::Tremor => "5 damage to every hero",
             Spell::Chicken => "turn the nearest hero into a chicken",
             Spell::CreateGold => "conjure a 300-gold pile",
@@ -5240,18 +5240,29 @@ impl World {
             Spell::Heal => {
                 // A positive health-modifying cast is refused while the target
                 // already sits at its level-scaled health (`FUN_004b2a40`), so
-                // a Heal with nothing to mend spends no mana. FreeDKII heals
-                // the whole dungeon rather than one target; the shipped 25000
-                // (the `+0x114` column) fills any creature.
+                // a Heal with nothing to mend spends no mana. `Heal` casts
+                // `Modify Health`, and its handler (`0x4a4a80`) clamps the
+                // shipped 25000 (the `+0x114` column) to the target's missing
+                // health, so it fills any creature without overfilling.
+                // FreeDKII heals the whole dungeon because it has no spell
+                // targeting; the original heals the one clicked creature.
+                let keeper = self.keeper_id();
+                // Only the player's creatures are mended; a rival's wounded
+                // creature neither heals nor keeps the spell from being told
+                // that every creature of the player's is already full.
                 if self
                     .creatures
                     .iter()
+                    .filter(|creature| !creature.is_rival(keeper))
                     .all(|creature| creature.hp >= creature.max_hp())
                 {
                     return Err("every creature is already at full health".to_string());
                 }
                 self.mana -= spell.cost();
                 for creature in &mut self.creatures {
+                    if creature.is_rival(keeper) {
+                        continue;
+                    }
                     let max = creature.max_hp();
                     creature.hp = (creature.hp + 25_000).min(max);
                 }
@@ -10627,9 +10638,15 @@ mod tests {
         let mut troll = Creature::new(1, CreatureKind::Troll, (20, 11));
         troll.hp = 10;
         world.creatures.push(troll);
+        // A rival's wounded creature is not the player's to mend.
+        let mut rival = Creature::new(2, CreatureKind::Goblin, (22, 11));
+        rival.owner = 2;
+        rival.hp = 10;
+        world.creatures.push(rival);
 
         world.cast(Spell::Heal).unwrap();
         assert_eq!(world.creatures[0].hp, world.creatures[0].max_hp());
+        assert_eq!(world.creatures[1].hp, 10, "a rival stays wounded");
 
         let mana = world.mana;
         let error = world.cast(Spell::Heal).unwrap_err();
