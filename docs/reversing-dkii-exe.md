@@ -497,7 +497,19 @@ Three of the base cases settle shipped behaviour:
   `FUN_004d1d30` sets the bit itself and restores the previous state, which is
   why this action still works through a closed portal. The core spawns at the
   claimed portal nearest the heart instead of the hero gate, falling back to
-  the gate only when a map has no claimed portal.
+  the gate only when a map has no claimed portal. The attraction walk itself
+  (`0x4d14a6`) rebuilds one 9-byte record per portal in the runtime table at
+  `0x736d18` every tick: the record starts at `0x1000` (`0x3000` when its
+  definition byte `+0x771` is `0x16`), each owned room adds
+  `FUN_004d2250(room) << 12`, and the sum is scaled in 1/4096 fixed point by
+  the player's words at `+0xb5d`/`+0xb65`; when the second word is `0xa000`
+  the record resets and one creature is earned, which posts the arrival
+  messages and calls `FUN_004d1de0`. `FUN_004d2250` returns the room's
+  furniture word at `+0x64`, except the Prison and Graveyard, which count
+  through the room's tiles, and the Temple, which returns 2 only while it
+  holds the altar thing (`+0x12b == 0x42`). `FUN_004d1c50(player)` then
+  filters the candidate species through the player's availability rows at
+  `+0x788`.
 * **Type 22** (`Alter Terrain Type`) is the handler at 0x50d278: it compares the
   terrain byte of the tile at `(params[4..5] - 1, params[6..7] - 1)` with
   `params[0]` and writes that terrain when they differ; `params[1]` is a 1-based

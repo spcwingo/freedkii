@@ -2201,6 +2201,27 @@ table.
     that field is gone and the action is recorded as ignored instead. The same
     `+0x264` getter guards action 31 (`Follow Camera Path`), which compares it
     with its first parameter — camera paths are per player.
+14. Portal attraction is a per-portal accumulator, not a timer. The walk at
+    `0x4d14a6`, run from the level tick over the thing list, keeps a 9-byte
+    record per portal in the runtime table at `0x736d18`: a species byte at
+    `+8` and two words. The record is rebuilt every tick, starting from
+    `0x1000` or `0x3000` (for a portal whose definition byte `+0x771` is
+    `0x16`), and each owned room adds `FUN_004d2250(room) << 12`; the sum is
+    then scaled in 1/4096 fixed point by the player's words at `+0xb5d` and
+    `+0xb65` (`imul`/`shrd 12` at `0x4d176d`). When the second word is
+    `0xa000` the record resets to zero and one creature is earned
+    (`0x4d17b9`), which the rest of the walk turns into the arrival messages
+    and a `FUN_004d1de0` call. `FUN_004d2250` returns the room's furniture
+    word at `+0x64` for most rooms; the Prison
+    (kind 11) and Graveyard (14) instead count through the room's tiles via
+    the level vtable, and the Temple (13) returns 2 only when the room holds a
+    thing whose `+0x12b` is `0x42` (the altar) and 0 otherwise.
+    `FUN_004d1c50(player)` filters each candidate by walking the player's
+    availability rows at `+0x788` — its kinds 0..4 compare room, creature,
+    gold and other counts before the row is allowed to attract. The port
+    still approximates all of this with a room-to-creature table, a flat
+    180-tick clock and an army cap (`World::run_portal`); the room rates, the
+    two per-player words and the weighted draw are open.
 
 ## Milestones
 
