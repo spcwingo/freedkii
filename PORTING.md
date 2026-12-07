@@ -2283,17 +2283,24 @@ table.
     colour. `FUN_004d2250` returns the room's furniture word at `+0x64`, except
     the Prison (11) and Graveyard (14), which count tiles through the level
     vtable, and the Temple (13), which returns 2 only while it holds the thing
-    with `+0x12b == 0x42`.     **Decision: arrivals are charges, not a permanent gate.** The executable
-    rations them with the per-player charge `+0xb65` (10.0 maximum), spent
-    one unit per creature by `0x4d1400` and written back to 10.0 only when a
-    creature leaves through the portal (`0x4510e0` -> `0x4d1c20`); the
-    refresh `0x4d1220` fills the *attraction* word `+0xb5d`, not the charge.
-    The port's flat 180-tick clock, its `8 + level*2` lifetime cap and its
-    `10 + level` army cap (`World::run_portal`) have no counterpart in the
-    executable and stand in for the charge until it lands. Still open: where
-    `+0xb65` starts before the first departure, the exact meaning of the
-    full-charge branch, `0x4d2210`'s allowance arithmetic, the weighted draw,
-    the room-kind match and the creature selected inside `0x4ae430`.
+    with `+0x12b == 0x42`. **Decision: per-player weight with a departure block —
+    not a permanent gate, and not a bank of ten arrivals.** `FUN_004d1400`
+    builds a weight per player. When the first word of the player record
+    returned at `0x4d1589` has low byte 2, the weight is a flat `0x1000`, or
+    `0x3000` if `player_thing+0x771` is `0x16`, with no room or creature
+    terms; otherwise it starts at zero, adds `FUN_004d2250(room) << 12` for
+    every owned room whose `+0x18` byte matches that same byte, subtracts
+    `0x1000` for each owned thing carrying the slot's colour (`+0x36e`), then
+    multiplies by `+0xb5d` (200x when that is 10.0) and divides by
+    `max(1.0, +0xb65)`. A slot whose `+0xb65` is exactly 10.0 has its record
+    zeroed at `0x4d17b9` and is skipped by the selection at `0x4d1a3e`, while
+    the tail of the draw spends one unit of `+0xb65` per pass regardless, so
+    the ten that `0x4d1c20` writes on a departure is a block, not credit. The
+    port's flat 180-tick clock, its `8 + level*2` lifetime cap and its
+    `10 + level` army cap have no counterpart and should give way to that
+    weight and block. Still open: the pair read at `0x6dd93c`, `0x4d2210`'s
+    arithmetic, where a fresh slot's two words start, and the creature chosen
+    inside `0x4ae430`.
 
 ## Milestones
 

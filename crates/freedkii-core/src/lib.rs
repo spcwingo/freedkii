@@ -5825,24 +5825,24 @@ impl World {
     /// A claimed portal draws creatures according to the rooms you have
     /// built.
     ///
-    /// The original keeps one attraction slot per player colour at
+    /// The original keeps one slot per player colour at
     /// `player_thing + 0xb57`. `+0xb5d` is a 1/4096 attraction scale that
-    /// `0x4d1220` refreshes the attraction word `+0xb5d` to ten, and `+0xb65`
-    /// is a pending-arrival charge that `0x4d1c20` sets to ten;
-    /// `FUN_004d1400` consumes one arrival and
-    /// subtracts one unit from both whenever a player is drawn. The update
-    /// `FUN_004d10a0` schedules that walk from
+    /// `0x4d1220` refreshes to ten; `+0xb65` is a portal word that `0x4d1c20`
+    /// sets to ten. `FUN_004d1400` builds a weight per player from owned rooms
+    /// and creatures, scales it by the attraction word, and divides by
+    /// `max(1, +0xb65)`, zeroing the record outright when `+0xb65` is exactly
+    /// ten; the draw's tail spends one unit from both words per pass. The
+    /// update `FUN_004d10a0` schedules that walk from
     /// `creature_count * creature_count * variable 19`, and every shipped
-    /// Variables file leaves variable 19 at zero, so the shipped cadence comes
-    /// from the charge rather than a timer. A creature leaving through the
-    /// portal is the other writer: `0x450d80` tests the room at the thing's
-    /// tile, raises 63 and calls the effect `0x4510e0`, which runs `0x4d1c20`
-    /// and puts the charge back to ten.
+    /// Variables file leaves variable 19 at zero. A creature leaving through
+    /// the portal is the writer that blocks it: `0x450d80` tests the room at
+    /// the thing's tile, raises 63 and calls the effect `0x4510e0`, which
+    /// runs `0x4d1c20` and puts `+0xb65` back to ten.
     ///
-    /// Decision: arrivals are rationed by that charge, not by a permanent
-    /// gate. This port still uses a room-to-creature table, a flat clock and
-    /// an army cap; the weighted draw and the creature chosen inside
-    /// `0x4ae430` are open.
+    /// Decision: model the per-player weight and the departure block, not a
+    /// permanent gate and not a bank of ten arrivals. This port still uses a
+    /// room-to-creature table, a flat clock and an army cap; the weight and
+    /// the creature chosen inside `0x4ae430` are open.
     fn run_portal(&mut self) {
         if self.tick % 180 != 0 {
             return;

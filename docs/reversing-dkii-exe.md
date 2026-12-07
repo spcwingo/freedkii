@@ -552,13 +552,17 @@ reached a portal:
 
 The effect then raises 63 a second time, posts the same player message, calls
 `0x4d1c20(player_thing, thing+0x36e)` — the write that stores the owner colour
-at slot `+0xb47` and 10.0 (`0xa000`) at the arrival charge `+0xb65` of every
+at slot `+0xb47` and 10.0 (`0xa000`) at the portal word `+0xb65` of every
 slot with that colour — spawns visual effect 0xdf, plays player record 0x13,
 clears bit 0x20 of `+0x3e5` and refreshes the thing.
 
-So a creature leaving through the portal is what recharges the portal. The
-effect belongs to the departure side of the cycle; arrivals are drawn by
-`FUN_004d1400` and spawned by `FUN_004d1de0`.
+So a creature leaving through the portal sets that player's `+0xb65` to 10.0.
+In the draw this is a block, not credit: a slot at exactly 10.0 has its record
+zeroed (`0x4d17b9`) and cannot be selected (`0x4d1a3e`), while the tail of the
+draw spends one unit per pass until the word clears. The effect belongs to the
+departure side of the cycle; arrivals are drawn by `FUN_004d1400` and spawned
+by `FUN_004d1de0`, weighted by owned rooms and the `+0xb5d` attraction word and
+reduced by owned creatures.
 
 ## Verified: the runtime trigger tables and the node state word
 
