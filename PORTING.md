@@ -2253,6 +2253,9 @@ table.
   `load_named`/`to_map_world` and runs it as its own game (`World::as_skirmish`)
   — the campaign's wave clock, Portal Gem goal and descent are off, the map's
   own trigger tree runs, and the win is razing every rival Keeper's heart.
+  The native window takes the same option (`freedkii gui --map NAME`); there
+  RESTART rebuilds the named map instead of realm one, a loaded `map_name`
+  save reattaches that map's script, and a victory offers no next realm.
   The 19 Setup maps and `Secret5` stage one to three rival Keepers; the other
   eleven (`Secret1`–`Secret4`, `Sec`, `mpd1`–`MPD6`) stage none, so they play
   but have no traced win condition yet. Save format 43 writes the `map_name`

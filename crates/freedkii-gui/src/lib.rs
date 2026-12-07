@@ -86,6 +86,11 @@ pub struct GuiOptions {
     pub level: u32,
     /// Which map part of a split level to open: 0 for the first, 1 for `b`.
     pub part: u8,
+    /// A shipped map to open as its own game, instead of a campaign realm.
+    /// The name is resolved like `freedkii play --map`: `Alcatraz`,
+    /// `King Of The Hill`, `Secret1`. It also suppresses the campaign
+    /// cutscenes, which belong to realms.
+    pub map: Option<String>,
     /// Difficulty.
     pub difficulty: Difficulty,
     /// Whether to play event cues.
@@ -103,6 +108,17 @@ pub struct GuiOptions {
 
 /// Open the native window, or write the screenshot requested in `options`.
 pub fn run(options: GuiOptions) -> Result<(), String> {
+    // A player who names a map gets an error, not a silent fallback to a
+    // generated realm: the map is loaded before the window opens.
+    if let Some(name) = options.map.as_deref() {
+        let dir = options
+            .maps
+            .as_deref()
+            .ok_or_else(|| "no install found; pass --maps DIR".to_string())?;
+        freedkii_level::load_named(dir, name)
+            .and_then(|loaded| loaded.to_map_world(options.seed, options.difficulty))
+            .map_err(|error| format!("cannot open map {name}: {error}"))?;
+    }
     if let Some(path) = options.screenshot.clone() {
         let mut game = Game::new(&options);
         // A screenshot shows the level, not the films and briefing before it.
@@ -116,11 +132,11 @@ pub fn run(options: GuiOptions) -> Result<(), String> {
         fs::write(&path, freedkii_render::png_bytes(&frame))
             .map_err(|e| format!("{}: {e}", path.display()))?;
         println!(
-            "Wrote {} ({}x{} pixels, level {})",
+            "Wrote {} ({}x{} pixels, {})",
             path.display(),
             frame.width,
             frame.height,
-            game.world.level + 1
+            game.world.title()
         );
         return Ok(());
     }
@@ -1400,6 +1416,28 @@ fn load_retail(
     Some((world, loaded.path, briefing))
 }
 
+/// Load one shipped map by name as its own game, with its briefing lines.
+///
+/// Unlike [`load_retail`], a named map is a skirmish or secret level: it runs
+/// its own trigger tree and rival Keepers, and the campaign's wave clock and
+/// Portal Gem do not apply (see `World::as_skirmish`).
+fn load_map(
+    maps: Option<&Path>,
+    name: &str,
+    seed: u64,
+    difficulty: Difficulty,
+) -> Option<(World, PathBuf, Vec<String>)> {
+    let dir = maps?;
+    let loaded = freedkii_level::load_named(dir, name).ok()?;
+    let briefing = loaded
+        .briefing
+        .as_ref()
+        .map(|briefing| briefing.strings.clone())
+        .unwrap_or_default();
+    let world = loaded.to_map_world(seed, difficulty).ok()?;
+    Some((world, loaded.path, briefing))
+}
+
 /// Resolve a `Meshes.WAD` entry from a name as a rule table writes it.
 ///
 /// `Doors.kwd` names its models `DoorA-Close` and `heroport_open`, while the
@@ -2033,13 +2071,21 @@ struct CameraFlight {
 impl Game {
     /// Start a level, on the original map when one is available.
     pub fn new(options: &GuiOptions) -> Game {
-        let loaded = load_retail(
-            options.maps.as_deref(),
-            options.level,
-            options.part,
-            options.seed,
-            options.difficulty,
-        );
+        let loaded = match options.map.as_deref() {
+            Some(name) => load_map(
+                options.maps.as_deref(),
+                name,
+                options.seed,
+                options.difficulty,
+            ),
+            None => load_retail(
+                options.maps.as_deref(),
+                options.level,
+                options.part,
+                options.seed,
+                options.difficulty,
+            ),
+        };
         let (mut world, original_map, briefing): (World, Option<PathBuf>, Vec<String>) =
             match loaded {
                 Some((world, path, briefing)) => (world, Some(path), briefing),
@@ -2055,10 +2101,13 @@ impl Game {
         let cam_x = world.heart_at.0 as f64;
         let cam_y = world.heart_at.1 as f64;
         let toast = original_map.as_ref().map(|path| {
-            let name = path
-                .file_stem()
-                .and_then(|stem| stem.to_str())
-                .unwrap_or("map");
+            let name = if world.is_skirmish() {
+                world.level_name()
+            } else {
+                path.file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("map")
+            };
             (
                 format!(
                     "Original map {name}: {}x{}.",
@@ -2105,7 +2154,7 @@ impl Game {
             quit_requested: false,
             camera_flight: None,
         };
-        if options.menu {
+        if options.menu && options.map.is_none() {
             let page = if game.art.as_ref().and_then(|art| art.title_screen.as_ref()).is_some() {
                 MenuPage::Title
             } else {
@@ -2116,10 +2165,11 @@ impl Game {
         // The front end opens the way the original does: the Bullfrog mark
         // once at the start of a campaign, then the realm's own cutscene.
         if game.movies {
-            if options.level == 0 && options.part == 0 {
+            // A named map is not a realm, so the campaign's films stay away.
+            if options.map.is_none() && options.level == 0 && options.part == 0 {
                 game.queue_movie("BullfrogIntro.tgq");
             }
-            if !options.menu {
+            if !options.menu && options.map.is_none() {
                 game.queue_cutscene(options.level);
             }
             game.play_queued_movie();
@@ -2229,6 +2279,25 @@ impl Game {
         self.maps
             .as_deref()
             .and_then(|dir| freedkii_level::load_part(dir, level, part).ok())
+            .and_then(|level| level.briefing)
+            .map(|briefing| briefing.strings)
+            .unwrap_or_default()
+    }
+
+    /// Build a named map's world again, for restart.
+    fn map_world(&self, name: &str) -> Option<World> {
+        let dir = self.maps.as_deref()?;
+        let loaded = freedkii_level::load_named(dir, name).ok()?;
+        loaded
+            .to_map_world(self.world.seed, self.world.difficulty)
+            .ok()
+    }
+
+    /// A named map's authored briefing lines.
+    fn map_briefing(&self, name: &str) -> Vec<String> {
+        self.maps
+            .as_deref()
+            .and_then(|dir| freedkii_level::load_named(dir, name).ok())
             .and_then(|level| level.briefing)
             .map(|briefing| briefing.strings)
             .unwrap_or_default()
@@ -3288,14 +3357,30 @@ impl Game {
         }
     }
 
-    /// Restart the current level.
+    /// Restart the current level, or the named map the game opened on.
     pub fn restart(&mut self) {
         let (seed, level, difficulty) = (self.world.seed, self.world.level, self.world.difficulty);
         let part = self.world.map_part;
-        self.world = self
-            .retail_world(level, part)
-            .unwrap_or_else(|| World::start_with(seed, level, difficulty));
-        self.briefing = self.retail_briefing(level, part);
+        if let Some(name) = self.world.map_name.clone() {
+            match self.map_world(&name) {
+                Some(world) => {
+                    self.world = world;
+                    self.briefing = self.map_briefing(&name);
+                }
+                None => {
+                    self.toast = Some((
+                        format!("Could not reload map {name}."),
+                        Instant::now(),
+                    ));
+                    return;
+                }
+            }
+        } else {
+            self.world = self
+                .retail_world(level, part)
+                .unwrap_or_else(|| World::start_with(seed, level, difficulty));
+            self.briefing = self.retail_briefing(level, part);
+        }
         self.world.script_state.transition_ended = false;
         self.accumulator = 0.0;
         self.paused = false;
@@ -3310,6 +3395,13 @@ impl Game {
     /// Descend to the next level after a victory, keeping the original map,
     /// its script and the army that survived this one.
     pub fn next_level(&mut self) {
+        if self.world.is_skirmish() {
+            self.toast = Some((
+                "This map has no next realm.".to_string(),
+                Instant::now(),
+            ));
+            return;
+        }
         if self.world.outcome != Some(Outcome::Victory) {
             self.toast = Some(("You must win this level first.".to_string(), Instant::now()));
             return;
@@ -3384,8 +3476,9 @@ impl Game {
                 if let Some(script) = self
                     .maps
                     .as_deref()
-                    .and_then(|dir| {
-                        freedkii_level::load_part(dir, world.level, world.map_part).ok()
+                    .and_then(|dir| match &world.map_name {
+                        Some(name) => freedkii_level::load_named(dir, name).ok(),
+                        None => freedkii_level::load_part(dir, world.level, world.map_part).ok(),
                     })
                     .and_then(|level| level.script())
                 {
@@ -5546,7 +5639,10 @@ impl Game {
         };
         canvas.text_centred(VIEW_CX, 262, message, 1, PARCHMENT);
 
-        if outcome == Outcome::Victory && !self.world.campaign_complete {
+        if outcome == Outcome::Victory
+            && !self.world.campaign_complete
+            && !self.world.is_skirmish()
+        {
             let rect = next_button();
             canvas.rect(rect.x, rect.y, rect.w, rect.h, [92, 68, 34, 255]);
             canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, GOLD);
@@ -6631,6 +6727,7 @@ mod tests {
             seed: 3,
             level: 0,
             part: 0,
+            map: None,
             difficulty: Difficulty::Normal,
             sound: false,
             screenshot: None,
@@ -7495,6 +7592,7 @@ mod mesh_tests {
             seed: 3,
             level: 0,
             part: 0,
+            map: None,
             difficulty: Difficulty::Normal,
             sound: false,
             screenshot: None,
@@ -7530,6 +7628,7 @@ mod mesh_tests {
             seed: 3,
             level: 0,
             part: 0,
+            map: None,
             difficulty: Difficulty::Normal,
             sound: false,
             screenshot: None,
@@ -7563,6 +7662,72 @@ mod mesh_tests {
         assert!(game.showing_briefing());
     }
 
+    /// `--map` opens one shipped map as its own game, and RESTART rebuilds
+    /// that map rather than falling back to a campaign realm.
+    #[test]
+    fn a_named_map_opens_as_its_own_game() {
+        let Some(dir) = freedkii_level::autodetect() else {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        };
+        // The first skirmish map the install ships that builds a world.
+        let mut chosen = None;
+        for name in freedkii_level::map_names(&dir) {
+            if name.to_ascii_lowercase().starts_with("level") {
+                continue;
+            }
+            let builds = freedkii_level::load_named(&dir, &name)
+                .and_then(|loaded| loaded.to_map_world(3, Difficulty::Normal));
+            if builds.is_ok() {
+                chosen = Some(name);
+                break;
+            }
+        }
+        let Some(name) = chosen else {
+            eprintln!("skipped: the install ships no playable skirmish map");
+            return;
+        };
+        let options = GuiOptions {
+            seed: 3,
+            level: 0,
+            part: 0,
+            map: Some(name.clone()),
+            difficulty: Difficulty::Normal,
+            sound: false,
+            screenshot: None,
+            maps: Some(dir),
+            movies: false,
+            menu: true,
+        };
+        let mut game = Game::new(&options);
+        assert!(!game.menu_active(), "--map opens the map, not the menu");
+        assert!(game.world.is_skirmish());
+        assert_eq!(game.world.level_name(), name);
+        assert!(game.showing_briefing());
+        assert!(game
+            .original_map
+            .as_ref()
+            .is_some_and(|path| path.exists()));
+
+        // RESTART rebuilds the same named map, not realm one.
+        game.world.gold = 123_456;
+        game.restart();
+        assert!(game.world.is_skirmish());
+        assert_eq!(game.world.level_name(), name);
+        assert_ne!(game.world.gold, 123_456, "restart resets the gold");
+
+        // Even a won map has no next realm.
+        game.world.outcome = Some(Outcome::Victory);
+        game.next_level();
+        assert!(game.world.is_skirmish(), "next level must not leave the map");
+        let note = game
+            .toast
+            .as_ref()
+            .map(|(text, _)| text.as_str())
+            .unwrap_or("");
+        assert!(note.contains("no next realm"), "{note}");
+    }
+
     /// The shipped cutscene runs before the briefing, and any input skips it.
     #[test]
     fn a_cutscene_precedes_the_briefing() {
@@ -7574,6 +7739,7 @@ mod mesh_tests {
             seed: 3,
             level: 0,
             part: 0,
+            map: None,
             difficulty: Difficulty::Normal,
             sound: false,
             screenshot: None,
@@ -7606,6 +7772,7 @@ mod mesh_tests {
             seed: 3,
             level: 0,
             part: 0,
+            map: None,
             difficulty: Difficulty::Normal,
             sound: false,
             screenshot: None,
@@ -7705,6 +7872,7 @@ mod mesh_tests {
             seed: 3,
             level: 0,
             part: 0,
+            map: None,
             difficulty: Difficulty::Normal,
             sound: false,
             screenshot: None,
@@ -7772,6 +7940,7 @@ mod mesh_tests {
             seed: 5,
             level: 2,
             part: 0,
+            map: None,
             difficulty: Difficulty::Normal,
             sound: false,
             screenshot: None,
@@ -7834,6 +8003,7 @@ mod mesh_tests {
             seed: 3,
             level: 0,
             part: 0,
+            map: None,
             difficulty: Difficulty::Normal,
             sound: false,
             screenshot: None,

@@ -32,8 +32,9 @@ usage:
                 [--difficulty easy|normal|hard] [--script FILE] [--plain]
                 [--tiles] [--sound] [--maps DIR]
                                             play the campaign or one map (interactive or scripted)
-  freedkii gui [--seed N] [--level N] [--difficulty D] [--mute] [--no-movies]
-               [--shot FILE] [--maps DIR]    open the native window (no --level: main menu)
+  freedkii gui [--seed N] [--level N | --map NAME] [--difficulty D] [--mute]
+               [--no-movies] [--shot FILE] [--maps DIR]
+                                            open the native window (no level: main menu)
   freedkii render <out.png> [--seed N] [--level N] [--difficulty D] [--maps DIR]
                                             write a picture of a new dungeon
 
@@ -366,6 +367,7 @@ fn play(args: &[String]) -> Result<(), String> {
 fn gui(args: &[String]) -> Result<(), String> {
     let mut seed: u64 = 1;
     let mut level: Option<u32> = None;
+    let mut map: Option<String> = None;
     let mut difficulty = Difficulty::Normal;
     let mut sound = true;
     let mut movies = true;
@@ -387,6 +389,10 @@ fn gui(args: &[String]) -> Result<(), String> {
                 level = Some(parse_level(
                     args.get(i + 1).ok_or("--level needs a value")?,
                 )?);
+                i += 2;
+            }
+            "--map" => {
+                map = Some(args.get(i + 1).ok_or("--map needs a name")?.clone());
                 i += 2;
             }
             "--difficulty" => {
@@ -420,13 +426,17 @@ fn gui(args: &[String]) -> Result<(), String> {
         None => freedkii_level::autodetect(),
     };
 
-    // Without an explicit level the original front end comes first; a
+    // Without an explicit level or map the original front end comes first; a
     // screenshot always shows the level itself.
-    let menu = level.is_none() && screenshot.is_none();
+    if level.is_some() && map.is_some() {
+        return Err("pass --level or --map, not both".to_string());
+    }
+    let menu = level.is_none() && map.is_none() && screenshot.is_none();
     freedkii_gui::run(freedkii_gui::GuiOptions {
         seed,
         level: level.unwrap_or(0),
         part: 0,
+        map,
         difficulty,
         sound,
         movies,

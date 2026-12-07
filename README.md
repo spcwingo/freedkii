@@ -78,6 +78,7 @@ stops its sound with it. `--no-movies` turns the films off.
 
 ```sh
 freedkii gui --level 4 --difficulty hard --seed 12
+freedkii gui --map "King Of The Hill"
 freedkii gui --mute
 freedkii gui --no-movies
 freedkii gui --shot preview.png       # render one full frame without a window
@@ -93,7 +94,8 @@ is drawn with the front end's own `Bigbutton.PNG` frame, lit by
 `BigBtonSel.PNG` while the Hand is over it. Front-end lettering uses the
 shipped `FONT_FRONTEND*.bf4` typefaces (`crates/freedkii-gui/src/font.rs`),
 with the built-in bitmap font as a fallback. `--level` skips straight into
-a realm.
+a realm, and `--map NAME` opens one shipped map instead (see
+[Skirmish and secret maps](#skirmish-and-secret-maps)).
 
 The GUI front end uses `winit` for the window, `softbuffer` for presentation
 and `font8x8` for the bitmap text. The game core and the terminal/asset tools
@@ -412,8 +414,10 @@ them is in their own trigger trees and has not been traced, and the objective
 line says so rather than inventing a goal.
 
 The original's Setup screen (map picker, player slots and rules) is still
-open; `--map` starts a map directly. The native GUI is campaign-only for now,
-so maps are played through the terminal front end.
+open; `--map` starts a map directly, in either front end: `freedkii play
+--map NAME` in the terminal and `freedkii gui --map NAME` in the native
+window. There RESTART rebuilds the named map, a save records its name, and a
+won map offers no next realm because it has none.
 
 ### Scripted play
 
@@ -481,7 +485,7 @@ approximate.
 | Install inspection CLI, extraction | working |
 | Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells (aimed spells act on the clicked tile), portals, Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over | working, 165 core tests |
 | Save/load | working, round-trip tested, carries any map size and names the single map it belongs to |
-| Skirmish and secret maps | **working** — `freedkii maps` lists all 55 maps and `play --map NAME` starts any of them on its own `.kld` with its authored army and trigger tree; the 19 Setup maps and Secret5 stage rival Keepers, so razing their hearts wins; the 11 maps with no rival Keeper (Secret1–4, Sec, mpd1–6) run only their own trigger trees: Secret1, Secret3 and Secret4 end on their scripts' Lose Game, Secret2 and Sec win shortly after the front end's transition, and mpd1–mpd5 set a 60-second limit that defeats the player when it expires — the original multiplayer rules for those demo maps are not modelled, and MPD6's own win has not been reached |
+| Skirmish and secret maps | **working** — `freedkii maps` lists all 55 maps and `play --map NAME` / `gui --map NAME` starts any of them on its own `.kld` with its authored army and trigger tree (the window's RESTART rebuilds the same map); the 19 Setup maps and Secret5 stage rival Keepers, so razing their hearts wins; the 11 maps with no rival Keeper (Secret1–4, Sec, mpd1–6) run only their own trigger trees: Secret1, Secret3 and Secret4 end on their scripts' Lose Game, Secret2 and Sec win shortly after the front end's transition, and mpd1–mpd5 set a 60-second limit that defeats the player when it expires — the original multiplayer rules for those demo maps are not modelled, and MPD6's own win has not been reached |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |
 | Water, lava and bridges | **working** — water and lava are impassable tiles (7,616 and 4,309 in the campaign) and the 255 authored bridge tiles carry the paths; wooden bridges (200 a tile, water) and stone bridges (500 a tile, water or lava) can be built, and selling restores the hazard |
 | `.kwd` rule-table reader | working, verified against all 10 shipped tables |
@@ -492,7 +496,7 @@ approximate.
 | `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature- and hero-owned trees, creature attacked/killed/captured/dropped events, Keeper spell casts, GUI palette presses, objectives, speeches, hero parties, creature orders, room availability, portals, terrain, time limits, win/lose, 29 `Make Hungry`, 35 `Remove From Map`, 20 `Attach Portal Gem`, 21 `Force First Person`, 18 `Set Alliance`, 30 `Show Health Flower`, 38 `Set Widescreen Mode`, 42 `Make Objective`, 43 `Zoom To`, 50 `Set Slaps Limit` |
 | `Data/Text` string tables | **working** — `BFST` tables decoded through the shipped `MBToUni.dat` glyph map; level objectives and speech subtitles are the original English |
 | Install high-score table | **working** — `Data/Settings/HiScores.dat` is read and rewritten in the original ten 76-byte rows (score, UTF-16 name, map code), and a won realm is offered to it |
-| Native GUI | working — original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, the shipped level picture and DK2 logo on each briefing, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, scripted objective markers, the script's widescreen view, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, a six-slot save/load window and quicksave |
+| Native GUI | working — campaign realms and named maps (`--map`), original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, the shipped level picture and DK2 logo on each briefing, mouse build/summon/cast/trap/door/sell/dig, wages and morale in the details card, portal and Portal Gem objective, scripted objective markers, the script's widescreen view, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, speed, a six-slot save/load window and quicksave |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — the shipped `.sdt` waves and `.tgq` film soundtracks decoded with FFmpeg, synthesised cues as fallback |
 | `PSFB` sprite sheets | working — frame table and RLE decoded, `wad sprites` writes every frame as PNG; the retail palette is missing, so colours are approximate |
