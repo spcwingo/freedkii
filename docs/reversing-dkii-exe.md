@@ -2696,12 +2696,19 @@ spawned through `0x4ae830(game+8, ...)` from the row's muzzle offset at
 is zero logs "Creature Spell %d has no Shot Type associated"
 (`0x6902ec`, code at `0x490631`) instead.
 
-One thing stays open. The 266-byte record produced by `FUN_005608a0` is about
-`0x140` bytes, and it does **not** carry the `+0x27`/`+0x31`/`+0x44` fields the
-selection reads, so `(+0xe8(id))` resolves a different definition than the
-copied creature-spell object; `0x6cfee0`, reached from the vtable slot, is
-BSS, so its `+0xe4` and `+0xe8` targets cannot be resolved statically. The
-source of the three rows themselves is recovered below.
+The definition behind `+0xe8` is recovered. `0x6cfee0` is the game object:
+`0x4ac5a6` stores the game pointer there when a game is set up and `0x4acba4`
+clears it on teardown, and the game's vtable is `0x65f31c`. Its `+0xe8` slot is
+`0x5029e0`, a descending search over a table of **70-byte spell definitions**
+at `game+0x1614` (count at `game+0x161c`), keyed by the 1-based id byte at
+record `+0x43`. `0x4ec440` builds each definition from the 0x140-byte object of
+`FUN_005608a0`: the definition's `+0x27` dword is copied from the object's
+`+0x124`, which the copier ORs from the `CreatureSpells.kwd` record dword at
+`+0xD4`. All 39 shipped rows set bit 0 of that dword (`0x101`, `0x109`,
+`0x104`, `0x84`, `0x102`, `0x122`, `0x142`), so the selection's `+0x27` test is
+a static "definition valid" marker and never drops a shipped spell; the only
+real gates are a nonzero row id and the minimum creature level. The source of
+the three rows themselves is recovered below.
 
 ## Recovered: what fills the three creature-spell rows
 

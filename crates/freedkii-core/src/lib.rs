@@ -7989,6 +7989,23 @@ impl World {
                 .map(|creature| creature.at)
         });
 
+        // Casters need their allies' wounds while holding one creature
+        // mutably, so the roster is snapshotted once per tick. Heals are
+        // applied after the walk so the target need not be borrowed.
+        let allies: Vec<(u32, u8, (i32, i32), i32, i32)> = creatures
+            .iter()
+            .map(|creature| {
+                (
+                    creature.id,
+                    creature.owner,
+                    creature.at,
+                    creature.hp,
+                    creature.max_hp(),
+                )
+            })
+            .collect();
+        let mut pending_heals: Vec<(u32, i32)> = Vec::new();
+
         for creature in creatures.iter_mut() {
             if creature.is_rival(keeper) {
                 // A computer Keeper's creatures take no player orders, but its
@@ -8231,41 +8248,71 @@ impl World {
                     fighting = true;
                     creature.job = Job::Fight;
                     // The engine walks the caster's three shipped rows and
-                    // keeps the last that passes: the row must name a spell the
-                    // caster's level has opened (`+0x17`) and the spell must be
-                    // able to affect the target now. Heal only when hurt and
-                    // freeze only an unfrozen target stand in for the unread
-                    // `+0xe8(spell)+0x27` validity bit; damage always passes.
+                    // keeps the last that passes: the row names a spell and the
+                    // caster's level has opened it (`+0x17`). Its third test,
+                    // bit 0 of the definition's `+0x27`, is bit 0 of the
+                    // `CreatureSpells.kwd` record dword at `+0xD4`, which is
+                    // set in all 39 shipped rows, so it filters nothing.
                     if creature.spell_cooldown == 0 && distance <= creature.kind.range() + 2 {
                         let level = creature.level();
-                        let frozen = self.heroes[index].frozen > 0;
                         let chosen = creature
                             .kind
                             .spell_slots()
                             .iter()
-                            .filter(|slot| u32::from(slot.level) <= level)
-                            .filter(|slot| {
-                                if slot.spell.heals() {
-                                    creature.hp < creature.max_hp()
-                                } else if slot.spell.freezes() {
-                                    !frozen
-                                } else {
-                                    slot.spell.damage() > 0
-                                }
-                            })
-                            .last()
+                            .rev()
+                            .find(|slot| u32::from(slot.level) <= level)
                             .copied();
                         if let Some(slot) = chosen {
                             let spell = slot.spell;
                             if spell.heals() {
-                                creature.hp = creature.max_hp();
-                            } else if spell.freezes() {
-                                self.heroes[index].frozen = FREEZE_DURATION;
+                                // The engine's own target choice is not
+                                // recovered; mending the most wounded ally
+                                // keeps the shipped row useful without adding
+                                // a gate the engine does not have.
+                                let reach = creature.kind.range() + 2;
+                                let ally = allies
+                                    .iter()
+                                    .copied()
+                                    .filter(|ally| ally.1 == creature.owner && ally.3 > 0)
+                                    .filter(|ally| {
+                                        (ally.2 .0 - creature.at.0).abs()
+                                            + (ally.2 .1 - creature.at.1).abs()
+                                            <= reach
+                                    })
+                                    .max_by_key(|ally| {
+                                        (
+                                            ally.4 - ally.3,
+                                            -((ally.2 .0 - creature.at.0).abs()
+                                                + (ally.2 .1 - creature.at.1).abs()),
+                                        )
+                                    });
+                                if let Some((id, _, _, _, max_hp)) = ally {
+                                    pending_heals.push((id, max_hp));
+                                }
                             } else {
-                                self.heroes[index].hp -= spell.damage();
-                                if self.heroes[index].hp <= 0 {
-                                    creature.kills += 1;
-                                    creature.add_xp(COMBAT_XP);
+                                // Port policy: aim at the strongest hero in
+                                // reach rather than whichever is nearest.
+                                let hero = self
+                                    .heroes
+                                    .iter()
+                                    .enumerate()
+                                    .filter(|(_, hero)| {
+                                        hero.hp > 0
+                                            && (hero.at.0 - creature.at.0).abs()
+                                                + (hero.at.1 - creature.at.1).abs()
+                                                <= creature.kind.range() + 2
+                                    })
+                                    .max_by_key(|(_, hero)| hero.max_hp);
+                                if let Some((index, _)) = hero {
+                                    if spell.freezes() {
+                                        self.heroes[index].frozen = FREEZE_DURATION;
+                                    } else {
+                                        self.heroes[index].hp -= spell.damage();
+                                        if self.heroes[index].hp <= 0 {
+                                            creature.kills += 1;
+                                            creature.add_xp(COMBAT_XP);
+                                        }
+                                    }
                                 }
                             }
                             // The slot's own 12.12 cooldown paces the next cast.
@@ -8543,6 +8590,13 @@ impl World {
         for (id, damage) in rival_hits {
             if let Some(target) = creatures.iter_mut().find(|creature| creature.id == id) {
                 target.take_damage(damage);
+            }
+        }
+        for (id, max_hp) in pending_heals {
+            if let Some(target) = creatures.iter_mut().find(|creature| creature.id == id) {
+                if target.hp > 0 {
+                    target.hp = max_hp.min(target.max_hp());
+                }
             }
         }
         if let Some(name) = fallen_heart {
@@ -13255,6 +13309,14 @@ mod tests {
     }
 
     #[test]
+    fn saves_keep_the_spell_cooldown() {
+        let mut world = open_world();
+        world.creatures[0].spell_cooldown = 29;
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.creatures[0].spell_cooldown, 29);
+    }
+
+    #[test]
     fn saves_keep_the_level_curves() {
         let mut world = open_world();
         assert!(world.curves.set(5, 10, 250));
@@ -16502,6 +16564,82 @@ mod tests {
             .unwrap();
         assert_eq!(caster.hp, max);
         assert_eq!(caster.spell_cooldown, 34);
+    }
+
+    fn test_hero(id: u32, at: (i32, i32), hp: i32) -> Hero {
+        Hero {
+            id,
+            kind: HeroKind::Guard,
+            at,
+            hp,
+            max_hp: hp,
+            boss: false,
+            damage: 0,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        }
+    }
+
+    #[test]
+    fn a_level_two_warlock_mends_the_most_wounded_ally() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
+        let goblin = world.spawn_creature(CreatureKind::Goblin, (6, 5));
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == warlock)
+            .unwrap();
+        world.creatures[index].xp = XP_PER_LEVEL;
+        world.creatures[index].spell_cooldown = 0;
+        assert_eq!(world.creatures[index].level(), 2, "Heal opens at level 2");
+        let goblin_index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == goblin)
+            .unwrap();
+        let goblin_max = world.creatures[goblin_index].max_hp();
+        world.creatures[goblin_index].hp = 1;
+        world.heroes.push(test_hero(600, (8, 5), 100));
+        world.step();
+        let healed = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == goblin)
+            .unwrap();
+        assert_eq!(healed.hp, goblin_max, "the wounded ally is mended");
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == warlock)
+            .unwrap();
+        assert_eq!(caster.spell_cooldown, 34, "the Heal slot's cooldown");
+    }
+
+    #[test]
+    fn a_caster_aims_at_the_strongest_hero_in_reach() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.spawn_creature(CreatureKind::Warlock, (5, 5));
+        world.heroes.push(test_hero(601, (7, 5), 100));
+        world.heroes.push(test_hero(602, (8, 5), 300));
+        let melee = world.creatures[0].damage();
+        world.step();
+        assert_eq!(
+            world.heroes[0].hp,
+            100 - melee,
+            "the weak guard only takes the caster's melee"
+        );
+        assert_eq!(
+            world.heroes[1].hp, 250,
+            "the strongest guard takes the Fireball"
+        );
     }
 
     #[test]

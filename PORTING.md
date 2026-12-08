@@ -2125,17 +2125,25 @@ source of those 72 bytes is `Data/editor/Creatures.kwd` at record offset
 `CreatureSpells.kwd` record number), minimum level at `+0x17`, cooldown at
 `+0x10`. The Warlock's `[1,14,2]`/`[1,2,8]` and the Mistress's
 `[4,3,11]`/`[4,8,10]` match their Fireball/Heal/Firebomb and
-Lightning/Freeze/Hail Storm lists. The port now implements that choice: it
-walks the three slots in table order, drops a slot whose minimum level is above
-the caster's, drops a heal at full health and a freeze on an already frozen
-target (the stand-in for the unread `+0x27` validity bit), and casts the last
-slot that passes. A level-1 Warlock therefore throws Fireball only, a level-2
-Warlock heals when hurt, and a level-8 Warlock casts Firebomb. The chosen
-slot's own `+0x10` cooldown now paces the next cast instead of the old
-fixed ten seconds: Warlock 34 ticks (11345 in 12.12), Mistress 7, Dark Elf 18,
-Salamander 13, Dark Angel 14. Imps' shipped rows (Teleport, Haste), Skeleton
-Army and the generically named rows (Gas Cloud, Slow, Drain, ...) are left
-unassigned rather than invented; the save carries each creature's spell timer.
+Lightning/Freeze/Hail Storm lists. The port now implements that choice
+literally: it walks the three slots in table order, drops a slot whose minimum
+level is above the caster's, and casts the last slot that passes. The engine's
+third test (bit 0 of the spell definition's `+0x27`) is bit 0 of the
+`CreatureSpells.kwd` record dword at `+0xD4`; every shipped row carries it
+(`0x101`, `0x109`, `0x104`, `0x84`, `0x102`, `0x122`, `0x142`), so it filters
+no shipped spell. A level-1 Warlock therefore throws Fireball only, a level-2
+Warlock always chooses Heal when it casts (at full health too), and a level-8
+Warlock casts Firebomb instead of Fireball. The chosen slot's own `+0x10`
+cooldown paces the next cast: Warlock 34 ticks (11345 in 12.12), Mistress 7,
+Dark Elf 18, Salamander 13, Dark Angel 14. Imps' shipped rows (Teleport,
+Haste), Skeleton Army and the generically named rows (Gas Cloud, Slow, Drain,
+...) are left unassigned rather than invented; the save carries each
+creature's spell timer.
+
+Target choice is not recovered. As port policy a healer mends the most wounded
+creature of its own Keeper within its cast reach (itself when nobody is hurt),
+and a damage or freeze spell is aimed at the strongest hero in reach, by
+maximum hit points, instead of at the nearest one.
 
 The executable levels creatures only through work and training (`0x4501b0`
 has no combat caller), so the port's `COMBAT_XP` award of one level for a
