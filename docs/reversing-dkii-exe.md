@@ -2755,9 +2755,17 @@ creature:
   0, so no shot spawns and the action ends. The read is `0x49062d`, after
   `[+0xe8]` has mapped the slot's spell id to its record. `+0x44` is a byte of
   the 70-byte (`0x46`) runtime spell record - array at `settings+0x1614`, count
-  at `+0x161c`, spell id at `+0x43` - and the record loader `FUN_004ec440`
-  fills it from byte `+0x137` of its source row, guarded by the row's `+0x30`
-  presence word (`0x4ec612`..`0x4ec61f`). A spell that casts through action 16
+  at `+0x161c`, spell id at `+0x43` - and   the record loader `FUN_004ec440` fills it from byte `+0x137` of its source row,
+  guarded by the row's `+0x30` presence word (`0x4ec612`..`0x4ec61f`). That
+  source row is the `CreatureSpells.kwd` record itself: `FUN_005608a0` copies it
+  into a `0x15A`-byte object at `+0x50`, so `+0x50 + 0x10A = 0x15A`, and maps
+  row `+0xE6` (spell id) to object `+0x136` and row **`+0xE7`** to object
+  `+0x137` (`0x5609a3`). The Shot Type column is therefore the byte directly
+  after the spell id, and every shipped row may be read from it: `Warlock
+  Fireball` 1, `Mistress Freeze` 8, `Mistress Lightning` 30, `Dark Elf Arrow`
+  12, `Warlock Heal Creature` 53, `Mistress Hail Storm` 37, `Salamander Spit`
+  47. The only zero is `Imp Teleport` (row 36), the one spell the handler's
+  `+0x44` test refuses. A spell that casts through action 16
   cannot do anything without one, and the beneficial rows have no other path
   (see the flag table above), so a shipped heal carries a shot type just as a
   Fireball does - which is why the port models a heal as a shot whose impact
@@ -2797,9 +2805,10 @@ the caller's third argument.
 
 That argument is the spell picker's answer, not a choice of the cast handler:
 `0x508c8d` calls `[edx+0x334]` on the object at `[ebp-0x10]` (the spell system
-the routine was handed), passing the creature, two out-vectors and bit 2 of the
-spell record's `+0x27`, and stores the returned 16-bit id at `[ebp-0x14]`
-(`0x508c96`). The same object's `[edx+0xe8]` (`0x508c4e`) maps the slot's spell
+the routine was handed), passing the creature, the muzzle point and facing
+angles it just fetched through `[+0x338]` (`0x508bb4`..`0x508bc5`), and bit 2
+of the spell record's `+0x27`, and stores the returned 16-bit id at
+`[ebp-0x14]` (`0x508c96`). The same object's `[edx+0xe8]` (`0x508c4e`) maps the slot's spell
 id to the spell record; the `+0x27` dword it tests is the `CreatureSpells.kwd`
 record's `+0xD4` value, the same one the slot choice tests:
 
@@ -2826,18 +2835,22 @@ action 16. What the picker itself weighs is recovered in the next section.
 `[edx+0x334]` is slot `0x334` of the spell system's class vtable at `0x65f31c`
 (229 slots; the neighbours `+0x330` and `+0x338` are `0x508f80` and
 `0x5098a0`), so the picker is `FUN_00509080`. It takes four arguments -
-`(creature, casterPos, facingPos, beneficial)` - and returns a 16-bit thing id,
-or 0 when nothing qualifies.
+`(creature, casterPos, facing, beneficial)` - and returns a 16-bit thing id,
+or 0 when nothing qualifies. The third argument is **not a position**: it is a
+pair of 16-bit angles at `[arg+0]` and `[arg+2]`.
 
 It measures neither distance nor health nor threat. It builds one facing from
-`facingPos` with the sin/cos tables (`DAT_006b61e8`, `DAT_006b59e8`), then
-scores every candidate by how far **in front** of that facing it lies:
+those two angles with the sin/cos tables (`DAT_006b61e8`, `DAT_006b59e8`):
+`(sin a0, -cos a0, -cos a2)`, normalised to 12.12 at `0x50913d`..`0x50918f`.
+Then it scores every candidate by how far **in front** of that facing it lies:
 
 - `score = 0x1000 - dot(toTarget, facing)` in 12-bit units, so 0 is dead ahead
   and lower is better;
-- the scan starts from `DAT_006dd9f6 * 0x800 / 0x168`, the cone half-angle
-  setting in degrees converted to a 12-bit circle, so anything outside
-  `+-angle` never enters;
+- the scan starts from `DAT_006dd9f6 * 0x800 / 0x168` (`0x5090a1`..`0x5090c5`).
+  `DAT_006dd9f6` is set from `GlobalVariables.kwd` record 187 by the setter at
+  `0x5111b1`, and the shipped row carries **45**, so the seed is 256 of 4096: a
+  candidate must beat `0x1000 - 256 = 0xC00` of alignment, which is about
+  twenty degrees either side of the facing;
 - the best score wins, so the picker returns the most nearly straight-ahead
   eligible thing, not the nearest and not the strongest.
 
@@ -2846,8 +2859,9 @@ Eligibility, as the scan applies it:
 - it walks the map's per-thing list at `+0x7a`, then the three lists at `+0x6`,
   `+0xc` and `+0xe`, and a `+0xa`-rooted list restricted to things whose byte
   at `+0x12b` is `'^'`;
-- two squared-distance gates bound the search: `0x5b000` on the wide lists
-  (about 6.7 tiles at `0x1000` per tile) and the tighter `0x31000` (about 5);
+- two squared-distance gates bound the search in 12.12 tile units: `0x5b000`
+  on the wide lists (91 tile-squared, about 9.5 tiles) and the tighter
+  `0x31000` (49, exactly 7);
 - a tile-bit test on the map cell under the thing, `thing+0x108 == 0`, and
   `thing+0x10b & 0x30 == 0` drop things that cannot be targeted at all;
 - `FUN_004b58c0(id)` decides friend or foe, and its answer is **inverted when
@@ -2858,11 +2872,20 @@ Eligibility, as the scan applies it:
   `FUN_00449e70(from, &pos, 0, 1)` the height-and-line test.
 
 So the engine's target choice is "the most straight-ahead eligible thing inside
-a cone of the configured half-angle, within five to seven tiles, on the right
-side of the friend/foe test". A beneficial cast therefore mends whichever ally
-lies most nearly straight ahead, not the most wounded one; the port's
-most-wounded healer policy stays a deliberate stand-in rather than a
-reconstruction (`PORTING.md`).
+the 45 setting's cone, within seven to nine and a half tiles, on the right side
+of the friend/foe test". A beneficial cast therefore mends whichever ally lies
+most nearly straight ahead, not the most wounded one; with nothing in the cone
+the routine starts no action at all (`0x508e0c`), so the slot is not spent.
+
+The caster does not feed its own position as the facing: the routine first calls
+its object's `[+0x338]` (`0x5098a0`) with two out buffers (`0x508bb4`,
+`0x508bb8`) and passes those to the picker at `0x508c8d` - a point to measure
+from and the creature's facing angles. `[+0x338]` is `0x5098a0`, so the picker
+aims with the direction the caster is actually looking rather than one the
+caller invented; the shot itself spawns from the row's separate muzzle offsets
+at `+6/+0xA/+0xE`, read by the handler `0x490550`. `FreeDKII` has no facing field; it uses the direction to
+the hero the caster is engaging, which is where a fighting creature's facing
+points, and documents that substitution in `PORTING.md`.
 
 ## Recovered: what fills the three creature-spell rows
 

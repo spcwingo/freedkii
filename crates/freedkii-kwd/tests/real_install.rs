@@ -123,3 +123,48 @@ fn known_record_names_are_at_known_indexes() {
     let rooms = Table::parse(&rooms).unwrap();
     assert_eq!(rooms.name(0).unwrap(), "Treasury");
 }
+
+#[test]
+fn creature_spells_carry_their_shot_type_at_0xe7() {
+    let Some(dir) = editor_dir() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+
+    // `FUN_005608a0` copies a row's id byte `+0xE6` to the 0x15A-byte loader
+    // object's `+0x136` and the byte after it, `+0xE7`, to `+0x137`;
+    // `FUN_004ec440` moves `+0x137` into the runtime spell record's `+0x44`,
+    // the Shot Type `0x490550` reads. So the shot type is the column directly
+    // behind the spell id, not a field of the runtime record's own making.
+    let bytes = fs::read(dir.join("CreatureSpells.kwd")).unwrap();
+    let table = Table::parse(&bytes).unwrap();
+    const SHOT_TYPE: usize = 0xE7;
+    const SPELL_ID: usize = 0xE6;
+
+    let expected = [
+        1, 16, 8, 30, 3, 23, 35, 38, 18, 42, 37, 12, 6, 53, 9, 7, 22, 11, 43, 40, 41, 54, 36, 12,
+        1, 1, 16, 56, 8, 35, 37, 53, 22, 30, 16, 0, 6, 52, 47,
+    ];
+    assert_eq!(expected.len(), table.count() as usize);
+    for (row, shot) in expected.iter().enumerate() {
+        assert_eq!(
+            table.u8_field(row, SPELL_ID),
+            Some(row as u8 + 1),
+            "row {row} spell id"
+        );
+        assert_eq!(
+            table.u8_field(row, SHOT_TYPE),
+            Some(*shot),
+            "row {row} shot type"
+        );
+    }
+
+    // The one shipped row without a shot is the Imp's Teleport, the spell the
+    // cast handler refuses at `0x49062d` with "Creature Spell %d has no Shot
+    // Type associated". Every spell the port gives a caster carries one.
+    let without: Vec<&str> = (0..table.count() as usize)
+        .filter(|row| table.u8_field(*row, SHOT_TYPE) == Some(0))
+        .map(|row| table.name(row).unwrap())
+        .collect();
+    assert_eq!(without, ["Imp Teleport"]);
+}

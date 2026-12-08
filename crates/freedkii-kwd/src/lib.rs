@@ -189,6 +189,11 @@ impl<'a> Table<'a> {
         (!open.is_empty() && !close.is_empty()).then_some((open, close))
     }
 
+    /// A byte at `offset` inside a record, if it fits.
+    pub fn u8_field(&self, index: usize, offset: usize) -> Option<u8> {
+        self.record(index).ok()?.get(offset).copied()
+    }
+
     /// A little-endian `u32` at `offset` inside a record, if it fits.
     pub fn u32_field(&self, index: usize, offset: usize) -> Option<u32> {
         let record = self.record(index).ok()?;

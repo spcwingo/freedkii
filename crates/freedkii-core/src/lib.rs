@@ -1947,6 +1947,71 @@ pub struct Cast {
     pub target: CastTarget,
 }
 
+/// The cone the spell target picker accepts, from `GlobalVariables.kwd`
+/// record 187.
+///
+/// The picker `0x509080` seeds its best score with `cone * 0x800 / 0x168`
+/// (`0x5090a1`..`0x5090c5`). The shipped global row carries 45, so the seed is
+/// 256 of 4096: a thing is only eligible when `0x1000 - dot` is smaller than
+/// that, which is about twenty degrees either side of the caster's facing. A
+/// level file may override the row; the port has no per-level reader for this
+/// cell, so this is the shipped global value.
+pub const SPELL_TARGET_CONE: i32 = 45;
+
+/// The engine's alignment score for one point: `0x1000` minus the cosine
+/// between the facing and the direction to the point, in 12.12 units.
+///
+/// `0x509080` normalises both vectors to 12.12 (`0x50913d`..`0x50918f`) and
+/// subtracts their dot product from `0x1000` (`0x509317`..`0x50932b`), so a
+/// lower score is straighter ahead. A degenerate direction scores `0x1000`,
+/// which no cone beats.
+fn facing_score(from: (i32, i32), facing: (i32, i32), to: (i32, i32)) -> i32 {
+    let dot = match (unit_12(facing), unit_12((to.0 - from.0, to.1 - from.1))) {
+        (Some(facing), Some(to)) => ((facing.0 * to.0 + facing.1 * to.1) / 4096) as i32,
+        _ => 0,
+    };
+    0x1000 - dot
+}
+
+/// One direction in the engine's 12.12 fixed point, or `None` for zero length.
+fn unit_12(vector: (i32, i32)) -> Option<(i64, i64)> {
+    let (x, y) = (i64::from(vector.0), i64::from(vector.1));
+    let length = integer_sqrt((x * x + y * y) as u64) as i64;
+    (length > 0).then(|| (x * 4096 / length, y * 4096 / length))
+}
+
+fn integer_sqrt(value: u64) -> u64 {
+    let mut root = 0;
+    while (root + 1) * (root + 1) <= value {
+        root += 1;
+    }
+    root
+}
+
+/// The engine's target pick: the eligible thing with the lowest
+/// [`facing_score`], keeping the earlier one on a tie, since `0x50932b` only
+/// replaces the best on a strictly smaller score.
+///
+/// Things outside the cone are skipped, and `None` means the caster starts no
+/// action at all (`0x508e0c` jumps past the action starter).
+fn pick_along_facing<I>(from: (i32, i32), facing: (i32, i32), candidates: I) -> Option<u32>
+where
+    I: IntoIterator<Item = (u32, (i32, i32))>,
+{
+    let seed = SPELL_TARGET_CONE * 0x800 / 0x168;
+    let mut best: Option<(i32, u32)> = None;
+    for (id, at) in candidates {
+        let score = facing_score(from, facing, at);
+        if score >= seed {
+            continue;
+        }
+        if best.map_or(true, |(known, _)| score < known) {
+            best = Some((score, id));
+        }
+    }
+    best.map(|(_, id)| id)
+}
+
 /// A creature loyal to the Keeper.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Creature {
@@ -8332,61 +8397,62 @@ impl World {
                             .copied();
                         if let Some(slot) = chosen {
                             let spell = slot.spell;
-                            if spell.heals() {
-                                // The engine's own target choice is not
-                                // recovered; mending the most wounded ally
-                                // keeps the shipped row useful without adding
-                                // a gate the engine does not have.
-                                let reach = creature.kind.range() + 2;
-                                let ally = allies
-                                    .iter()
-                                    .copied()
-                                    .filter(|ally| ally.1 == creature.owner && ally.3 > 0)
-                                    .filter(|ally| {
-                                        (ally.2 .0 - creature.at.0).abs()
-                                            + (ally.2 .1 - creature.at.1).abs()
-                                            <= reach
-                                    })
-                                    .max_by_key(|ally| {
-                                        (
-                                            ally.4 - ally.3,
-                                            -((ally.2 .0 - creature.at.0).abs()
-                                                + (ally.2 .1 - creature.at.1).abs()),
-                                        )
-                                    });
-                                if let Some((id, _, _, _, _)) = ally {
-                                    // A heal is the shot's impact, not an
-                                    // effect applied at issue: the slot runs
-                                    // as action 16 like any other cast.
-                                    creature.casting = Some(Cast {
-                                        spell,
-                                        target: CastTarget::Creature(id),
-                                    });
-                                }
+                            // The engine asks its own object for a point and the
+                            // caster's facing angles (`[+0x338]`, `0x5098a0`)
+                            // and hands those to the picker `0x509080`, which keeps
+                            // the thing most nearly straight ahead inside the
+                            // cone. The port has no facing field, so the caster
+                            // looks at the hero it is engaging: in a fight that
+                            // is the direction the original's facing holds too.
+                            let facing = (target.0 - creature.at.0, target.1 - creature.at.1);
+                            let reach = creature.kind.range() + 2;
+                            let aim = if spell.heals() {
+                                // Beneficial: bit 2 of the spell record's `+0x27`
+                                // inverts `FUN_004b58c0`'s friend/foe answer, so
+                                // the picker walks the caster's own side. A heal
+                                // is the shot's impact, not an effect applied at
+                                // issue: the slot runs as action 16 like any
+                                // other cast.
+                                pick_along_facing(
+                                    creature.at,
+                                    facing,
+                                    allies
+                                        .iter()
+                                        .filter(|ally| ally.1 == creature.owner && ally.3 > 0)
+                                        .filter(|ally| {
+                                            (ally.2 .0 - creature.at.0).abs()
+                                                + (ally.2 .1 - creature.at.1).abs()
+                                                <= reach
+                                        })
+                                        .map(|ally| (ally.0, ally.2)),
+                                )
+                                .map(CastTarget::Creature)
                             } else {
-                                // Port policy: aim at the strongest hero in
-                                // reach rather than whichever is nearest.
-                                let hero = self
-                                    .heroes
-                                    .iter()
-                                    .enumerate()
-                                    .filter(|(_, hero)| {
-                                        hero.hp > 0
-                                            && (hero.at.0 - creature.at.0).abs()
-                                                + (hero.at.1 - creature.at.1).abs()
-                                                <= creature.kind.range() + 2
-                                    })
-                                    .max_by_key(|(_, hero)| hero.max_hp);
-                                if let Some((index, _)) = hero {
-                                    creature.casting = Some(Cast {
-                                        spell,
-                                        target: CastTarget::Hero(self.heroes[index].id),
-                                    });
-                                }
+                                pick_along_facing(
+                                    creature.at,
+                                    facing,
+                                    self.heroes
+                                        .iter()
+                                        .filter(|hero| {
+                                            hero.hp > 0
+                                                && (hero.at.0 - creature.at.0).abs()
+                                                    + (hero.at.1 - creature.at.1).abs()
+                                                    <= reach
+                                        })
+                                        .map(|hero| (hero.id, hero.at)),
+                                )
+                                .map(CastTarget::Hero)
+                            };
+                            // A picker that finds nothing starts no action
+                            // (`0x508e0c`), so the slot is not spent: only an
+                            // issued cast takes the slot's 12.12 cooldown.
+                            if let Some(aim) = aim {
+                                creature.casting = Some(Cast {
+                                    spell,
+                                    target: aim,
+                                });
+                                creature.spell_cooldown = slot.cooldown_ticks();
                             }
-                            // The slot's own 12.12 cooldown is the wait before
-                            // the shot leaves, counted from this tick.
-                            creature.spell_cooldown = slot.cooldown_ticks();
                         }
                     }
                     if distance <= creature.kind.range() && self.heroes[index].hp > 0 {
@@ -16602,11 +16668,10 @@ mod tests {
     }
 
     #[test]
-    fn a_hurt_warlock_heals_itself_when_its_heal_slot_opens() {
+    fn a_hurt_warlock_cannot_aim_its_heal_at_itself() {
         let mut world = world_with_specials(&[]);
         world.creatures.clear();
         let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
-        let max = world.creatures[0].max_hp();
         world.creatures[0].hp = 1;
         world.heroes.push(Hero {
             id: 501,
@@ -16634,7 +16699,10 @@ mod tests {
         assert_eq!(caster.hp, 1, "Heal opens at level 2");
         assert_eq!(caster.spell_cooldown, 34, "the Fireball slot's own cooldown");
 
-        // At level 2 Heal is the last passing row and the same caster heals.
+        // At level 2 Heal is the last passing row, but the picker cannot return
+        // the caster itself: the direction to its own tile has zero length, so
+        // `0x509080` scores it `0x1000` and the cone rejects it. No target means
+        // no action (`0x508e0c`), and the slot is not spent.
         let index = world
             .creatures
             .iter()
@@ -16644,20 +16712,17 @@ mod tests {
         world.creatures[index].spell_cooldown = 0;
         assert_eq!(world.creatures[index].level(), 2);
         world.step();
-        assert_eq!(
-            world.creatures[index].hp, 1,
-            "the heal is still in flight"
-        );
-        for _ in 0..34 {
-            world.step();
-        }
         let caster = world
             .creatures
             .iter()
             .find(|creature| creature.id == warlock)
             .unwrap();
-        assert_eq!(caster.hp, max);
-        assert_eq!(caster.spell_cooldown, 34);
+        assert_eq!(caster.hp, 1, "a caster does not mend itself");
+        assert!(caster.casting.is_none(), "there is no target in the cone");
+        assert_eq!(
+            caster.spell_cooldown, 0,
+            "a picker with no answer starts no action, so no cooldown"
+        );
     }
 
     fn test_hero(id: u32, at: (i32, i32), hp: i32) -> Hero {
@@ -16724,33 +16789,108 @@ mod tests {
     }
 
     #[test]
-    fn a_caster_aims_at_the_strongest_hero_in_reach() {
+    fn the_picker_takes_the_thing_straight_ahead() {
+        // 12.12: a point dead ahead scores 0, one square to the side scores
+        // 0x1000 and one behind 0x2000, both outside the 45 setting's cone.
+        assert_eq!(facing_score((5, 5), (1, 0), (13, 5)), 0);
+        assert_eq!(facing_score((5, 5), (1, 0), (5, 13)), 0x1000);
+        assert_eq!(facing_score((5, 5), (1, 0), (3, 5)), 0x2000);
+        assert_eq!(
+            pick_along_facing((5, 5), (1, 0), [(1, (13, 5)), (2, (5, 13))]),
+            Some(1),
+            "the thing in the cone wins over the closer-looking one at 90 degrees"
+        );
+        assert_eq!(
+            pick_along_facing((5, 5), (1, 0), [(2, (5, 13))]),
+            None,
+            "nothing in the cone means no action at all"
+        );
+    }
+
+    #[test]
+    fn a_caster_aims_along_its_facing_not_at_the_strongest() {
         let mut world = world_with_specials(&[]);
         world.creatures.clear();
         world.spawn_creature(CreatureKind::Warlock, (5, 5));
-        world.heroes.push(test_hero(601, (7, 5), 100));
-        world.heroes.push(test_hero(602, (8, 5), 300));
+        // Both guards are six tiles away, so neither is in melee reach and the
+        // first one fixes the caster's facing: the strong guard sits 45 degrees
+        // off it and is never a candidate, however hard it hits.
+        world.heroes.push(test_hero(601, (11, 5), 200));
+        world.heroes.push(test_hero(602, (8, 8), 300));
         let melee = world.creatures[0].damage();
         world.step();
-        assert_eq!(
-            world.heroes[0].hp,
-            100 - melee,
-            "the weak guard only takes the caster's melee"
-        );
-        assert_eq!(world.heroes[1].hp, 300, "the shot is still in flight");
+        assert_eq!(world.heroes[0].hp, 200, "the guard ahead is out of melee");
+        assert_eq!(world.heroes[1].hp, 300, "the guard to the side is untouched");
         assert!(
             matches!(
                 world.creatures[0].casting,
-                Some(Cast { target: CastTarget::Hero(602), .. })
+                Some(Cast { target: CastTarget::Hero(601), .. })
             ),
-            "the strongest guard is the one aimed at"
+            "the guard in the cone is the one aimed at"
         );
         for _ in 0..34 {
             world.step();
         }
+        assert!(
+            world.heroes[0].hp <= 150,
+            "the guard ahead takes the Fireball's 50"
+        );
+        // Whatever melee reaches the other guard, the 50-damage shot never
+        // lands on it: the picker only ever named 601.
+        assert!(
+            world.heroes[1].hp >= 300 - melee,
+            "the strong guard to the side never draws the shot"
+        );
+    }
+
+    #[test]
+    fn a_heal_takes_the_ally_straight_ahead_of_the_caster() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
+        let ahead = world.spawn_creature(CreatureKind::BlackKnight, (7, 5));
+        let behind = world.spawn_creature(CreatureKind::Goblin, (3, 5));
+        let caster = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == warlock)
+            .unwrap();
+        world.creatures[caster].xp = XP_PER_LEVEL;
+        world.creatures[caster].spell_cooldown = 0;
+        assert_eq!(world.creatures[caster].level(), 2, "Heal opens at level 2");
+        // Only the ally behind is hurt, so aiming at the one ahead is a choice
+        // of facing rather than of wounds. The Black Knight ahead keeps its
+        // full health and survives whatever attention the guard pays it.
+        let behind_index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == behind)
+            .unwrap();
+        world.creatures[behind_index].hp = 1;
+        // An enemy in reach is what puts the caster in a fight, and the fight
+        // is what gives the port a facing at all. It sits four tiles away, so
+        // the caster melees it and the firing line runs straight down +x.
+        world.heroes.push(test_hero(600, (9, 5), 100));
+        world.step();
+        assert!(
+            matches!(
+                world.creatures[caster].casting,
+                Some(Cast { spell: CreatureSpell::HealCreature, target: CastTarget::Creature(id) })
+                    if id == ahead
+            ),
+            "the picker takes the ally in the cone, not the one behind"
+        );
+        for _ in 0..34 {
+            world.step();
+        }
+        let behind = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == behind)
+            .unwrap();
         assert_eq!(
-            world.heroes[1].hp, 250,
-            "the strongest guard takes the Fireball"
+            behind.hp, 1,
+            "an ally behind the caster is never aimed at"
         );
     }
 
@@ -17826,6 +17966,30 @@ mod tests {
                 world.mana,
                 world.research,
                 world.log[world.log.len().saturating_sub(10)..].join("\n")
+            );
+            // Winning is not enough: the gate must keep margin. Before the
+            // harness built the room-gated kinds' rooms, level 13 finished with
+            // no fighter and level 14 with one. The shipped run now ends every
+            // level with 30 to 55 fighting creatures and an untouched heart, so
+            // a floor of 25 catches a collapse without pinning the exact run.
+            let fighters = world
+                .creatures
+                .iter()
+                .filter(|creature| {
+                    creature.kind != CreatureKind::Imp && !creature.is_rival(world.keeper_id())
+                })
+                .count();
+            assert!(
+                fighters >= 25,
+                "level {} won with only {} fighters",
+                level + 1,
+                fighters
+            );
+            assert_eq!(
+                world.heart_hp,
+                world.heart_max,
+                "level {} won but lost heart health",
+                level + 1
             );
         }
     }

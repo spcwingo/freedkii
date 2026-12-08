@@ -2146,26 +2146,43 @@ target is now traced to the caster's own spell routine (`0x508e07`, in
 `docs/reversing-dkii-exe.md`), which starts action 16 with the thing id the
 spell system's picker returned (`[edx+0x334]`) and the slot index, or with the
 caster's own id when the spell record's flag bit `0x80` marks it self-targeted.
-That picker is now traced (`docs/reversing-dkii-exe.md`): it scores every
-candidate by how nearly straight ahead of the caster's facing it lies - inside a
-configured cone half-angle and a five-to-seven-tile squared-distance gate -
-with friend or foe decided by `0x4b58c0` and **inverted** for beneficial casts,
-so it takes the most-in-front eligible thing rather than the nearest or the
-strongest. Target choice therefore stays port policy: a healer mends the most
-wounded creature of its own Keeper within its cast reach (itself when nobody is
-hurt), and a damage or freeze spell is aimed at the strongest hero in reach, by
-maximum hit points, instead of at the nearest one. Neither policy reads a facing
-or a cone, so a pass that renews the army's orders can name a different thing
-than the engine would.
+That picker is now traced (`docs/reversing-dkii-exe.md`) and the port follows
+it. `0x509080` scores every candidate by how nearly straight ahead of the
+caster's facing it lies, `0x1000 - dot`, and keeps the lowest score, earlier
+thing first on a tie. Its third argument is the pair of facing angles the
+routine fetched through `[+0x338]`, not a position. A candidate must beat a
+cone seed of `cone * 0x800 / 0x168`; `cone` is `GlobalVariables.kwd` record 187
+and the shipped value is 45, so the seed is 256 of 4096 and the cone reaches
+about twenty degrees either side of the facing. Friend or foe comes from
+`0x4b58c0` and is **inverted** for beneficial casts (bit 2 of the record's
+`+0x27`), so a heal walks the caster's own side. The port keeps that rule in
+`pick_along_facing`, with the score in 12.12 fixed point like the original, and
+drops the old most-wounded-healer and strongest-hero policies.
+
+Two substitutions remain, both stated rather than hidden. The port has no
+facing field, so it uses the direction to the hero the caster is engaging - the
+direction a fighting creature's facing holds in the original - which means a
+caster whose chosen slot has nothing in that cone casts nothing. And the port
+keeps its own cast reach (`range + 2`) as the candidate filter instead of the
+engine's `0x31000`/`0x5b000` squared-distance gates, because the port's action
+range is already the narrower check; the engine's outer gate would only widen
+the scan past what the port models.
+
+The engine's picker can never return the caster itself: the direction to its
+own tile has zero length, so `0x509080` leaves the normalised facing at zero and
+scores it `0x1000`, outside the cone. A hurt caster therefore no longer mends
+itself, and with no target the routine starts no action at all (`0x508e0c`), so
+the slot's cooldown is spent only when a cast is actually issued.
 
 A cast is not instant. `0x490550` spawns nothing before
 `now > creature+0x3a4 + row[+2]`, where the action starter `0x48e430` stamped
 `+0x3a4` when the action was issued and `row[+2]` is the slot's 12.12 cooldown;
 a waiting caster keeps its action (the handler returns 1) and a spawned shot
 ends it (returns 0), so one action is one shot. The port models that wind-up:
-choosing a slot sets `spell_cooldown` to `slot.cooldown_ticks()` and records the
-slot and its target in `Creature::casting`, and the shot - or a heal's impact -
-lands on the tick that countdown reaches zero. A target that has died in the
+choosing a slot records the slot and its target in `Creature::casting` and sets
+`spell_cooldown` to `slot.cooldown_ticks()`, and the shot - or a heal's impact -
+lands on the tick that countdown reaches zero. A picker that finds no target
+starts no action, so it spends no cooldown either. A target that has died in the
 meantime ends the cast with no shot, as the handler's existence check does. The
 engine's test is strict (`ja`), so its shot leaves one tick after the port's
 countdown reaches zero. Bit `0x80` of `creature+0x3e5` skips the wait
@@ -2187,9 +2204,10 @@ always failed, because the harness never built their Graveyard or Temple, and
 the mana left over each pass went into imps, which dig and never fight: level 13
 finished with 124 imps and no fighting creature at all. The harness now builds
 one Temple and two Graveyards and stops summoning imps past twelve. Every level
-then wins with 30 to 62 fighting creatures left and an untouched heart (level 13:
-55 fighters, level 14: 60, was 0 and 1), so the gate no longer turns on a single
-survivor.
+then wins with 30 to 55 fighting creatures left and an untouched heart (level 1
+is the thinnest at 30, level 13 has 51 where it used to have none), so the gate
+no longer turns on a single survivor. The test now asserts both: at least 25
+fighters alive and `heart_hp == heart_max` on every level.
 
 The executable levels creatures only through work and training (`0x4501b0`
 has no combat caller), so the port's `COMBAT_XP` award of one level for a
