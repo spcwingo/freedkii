@@ -780,11 +780,14 @@ amount then goes to the treasury, as if the imp had carried it in.
 The `Special [ ... ]` object rows 117 to 129 are staged where the author
 painted them — 180 across the 56 shipped maps. Clicking one runs the recovered
 body of `FUN_0049aee0` and removes it. Increase Level, Increase Gold, Mana
-Boost, Stun Imps, Receive Imps, Make Happy, Make Unhappy and Heal All have
-effects here; Reveal Map is a no-op because FreeDKII has no fog of war, and
-Make Safe and Destroy Walls are no-ops because it has no wall health. Kill
-Creatures names the creature that uses the object, and a Hand click carries no
-creature, so it kills nothing. Locate Hidden Land marks its map overlay, which
+Boost, Stun Imps, Receive Imps, Make Happy, Make Unhappy, Heal All, Make Safe
+and Destroy Walls have effects here; Reveal Map is a no-op because FreeDKII has
+no fog of war. Walls carry the shipped `Terrain.kwd` health, and the two wall
+objects use the recovered bodies: Make Safe tops every wall beside the
+player's own ground up to its terrain maximum, Destroy Walls brings down every
+Reinforced Wall outside the player's ground. Kill Creatures takes the creature
+standing on the clicked object's tile; it kills a rival's creature and spares
+the player's own. Locate Hidden Land marks its map overlay, which
 this port does not have. Increase Gold adds the port's own 1,000 gold (the shipped
 gold-per-tile global is runtime BSS), Stun Imps holds the enemy imp's stun
 timer for ten seconds in place of job `0xce`, and Receive Imps reuses the
@@ -2011,14 +2014,52 @@ folded into.
 The effects are the recovered bodies of `FUN_0049aee0`. Mana Boost adds the
 port's own 1,000 mana (the original's `DAT_006dd640` is runtime BSS) clamped to
 the bar; Receive Imps brings three level-5 imps (the count is the port's
-policy, the four recovered level-ups are not); Reveal Map and Make Safe are
-logged but change nothing, because FreeDKII draws no fog of war and has no
-wall-health model. The other recovered specials run only from the map-placed
+policy, the four recovered level-ups are not); Reveal Map is logged but
+changes nothing, because FreeDKII draws no fog of war, while Make Safe repairs
+the walls beside the Keeper's ground through the same wall health the map
+specials use. The other recovered specials run only from the map-placed
 pickups described in the Things section, because no shipped recipe grants
 them. The waiting creatures are the creatures themselves, flagged
 `sacrificing`, so lifting one back out of the temple is always possible; save
-format 47 writes the flag, the recipe table, the staged specials and the
+format 48 writes the flag, the recipe table, the staged specials and the
 staged spell books.
+
+## Wall health and creature spells
+
+Every map tile carries the wall health the original keeps in the word at tile
+`+6`. The terrain loader `0x565020` copies the `Terrain.kwd` word at `+0x1FF`
+into the terrain definition's `+0x2B7` (`0x56504f`), and the map seeds each tile
+from its authored code: Rock, Gold, Dirt and the claimed path 660, Gems 100,
+Reinforced Wall 900, room floors 10,000, both bridges and both mana vaults
+2,000, hero lairs 660, hero stone bridges 208, the three 2x2/3x1/first hero
+gates 100, the front-end gate 144, and the sealed scenery and claim scan 1. `FUN_0044bab0` subtracts damage
+from the word, clamps it at zero and collapses the tile through the terrain
+row's collapse byte at `+0x1DA`; for the three diggable kinds that is Dirt
+(3), except Reinforced Wall, which becomes Rock (2).
+
+An ordered imp dig now uses that health: each work tick subtracts the imp's
+shipped per-hit damage (3) and the wall opens only when the word reaches zero,
+which takes 220 ticks for Rock and 300 for Reinforced Wall. This work rate is
+FreeDKII's policy — the executable's own per-hit amount is not recovered — and
+the gold, gem and breach awards still happen only on the collapse. An imp
+travelling to a distant order still fast-tunnels through intervening rock in
+one step (`burrow_step`), a pathing shortcut this port has always had and does
+not count as a breach.
+
+Creature magic uses the rows of `CreatureSpells.kwd` whose shipped names begin
+with a creature's name: Warlock Fireball, Firebomb and Heal Creature; Dark Elf
+Guided Bolt and Arrow; Mistress Freeze, Lightning and Hail Storm; Salamander
+Spit and Fireball; Dark Angel Hail Storm and Dark Angel Firebomb. Their row ids,
+mana prices (`+0xC8`) and the matching `Shots.kwd` damages (`+0x98`: Fireball
+50, Firebomb 250, Lightning and Hail Storm 25, Guided Bolt and Arrow 100,
+Salamander shots 50) are shipped values. The table has no creature column and
+the executable's choice of spell is not recovered, so the port's caster AI is
+policy: a badly hurt caster heals if its list has the heal, otherwise it
+freezes an unfrozen target if it can, otherwise it uses its first damaging
+spell, and then waits ten seconds. Imps' shipped rows (Teleport, Haste),
+Skeleton Army and the generically named rows (Gas Cloud, Slow, Drain, ...) are
+left unassigned rather than invented; the save carries each creature's spell
+timer.
 
 ## Open questions
 

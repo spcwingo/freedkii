@@ -1160,15 +1160,19 @@ whose slots captured heroes can fill — Receive Imps (124, twice), Mana Boost
 `HeroKind`s. Mana Boost adds the port's own 1,000 (the original's
 `DAT_006dd640` is runtime BSS) and Receive Imps brings three level-5 imps (the
 count `DAT_006dd9fa` is BSS too; the four level-ups are recovered). Reveal Map
-and Make Safe are logged and change nothing, because FreeDKII draws no fog of
-war and has no wall-health model.
+is logged and changes nothing, because FreeDKII draws no fog of war; Make Safe
+now repairs the walls beside the Keeper's ground, using the tile wall health
+recovered below.
 
 The campaign's 180 placed specials now run through `World::use_special_at`:
 Increase Level, Increase Gold, Mana Boost, Stun Imps, Receive Imps, Make Happy,
-Make Unhappy and Heal All have effects. Destroy Walls and Make Safe have no
-wall health to drain, Kill Creatures names the creature using the object (a
-Hand click has none), and Locate Hidden Land marks a map overlay the port does
-not have; all three are consumed with a log line. Increase Gold adds the port's own 1,000 (the shipped gold-per-tile
+Make Unhappy, Heal All, Make Safe and Destroy Walls have effects. Wall health
+comes from `Terrain.kwd +0x1FF`, seeded per authored terrain code and drained
+by `FUN_0044bab0`; Make Safe repairs the eight neighbours of owned ground and
+Destroy Walls collapses every Reinforced Wall outside it. Kill Creatures takes
+the creature standing on the object's tile, kills a rival's and spares the
+player's, and Locate Hidden Land marks a map overlay the port does not have;
+the latter is consumed with a log line. Increase Gold adds the port's own 1,000 (the shipped gold-per-tile
 global is BSS), and Stun Imps uses a ten-second stun timer in place of the
 unrecovered job `0xce`. This table is the reference for the rest.
 
@@ -2645,6 +2649,26 @@ floored/clamped to 8 at `0x44670f`, then stored as a 12.12 distance.
 `0x4432f0` also passes two doubles to the path object; the loader code shows
 `fild` + `fsub -0.5` (`0x65e120`), so the path's coordinates are offsets from
 the action point's centre plus half a tile. That is the mapping the GUI uses.
+
+## Recovered: wall health and the creature spell rows
+
+The map keeps a wall's remaining health in the word at tile `+6`. The terrain
+loader `0x565020` copies the `Terrain.kwd` record's `+0x1FF` word into the
+terrain definition's `+0x2B7` at `0x56504f`, and `FUN_0044bab0` subtracts a
+signed amount from the tile word, clamps a negative result at zero, clamps an
+addition at `0x7D00`, and on zero reads the collapse byte at `+0x1DA` to decide
+what the tile becomes. In the shipped rows Rock, Gold and Dirt carry 660,
+Gems 100 and Reinforced Wall 900; the Dig action and Destroy Walls both arrive
+through this same function.
+
+The `CreatureSpells.kwd` copier `FUN_005608a0` maps each 266-byte record: the
+spell id byte at `+0xE6` (1 to 39), the mana price dword at `+0xC8`, the
+category at `+0xCC`, the buff kind at `+0xEE`, and the shot and impact slots
+near `+0xDA`. The record has no creature field, and no creature list in
+`Creatures.kwd` was found; for 27 of the 39 rows the name begins with the
+caster's name. FreeDKII therefore links only the named rows (Warlock, Dark
+Elf, Mistress, Salamander, Dark Angel), treats the engine's own spell choice
+as open, and documents its caster policy in `PORTING.md`.
 
 ## Still open
 

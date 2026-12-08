@@ -50,6 +50,10 @@ pub const AREA_TRAP_RADIUS: i32 = 1;
 /// Ticks an intruder stays frozen. FreeDKII's own scale, like the trap
 /// damages; the shipped records carry no duration.
 pub const FREEZE_DURATION: u32 = 10 * TICKS_PER_SECOND;
+/// Ticks between a creature's casts. `CreatureSpells.kwd` carries no
+/// interval and the executable's caster AI is not recovered, so this is
+/// FreeDKII's own pace, ten seconds like the trap durations above.
+pub const CREATURE_SPELL_COOLDOWN: u32 = 10 * TICKS_PER_SECOND;
 /// A creature at or below this percent of its health shatters when the icy
 /// blast catches it, as the manual describes.
 pub const FREEZE_SHATTER_PERCENT: i32 = 25;
@@ -448,6 +452,36 @@ pub const HUNGER_LIMIT: u8 = 65;
 /// Fatigue at which a creature stops working and looks for a lair.
 pub const FATIGUE_LIMIT: u8 = 70;
 
+/// Wall hit points for an authored `Terrain.kwd` code (record index + 1).
+///
+/// The terrain loader `0x565020` copies the record's word at `+0x1FF` into
+/// the terrain definition's `+0x2B7` (`0x56504f`), and the map stores a wall's
+/// remaining health as a word at tile `+6`. Codes the record leaves at zero
+/// are scenery or floor, not diggable walls.
+pub fn wall_max_for_code(code: u8) -> u16 {
+    match code {
+        2 | 3 | 6 | 8 | 35 => 660,
+        7 => 100,
+        9 => 900,
+        10..=16 | 18..=25 => 10_000,
+        17 | 26 | 31 | 32 => 2_000,
+        28 | 29 | 33 | 37 => 100,
+        34 => 144,
+        36 => 208,
+        1 | 4 | 5 | 27 | 30 | 38 => 1,
+        _ => 0,
+    }
+}
+
+/// The only shipped terrain that Destroy Walls (object 120) breaks.
+///
+/// `0x49b4f8` tests the terrain descriptor's flags at `+0x17b` for bit
+/// `0x800`. In `Terrain.kwd` that bit is set only on record 9, Reinforced
+/// Wall, whose own collapse byte is 2 (Rock).
+pub fn terrain_breaks_with_special(code: u8) -> bool {
+    code == 9
+}
+
 /// A tile of the dungeon.
 ///
 /// Rooms are tiles: a room is simply an area of tiles of that room's kind, so
@@ -777,6 +811,10 @@ pub struct Grid {
     /// that [`tile_for`] folds into one tile, and the action point terrain
     /// checks count the authored code.
     codes: Vec<u8>,
+    /// Remaining wall hit points on each tile, row-major, from the map's
+    /// terrain word at `+6`. A tile that is not a wall keeps its terrain's
+    /// full value so rebuilding or reloading starts whole.
+    walls: Vec<u16>,
 }
 
 impl Default for Grid {
@@ -787,6 +825,7 @@ impl Default for Grid {
             tiles: Vec::new(),
             owners: Vec::new(),
             codes: Vec::new(),
+            walls: Vec::new(),
         }
     }
 }
@@ -800,6 +839,7 @@ impl Grid {
             tiles: vec![fill; (width * height) as usize],
             owners: vec![0; (width * height) as usize],
             codes: vec![fill.terrain_code(); (width * height) as usize],
+            walls: vec![wall_max_for_code(fill.terrain_code()); (width * height) as usize],
         }
     }
 
@@ -809,13 +849,15 @@ impl Grid {
             return None;
         }
         let owned = tiles.len();
-        let codes = tiles.iter().map(|tile| tile.terrain_code()).collect();
+        let codes: Vec<u8> = tiles.iter().map(|tile| tile.terrain_code()).collect();
+        let walls: Vec<u16> = codes.iter().map(|code| wall_max_for_code(*code)).collect();
         Some(Grid {
             width,
             height,
             tiles,
             owners: vec![0; owned],
             codes,
+            walls,
         })
     }
 
@@ -844,6 +886,11 @@ impl Grid {
         &self.codes
     }
 
+    /// Wall hit points in row-major order.
+    pub fn walls(&self) -> &[u16] {
+        &self.walls
+    }
+
     fn index(&self, x: i32, y: i32) -> Option<usize> {
         if x < 0 || y < 0 || x >= self.width || y >= self.height {
             None
@@ -866,6 +913,7 @@ impl Grid {
             Some(i) => {
                 self.tiles[i] = tile;
                 self.codes[i] = tile.terrain_code();
+                self.walls[i] = wall_max_for_code(self.codes[i]);
                 true
             }
             None => false,
@@ -883,10 +931,40 @@ impl Grid {
         match self.index(x, y) {
             Some(i) => {
                 self.codes[i] = code;
+                self.walls[i] = wall_max_for_code(code);
                 true
             }
             None => false,
         }
+    }
+
+    /// Remaining wall hit points at `(x, y)`, or `None` off the map.
+    pub fn wall(&self, x: i32, y: i32) -> Option<u16> {
+        self.index(x, y).map(|i| self.walls[i])
+    }
+
+    /// Write a tile's wall hit points; `false` when off the map.
+    pub fn set_wall(&mut self, x: i32, y: i32, hp: u16) -> bool {
+        match self.index(x, y) {
+            Some(i) => {
+                self.walls[i] = hp;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Subtract `amount` from a wall's hit points, clamping at zero.
+    ///
+    /// Returns `Some(true)` when this hit brought the wall down, `Some(false)`
+    /// while it still stands, and `None` off the map. The caller decides what
+    /// a collapsed tile becomes, because `FUN_0044bab0` reads that from the
+    /// terrain row's collapse byte and the digging path has its own awards.
+    pub fn weaken_wall(&mut self, x: i32, y: i32, amount: u16) -> Option<bool> {
+        let i = self.index(x, y)?;
+        let left = self.walls[i].saturating_sub(amount);
+        self.walls[i] = left;
+        Some(left == 0)
     }
 
     /// The player that owns `(x, y)`, or 0 when no one does.
@@ -1221,6 +1299,38 @@ impl CreatureKind {
             CreatureKind::Salamander => 3,
             CreatureKind::DarkAngel => 4,
             _ => 1,
+        }
+    }
+
+    /// The shipped `CreatureSpells.kwd` rows whose names begin with this
+    /// creature's name, in table order.
+    ///
+    /// The generic rows name no caster and are omitted. Imp's two rows are
+    /// `Imp Teleport` and `Imp Haste`; the port has no teleport and does not
+    /// model creature haste, so they are left out of its list rather than
+    /// given invented effects.
+    pub fn spellbook(self) -> &'static [CreatureSpell] {
+        match self {
+            CreatureKind::Warlock => &[
+                CreatureSpell::Fireball,
+                CreatureSpell::Firebomb,
+                CreatureSpell::HealCreature,
+            ],
+            CreatureKind::DarkElf => &[CreatureSpell::GuidedBolt, CreatureSpell::Arrow],
+            CreatureKind::Mistress => &[
+                CreatureSpell::Freeze,
+                CreatureSpell::Lightning,
+                CreatureSpell::HailStorm,
+            ],
+            CreatureKind::Salamander => &[
+                CreatureSpell::SalamanderSpit,
+                CreatureSpell::SalamanderFireball,
+            ],
+            CreatureKind::DarkAngel => &[
+                CreatureSpell::HailStorm,
+                CreatureSpell::DarkAngelFirebomb,
+            ],
+            _ => &[],
         }
     }
 
@@ -1578,6 +1688,117 @@ impl Job {
     }
 }
 
+/// A `CreatureSpells.kwd` row whose shipped name names its caster.
+///
+/// The table has 39 rows and no creature column: the record's own id is the
+/// low byte at `+0xE6`, its mana price the dword at `+0xC8`, and the rows
+/// whose names begin with a creature's name (`Warlock Fireball`, `Mistress
+/// Freeze`, ...) are that creature's spells. Rows with generic names (`Gas
+/// Cloud`, `Slow`, `Drain`, ...) name no caster, so this port leaves them
+/// unassigned rather than inventing a roster the shipped files do not state.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CreatureSpell {
+    /// `Warlock Fireball`, record 1.
+    Fireball,
+    /// `Warlock Firebomb`, record 2.
+    Firebomb,
+    /// `Mistress Freeze`, record 3.
+    Freeze,
+    /// `Mistress Lightning`, record 4.
+    Lightning,
+    /// `Dark Elf Guided Bolt`, record 7.
+    GuidedBolt,
+    /// `Mistress Hail Storm`, record 11.
+    HailStorm,
+    /// `Dark Elf Arrow`, record 12.
+    Arrow,
+    /// `Warlock Heal Creature`, record 14.
+    HealCreature,
+    /// `Dark Angel Firebomb`, record 35.
+    DarkAngelFirebomb,
+    /// `Salamander Fireball`, record 26.
+    SalamanderFireball,
+    /// `Salamander Spit`, record 39.
+    SalamanderSpit,
+}
+
+impl CreatureSpell {
+    /// 1-based `CreatureSpells.kwd` record.
+    pub fn record(self) -> u8 {
+        match self {
+            CreatureSpell::Fireball => 1,
+            CreatureSpell::Firebomb => 2,
+            CreatureSpell::Freeze => 3,
+            CreatureSpell::Lightning => 4,
+            CreatureSpell::GuidedBolt => 7,
+            CreatureSpell::HailStorm => 11,
+            CreatureSpell::Arrow => 12,
+            CreatureSpell::HealCreature => 14,
+            CreatureSpell::SalamanderFireball => 26,
+            CreatureSpell::DarkAngelFirebomb => 35,
+            CreatureSpell::SalamanderSpit => 39,
+        }
+    }
+
+    /// Display name, as the shipped row spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            CreatureSpell::Fireball => "Warlock Fireball",
+            CreatureSpell::Firebomb => "Warlock Firebomb",
+            CreatureSpell::Freeze => "Mistress Freeze",
+            CreatureSpell::Lightning => "Mistress Lightning",
+            CreatureSpell::GuidedBolt => "Dark Elf Guided Bolt",
+            CreatureSpell::HailStorm => "Mistress Hail Storm",
+            CreatureSpell::Arrow => "Dark Elf Arrow",
+            CreatureSpell::HealCreature => "Warlock Heal Creature",
+            CreatureSpell::SalamanderFireball => "Salamander Fireball",
+            CreatureSpell::DarkAngelFirebomb => "Dark Angel Firebomb",
+            CreatureSpell::SalamanderSpit => "Salamander Spit",
+        }
+    }
+
+    /// The spell's mana price, the shipped dword at record `+0xC8`.
+    pub fn cost(self) -> u32 {
+        match self {
+            CreatureSpell::Fireball | CreatureSpell::Lightning | CreatureSpell::GuidedBolt => 300,
+            CreatureSpell::Firebomb | CreatureSpell::DarkAngelFirebomb => 600,
+            CreatureSpell::Freeze => 10,
+            CreatureSpell::HailStorm => 10,
+            CreatureSpell::Arrow => 300,
+            CreatureSpell::HealCreature => 1000,
+            CreatureSpell::SalamanderFireball => 225,
+            CreatureSpell::SalamanderSpit => 150,
+        }
+    }
+
+    /// Damage the matching `Shots.kwd` row carries at `+0x98`.
+    ///
+    /// The row is chosen by name: Fireball 50, Firebomb 250, Lightning Shot
+    /// 25, Guided Bolt 100, Arrow 100, Hail Storm 25, Salamander Fireball 50
+    /// and Salamander Spit 50. Freeze and Heal are effect spells, not damage.
+    pub fn damage(self) -> i32 {
+        match self {
+            CreatureSpell::Fireball
+            | CreatureSpell::SalamanderFireball
+            | CreatureSpell::SalamanderSpit => 50,
+            CreatureSpell::Firebomb | CreatureSpell::DarkAngelFirebomb => 250,
+            CreatureSpell::Lightning | CreatureSpell::HailStorm => 25,
+            CreatureSpell::GuidedBolt | CreatureSpell::Arrow => 100,
+            CreatureSpell::Freeze | CreatureSpell::HealCreature => 0,
+        }
+    }
+
+    /// Whether the spell mends its caster instead of striking a target.
+    pub fn heals(self) -> bool {
+        self == CreatureSpell::HealCreature
+    }
+
+    /// Whether the spell freezes its target for [`FREEZE_DURATION`].
+    pub fn freezes(self) -> bool {
+        self == CreatureSpell::Freeze
+    }
+}
+
 /// A creature loyal to the Keeper.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Creature {
@@ -1621,6 +1842,8 @@ pub struct Creature {
     /// Ticks left frozen by a freeze trap (`FreezeTimer`, `+0x446`). A frozen
     /// creature neither moves nor fights, and takes a quarter more damage.
     pub frozen: u32,
+    /// Ticks until this creature can cast its next `CreatureSpells.kwd` spell.
+    pub spell_cooldown: u32,
     /// Where the level script has ordered this creature to go.
     pub objective: Option<(i32, i32)>,
     /// Loyalty, 0 to 100. Unpaid paydays drive it down; a creature at zero
@@ -1752,6 +1975,7 @@ impl Creature {
             job: Job::Idle,
             stun: 0,
             frozen: 0,
+            spell_cooldown: 0,
             objective: None,
             morale: STARTING_MORALE,
             fear: 0,
@@ -5415,9 +5639,8 @@ impl World {
     /// - 118 Reveal Map sets the revealed flag on every map tile. FreeDKII
     ///   draws no fog of war, so the whole map is already visible; the reward
     ///   is recorded and leaves it as it was.
-    /// - 119 Make Safe raises every friendly neighbouring wall to its terrain's
-    ///   full health. The core has no wall-health model — a wall is
-    ///   [`Tile::Rock`] until it is dug — so the walls are already safe.
+    /// - 119 Make Safe raises every wall beside the player's own ground to
+    ///   its terrain's full health ([`World::make_safe`]).
     /// - 122 Mana Boost adds [`TEMPLE_MANA_BOOST`] and clamps to the realm's
     ///   mana ceiling.
     /// - 124 Receive Imps spawns [`TEMPLE_RECEIVE_IMPS`] imps at
@@ -5438,7 +5661,10 @@ impl World {
                     }
                 }
             }
-            TempleReward::RevealMap | TempleReward::MakeSafe => {}
+            TempleReward::MakeSafe => {
+                self.make_safe(owner);
+            }
+            TempleReward::RevealMap => {}
         }
         self.log(format!(
             "The temple accepts the sacrifice at ({}, {}) and grants {}: {}.",
@@ -5494,6 +5720,70 @@ impl World {
         Ok(message)
     }
 
+    /// Repair the walls around the Keeper's own ground (object 119).
+    ///
+    /// `0x49b270` walks the map, takes a tile the player owns, looks at its
+    /// eight neighbours, and tops each wall among them up to its terrain's
+    /// maximum word: `Terrain.kwd +0x1FF`, the same value the terrain loader
+    /// copies into the definition. Returns how many tiles were repaired.
+    fn make_safe(&mut self, keeper: u8) -> usize {
+        let mut targets = std::collections::BTreeSet::new();
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                if self.grid.owner(x, y) != keeper {
+                    continue;
+                }
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let (nx, ny) = (x + dx, y + dy);
+                        let Some(tile) = self.grid.get(nx, ny) else {
+                            continue;
+                        };
+                        if !matches!(tile, Tile::Rock | Tile::Gold | Tile::Gems) {
+                            continue;
+                        }
+                        let max = wall_max_for_code(self.grid.terrain_code(nx, ny));
+                        if max > 0 && self.grid.wall(nx, ny) != Some(max) {
+                            targets.insert((nx, ny, max));
+                        }
+                    }
+                }
+            }
+        }
+        let repaired = targets.len();
+        for (x, y, max) in targets {
+            self.grid.set_wall(x, y, max);
+        }
+        repaired
+    }
+
+    /// Bring down every reinforced wall outside the Keeper's ground (object
+    /// 120).
+    ///
+    /// `0x49b480` walks every map tile, skips the user's own ground, and for a
+    /// terrain whose flags at `+0x17b` carry bit `0x800` applies the tile's
+    /// whole remaining health as damage. In `Terrain.kwd` only record 9,
+    /// Reinforced Wall, sets that bit, and its collapse byte is 2 (Rock).
+    fn destroy_walls(&mut self, keeper: u8) -> usize {
+        let mut collapsed = 0;
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                if self.grid.owner(x, y) == keeper
+                    || !terrain_breaks_with_special(self.grid.terrain_code(x, y))
+                {
+                    continue;
+                }
+                self.grid.set(x, y, Tile::Rock);
+                self.grid.set_terrain_code(x, y, 2);
+                collapsed += 1;
+            }
+        }
+        collapsed
+    }
+
     /// Apply one placed `Objects.kwd` special, the body of `FUN_0049aee0`
     /// mapped onto this port's machinery. `at` is the tile the object stood
     /// on, which is where `Receive Imps` lands.
@@ -5519,10 +5809,20 @@ impl World {
                 "the map is already fully visible in this port, so nothing changes".to_string()
             }
             119 => {
-                "this port has no wall health, so your walls were already safe".to_string()
+                let repaired = self.make_safe(keeper);
+                if repaired == 0 {
+                    "every wall beside your ground is already whole".to_string()
+                } else {
+                    format!("{repaired} wall tile(s) are repaired to full strength.")
+                }
             }
             120 => {
-                "not modelled: this port has no wall health to drain".to_string()
+                let collapsed = self.destroy_walls(keeper);
+                if collapsed == 0 {
+                    "there are no reinforced walls outside your ground to bring down".to_string()
+                } else {
+                    format!("{collapsed} reinforced wall tile(s) collapse into rock.")
+                }
             }
             121 => {
                 self.gold = self.gold.saturating_add(SPECIAL_GOLD);
@@ -5591,7 +5891,23 @@ impl World {
                 format!("{saddened} enemy creature(s) are made unhappy.")
             }
             127 => {
-                "nothing is killed: the original kills the creature that uses the object, and a Hand click carries no creature into the effect".to_string()
+                let Some(index) = self
+                    .creatures
+                    .iter()
+                    .position(|creature| creature.at == at && creature.hp > 0)
+                else {
+                    return "no creature stands on the object's tile, so nothing is killed".to_string();
+                };
+                let creature = &mut self.creatures[index];
+                // `FUN_0049bc20` skips only a creature owned by the user, so
+                // a rival's or a wild creature is killed.
+                if creature.owner == keeper {
+                    format!("{} is yours, so the object spares it.", creature.kind.name())
+                } else {
+                    let name = creature.kind.name();
+                    creature.hp = 0;
+                    format!("{} is killed.", name)
+                }
             }
             128 => {
                 let mut healed = 0;
@@ -7070,47 +7386,58 @@ impl World {
                 if let Some(target) = self.dig_orders.first().copied() {
                     if creature.at == target {
                     match grid.get(target.0, target.1) {
-                        Some(Tile::Rock) => {
-                            if borders_other_player(&grid, target, keeper) {
+                        // Digging wears the wall down by the imp's own
+                        // shipped damage each tick; the tile only opens once
+                        // its word at map-tile `+6` reaches zero. That is the
+                        // port's work rate (`+0x69a`), documented in PORTING:
+                        // the executable's own per-hit wall amount is still
+                        // open. Gold and gems are only paid on collapse, as
+                        // before.
+                        Some(tile @ (Tile::Rock | Tile::Gold | Tile::Gems)) => {
+                            let damage = creature.damage().max(1) as u16;
+                            let collapsed = grid
+                                .weaken_wall(target.0, target.1, damage)
+                                .unwrap_or(true);
+                            if !collapsed {
+                                continue;
+                            }
+                            // Check before opening the tile: the wall is what
+                            // borders the rival's ground.
+                            let breach = borders_other_player(&grid, target, keeper);
+                            grid.set(target.0, target.1, Tile::Dirt);
+                            self.dig_orders.remove(0);
+                            if breach {
                                 self.script_state.walls_breached =
                                     self.script_state.walls_breached.saturating_add(1);
                             }
-                            grid.set(target.0, target.1, Tile::Dirt);
-                            self.dig_orders.remove(0);
-                            self.log(format!("Imps clear ({}, {}).", target.0, target.1));
-                            self.event(GameEvent::Mined);
-                        }
-                        Some(Tile::Gold) => {
-                            if borders_other_player(&grid, target, keeper) {
-                                self.script_state.walls_breached =
-                                    self.script_state.walls_breached.saturating_add(1);
+                            match tile {
+                                Tile::Gold => {
+                                    self.gold = self.gold.saturating_add(GOLD_PER_TILE);
+                                    self.gold_mined =
+                                        self.gold_mined.saturating_add(GOLD_PER_TILE);
+                                    self.score = self.score.saturating_add(GOLD_PER_TILE / 10);
+                                    self.event(GameEvent::Mined);
+                                    self.log(format!(
+                                        "Imps mine gold at ({}, {}) for {} gold.",
+                                        target.0, target.1, GOLD_PER_TILE
+                                    ));
+                                }
+                                Tile::Gems => {
+                                    self.gold = self.gold.saturating_add(GEMS_PER_TILE);
+                                    self.gold_mined =
+                                        self.gold_mined.saturating_add(GEMS_PER_TILE);
+                                    self.score = self.score.saturating_add(GEMS_PER_TILE / 10);
+                                    self.event(GameEvent::Mined);
+                                    self.log(format!(
+                                        "Imps cut gems at ({}, {}) for {} gold.",
+                                        target.0, target.1, GEMS_PER_TILE
+                                    ));
+                                }
+                                _ => {
+                                    self.log(format!("Imps clear ({}, {}).", target.0, target.1));
+                                    self.event(GameEvent::Mined);
+                                }
                             }
-                            grid.set(target.0, target.1, Tile::Dirt);
-                            self.gold = self.gold.saturating_add(GOLD_PER_TILE);
-                            self.gold_mined = self.gold_mined.saturating_add(GOLD_PER_TILE);
-                            self.score = self.score.saturating_add(GOLD_PER_TILE / 10);
-                            self.event(GameEvent::Mined);
-                            self.dig_orders.remove(0);
-                            self.log(format!(
-                                "Imps mine gold at ({}, {}) for {} gold.",
-                                target.0, target.1, GOLD_PER_TILE
-                            ));
-                        }
-                        Some(Tile::Gems) => {
-                            if borders_other_player(&grid, target, keeper) {
-                                self.script_state.walls_breached =
-                                    self.script_state.walls_breached.saturating_add(1);
-                            }
-                            grid.set(target.0, target.1, Tile::Dirt);
-                            self.gold = self.gold.saturating_add(GEMS_PER_TILE);
-                            self.gold_mined = self.gold_mined.saturating_add(GEMS_PER_TILE);
-                            self.score = self.score.saturating_add(GEMS_PER_TILE / 10);
-                            self.event(GameEvent::Mined);
-                            self.dig_orders.remove(0);
-                            self.log(format!(
-                                "Imps cut gems at ({}, {}) for {} gold.",
-                                target.0, target.1, GEMS_PER_TILE
-                            ));
                         }
                         Some(Tile::Portal) => {
                             grid.set(target.0, target.1, Tile::ClaimedPortal);
@@ -7371,6 +7698,9 @@ impl World {
             if creature.cooldown > 0 {
                 creature.cooldown -= 1;
             }
+            if creature.spell_cooldown > 0 {
+                creature.spell_cooldown -= 1;
+            }
             if creature.move_cooldown > 0 {
                 creature.move_cooldown -= 1;
             }
@@ -7469,7 +7799,48 @@ impl World {
                 if distance <= aggro || alerted {
                     fighting = true;
                     creature.job = Job::Fight;
-                    if distance <= creature.kind.range() {
+                    // A caster casts the shipped rows its name owns. The
+                    // roster comes from the record names; the engine's own
+                    // spell choice is not recovered, so the port heals when
+                    // badly hurt, freezes an unfrozen target, and otherwise
+                    // uses its first damaging spell.
+                    if creature.spell_cooldown == 0 && distance <= creature.kind.range() + 2 {
+                        let hurt = creature.hp * 2 < creature.max_hp();
+                        let spellbook = creature.kind.spellbook();
+                        let spell = if hurt {
+                            spellbook.iter().copied().find(|spell| spell.heals())
+                        } else if self.heroes[index].frozen == 0 {
+                            spellbook
+                                .iter()
+                                .copied()
+                                .find(|spell| spell.freezes())
+                                .or_else(|| {
+                                    spellbook
+                                        .iter()
+                                        .copied()
+                                        .find(|spell| spell.damage() > 0)
+                                })
+                        } else {
+                            spellbook
+                                .iter()
+                                .copied()
+                                .find(|spell| spell.damage() > 0)
+                        };
+                        if let Some(spell) = spell {
+                            if spell.heals() {
+                                creature.hp = creature.max_hp();
+                            } else if spell.freezes() {
+                                self.heroes[index].frozen = FREEZE_DURATION;
+                            } else {
+                                self.heroes[index].hp -= spell.damage();
+                                if self.heroes[index].hp <= 0 {
+                                    creature.kills += 1;
+                                }
+                            }
+                            creature.spell_cooldown = CREATURE_SPELL_COOLDOWN;
+                        }
+                    }
+                    if distance <= creature.kind.range() && self.heroes[index].hp > 0 {
                         if creature.cooldown == 0 {
                             let guarded = guard_posts.iter().any(|post| {
                                 (post.0 - creature.at.0).abs() + (post.1 - creature.at.1).abs() <= 5
@@ -9247,6 +9618,9 @@ impl World {
         for tile in self.grid.tiles() {
             mix(*tile as u64 + 1);
         }
+        for wall in self.grid.walls() {
+            mix(*wall as u64);
+        }
         for creature in &self.creatures {
             mix(creature.id as u64);
             mix(creature.kind as u64);
@@ -9355,7 +9729,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 47\n");
+        out.push_str("freedkii-save 48\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -9574,6 +9948,17 @@ impl World {
             }
         }
         out.push('\n');
+        out.push_str("walls");
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                let hp = self.grid.wall(x, y).unwrap_or(0);
+                let max = wall_max_for_code(self.grid.terrain_code(x, y));
+                if hp != max {
+                    out.push_str(&format!(" {x} {y} {hp}"));
+                }
+            }
+        }
+        out.push('\n');
         out.push_str("owners");
         for y in 0..self.grid.height() {
             for x in 0..self.grid.width() {
@@ -9598,7 +9983,7 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -9620,7 +10005,8 @@ impl World {
                 creature.sacrificing as u8,
                 creature.frozen,
                 creature.owner,
-                creature.trigger
+                creature.trigger,
+                creature.spell_cooldown
             ));
         }
         out.push_str("group");
@@ -9808,6 +10194,7 @@ impl World {
                 | "freedkii-save 45"
                 | "freedkii-save 46"
                 | "freedkii-save 47"
+                | "freedkii-save 48"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -9904,6 +10291,9 @@ impl World {
         // Only codes that differ from the tile type's canonical code are
         // written, so an older save has none and starts canonical.
         let mut codes: Vec<(i32, i32, u8)> = Vec::new();
+        // Only walls that have been hit are written; every other tile starts
+        // at its terrain's full health.
+        let mut walls: Vec<(i32, i32, u16)> = Vec::new();
         // The hazard under each Keeper-built bridge, keyed by position.
         let mut bridges: Option<Vec<((i32, i32), Tile)>> = None;
         let (mut map_w, mut map_h) = (MAP_WIDTH, MAP_HEIGHT);
@@ -10284,6 +10674,23 @@ impl World {
                         codes = rows;
                     }
                 }
+                "walls" => {
+                    loop {
+                        let (Some(x), Some(y), Some(value)) =
+                            (parts.next(), parts.next(), parts.next())
+                        else {
+                            break;
+                        };
+                        let (Ok(x), Ok(y), Ok(value)) = (
+                            x.parse::<i32>(),
+                            y.parse::<i32>(),
+                            value.parse::<u16>(),
+                        ) else {
+                            return Err(format!("{key}: bad coordinate or value"));
+                        };
+                        walls.push((x, y, value));
+                    }
+                }
                 "outcome" => {
                     outcome = match parts.next().unwrap_or("none") {
                         "none" => None,
@@ -10426,6 +10833,11 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    // Appended in v48; older saves have no spell timer.
+                    let spell_cooldown = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     creatures.push(Creature {
                         id,
                         kind,
@@ -10447,6 +10859,7 @@ impl World {
                         purse,
                         sacrificing,
                         frozen,
+                        spell_cooldown,
                         curves: LevelCurves::default(),
                     });
                 }
@@ -10729,6 +11142,9 @@ impl World {
         let mut grid = grid.ok_or("save has no map")?;
         for (x, y, code) in codes {
             grid.set_terrain_code(x, y, code);
+        }
+        for (x, y, hp) in walls {
+            grid.set_wall(x, y, hp);
         }
         match owners {
             Some(rows) => {
@@ -13264,7 +13680,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 47", "freedkii-save 17", 1);
+            .replacen("freedkii-save 48", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -14704,9 +15120,268 @@ mod tests {
         assert!(beside, "expansion stays beside the room it grows");
     }
 
+    /// A flat world with the given object ids placed, for the special tests.
+    fn world_with_specials(objects: &[(i32, i32, u8)]) -> World {
+        let grid = Grid::filled(20, 10, Tile::Floor);
+        let scenario = Scenario {
+            specials: objects
+                .iter()
+                .map(|(x, y, object_id)| PlacedSpecial {
+                    at: (*x, *y),
+                    object_id: *object_id,
+                })
+                .collect(),
+            ..Scenario::default()
+        };
+        World::from_scenario(0, 5, Difficulty::Normal, grid, (2, 2), (0, 0), scenario)
+    }
+
+    #[test]
+    fn digging_wears_a_wall_down_before_it_opens() {
+        let mut world = world_with_specials(&[]);
+        world.grid.set(6, 5, Tile::Rock);
+        let id = world.next_id;
+        world.next_id += 1;
+        let mut imp = Creature::new(id, CreatureKind::Imp, (6, 5));
+        imp.curves = world.curves;
+        world.creatures.push(imp);
+        world.dig_orders.clear();
+        world.dig_orders.push((6, 5));
+
+        world.step();
+        assert_eq!(world.grid.get(6, 5), Some(Tile::Rock));
+        assert_eq!(world.grid.wall(6, 5), Some(660 - 3));
+        for _ in 0..240 {
+            world.step();
+        }
+        assert!(matches!(
+            world.grid.get(6, 5),
+            Some(Tile::Dirt) | Some(Tile::Floor)
+        ));
+        assert!(world.dig_orders.is_empty());
+    }
+
+    #[test]
+    fn make_safe_repairs_the_walls_beside_owned_ground() {
+        let mut world = world_with_specials(&[(6, 6, 119)]);
+        let keeper = world.keeper_id();
+        world.grid.set_owner(5, 5, keeper);
+        world.grid.set(5, 6, Tile::Rock);
+        world.grid.weaken_wall(5, 6, 600);
+        assert_eq!(world.grid.wall(5, 6), Some(60));
+
+        let message = world.use_special_at((6, 6)).unwrap();
+        assert!(message.contains("repaired"), "{message}");
+        assert_eq!(world.grid.wall(5, 6), Some(660));
+    }
+
+    #[test]
+    fn destroy_walls_collapses_reinforced_walls_but_not_owned_ones() {
+        let mut world = world_with_specials(&[(6, 5, 120)]);
+        let keeper = world.keeper_id();
+        world.grid.set(10, 5, Tile::Rock);
+        world.grid.set_terrain_code(10, 5, 9);
+        world.grid.set_wall(10, 5, 900);
+        world.grid.set(8, 5, Tile::Rock);
+        world.grid.set_terrain_code(8, 5, 9);
+        world.grid.set_wall(8, 5, 900);
+        world.grid.set_owner(8, 5, keeper);
+
+        let message = world.use_special_at((6, 5)).unwrap();
+        assert!(message.contains("collapse"), "{message}");
+        assert_eq!(world.grid.get(10, 5), Some(Tile::Rock));
+        assert_eq!(world.grid.terrain_code(10, 5), 2);
+        assert_eq!(world.grid.terrain_code(8, 5), 9, "your own wall stands");
+        assert_eq!(world.grid.wall(8, 5), Some(900));
+    }
+
+    #[test]
+    fn kill_creatures_slays_a_rival_on_the_object_and_spares_yours() {
+        let mut world = world_with_specials(&[(7, 5, 127), (8, 5, 127)]);
+        let keeper = world.keeper_id();
+        let rival = world.spawn_creature(CreatureKind::Goblin, (7, 5));
+        let own = world.spawn_creature(CreatureKind::Goblin, (8, 5));
+        world.creatures.iter_mut().for_each(|creature| {
+            if creature.id == rival {
+                creature.owner = 5;
+            } else if creature.id == own {
+                creature.owner = keeper;
+            }
+        });
+        assert_ne!(keeper, 5);
+
+        let message = world.use_special_at((7, 5)).unwrap();
+        assert!(message.contains("killed"), "{message}");
+        assert_eq!(
+            world
+                .creatures
+                .iter()
+                .find(|creature| creature.id == rival)
+                .map(|creature| creature.hp),
+            Some(0)
+        );
+
+        let message = world.use_special_at((8, 5)).unwrap();
+        assert!(message.contains("spares"), "{message}");
+        assert!(world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == own)
+            .map(|creature| creature.hp > 0)
+            .unwrap_or(false));
+    }
+
+    #[test]
+    fn wall_health_survives_a_save() {
+        let mut world = world_with_specials(&[]);
+        world.grid.set(6, 5, Tile::Rock);
+        world.grid.weaken_wall(6, 5, 400);
+        assert_eq!(world.grid.wall(6, 5), Some(260));
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.grid.wall(6, 5), Some(260));
+    }
+
+    #[test]
+    fn the_wall_health_table_matches_the_terrain_rows() {
+        // `Terrain.kwd` record `+0x1FF`, codes 1 to 38 in file order.
+        let expected = [
+            1, 660, 660, 1, 1, 660, 100, 660, 900, 10_000, 10_000, 10_000, 10_000,
+            10_000, 10_000, 10_000, 2_000, 10_000, 10_000, 10_000, 10_000, 10_000,
+            10_000, 10_000, 10_000, 2_000, 1, 100, 100, 1, 2_000, 2_000, 100, 144,
+            660, 208, 100, 1,
+        ];
+        for (index, max) in expected.iter().enumerate() {
+            assert_eq!(
+                wall_max_for_code(index as u8 + 1),
+                *max,
+                "terrain code {}",
+                index + 1
+            );
+        }
+        assert_eq!(wall_max_for_code(0), 0);
+        assert_eq!(wall_max_for_code(39), 0);
+    }
+
+    #[test]
+    fn the_creature_spell_rows_match_the_shipped_table() {
+        // Id, shipped name and dword at record +0xC8, from
+        // `CreatureSpells.kwd` (39 records, stride 266).
+        let rows: Vec<(u8, &str, u32)> = [
+            CreatureSpell::Fireball,
+            CreatureSpell::Firebomb,
+            CreatureSpell::Freeze,
+            CreatureSpell::Lightning,
+            CreatureSpell::GuidedBolt,
+            CreatureSpell::HailStorm,
+            CreatureSpell::Arrow,
+            CreatureSpell::HealCreature,
+            CreatureSpell::SalamanderFireball,
+            CreatureSpell::DarkAngelFirebomb,
+            CreatureSpell::SalamanderSpit,
+        ]
+        .iter()
+        .map(|spell| (spell.record(), spell.name(), spell.cost()))
+        .collect();
+        assert_eq!(
+            rows,
+            vec![
+                (1, "Warlock Fireball", 300),
+                (2, "Warlock Firebomb", 600),
+                (3, "Mistress Freeze", 10),
+                (4, "Mistress Lightning", 300),
+                (7, "Dark Elf Guided Bolt", 300),
+                (11, "Mistress Hail Storm", 10),
+                (12, "Dark Elf Arrow", 300),
+                (14, "Warlock Heal Creature", 1000),
+                (26, "Salamander Fireball", 225),
+                (35, "Dark Angel Firebomb", 600),
+                (39, "Salamander Spit", 150),
+            ]
+        );
+        assert_eq!(
+            CreatureKind::Warlock.spellbook(),
+            &[
+                CreatureSpell::Fireball,
+                CreatureSpell::Firebomb,
+                CreatureSpell::HealCreature
+            ]
+        );
+        assert!(CreatureKind::Imp.spellbook().is_empty());
+    }
+
+    #[test]
+    fn a_warlock_casts_its_shipped_fireball() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
+        world.heroes.push(Hero {
+            id: 500,
+            kind: HeroKind::Guard,
+            at: (8, 5),
+            hp: 100,
+            max_hp: 100,
+            boss: false,
+            damage: 0,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        world.step();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == warlock)
+            .unwrap();
+        assert!(caster.spell_cooldown > 0, "the warlock cast");
+        assert!(world.heroes[0].hp < 100, "Fireball deals 50");
+    }
+
+    #[test]
+    fn a_hurt_warlock_heals_itself() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
+        let max = world.creatures[0].max_hp();
+        world.creatures[0].hp = 1;
+        world.heroes.push(Hero {
+            id: 501,
+            kind: HeroKind::Guard,
+            at: (8, 5),
+            hp: 100,
+            max_hp: 100,
+            boss: false,
+            damage: 0,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        world.step();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == warlock)
+            .unwrap();
+        assert_eq!(caster.hp, max);
+        assert_eq!(caster.spell_cooldown, CREATURE_SPELL_COOLDOWN);
+    }
+
     #[test]
     fn a_dig_through_a_wall_beside_a_rival_counts_as_a_breach() {
-        let mut world = open_world();
+        // A flat map with no script or portal, so no free worker arrives to
+        // fast-tunnel the tile through `burrow_step` while it is under test.
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        // No free worker may arrive and fast-tunnel the tile under test.
+        world.imp_minimum = 0;
+        world.free_imp_interval = u64::MAX;
         world.grid.set(5, 5, Tile::Floor);
         world.grid.set_owner(5, 5, 5);
         world.grid.set(6, 5, Tile::Rock);
@@ -14717,7 +15392,12 @@ mod tests {
         world.creatures.push(imp);
         world.dig_orders.clear();
         world.dig_orders.push((6, 5));
-        world.step();
+
+        // Rock ships 660 health and an imp deals 3 a tick, so the wall opens
+        // after 220 work ticks, not on the first swing.
+        for _ in 0..240 {
+            world.step();
+        }
         assert_eq!(
             world.script_state.walls_breached, 1,
             "the human imp broke into the rival's ground"
