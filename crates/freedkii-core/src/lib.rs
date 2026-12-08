@@ -2013,6 +2013,10 @@ fn ahead_of_facing(from: (i32, i32), facing: (i32, i32), at: (i32, i32)) -> bool
 /// only on `Terrain.kwd` row 4, Water, and bit `0x100` only on row 5, Lava -
 /// and the only whole-byte comparison, in the magic-shot line walker
 /// `FUN_004a8c00` at `0x4a8e69`, tests for `4`, so neither can change a walk.
+/// `0x2` and `0x4` are read, but never for a walk: the lighting pass calls
+/// `0x4bec70` through `[0x6935c0]`, and that predicate rejects an edge on the
+/// cell's `0x8`, its owner nibble, `0x2`, `0x4` and its liquid code. The port
+/// has no per-cell lighting, so it models none of those bits.
 /// The high nibble is the
 /// occupant's owner number: `0x4a75f0` reads `[[thing+0x2a]+0x1000]` straight
 /// into a comparison with a player index (`0x4a760a`..`0x4a7617`), and `+0x2a`

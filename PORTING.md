@@ -2252,6 +2252,15 @@ row 5, Lava, the only one with bit 8 - and the sole whole-byte reader is the
 magic-shot line walker `FUN_004a8c00`, which compares a cell with `4`. The walk
 depends on `0x8` alone, so the port keeps ignoring the rest of the nibble.
 
+The nibble is not unused, though. `0x4bec70`, called through `[0x6935c0]` from
+the per-tile lighting pass at `0x4c7c00`..`0x4caeff`, takes two cell bytes and
+returns 0 when the edge between them is blocked, else `(b & 3) + 1`. It is a
+visibility test, not a walk test: it rejects a cell with `0x8` set, rejects one
+whose owner nibble is another player and whose `0x2` is set, and uses the `0x4`
+bit together with the viewed creature's medium flags to reject other edges.
+The port has no viewed-creature state, so it documents these bits and does not
+model them.
+
 
 Past the cell flag the query walks the thing chain on the cell (`0x44b430`
 asks the level's `[+0x1d8](x, y)` for a 16-bit handle, then follows the `+0xc`

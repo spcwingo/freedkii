@@ -1778,7 +1778,18 @@ carries 0, so the knives trap's damage reaches the victim some other way.
 The magic shots carry 0 in `+0xc5` and do not come through the collision
 handler: `FUN_004a8c00` walks the line from the shot's start towards its target
 in at most sixteen steps, testing each tile and the thing standing on it, and
-calls the same `FUN_004a33f0`, so a beam applies `Data1` once per victim.
+calls the same `FUN_004a33f0`, so a beam applies `Data1` once per victim. The
+step count is `min((length >> 14) + 1, 16)` from the delta the prologue stores
+through `this+0x10f`/`+0x113`/`+0x117`, and a zero delta returns 0 at once.
+Each step asks the level's `[+0x200]` for the thing at the point and, while
+`this+0x12` is zero, compares two cell bytes with `4`: the byte under
+`this+0x1a` (`0x4a8e69`) and the byte on the step's own tile (`0x4a8e8e`).
+With `T` the first, `C` the second and `R` the `[+0x200]` answer, the flag is
+`T == 4 ? R : (R == 0 ? 0 : (C != 4))`. Flag 0 stops the beam - `[esp+0x14]`
+is set at `0x4a8f0c`, the shot's `[+0x84]` and `[+0x60]` run, and `0x4aa140`
+handles the impact. Flag 1 instead reads the tile's `+0x17b` bit 0 and then
+the `0x44b4f0` / class `+0x8b` `0x40` test, so a beam also ends on diggable
+ground or on a creature carrying that trait.
 
 `FUN_004a98b0` scales the amount by a factor over 128 before adding it. 128 is
 the base; `FreezeTimer` (`+0x446`) raises it to 160; `ArmourTimer` (`+0x442`) or
@@ -2263,6 +2274,25 @@ therefore means "this tile can be dug", and it never pays inside a room.
 The same dword pins the two liquid bits the cell writer uses: bit 7 (`0x80`)
 is set on Water alone and bit 8 (`0x100`) on Lava alone, which is why
 `0x448a40` turns them into the cell codes `1` and `3`.
+
+Two more bits of the row carry terrain policy. Bit 1 (`0x2`) is set on seven
+rows only - Impenetrable Rock (1, `0x11050043`), Water (4, `0x11101082`),
+Lava (5, `0x11081102`), Gems (7, `0x1100000b`), Fog Of War (27, `0x0000000b`),
+Edge of Map (30, `0x01050043`) and Claim Scan (38, `0x1000000b`) - and every
+test of it treats the tile as ground the engine must not stand on, path over
+or grow across: the dig predicate `0x44c860` requires bit 1 clear, `0x48ef55`
+replaces the computed route with `[0x6dd61c]` when it is set, `0x500b65` skips
+its accumulator, `0x46ee96` and `0x4ef5b9` set a flag, and the area scans at
+`0x4f699c`/`0x4f6a12`/`0x4f6a7b` stop growing their box. Bit 4 (`0x10`) is set
+on every room row (10-26) and on the six hero-gate rows (28, 29, 33, 34, 36,
+37), and on nothing else; it is the claimable floor. Each of the four tests
+that reads it - `0x4375ce`, `0x44b7f3`, `0x50d2e4` and `0x512955` - sits after
+the `[vtable+0x70]` terrain-definition lookup and gates a call to `0x5001c0`,
+which scans the level's list at `[level+0x15bc]` for an entry whose `+0x44e`
+byte equals the tile's terrain code and returns its `+0x44d` byte (the room
+that owns that floor). The "AP Claim Part Of" handler `0x4a7350` likewise
+requires bit 4 before it claims. Bit 6 (`0x40`) has a single test (`0x44b8dc`)
+and bit 7 has seventeen; neither is the cell writer's concern.
 
 The training payout is a creature AI state, not a room object: `0x475f90` reads
 the creature at `this+8`, checks the cap in `0x6dd984`, scales definition `+0x6b9`
@@ -2984,6 +3014,47 @@ Eligibility, as the scan applies it:
   `0x449b50` answers yes; with a zero argument it writes `0` over a cell whose
   high nibble is set, and `0x49d660` later toggles just bit `0x4` as
   `[creature+0x110]` comes and goes.
+
+  The byte map's other three registrations, and the helper the raw lookup
+  feeds, serve one per-tile lighting pass. `0x4c7230` stores four functions
+  with the map in `0x6d8484`/`0x6d8494`, `0x6d8488`/`0x6d8498`,
+  `0x6d848c`/`0x6d849c` and `0x6d8490`/`0x6d84a0` (through the setters
+  `0x4c88a0`, `0x4c88c0`, `0x4c88e0`, `0x4c8900`): `0x4c72d0` walks the square
+  around a thing's `+0x1a7` position and calls a visitor with each class-0
+  thing on a cell; `0x4c7410` does the same for qualifying class-2 creatures
+  (`[creature+0x12c]+0xf4` bits `0x4000`/`0x1000000`, `[creature+0x12b] ==
+  0x64`) and for the heart tile (terrain `0xe`), passing two extra flags;
+  `0x4c7720` returns the sum of `[thing+0x1ff]` over class-0 things in a
+  square; and `0x4c77f0(x, y, level)` is the raw byte. The pass that consumes
+  them lives at `0x4c7c00`..`0x4caeff`: it searches for the lights near a tile
+  (visitors `0x4c7bf0`, `0x4c7c80`, `0x4c8cb0`, `0x4c8920`), keeps the winner's
+  position and `+0x1ff` value in `0x6d7af0`/`0x6d7af4`/`0x6d7af8`
+  (`0x4c7c52`..`0x4c7c69`), and calls the map services from `0x4c7e5b`,
+  `0x4c7e77`, `0x4c8af4`, `0x4c9028`, `0x4c93e3`, `0x4c968f`,
+  `0x4c9765`..`0x4c9c8e` and `0x4ca030`.
+
+  That pass decides whether light crosses a cell edge with `[0x6935c0]`,
+  which is the predicate `0x4bec70(cell_a, cell_b)`. It returns 0 for a
+  blocked edge and `(cell_b & 3) + 1` (1..4) otherwise. An edge is blocked
+  when `cell_b & 8` is set (a wall blocks light as well as walkers); when
+  `cell_b`'s owner nibble differs from the viewed player (`0x6d7a60`) and
+  `cell_b & 2` is set; when the owner matches, `0x6d7a70` is set and
+  `cell_b & 4` is set; when the `0x6d7a64`/`0x6d7a70` test leaves `0x4` set;
+  when the step enters lava (`cell_b & 3 == 3`) or water (`== 1`) from a cell
+  that is not already in it while `0x6d7a6c`/`0x6d7a74` is clear; or when the
+  two cells differ in bit `0x4` while `0x6d7a68` is clear. Those globals are
+  refreshed by `0x4c70c0` from the creature under the camera: its owner into
+  `0x6d7a60`, `[creature+0x3e5]` bits 17/18/19 into
+  `0x6d7a64`/`0x6d7a68`/`0x6d7a70`, and `[creature+0x12c]+0x686` bits 5/4 into
+  `0x6d7a6c`/`0x6d7a74`.
+
+  So `0x2` and `0x4` are not dead: they are visibility bits for this pass,
+  read through the predicate rather than by any walk test. `0x2` is set on a
+  creature's cell when `0x449b50` answers yes and hides that cell from a
+  player who does not own it; `0x4` is toggled from `[creature+0x110]`
+  (`0x49d590`, `0x49d660`) and hides the cell from its own owner while
+  `0x6d7a70` is set. The port has no per-cell lighting and no viewed-creature
+  state, so it keeps modelling the nibble as `0x8` plus the liquid codes.
 
   Past the cell flag the query asks the level's `[+0x1d8](x, y)`
   for a 16-bit thing handle, follows the `+0xc` link through the table at
