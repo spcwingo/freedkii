@@ -2140,10 +2140,20 @@ Haste), Skeleton Army and the generically named rows (Gas Cloud, Slow, Drain,
 ...) are left unassigned rather than invented; the save carries each
 creature's spell timer.
 
-Target choice is not recovered. As port policy a healer mends the most wounded
-creature of its own Keeper within its cast reach (itself when nobody is hurt),
-and a damage or freeze spell is aimed at the strongest hero in reach, by
-maximum hit points, instead of at the nearest one.
+The executable's cast handler has no target preference of its own: creature
+action ids 16 and 31 both run `0x490550`, which fires at `creature+0x39c`, the
+thing id stamped by whoever started the action, and rejects an unknown thing id
+or a thing whose `+0x12` dword is 9 (`docs/reversing-dkii-exe.md`). Because that
+caller is the unrecovered job layer, target choice stays port policy: a healer
+mends the most wounded creature of its own Keeper within its cast reach (itself
+when nobody is hurt), and a damage or freeze spell is aimed at the strongest
+hero in reach, by maximum hit points, instead of at the nearest one.
+
+The handler's wait runs from when the action was issued (`creature+0x3a4`,
+stamped by `0x48e430`), and bit `0x80` of `creature+0x3e5` skips it altogether.
+The port has no action layer, so its per-slot cooldown starts at the shot
+instead, and the bypass has no state to attach to and is left out rather than
+given a stand-in meaning.
 
 The executable levels creatures only through work and training (`0x4501b0`
 has no combat caller), so the port's `COMBAT_XP` award of one level for a

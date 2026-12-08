@@ -1944,10 +1944,13 @@ single dispatcher:
   imply experience: the terrain-definition flag decides, per terrain kind.
 
 The initialiser at `0x48ce30` writes every entry field by field, so the table is
-fully known: ids 1..18 have handlers, ids 0 and 19 and above are zeroed, and the
-nine XP actions are exactly the ids listed above. Their `+0x1b` duration byte is
-**0**, while actions that do not pay carry real durations - id 20 has 8, id 25
-has 4 - so 0 means "untimed", not "instant". That is what sets the rate below.
+fully known. Handlers exist for ids **1..18**, **30, 31, 32, 36, 37, 38 and
+40**; ids 0, 19..29, 33..35 and 39 have none. A missing handler does not make an
+entry blank: the other fields are still written, and id 20 carries duration 8
+(`0x48d455`) and id 25 duration 4 (`0x48d557`). The nine XP actions are exactly
+the ids listed above. Their `+0x1b` duration byte is **0**, while actions that do
+not pay carry real durations, so 0 means "untimed", not "instant". That is what
+sets the rate below.
 
 Each of the nine follows the same two-step shape, and the second step is what
 sets the rate. It calls `FUN_0044c860()` first - the `+0x17b` bit 0 / bit 1 test
@@ -2686,9 +2689,11 @@ count in `player+0x789` — and selects one like this:
   when two rows qualify the **last** one is the spell the creature casts.
 
 The whole choice is skipped when the caller's flag is set and the player's
-`+0x67e` byte is not 4. The cast itself is `0x490550`: the spell is ready when
-`now <= creature+0x3a4 + row[+2]` (the row's cooldown in ticks), and a shot is
-spawned through `0x4ae830(game+8, ...)` from the row's muzzle offset at
+`+0x67e` byte is not 4. The cast itself is `0x490550`, the per-tick handler of
+creature action ids 16 and 31 (see "What the creature-spell cast action
+targets" below): it waits until `now > creature+0x3a4 + row[+2]` (the row's
+cooldown in ticks), and a shot is spawned through `0x4ae830(game+8, ...)` from
+the row's muzzle offset at
 `+6/+0xA/+0xE` (12.12 fixed point) rotated by the creature's facing at
 `+0xf3` with the sin/cos tables at `0x6b59e8` and `0x6b61e8`. The shot carries
 `Data1`/`Data2` from the shot definition's `+0x1f`/`+0x23`, the caster's
@@ -2709,6 +2714,43 @@ record `+0x43`. `0x4ec440` builds each definition from the 0x140-byte object of
 a static "definition valid" marker and never drops a shipped spell; the only
 real gates are a nonzero row id and the minimum creature level. The source of
 the three rows themselves is recovered below.
+
+## What the creature-spell cast action targets
+
+`0x490550` is never called directly. The initialiser registers it as the `+0x00`
+handler of creature action id **16** (`0x6cf258`) and id **31** (`0x6cf40b`),
+and the dispatcher calls it once per tick while the creature's action id
+(`creature+0x3a8`) is one of those. Everything the cast needs is already on the
+creature:
+
+- the slot index is `creature+0x398`; `0x48c160` maps it to a row of the
+  three-entry table, and the handler re-walks the table (`settings+0x789` is the
+  entry count) only to find the row whose id byte matches, so a slot that names
+  no row casts nothing;
+- the target is `word [creature+0x39c]`. It must exist in the thing table
+  (`0x6d85c8[id]` nonzero, pointer at `0x6d95c8 + 4*id`), and a thing whose
+  `+0x12` dword is **9** is refused (`0x4906fd`, `0x490712`). That same id is
+  then copied to the shot's `+0x146` `TargetThing`, and the caster's own id
+  (`creature+0x4`) to `+0x144`;
+- the cooldown gate is `now > creature+0x3a4 + row[+2]` (`0x50b3c0` supplies
+  `now`), bypassed entirely when bit **0x80** of `creature+0x3e5` is set
+  (`0x4905bb`). The action starter `0x48e430` stamps `+0x3a4` with `now`
+  (`0x48e64c`), so the wait is measured from when the action was issued, not
+  from the previous shot;
+- the definition's `+0x44` shot type must be nonzero, else the handler logs
+  `0x6902ec` and returns 0.
+
+The dispatcher reads the handler's return in the opposite way one might guess: a
+**nonzero** result keeps the action alive (`0x48e962` jumps to the epilogue),
+**zero** clears the whole action block (`0x48e90f`). The cooldown gate returns 1,
+so a waiting caster keeps its action; a shot that spawns returns 0, ending it.
+
+`+0x39c` comes from the action starter's own argument: in `0x48e430` the argument
+at `[esp+0x3c]` is stored to `+0x39c` beside the action id at `+0x3a8`. The cast
+therefore fires at whatever thing the caller chose for the action. Who chooses it
+in the job/message layer (`0x59f200` copies a message field into `+0x3a8`, but
+the layer's own target search is not traced) is still unrecovered; the handler
+itself has no target preference.
 
 ## Recovered: what fills the three creature-spell rows
 
