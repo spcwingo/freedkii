@@ -7946,42 +7946,138 @@ impl World {
 
         for creature in creatures.iter_mut() {
             if creature.is_rival(keeper) {
-                // A computer Keeper's creatures take no player orders and
-                // keep no hunger or fatigue, but its own library seats its
-                // researchers: walk to that seat and study there. The job
-                // point is banked by `income`, the same as the human
-                // Keeper's researchers.
+                // A computer Keeper's creatures take no player orders, but its
+                // dungeon feeds and rests them on the same clocks as the
+                // human Keeper's.
+                if creature.kind.hunger_step() > 0 && tick % 12 == 0 {
+                    creature.hunger = (creature.hunger + 1).min(100);
+                }
+                if creature.kind != CreatureKind::Imp && tick % 14 == 0 {
+                    creature.fatigue = (creature.fatigue + 1).min(100);
+                }
+                if creature.kind.hunger_step() > 0
+                    && creature.hunger >= 100
+                    && tick % 30 == 0
+                    && creature.hp > 1
+                {
+                    creature.take_damage(1);
+                }
+                let owner = creature.owner;
+                // Finish a meal or a nap at the rival's own room.
+                if creature.job == Job::Eat
+                    && creature.hunger > 0
+                    && grid.get(creature.at.0, creature.at.1) == Some(Tile::Hatchery)
+                    && grid.owner(creature.at.0, creature.at.1) == owner
+                {
+                    let step = creature.kind.hunger_step().max(1);
+                    let bite = (100 + step - 1) / step;
+                    creature.hunger = creature.hunger.saturating_sub(bite);
+                    let max = creature.max_hp();
+                    creature.hp = (creature.hp + creature.kind.health_per_chicken()).min(max);
+                    if creature.hunger == 0 {
+                        creature.job = Job::Idle;
+                    }
+                    continue;
+                }
+                if creature.job == Job::Sleep
+                    && creature.fatigue > 0
+                    && grid.get(creature.at.0, creature.at.1) == Some(Tile::Lair)
+                    && grid.owner(creature.at.0, creature.at.1) == owner
+                {
+                    creature.fatigue = creature.fatigue.saturating_sub(4);
+                    let max = creature.max_hp();
+                    creature.hp = (creature.hp + 3).min(max);
+                    if creature.fatigue == 0 {
+                        creature.job = Job::Idle;
+                    }
+                    continue;
+                }
+                if creature.kind.hunger_step() > 0 && creature.hunger >= HUNGER_LIMIT {
+                    if let Some(target) =
+                        grid.find_nearest_usable(creature.at, Tile::Hatchery, owner, keeper)
+                    {
+                        creature.job = Job::Eat;
+                        step_creature(creature, &mut grid, &mut doors, owner, target);
+                    } else {
+                        creature.job = Job::Idle;
+                    }
+                    continue;
+                }
+                if creature.fatigue >= FATIGUE_LIMIT {
+                    if let Some(target) =
+                        grid.find_nearest_usable(creature.at, Tile::Lair, owner, keeper)
+                    {
+                        creature.job = Job::Sleep;
+                        step_creature(creature, &mut grid, &mut doors, owner, target);
+                    } else {
+                        creature.job = Job::Idle;
+                    }
+                    continue;
+                }
+                // Its own library seats its researchers: walk to that seat and
+                // study there. The job point is banked by `income`, the same
+                // as the human Keeper's researchers.
                 if creature.kind.research_rate() > 0 {
-                    let owner = creature.owner;
                     let seats = library_seats.get(&owner).copied().unwrap_or(0);
-                    if seats == 0 {
-                        if creature.job == Job::Research {
-                            creature.job = Job::Idle;
-                        }
-                        continue;
-                    }
-                    let employed = researchers.entry(owner).or_insert(0);
-                    let was_researching = creature.job == Job::Research;
-                    let seat_owner = grid.owner(creature.at.0, creature.at.1);
-                    let at_seat = grid.get(creature.at.0, creature.at.1)
-                        == Some(Tile::Library)
-                        && seat_owner == owner;
-                    if at_seat || was_researching || *employed < seats {
-                        if !was_researching {
-                            *employed += 1;
-                        }
-                        creature.job = Job::Research;
-                        if !at_seat && creature.move_cooldown == 0 {
-                            if let Some(target) = grid.find_nearest_usable(
-                                creature.at,
-                                Tile::Library,
-                                owner,
-                                keeper,
-                            ) {
-                                step_creature(creature, &mut grid, &mut doors, owner, target);
+                    if seats > 0 {
+                        let employed = researchers.entry(owner).or_insert(0);
+                        let was_researching = creature.job == Job::Research;
+                        let seat_owner = grid.owner(creature.at.0, creature.at.1);
+                        let at_seat = grid.get(creature.at.0, creature.at.1) == Some(Tile::Library)
+                            && seat_owner == owner;
+                        if at_seat || was_researching || *employed < seats {
+                            if !was_researching {
+                                *employed += 1;
                             }
+                            creature.job = Job::Research;
+                            if !at_seat {
+                                if let Some(target) = grid.find_nearest_usable(
+                                    creature.at,
+                                    Tile::Library,
+                                    owner,
+                                    keeper,
+                                ) {
+                                    step_creature(creature, &mut grid, &mut doors, owner, target);
+                                }
+                            }
+                            continue;
                         }
+                    } else if creature.job == Job::Research {
+                        creature.job = Job::Idle;
                     }
+                }
+                // Every other rival creature trains at its own training room
+                // or combat pit, as the human Keeper's idle creatures do.
+                let (training, pit) = if creature.kind == CreatureKind::Imp {
+                    (None, None)
+                } else {
+                    (
+                        grid.find_nearest_usable(creature.at, Tile::TrainingRoom, owner, keeper),
+                        grid.find_nearest_usable(creature.at, Tile::CombatPit, owner, keeper),
+                    )
+                };
+                let target = match (training, pit) {
+                    (Some(a), Some(b)) => {
+                        let da = (a.0 - creature.at.0).abs() + (a.1 - creature.at.1).abs();
+                        let db = (b.0 - creature.at.0).abs() + (b.1 - creature.at.1).abs();
+                        Some(if da <= db { a } else { b })
+                    }
+                    (a, b) => a.or(b),
+                };
+                if let Some(target) = target {
+                    creature.job = Job::Train;
+                    if creature.at == target {
+                        let capped = grid.get(creature.at.0, creature.at.1)
+                            == Some(Tile::TrainingRoom)
+                            && creature.level() >= training_max_level;
+                        if !capped {
+                            creature.add_xp(creature.kind.training_rate());
+                        }
+                    } else {
+                        step_creature(creature, &mut grid, &mut doors, owner, target);
+                    }
+                } else {
+                    creature.job = Job::Idle;
                 }
                 continue;
             }
@@ -9362,9 +9458,12 @@ impl World {
                     continue;
                 }
             }
-            // A researcher holds its library seat instead of drifting back to
-            // the heart; `run_creatures` walks it there.
-            if creatures[index].job == Job::Research {
+            // A creature with work holds its post instead of drifting back to
+            // the heart; `run_creatures` walks it to the seat or room.
+            if matches!(
+                creatures[index].job,
+                Job::Research | Job::Eat | Job::Sleep | Job::Train
+            ) {
                 continue;
             }
             // Nothing in sight: stand by the heart the level gave it.
@@ -15892,6 +15991,138 @@ mod tests {
             }
         }
         assert!(seated, "the rival's researcher walks into its own seat");
+    }
+
+    #[test]
+    fn a_hungry_rival_creature_eats_at_its_own_hatchery() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.rivals.push(RivalKeeper {
+            id: 5,
+            name: "Morgana".to_string(),
+            personality: 4,
+            gold: 0,
+            mana: 0,
+            heart_at: (20, 12),
+            heart_hp: 400,
+            heart_max: 900,
+            roster: Vec::new(),
+            roster_next: 0,
+            available_rooms: Vec::new(),
+            available_spells: Vec::new(),
+            available_traps: Vec::new(),
+            available_doors: Vec::new(),
+            research_order: Vec::new(),
+            research_step: 0,
+            research_progress: 0,
+        });
+        // The human Keeper's hatchery is nearer, but a rival eats only from
+        // its own dungeon.
+        world.grid.set(17, 6, Tile::Hatchery);
+        world.grid.set_owner(17, 6, 1);
+        world.grid.set(19, 6, Tile::Hatchery);
+        world.grid.set_owner(19, 6, 5);
+        let id = world.spawn_owned_creature(CreatureKind::Goblin, (16, 6), 5);
+        if let Some(creature) = world.creatures.iter_mut().find(|unit| unit.id == id) {
+            creature.hunger = HUNGER_LIMIT;
+        }
+        let mut fed = false;
+        for _ in 0..600 {
+            world.step();
+            let creature = world.creatures.iter().find(|unit| unit.id == id).unwrap();
+            if creature.hunger < HUNGER_LIMIT {
+                assert_eq!(creature.at, (19, 6), "it ate in its owner's hatchery");
+                fed = true;
+                break;
+            }
+        }
+        assert!(fed, "the hungry rival walks to its own hatchery and eats");
+    }
+
+    #[test]
+    fn a_tired_rival_creature_sleeps_in_its_own_lair() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.rivals.push(RivalKeeper {
+            id: 5,
+            name: "Morgana".to_string(),
+            personality: 4,
+            gold: 0,
+            mana: 0,
+            heart_at: (20, 12),
+            heart_hp: 400,
+            heart_max: 900,
+            roster: Vec::new(),
+            roster_next: 0,
+            available_rooms: Vec::new(),
+            available_spells: Vec::new(),
+            available_traps: Vec::new(),
+            available_doors: Vec::new(),
+            research_order: Vec::new(),
+            research_step: 0,
+            research_progress: 0,
+        });
+        world.grid.set(18, 6, Tile::Lair);
+        world.grid.set_owner(18, 6, 5);
+        let id = world.spawn_owned_creature(CreatureKind::Goblin, (16, 6), 5);
+        if let Some(creature) = world.creatures.iter_mut().find(|unit| unit.id == id) {
+            creature.hunger = 0;
+            creature.fatigue = FATIGUE_LIMIT;
+        }
+        let mut rested = false;
+        for _ in 0..600 {
+            world.step();
+            let creature = world.creatures.iter().find(|unit| unit.id == id).unwrap();
+            if creature.fatigue < FATIGUE_LIMIT {
+                assert_eq!(creature.at, (18, 6), "it slept in its owner's lair");
+                rested = true;
+                break;
+            }
+        }
+        assert!(rested, "the tired rival walks to its own lair and sleeps");
+    }
+
+    #[test]
+    fn an_idle_rival_creature_trains_in_its_own_room() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.rivals.push(RivalKeeper {
+            id: 5,
+            name: "Morgana".to_string(),
+            personality: 4,
+            gold: 0,
+            mana: 0,
+            heart_at: (20, 12),
+            heart_hp: 400,
+            heart_max: 900,
+            roster: Vec::new(),
+            roster_next: 0,
+            available_rooms: Vec::new(),
+            available_spells: Vec::new(),
+            available_traps: Vec::new(),
+            available_doors: Vec::new(),
+            research_order: Vec::new(),
+            research_step: 0,
+            research_progress: 0,
+        });
+        world.grid.set(18, 6, Tile::TrainingRoom);
+        world.grid.set_owner(18, 6, 5);
+        let id = world.spawn_owned_creature(CreatureKind::Goblin, (18, 6), 5);
+        let before = world
+            .creatures
+            .iter()
+            .find(|unit| unit.id == id)
+            .map(|creature| creature.xp)
+            .unwrap_or(0);
+        for _ in 0..30 {
+            world.step();
+        }
+        let creature = world.creatures.iter().find(|unit| unit.id == id).unwrap();
+        assert_eq!(creature.job, Job::Train, "it takes the training job");
+        assert!(creature.xp > before, "the rival's room pays experience");
     }
 
     #[test]

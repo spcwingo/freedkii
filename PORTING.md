@@ -1020,6 +1020,17 @@ queues are shipped data; finishing a step
 adds its room, spell or trap to that rival's lists, and a researched creature
 step is recorded without touching the map's authored `CREATURE_POOL` roster.
 
+Rival creatures also live on the same clock as the human Keeper's. They grow
+hungry and tired at the same twelve- and fourteen-tick cadences, eat at a
+Hatchery their own player id owns, sleep in an owned Lair, and otherwise take
+a training job at an owned Training Room or Combat Pit; a rival's creature
+ever uses the human Keeper's rooms, and imps take no training job, as the
+human Keeper's imps do not. The needs, bite, rest and experience numbers are
+the human Keeper's own code, applied per owner rather than a recovered rival
+AI table.
+The HUD names each living rival's library step and the map repeats that label
+over the rival's heart.
+
 A fallen heart kills its remaining army, and razing every rival heart wins the
 realm. Creature ownership is `owner == 0` for the human Keeper and the rival's
 player id otherwise; saves write that byte and one `rival` line and
@@ -2100,11 +2111,17 @@ creature-spell table at `player+0x5e1`, skips an empty row, a row whose
 minimum creature level is above the caster's, and a row whose spell bit 0 of
 `(+0xe8(spell id))+0x27` is clear, and keeps the **last** row that passes.
 What fills that table is now traced (`docs/reversing-dkii-exe.md`):
-`Player::InitFrom` (`0x48a150`) copies three 24-byte records from the level's
-per-player definition object (`+0x11b4`, gated by the presence dwords at
-`+0x26c`) into the 19-byte rows, so the rows are per player and do not come
-from `CreatureSpells.kwd`. The shipped file offset that holds those records is
-still open, so the port cannot feed the same rows; its caster AI stays policy:
+`0x48a150` runs once per `Creatures.kwd` record (`0x512ea0` calls it), copies
+three 24-byte records from that creature's settings block (`+0x11b4`, gated by
+the presence dwords at `+0x26c`) into the 19-byte rows, so the rows are per
+creature definition and all creatures of a species share them. The shipped
+source of those 72 bytes is `Data/editor/Creatures.kwd` at record offset
+`+0xDC4`: three entries of 24 bytes, spell id at `+0x16` (a 1-based
+`CreatureSpells.kwd` record number), minimum level at `+0x17`, cooldown at
+`+0x10`. The Warlock's `[1,14,2]`/`[1,2,8]` and the Mistress's
+`[4,3,11]`/`[4,8,10]` match their Fireball/Heal/Firebomb and
+Lightning/Freeze/Hail Storm lists. The port has not switched to the table yet;
+its caster AI stays policy:
 a badly hurt caster heals if its list has
 the heal, otherwise it freezes an unfrozen target if it can, otherwise it uses
 its first damaging spell, and then waits ten seconds. Imps' shipped rows

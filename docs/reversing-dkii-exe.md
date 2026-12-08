@@ -2705,10 +2705,12 @@ source of the three rows themselves is recovered below.
 
 ## Recovered: what fills the three creature-spell rows
 
-The rows at `player+0x5e1` are built by `Player::InitFrom` (`0x48a150`, called
-from `0x512f55` with the level's per-player definition object). They are not
-read from `CreatureSpells.kwd`: they are copied from a three-entry table in
-that definition object.
+The rows at `player+0x5e1` are filled per **creature definition**. `0x48a150`
+is called from `0x512ea0` once for each `Creatures.kwd` record, so all
+creatures of a species share the same three rows; an earlier note in this file
+said "per player" and was wrong. The rows are not read from
+`CreatureSpells.kwd` at run time: they are copied from a three-entry table in
+the per-creature settings block.
 
 - **Presence**: the dword at `definition+0x26c + 4*i` for `i = 0..2`
   (`0x55ffe0` returns it). A zero dword leaves the row empty.
@@ -2730,13 +2732,35 @@ two 3-byte entries at `player+0x5da` (count `+0x788`) from `0x55ff80`,
 all three tables (`0x489d21`, `memset(player+0x5e1, 0, 0x13 * 3)`), and the
 destructor frees them (`0x48a109`).
 
-Still open is the file offset that supplies the 24-byte records. The object
-copy at `0x567011` and onward takes the presence dwords from a parsed player
-record (`+0x1c4`..) in the same field-by-field way as the rest of that
-structure, so the table arrives per player with the level/player definition
-rather than with a creature table. Until that offset is recovered the port
-keeps its name-linked creature-spell policy instead of feeding the engine's
-table.
+The shipped source of the 72 bytes is **`Data/editor/Creatures.kwd`,
+record offset `+0xDC4`**. The file's records are 5449 (0x1549) bytes apart
+and there are 44 of them; each holds three 24-byte entries at
+`record+0xDC4+24*i`, and the fields line up with the readers above:
+
+- `+0x16`: spell id, a **1-based** record number in `CreatureSpells.kwd`.
+- `+0x17`: minimum creature level.
+- `+0x10`: shot cooldown as a 12.12 value.
+- `+0x00/+0x04/+0x08`: the three dwords `0x560060` points at.
+- `+0x0D`: the trailing byte `0x560090` reads.
+
+Every one of the 44 records holds a plausible triple. The Warlock (record 4)
+has ids `[1, 14, 2]` at levels `[1, 2, 8]`, which are Fireball, Heal Creature
+and Firebomb in `CreatureSpells.kwd` order; the Mistress (record 3) has
+`[4, 3, 11]` at `[4, 8, 10]`, which are Lightning, Freeze and Hail Storm.
+The Imp `[37, 36, 0]`, Bile Demon `[5, 6]`, Dark Elf `[12, 18, 7]`, Vampire
+`[8, 10, 20]`, Salamander `[39, 26]`, Wizard `[25, 27, 28]`, Fairy
+`[34, 15, 21]` and Dark Angel `[19, 31, 22]` triples also name spells that
+fit each species, and the 1-based reading gives the Warlock/Mistress rows the
+same spells the port already assigns them by name.
+
+What is still unlocated is the instruction that copies `record+0xDC4` into
+`+0x11b4`. `0x55f170` copies many other fields of the same record into the
+block (`+0xf4b`→`+0x133b`, `+0xd3b`→`+0x112b`, `+0xea0`→`+0x1290`,
+`+0xf08`→`+0x12f8`), so that routine is the likely path, and the readers above
+line up field for field with `record+0xDC4`. The copy instruction itself has
+not been read out, so the file offset is established but the transfer is
+inferred. The port keeps its name-linked caster policy; this offset is
+recorded so the engine's own table can replace it.
 
 The AI settings dump at `0x4f91c1..0x4f94f8` (`esi+0x4b2` bits `0x17..0x19`
 `SpellPreference`, `0x1a..0x1b` `UseKeeperSpells`) belongs to the

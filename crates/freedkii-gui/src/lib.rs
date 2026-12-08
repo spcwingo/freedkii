@@ -4980,6 +4980,14 @@ impl Game {
             }
         }
 
+        // A rival's library step goes over that rival's heart, so the map and
+        // the top bar name the same work.
+        for (at, label) in self.rival_study_labels() {
+            let (cx, cy) = self.tile_centre(at.0, at.1);
+            let width = label.len() as i32 * 6;
+            canvas.text(cx - width / 2, cy - 34 * half_w / 15, &label, 1, GOLD);
+        }
+
         // An action point is a thing too, so its own chain's Make Objective
         // raises the same marker over the point's centre.
         for (subject, _) in self.world.objective_marks() {
@@ -5506,6 +5514,39 @@ impl Game {
         } else {
             Some(format!("RIVAL STUDY  {}", parts.join("   ")))
         }
+    }
+
+    /// What each living rival's library is studying, placed at its heart.
+    ///
+    /// The top bar carries the same line, but a player watching the dungeon
+    /// needs to know which Keeper the text belongs to, so the map shows the
+    /// label over that Keeper's own heart.
+    fn rival_study_labels(&self) -> Vec<((i32, i32), String)> {
+        let mut labels = Vec::new();
+        for rival in &self.world.rivals {
+            if !rival.alive() {
+                continue;
+            }
+            let Some(step) = rival.research_target() else {
+                continue;
+            };
+            let target = match step.target {
+                ResearchTarget::Room(room) => room.name(),
+                ResearchTarget::Creature(kind) => kind.name(),
+                ResearchTarget::Spell(spell) => spell.name(),
+                ResearchTarget::Trap(kind) => kind.name(),
+            };
+            labels.push((
+                rival.heart_at,
+                format!(
+                    "{}: {} {}%",
+                    rival.name.to_ascii_uppercase(),
+                    target.to_ascii_uppercase(),
+                    rival.research_percent()
+                ),
+            ));
+        }
+        labels
     }
 
     fn draw_top(&self, canvas: &mut Canvas) {
@@ -8006,9 +8047,15 @@ mod tests {
         let line = game.rival_study_line().expect("a rival is studying");
         assert!(line.contains("MORGANA"), "{line}");
         assert!(line.contains("HEAL 25%"), "{line}");
+        // The map puts the same step over that rival's heart.
+        assert_eq!(
+            game.rival_study_labels(),
+            vec![((10, 10), "MORGANA: HEAL 25%".to_string())]
+        );
         // A fallen Keeper's library studies nothing.
         game.world.rivals[0].heart_hp = 0;
         assert!(game.rival_study_line().is_none());
+        assert!(game.rival_study_labels().is_empty());
     }
 
     #[test]
