@@ -334,9 +334,13 @@ names (player id 4 and up) is staged as its own faction: the 5x5 heart block
 the map paints in its colour becomes its heart, its authored Keeper creatures
 become its army, and it defends its ground — its creatures answer intruders
 within sight, fight the player's army and try to break the player's heart.
-Rival economy (mining, building, recruiting) is not modelled yet, so a rival
-never rebuilds; a fallen heart takes its army with it, and razing every rival
-heart wins the realm. The `Variables` layer is now read (global table merged under the
+Rival economy now uses the shipped player and variable records: a rival keeps
+its authored treasury, earns from its own Casinos, pays its army and draws its
+`CREATURE_POOL` rows through its own portal. Its imps mine the gold and gem
+seams around its heart into that treasury and claim local dirt and portals,
+and the shipped free-imp rule tops up every Keeper's dungeon.
+Room building, spells and research are still not modelled; a fallen heart
+takes its army with it, and razing every rival heart wins the realm. The `Variables` layer is now read (global table merged under the
 level's own overrides), and it replaces FreeDKII's guesses for the 200000-point
 mana bar and the payday period: the shipped ten minutes, or level 1's twenty.
 It also supplies the shipped free-imp rule: while a dungeon holds fewer imps
@@ -504,7 +508,7 @@ approximate.
 | Asset classification (PNG / `PSFB` / compressed `.kmf` / text) | working |
 | `.kmf` decompression and chunk parsing | working, verified against all 1,950 retail meshes |
 | Install inspection CLI, extraction | working |
-| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells (aimed spells act on the clicked tile), portals, Portal Gems, loose map-placed Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over, creature groups | working, 194 core tests |
+| Playable game: 20 levels, 13 creatures, 13 rooms, 2 buildable bridges, 11 spells (aimed spells act on the clicked tile), portals, Portal Gems, loose map-placed Portal Gems, traps, workshop-manufactured doors, prisons, levelling, selling, difficulty, scoring, army carry-over, creature groups | working, 196 core tests |
 | Save/load | working, round-trip tested, carries any map size, the creature group, loose map-placed Portal Gems, rival rosters and names the single map it belongs to |
 | Skirmish and secret maps | **working** — `freedkii maps` lists all 55 maps and `play --map NAME` / `gui --map NAME` starts any of them on its own `.kld` with its authored army and trigger tree (the window's RESTART rebuilds the same map); the 19 Setup maps and Secret5 stage rival Keepers, so razing their hearts wins; the 11 maps with no rival Keeper (Secret1–4, Sec, mpd1–6) run only their own trigger trees: Secret1, Secret3 and Secret4 end on their scripts' Lose Game, Secret2 and Sec win shortly after the front end's transition, mpd1–mpd5 set a 60-second limit that defeats the player when it expires, and MPD6 wins on its script's own score threshold — two Dark Angels and 25 Temple slabs pay 22,500 each, a 50,000 score plays its speech and a three-second timer then sends Win Game. The original multiplayer rules for those demo maps are not modelled |
 | Original `.kld` campaign maps | **working** — all 56 terrain maps parse, all 20 campaign levels playable on the retail layouts |
@@ -525,7 +529,7 @@ approximate.
 | `.KCS` camera paths | **working** — `Paths.WAD`'s 79 paths parse as 56-byte keyframes (position, a verified 3x3 rotation, field of view and a distance scalar); `wad paths` lists each path, its bounds and FOV range. The retail player's clock and sampling are recovered (30 keyframes/s, linear positions and FOV, slerped rotation, tiles at 4096 units, action point as origin, paths 50–99 starting seven keyframes in and returning to the prior camera), and action 31 pans the isometric camera along the path; the fixed projection cannot render the path's rotation or lens yet |
 | Original in-world art | **partly done** — the portal arch and the hero gate are drawn from their shipped `PORTAL0.kmf` and `3Tile_Hero_Gate0.kmf` meshes, each room tile carries its own shipped furniture (`Gold Chest2.kmf`, `Training Dummy.kmf`, `WorkShop Anvil.kmf`, `Temple_Hand.kmf`, `Torture_Pendulum.kmf`, `TombStone1.kmf` and the rooms' `*_Pillar.kmf` models), all eleven traps are drawn from their own `Trap_*.kmf`/`TRAP_*.kmf` models, each workshop door is drawn shut from the `-Close` model its own `Doors.kwd` row names (`DoorA`, `DoorD`, `DoorB`, `DoorC`, `DoorF`; the barricade rows name none and stay fences), the wall torches are `Torch1.kmf`, gold piles are `Gold Pile.kmf`, and the dungeon heart stands under its own `DHeart Arches.kmf` with `DHeartPlug.kmf` as its base (the beating heart itself is still FreeDKII's own shape, since the models ship no single heart body); rock, gold and gem tiles still use the engine's `MapRock.png`/`Map-BG.PNG` sheets and FreeDKII's own shading |
 | Camera and effect trigger actions | **partly done** — 26 `Zoom To Action Point` and 27 `Rotate Around Action Point` centre the viewport and carry the scripted turn; 31 `Follow Camera Path` pans the view at the retail 30 keyframes/s; the native view keeps its fixed isometric angle, so the turn, path rotation and lens are reported rather than rendered, and the effect actions are recorded |
-| Rival Keepers | **working** — a map's named computer Keepers field their authored armies, guard their own hearts and fight other rival Keepers unless the level's script allies them; they keep their shipped `Players.kld` gold and mana, earn from their own Casinos, pay their own creatures' wages, draw their own `Variables.kld` `CREATURE_POOL` rows through their own portals, and lose unpaid creatures; mining, building, spells and research are not modelled |
+| Rival Keepers | **working** — a map's named computer Keepers field their authored armies, guard their own hearts and fight other rival Keepers unless the level's script allies them; they keep their shipped `Players.kld` gold and mana, earn from their own Casinos, pay their own creatures' wages, draw their own `Variables.kld` `CREATURE_POOL` rows through their own portals, mine and bank home gold and gem seams with their imps, receive free workers like the human Keeper, and lose unpaid creatures; room building, spells and research are not modelled |
 | Wild creatures | **working** — the map's own record-198 creatures are staged as the neutral player's units and fight heroes and Keeper creatures alike; 86 of the campaign's 88 records are staged (two hero-type Fairies are left out) |
 
 ## Build

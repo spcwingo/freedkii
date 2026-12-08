@@ -942,7 +942,15 @@ player, using the same fifteen-for-the-first-portal and five-for-each-further
 allowance as the human's portal. The roster and its cursor are saved with the
 rival. Level 10's five-row roster and the zero-row factions therefore stay as
 the map authored them, while level 18's Nemesis, Fabian and Faust and the
-skirmish Keepers can reinforce from their shipped pools. Rival mining,
+skirmish Keepers can reinforce from their shipped pools. Every imp now works
+for the Keeper whose side it is on: the existing worker pass mines gold and
+gems into that Keeper's treasury, claims dirt and portals for it, and still
+banks the human Keeper's piles and crates. A rival's imp does not take the
+human's dig orders; it chooses the nearest gold or gem within fourteen tiles
+of its own heart, then claims dirt in the same radius. The shipped free-imp
+rule is also applied per dungeon, so a rival below the authored minimum
+receives its own worker at the same interval as the human Keeper. This is the
+shipped imp work applied symmetrically, not the original build planner: rival room
 building, spells and research are still not modelled, and the port does not
 recover the original's build-before-recruit policy, so the recruitment order
 is the shipped table order rather than a reconstructed AI plan.
@@ -2503,9 +2511,11 @@ table.
   rooms, every payday charges the shipped wages, unpaid morale drives creatures
   away, and each realm ends when its guardian's Portal Gem is claimed. The
   computer Keepers a map names now field their authored armies as rival
-  factions that defend their hearts, though their economy and the shipped AI
-  policy bytes are not modelled. Full job priorities, the complete 20-realm
-  map set and real combat pacing are still open.
+  factions that defend their hearts, use their shipped gold, pay their own
+  wages, draw their own creature pools, and work their home gold seams with
+  their imps, though room building and the shipped AI policy bytes are not
+  modelled. Full job priorities, the complete 20-realm map set and real
+  combat pacing are still open.
 - **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game
   cues play the shipped MPEG waves through FFmpeg. The `.tgq` films in
   `Data/Movies` now play too: FFmpeg's `ea` demuxer and `tqi` decoder stream

@@ -5862,16 +5862,45 @@ impl World {
             return;
         }
         let keeper = self.keeper_id();
-        let imps = self
-            .creatures
-            .iter()
-            .filter(|creature| creature.kind == CreatureKind::Imp && !creature.is_rival(keeper))
-            .count();
-        if imps >= self.imp_minimum as usize {
-            return;
+        let mut owners = vec![(keeper, self.heart_at)];
+        for rival in &self.rivals {
+            if !rival.alive() || rival.id == keeper {
+                continue;
+            }
+            let at = rival_portal(&self.grid, rival.heart_at, rival.id)
+                .unwrap_or(rival.heart_at);
+            owners.push((rival.id, at));
         }
-        self.spawn_creature(CreatureKind::Imp, self.heart_at);
-        self.log("An imp answers the call for workers.");
+        // The shipped rule is per dungeon: a Keeper below the authored
+        // minimum receives one worker per interval. The original applies it
+        // to every player, so the human and each rival are topped up here.
+        for (owner, at) in owners {
+            let imps = self
+                .creatures
+                .iter()
+                .filter(|creature| {
+                    creature.kind == CreatureKind::Imp
+                        && creature_side(creature, keeper) == owner
+                })
+                .count();
+            if imps >= self.imp_minimum as usize {
+                continue;
+            }
+            if owner == keeper {
+                self.spawn_creature(CreatureKind::Imp, at);
+                self.log("An imp answers the call for workers.");
+                continue;
+            }
+            let id = self.next_id;
+            self.next_id += 1;
+            let at = self.free_spot(at);
+            let mut creature = Creature::new(id, CreatureKind::Imp, at);
+            creature.owner = owner;
+            creature.curves = self.curves;
+            creature.xp = self.curves.total_xp_for(1);
+            creature.hp = creature.max_hp();
+            self.creatures.push(creature);
+        }
     }
 
     /// Pay the army, or let unpaid creatures lose heart and eventually leave.
@@ -6323,6 +6352,15 @@ impl World {
             .unwrap_or(3)
     }
 
+    /// Add mined gold to the Keeper that owns the work.
+    fn credit_gold(&mut self, side: u8, amount: u32) {
+        if side == self.keeper_id() {
+            self.gold = self.gold.saturating_add(amount);
+        } else if let Some(rival) = self.rivals.iter_mut().find(|rival| rival.id == side) {
+            rival.gold = rival.gold.saturating_add(amount);
+        }
+    }
+
     /// Imps dig ordered tiles, then claim dirt into floor.
     fn run_workers(&mut self) {
         let mut creatures = std::mem::take(&mut self.creatures);
@@ -6332,9 +6370,11 @@ impl World {
         let keeper = self.keeper_id();
 
         for creature in creatures.iter_mut() {
-            if creature.kind != CreatureKind::Imp || creature.is_rival(keeper) {
+            if creature.kind != CreatureKind::Imp {
                 continue;
             }
+            let side = creature_side(creature, keeper);
+            let human = side == keeper;
             if creature.move_cooldown > 0 {
                 creature.move_cooldown -= 1;
             }
@@ -6343,18 +6383,21 @@ impl World {
             // treasury, the way it banks the gold it digs out.
             if let Some(index) = piles.iter().position(|pile| pile.at == creature.at) {
                 let pile = piles.remove(index);
-                self.gold = self.gold.saturating_add(pile.amount);
-                self.event(GameEvent::Mined);
-                self.log(format!(
-                    "Imps collect {} gold at ({}, {}).",
-                    pile.amount, pile.at.0, pile.at.1
-                ));
+                self.credit_gold(side, pile.amount);
+                if human {
+                    self.event(GameEvent::Mined);
+                    self.log(format!(
+                        "Imps collect {} gold at ({}, {}).",
+                        pile.amount, pile.at.0, pile.at.1
+                    ));
+                }
                 creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                 continue;
             }
             // A crate is hauled to the workshop the same way: standing on it
-            // takes it in, where it waits as a free placement.
-            if let Some(index) = crates.iter().position(|loose| loose.at == creature.at) {
+            // takes it in, where it waits as a free placement. The spare
+            // bank belongs to the human Keeper, so rivals leave crates be.
+            if let Some(index) = crates.iter().position(|loose| human && loose.at == creature.at) {
                 let hauled = crates.remove(index);
                 self.spares.push(hauled.contents);
                 self.event(GameEvent::Build);
@@ -6366,8 +6409,9 @@ impl World {
                 continue;
             }
 
-            if let Some(target) = self.dig_orders.first().copied() {
-                if creature.at == target {
+            if human {
+                if let Some(target) = self.dig_orders.first().copied() {
+                    if creature.at == target {
                     match grid.get(target.0, target.1) {
                         Some(Tile::Rock) => {
                             grid.set(target.0, target.1, Tile::Dirt);
@@ -6410,8 +6454,85 @@ impl World {
                             self.dig_orders.remove(0);
                         }
                     }
-                } else {
-                    creature.at = burrow_step(&mut grid, creature.at, target);
+                    } else {
+                        creature.at = burrow_step(&mut grid, creature.at, target);
+                    }
+                    continue;
+                }
+            }
+
+            // A rival's imps work the ground around their own heart. The
+            // original gives every player the same worker rules; the port's
+            // rival policy simply mines the nearest shipped gold or gem seam
+            // and claims dirt inside a bounded home radius, so it cannot
+            // tunnel across the map into the human's dungeon.
+            if !human {
+                let center = self
+                    .rivals
+                    .iter()
+                    .find(|rival| rival.id == side)
+                    .map(|rival| rival.heart_at)
+                    .unwrap_or(creature.at);
+                match grid.get(creature.at.0, creature.at.1) {
+                    Some(Tile::Portal) => {
+                        grid.set(creature.at.0, creature.at.1, Tile::ClaimedPortal);
+                        grid.set_owner(creature.at.0, creature.at.1, side);
+                        creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                        continue;
+                    }
+                    Some(Tile::Dirt) => {
+                        grid.set(creature.at.0, creature.at.1, Tile::Floor);
+                        grid.set_owner(creature.at.0, creature.at.1, side);
+                        continue;
+                    }
+                    Some(Tile::ManaVault) if grid.owner(creature.at.0, creature.at.1) == 0 => {
+                        grid.set_owner(creature.at.0, creature.at.1, side);
+                        continue;
+                    }
+                    _ => {}
+                }
+                let radius = 14;
+                let mut best_resource: Option<(i32, (i32, i32), Tile)> = None;
+                let mut best_dirt: Option<(i32, (i32, i32), Tile)> = None;
+                for y in (center.1 - radius).max(0)..=(center.1 + radius).min(grid.height() - 1) {
+                    for x in (center.0 - radius).max(0)..=(center.0 + radius).min(grid.width() - 1) {
+                        let Some(tile) = grid.get(x, y) else { continue };
+                        if !matches!(tile, Tile::Gold | Tile::Gems | Tile::Dirt) {
+                            continue;
+                        }
+                        let distance = (x - creature.at.0).abs() + (y - creature.at.1).abs();
+                        let slot = if matches!(tile, Tile::Gold | Tile::Gems) {
+                            &mut best_resource
+                        } else {
+                            &mut best_dirt
+                        };
+                        if slot.map(|(nearest, _, _)| distance < nearest).unwrap_or(true) {
+                            *slot = Some((distance, (x, y), tile));
+                        }
+                    }
+                }
+                if let Some((_, target, tile)) = best_resource.or(best_dirt) {
+                    if creature.at == target {
+                        match tile {
+                            Tile::Gold => {
+                                grid.set(target.0, target.1, Tile::Dirt);
+                                self.credit_gold(side, GOLD_PER_TILE);
+                            }
+                            Tile::Gems => {
+                                grid.set(target.0, target.1, Tile::Dirt);
+                                self.credit_gold(side, GEMS_PER_TILE);
+                            }
+                            Tile::Dirt => {
+                                grid.set(target.0, target.1, Tile::Floor);
+                                grid.set_owner(target.0, target.1, side);
+                            }
+                            _ => {}
+                        }
+                        creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                    } else if creature.move_cooldown == 0 {
+                        creature.at = burrow_step(&mut grid, creature.at, target);
+                        creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                    }
                 }
                 continue;
             }
@@ -12489,6 +12610,89 @@ mod tests {
                 .any(|creature| creature.owner == 4),
             "an unpaid army leaves"
         );
+    }
+
+    /// A rival short of workers receives the same free imp as the human
+    /// Keeper, owned by that rival.
+    #[test]
+    fn a_rival_is_topped_up_with_its_own_worker() {
+        let mut grid = Grid::filled(10, 7, Tile::Floor);
+        grid.set(1, 3, Tile::Heart);
+        grid.set_owner(1, 3, 3);
+        grid.set(6, 3, Tile::Heart);
+        grid.set_owner(6, 3, 4);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Gormagon".to_string(),
+                personality: 5,
+                gold: 100,
+                mana: 100,
+                heart_at: (6, 3),
+                creatures: Vec::new(),
+                roster: Vec::new(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+        world.configure_imps(1, 12);
+        world.tick = 11;
+        world.step();
+        assert!(
+            world
+                .creatures
+                .iter()
+                .any(|creature| creature.kind == CreatureKind::Imp && creature.owner == 4),
+            "the rival's first worker arrives"
+        );
+    }
+
+    /// A rival's imps mine the seams around their own heart and bank the
+    /// gold in the rival's treasury, not the human's.
+    #[test]
+    fn a_rivals_imp_mines_for_its_own_treasury() {
+        let mut grid = Grid::filled(10, 7, Tile::Floor);
+        grid.set(1, 3, Tile::Heart);
+        grid.set_owner(1, 3, 3);
+        grid.set(2, 3, Tile::Heart);
+        grid.set_owner(2, 3, 4);
+        grid.set(5, 4, Tile::Gold);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Gormagon".to_string(),
+                personality: 5,
+                gold: 0,
+                mana: 100,
+                heart_at: (2, 3),
+                creatures: vec![PlacedCreature {
+                    kind: CreatureKind::Imp,
+                    level: 1,
+                    at: (4, 4),
+                    health_percent: 100,
+                    gold: 0,
+                    trigger: 0,
+                }],
+                roster: Vec::new(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        let human_gold = world.gold;
+        for _ in 0..3 {
+            world.step();
+        }
+        assert_eq!(world.rivals[0].gold, GOLD_PER_TILE);
+        assert_eq!(world.gold, human_gold, "the human treasury is untouched");
+        assert_eq!(world.grid.get(5, 4), Some(Tile::Floor));
+        assert_eq!(world.grid.owner(5, 4), 4, "the seam is the rival's ground");
     }
 
     /// A creature that gives up walks to the portal, leaves through it and
