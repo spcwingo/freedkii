@@ -510,7 +510,10 @@ Three of the base cases settle shipped behaviour:
   it converts the tile to a centre with `+0x800`, resolves it through
   `FUN_0047e1a0`/`FUN_0044d110`, and calls
   `FUN_004ae5f0(type, player record, tile, …)`. All five shipped records place
-  `Objects.kwd` 28 (Portal Gem) for the Good Player.
+  `Objects.kwd` 28 (Portal Gem) for the Good Player. The core performs the
+  action as a loose `PortalGem { at, owner }` (and stages authored object 28
+  rows the same way); no shipped pickup path was recovered, so a placed Gem is
+  deliberately not claimed or removed.
 * **Type 1** (`Create Creature`) is the case at 0x50c9c0: the record is
   `[Creatures.kwd id][player][level][flags][x u16][y u16]`. It looks the
   player's record up at `Level + (params[1] - 1) * 0x1029` and passes that

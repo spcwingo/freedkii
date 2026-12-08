@@ -3254,6 +3254,8 @@ pub struct World {
     pub doors: Vec<Door>,
     /// Loose gold piles, each waiting for an imp to haul it in.
     pub gold_piles: Vec<GoldPile>,
+    /// Loose Portal Gems placed by action 2 or by `Things.kld` object 28.
+    pub portal_gems: Vec<PortalGem>,
     /// Trap and door crates, each waiting for an imp to haul it to the
     /// workshop.
     pub crates: Vec<Crate>,
@@ -3346,6 +3348,10 @@ pub struct PlacedKeeper {
     pub heart_at: (i32, i32),
     /// The creatures the file places for it.
     pub creatures: Vec<PlacedCreature>,
+    /// The creatures its own `Variables.kld` `CREATURE_POOL` rows name, in
+    /// table order. The original's portal consumes those rows for that
+    /// player, so a rival's army can grow from its shipped record.
+    pub roster: Vec<CreatureKind>,
 }
 
 /// A computer Keeper in the running game.
@@ -3368,6 +3374,10 @@ pub struct RivalKeeper {
     pub heart_hp: i32,
     /// Its heart's maximum hit points.
     pub heart_max: i32,
+    /// The creatures its `CREATURE_POOL` rows still hold, in table order.
+    pub roster: Vec<CreatureKind>,
+    /// How many of [`RivalKeeper::roster`] its portal has already drawn.
+    pub roster_next: usize,
 }
 
 impl RivalKeeper {
@@ -3437,6 +3447,23 @@ pub struct GoldPile {
     pub at: (i32, i32),
     /// Gold in the pile.
     pub amount: u32,
+}
+
+/// A loose Portal Gem on the dungeon floor.
+///
+/// Action 2 `Create Portal Gem` is a thing creator: its record is `[object
+/// type][player][0][0][x u16][y u16]`, and the original creates the object at
+/// the named tile through `FUN_004ae5f0`. Every shipped record names
+/// `Objects.kwd` 28, `Portal Gem`, for the Good Player. The thing lies on the
+/// map until something claims it; the executable's pickup path is not recovered,
+/// so this port keeps the object visible and inert rather than inventing a
+/// claim rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PortalGem {
+    /// Tile.
+    pub at: (i32, i32),
+    /// The `Players.kld` id the action named; 1 is the Good Player.
+    pub owner: u8,
 }
 
 /// A trap or door the level author left in a crate.
@@ -3519,6 +3546,8 @@ pub struct Scenario {
     pub traps: Vec<PlacedTrap>,
     /// Loose gold lying on the floor, waiting for an imp.
     pub gold_piles: Vec<GoldPile>,
+    /// Loose Portal Gems the map's `Things.kld` places.
+    pub portal_gems: Vec<PortalGem>,
     /// Trap and door crates lying on the floor, waiting for an imp.
     pub crates: Vec<Crate>,
 }
@@ -3681,6 +3710,7 @@ impl World {
             traps: Vec::new(),
             doors: Vec::new(),
             gold_piles: Vec::new(),
+            portal_gems: Vec::new(),
             crates: Vec::new(),
             spares: Vec::new(),
             bridge_under: Vec::new(),
@@ -3734,6 +3764,8 @@ impl World {
                 heart_at: placed.heart_at,
                 heart_hp,
                 heart_max: heart_hp,
+                roster: placed.roster.clone(),
+                roster_next: 0,
             };
             for unit in &placed.creatures {
                 let id = world.next_id;
@@ -3850,6 +3882,14 @@ impl World {
             }
             if world.grid.get(pile.at.0, pile.at.1).map(Tile::is_walkable) == Some(true) {
                 world.gold_piles.push(*pile);
+            }
+        }
+        // A Portal Gem lies where the author painted it or the script creates
+        // it. Action 2 fills the list through `script_perform`; object 28 in
+        // the things layer is the same shipped object.
+        for gem in &scenario.portal_gems {
+            if world.grid.get(gem.at.0, gem.at.1).is_some() {
+                world.portal_gems.push(*gem);
             }
         }
         // A crate lies where the author painted it, on open ground only, for
@@ -5722,6 +5762,8 @@ impl World {
         self.income();
         self.free_imp();
         self.payday();
+        self.rival_payday();
+        self.run_rival_economy();
         self.run_portal();
         self.spawn_wave();
         self.run_workers();
@@ -6884,6 +6926,156 @@ impl World {
         self.creatures = creatures;
     }
 
+    /// Computer Keepers earn, pay and recruit from their shipped records.
+    ///
+    /// The original gives every player its own treasury and portal. A rival's
+    /// `Players.kld` record supplies the starting gold and mana the level
+    /// stages, its `Variables.kld` `CREATURE_POOL` rows supply the creatures
+    /// its portal may still draw, and its creatures' `Creatures.kwd` wages are
+    /// paid from its own gold. The port reuses the human Keeper's room income
+    /// for a rival's owned Casino tiles and the same per-creature mana tick; it
+    /// does not invent a build or attack plan beyond the existing rival pass.
+    fn run_rival_economy(&mut self) {
+        if self.rivals.is_empty() {
+            return;
+        }
+        if self.tick % TICKS_PER_SECOND as u64 == 0 {
+            for index in 0..self.rivals.len() {
+                let id = self.rivals[index].id;
+                let paid: u32 = self
+                    .creatures
+                    .iter()
+                    .filter(|creature| creature.owner == id && creature.hp > 0)
+                    .fold(0u32, |total, creature| {
+                        let share = MANA_PER_CREATURE
+                            * creature.curves.mana_percent(creature.level())
+                            / 100;
+                        total.saturating_add(share)
+                    });
+                let mana = self.rivals[index]
+                    .mana
+                    .saturating_add(paid.min(MANA_INCOME_CAP))
+                    .min(self.mana_max);
+                self.rivals[index].mana = mana;
+            }
+        }
+        // A Casino pays its owner one gold per forty ticks, the same room
+        // rule the human Keeper's income uses (manual 7.8's gambling room).
+        if self.tick % 40 == 0 {
+            let mut gains = vec![0u32; self.rivals.len()];
+            for y in 0..self.grid.height() {
+                for x in 0..self.grid.width() {
+                    if self.grid.get(x, y) != Some(Tile::Casino) {
+                        continue;
+                    }
+                    let owner = self.grid.owner(x, y);
+                    if let Some(slot) = self.rivals.iter().position(|rival| rival.id == owner) {
+                        gains[slot] = gains[slot].saturating_add(1);
+                    }
+                }
+            }
+            for (slot, gain) in gains.into_iter().enumerate() {
+                if gain > 0 {
+                    self.rivals[slot].gold = self.rivals[slot].gold.saturating_add(gain);
+                }
+            }
+        }
+        // The portal walk runs on its own 180-tick clock for every player.
+        if self.tick % 180 != 0 {
+            return;
+        }
+        for index in 0..self.rivals.len() {
+            let id = self.rivals[index].id;
+            if !self.rivals[index].alive() {
+                continue;
+            }
+            let Some(portal) = rival_portal(&self.grid, self.rivals[index].heart_at, id) else {
+                continue;
+            };
+            let allowance = rival_portal_allowance(&self.grid, id);
+            if allowance == 0 {
+                continue;
+            }
+            let living = self
+                .creatures
+                .iter()
+                .filter(|creature| creature.owner == id && creature.hp > 0)
+                .count();
+            if living >= allowance {
+                continue;
+            }
+            let next = self.rivals[index].roster_next;
+            let Some(&kind) = self.rivals[index].roster.get(next) else {
+                continue;
+            };
+            self.rivals[index].roster_next += 1;
+            let at = self.free_spot(portal);
+            let creature_id = self.next_id;
+            self.next_id += 1;
+            let mut creature = Creature::new(creature_id, kind, at);
+            creature.owner = id;
+            creature.curves = self.curves;
+            self.creatures.push(creature);
+            self.log(format!(
+                "A {} emerges from {}'s portal.",
+                kind.name(),
+                self.rivals[index].name
+            ));
+        }
+    }
+
+    /// Pay each rival's army from its own treasury.
+    ///
+    /// `payday` covers the human Keeper; a rival's gold is the `Players.kld`
+    /// starting purse plus its Casinos' income. A short treasury costs its
+    /// creatures heart, and a creature at zero morale abandons the dungeon.
+    fn rival_payday(&mut self) {
+        if self.tick % self.payday_interval != 0 || self.rivals.is_empty() {
+            return;
+        }
+        for index in 0..self.rivals.len() {
+            let id = self.rivals[index].id;
+            let due: u32 = self
+                .creatures
+                .iter()
+                .filter(|creature| creature.owner == id && creature.hp > 0)
+                .fold(0u32, |total, creature| {
+                    total.saturating_add(creature.kind.pay())
+                });
+            if due == 0 {
+                continue;
+            }
+            if self.rivals[index].gold >= due {
+                self.rivals[index].gold -= due;
+                for creature in &mut self.creatures {
+                    if creature.owner == id {
+                        creature.morale = creature.morale.saturating_add(5).min(100);
+                    }
+                }
+                continue;
+            }
+            self.rivals[index].gold = 0;
+            let mut abandoned = Vec::new();
+            for creature in &mut self.creatures {
+                if creature.owner != id {
+                    continue;
+                }
+                creature.morale = creature.morale.saturating_sub(25);
+                if creature.morale == 0 {
+                    abandoned.push((creature.id, creature.kind.name()));
+                }
+            }
+            let ids: Vec<u32> = abandoned.iter().map(|(id, _)| *id).collect();
+            self.creatures.retain(|creature| !ids.contains(&creature.id));
+            self.log(format!(
+                "{} cannot meet its wages; {} creature{} abandon the dungeon.",
+                self.rivals[index].name,
+                abandoned.len(),
+                if abandoned.len() == 1 { "" } else { "s" }
+            ));
+        }
+    }
+
     /// Computer Keepers hold their dungeon.
     ///
     /// Their creatures are the ones `Things.kld` placed for them. They fight
@@ -7659,6 +7851,11 @@ impl World {
             mix(rival.heart_at.1 as u64);
             mix(rival.heart_hp as u64);
             mix(rival.heart_max as u64);
+            mix(rival.roster_next as u64);
+            mix(rival.roster.len() as u64);
+            for kind in &rival.roster {
+                mix(*kind as u64);
+            }
         }
         for hero in &self.heroes {
             mix(hero.id as u64);
@@ -7695,6 +7892,11 @@ impl World {
             mix(pile.at.1 as u64);
             mix(pile.amount as u64);
         }
+        for gem in &self.portal_gems {
+            mix(gem.at.0 as u64);
+            mix(gem.at.1 as u64);
+            mix(gem.owner as u64);
+        }
         for loose in &self.crates {
             mix(loose.at.0 as u64);
             mix(loose.at.1 as u64);
@@ -7729,7 +7931,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 44\n");
+        out.push_str("freedkii-save 45\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -8015,6 +8217,13 @@ impl World {
                 rival.name
             ));
         }
+        for rival in &self.rivals {
+            out.push_str(&format!("rival_roster {} {}", rival.id, rival.roster_next));
+            for kind in &rival.roster {
+                out.push_str(&format!(" {}", kind.token()));
+            }
+            out.push('\n');
+        }
         for hero in &self.heroes {
             out.push_str(&format!(
                 "hero {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
@@ -8086,6 +8295,12 @@ impl World {
                 pile.at.0, pile.at.1, pile.amount
             ));
         }
+        for gem in &self.portal_gems {
+            out.push_str(&format!(
+                "portal_gem {} {} {}\n",
+                gem.at.0, gem.at.1, gem.owner
+            ));
+        }
         for loose in &self.crates {
             let (kind, token) = loose.contents.save_words();
             out.push_str(&format!(
@@ -8153,6 +8368,7 @@ impl World {
                 | "freedkii-save 42"
                 | "freedkii-save 43"
                 | "freedkii-save 44"
+                | "freedkii-save 45"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -8259,10 +8475,12 @@ impl World {
             std::collections::BTreeMap::new();
         let mut gem_carriers = std::collections::BTreeSet::new();
         let mut rivals: Vec<RivalKeeper> = Vec::new();
+        let mut rival_rosters: Vec<(u8, usize, Vec<CreatureKind>)> = Vec::new();
         let mut traps = Vec::new();
         let mut doors = Vec::new();
         let mut prisoners = Vec::new();
         let mut gold_piles = Vec::new();
+        let mut portal_gems = Vec::new();
         let mut crates = Vec::new();
         let mut spares = Vec::new();
         let mut dig_orders = Vec::new();
@@ -8819,7 +9037,21 @@ impl World {
                         heart_at,
                         heart_hp,
                         heart_max,
+                        roster: Vec::new(),
+                        roster_next: 0,
                     });
+                }
+                "rival_roster" => {
+                    let id = take_num(&mut parts, key)? as u8;
+                    let roster_next = take_num(&mut parts, key)? as usize;
+                    let mut roster = Vec::new();
+                    for token in parts {
+                        let kind = CreatureKind::parse(token).ok_or_else(|| {
+                            format!("rival_roster: unknown creature '{token}'")
+                        })?;
+                        roster.push(kind);
+                    }
+                    rival_rosters.push((id, roster_next, roster));
                 }
                 "hero" => {
                     let id = take_num(&mut parts, key)?;
@@ -8991,6 +9223,14 @@ impl World {
                     let amount = take_num(&mut parts, key)?;
                     gold_piles.push(GoldPile { at, amount });
                 }
+                "portal_gem" => {
+                    let at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                    let owner = take_num(&mut parts, key)? as u8;
+                    portal_gems.push(PortalGem { at, owner });
+                }
                 "crate" => {
                     let at = (
                         take_num(&mut parts, key)? as i32,
@@ -9020,6 +9260,12 @@ impl World {
             }
         }
 
+        for (id, next, roster) in rival_rosters {
+            if let Some(rival) = rivals.iter_mut().find(|rival| rival.id == id) {
+                rival.roster = roster;
+                rival.roster_next = next.min(rival.roster.len());
+            }
+        }
         let bridge_under = bridges.unwrap_or_default();
         let mut grid = grid.ok_or("save has no map")?;
         for (x, y, code) in codes {
@@ -9116,6 +9362,7 @@ impl World {
             traps,
             doors,
             gold_piles,
+            portal_gems,
             crates,
             spares,
             bridge_under,
@@ -9469,6 +9716,72 @@ fn nearest_owned_portal(grid: &Grid, from: (i32, i32), owner: u8) -> Option<(i32
         }
     }
     best.map(|(_, at)| at)
+}
+
+/// The nearest portal tile `owner` holds, claimed or still raw.
+///
+/// A rival's map paints its portal in its own colour; the human Keeper's
+/// generated level uses a claimed portal. Both are the same room to the
+/// original, so either kind can feed the rival's draw.
+fn rival_portal(grid: &Grid, from: (i32, i32), owner: u8) -> Option<(i32, i32)> {
+    let mut best: Option<(i32, (i32, i32))> = None;
+    for y in 0..grid.height() {
+        for x in 0..grid.width() {
+            if !matches!(grid.get(x, y), Some(Tile::Portal | Tile::ClaimedPortal)) {
+                continue;
+            }
+            if grid.owner(x, y) != owner {
+                continue;
+            }
+            let distance = (x - from.0).abs() + (y - from.1).abs();
+            if best.map(|(nearest, _)| distance < nearest).unwrap_or(true) {
+                best = Some((distance, (x, y)));
+            }
+        }
+    }
+    best.map(|(_, at)| at)
+}
+
+/// The creature allowance of `owner`'s portals: fifteen for the first and
+/// five for each further one, the shipped variables 73 and 177.
+///
+/// A portal room is several adjacent portal tiles, and the original counts
+/// portal things, not slabs, so one connected group is one portal.
+fn rival_portal_allowance(grid: &Grid, owner: u8) -> usize {
+    let mut seen = vec![false; (grid.width() * grid.height()) as usize];
+    let index = |x: i32, y: i32| (y * grid.width() + x) as usize;
+    let is_portal = |x: i32, y: i32| {
+        matches!(grid.get(x, y), Some(Tile::Portal | Tile::ClaimedPortal))
+            && grid.owner(x, y) == owner
+    };
+    let mut portals = 0usize;
+    for y in 0..grid.height() {
+        for x in 0..grid.width() {
+            if !is_portal(x, y) || seen[index(x, y)] {
+                continue;
+            }
+            portals += 1;
+            let mut stack = vec![(x, y)];
+            seen[index(x, y)] = true;
+            while let Some((cx, cy)) = stack.pop() {
+                for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                    let (nx, ny) = (cx + dx, cy + dy);
+                    if nx < 0 || ny < 0 || nx >= grid.width() || ny >= grid.height() {
+                        continue;
+                    }
+                    if is_portal(nx, ny) && !seen[index(nx, ny)] {
+                        seen[index(nx, ny)] = true;
+                        stack.push((nx, ny));
+                    }
+                }
+            }
+        }
+    }
+    if portals == 0 {
+        0
+    } else {
+        15 + 5 * (portals - 1)
+    }
 }
 
 /// The rival whose dungeon-heart tile stands on or next to `at`.
@@ -11473,7 +11786,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 44", "freedkii-save 17", 1);
+            .replacen("freedkii-save 45", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -12067,6 +12380,117 @@ mod tests {
         assert_eq!(loaded.portal_roster, None);
     }
 
+    /// Loose Gems placed by action 2 survive a save and load.
+    #[test]
+    fn a_save_keeps_loose_portal_gems() {
+        let mut world = World::start(5, 0);
+        world.portal_gems.push(PortalGem {
+            at: (12, 9),
+            owner: 2,
+        });
+        let text = world.save_text();
+        let loaded = World::load_text(&text).expect("save loads");
+        assert_eq!(loaded.portal_gems, world.portal_gems);
+        assert_eq!(loaded.state_hash(), world.state_hash());
+    }
+
+    /// A rival's shipped `CREATURE_POOL` rows feed its portal, independent of
+    /// the human Keeper's roster and allowance.
+    #[test]
+    fn a_rival_draws_its_shipped_roster_through_its_own_portal() {
+        let mut grid = Grid::filled(12, 9, Tile::Floor);
+        grid.set(1, 4, Tile::Heart);
+        grid.set_owner(1, 4, 3);
+        for (x, y) in [(8, 4), (9, 4), (8, 5), (9, 5)] {
+            grid.set(x, y, Tile::Portal);
+            grid.set_owner(x, y, 4);
+        }
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Gormagon".to_string(),
+                personality: 5,
+                gold: 2_000,
+                mana: 100,
+                heart_at: (5, 4),
+                creatures: Vec::new(),
+                roster: vec![CreatureKind::Goblin],
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 4), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        world.tick = 179;
+        world.step();
+        assert_eq!(
+            world
+                .creatures
+                .iter()
+                .filter(|creature| creature.owner == 4)
+                .count(),
+            1,
+            "the rival's first pool row emerges at the 180-tick portal walk"
+        );
+        assert_eq!(world.portal_arrivals, 0, "it is not the human's arrival");
+        assert_eq!(world.rivals[0].roster_next, 1);
+    }
+
+    /// A rival's Casino pays it and its own treasury pays its army; an empty
+    /// treasury costs morale until the creature leaves.
+    #[test]
+    fn a_rival_earns_from_its_casino_and_pays_its_own_wages() {
+        let mut grid = Grid::filled(12, 9, Tile::Floor);
+        grid.set(1, 4, Tile::Heart);
+        grid.set_owner(1, 4, 3);
+        grid.set(6, 4, Tile::Casino);
+        grid.set_owner(6, 4, 4);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Gormagon".to_string(),
+                personality: 5,
+                gold: 10,
+                mana: 100,
+                heart_at: (5, 4),
+                creatures: vec![PlacedCreature {
+                    kind: CreatureKind::Goblin,
+                    level: 1,
+                    at: (5, 4),
+                    health_percent: 100,
+                    gold: 0,
+                    trigger: 0,
+                }],
+                roster: Vec::new(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 4), (0, 0), scenario);
+        world.tick = 39;
+        world.step();
+        assert_eq!(world.rivals[0].gold, 11, "one Casino pays at tick 40");
+
+        // Empty the purse and bill four paydays: the Goblin's morale falls
+        // from 100 to zero and it abandons the rival.
+        world.rivals[0].gold = 0;
+        for _ in 0..4 {
+            world.tick = 0;
+            world.rival_payday();
+        }
+        assert!(
+            !world
+                .creatures
+                .iter()
+                .any(|creature| creature.owner == 4),
+            "an unpaid army leaves"
+        );
+    }
+
     /// A creature that gives up walks to the portal, leaves through it and
     /// holds the draw for the ten-pass block.
     #[test]
@@ -12138,6 +12562,7 @@ mod tests {
                     gold: 0,
                     trigger: 0,
                 }],
+                roster: Vec::new(),
             }],
             ..Scenario::default()
         };
@@ -12201,6 +12626,7 @@ mod tests {
                 gold: 0,
                 trigger: 0,
             }],
+            roster: Vec::new(),
         };
         let scenario = Scenario {
             starting_gold: Some(0),
@@ -12322,6 +12748,7 @@ mod tests {
                     gold: 0,
                     trigger: 0,
                 }],
+                roster: Vec::new(),
             }],
             ..Scenario::default()
         };
@@ -12370,12 +12797,19 @@ mod tests {
             heart_at: (20, 12),
             heart_hp: 400,
             heart_max: 900,
+            roster: vec![CreatureKind::Troll, CreatureKind::Skeleton],
+            roster_next: 1,
         });
         world.creatures[0].owner = 5;
         let loaded = World::load_text(&world.save_text()).unwrap();
         assert_eq!(loaded.rivals.len(), 1);
         assert_eq!(loaded.rivals[0].name, "Morgana");
         assert_eq!(loaded.rivals[0].heart_hp, 400);
+        assert_eq!(
+            loaded.rivals[0].roster,
+            vec![CreatureKind::Troll, CreatureKind::Skeleton]
+        );
+        assert_eq!(loaded.rivals[0].roster_next, 1);
         assert_eq!(loaded.creatures[0].owner, 5);
         assert_eq!(loaded.state_hash(), world.state_hash());
     }

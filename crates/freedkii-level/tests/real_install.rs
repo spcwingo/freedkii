@@ -478,6 +478,8 @@ fn retail_levels_bring_their_own_starting_state() {
     let mut loose_gold = 0usize;
     let mut loose_gold_amount = 0u32;
     let mut loose_crates = 0usize;
+    let mut loose_gems = 0usize;
+    let mut authored_gem_tiles = Vec::new();
     let mut hero_purses = 0u32;
     let mut party_purses = 0u32;
     for level in 0..20u32 {
@@ -520,6 +522,13 @@ fn retail_levels_bring_their_own_starting_state() {
             .map(|pile| pile.amount)
             .sum::<u32>();
         loose_crates += scenario.crates.len();
+        loose_gems += scenario.portal_gems.len();
+        authored_gem_tiles.extend(scenario.portal_gems.iter().map(|gem| gem.at));
+        assert!(
+            scenario.portal_gems.iter().all(|gem| gem.owner == 1),
+            "level {} authors a Gem for a player other than Good Player 1",
+            level + 1
+        );
         hero_purses += scenario.heroes.iter().map(|hero| hero.gold).sum::<u32>();
         if let Some(script) = loaded.script() {
             for party in script.parties.values() {
@@ -613,6 +622,16 @@ fn retail_levels_bring_their_own_starting_state() {
     assert_eq!(
         loose_crates, 49,
         "the first map of every realm places 49 trap and door crates"
+    );
+    assert_eq!(
+        loose_gems, 3,
+        "level 18, 19 and 20 each author one loose Portal Gem"
+    );
+    // Action 2 makes the others while the level runs; the authored rows are
+    // all `Objects.kwd` 28 for the Good Player.
+    assert!(
+        authored_gem_tiles == vec![(47, 53), (61, 41), (49, 5)],
+        "authored Gem tiles moved: {authored_gem_tiles:?}"
     );
     // The manual's Hero Bounty: heroes "carry far more cash on them". These
     // are the `Things.kld` gold fields: 4393 on the good-creature records and

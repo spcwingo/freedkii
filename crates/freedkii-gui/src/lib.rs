@@ -4341,6 +4341,7 @@ impl Game {
 
         enum Actor<'a> {
             Gold(&'a GoldPile),
+            PortalGem(&'a freedkii_core::PortalGem),
             Crate(&'a Crate),
             Trap(&'a Trap),
             Door(&'a Door),
@@ -4353,6 +4354,9 @@ impl Game {
         let mut actors: Vec<(i32, u8, Actor)> = Vec::new();
         for pile in &self.world.gold_piles {
             actors.push((pile.at.0 + pile.at.1, 0, Actor::Gold(pile)));
+        }
+        for gem in &self.world.portal_gems {
+            actors.push((gem.at.0 + gem.at.1, 0, Actor::PortalGem(gem)));
         }
         for loose in &self.world.crates {
             actors.push((loose.at.0 + loose.at.1, 0, Actor::Crate(loose)));
@@ -4420,6 +4424,19 @@ impl Game {
                         2 * half_w / 15,
                         gold,
                     );
+                }
+                Actor::PortalGem(gem) => {
+                    let (cx, cy) = self.tile_centre(gem.at.0, gem.at.1);
+                    let deep = [22, 70, 84, 255];
+                    let face = [92, 220, 214, 255];
+                    let glint = [210, 255, 244, 255];
+                    // A loose Portal Gem is an object, not a room prop: a
+                    // faceted body with a small halo so it reads at tile scale.
+                    canvas.ellipse(cx, cy + 6 * half_w / 15, 8 * half_w / 15, 3 * half_w / 15, [12, 32, 38, 255]);
+                    canvas.diamond(cx, cy, 7 * half_w / 15, 9 * half_w / 15, deep);
+                    canvas.diamond(cx, cy - half_w / 15, 5 * half_w / 15, 7 * half_w / 15, face);
+                    canvas.diamond(cx - half_w / 15, cy - 2 * half_w / 15, 2 * half_w / 15, 3 * half_w / 15, glint);
+                    canvas.ring(cx, cy - half_w / 15, 9 * half_w / 15, 1, [74, 164, 176, 255]);
                 }
                 Actor::Crate(loose) => {
                     let (cx, cy) = self.tile_centre(loose.at.0, loose.at.1);
@@ -4543,6 +4560,34 @@ impl Game {
                     }
                     if self.possessed == Some(creature.id) {
                         canvas.ring(cx, cy, radius + 5, 2, [255, 224, 142, 255]);
+                    }
+                    // The possessed party's followers wear a teal ring, the
+                    // same colour as a loose Portal Gem, so the group reads
+                    // apart from the gold possessed-leader ring.
+                    if self.world.group.contains(&creature.id) {
+                        canvas.ring(cx, cy, radius + 4, 1, [104, 226, 214, 255]);
+                        canvas.put(cx, cy - radius - 7, [190, 255, 245, 255]);
+                    }
+                    // While group-select is armed, the creature under the
+                    // cursor gets corner brackets; a click adds it.
+                    if self.group_select
+                        && !rival
+                        && self.hover == Some(creature.at)
+                        && self.possessed != Some(creature.id)
+                    {
+                        let colour = if (self.world.tick / 6) % 2 == 0 {
+                            [255, 236, 160, 255]
+                        } else {
+                            [104, 226, 214, 255]
+                        };
+                        let r = radius + 6;
+                        let arm = (r / 3).max(3);
+                        for (sx, sy) in [(-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                            let x = cx + sx * r;
+                            let y = cy - 3 + sy * r;
+                            canvas.line(x, y, x - sx * arm, y, colour);
+                            canvas.line(x, y, x, y - sy * arm, colour);
+                        }
                     }
                     if !rival && self.world.health_flowers_visible() {
                         let top = cy - (radius as f64 * 2.7) as i32 - 4;
@@ -5174,12 +5219,15 @@ impl Game {
         resource(canvas, 366, self.world.research.to_string(), "RESEARCH", 2);
         resource(canvas, 474, self.world.score.to_string(), "SCORE", 3);
 
-        let message = self
-            .toast
-            .as_ref()
-            .map(|(message, _)| message.clone())
-            .or_else(|| self.world.log.last().cloned())
-            .unwrap_or_else(|| "Your dungeon awaits.".to_string());
+        let message = if self.group_select {
+            "GROUP SELECT: click a creature to add it; Ctrl+G releases.".to_string()
+        } else {
+            self.toast
+                .as_ref()
+                .map(|(message, _)| message.clone())
+                .or_else(|| self.world.log.last().cloned())
+                .unwrap_or_else(|| "Your dungeon awaits.".to_string())
+        };
         canvas.text_centred(
             780,
             20,
@@ -8103,6 +8151,70 @@ mod mesh_tests {
             .filter(|(a, b)| a != b)
             .count();
         assert!(changed > 200, "the cursor covered only {changed} pixels");
+    }
+
+    /// A loose Portal Gem is drawn at its tile, and arming group-select puts
+    /// its instruction in the top strip.
+    #[test]
+    fn portal_gems_and_group_select_are_visible() {
+        if find_wad("Sprite.WAD").is_none() {
+            eprintln!("skipped: set FREEDKII_DATA to the DK2 data directory");
+            return;
+        }
+        let options = GuiOptions {
+            seed: 3,
+            level: 0,
+            part: 0,
+            map: None,
+            difficulty: Difficulty::Normal,
+            sound: false,
+            screenshot: None,
+            maps: None,
+            movies: false,
+            menu: false,
+        };
+        let mut game = Game::new(&options);
+        game.begin_level();
+        let (gx, gy) = (0..game.world.grid.height())
+            .flat_map(|y| (0..game.world.grid.width()).map(move |x| (x, y)))
+            .find(|(x, y)| {
+                game.world
+                    .grid
+                    .get(*x, *y)
+                    .is_some_and(|tile| tile.is_walkable())
+                    && *x > 6
+                    && *y > 6
+                    && *x < game.world.grid.width() - 6
+                    && *y < game.world.grid.height() - 6
+            })
+            .expect("a walkable tile inside the map");
+        game.cam_x = gx as f64;
+        game.cam_y = gy as f64;
+        let plain = game.draw();
+        game.world.portal_gems.push(freedkii_core::PortalGem {
+            at: (gx, gy),
+            owner: 1,
+        });
+        let with_gem = game.draw();
+        assert!(
+            plain
+                .pixels
+                .iter()
+                .zip(with_gem.pixels.iter())
+                .filter(|(a, b)| a != b)
+                .count()
+                > 20,
+            "the Gem changed no pixels"
+        );
+        game.group_select = true;
+        let group = game.draw();
+        let strip_changed = (0..TOP_H as usize * LOGICAL_W as usize)
+            .filter(|index| group.pixels[*index] != with_gem.pixels[*index])
+            .count();
+        assert!(
+            strip_changed > 100,
+            "group-select changed only {strip_changed} strip pixels"
+        );
     }
 
     /// Every door the maps author is drawn from the model its own

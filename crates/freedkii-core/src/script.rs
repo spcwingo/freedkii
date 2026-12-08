@@ -1786,6 +1786,33 @@ impl World {
                     at.1 + 1
                 ));
             }
+            2 => {
+                // Create Portal Gem: `[object][player][0][0][x u16][y u16]`.
+                // `FUN_0050c980` case 2 looks the object's type up in
+                // `params[0]`, the player's record in `params[1]`, and the
+                // tile in `params[4..7]`; it converts the tile to its centre
+                // and calls `FUN_004ae5f0(type, player record, tile, ...)`.
+                // Every shipped record names `Objects.kwd` 28 for the Good
+                // Player. The core keeps the object as a loose Gem; the
+                // executable's pickup path is not recovered, so the Gem stays
+                // where it was placed rather than being claimed by a guess.
+                let object = node.param_u8(0);
+                let player = node.param_u8(1);
+                let at = (node.param_u16(4) as i32, node.param_u16(6) as i32);
+                if object != 28 || player == 0 || self.grid.get(at.0, at.1).is_none() {
+                    self.note_ignored(2);
+                    return;
+                }
+                self.portal_gems.push(crate::PortalGem {
+                    at,
+                    owner: player,
+                });
+                self.log(format!(
+                    "A Portal Gem appears at ({}, {}).",
+                    at.0 + 1,
+                    at.1 + 1
+                ));
+            }
             4 | 5 => {
                 // Display objective / information.
                 let text = self
@@ -2912,6 +2939,56 @@ mod tests {
         let mut world = world();
         world.script_perform(node(1, ACTION, 34, 0, [6, 0, 0, 0, 0, 0, 0, 0]));
         assert!(world.script_state.ignored.contains(&34));
+    }
+
+    /// Action 2 places `Objects.kwd` 28 (Portal Gem) for the player it names.
+    /// All five shipped records use the same eight-byte shape.
+    #[test]
+    fn the_create_portal_gem_action_places_a_loose_gem() {
+        let mut world = world();
+        world.script_perform(node(1, ACTION, 2, 0, [28, 1, 0, 0, 6, 0, 20, 0]));
+        assert_eq!(
+            world.portal_gems,
+            vec![crate::PortalGem {
+                at: (6, 20),
+                owner: 1,
+            }]
+        );
+        assert!(
+            !world.script_state.ignored.contains(&2),
+            "the action is performed, not recorded as ignored"
+        );
+    }
+
+    /// Only the shipped object, a real player and a tile on the map are
+    /// accepted; anything else is recorded rather than guessed.
+    #[test]
+    fn a_create_portal_gem_action_off_the_map_is_ignored() {
+        let mut off_map = world();
+        off_map.script_perform(node(
+            1,
+            ACTION,
+            2,
+            0,
+            [28, 1, 0, 0, (off_map.grid.width() as u16).to_le_bytes()[0],
+                (off_map.grid.width() as u16).to_le_bytes()[1], 20, 0],
+        ));
+        assert!(off_map.portal_gems.is_empty());
+        assert!(off_map.script_state.ignored.contains(&2));
+
+        let mut wrong_object = world();
+        wrong_object.script_perform(node(1, ACTION, 2, 0, [27, 1, 0, 0, 6, 0, 20, 0]));
+        assert!(
+            wrong_object.portal_gems.is_empty(),
+            "27 is not the shipped Gem"
+        );
+
+        let mut wrong_player = world();
+        wrong_player.script_perform(node(1, ACTION, 2, 0, [28, 0, 0, 0, 6, 0, 20, 0]));
+        assert!(
+            wrong_player.portal_gems.is_empty(),
+            "player 0 owns no dungeon"
+        );
     }
 
     /// Action 30 stores the authored seconds as a countdown, and the step

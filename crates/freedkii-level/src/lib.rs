@@ -74,7 +74,7 @@ pub use variables::{VariablesError, VariablesFile};
 
 use freedkii_core::{
     Crate, CrateKind, CreatureKind, Difficulty, DoorKind, GoldPile, Grid, PlacedCreature,
-    PlacedDoor, PlacedHero, PlacedKeeper, PlacedTrap, ResearchStep as WorldResearchStep,
+    PlacedDoor, PlacedHero, PlacedKeeper, PlacedTrap, PortalGem, ResearchStep as WorldResearchStep,
     ResearchTarget, RoomKind, SacrificeItem, SacrificeRecipe, Scenario, Spell, Tile, TrapKind, World,
     MANA_MAX, PAYDAY_INTERVAL, TICKS_PER_SECOND,
 };
@@ -795,6 +795,23 @@ impl LoadedLevel {
                     mana: player.starting_mana,
                     heart_at,
                     creatures: Vec::new(),
+                    roster: self
+                        .variables
+                        .as_ref()
+                        .map(|variables| {
+                            variables
+                                .creature_pools
+                                .iter()
+                                .filter(|pool| pool.player == player.id as i32 && pool.value > 0)
+                                .flat_map(|pool| {
+                                    let count = pool.value.max(0) as usize;
+                                    keeper_creature(pool.creature as u8)
+                                        .into_iter()
+                                        .flat_map(move |kind| std::iter::repeat(kind).take(count))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default(),
                 };
                 if let Some(things) = &self.things {
                     for creature in things.creatures_of(player.id) {
@@ -913,6 +930,14 @@ impl LoadedLevel {
                             scenario.crates.push(Crate {
                                 at: object.at,
                                 contents,
+                            });
+                        }
+                        // `Objects.kwd` 28 is `Portal Gem`. Action 2 creates
+                        // the same thing at an authored tile.
+                        if object.object_id == 28 {
+                            scenario.portal_gems.push(PortalGem {
+                                at: object.at,
+                                owner: object.player_id,
                             });
                         }
                     }
