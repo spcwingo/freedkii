@@ -7393,9 +7393,8 @@ impl World {
             }
             let side = creature_side(creature, keeper);
             let human = side == keeper;
-            if creature.move_cooldown > 0 {
-                creature.move_cooldown -= 1;
-            }
+            // `run_creatures` ticks every creature's `move_cooldown` once per
+            // step; ticking it here as well would halve the shipped turn.
 
             // An imp standing on loose gold carries it straight to the
             // treasury, the way it banks the gold it digs out.
@@ -7429,10 +7428,17 @@ impl World {
 
             if human {
                 if let Some(target) = self.dig_orders.first().copied() {
+                    // An ordered dig keeps the walking turn as well: one swing
+                    // per `CREATURE_MOVE_COOLDOWN` ticks, the rate a travelling
+                    // imp works at under `burrow_step`, rather than a hit on
+                    // every tick.
+                    if creature.move_cooldown > 0 {
+                        continue;
+                    }
                     if creature.at == target {
                     match grid.get(target.0, target.1) {
                         // Digging wears the wall down by the imp's own
-                        // shipped damage each tick; the tile only opens once
+                        // shipped damage each work turn; the tile only opens once
                         // its word at map-tile `+6` reaches zero. That is the
                         // port's work rate (`+0x69a`), documented in PORTING:
                         // the executable's own per-hit wall amount is still
@@ -7443,7 +7449,12 @@ impl World {
                             let collapsed = grid
                                 .weaken_wall(target.0, target.1, damage)
                                 .unwrap_or(true);
+                            // A swing that only wears the wall down still
+                            // spends the turn: the cooldown has to be paid
+                            // before this early exit, or the imp would hit
+                            // again on the next tick.
                             if !collapsed {
+                                creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                                 continue;
                             }
                             // The row's own collapse byte decides what is left
@@ -7516,6 +7527,7 @@ impl World {
                                 self.script_state.walls_breached.saturating_add(1);
                         }
                     }
+                    creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                     continue;
                 }
             }
@@ -12149,20 +12161,34 @@ mod tests {
     #[test]
     fn digging_gold_pays() {
         let mut world = World::campaign(1);
+        // The seams are far enough out that the campaign's own waves would
+        // batter the heart down first; the dig is what is under test.
+        world.campaign = false;
+        world.script = None;
+        world.waves_total = 0;
+        world.heroes.clear();
         let before = world.gold;
         let seam = (6, 4);
-        if world.grid.get(seam.0, seam.1) != Some(Tile::Gold) {
-            let found = world.grid.find_nearest(world.heart_at, Tile::Gold).unwrap();
-            world.dig(found.0, found.1).unwrap();
+        let target = if world.grid.get(seam.0, seam.1) == Some(Tile::Gold) {
+            seam
         } else {
-            world.dig(seam.0, seam.1).unwrap();
-        }
-        // The nearest seam is nine tiles from the heart and opens around tick
-        // 880 once the imps have worked the rock in the way; the port pays the
-        // mined gold on the collapse only.
-        for _ in 0..1_200 {
+            world.grid.find_nearest(world.heart_at, Tile::Gold).unwrap()
+        };
+        world.dig(target.0, target.1).unwrap();
+        // The nearest seam is nine tiles from the heart. One imp works a
+        // wall once per eight-tick turn, so the rock in the way and the seam
+        // itself take a few thousand ticks; the port pays the mined gold on
+        // the collapse only.
+        let mut ticks = 0;
+        while world.grid.get(target.0, target.1) == Some(Tile::Gold) && ticks < 40_000 {
             world.step();
+            ticks += 1;
         }
+        assert_ne!(
+            world.grid.get(target.0, target.1),
+            Some(Tile::Gold),
+            "the seam never opened"
+        );
         assert!(
             world.gold > before,
             "gold {} did not rise from {}",
@@ -12177,13 +12203,25 @@ mod tests {
         let rock = (18, 2);
         assert_eq!(world.grid.get(rock.0, rock.1), Some(Tile::Rock));
         world.dig(rock.0, rock.1).unwrap();
-        // The imps now carve the tunnel at the shipped work rate, one worn
-        // wall at a time, so this corner takes about 1540 ticks rather than
-        // 600; the test only checks that the order is eventually carried out.
-        for _ in 0..2_400 {
+        // The imps carve the tunnel at the shipped work rate, one worn wall
+        // per eight-tick turn, so this far corner takes thousands of ticks
+        // rather than a few hundred. The level's own script and waves would
+        // win or lose the level before the tunnel gets there, so both are
+        // dropped: what is under test is the order, not the level.
+        world.campaign = false;
+        world.script = None;
+        world.waves_total = 0;
+        world.heroes.clear();
+        let mut ticks = 0;
+        while world.grid.get(rock.0, rock.1) == Some(Tile::Rock) && ticks < 20_000 {
             world.step();
+            ticks += 1;
         }
-        assert_ne!(world.grid.get(rock.0, rock.1), Some(Tile::Rock));
+        assert_ne!(
+            world.grid.get(rock.0, rock.1),
+            Some(Tile::Rock),
+            "the order never reached the corner"
+        );
     }
 
     #[test]
@@ -13898,7 +13936,12 @@ mod tests {
     #[test]
     fn ignore_the_gate_and_lose() {
         let mut world = World::campaign(5);
-        for _ in 0..6000 {
+        // No creatures at all: a player who never fights back cannot kill the
+        // boss wave, so the gate is only a delay before the heart falls.
+        world.creatures.clear();
+        world.imp_minimum = 0;
+        world.free_imp_interval = u64::MAX;
+        for _ in 0..6_000 {
             world.step();
             if world.outcome.is_some() {
                 break;
@@ -15238,7 +15281,8 @@ mod tests {
         world.step();
         assert_eq!(world.grid.get(6, 5), Some(Tile::Rock));
         assert_eq!(world.grid.wall(6, 5), Some(660 - 3));
-        for _ in 0..240 {
+        // 660 health at three a swing is 220 work turns of eight ticks.
+        for _ in 0..1_800 {
             world.step();
         }
         assert!(matches!(
@@ -15466,6 +15510,12 @@ mod tests {
         world.creatures.clear();
         world.imp_minimum = 0;
         world.free_imp_interval = u64::MAX;
+        // A bare flat map is not a campaign level: no wave may beat the heart
+        // down, and no wave count may call the level won, before a wall this
+        // size comes apart.
+        world.campaign = false;
+        world.waves_total = 0;
+        world.heroes.clear();
         world.grid.set(5, 5, Tile::Rock);
         world.grid.set_terrain_code(5, 5, 9);
         assert_eq!(world.grid.wall(5, 5), Some(900));
@@ -15476,23 +15526,35 @@ mod tests {
         world.creatures.push(imp);
         world.dig_orders.push((5, 5));
 
-        // 900 health at three a tick, then the facing comes off.
-        for _ in 0..300 {
+        // 900 health at three a swing, one swing per eight-tick turn: 300
+        // turns (2,400 ticks), then the facing comes off.
+        let mut ticks = 0;
+        while world.grid.terrain_code(5, 5) == 9 && ticks < 4_000 {
             world.step();
+            ticks += 1;
         }
         assert_eq!(world.grid.get(5, 5), Some(Tile::Rock));
         assert_eq!(world.grid.terrain_code(5, 5), 2, "the row's collapse is Rock");
         assert_eq!(world.grid.wall(5, 5), Some(660));
+        assert!(
+            (2_390..=2_400).contains(&ticks),
+            "900 health at three a swing is 300 eight-tick turns, took {ticks}"
+        );
         assert_eq!(
             world.dig_orders.first().copied(),
             Some((5, 5)),
             "the order is not finished while rock remains"
         );
 
-        for _ in 0..240 {
+        // The bare rock's 660 at the same rate is 220 more turns, 1,760
+        // ticks.
+        let mut more = 0;
+        while world.grid.get(5, 5) == Some(Tile::Rock) && more < 2_400 {
             world.step();
+            more += 1;
         }
         assert_ne!(world.grid.get(5, 5), Some(Tile::Rock));
+        assert!(more >= 1_750, "the window took {more} ticks");
         assert!(world.dig_orders.is_empty());
     }
 
@@ -15502,6 +15564,12 @@ mod tests {
         world.creatures.clear();
         world.imp_minimum = 0;
         world.free_imp_interval = u64::MAX;
+        // A bare flat map is not a campaign level: no wave may beat the heart
+        // down, and no wave count may call the level won, before a wall this
+        // size comes apart.
+        world.campaign = false;
+        world.waves_total = 0;
+        world.heroes.clear();
         // The rival owns the dirt behind the wall the imp has to cross, so
         // opening it is a breach.
         world.grid.set(6, 5, Tile::Dirt);
@@ -15540,6 +15608,12 @@ mod tests {
         // No free worker may arrive and fast-tunnel the tile under test.
         world.imp_minimum = 0;
         world.free_imp_interval = u64::MAX;
+        // A bare flat map is not a campaign level: no wave may beat the heart
+        // down, and no wave count may call the level won, before a wall this
+        // size comes apart.
+        world.campaign = false;
+        world.waves_total = 0;
+        world.heroes.clear();
         world.grid.set(5, 5, Tile::Floor);
         world.grid.set_owner(5, 5, 5);
         world.grid.set(6, 5, Tile::Rock);
@@ -15551,9 +15625,9 @@ mod tests {
         world.dig_orders.clear();
         world.dig_orders.push((6, 5));
 
-        // Rock ships 660 health and an imp deals 3 a tick, so the wall opens
-        // after 220 work ticks, not on the first swing.
-        for _ in 0..240 {
+        // Rock ships 660 health and an imp deals 3 a work turn, so the wall
+        // opens after 220 turns of eight ticks, not on the first swing.
+        for _ in 0..1_800 {
             world.step();
         }
         assert_eq!(

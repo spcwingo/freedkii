@@ -2667,8 +2667,47 @@ category at `+0xCC`, the buff kind at `+0xEE`, and the shot and impact slots
 near `+0xDA`. The record has no creature field, and no creature list in
 `Creatures.kwd` was found; for 27 of the 39 rows the name begins with the
 caster's name. FreeDKII therefore links only the named rows (Warlock, Dark
-Elf, Mistress, Salamander, Dark Angel), treats the engine's own spell choice
-as open, and documents its caster policy in `PORTING.md`.
+Elf, Mistress, Salamander, Dark Angel) and documents its caster policy in
+`PORTING.md`.
+
+## Recovered: the engine's own creature spell selection
+
+A creature does not pick from `CreatureSpells.kwd` directly. At `0x459f17` a
+loop over `ebx < 3` calls `0x48c160(player, ebx)` to read one of the player's
+three creature-spell rows — 19-byte records at `player+0x5e1`, with the live
+count in `player+0x789` — and selects one like this:
+
+- skip the row when its `+0` spell id is zero (an unused slot);
+- skip it when its `+1` minimum creature level is greater than the caster's
+  level at `creature+0x402`;
+- skip it when bit 0 of the spell definition's `+0x27` byte is clear, read
+  through the game vtable's `+0xe8` and indexed by the spell id;
+- otherwise remember the row's index at `creature+0x398` and keep going, so
+  when two rows qualify the **last** one is the spell the creature casts.
+
+The whole choice is skipped when the caller's flag is set and the player's
+`+0x67e` byte is not 4. The cast itself is `0x490550`: the spell is ready when
+`now <= creature+0x3a4 + row[+2]` (the row's cooldown in ticks), and a shot is
+spawned through `0x4ae830(game+8, ...)` from the row's muzzle offset at
+`+6/+0xA/+0xE` (12.12 fixed point) rotated by the creature's facing at
+`+0xf3` with the sin/cos tables at `0x6b59e8` and `0x6b61e8`. The shot carries
+`Data1`/`Data2` from the shot definition's `+0x1f`/`+0x23`, the caster's
+`CastByThingId` and the target at `+0x146`; a row whose definition's `+0x44`
+is zero logs "Creature Spell %d has no Shot Type associated"
+(`0x6902ec`, code at `0x490631`) instead.
+
+Two things stay open. The 266-byte record produced by `FUN_005608a0` is about
+`0x140` bytes, and it does **not** carry the `+0x27`/`+0x31`/`+0x44` fields the
+selection reads, so `(+0xe8(id))` resolves a different definition than the
+copied creature-spell object. And the code that fills `player+0x5e1` is not
+identified; `0x6cfee0`, reached from the vtable slot, is BSS, so its `+0xe4`
+and `+0xe8` targets cannot be resolved statically. Until the source of those
+three rows is found the port keeps its name-linked policy instead of feeding
+the engine's table.
+
+The AI settings dump at `0x4f91c1..0x4f94f8` (`esi+0x4b2` bits `0x17..0x19`
+`SpellPreference`, `0x1a..0x1b` `UseKeeperSpells`) belongs to the
+computer-player controller and is unrelated to this per-creature choice.
 
 ## Still open
 

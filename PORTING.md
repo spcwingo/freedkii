@@ -2042,21 +2042,26 @@ order stays queued for a second layer, while a mined gem seam is removed as
 Dirt — the row's self-collapse would otherwise leave the seam standing, so
 removing it is port policy.
 
-An ordered imp dig now uses that health: each work tick subtracts the imp's
-shipped per-hit damage (3) and the wall opens only when the word reaches zero,
-which takes 220 ticks for Rock and 300 for Reinforced Wall. This work rate is
-FreeDKII's policy — the executable's own per-hit amount is not recovered — and
-the gold, gem and breach awards still happen only on the collapse.
+An ordered imp dig now uses that health: each work turn subtracts the imp's
+shipped per-hit damage (3) and the wall opens only when the word reaches zero.
+A turn is `CREATURE_MOVE_COOLDOWN` (eight ticks), the same turn the travelling
+imp's `burrow_step` takes, so Rock's 660 is 220 turns (1,760 ticks) and
+Reinforced Wall's 900 is 300 (2,400 ticks) before its facing comes off. The
+timer is ticked once per step, by `run_creatures`; `run_workers` used to tick
+it a second time, which halved every imp turn, and no longer does. The
+per-hit amount is FreeDKII's policy — the executable's own per-hit wall amount
+is not recovered — and the gold, gem and breach awards still happen only on
+the collapse.
 
 An imp travelling to a distant order digs the same way (`burrow_step`). Rock
-in its path is worn down at the same per-tick rate and only opens when its
+in its path is worn down at the same per-turn rate and only opens when its
 word reaches zero, so a wall is never crossed in a single step; walking onto
 a gold or gem seam leaves it for a dig order rather than mining it in
 passing. A tile opened this way that borders another player's ground raises
 the "Player Enemy Breached" count exactly like an ordered dig. The pace is
 therefore the same minutes of work the original spends: on the retail level 1
-layout, a gold seam nine tiles from the heart opens around tick 880 and a rock
-tile in the far corner around tick 1540, both counted at the twelve ticks the
+layout, a gold seam nine tiles from the heart opens at tick 7,073 and a rock
+tile in the far corner at tick 12,329, both counted at the twelve ticks the
 engine runs per game second.
 
 Creature magic uses the rows of `CreatureSpells.kwd` whose shipped names begin
@@ -2065,14 +2070,18 @@ Guided Bolt and Arrow; Mistress Freeze, Lightning and Hail Storm; Salamander
 Spit and Fireball; Dark Angel Hail Storm and Dark Angel Firebomb. Their row ids,
 mana prices (`+0xC8`) and the matching `Shots.kwd` damages (`+0x98`: Fireball
 50, Firebomb 250, Lightning and Hail Storm 25, Guided Bolt and Arrow 100,
-Salamander shots 50) are shipped values. The table has no creature column and
-the executable's choice of spell is not recovered, so the port's caster AI is
-policy: a badly hurt caster heals if its list has the heal, otherwise it
-freezes an unfrozen target if it can, otherwise it uses its first damaging
-spell, and then waits ten seconds. Imps' shipped rows (Teleport, Haste),
-Skeleton Army and the generically named rows (Gas Cloud, Slow, Drain, ...) are
-left unassigned rather than invented; the save carries each creature's spell
-timer.
+Salamander shots 50) are shipped values. The executable's own choice is now
+recovered (`docs/reversing-dkii-exe.md`): it walks the *player's* three-slot
+creature-spell table at `player+0x5e1`, skips an empty row, a row whose
+minimum creature level is above the caster's, and a row whose spell bit 0 of
+`(+0xe8(spell id))+0x27` is clear, and keeps the **last** row that passes.
+What fills that table is still unidentified, so the port cannot feed the same
+rows; its caster AI stays policy: a badly hurt caster heals if its list has
+the heal, otherwise it freezes an unfrozen target if it can, otherwise it uses
+its first damaging spell, and then waits ten seconds. Imps' shipped rows
+(Teleport, Haste), Skeleton Army and the generically named rows (Gas Cloud,
+Slow, Drain, ...) are left unassigned rather than invented; the save carries
+each creature's spell timer.
 
 ## Open questions
 

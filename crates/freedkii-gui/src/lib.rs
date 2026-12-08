@@ -4518,6 +4518,10 @@ impl Game {
             }
         }
 
+        // A wall the imps have started on carries its remaining shipped
+        // health on the tile itself, so a tunnel's progress reads on the map.
+        self.draw_wall_health(canvas);
+
         // Wall torches: warm points on rock next to open floor.
         for y in 0..map_h {
             for x in 0..map_w {
@@ -5754,6 +5758,53 @@ impl Game {
         control(canvas, save_rect(), "SAVE", false);
         control(canvas, load_rect(), "LOAD", false);
         control(canvas, restart_rect(), "RESTART", false);
+    }
+
+    /// The number drawn on a wall that has been hit: its remaining shipped
+    /// health, or nothing while the wall is whole. A wall losing health is
+    /// exactly one an imp is working on, so the label marks work in progress.
+    fn wall_health_label(&self, x: i32, y: i32) -> Option<String> {
+        let tile = self.world.grid.get(x, y)?;
+        if !matches!(tile, Tile::Rock | Tile::Gold | Tile::Gems) {
+            return None;
+        }
+        let hp = self.world.grid.wall(x, y)?;
+        let max = freedkii_core::wall_max_for_code(self.world.grid.terrain_code(x, y));
+        if max == 0 || hp == 0 || hp >= max {
+            return None;
+        }
+        Some(hp.to_string())
+    }
+
+    /// Draw each damaged wall's health over its top face.
+    fn draw_wall_health(&self, canvas: &mut Canvas) {
+        let (half_w, half_h) = self.half_size();
+        for y in 0..self.map_h() {
+            for x in 0..self.map_w() {
+                let Some(label) = self.wall_health_label(x, y) else {
+                    continue;
+                };
+                let (cx, cy) = self.tile_centre(x, y);
+                let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
+                let top = cy - self.tile_height(tile);
+                if cx < -half_w * 2
+                    || cx > LOGICAL_W + half_w * 2
+                    || top < self.view_top() - half_h * 3
+                    || top > self.view_bottom() + half_h * 3
+                {
+                    continue;
+                }
+                let width = label.chars().count() as i32 * 8;
+                canvas.rect(
+                    cx - width / 2 - 2,
+                    top - 6,
+                    width + 4,
+                    10,
+                    [18, 14, 10, 200],
+                );
+                canvas.text_centred(cx, top - 5, &label, 1, PARCHMENT);
+            }
+        }
     }
 
     /// The Dig tool's details line. Hovering a diggable tile names the wall
@@ -7570,6 +7621,34 @@ mod tests {
         );
         game.hover = None;
         assert!(game.dig_detail().contains("Click rock"), "the hint stands in");
+    }
+
+    #[test]
+    fn a_wall_under_the_picks_shows_its_health_on_the_map() {
+        let mut game = game();
+        let rock = game
+            .world
+            .grid
+            .find_nearest(game.world.heart_at, Tile::Rock)
+            .expect("rock beside the heart");
+        assert_eq!(
+            game.wall_health_label(rock.0, rock.1),
+            None,
+            "a whole wall carries no number"
+        );
+        let max = freedkii_core::wall_max_for_code(game.world.grid.terrain_code(rock.0, rock.1));
+        game.world.grid.weaken_wall(rock.0, rock.1, 60);
+        assert_eq!(
+            game.wall_health_label(rock.0, rock.1),
+            Some((max - 60).to_string()),
+            "the map number follows the wall down"
+        );
+        let open = game.world.heart_at;
+        assert_eq!(
+            game.wall_health_label(open.0, open.1),
+            None,
+            "only walls carry a number"
+        );
     }
 
     #[test]
