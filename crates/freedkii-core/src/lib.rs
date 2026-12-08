@@ -80,6 +80,26 @@ pub const HERO_MOVE_COOLDOWN: u32 = 6;
 pub const GOLD_PER_TILE: u32 = 40;
 /// Gold produced by mining one gem tile.
 pub const GEMS_PER_TILE: u32 = 130;
+/// Ticks between a computer Keeper's room decisions: one tile every five
+/// seconds at the port's twelve ticks a second.
+pub const RIVAL_BUILD_INTERVAL: u64 = 60;
+/// Tiles a rival grows each of its rooms to. The shape is the port's own
+/// choice; the gold it spends per tile is the shipped `Rooms.kwd` cost.
+pub const RIVAL_ROOM_SIZE: usize = 9;
+/// The rooms a rival raises, in the order it wants them.
+///
+/// The original keeps a build list per player; FreeDKII has one availability
+/// list per realm, so a rival may raise any room the realm offers. This order
+/// is the port's own reading of what a dungeon needs first, not a recovered
+/// AI table, and rooms missing from the realm are skipped.
+pub const RIVAL_ROOM_ORDER: [RoomKind; 6] = [
+    RoomKind::Treasury,
+    RoomKind::Lair,
+    RoomKind::Hatchery,
+    RoomKind::TrainingRoom,
+    RoomKind::Library,
+    RoomKind::Casino,
+];
 /// Gold in the treasury at the start.
 pub const STARTING_GOLD: u32 = 800;
 /// Mana granted at the start.
@@ -999,6 +1019,24 @@ fn path_step_where(
         }
     }
     None
+}
+
+/// Whether the wall tile at `at` borders ground another player owns.
+///
+/// The port's grid stores an owner byte on claimed floor and room tiles, so a
+/// wall that touches another player's ground is the edge of that dungeon.
+fn borders_other_player(grid: &Grid, at: (i32, i32), side: u8) -> bool {
+    [
+        (at.0 + 1, at.1),
+        (at.0 - 1, at.1),
+        (at.0, at.1 + 1),
+        (at.0, at.1 - 1),
+    ]
+    .iter()
+    .any(|(x, y)| {
+        let owner = grid.owner(*x, *y);
+        owner != 0 && owner != side
+    })
 }
 
 /// One step toward `to`, digging rock out of the way. Imps never touch the
@@ -5764,6 +5802,7 @@ impl World {
         self.payday();
         self.rival_payday();
         self.run_rival_economy();
+        self.run_rival_builders();
         self.run_portal();
         self.spawn_wave();
         self.run_workers();
@@ -6414,12 +6453,20 @@ impl World {
                     if creature.at == target {
                     match grid.get(target.0, target.1) {
                         Some(Tile::Rock) => {
+                            if borders_other_player(&grid, target, keeper) {
+                                self.script_state.walls_breached =
+                                    self.script_state.walls_breached.saturating_add(1);
+                            }
                             grid.set(target.0, target.1, Tile::Dirt);
                             self.dig_orders.remove(0);
                             self.log(format!("Imps clear ({}, {}).", target.0, target.1));
                             self.event(GameEvent::Mined);
                         }
                         Some(Tile::Gold) => {
+                            if borders_other_player(&grid, target, keeper) {
+                                self.script_state.walls_breached =
+                                    self.script_state.walls_breached.saturating_add(1);
+                            }
                             grid.set(target.0, target.1, Tile::Dirt);
                             self.gold = self.gold.saturating_add(GOLD_PER_TILE);
                             self.gold_mined = self.gold_mined.saturating_add(GOLD_PER_TILE);
@@ -6432,6 +6479,10 @@ impl World {
                             ));
                         }
                         Some(Tile::Gems) => {
+                            if borders_other_player(&grid, target, keeper) {
+                                self.script_state.walls_breached =
+                                    self.script_state.walls_breached.saturating_add(1);
+                            }
                             grid.set(target.0, target.1, Tile::Dirt);
                             self.gold = self.gold.saturating_add(GEMS_PER_TILE);
                             self.gold_mined = self.gold_mined.saturating_add(GEMS_PER_TILE);
@@ -7145,6 +7196,162 @@ impl World {
         }
     }
 
+    /// Computer Keepers raise rooms with the gold they mine.
+    ///
+    /// The original gives every player the same build rules and its own
+    /// treasury; the shipped `Rooms.kwd` records carry the per-tile cost the
+    /// human Keeper's build menu already charges. A rival takes the first room
+    /// in [`RIVAL_ROOM_ORDER`] that the realm offers and that it has not grown
+    /// to [`RIVAL_ROOM_SIZE`] tiles, then lays one tile of it. The first tile
+    /// raises the room and each later tile extends it, so a rival's dungeon
+    /// grows one tile at a time from its own heart outward.
+    ///
+    /// A rival keeps one payday's wages in hand: it will not spend its last
+    /// gold on rooms and then lose its army to a short treasury. Only a rival
+    /// with no tile of the room yet logs the raise; expansion is silent. The
+    /// rooms are structure, exactly as they are for the human Keeper — the
+    /// Casino's income is the one effect this pass gives a rival directly.
+    fn run_rival_builders(&mut self) {
+        if self.rivals.is_empty() || self.tick == 0 || self.tick % RIVAL_BUILD_INTERVAL != 0 {
+            return;
+        }
+        for index in 0..self.rivals.len() {
+            if !self.rivals[index].alive() {
+                continue;
+            }
+            let id = self.rivals[index].id;
+            let heart = self.rivals[index].heart_at;
+            let mut want = None;
+            for room in RIVAL_ROOM_ORDER {
+                if !self.room_available(room) {
+                    continue;
+                }
+                let have = self.rival_room_tiles(id, room).len();
+                if have < RIVAL_ROOM_SIZE {
+                    want = Some((room, have));
+                    break;
+                }
+            }
+            let Some((room, have)) = want else {
+                continue;
+            };
+            let wages: u32 = self
+                .creatures
+                .iter()
+                .filter(|creature| creature.owner == id && creature.hp > 0)
+                .fold(0u32, |total, creature| {
+                    total.saturating_add(creature.kind.pay())
+                });
+            let cost = room.cost();
+            if self.rivals[index].gold < cost.saturating_add(wages) {
+                continue;
+            }
+            let spot = if have == 0 {
+                self.rival_room_site(id, heart)
+            } else {
+                self.rival_room_expansion(id, room, heart)
+            };
+            let Some((x, y)) = spot else {
+                continue;
+            };
+            self.rivals[index].gold -= cost;
+            self.grid.set(x, y, room.tile());
+            self.grid.set_owner(x, y, id);
+            if have == 0 {
+                let name = self.rivals[index].name.clone();
+                self.log(format!("{name} raises a {}.", room.name()));
+            }
+        }
+    }
+
+    /// The tiles a rival owns of one room kind.
+    fn rival_room_tiles(&self, side: u8, room: RoomKind) -> Vec<(i32, i32)> {
+        let tile = room.tile();
+        let mut tiles = Vec::new();
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                if self.grid.get(x, y) == Some(tile) && self.grid.owner(x, y) == side {
+                    tiles.push((x, y));
+                }
+            }
+        }
+        tiles
+    }
+
+    /// Whether a rival may lay a room tile here: open ground it owns or that
+    /// nobody has claimed, with no door or trap on it.
+    fn rival_buildable(&self, side: u8, at: (i32, i32)) -> bool {
+        if !matches!(self.grid.get(at.0, at.1), Some(Tile::Dirt | Tile::Floor)) {
+            return false;
+        }
+        let owner = self.grid.owner(at.0, at.1);
+        if owner != 0 && owner != side {
+            return false;
+        }
+        !self.doors.iter().any(|door| door.at == at)
+            && !self.traps.iter().any(|trap| trap.at == at)
+    }
+
+    /// The tile a rival starts a new room on: the open ground nearest its
+    /// heart that touches no other room, so two rooms never merge.
+    fn rival_room_site(&self, side: u8, heart: (i32, i32)) -> Option<(i32, i32)> {
+        let mut best: Option<(i32, (i32, i32))> = None;
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                if !self.rival_buildable(side, (x, y)) {
+                    continue;
+                }
+                let distance = (x - heart.0).abs() + (y - heart.1).abs();
+                if distance > 12 {
+                    continue;
+                }
+                let neighbours = [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)];
+                if neighbours.iter().any(|(nx, ny)| {
+                    self.grid
+                        .get(*nx, *ny)
+                        .map(|tile| tile.room().is_some() || tile == Tile::Heart)
+                        .unwrap_or(false)
+                }) {
+                    continue;
+                }
+                let open = neighbours
+                    .iter()
+                    .filter(|(nx, ny)| self.rival_buildable(side, (*nx, *ny)))
+                    .count();
+                if open < 2 {
+                    continue;
+                }
+                if best.map(|(closest, _)| distance < closest).unwrap_or(true) {
+                    best = Some((distance, (x, y)));
+                }
+            }
+        }
+        best.map(|(_, at)| at)
+    }
+
+    /// The tile a rival adds to a room it already has: the open ground beside
+    /// one of its own tiles that lies nearest its heart.
+    fn rival_room_expansion(
+        &self,
+        side: u8,
+        room: RoomKind,
+        heart: (i32, i32),
+    ) -> Option<(i32, i32)> {
+        let mut best: Option<(i32, (i32, i32))> = None;
+        for (x, y) in self.rival_room_tiles(side, room) {
+            for next in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
+                if !self.rival_buildable(side, next) {
+                    continue;
+                }
+                let distance = (next.0 - heart.0).abs() + (next.1 - heart.1).abs();
+                if best.map(|(closest, _)| distance < closest).unwrap_or(true) {
+                    best = Some((distance, next));
+                }
+            }
+        }
+        best.map(|(_, at)| at)
+    }
+
     /// Pay each rival's army from its own treasury.
     ///
     /// `payday` covers the human Keeper; a rival's gold is the `Players.kld`
@@ -7409,8 +7616,9 @@ impl World {
             // bank is a number rather than a roomful of chests, so the loose
             // piles a level exposes as things are what he carries off, at the
             // pile's own shipped amount. A pile he cannot reach falls through
-            // to the heart. The executable's condition layer answers every
-            // "Creature Steals" record with 0, so no script sees the theft.
+            // to the heart. The theft raises "Creature Steals" (kind 13) on
+            // the thief's own tree, the event hook the original's thing layer
+            // runs for a thief that takes something.
             if hero.kind == HeroKind::Thief {
                 let adjacent_loot = self.gold_piles.iter().position(|pile| {
                     pile.amount > 0
@@ -7420,6 +7628,7 @@ impl World {
                     if hero.cooldown == 0 {
                         let pile = self.gold_piles.remove(index);
                         self.log(&format!("A thief makes off with {} gold.", pile.amount));
+                        self.script_raise(script::Subject::Hero(hero.id), 13);
                         hero.cooldown = ATTACK_COOLDOWN;
                     }
                     continue;
@@ -7682,7 +7891,10 @@ impl World {
 
         for index in converted.into_iter().rev() {
             let prisoner = self.prisoners.remove(index);
-            self.spawn_creature(CreatureKind::Skeleton, prisoner.at);
+            let id = self.spawn_creature(CreatureKind::Skeleton, prisoner.at);
+            // A broken prisoner is a converted creature, so kind 9 runs on the
+            // new creature's own tree the way the original's conversion does.
+            self.script_raise(script::Subject::Creature(id), 9);
             if torture {
                 self.mana = (self.mana + 2_500).min(self.mana_max);
                 self.log(format!(
@@ -8088,7 +8300,7 @@ impl World {
         }
         out.push('\n');
         out.push_str(&format!(
-            "script_events {} {} {} {} {} {} {} {} {}\n",
+            "script_events {} {} {} {} {} {} {} {} {} {}\n",
             self.script_state.creatures_attacked,
             self.script_state.creatures_killed,
             self.script_state.creatures_created,
@@ -8097,7 +8309,8 @@ impl World {
             self.script_state.slaps,
             self.script_state.creatures_picked_up,
             self.script_state.creatures_dropped,
-            self.script_state.creatures_afraid
+            self.script_state.creatures_afraid,
+            self.script_state.walls_breached
         ));
         out.push_str(&format!(
             "script_transition {}\n",
@@ -8562,6 +8775,7 @@ impl World {
         let mut script_party_kills = std::collections::BTreeMap::new();
         let mut script_party_captures = std::collections::BTreeMap::new();
         let mut script_party_turncoats = std::collections::BTreeMap::new();
+        let mut script_walls_breached = 0u32;
         let mut script_areas: Vec<u8> = Vec::new();
         let mut script_flashes: Vec<(u8, u8)> = Vec::new();
         let mut heart_hp = HEART_HP;
@@ -8702,6 +8916,7 @@ impl World {
                     script_picked_up = take_opt_num(&mut parts);
                     script_dropped = take_opt_num(&mut parts);
                     script_afraid = take_opt_num(&mut parts);
+                    script_walls_breached = take_opt_num(&mut parts);
                 }
                 "script_transition" => {
                     script_transition = parts.next().and_then(|n| n.parse().ok()).unwrap_or(1) != 0;
@@ -9439,6 +9654,7 @@ impl World {
                 creatures_dying: script_dying,
                 creatures_tortured: script_tortured,
                 creatures_afraid: script_afraid,
+                walls_breached: script_walls_breached,
                 slaps: script_slaps,
                 creatures_picked_up: script_picked_up,
                 creatures_dropped: script_dropped,
@@ -12987,6 +13203,140 @@ mod tests {
         assert_eq!(world.room_count(RoomKind::Treasury), 0);
         world.grid.set_owner(1, 1, 0);
         assert_eq!(world.room_count(RoomKind::Treasury), 1);
+    }
+
+    #[test]
+    fn rivals_raise_rooms_from_their_own_treasury() {
+        let mut world = open_world();
+        world.set_available_rooms(&[RoomKind::Treasury]);
+        world.rivals.push(RivalKeeper {
+            id: 5,
+            name: "Morgana".to_string(),
+            personality: 4,
+            gold: 5_000,
+            mana: 0,
+            heart_at: (20, 12),
+            heart_hp: 400,
+            heart_max: 900,
+            roster: Vec::new(),
+            roster_next: 0,
+        });
+        let before = world.rivals[0].gold;
+        for _ in 0..RIVAL_BUILD_INTERVAL {
+            world.step();
+        }
+        let tiles = world.rival_room_tiles(5, RoomKind::Treasury);
+        assert_eq!(tiles.len(), 1, "one tile per decision");
+        assert_eq!(
+            before - world.rivals[0].gold,
+            RoomKind::Treasury.cost(),
+            "the shipped per-tile cost comes out of its own gold"
+        );
+        assert!(
+            world
+                .log
+                .iter()
+                .any(|line| line.contains("raises a treasury")),
+            "the raise is logged: {:?}",
+            world.log
+        );
+        for _ in 0..RIVAL_BUILD_INTERVAL {
+            world.step();
+        }
+        let tiles = world.rival_room_tiles(5, RoomKind::Treasury);
+        assert_eq!(tiles.len(), 2, "the next decision expands the same room");
+        let beside = tiles.iter().any(|at| {
+            [(at.0 + 1, at.1), (at.0 - 1, at.1), (at.0, at.1 + 1), (at.0, at.1 - 1)]
+                .iter()
+                .any(|next| tiles.contains(next))
+        });
+        assert!(beside, "expansion stays beside the room it grows");
+    }
+
+    #[test]
+    fn a_dig_through_a_wall_beside_a_rival_counts_as_a_breach() {
+        let mut world = open_world();
+        world.grid.set(5, 5, Tile::Floor);
+        world.grid.set_owner(5, 5, 5);
+        world.grid.set(6, 5, Tile::Rock);
+        let id = world.next_id;
+        world.next_id += 1;
+        let mut imp = Creature::new(id, CreatureKind::Imp, (6, 5));
+        imp.curves = world.curves;
+        world.creatures.push(imp);
+        world.dig_orders.clear();
+        world.dig_orders.push((6, 5));
+        world.step();
+        assert_eq!(
+            world.script_state.walls_breached, 1,
+            "the human imp broke into the rival's ground"
+        );
+        let breach = script::ScriptNode {
+            id: 1,
+            next: 0,
+            child: 0,
+            repeats: 1,
+            tag: script::CONDITION,
+            kind: 57,
+            params: [5, 0, 0, 0, 1, 0, 0, 0],
+        };
+        assert!(world.script_holds(&breach), "condition 57 reads the count");
+    }
+
+    #[test]
+    fn a_thief_that_steals_raises_the_steal_event_on_its_tree() {
+        let mut world = open_world();
+        let mut script = script::Script::new();
+        script.add(script::ScriptNode {
+            id: 10,
+            next: 0,
+            child: 11,
+            repeats: 1,
+            tag: script::CONDITION,
+            kind: 13,
+            params: [0; 8],
+        });
+        script.add(script::ScriptNode {
+            id: 11,
+            next: 0,
+            child: 0,
+            repeats: 1,
+            tag: script::ACTION,
+            kind: 12,
+            params: [0; 8],
+        });
+        script.thing_triggers.insert(10);
+        script.finish();
+        world.install_script(script);
+        let id = world.next_id;
+        world.next_id += 1;
+        world.heroes.push(Hero {
+            id,
+            kind: HeroKind::Thief,
+            at: (10, 10),
+            hp: 100,
+            max_hp: 100,
+            boss: false,
+            damage: 23,
+            bounty: 15,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        world.hero_trees.insert(id, 10);
+        world.gold_piles.push(GoldPile {
+            at: (10, 11),
+            amount: 250,
+        });
+        world.step();
+        assert!(
+            world.script_state.fired.contains_key(&11),
+            "the theft runs the thief tree's action: {:?}",
+            world.script_state.fired
+        );
     }
 
     #[test]

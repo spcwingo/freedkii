@@ -1124,6 +1124,18 @@ index + 1 for the front-end rows, or `player+0x12b` is a UI mode rather than
 the queued constant; settling that needs one run of the retail game with a
 breakpoint on `0x4936e6`, which is where the `0x82` branch starts.
 
+A local `objdump` pass over `0x493430` fixes the dispatcher's shape: the byte
+at `player+0x12b` minus `0x0a` takes `0x4936df` (the `0x0a` case), minus
+another `0x40` takes `0x493665` (the `0x4a` case), and minus another `0x38`
+takes `0x4935a7` (the `0x82` case). The `0x82` arm walks
+`DAT_006d95c8[*(u16 *)(DAT_006cfee0 + 8)]`, filters on bit `0x100` of
+`+0x3e9`, and drives the level at `+0x402` to `(byte at +0x149 + 9) % 10 + 1`
+with `0x483630` and `0x4834b0`. No case in that function reads the `0x58` the
+object path queues, so the ring is drained elsewhere, and no per-object-id
+effect table has been located. The six Temple rewards therefore stay
+unrecovered, and the port keeps the objects inert rather than inventing an
+effect for each name.
+
 ## Recovered: the keeper spell definition map
 
 The Keeper Spells registration (`push $0x196`, same `FUN_005a8dc0` block) is

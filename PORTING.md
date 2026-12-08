@@ -950,10 +950,16 @@ human's dig orders; it chooses the nearest gold or gem within fourteen tiles
 of its own heart, then claims dirt in the same radius. The shipped free-imp
 rule is also applied per dungeon, so a rival below the authored minimum
 receives its own worker at the same interval as the human Keeper. This is the
-shipped imp work applied symmetrically, not the original build planner: rival room
-building, spells and research are still not modelled, and the port does not
-recover the original's build-before-recruit policy, so the recruitment order
-is the shipped table order rather than a reconstructed AI plan.
+shipped imp work applied symmetrically, not the original build planner. Rivals
+do raise rooms: a rival takes the first room in its own need order that the
+realm offers and has not grown to nine tiles, then lays one tile per decision
+beside the room or near its heart, paying the shipped `Rooms.kwd` per-tile
+cost from its own treasury while keeping one payday's wages in hand. The room
+order and the nine-tile shape are the port's; only the Casino acts (its
+income), the other rooms are structure. Spells and research are still not
+modelled, and the port does not recover the original's build-before-recruit
+policy, so the recruitment order is the shipped table order rather than a
+reconstructed AI plan.
 
 A fallen heart kills its remaining army, and razing every rival heart wins the
 realm. Creature ownership is `owner == 0` for the human Keeper and the rival's
@@ -1993,10 +1999,13 @@ table.
    "has this happened yet" rather than inventing a threshold. Room
    availability is read from the level's `AVAILABILITY` rows and updated by
    `Make` actions. Keeper spell casts and palette presses are emitted with the
-   records above. Event-driven conditions without a simulation source —
-   conversions, theft, fear, breached enemy walls — evaluate false. The
-   camera actions 26, 27 and 31 are applied as viewport requests; the effect
-   actions are recorded but ignored.
+   records above. A prison conversion raises 9 `Creature Converted` on the new
+   creature, a thief's theft raises 13 `Creature Steals` on the thief, a fear
+   trap raises 12 `Creature Afraid`, and a dig through a rock, gold or gem tile
+   that borders another player's owned ground counts for 57 `Player Enemy
+   Breached`; that last definition is the port's, since the original's event
+   source is not recovered. The camera actions 26, 27 and 31 are applied as
+   viewport requests; the effect actions are recorded but ignored.
 5. `.map` sound mapping files, which carry a 16-byte GUID
    (`{E9612C01-31D0-11D2-B409-00A0C993F203}`). The `.sdt` banks themselves
    are decoded; the mapping from game events to individual entries is curated
@@ -2513,8 +2522,8 @@ table.
   computer Keepers a map names now field their authored armies as rival
   factions that defend their hearts, use their shipped gold, pay their own
   wages, draw their own creature pools, and work their home gold seams with
-  their imps, though room building and the shipped AI policy bytes are not
-  modelled. Full job priorities, the complete 20-realm map set and real
+  their imps and raise and expand rooms with their own gold, though the shipped
+  AI policy bytes are not modelled. Full job priorities, the complete 20-realm map set and real
   combat pacing are still open.
 - **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game
   cues play the shipped MPEG waves through FFmpeg. The `.tgq` films in

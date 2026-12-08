@@ -26,9 +26,9 @@
 //! conditions count the members each spawned party brought in and what became
 //! of them. Keeper-spell and GUI-button conditions use the same 1-based
 //! `KeeperSpells.kwd`, `Rooms.kwd`, `Creatures.kwd`, `Doors.kwd` and
-//! `Traps.kwd` records the editor writes. Edges with no simulation behind them
-//! yet (conversions, theft, fear, breached enemy walls) evaluate false and are
-//! rejected rather than guessed at. Actions that change
+//! `Traps.kwd` records the editor writes. Conversions, theft and fear are
+//! raised on the thing's own tree as they happen, and a dig through a wall that
+//! borders another player's ground counts for condition 57. Actions that change
 //! visible state — flags, timers, objective and information text, speeches,
 //! hero parties, creature objectives, portal state, terrain, room
 //! availability, win/lose — are performed, as are the camera requests, 30's
@@ -389,6 +389,14 @@ pub struct ScriptState {
     /// counts once. Kept for saves and the GUI; kind 12 is raised on the
     /// thing's own tree instead of being read from this count.
     pub creatures_afraid: u32,
+    /// Walls the Keeper's imps dug through that bordered another player's
+    /// ground since the level began.
+    ///
+    /// Condition 57 is "this player breached an enemy wall". The original's
+    /// event source is not recovered; the port counts a dig of a rock, gold or
+    /// gem tile that touches ground another player owns, which is what
+    /// breaking into an enemy dungeon means in the grid this port keeps.
+    pub walls_breached: u32,
     /// Creatures slapped by the player.
     pub slaps: u32,
     /// Creatures picked up with the hand.
@@ -540,6 +548,7 @@ impl Default for ScriptState {
             creatures_dying: 0,
             creatures_tortured: 0,
             creatures_afraid: 0,
+            walls_breached: 0,
             slaps: 0,
             creatures_picked_up: 0,
             creatures_dropped: 0,
@@ -1671,8 +1680,11 @@ impl World {
                     (hero.at.0 - self.heart_at.0).abs() + (hero.at.1 - self.heart_at.1).abs() <= 2
                 })
                 .count() as u32,
-            // Enemy breached: not modelled.
-            57 => return false,
+            // A player breached an enemy wall. The original's event source is
+            // not recovered; the port counts the human Keeper's digs through a
+            // wall tile that borders another player's ground, so a level that
+            // watches for an incursion makes progress on one.
+            57 => self.script_state.walls_breached,
             // A creature entered an action point.
             50 => self.creatures_in(node.param_u8(1)) as u32,
             // Grouping and gem counters: not modelled.
