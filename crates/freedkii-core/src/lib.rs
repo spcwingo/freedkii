@@ -1922,6 +1922,31 @@ impl CreatureSpell {
     }
 }
 
+/// What a cast in flight is aimed at.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CastTarget {
+    /// A hero, by stable id.
+    Hero(u32),
+    /// A creature of the caster's own Keeper, by stable id.
+    Creature(u32),
+}
+
+/// A cast the caster has issued but not yet released.
+///
+/// The engine keeps both halves on the creature: the action's slot index at
+/// `+0x398` and its target thing at `+0x39c`, stamped by the action starter
+/// `0x48e430`. `0x490550` spawns the shot only once
+/// `now > creature+0x3a4 + row[+2]`, where `+0x3a4` is the tick the action was
+/// issued and `row[+2]` the slot's 12.12 cooldown; [`Creature::spell_cooldown`]
+/// counts that wait down.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Cast {
+    /// The slot's spell.
+    pub spell: CreatureSpell,
+    /// What the shot is aimed at.
+    pub target: CastTarget,
+}
+
 /// A creature loyal to the Keeper.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Creature {
@@ -1965,8 +1990,13 @@ pub struct Creature {
     /// Ticks left frozen by a freeze trap (`FreezeTimer`, `+0x446`). A frozen
     /// creature neither moves nor fights, and takes a quarter more damage.
     pub frozen: u32,
-    /// Ticks until this creature can cast its next `CreatureSpells.kwd` spell.
+    /// Ticks until this creature can cast its next `CreatureSpells.kwd` spell,
+    /// or until the cast it has already issued leaves its hand.
     pub spell_cooldown: u32,
+    /// The cast this creature has issued and is still winding up. The engine's
+    /// action 16 holds the same slot and target until the slot's cooldown has
+    /// run out from issue (`0x490550`), so the shot lands then, not at once.
+    pub casting: Option<Cast>,
     /// Where the level script has ordered this creature to go.
     pub objective: Option<(i32, i32)>,
     /// Loyalty, 0 to 100. Unpaid paydays drive it down; a creature at zero
@@ -2099,6 +2129,7 @@ impl Creature {
             stun: 0,
             frozen: 0,
             spell_cooldown: 0,
+            casting: None,
             objective: None,
             morale: STARTING_MORALE,
             fear: 0,
@@ -8165,6 +8196,43 @@ impl World {
             if creature.sacrificing {
                 continue;
             }
+            // A cast already issued releases its shot when the slot's own
+            // cooldown runs out, counted from the tick it was issued. The
+            // engine's action 16 waits `now > creature+0x3a4 + row[+2]`
+            // before it spawns anything (`0x490550`), and a target that has
+            // gone ends the action with no shot.
+            if creature.spell_cooldown == 0 {
+                if let Some(cast) = creature.casting.take() {
+                    match cast.target {
+                        CastTarget::Hero(id) => {
+                            if let Some(hero) = self
+                                .heroes
+                                .iter_mut()
+                                .find(|hero| hero.id == id && hero.hp > 0)
+                            {
+                                if cast.spell.freezes() {
+                                    hero.frozen = FREEZE_DURATION;
+                                } else {
+                                    hero.hp -= cast.spell.damage();
+                                    if hero.hp <= 0 {
+                                        creature.kills += 1;
+                                        creature.add_xp(COMBAT_XP);
+                                    }
+                                }
+                            }
+                        }
+                        CastTarget::Creature(id) => {
+                            if let Some((id, _, _, _, max_hp)) = allies
+                                .iter()
+                                .copied()
+                                .find(|ally| ally.0 == id && ally.3 > 0)
+                            {
+                                pending_heals.push((id, max_hp));
+                            }
+                        }
+                    }
+                }
+            }
             // A creature that gave up walks to its Keeper's portal and leaves
             // through it. `0x450d80` is the departure; its effect `0x4510e0`
             // runs `0x4d1c20` and puts the player's `+0xb65` back to ten.
@@ -8286,8 +8354,14 @@ impl World {
                                                 + (ally.2 .1 - creature.at.1).abs()),
                                         )
                                     });
-                                if let Some((id, _, _, _, max_hp)) = ally {
-                                    pending_heals.push((id, max_hp));
+                                if let Some((id, _, _, _, _)) = ally {
+                                    // A heal is the shot's impact, not an
+                                    // effect applied at issue: the slot runs
+                                    // as action 16 like any other cast.
+                                    creature.casting = Some(Cast {
+                                        spell,
+                                        target: CastTarget::Creature(id),
+                                    });
                                 }
                             } else {
                                 // Port policy: aim at the strongest hero in
@@ -8304,18 +8378,14 @@ impl World {
                                     })
                                     .max_by_key(|(_, hero)| hero.max_hp);
                                 if let Some((index, _)) = hero {
-                                    if spell.freezes() {
-                                        self.heroes[index].frozen = FREEZE_DURATION;
-                                    } else {
-                                        self.heroes[index].hp -= spell.damage();
-                                        if self.heroes[index].hp <= 0 {
-                                            creature.kills += 1;
-                                            creature.add_xp(COMBAT_XP);
-                                        }
-                                    }
+                                    creature.casting = Some(Cast {
+                                        spell,
+                                        target: CastTarget::Hero(self.heroes[index].id),
+                                    });
                                 }
                             }
-                            // The slot's own 12.12 cooldown paces the next cast.
+                            // The slot's own 12.12 cooldown is the wait before
+                            // the shot leaves, counted from this tick.
                             creature.spell_cooldown = slot.cooldown_ticks();
                         }
                     }
@@ -11513,6 +11583,9 @@ impl World {
                         sacrificing,
                         frozen,
                         spell_cooldown,
+                        // A cast in flight is not in the save: the timer is,
+                        // so the caster simply picks again when it runs out.
+                        casting: None,
                         curves: LevelCurves::default(),
                     });
                 }
@@ -16510,8 +16583,22 @@ mod tests {
             .iter()
             .find(|creature| creature.id == warlock)
             .unwrap();
-        assert!(caster.spell_cooldown > 0, "the warlock cast");
-        assert!(world.heroes[0].hp < 100, "Fireball deals 50");
+        assert_eq!(
+            caster.casting.map(|cast| cast.spell),
+            Some(CreatureSpell::Fireball),
+            "the warlock issued its Fireball"
+        );
+        assert_eq!(caster.spell_cooldown, 34, "the slot's cooldown is the wait");
+        let before = world.heroes[0].hp;
+        assert_eq!(before, 100 - caster.damage(), "only the melee so far");
+        // Action 16 spawns nothing until that wait has run out (`0x490550`).
+        for _ in 0..34 {
+            world.step();
+        }
+        assert!(
+            world.heroes[0].hp <= before - 50,
+            "the shot lands after the slot's cooldown and deals 50"
+        );
     }
 
     #[test]
@@ -16557,6 +16644,13 @@ mod tests {
         world.creatures[index].spell_cooldown = 0;
         assert_eq!(world.creatures[index].level(), 2);
         world.step();
+        assert_eq!(
+            world.creatures[index].hp, 1,
+            "the heal is still in flight"
+        );
+        for _ in 0..34 {
+            world.step();
+        }
         let caster = world
             .creatures
             .iter()
@@ -16608,6 +16702,13 @@ mod tests {
         world.creatures[goblin_index].hp = 1;
         world.heroes.push(test_hero(600, (8, 5), 100));
         world.step();
+        assert_eq!(
+            world.creatures[goblin_index].hp, 1,
+            "the heal lands with the shot, not at issue"
+        );
+        for _ in 0..34 {
+            world.step();
+        }
         let healed = world
             .creatures
             .iter()
@@ -16636,6 +16737,17 @@ mod tests {
             100 - melee,
             "the weak guard only takes the caster's melee"
         );
+        assert_eq!(world.heroes[1].hp, 300, "the shot is still in flight");
+        assert!(
+            matches!(
+                world.creatures[0].casting,
+                Some(Cast { target: CastTarget::Hero(602), .. })
+            ),
+            "the strongest guard is the one aimed at"
+        );
+        for _ in 0..34 {
+            world.step();
+        }
         assert_eq!(
             world.heroes[1].hp, 250,
             "the strongest guard takes the Fireball"
@@ -17656,7 +17768,11 @@ mod tests {
                 }
                 while world.cast(Spell::Tremor).is_ok() {}
                 while world.cast(Spell::CreateGold).is_ok() {}
-                for _ in 0..20 {
+                // A caster now releases its shot on its slot's clock - up to
+                // 34 ticks from issue - so a blank 20-tick pass re-targets the
+                // army after the shot has already left. Ten ticks is the
+                // cadence a player who keeps clicking actually keeps to.
+                for _ in 0..10 {
                     world.step();
                 }
             }

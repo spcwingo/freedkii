@@ -2141,19 +2141,38 @@ Haste), Skeleton Army and the generically named rows (Gas Cloud, Slow, Drain,
 creature's spell timer.
 
 The executable's cast handler has no target preference of its own: creature
-action ids 16 and 31 both run `0x490550`, which fires at `creature+0x39c`, the
-thing id stamped by whoever started the action, and rejects an unknown thing id
-or a thing whose `+0x12` dword is 9 (`docs/reversing-dkii-exe.md`). Because that
-caller is the unrecovered job layer, target choice stays port policy: a healer
-mends the most wounded creature of its own Keeper within its cast reach (itself
-when nobody is hurt), and a damage or freeze spell is aimed at the strongest
-hero in reach, by maximum hit points, instead of at the nearest one.
+action ids 16 and 31 both run `0x490550`, which fires at `creature+0x39c`. That
+target is now traced to the caster's own spell routine (`0x508e07`, in
+`docs/reversing-dkii-exe.md`), which starts action 16 with the thing id the
+spell system's picker returned (`[edx+0x334]`) and the slot index, or with the
+caster's own id when the spell record's flag bit `0x80` marks it self-targeted.
+What the picker weighs is still untraced, so target choice stays port policy: a
+healer mends the most wounded creature of its own Keeper within its cast reach
+(itself when nobody is hurt), and a damage or freeze spell is aimed at the
+strongest hero in reach, by maximum hit points, instead of at the nearest one.
 
-The handler's wait runs from when the action was issued (`creature+0x3a4`,
-stamped by `0x48e430`), and bit `0x80` of `creature+0x3e5` skips it altogether.
-The port has no action layer, so its per-slot cooldown starts at the shot
-instead, and the bypass has no state to attach to and is left out rather than
-given a stand-in meaning.
+A cast is not instant. `0x490550` spawns nothing before
+`now > creature+0x3a4 + row[+2]`, where the action starter `0x48e430` stamped
+`+0x3a4` when the action was issued and `row[+2]` is the slot's 12.12 cooldown;
+a waiting caster keeps its action (the handler returns 1) and a spawned shot
+ends it (returns 0), so one action is one shot. The port models that wind-up:
+choosing a slot sets `spell_cooldown` to `slot.cooldown_ticks()` and records the
+slot and its target in `Creature::casting`, and the shot - or a heal's impact -
+lands on the tick that countdown reaches zero. A target that has died in the
+meantime ends the cast with no shot, as the handler's existence check does. The
+engine's test is strict (`ja`), so its shot leaves one tick after the port's
+countdown reaches zero. Bit `0x80` of `creature+0x3e5` skips the wait
+altogether; the initialiser never sets it as a constant (the whole dword is
+copied from the definition), the port has no state for it, and it is left out
+rather than given a stand-in meaning. The save carries the countdown but not
+the cast in flight, so a save taken during a wind-up costs the caster that one
+shot.
+
+The wind-up changed how the campaign gate is measured. A caster with the
+Warlock's 34-tick slot needs its orders renewed sooner than once per 20 ticks,
+so `every_campaign_level_is_winnable` now plays in 10-tick passes; with the
+older blind pass the last defenders were re-targeted after their shot had
+already left and level 14 fell.
 
 The executable levels creatures only through work and training (`0x4501b0`
 has no combat caller), so the port's `COMBAT_XP` award of one level for a

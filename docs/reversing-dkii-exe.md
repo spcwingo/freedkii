@@ -1934,23 +1934,36 @@ single dispatcher:
   `entry = 0x6cf088 + id * 0x1d`;
 - the entry is 29 bytes: `+0x00` the per-tick handler, `+0x04` an offset added to
   the creature before the handler runs (so the handler's `this` is
-  `creature + entry[+0x04]`), `+0x10` the action id (a copy of the index),
-  `+0x14` a byte thing/animation type, `+0x15` an int (3 for most entries),
-  `+0x19` a `u16` sound id, `+0x1b` a `u8` timed-action duration (0 = untimed)
-  and `+0x1c` a `u8` interruptible/clear flag;
+  `creature + entry[+0x04]`, and the initialiser leaves it 0 on every entry),
+  `+0x08` and `+0x0c` two dwords nothing reads (`+0x08` is always 0, `+0x0c` is
+  `-1` exactly on the ids with no handler), `+0x10` the action id (a copy of the
+  index), `+0x14` a byte thing/animation type, `+0x15` an int (3 on 18 entries
+  and 0 on the other 23), `+0x19` a `u16` sound id, `+0x1b` a `u8` timed-action
+  duration (0 = untimed) and `+0x1c` a `u8` flag the initialiser sets to 1 on
+  all 41 entries;
 - the entries that hand out experience are the work actions **1, 2, 4, 5, 7, 8,
   10, 11 and 12** - the handlers listed above. Id 3 is a stub (`0x6172d0`), and
   ids 6 (`0x48f4e0`) and 9 (`0x490890`) grant nothing, so "work" alone does not
   imply experience: the terrain-definition flag decides, per terrain kind.
 
-The initialiser at `0x48ce30` writes every entry field by field, so the table is
-fully known. Handlers exist for ids **1..18**, **30, 31, 32, 36, 37, 38 and
-40**; ids 0, 19..29, 33..35 and 39 have none. A missing handler does not make an
-entry blank: the other fields are still written, and id 20 carries duration 8
-(`0x48d455`) and id 25 duration 4 (`0x48d557`). The nine XP actions are exactly
-the ids listed above. Their `+0x1b` duration byte is **0**, while actions that do
-not pay carry real durations, so 0 means "untimed", not "instant". That is what
-sets the rate below.
+The initialiser at `0x48ce30` writes every entry field by field - all 41 entries
+(ids 0..40) get all ten fields - so the table is fully known. Handlers exist for
+ids **1..18**, **30, 31, 32, 36, 37, 38 and 40**; ids 0, 19..29, 33..35 and 39
+have none. A missing handler does not make an entry blank: the other fields are
+still written, and id 20 carries duration 8 (`0x48d455`), id 25 duration 4
+(`0x48d557`) and ids 33 and 34 duration 8. The nine XP actions are exactly the
+ids listed above. Their `+0x1b` duration byte is **0**, and no entry that has a
+handler carries a nonzero one (the values are 8, 8, 8, 4 and 1, all on
+handler-less ids), so 0 means "untimed", not "instant".
+
+The dispatcher reads that byte as a timeout from the same `+0x3a4` stamp the
+cast action waits on: at `0x48e811` it takes `now`, subtracts
+`creature+0x3a4`, and clears the action block once the difference is greater
+than `entry[+0x1b]` (`0x48e826`). It then calls `entry[+0x00]` with
+`ecx = creature + entry[+0x04]` (`0x48e83c`) and keeps the action when the
+handler returns nonzero. The untimed path switches on `entry[+0x15] == 3`
+(`0x48e858`) and `entry[+0x14] == 0` (`0x48e895`), which is what those two
+fields are for.
 
 Each of the nine follows the same two-step shape, and the second step is what
 sets the rate. It calls `FUN_0044c860()` first - the `+0x17b` bit 0 / bit 1 test
@@ -2746,11 +2759,58 @@ The dispatcher reads the handler's return in the opposite way one might guess: a
 so a waiting caster keeps its action; a shot that spawns returns 0, ending it.
 
 `+0x39c` comes from the action starter's own argument: in `0x48e430` the argument
-at `[esp+0x3c]` is stored to `+0x39c` beside the action id at `+0x3a8`. The cast
-therefore fires at whatever thing the caller chose for the action. Who chooses it
-in the job/message layer (`0x59f200` copies a message field into `+0x3a8`, but
-the layer's own target search is not traced) is still unrecovered; the handler
-itself has no target preference.
+at `[esp+0x3c]` is stored to `+0x39c` beside the action id at `+0x3a8`. Who
+chooses it is recovered below.
+
+## Who starts creature action 16, and what it aims at
+
+The caster's own spell routine starts the action at `0x508e21`, once its picker
+has produced a thing id:
+
+```text
+508e07  cmp  WORD PTR [ebp-0x14],0      ; the picker's answer
+508e0c  je   0x508e2d                   ; no target: aimless shot, no action 16
+508e11  push 0                          ; arg4
+508e15  mov  eax,[ebp-0x14]
+508e18  and  eax,0xffff                 ; thing id
+508e1f  push eax                        ; arg3 = the shot's target
+508e20  push ebx                        ; arg2 = slot index
+508e21  push 0x10                       ; arg1 = action 16
+508e23  call 0x48e430
+```
+
+`0x48e430` is `ret 0x10` and stores its four arguments as the action state: the
+id to `+0x3a8` (`0x48e633`), the slot to `+0x398` (`0x48e65c`), the thing id to
+`+0x39c` (`0x48e656`), the fourth to `+0x3a0` (`0x48e662`), and `now` to
+`+0x3a4` (`0x48e64c`). So the thing the cast handler later fires at is exactly
+the caller's third argument.
+
+That argument is the spell picker's answer, not a choice of the cast handler:
+`0x508c8d` calls `[edx+0x334]` on the object at `[ebp-0x10]` (the spell system
+the routine was handed), passing the creature, two out-vectors and bit 2 of the
+spell record's `+0x27`, and stores the returned 16-bit id at `[ebp-0x14]`
+(`0x508c96`). The same object's `[edx+0xe8]` (`0x508c4e`) maps the slot's spell
+id to the spell record; the `+0x27` dword it tests is the `CreatureSpells.kwd`
+record's `+0xD4` value, the same one the slot choice tests:
+
+- bit `0x04` becomes the picker's fourth argument (`0x508c78`-`0x508c84`);
+- bit `0x20` diverts to a separate path (`0x508ce7`) that builds a vector and
+  calls `0x4bc240` with type 5, and never reaches action 16;
+- bit `0x40` applies the effect at once instead: `0x508dda` passes
+  `[record+0x1f]` and `[record+0x23]` to `0x485010`, and when
+  `[record+0x1f] > 100` stores it in `creature+0x4d0` (`0x508df5`);
+- bit `0x80` overwrites the picker's answer with the caster's own id
+  (`0x508c9f`-`0x508ca3`: `+0x39c` becomes `creature+0x4`), which is how the
+  invisibility spells target their caster.
+
+Only the Imp's two shipped rows carry `0x20` and `0x40` (`Imp Teleport` `0x122`,
+`Imp Haste` `0x142`), and the two `0x84` rows (`Thief Invisible`, `Rogue
+Invisible`) carry `0x80`; every other row, including `Warlock Heal Creature`
+(`0x104`), is a plain action-16 cast, so a heal is a shot like a Fireball and
+its effect arrives with the shot's impact. With no target the routine jumps to
+`0x508e2d`, which builds a direction vector from the caster and spawns no
+action 16. What the picker itself weighs - range, line of sight, friend or foe -
+is still untraced.
 
 ## Recovered: what fills the three creature-spell rows
 
