@@ -5756,6 +5756,33 @@ impl Game {
         control(canvas, restart_rect(), "RESTART", false);
     }
 
+    /// The Dig tool's details line. Hovering a diggable tile names the wall
+    /// and its remaining shipped health, so a tunnel's progress is visible
+    /// while the imps work it; other tiles keep the plain instruction.
+    fn dig_detail(&self) -> String {
+        const HINT: &str = "Click rock, gold or gems to send imps.";
+        let Some((x, y)) = self.hover else {
+            return HINT.to_string();
+        };
+        let Some(tile) = self.world.grid.get(x, y) else {
+            return HINT.to_string();
+        };
+        if !matches!(tile, Tile::Rock | Tile::Gold | Tile::Gems) {
+            return HINT.to_string();
+        }
+        let label = match tile {
+            Tile::Gold => "GOLD",
+            Tile::Gems => "GEMS",
+            _ => "ROCK",
+        };
+        let hp = self.world.grid.wall(x, y).unwrap_or(0);
+        let max = freedkii_core::wall_max_for_code(self.world.grid.terrain_code(x, y));
+        if max == 0 {
+            return format!("{label} WALL  CLICK TO DIG");
+        }
+        format!("{label} {hp}/{max} WALL  CLICK TO DIG")
+    }
+
     fn draw_details(&self, canvas: &mut Canvas) {
         if let Some(carried) = &self.carried {
             match carried {
@@ -5950,10 +5977,7 @@ impl Game {
                     )
                 }
             }
-            Mode::Dig => (
-                "THE HAND OF EVIL".to_string(),
-                "Click rock, gold or gems to send imps.".to_string(),
-            ),
+            Mode::Dig => ("THE HAND OF EVIL".to_string(), self.dig_detail()),
             Mode::Sell => (
                 "SELL A TILE".to_string(),
                 "Half the build cost is returned.".to_string(),
@@ -7521,6 +7545,31 @@ mod tests {
             VOID,
             "the realm covers the top row"
         );
+    }
+
+    #[test]
+    fn the_dig_tool_shows_the_hovered_walls_health() {
+        let mut game = game();
+        game.mode = Mode::Dig;
+        let rock = game
+            .world
+            .grid
+            .find_nearest(game.world.heart_at, Tile::Rock)
+            .expect("rock beside the heart");
+        let max = freedkii_core::wall_max_for_code(game.world.grid.terrain_code(rock.0, rock.1));
+        game.hover = Some(rock);
+        assert_eq!(
+            game.dig_detail(),
+            format!("ROCK {max}/{max} WALL  CLICK TO DIG")
+        );
+        game.world.grid.weaken_wall(rock.0, rock.1, 60);
+        assert_eq!(
+            game.dig_detail(),
+            format!("ROCK {}/{max} WALL  CLICK TO DIG", max - 60),
+            "the line follows the wall down"
+        );
+        game.hover = None;
+        assert!(game.dig_detail().contains("Click rock"), "the hint stands in");
     }
 
     #[test]
