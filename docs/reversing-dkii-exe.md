@@ -2874,11 +2874,34 @@ Eligibility, as the scan applies it:
   0x155` of the 2048-unit circle, about sixty degrees either side
   (`0x50a4bd`..`0x50a4ef`).
 - `FUN_00449e70(from, &pos, 0, 1)` walks the cells between the two 16.16 points
-  with a DDA and asks `FUN_00449d20` about each. That query tests a map-cell
-  flag byte (bit `0x8`) and walks a thing chain (`+0xc` link, `+0x12 == 4`,
-  `[thing+0x8b] & 0x40`); the flags are not yet tied to a shipped value, so the
-  port's `line_is_clear` treats undug rock and closed doors as blocking and
-  says so in `PORTING.md`.
+  with a DDA and asks `FUN_00449d20` about each. That query reads a second,
+  byte-per-cell map the level keeps beside its 16-byte cell table, at
+  `[level+0x18] + 4` (width `+4`, height `+8`, one byte per cell at `+0xc`).
+  Bit `0x8` of the low nibble is the cell's "blocks the walk" flag and is
+  tested first (`test byte[cell],0x8`, `0x449d43`), before any thing is looked
+  at. The high nibble is a different field, nonzero on every cell that can
+  hold a creature: `0x4c7b60` returns `(byte & 0xf0) != 0`, and `0x44b430` (the
+  "creature at (x, y)" lookup) and the area scan `0x4490c0` both answer
+  "nothing here" without reading the thing chain when it is zero. Neither
+  field is a `.kld` column - the shipped maps write only 1..7 into the tile
+  flag byte, so bit `0x8` is never set in the file - which makes the map
+  runtime state. Past the cell flag the query asks the level's `[+0x1d8](x, y)`
+  for a 16-bit thing handle, follows the `+0xc` link through the table at
+  `0x6d95c8`, and stops the line on a class-4 thing (`[thing+0x12]`) whose
+  class record byte `[thing+0xf6]+0x8b` has bit `0x40`. That byte is a
+  per-class trait byte (`0x20` and `0x80` are tested at other sites); `0x40`
+  is pinned to the behaviour, not to a name: `0x44b4f0` replaces its per-shape
+  footprint test with a plain `<= 0x1800` (1.5-tile) radius when the bit is
+  set, and `0x4ac370` refuses to treat such a creature as an ordinary critter.
+  Nothing the port loads carries the bit, so its `line_is_clear` treats undug
+  rock and closed doors as blocking and says so in `PORTING.md`.
+
+`FUN_00509080` normalises with four bits of length past the tile grid. It
+squares the direction, shifts the square left by four (`0x50915e`), roots it
+and shifts the root back right by four (`0x50916f`) before dividing the shifted
+components, so one tile comes out as `0x1000`. Flooring the length to whole
+tiles instead makes short diagonals read straighter than they are: `(5, 4)`
+scores 683 that way and 898 as the engine does.
 
 So the engine's target choice is "the most straight-ahead eligible thing inside
 the 45 setting's cone, within seven to nine and a half tiles, on the right side

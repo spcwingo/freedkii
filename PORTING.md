@@ -2176,11 +2176,31 @@ bearing gate before the scoring: the direction to a candidate is folded into
 the facing and must lie within `facing - 0x155 .. facing + 0x155` of the
 2048-unit circle, about sixty degrees either side, which the port compares as
 `|cross|^2 < 3 * dot^2` with `dot > 0`. `0x449e70(from, to, 0, 1)` walks the
-cells between caster and target and asks `0x449d20` about each. That per-cell
-query tests a map-cell flag byte (bit `0x8`) and walks a thing chain
-(`+0xc` link, `+0x12 == 4`, `[thing+0x8b] & 0x40`); none of those is pinned to a
-shipped flag, so the port maps "blocked" to undug rock and closed doors and
-says so at `line_is_clear`. Distance uses the engine's own gates:
+cells between caster and target and asks `0x449d20` about each.
+
+That per-cell query reads a second, byte-per-cell map the level keeps beside
+its 16-byte cell table, at `[level+0x18] + 4` (width `+4`, height `+8`, the
+bytes `+0xc`). Two fields of the byte are now pinned. Bit `0x8` of the low
+nibble is the cell's "blocks the walk" flag: `0x449d20` refuses the cell on it
+(`test byte[cell],0x8`, `0x449d43`) before it looks at any thing. The high
+nibble is a separate field, and it is nonzero on every cell that can hold a
+creature - `0x4c7b60` returns `(byte & 0xf0) != 0`, and both `0x44b430` (the
+"creature at (x, y)" lookup) and the area scan `0x4490c0` answer "nothing
+here" without touching the thing chain when it is zero. Neither field comes
+from the `.kld`: the shipped maps write only 1..7 into the tile's flag byte, so
+bit `0x8` is never set in the file and this map is runtime state.
+
+Past the cell flag the query walks the thing chain on the cell (`0x44b430`
+asks the level's `[+0x1d8](x, y)` for a 16-bit handle, then follows the `+0xc`
+link through the table at `0x6d95c8`) and stops the line on a class-4 thing
+(`[thing+0x12]`) whose class record byte `[thing+0xf6]+0x8b` carries `0x40`.
+That byte is a per-class trait byte, with `0x20` and `0x80` tested elsewhere,
+and `0x40` is pinned to the behaviour rather than to a name: `0x44b4f0` drops
+its per-shape footprint test for a plain `<= 0x1800` (1.5-tile) radius when the
+bit is set, and `0x4ac370` refuses to treat such a creature as an ordinary
+critter. Nothing the port loads carries the bit, so `line_is_clear` models the
+part it can defend - undug rock and closed doors block the line - and leaves a
+blocking creature out. Distance uses the engine's own gates:
 `squared_distance < 0x5b000 / 4096` (91 tile-squared, just under 9.55 tiles) for
 the hostile scan and `< 0x31000 / 4096` (49, exactly 7 tiles) for the
 beneficial one, with the engine's `jae` refusal spelled as `<`. The old

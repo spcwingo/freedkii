@@ -1992,11 +1992,32 @@ fn ahead_of_facing(from: (i32, i32), facing: (i32, i32), at: (i32, i32)) -> bool
 /// `0x449e70(from, to, 0, 1)`: the engine walks the cells between the two
 /// 16.16 points and asks `0x449d20` about each.
 ///
-/// That query tests a map-cell flag byte (bit `0x8`) and walks a thing chain
-/// (`+0xc` link, `+0x12 == 4`, `[thing+0x8b] & 0x40`); none of those is pinned
-/// to a shipped flag yet, so the port uses the reading it can defend: the line
-/// may not pass undug rock or a closed door. The caster's and the target's own
-/// cells are not tested, since both stand on them.
+/// That query reads a second, byte-per-cell map the level keeps beside its
+/// 16-byte cell table, at `[level+0x18] + 4`: width at `+4`, height at `+8`,
+/// one byte per cell at `+0xc`. Two fields of that byte are pinned. Bit `0x8`
+/// of the low nibble is the cell's "blocks the walk" flag - `0x449d20` refuses
+/// the cell on it (`test byte[cell],0x8` at `0x449d43`) before it looks at any
+/// thing. The high nibble is a different field, and it is nonzero on every
+/// cell that can hold a creature: `0x4c7b60` returns `(byte & 0xf0) != 0`, and
+/// both `0x44b430` (the "creature at (x, y)" lookup) and the area scan
+/// `0x4490c0` answer "nothing here" without reading the thing chain when it is
+/// zero. Neither field is the `.kld` tile's own flag byte: the shipped maps
+/// write only 1..7 there, so bit `0x8` is never set in the file and the byte
+/// is runtime state built from the map, not a file column.
+///
+/// Past the cell flag the query walks the thing chain on the cell (`0x44b430`
+/// asks the level's `[+0x1d8](x, y)` for a 16-bit handle, then follows the
+/// `+0xc` link through the table at `0x6d95c8`) and stops the line on a
+/// class-4 thing (`[thing+0x12]`) whose class record byte `[thing+0xf6]+0x8b`
+/// carries `0x40`. That byte is a per-class trait byte - `0x20` and `0x80` are
+/// tested elsewhere - and `0x40` is pinned to the behaviour rather than to a
+/// name: `0x44b4f0` replaces its per-shape footprint test with a plain
+/// `<= 0x1800` (1.5-tile) radius when the bit is set, and `0x4ac370` refuses
+/// to treat such a creature as an ordinary critter. Nothing the port reads
+/// carries that bit, so `line_is_clear` models the part it can defend - the
+/// line may not pass undug rock or a closed door - and leaves blocking
+/// creatures out. The caster's and the target's own cells are not tested,
+/// since both stand on them.
 fn line_is_clear(grid: &Grid, from: (i32, i32), to: (i32, i32)) -> bool {
     let (mut x, mut y) = from;
     let dx = (to.0 - from.0).abs();
@@ -2042,10 +2063,35 @@ fn facing_score(from: (i32, i32), facing: (i32, i32), to: (i32, i32)) -> i32 {
 }
 
 /// One direction in the engine's 12.12 fixed point, or `None` for zero length.
+///
+/// `0x509080` normalises in 16.16 and keeps four bits of the length beyond the
+/// tile grid: it squares the direction, shifts the square left by four
+/// (`0x50915e`), takes the root and shifts the root back right by four
+/// (`0x50916f`), then divides the shifted components by it, so one tile
+/// normalises to `0x1000`. The port writes the same thing in tile units -
+/// `isqrt((x*x + y*y) << 16)` and `(x << 20) / length` - because flooring the
+/// length to whole tiles made short diagonals read straighter than they are:
+/// `(5, 4)` scored 683 and slipped inside a cone the engine keeps it out of,
+/// while the engine's length gives 898. The engine's root `0x650060` is a
+/// bit-scan and table estimate that rounds (`(3, 2)` has length 923, not 922),
+/// so the port rounds the root too.
 fn unit_12(vector: (i32, i32)) -> Option<(i64, i64)> {
     let (x, y) = (i64::from(vector.0), i64::from(vector.1));
-    let length = integer_sqrt((x * x + y * y) as u64) as i64;
-    (length > 0).then(|| (x * 4096 / length, y * 4096 / length))
+    let length = rounded_sqrt(((x * x + y * y) as u64) << 16) as i64;
+    (length > 0).then(|| ((x << 20) / length, (y << 20) / length))
+}
+
+/// `0x650060` to the nearest integer; its table estimate rounds up when the
+/// next root is closer than the floor.
+fn rounded_sqrt(value: u64) -> u64 {
+    let root = integer_sqrt(value);
+    let above = (root + 1) * (root + 1) - value;
+    let below = value - root * root;
+    if above < below {
+        root + 1
+    } else {
+        root
+    }
 }
 
 fn integer_sqrt(value: u64) -> u64 {
@@ -16924,6 +16970,15 @@ mod tests {
         assert_eq!(facing_score((5, 5), (1, 0), (13, 5)), 0);
         assert_eq!(facing_score((5, 5), (1, 0), (5, 13)), 0x1000);
         assert_eq!(facing_score((5, 5), (1, 0), (3, 5)), 0x2000);
+        // The engine's length keeps four bits past the tile grid, so a diagonal
+        // normalises to the rounded unit vector and scores what it should:
+        // (5, 4) is (3198, 2559) and scores 898, where a whole-tile length
+        // gives 683, and (3, 2) is (3408, 2272) and scores 688.
+        assert_eq!(unit_12((1, 0)), Some((4096, 0)));
+        assert_eq!(unit_12((5, 4)), Some((3198, 2559)));
+        assert_eq!(unit_12((3, 2)), Some((3408, 2272)));
+        assert_eq!(facing_score((0, 0), (1, 0), (5, 4)), 898);
+        assert_eq!(facing_score((0, 0), (1, 0), (3, 2)), 688);
         assert_eq!(
             pick_along_facing(SPELL_TARGET_CONE, (5, 5), (1, 0), [(1, (13, 5)), (2, (5, 13))]),
             Some(1),
@@ -16941,10 +16996,7 @@ mod tests {
         // The caster faces the hero it engages (due east), and the hurt ally
         // sits at (5, 4) from it: inside the engine's 60-degree bearing gate and
         // the 7-tile gate (41 tile-squared), but outside the shipped 45-degree
-        // cone's seed of 256, since the picker scores its 12.12 direction about
-        // 683. A narrower offset cannot be used: `unit_12` truncates the length
-        // to an integer, so short diagonals read as if they were more nearly
-        // straight ahead than they are.
+        // cone's seed of 256, since the picker scores its 12.12 direction 898.
         let build = |cone: i32| {
             let mut world = world_with_specials(&[]);
             world.creatures.clear();
