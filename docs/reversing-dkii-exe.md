@@ -3077,7 +3077,12 @@ Eligibility, as the scan applies it:
   creature's cell when `0x449b50` answers yes and hides that cell from a
   player who does not own it; `0x4` is toggled from `[creature+0x110]`
   (`0x49d590`, `0x49d660`) and hides the cell from its own owner while
-  `0x6d7a70` is set. The port has no per-cell lighting and no viewed-creature
+  `0x6d7a70` is set. Combining the writers, a cell can read exactly `4` in
+  shipped data only from the creature hook: the tile writer emits `0`, `8`,
+  `1` or `3` and the constructor fills `8`, so `4` means the byte started at
+  `0` (unowned, unblocked, no liquid, `0x2` clear) and the hook ors `0x4`
+  while `[creature+0x110]` is set. That is the value the beam walker singles
+  out; what `[creature+0x110]` represents is still open. The port has no per-cell lighting and no viewed-creature
   state, so it keeps modelling the nibble as `0x8` plus the liquid codes.
 
   Past the cell flag the query asks the level's `[+0x1d8](x, y)`
