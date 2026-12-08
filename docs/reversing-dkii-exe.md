@@ -1781,11 +1781,15 @@ in at most sixteen steps, testing each tile and the thing standing on it, and
 calls the same `FUN_004a33f0`, so a beam applies `Data1` once per victim. The
 step count is `min((length >> 14) + 1, 16)` from the delta the prologue stores
 through `this+0x10f`/`+0x113`/`+0x117`, and a zero delta returns 0 at once.
-Each step asks the level's `[+0x200]` for the thing at the point and, while
-`this+0x12` is zero, compares two cell bytes with `4`: the byte under
-`this+0x1a` (`0x4a8e69`) and the byte on the step's own tile (`0x4a8e8e`).
-With `T` the first, `C` the second and `R` the `[+0x200]` answer, the flag is
-`T == 4 ? R : (R == 0 ? 0 : (C != 4))`. Flag 0 stops the beam - `[esp+0x14]`
+Each step first asks the level's `[+0x200]` whether its point is inside the map
+(`0x4fda70` compares the `>>12` tile coordinates with the width at `+0x9e6`
+and the height at `+0x9ea`), then, while the shot's `+0x12` is zero, compares
+two cell bytes with `4`: the byte at the aim point (`POINT *` in the caller's
+`[esp+0x20]`, `0x4a8e69`) and the byte on the step's own tile (`0x4a8e8e`).
+Both reads index the map object at `[level+0x9f2]` directly - width at `+8`,
+base at `+0x10` - so neither is bounds-checked. With `T` the first, `C` the
+second and `B` the inside-map answer, the flag is
+`T == 4 ? B : (B == 0 ? 0 : (C != 4))`. Flag 0 stops the beam - `[esp+0x14]`
 is set at `0x4a8f0c`, the shot's `[+0x84]` and `[+0x60]` run, and `0x4aa140`
 handles the impact. Flag 1 instead reads the tile's `+0x17b` bit 0 and then
 the `0x44b4f0` / class `+0x8b` `0x40` test, so a beam also ends on diggable
@@ -2275,24 +2279,39 @@ The same dword pins the two liquid bits the cell writer uses: bit 7 (`0x80`)
 is set on Water alone and bit 8 (`0x100`) on Lava alone, which is why
 `0x448a40` turns them into the cell codes `1` and `3`.
 
-Two more bits of the row carry terrain policy. Bit 1 (`0x2`) is set on seven
-rows only - Impenetrable Rock (1, `0x11050043`), Water (4, `0x11101082`),
-Lava (5, `0x11081102`), Gems (7, `0x1100000b`), Fog Of War (27, `0x0000000b`),
-Edge of Map (30, `0x01050043`) and Claim Scan (38, `0x1000000b`) - and every
-test of it treats the tile as ground the engine must not stand on, path over
-or grow across: the dig predicate `0x44c860` requires bit 1 clear, `0x48ef55`
-replaces the computed route with `[0x6dd61c]` when it is set, `0x500b65` skips
-its accumulator, `0x46ee96` and `0x4ef5b9` set a flag, and the area scans at
-`0x4f699c`/`0x4f6a12`/`0x4f6a7b` stop growing their box. Bit 4 (`0x10`) is set
-on every room row (10-26) and on the six hero-gate rows (28, 29, 33, 34, 36,
-37), and on nothing else; it is the claimable floor. Each of the four tests
-that reads it - `0x4375ce`, `0x44b7f3`, `0x50d2e4` and `0x512955` - sits after
-the `[vtable+0x70]` terrain-definition lookup and gates a call to `0x5001c0`,
-which scans the level's list at `[level+0x15bc]` for an entry whose `+0x44e`
-byte equals the tile's terrain code and returns its `+0x44d` byte (the room
-that owns that floor). The "AP Claim Part Of" handler `0x4a7350` likewise
-requires bit 4 before it claims. Bit 6 (`0x40`) has a single test (`0x44b8dc`)
-and bit 7 has seventeen; neither is the cell writer's concern.
+Bit 1 (`0x2`) is set on seven rows only - 1 Impenetrable Rock (`0x11050043`),
+4 Water (`0x11101082`), 5 Lava (`0x11081102`), 7 Gems (`0x1100000b`), 27 Fog
+Of War (`0x0000000b`), 30 Edge of Map (`0x01050043`) and 38 Claim Scan
+(`0x1000000b`) - and all nine tests of it treat the tile as ground the engine
+must not stand on, path over or grow across: `0x44c860`'s dig predicate
+requires bit 1 clear, `0x48ef55` replaces the computed route with
+`[0x6dd61c]`, `0x500b65` skips its accumulator, `0x46ee96` and `0x4ef5b9` set
+a flag, and `0x4f699c`/`0x4f6a12`/`0x4f6a7b` stop growing their box. Bit 4
+(`0x10`) is set on the 17 room rows (10-26) and on rows 28, 29, 33, 34, 36
+and 37, and on nothing else; it is read at `0x4375ce`, `0x44b7f3`,
+`0x50d2e4` and `0x512955`. The last three follow the `[vtable+0x70]`
+terrain-definition lookup and gate a call to `0x5001c0`, which scans the
+level's list at `[level+0x15bc]` for an entry whose `+0x44e` byte equals the
+tile's terrain code and returns its `+0x44d` byte; the first sits in a
+different function and makes no such call. Bit 4 is therefore the room-floor
+marker, not a claim permission: the claim path reads bit 2 instead
+(`0x4a7408`).
+
+The remaining bits of the same dword are markers the row sets and the
+`test ... [+0x17b]` sites share. Bit 2 (`0x4`) covers 27 rows - the 17 room
+rows, 8, 9, 28, 29 and 32-37 - with five tests, one of which (`0x4a7408`)
+counts the cells of one terrain code inside a rectangle. Bit 3 (`0x8`) covers
+six rows (2, 6, 7, 9, 27, 38) with 31 tests; bit 5 (`0x20`) covers 22 rows
+(the room rows plus 8, 9, 32, 34, 36) with two tests (`0x40a276`, `0x4375ce`);
+bit 6 (`0x40`) covers rows 1, 9 and 30 with one test (`0x44b8dc`). The upper
+half is sparse: bit 16 (`0x10000`) on rows 1, 9, 30 with eleven tests, bit 17
+(`0x20000`) on row 9 with one (`0x43ab63`), bit 18 (`0x40000`) on rows 1, 2,
+6, 30, bit 19 (`0x80000`) on row 5, bit 20 (`0x100000`) on row 4 with no test,
+bit 23 (`0x800000`) on rows 2, 6, 33, bit 24 (`0x1000000`) on rows 1, 4, 5, 6,
+7, 30 with nine tests, bit 28 (`0x10000000`) on 27 rows with three, and bit 29
+(`0x20000000`) on 16 rows (10-14, 17-19, 21-26, 28, 29) with thirty. Bits 10,
+11, 12, 13 and 15 appear on two to five rows each and are not traced either.
+Only bits 0, 1, 4, 7 and 8 are pinned to a behaviour; the rest stay open.
 
 The training payout is a creature AI state, not a room object: `0x475f90` reads
 the creature at `this+8`, checks the cap in `0x6dd984`, scales definition `+0x6b9`
@@ -2978,7 +2997,7 @@ Eligibility, as the scan applies it:
   globals at `0x6d8490`/`0x6d84a0`, and the code around
   `0x4c9765`..`0x4c9c8e` calls that pair and passes the byte on to a helper at
   `[0x6935c0]`. The `0x4c780f` load reported earlier as a callerless getter is
-  the body of `0x4c77f0`, just past its virtual `+0x1fc` cell test, not a
+  the body of `0x4c77f0`, just past its virtual `+0x1fc` in-map test, not a
   function of its own. So `0x1`..`0x4` of the low nibble never
   change the walk; only `0x8` does. The high nibble is the
   occupant's owner number: `FUN_004a75f0` reads `[[thing+0x2a]+0x1000]` into a
@@ -3031,7 +3050,12 @@ Eligibility, as the scan applies it:
   position and `+0x1ff` value in `0x6d7af0`/`0x6d7af4`/`0x6d7af8`
   (`0x4c7c52`..`0x4c7c69`), and calls the map services from `0x4c7e5b`,
   `0x4c7e77`, `0x4c8af4`, `0x4c9028`, `0x4c93e3`, `0x4c968f`,
-  `0x4c9765`..`0x4c9c8e` and `0x4ca030`.
+  `0x4c9765`..`0x4c9c8e` and `0x4ca030`. `[thing+0x1ff]` is written in one
+  place only, `0x47fe59` in the map-thing constructor, as
+  `(virtual [+0x3c]() >> 1) << 4` stored as a word, beside
+  `[thing+0x205] = virtual [+0x90]() << 4`; its seven reads all sit in this
+  pass, where two things' values are added and handed to `0x4c8360` with both
+  positions. That makes it a light radius, not a health or size field.
 
   That pass decides whether light crosses a cell edge with `[0x6935c0]`,
   which is the predicate `0x4bec70(cell_a, cell_b)`. It returns 0 for a
@@ -3057,7 +3081,8 @@ Eligibility, as the scan applies it:
   state, so it keeps modelling the nibble as `0x8` plus the liquid codes.
 
   Past the cell flag the query asks the level's `[+0x1d8](x, y)`
-  for a 16-bit thing handle, follows the `+0xc` link through the table at
+  for the 16-byte cell record, reads the word at its `+0` as a thing handle,
+  follows the `+0xc` link through the table at
   `0x6d95c8`, and stops the line on a class-4 thing (`[thing+0x12]`) whose
   class record byte `[thing+0xf6]+0x8b` has bit `0x40`. That byte is a
   per-class trait byte (`0x20` and `0x80` are tested at other sites); `0x40`
@@ -3072,6 +3097,16 @@ Eligibility, as the scan applies it:
   records, which keep coordinates there (`0x4f0fa2`..`0x4f658f`). The port's
   `line_is_clear` therefore ignores creatures entirely, as the original does
   for shipped data, and blocks undug rock and closed doors.
+
+  The level object's class vtable is `0x65f31c`, installed at `0x4fd5e4` by
+  the constructor that also sizes the cell table (`+0x9e6` width, `+0x9ea`
+  height, `+0x9ee` 16-byte records) and the byte map (`+0x9f2`). Three slots
+  are the terrain queries used above: `+0x1d8` = `0x4fd9e0`, returning the
+  cell record at `+0x9ee + 16*(width*y + x)`; `+0x1fc` = `0x4fdab0`, the
+  in-map test on two integer coordinates; and `+0x200` = `0x4fda70`, the same
+  test on a `POINT`, shifting each field `>> 12`. A separate table at
+  `0x65f6cc`, installed at `0x50b229`, keeps `xor eax,eax; ret` stubs in all
+  three slots, so a stub answer reads as "outside the map".
 
 `FUN_00509080` is also what pins the facing convention. Its third argument
 points at the pair of angle words the spell routine takes from `[+0x338]`, and

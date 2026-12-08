@@ -2053,8 +2053,9 @@ fn ahead_of_facing(from: (i32, i32), facing: (i32, i32), at: (i32, i32)) -> bool
 /// `[creature+0x110]` comes and goes.
 ///
 /// Past the cell flag the query walks the thing chain on the cell (`0x44b430`
-/// asks the level's `[+0x1d8](x, y)` for a 16-bit handle, then follows the
-/// `+0xc` link through the table at `0x6d95c8`) and stops the line on a
+/// asks the level's `[+0x1d8](x, y)` for the 16-byte cell record, takes the
+/// word at its `+0` as the handle, then follows the `+0xc` link through the
+/// table at `0x6d95c8`) and stops the line on a
 /// class-4 thing (`[thing+0x12]`) whose class record byte `[thing+0xf6]+0x8b`
 /// carries `0x40`. That byte is a per-class trait byte - `0x20` and `0x80` are
 /// tested elsewhere - and `0x40` is pinned to the behaviour rather than to a
