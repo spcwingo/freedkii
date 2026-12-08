@@ -422,6 +422,12 @@ pub const PAYDAY_INTERVAL: u64 = 600 * TICKS_PER_SECOND as u64;
 pub const PORTAL_DEPARTURE_BLOCK: u32 = 10;
 /// Morale a creature starts with. Below this, unpaid wages make it unhappy.
 pub const STARTING_MORALE: u8 = 70;
+/// Morale at or below which a creature counts as angry.
+///
+/// The threshold condition 21 (`Player Creatures Angry`) compares against,
+/// and the point the kind-11 `Angry` event is raised at when losing a wage
+/// pushes a creature across it.
+pub const ANGRY_MORALE: u8 = 30;
 /// Heart hit points.
 pub const HEART_HP: i32 = 1200;
 
@@ -3535,6 +3541,8 @@ pub struct World {
     pub portal_gems: Vec<PortalGem>,
     /// `Objects.kwd` specials the map placed and the Hand has not used.
     pub specials: Vec<PlacedSpecial>,
+    /// `Objects.kwd` spell books the map placed and the Hand has not read.
+    pub spellbooks: Vec<PlacedSpellbook>,
     /// Trap and door crates, each waiting for an imp to haul it to the
     /// workshop.
     pub crates: Vec<Crate>,
@@ -3800,6 +3808,37 @@ impl PlacedSpecial {
     }
 }
 
+/// A `Spell Book` object the level author placed.
+///
+/// `Objects.kwd` record 3 is the spell book; its editor field holds the
+/// 1-based `KeeperSpells.kwd` row the book teaches (record 1 `Sight Of Evil`,
+/// 6 `Thunderbolt`, 11 `Chicken`, ...). Nine shipped maps place one, all of
+/// them skirmish maps. The original's own pickup runs through the hand; the
+/// port follows its special-object policy and teaches the spell when the
+/// Hand clicks the book, removing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedSpellbook {
+    /// Tile.
+    pub at: (i32, i32),
+    /// 1-based `KeeperSpells.kwd` row, as the object record stores it.
+    pub spell_id: u8,
+}
+
+impl PlacedSpellbook {
+    /// The Keeper spell the row names, when the port models it.
+    pub fn spell(self) -> Option<Spell> {
+        Spell::from_kwd_index(self.spell_id)
+    }
+
+    /// Display name, from the spell table or the raw row.
+    pub fn name(self) -> String {
+        match self.spell() {
+            Some(spell) => spell.name().to_string(),
+            None => format!("spell record {}", self.spell_id),
+        }
+    }
+}
+
 /// The trap or door inside a crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CrateKind {
@@ -3868,6 +3907,8 @@ pub struct Scenario {
     pub portal_gems: Vec<PortalGem>,
     /// `Objects.kwd` specials the map's `Things.kld` places.
     pub specials: Vec<PlacedSpecial>,
+    /// `Objects.kwd` spell books the map's `Things.kld` places.
+    pub spellbooks: Vec<PlacedSpellbook>,
     /// Trap and door crates lying on the floor, waiting for an imp.
     pub crates: Vec<Crate>,
 }
@@ -4032,6 +4073,7 @@ impl World {
             gold_piles: Vec::new(),
             portal_gems: Vec::new(),
             specials: Vec::new(),
+            spellbooks: Vec::new(),
             crates: Vec::new(),
             spares: Vec::new(),
             bridge_under: Vec::new(),
@@ -4218,6 +4260,13 @@ impl World {
         for special in &scenario.specials {
             if world.grid.get(special.at.0, special.at.1).is_some() {
                 world.specials.push(*special);
+            }
+        }
+        // A spell book lies where the author painted it; reading it is the
+        // click [`World::use_spellbook_at`] performs.
+        for book in &scenario.spellbooks {
+            if world.grid.get(book.at.0, book.at.1).is_some() {
+                world.spellbooks.push(*book);
             }
         }
         // A crate lies where the author painted it, on open ground only, for
@@ -5417,6 +5466,34 @@ impl World {
         Ok(message)
     }
 
+    /// Read the spell book lying on `at`.
+    ///
+    /// The book's editor field names a 1-based `KeeperSpells.kwd` row; the
+    /// port makes that spell available. A row the port does not model (record
+    /// 2 `Possession`) is still consumed and says so, matching the specials'
+    /// click policy rather than inventing an effect.
+    pub fn use_spellbook_at(&mut self, at: (i32, i32)) -> Result<String, String> {
+        let Some(index) = self.spellbooks.iter().position(|book| book.at == at) else {
+            return Err("There is no spell book on that tile.".to_string());
+        };
+        let book = self.spellbooks.remove(index);
+        let message = match book.spell() {
+            Some(spell) if self.spell_available(spell) => {
+                format!("{} is already known.", spell.name())
+            }
+            Some(spell) => {
+                self.set_spell_available(spell, true);
+                format!("You read the spell book and learn {}.", spell.name())
+            }
+            None => format!(
+                "The book teaches {}, which this port does not model.",
+                book.name()
+            ),
+        };
+        self.log(message.clone());
+        Ok(message)
+    }
+
     /// Apply one placed `Objects.kwd` special, the body of `FUN_0049aee0`
     /// mapped onto this port's machinery. `at` is the tile the object stood
     /// on, which is where `Receive Imps` lands.
@@ -5458,6 +5535,7 @@ impl World {
             }
             123 => {
                 let mut stunned = 0;
+                let mut stunned_ids = Vec::new();
                 for creature in self.creatures.iter_mut().filter(|creature| {
                     creature.is_rival(keeper) && creature.kind == CreatureKind::Imp && creature.hp > 0
                 }) {
@@ -5465,7 +5543,14 @@ impl World {
                     creature.job = Job::Idle;
                     creature.cooldown = SPECIAL_STUN_TICKS as u32;
                     creature.move_cooldown = SPECIAL_STUN_TICKS as u32;
+                    stunned_ids.push(creature.id);
                     stunned += 1;
+                }
+                // Kind 15 `Stunned` runs on the victim's own tree; the port
+                // has no drop here, so this is the non-drop stun the
+                // executable raises at `0x489792`.
+                for id in stunned_ids {
+                    self.script_raise(script::Subject::Creature(id), 15);
                 }
                 format!("{stunned} enemy imp(s) are stunned.")
             }
@@ -5489,13 +5574,19 @@ impl World {
             }
             126 => {
                 let mut saddened = 0;
+                let mut saddened_ids = Vec::new();
                 for creature in self
                     .creatures
                     .iter_mut()
                     .filter(|creature| creature.is_rival(keeper) && creature.hp > 0)
                 {
                     creature.morale = 0;
+                    saddened_ids.push(creature.id);
                     saddened += 1;
+                }
+                // Morale driven to zero is the kind-11 `Angry` event.
+                for id in saddened_ids {
+                    self.script_raise(script::Subject::Creature(id), 11);
                 }
                 format!("{saddened} enemy creature(s) are made unhappy.")
             }
@@ -6508,9 +6599,14 @@ impl World {
         }
 
         let mut leaving = Vec::new();
+        let mut angry = Vec::new();
         for creature in &mut self.creatures {
             if unpaid.contains(&creature.id) && creature.job != Job::Leaving {
-                creature.morale = creature.morale.saturating_sub(25);
+                let before = creature.morale;
+                creature.morale = before.saturating_sub(25);
+                if before > ANGRY_MORALE && creature.morale <= ANGRY_MORALE {
+                    angry.push(creature.id);
+                }
                 if creature.morale == 0 {
                     // It walks to the portal instead of vanishing here; the
                     // departure itself blocks the draw.
@@ -6524,6 +6620,11 @@ impl World {
         ));
         for name in leaving {
             self.log(format!("A {name} gives up and heads for the portal."));
+        }
+        // Kind 11 `Angry` runs on the tree of each creature the shortfall
+        // first pushed to the angry threshold.
+        for id in angry {
+            self.script_raise(script::Subject::Creature(id), 11);
         }
     }
 
@@ -6921,6 +7022,9 @@ impl World {
         let mut piles = std::mem::take(&mut self.gold_piles);
         let mut crates = std::mem::take(&mut self.crates);
         let keeper = self.keeper_id();
+        // Tiles an imp claims this tick. Kind 10 `Claimed` is raised on the
+        // claiming creature's own tree (`0x4855e9`) once the grid is whole.
+        let mut claimed = Vec::new();
 
         for creature in creatures.iter_mut() {
             if creature.kind != CreatureKind::Imp {
@@ -7012,6 +7116,7 @@ impl World {
                             grid.set(target.0, target.1, Tile::ClaimedPortal);
                             grid.set_owner(target.0, target.1, keeper);
                             self.dig_orders.remove(0);
+                            claimed.push(creature.id);
                             self.log("An imp claims a portal. Creatures may now answer your call.");
                             self.event(GameEvent::Build);
                         }
@@ -7042,16 +7147,19 @@ impl World {
                     Some(Tile::Portal) => {
                         grid.set(creature.at.0, creature.at.1, Tile::ClaimedPortal);
                         grid.set_owner(creature.at.0, creature.at.1, side);
+                        claimed.push(creature.id);
                         creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                         continue;
                     }
                     Some(Tile::Dirt) => {
                         grid.set(creature.at.0, creature.at.1, Tile::Floor);
                         grid.set_owner(creature.at.0, creature.at.1, side);
+                        claimed.push(creature.id);
                         continue;
                     }
                     Some(Tile::ManaVault) if grid.owner(creature.at.0, creature.at.1) == 0 => {
                         grid.set_owner(creature.at.0, creature.at.1, side);
+                        claimed.push(creature.id);
                         continue;
                     }
                     _ => {}
@@ -7133,6 +7241,7 @@ impl World {
             if grid.get(creature.at.0, creature.at.1) == Some(Tile::Portal) {
                 grid.set(creature.at.0, creature.at.1, Tile::ClaimedPortal);
                 grid.set_owner(creature.at.0, creature.at.1, keeper);
+                claimed.push(creature.id);
                 self.log("An imp claims a portal. Creatures may now answer your call.");
                 self.event(GameEvent::Build);
                 continue;
@@ -7140,6 +7249,7 @@ impl World {
             if grid.get(creature.at.0, creature.at.1) == Some(Tile::Dirt) {
                 grid.set(creature.at.0, creature.at.1, Tile::Floor);
                 grid.set_owner(creature.at.0, creature.at.1, keeper);
+                claimed.push(creature.id);
                 continue;
             }
             // A reservoir is claimed by the first Keeper whose imp reaches it
@@ -7148,6 +7258,7 @@ impl World {
                 && grid.owner(creature.at.0, creature.at.1) == 0
             {
                 grid.set_owner(creature.at.0, creature.at.1, keeper);
+                claimed.push(creature.id);
                 self.log("An imp claims a mana vault.");
                 self.event(GameEvent::Build);
                 continue;
@@ -7164,6 +7275,11 @@ impl World {
         self.creatures = creatures;
         self.gold_piles = piles;
         self.crates = crates;
+        // Kind 10 runs once per claiming creature, now that its tree can see
+        // the finished grid and the creature is back in the world.
+        for id in claimed {
+            self.script_raise(script::Subject::Creature(id), 10);
+        }
     }
 
     /// Creatures fight nearby heroes, then see to their own needs. Imps only
@@ -7233,6 +7349,9 @@ impl World {
         let mut rival_hits: Vec<(u32, i32)> = Vec::new();
         let mut fallen_heart: Option<String> = None;
         let mut departed: Vec<(u32, &'static str)> = Vec::new();
+        // Creatures that finished a meal this tick. Kind 54 `Hunger Sated`
+        // runs on the eater's own tree (`0x4729fc`).
+        let mut sated = Vec::new();
         // A possessed creature's group follows its leader. The shipped manual
         // (15.3.1) says a clicked creature "will attack anything that you
         // attack"; its ordinary sighting already does that, so the missing
@@ -7466,6 +7585,7 @@ impl World {
                 creature.hp = (creature.hp + creature.kind.health_per_chicken()).min(max);
                 if creature.hunger == 0 {
                     creature.job = Job::Idle;
+                    sated.push(creature.id);
                 }
                 continue;
             }
@@ -7598,18 +7718,28 @@ impl World {
         if doors.len() < standing {
             self.log("A door splinters under your creatures' blows.");
         }
+        self.grid = grid;
+        self.doors = doors;
+        self.creatures = creatures;
+        // Kind 63 `Sacked` is raised on the leaving creature's own tree in
+        // the departure test `FUN_00450d80`, before the portal effect takes
+        // it out of the level.
+        for (id, _) in &departed {
+            self.script_raise(script::Subject::Creature(*id), 63);
+        }
         if !departed.is_empty() {
-            creatures.retain(|creature| !departed.iter().any(|(id, _)| *id == creature.id));
+            self.creatures
+                .retain(|creature| !departed.iter().any(|(id, _)| *id == creature.id));
             self.portal_block = PORTAL_DEPARTURE_BLOCK;
-            for (_, name) in departed {
+            for (_, name) in &departed {
                 self.log(format!(
                     "A {name} walks into the portal and leaves your dungeon."
                 ));
             }
         }
-        self.grid = grid;
-        self.doors = doors;
-        self.creatures = creatures;
+        for id in sated {
+            self.script_raise(script::Subject::Creature(id), 54);
+        }
     }
 
     /// Computer Keepers earn, pay and recruit from their shipped records.
@@ -8319,14 +8449,25 @@ impl World {
             }
             self.rivals[index].gold = 0;
             let mut abandoned = Vec::new();
+            let mut angry = Vec::new();
             for creature in &mut self.creatures {
                 if creature.owner != id {
                     continue;
                 }
-                creature.morale = creature.morale.saturating_sub(25);
+                let before = creature.morale;
+                creature.morale = before.saturating_sub(25);
+                if before > ANGRY_MORALE && creature.morale <= ANGRY_MORALE {
+                    angry.push(creature.id);
+                }
                 if creature.morale == 0 {
                     abandoned.push((creature.id, creature.kind.name()));
                 }
+            }
+            for angry_id in angry {
+                self.script_raise(script::Subject::Creature(angry_id), 11);
+            }
+            for (abandoned_id, _) in &abandoned {
+                self.script_raise(script::Subject::Creature(*abandoned_id), 63);
             }
             let ids: Vec<u32> = abandoned.iter().map(|(id, _)| *id).collect();
             self.creatures.retain(|creature| !ids.contains(&creature.id));
@@ -8860,6 +9001,7 @@ impl World {
 
         let mut survivors = Vec::with_capacity(self.heroes.len());
         let mut dying_heroes = Vec::new();
+        let mut captured_heroes = Vec::new();
         for hero in std::mem::take(&mut self.heroes) {
             if hero.hp > 0 {
                 survivors.push(hero);
@@ -8899,6 +9041,7 @@ impl World {
                     at: hero.at,
                     progress: 0,
                 });
+                captured_heroes.push(hero.id);
                 self.note_party_casualty(hero.id, true);
                 self.log(format!(
                     "A {} is dragged off to the prison.",
@@ -8920,6 +9063,11 @@ impl World {
         // death path does at `0x483d4d`.
         for id in dying_heroes {
             self.script_raise(script::Subject::Hero(id), 16);
+        }
+        // A captured hero is an imprisoned thing, so kind 7 `Imprisoned`
+        // runs on its own tree (`0x476464`).
+        for id in captured_heroes {
+            self.script_raise(script::Subject::Hero(id), 7);
         }
         if gold_gain > 0 {
             self.gold = self.gold.saturating_add(gold_gain);
@@ -9207,7 +9355,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 46\n");
+        out.push_str("freedkii-save 47\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -9584,6 +9732,12 @@ impl World {
                 special.at.0, special.at.1, special.object_id
             ));
         }
+        for book in &self.spellbooks {
+            out.push_str(&format!(
+                "spellbook {} {} {}\n",
+                book.at.0, book.at.1, book.spell_id
+            ));
+        }
         for loose in &self.crates {
             let (kind, token) = loose.contents.save_words();
             out.push_str(&format!(
@@ -9653,6 +9807,7 @@ impl World {
                 | "freedkii-save 44"
                 | "freedkii-save 45"
                 | "freedkii-save 46"
+                | "freedkii-save 47"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -9767,6 +9922,7 @@ impl World {
         let mut gold_piles = Vec::new();
         let mut portal_gems = Vec::new();
         let mut specials = Vec::new();
+        let mut spellbooks = Vec::new();
         let mut crates = Vec::new();
         let mut spares = Vec::new();
         let mut dig_orders = Vec::new();
@@ -10526,6 +10682,14 @@ impl World {
                     let object_id = take_num(&mut parts, key)? as u8;
                     specials.push(PlacedSpecial { at, object_id });
                 }
+                "spellbook" => {
+                    let at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                    let spell_id = take_num(&mut parts, key)? as u8;
+                    spellbooks.push(PlacedSpellbook { at, spell_id });
+                }
                 "crate" => {
                     let at = (
                         take_num(&mut parts, key)? as i32,
@@ -10660,6 +10824,7 @@ impl World {
             gold_piles,
             portal_gems,
             specials,
+            spellbooks,
             crates,
             spares,
             bridge_under,
@@ -13099,7 +13264,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 46", "freedkii-save 17", 1);
+            .replacen("freedkii-save 47", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -15138,6 +15303,54 @@ mod tests {
             vec![PlacedSpecial {
                 at: (9, 5),
                 object_id: 125
+            }]
+        );
+    }
+
+    /// A placed spell book teaches the shipped `KeeperSpells.kwd` row its
+    /// editor field names, is consumed, and travels in the save.
+    #[test]
+    fn placed_spell_books_teach_their_spell() {
+        let grid = Grid::filled(20, 10, Tile::Floor);
+        let scenario = Scenario {
+            starting_mana: Some(0),
+            spellbooks: vec![
+                PlacedSpellbook {
+                    at: (5, 5),
+                    spell_id: Spell::Thunderbolt.kwd_index(),
+                },
+                PlacedSpellbook {
+                    at: (6, 5),
+                    spell_id: 2,
+                },
+            ],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(0, 7, Difficulty::Normal, grid, (2, 2), (0, 0), scenario);
+        world.set_available_spells(&[]);
+
+        let message = world.use_spellbook_at((5, 5)).unwrap();
+        assert!(message.contains("thunderbolt"), "{message}");
+        assert!(world.spell_available(Spell::Thunderbolt));
+        assert!(world.use_spellbook_at((5, 5)).is_err(), "the book is spent");
+
+        let message = world.use_spellbook_at((6, 5)).unwrap();
+        assert!(
+            message.contains("does not model"),
+            "record 2 Possession is consumed with a message: {message}"
+        );
+
+        world.spellbooks.push(PlacedSpellbook {
+            at: (9, 5),
+            spell_id: Spell::Heal.kwd_index(),
+        });
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(
+            loaded.spellbooks,
+            vec![PlacedSpellbook {
+                at: (9, 5),
+                spell_id: Spell::Heal.kwd_index()
             }]
         );
     }

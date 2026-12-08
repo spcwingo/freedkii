@@ -23,7 +23,8 @@ use font8x8::{UnicodeFonts, BASIC_FONTS};
 use freedkii_audio::Cue;
 use freedkii_core::{
     script::Subject, Crate, Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, GoldPile,
-    Hero, HeroKind, Outcome, PlacedSpecial, Prisoner, ResearchTarget, RoomKind, SacrificeOutcome,
+    Hero, HeroKind, Outcome, PlacedSpecial, PlacedSpellbook, Prisoner, ResearchTarget, RoomKind,
+    SacrificeOutcome,
     Spell, Tile, Trap, TrapKind, World,
 };
 use freedkii_render::Framebuffer;
@@ -3019,6 +3020,19 @@ impl Game {
                 return;
             }
         }
+        if button == Click::Left {
+            if self
+                .world
+                .spellbooks
+                .iter()
+                .any(|book| book.at == (tx, ty))
+            {
+                if let Ok(message) = self.world.use_spellbook_at((tx, ty)) {
+                    self.toast = Some((message, Instant::now()));
+                }
+                return;
+            }
+        }
         if button == Click::Left && self.world.gold_piles.iter().any(|pile| pile.at == (tx, ty)) {
             self.pick_up_gold((tx, ty));
             return;
@@ -4556,6 +4570,7 @@ impl Game {
             Door(&'a Door),
             Prisoner(&'a Prisoner),
             Special(&'a PlacedSpecial),
+            Spellbook(&'a PlacedSpellbook),
             Creature(&'a Creature),
             Hero(&'a Hero),
             Heart,
@@ -4573,6 +4588,9 @@ impl Game {
         }
         for special in &self.world.specials {
             actors.push((special.at.0 + special.at.1, 0, Actor::Special(special)));
+        }
+        for book in &self.world.spellbooks {
+            actors.push((book.at.0 + book.at.1, 0, Actor::Spellbook(book)));
         }
         for trap in &self.world.traps {
             actors.push((trap.at.0 + trap.at.1, 0, Actor::Trap(trap)));
@@ -4720,6 +4738,36 @@ impl Game {
                         0,
                         false,
                         half_w,
+                    );
+                }
+                Actor::Spellbook(book) => {
+                    let (cx, cy) = self.tile_centre(book.at.0, book.at.1);
+                    // A closed book lying on the floor: leather cover, pale
+                    // page edge and a clasp, so it reads apart from a gold
+                    // special.
+                    let cover = [122, 66, 96, 255];
+                    let page = [226, 214, 184, 255];
+                    canvas.diamond(cx, cy + half_w / 3, 6 * half_w / 15, 2 * half_w / 15, [52, 30, 42, 255]);
+                    canvas.rect(
+                        cx - 5 * half_w / 15,
+                        cy - 3 * half_w / 15,
+                        10 * half_w / 15,
+                        7 * half_w / 15,
+                        cover,
+                    );
+                    canvas.rect(
+                        cx - 5 * half_w / 15,
+                        cy + 2 * half_w / 15,
+                        10 * half_w / 15,
+                        2 * half_w / 15,
+                        page,
+                    );
+                    canvas.rect(
+                        cx + 3 * half_w / 15,
+                        cy - 2 * half_w / 15,
+                        2 * half_w / 15,
+                        4 * half_w / 15,
+                        [214, 178, 96, 255],
                     );
                 }
                 Actor::Creature(creature) => {

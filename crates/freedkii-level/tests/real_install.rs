@@ -1819,6 +1819,7 @@ fn every_shipped_map_starts_as_its_own_game() {
     // authored `Special [ ... ]` pickups the campaign places live across the
     // shipped maps, not only the twenty scripted campaign levels.
     let mut specials = 0usize;
+    let mut spellbooks = 0usize;
     for name in &names {
         let loaded = freedkii_level::load_named(&dir, name).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(&loaded.name(), name);
@@ -1834,11 +1835,23 @@ fn every_shipped_map_starts_as_its_own_game() {
             "{name}: a special outside the Objects.kwd rows"
         );
         specials += world.specials.len();
+        // Every placed `Spell Book` (Objects.kwd record 3) names one of the
+        // shipped Keeper spells; the nine shipped books are on `Hopping` and
+        // `Secret3`.
+        for book in &world.spellbooks {
+            assert!(
+                matches!(book.spell_id, 1 | 2 | 6 | 9 | 11),
+                "{name}: unexpected spell book row {}",
+                book.spell_id
+            );
+        }
+        spellbooks += world.spellbooks.len();
     }
     assert!(
         specials > 0,
         "the shipped maps place Special [ ... ] pickups"
     );
+    assert_eq!(spellbooks, 9, "the shipped maps place nine spell books");
 }
 
 /// MPD6 has no rival Keeper: its own tree wins it once the level score passes

@@ -1505,7 +1505,7 @@ impl World {
                 self.creatures
                     .iter()
                     .filter(|creature| !creature.is_rival(keeper))
-                    .filter(|creature| creature.morale <= 30)
+                    .filter(|creature| creature.morale <= crate::ANGRY_MORALE)
                     .count() as u32
             }
             // Player creatures killed.
@@ -4985,6 +4985,81 @@ mod tests {
         assert!(script.action_point_nodes.contains(&11));
         assert!(!script.roots.contains(&10));
         assert_eq!(script.roots.iter().copied().collect::<Vec<_>>(), vec![1]);
+    }
+
+    /// "When `event` happens to this creature, set flag 5".
+    fn creature_flag(event: u8) -> Script {
+        let mut script = Script::new();
+        script.add(node(10, CONDITION, event, 11, [0; 8]));
+        script.add(node(11, ACTION, 7, 0, [5, 0x0A, 0, 0, 1, 0, 0, 0]));
+        script.thing_triggers.insert(10);
+        script.finish();
+        script
+    }
+
+    fn give_tree(world: &mut World, id: u32) {
+        for creature in &mut world.creatures {
+            if creature.id == id {
+                creature.trigger = 10;
+            }
+        }
+    }
+
+    #[test]
+    fn a_claiming_imp_raises_kind_ten() {
+        let mut world = world();
+        world.install_script(creature_flag(10));
+        world.grid.set(9, 4, crate::Tile::Dirt);
+        let imp = world.spawn_creature_at(crate::CreatureKind::Imp, (9, 4), 1);
+        give_tree(&mut world, imp);
+        world.step();
+        assert_eq!(world.grid.get(9, 4), Some(crate::Tile::Floor));
+        assert_eq!(world.script_state.flags[5], 1);
+    }
+
+    #[test]
+    fn a_leaving_creature_raises_kind_sixty_three() {
+        let mut world = world();
+        world.install_script(creature_flag(63));
+        let keeper = world.keeper_id();
+        world.grid.set(9, 4, crate::Tile::ClaimedPortal);
+        world.grid.set_owner(9, 4, keeper);
+        let goblin = world.spawn_creature_at(crate::CreatureKind::Goblin, (9, 4), 1);
+        give_tree(&mut world, goblin);
+        {
+            let creature = world
+                .creatures
+                .iter_mut()
+                .find(|creature| creature.id == goblin)
+                .unwrap();
+            creature.job = crate::Job::Leaving;
+        }
+        world.step();
+        assert!(
+            world.creatures.iter().all(|creature| creature.id != goblin),
+            "the creature leaves"
+        );
+        assert_eq!(world.script_state.flags[5], 1);
+    }
+
+    #[test]
+    fn a_creature_that_finishes_a_meal_raises_kind_fifty_four() {
+        let mut world = world();
+        world.install_script(creature_flag(54));
+        world.grid.set(9, 4, crate::Tile::Hatchery);
+        let goblin = world.spawn_creature_at(crate::CreatureKind::Goblin, (9, 4), 1);
+        give_tree(&mut world, goblin);
+        {
+            let creature = world
+                .creatures
+                .iter_mut()
+                .find(|creature| creature.id == goblin)
+                .unwrap();
+            creature.job = crate::Job::Eat;
+            creature.hunger = 1;
+        }
+        world.step();
+        assert_eq!(world.script_state.flags[5], 1);
     }
 
     #[test]

@@ -899,12 +899,15 @@ once for each authored creature and party member, the tile-placement push at
 `0x500a0c`; a creature's death raises 16 and then 4; a slap raises 5 on the
 creature it lands on; a hero's blow raises 6; the fear trap raises 12 on each
 thing that was not afraid before it fired, standing in for the original's
-fear code at `0x48209c`. No condition in 3..16 is polled from the level's
-counters any more, matching `0x491c78` and `0x50c7d9`. Kinds 7, 8, 9, 10, 11,
-13, 14 and 15 have no source in the port's simulation yet — no imprison,
-torture, conversion, claim, anger, theft, leaving or non-drop stun of a
-placed thing — so they stay unraised; 11, 14 and 15 have no shipped node at
-all. Condition 73 is not one of them: the middle layer's case `0x4be58b`
+fear code at `0x48209c`. Claims raise 10 on the claiming imp, a finished meal
+raises 54, the angry threshold raises 11 (payday shortfalls, the Make Unhappy
+special 126), stun raises 15 (special 123), portal departures and rival
+abandonments raise 63, and a prison capture raises 7 on the hero. No
+condition in 3..16 is polled from the level's counters any more, matching
+`0x491c78` and `0x50c7d9`. Kinds 8, 9, 13 and 14 have no source in the port's
+simulation yet — no torture-chamber event on a placed thing, conversion,
+theft or leaving by another route — so they stay unraised; 11, 14 and 15 have
+no shipped node at all. Condition 73 is not one of them: the middle layer's case `0x4be58b`
 reads the player's grouped-creature counter (see the dispatch table above),
 so it is state, not a raised event. The counter is the dword at `player+0x47b`:
 the add sites `0x508bac`/`0x50ac8f` test the low byte of `0x6dda58` (variable

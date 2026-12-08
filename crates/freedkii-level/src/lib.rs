@@ -74,7 +74,8 @@ pub use variables::{VariablesError, VariablesFile};
 
 use freedkii_core::{
     Crate, CrateKind, CreatureKind, Difficulty, DoorKind, GoldPile, Grid, PlacedCreature,
-    PlacedDoor, PlacedHero, PlacedKeeper, PlacedSpecial, PlacedTrap, PortalGem,
+    PlacedDoor, PlacedHero, PlacedKeeper, PlacedSpecial, PlacedSpellbook, PlacedTrap,
+    PortalGem,
     ResearchStep as WorldResearchStep,
     ResearchTarget, RoomKind, SacrificeItem, SacrificeRecipe, Scenario, Spell, Tile, TrapKind, World,
     MANA_MAX, PAYDAY_INTERVAL, TICKS_PER_SECOND,
@@ -949,6 +950,15 @@ impl LoadedLevel {
                             scenario.specials.push(PlacedSpecial {
                                 at: object.at,
                                 object_id: object.object_id,
+                            });
+                        }
+                        // `Objects.kwd` record 3 is the spell book; the
+                        // object's keeper-spell field is the 1-based
+                        // `KeeperSpells.kwd` row it teaches.
+                        if object.object_id == 4 {
+                            scenario.spellbooks.push(PlacedSpellbook {
+                                at: object.at,
+                                spell_id: object.keeper_spell_id.clamp(0, 255) as u8,
                             });
                         }
                     }

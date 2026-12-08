@@ -788,8 +788,17 @@ creature, so it kills nothing. Locate Hidden Land marks its map overlay, which
 this port does not have. Increase Gold adds the port's own 1,000 gold (the shipped
 gold-per-tile global is runtime BSS), Stun Imps holds the enemy imp's stun
 timer for ten seconds in place of job `0xce`, and Receive Imps reuses the
-temple's three level-5 arrivals. Spell books are decoded but still not staged:
-learning a spell has no recovered magnitude or rule.
+temple's three level-5 arrivals. All nine placed `Spell Book` objects
+(`Objects.kwd` record 3) are staged where the author painted them, on
+`Hopping` (eight) and `Secret3` (one). Each book's object record carries the
+1-based `KeeperSpells.kwd` row it teaches — the shipped rows are 1 (`Sight Of
+Evil`), 2 (`Possession`), 6 (`Thunderbolt`), 9 (`Inferno`) and 11 (`Chicken`).
+A Hand click makes that spell available and removes the book, the same click
+policy the other pickups follow. Row 2 `Possession` is not a spell this port
+models, so its book is consumed with a message instead of inventing a rule;
+the other four teach the spell as `KeeperSpells.kwd` names it. The original
+picks books up through the hand and marks them learned without a magnitude of
+their own, so no invented cost or rule is added.
 
 A Thief hero goes for that loose gold before the Keeper's heart. The third
 realm's own briefing introduces him as the creature who "will ever try to
@@ -2008,7 +2017,8 @@ wall-health model. The other recovered specials run only from the map-placed
 pickups described in the Things section, because no shipped recipe grants
 them. The waiting creatures are the creatures themselves, flagged
 `sacrificing`, so lifting one back out of the temple is always possible; save
-format 46 writes the flag, the recipe table and the staged specials.
+format 47 writes the flag, the recipe table, the staged specials and the
+staged spell books.
 
 ## Open questions
 
@@ -2299,10 +2309,17 @@ format 46 writes the flag, the recipe table and the staged specials.
     lands on; a hero's blow raises 6; the fear trap raises 12 on each newly
     afraid thing (standing in for the original's fear code at `0x48209c`).
     Conditions 3..16 no longer answer from the level's counters, so a level
-    chain that polls one is false, as in the executable. Kinds 7, 9, 10, 11,
-    13, 14 and 15 stay unraised because the simulation has no imprison,
-    convert, claim, anger, theft, leaving or non-drop stun event of its own;
-    8 has no placed thing to raise it on because the torture chamber acts on a
+    chain that polls one is false, as in the executable. The remaining
+    simulation transitions now raise their events: an imp's portal, dirt or
+    mana-vault claim raises 10 on the imp; a meal that empties the hunger bar
+    raises 54; a payday shortfall that first takes a creature across
+    `ANGRY_MORALE` (30) raises 11, as does the Make Unhappy special (126);
+    the Stun Imps special (123) raises 15 on each imp it freezes; a creature
+    that walks into the portal raises 63, as does a rival's creature
+    abandoned for unpaid wages; and a hero dragged into the prison raises 7
+    on its own tree. Kinds 9, 13 and 14 stay unraised because the simulation
+    has no convert, theft or leaving-by-another-route event of its own; 8 has
+    no placed thing to raise it on because the torture chamber acts on a
     prisoner record. `0x50d860`
     is a different mechanism: it enables the node a map tile names when the
     tile is placed or cleared (`0x50dff5`, `0x50e38e`, `0x500f02`,
