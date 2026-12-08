@@ -2896,6 +2896,18 @@ Eligibility, as the scan applies it:
   Nothing the port loads carries the bit, so its `line_is_clear` treats undug
   rock and closed doors as blocking and says so in `PORTING.md`.
 
+`FUN_00509080` is also what pins the facing convention. Its third argument
+points at the pair of angle words the spell routine takes from `[+0x338]`, and
+the first word indexes the sine and cosine tables at `0x6b59e8` and `0x6b61e8`
+- 2048 signed 16.16 entries, `0x800` to the circle, `0x200` a quarter turn. The
+cosine table holds `0x10000`, `0xb504`, `0`, `-0xb504`, `-0x10000` at 0,
+`0x100`, `0x200`, `0x300`, `0x400`. The routine builds the horizontal direction
+as `(sin yaw, -cos yaw)` (`0x50912c` and `0x509132` negate the cosines), so yaw
+0 looks north and `0x200` east. A map-placed creature starts on yaw 0: the
+constructor `0x49bf10` writes `0x200` into `+0xf3` only when its third argument
+byte is zero (`0x49c043`), and the `Things.kld` spawn path at `0x4ad3e8` pushes
+`1` for it after storing the record's creature id at `+0xf5`.
+
 `FUN_00509080` normalises with four bits of length past the tile grid. It
 squares the direction, shifts the square left by four (`0x50915e`), roots it
 and shifts the root back right by four (`0x50916f`) before dividing the shifted

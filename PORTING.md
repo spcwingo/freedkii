@@ -2171,6 +2171,17 @@ to each step the creature takes and to the hero it engages, a cast aims along
 that vector, and the save carries it, so a reloaded creature aims the same way.
 The picker reads a direction rather than a freshly looked-up hero.
 
+The map authors no facing. The engine's facing word at `+0xf3` is an angle on a
+2048-step circle - `0x200` is a quarter turn - and `0x509080` builds the look
+direction as `(sin yaw, -cos yaw)`, so angle 0 is north and `0x200` east. The
+creature constructor `0x49bf10` seeds `+0xf3` with `0x200` when its flag byte
+is zero and with 0 for any other value, and the `Things.kld` spawn path
+`0x4ad3e8` passes `1`, so a map-placed creature starts on angle 0. `Things.kld`
+has no angle column to read: a Keeper creature's 28 bytes are position, gold,
+level, flags, health, objective player, trigger and ids. `Creature::new`
+therefore starts at `(0, -1)`, the tile step that angle names; the quarter-turn
+seed is what the original gives the spawns that do not come from a map record.
+
 Two more of the engine's eligibility tests are modelled. `0x50a480` is a
 bearing gate before the scoring: the direction to a candidate is folded into
 the facing and must lie within `facing - 0x155 .. facing + 0x155` of the

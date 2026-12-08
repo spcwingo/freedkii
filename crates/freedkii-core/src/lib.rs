@@ -2155,10 +2155,15 @@ pub struct Creature {
     pub at: (i32, i32),
     /// The direction this creature last faced, as a step vector in tiles.
     ///
-    /// The engine keeps a facing at `+0xf3`, and the spell routine hands those
-    /// angles to the picker `0x509080` through `[+0x338]`. The port has no
-    /// 16-bit angle pair, so it stores the direction at the grid's resolution:
-    /// a creature turns to the way it walks and to the hero it engages, and a
+    /// The engine keeps a facing at `+0xf3` as a 16-bit angle on a 2048-step
+    /// circle - `0x200` is a quarter turn - and `0x509080` builds the look
+    /// direction as `(sin yaw, -cos yaw)`, so angle 0 is north and `0x200`
+    /// east. The creature constructor `0x49bf10` writes `0x200` into `+0xf3`
+    /// when its flag byte is zero and 0 for any other value, and the
+    /// `Things.kld` spawn path `0x4ad3e8` passes `1`, so a map-placed creature
+    /// starts on angle 0; the records carry no angle to read. The port has no
+    /// 16-bit angle, so it stores the direction at the grid's resolution: a
+    /// creature turns to the way it walks and to the hero it engages, and a
     /// cast aims along this vector rather than at a freshly looked-up hero.
     pub facing: (i32, i32),
     /// Current hit points.
@@ -2312,7 +2317,9 @@ impl Creature {
             owner: 0,
             trigger: 0,
             at,
-            facing: (1, 0),
+            // The map spawn path leaves the engine's facing word on angle 0,
+            // which `0x509080` reads as north.
+            facing: (0, -1),
             hp: kind.base_hp(),
             xp: 0,
             curves: LevelCurves::default(),
@@ -16989,6 +16996,15 @@ mod tests {
             None,
             "nothing in the cone means no action at all"
         );
+    }
+
+    #[test]
+    fn a_placed_creature_faces_the_angle_the_engine_spawns_it_on() {
+        // `0x49bf10` seeds `+0xf3` with 0x200 (a quarter turn, east) only when
+        // its flag byte is zero; the `Things.kld` spawn path at `0x4ad3e8`
+        // passes 1 there, and `0x509080` reads angle 0 as `(sin 0, -cos 0)`.
+        let creature = Creature::new(1, CreatureKind::Imp, (3, 3));
+        assert_eq!(creature.facing, (0, -1));
     }
 
     #[test]
