@@ -3143,13 +3143,17 @@ Eligibility, as the scan applies it:
   (effect class `0xe9` or `0xea`, the definition's `+0xa9` and the previous
   effect at `+0x2e` as arguments), stores the new effect at `+0x2e` and the
   argument at `+0x110`. A nonzero value is the only way a shipped cell acquires
-  `0x4`.   The manager is the engine object installed at `0x74b518` (`0x55d580`), which
+  `0x4`.
+
+  The manager is the engine object installed at `0x74b518` (`0x55d580`), which
   also serves name-based resource loads through `+0x1c`; `+0x20` returns an
   instance for `(position, id, definition word, previous instance)`. Its ids
   (`0x32d` at `0x46feca`, `0xe9`/`0xea` at `0x49d6c7` and `0x4d883f`) are table
   entries rather than thing class ids, because class ids index `0x6cd1a0`.
-  What the state and the two ids select is still open. The port has no per-cell lighting and no viewed-creature
-  state, so it keeps modelling the nibble as `0x8` plus the liquid codes.
+  What the state and the two ids select is still open.
+
+  The port has no per-cell lighting and no viewed-creature state, so it keeps
+  modelling the nibble as `0x8` plus the liquid codes.
 
   Past the cell flag the query asks the level's `[+0x1d8](x, y)`
   for the 16-byte cell record, reads the word at its `+0` as a thing handle,
