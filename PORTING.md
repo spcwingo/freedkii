@@ -444,6 +444,13 @@ shipped creature sets it. Both level curves live in the runtime-built
 `DAT_006cf048` tables (`+0xf3` fear, `+0x105` threat, `+0xe1` health) and are
 not in the file.
 
+That distance is measured to the owner player record's own position pair at
+`+0xb43`, which `0x4bbfd0` returns and `0x4bbfe0` writes; the record itself is
+one of seven and is described in the reversing notes. The port has no
+per-player position to measure to. Adding one now would leave it unread until
+the broadcast is ported, so the field waits for that mechanism instead of
+being carried in advance.
+
 The port has neither mechanism. Its `fear` field is a tick count set by the
 fear trap, not a dread-versus-threshold comparison, so panic, the threat ladder
 and the remembered source are missing. `+0xF0E` is **health per chicken**: the
@@ -2233,10 +2240,14 @@ record's `+0x1000` (`0x4b8192`). Because the value is shifted up four bits, an
 unowned cell's nibble stays zero, which is why the resting `8` reads as empty
 and `0x4c7b60` tests `(byte & 0xf0) != 0` for "a creature is here".
 
-The `0x8` bit is the only one of that byte the walk query reads, and the
-pathing notification `0x4c4970` applies no mask, so the low bits `0x2` and
-`0x4` the spawn hook sets never change the walk - the port keeps ignoring
-them.
+The low nibble is a small code, not a set of flags: the tile writer `0x448a40`
+stores 0, `8`, `1` or `3` from `[thing+0x17b]` bits 0, 7 and 8, and the
+creature hook `0x49d590` ors on `0x4` (class trait `0x40` or
+`[creature+0x110]`) and `0x2` (the tile cell's `+0xb` bit 0, read by
+`0x449b50`). Nothing reads `0x1`..`0x4` back: every indexed byte test in the
+image masks `0x8`, the occupancy accessor masks `0xf0`, and the pathing
+notification `0x4c4970` applies no mask. The walk depends on `0x8` alone, so
+the port keeps ignoring the rest of the nibble.
 
 
 Past the cell flag the query walks the thing chain on the cell (`0x44b430`

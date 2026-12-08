@@ -1287,6 +1287,46 @@ from a 16-bit id, `0x4ab8b0` clears both), the same field the cell map's high
 nibble comes from. The port has no per-player position of its own, so this
 distance has no counterpart there; only the arithmetic is ported.
 
+## Recovered: the seven player records
+
+The pointer a thing keeps at `+0x2a` - the one both the cell map's high nibble
+and this distance go through - is one of seven fixed player records, not a
+creature. The player manager's constructor `0x4b80f0` allocates `0x7123`
+bytes, writes the count 7 at `+0x0`, and builds 7 elements of `0x1029` bytes at
+`+0x4` through `0x6279f0`, so the records are contiguous and the manager joins
+them at `+0xa`. The same constructor stores itself in the global `0x6cfee4` and
+writes each record's 1-based index at `+0x1000` (`0x4b8192`).
+
+The element constructor is `0x4aef80`. It chains to `0x4fc2c0`, the base every
+thing uses, which is why a player has an id in the table at `0x6d95c8` and can
+be handed to `0x4bbfd0` and `0x4ab7a0` like a thing. Its own vtable is
+`0x65e91c` (`0x4af048`, again at `0x4af0f0`).
+
+Fields pinned so far, by offset from the record base:
+
+| offset | contents | evidence |
+| --- | --- | --- |
+| `+0x0` | vtable `0x65e91c` | `0x4af048` |
+| `+0x4`..`+0x12` | base thing layout: id word at `+0x4`, presence in `0x6d85c8`, list links at `+0x6`/`+0x8`/`+0xa`/`+0xc`/`+0xe`/`+0x10`, list index `+0x12` | `0x4fc2c0`, `0x4ab7a0` |
+| `+0x28`/`+0x2a` | owner id and owner pointer, inherited from the base | `0x4ab7a0`, `0x4ab8b0` |
+| `+0x2d`/`+0x2e` | the record's own tile as byte coordinates, scaled by `0x1000` and biased by the view offset at `[view]` | `0x4bc0c8`..`0x4bc0e2` |
+| `+0x36`/`+0x38`/`+0x3a` | three zeroed words | `0x4aefc1`..`0x4aefc9` |
+| `+0x3c`/`+0x40`/`+0x44`/`+0x48` | four zeroed dwords, the accumulators `0x4b1210` rebuilds from the position pair | `0x4aefcd`..`0x4aefd6` |
+| `+0x4c` | zeroed word | `0x4aefd9` |
+| `+0x76` | flags dword, the base of the four sub-objects below | `0x4aefad` |
+| `+0x1a3`, `+0x9ab`, `+0xae1`, `+0x100d` | four constructed sub-objects, all with the same `0x12`/`0x2c` arguments | `0x4af019`, `0x4af02e`, `0x4af09a`, `0x4af0aa` |
+| `+0xb29`/`+0xb2d`/`+0xb31` | zeroed dwords, the ctor's `+0xab3` from the `+0x76` base | `0x4af002`..`0x4af00e` |
+| `+0xb43`/`+0xb45` | the record's position words, returned by `0x4bbfd0` | `0x4bbfd0`, `0x4bbfe0` |
+| `+0x1000` | 1-based player number, 0 for none | `0x4b8192` |
+| `+0x1001` | dword constructor argument | `0x4af039` |
+
+What the four sub-objects hold, the fields the reset method near `0x4af2xx`
+writes (`+0xa1`..`+0xa9`, the `0xec2`/`0xec6` name buffer, `+0xf06`, the
+`+0xffa`..`+0xfff` bytes), and the pair at `+0x1005`/`+0x1009` are not read
+yet. Nothing in this list changes the port's cell-map model: the owner nibble
+is still that 1-based number, and the position is only the dread distance's
+target.
+
 `FUN_0045df40` is the check:
 
 ```c
@@ -2885,9 +2925,17 @@ Eligibility, as the scan applies it:
   `[level+0x18] + 4` (width `+4`, height `+8`, one byte per cell at `+0xc`).
   Bit `0x8` of the low nibble is the cell's "blocks the walk" flag and is
   tested first (`test byte[cell],0x8`, `0x449d43`), before any thing is looked
-  at, and that `0x8` is the only bit of the byte the query reads: the pathing
-  notification `0x4c4970` applies no mask either, so the low bits `0x2` and
-  `0x4` that the spawn hook sets never change the walk. The high nibble is the
+  at. The low nibble is a small code rather than a set of independent flags:
+  the tile writer `0x448a40` picks 0, `8` (`[thing+0x17b] & 1`), `1` (bit 7) or
+  `3` (bit 8) and stores it (`0x448a83`, `0x448a9b`), and the creature hook
+  `0x49d590` ors on `0x4` when the class trait byte has `0x40` or
+  `[creature+0x110]` is set, then `0x2` when the tile cell's `+0xb` bit 0 is
+  set (`0x449b50`). Nothing reads those bits back. Every indexed byte test in
+  the image masks `0x8` (17 sites), the occupancy accessor `0x4c7b60` masks
+  `0xf0`, the one whole-byte comparison is an equality with `4`
+  (`0x4a8e69`, `0x4a8e8e`), the raw getter `0x4c780f` has no callers, and the
+  pathing notification `0x4c4970` applies no mask. So `0x1`..`0x4` of the low
+  nibble never change the walk; only `0x8` does. The high nibble is the
   occupant's owner number: `FUN_004a75f0` reads `[[thing+0x2a]+0x1000]` into a
   comparison with a player index (`0x4a760a`..`0x4a7617`), and `+0x2a` is the
   owner pointer kept beside the owner id at `+0x28` - `0x4ab7a0` stores both

@@ -2005,9 +2005,11 @@ fn ahead_of_facing(from: (i32, i32), facing: (i32, i32), at: (i32, i32)) -> bool
 /// one byte per cell at `+0xc`. Three facts about that byte are pinned. Bit
 /// `0x8` of the low nibble is the cell's "blocks the walk" flag - `0x449d20`
 /// refuses the cell on it (`test byte[cell],0x8` at `0x449d43`) before it looks
-/// at any thing, and that is the only bit of the byte it reads: the pathing
-/// notification `0x4c4970` applies no mask either, so the low bits `0x2` and
-/// `0x4` the spawn hook sets never change the walk. The high nibble is the
+/// at any thing, and `0x8` is the only bit of the low nibble anything reads:
+/// the tile writer `0x448a40` stores codes 0, `8`, `1`, `3`, the creature hook
+/// `0x49d590` ors `0x4` and `0x2` on, the occupancy accessor `0x4c7b60` masks
+/// only `0xf0`, the pathing notification `0x4c4970` applies no mask, and no
+/// code tests `0x1`..`0x4` back. The high nibble is the
 /// occupant's owner number: `0x4a75f0` reads `[[thing+0x2a]+0x1000]` straight
 /// into a comparison with a player index (`0x4a760a`..`0x4a7617`), and `+0x2a`
 /// is the owner pointer kept beside the owner id at `+0x28` (`0x4ab7a0` stores
