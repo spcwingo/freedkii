@@ -50,10 +50,6 @@ pub const AREA_TRAP_RADIUS: i32 = 1;
 /// Ticks an intruder stays frozen. FreeDKII's own scale, like the trap
 /// damages; the shipped records carry no duration.
 pub const FREEZE_DURATION: u32 = 10 * TICKS_PER_SECOND;
-/// Ticks between a creature's casts. `CreatureSpells.kwd` carries no
-/// interval and the executable's caster AI is not recovered, so this is
-/// FreeDKII's own pace, ten seconds like the trap durations above.
-pub const CREATURE_SPELL_COOLDOWN: u32 = 10 * TICKS_PER_SECOND;
 /// A creature at or below this percent of its health shatters when the icy
 /// blast catches it, as the manual describes.
 pub const FREEZE_SHATTER_PERCENT: i32 = 25;
@@ -189,9 +185,18 @@ pub const XP_PER_TRAINING_TICK: u32 = 8;
 /// [`LevelCurves`] multiplies it (130 % at level 2 up to 1000 % at level 10),
 /// so "per level" here is the base, not the final cost. The *sources* are
 /// settled: the nine work handlers of the action table and the training state
-/// pay (see [`XP_PER_TRAINING_TICK`]), and damaging or killing never levels a
-/// creature here.
+/// pay (see [`XP_PER_TRAINING_TICK`]); the port's [`COMBAT_XP`] adds a policy
+/// award on a kill that the original does not.
 pub const XP_PER_LEVEL: u32 = 3000;
+
+/// Experience a creature banks for landing the killing blow on a hero.
+///
+/// This is FreeDKII policy, not recovered data: `0x4501b0` has only the
+/// work-room and training callers in the shipped executable, so the original
+/// does not level creatures by combat. The port pays one level per kill so a
+/// campaign creature can reach its next shipped spell slot without a training
+/// room; `add_xp` still caps a single grant at one level.
+pub const COMBAT_XP: u32 = XP_PER_LEVEL;
 
 /// The mana a creature hands its Keeper on each tick of the behaviour at
 /// `0x476600`: the `Creatures.kwd` word at `+0xF18`. Every one of the 44
@@ -1380,35 +1385,6 @@ impl CreatureKind {
         }
     }
 
-    /// The spells in the creature's shipped slots, in table order, for the
-    /// port's caster policy.
-    ///
-    /// The policy picks by effect (heal, freeze, then damage) and does not yet
-    /// apply the slots' minimum levels; `spell_slots` carries the shipped
-    /// levels for the engine's own last-passing-row choice. Until that choice
-    /// replaces the policy a caster may use a slot its level has not opened.
-    pub fn spellbook(self) -> &'static [CreatureSpell] {
-        match self {
-            CreatureKind::Warlock => &[
-                CreatureSpell::Fireball,
-                CreatureSpell::HealCreature,
-                CreatureSpell::Firebomb,
-            ],
-            CreatureKind::DarkElf => &[CreatureSpell::Arrow, CreatureSpell::GuidedBolt],
-            CreatureKind::Mistress => &[
-                CreatureSpell::Lightning,
-                CreatureSpell::Freeze,
-                CreatureSpell::HailStorm,
-            ],
-            CreatureKind::Salamander => &[
-                CreatureSpell::SalamanderSpit,
-                CreatureSpell::SalamanderFireball,
-            ],
-            CreatureKind::DarkAngel => &[CreatureSpell::HailStorm],
-            _ => &[],
-        }
-    }
-
     /// The creature's three shipped spell slots, in the order
     /// `Creatures.kwd` stores them at record `+0xDC4`.
     ///
@@ -1795,27 +1771,45 @@ pub struct SpellSlot {
     pub spell: CreatureSpell,
     /// Minimum creature level that may use the slot.
     pub level: u8,
+    /// Shot cooldown from the slot's dword at entry `+0x10`, in 12.12 seconds.
+    pub cooldown: u16,
+}
+
+impl SpellSlot {
+    /// Ticks between casts of this slot, from the shipped 12.12 value.
+    ///
+    /// The engine runs twelve ticks per game second, so the fraction is
+    /// multiplied by twelve and rounded up, with a nonzero slot never below
+    /// one tick. The Warlock's 11345 is 2.77 s, or 34 ticks; the Mistress's
+    /// 2170 is 0.53 s, or 7 ticks.
+    pub fn cooldown_ticks(self) -> u32 {
+        if self.cooldown == 0 {
+            return 0;
+        }
+        ((u32::from(self.cooldown) * TICKS_PER_SECOND + 4095) / 4096).max(1)
+    }
 }
 
 const WARLOCK_SPELLS: &[SpellSlot] = &[
-    SpellSlot { spell: CreatureSpell::Fireball, level: 1 },
-    SpellSlot { spell: CreatureSpell::HealCreature, level: 2 },
-    SpellSlot { spell: CreatureSpell::Firebomb, level: 8 },
+    SpellSlot { spell: CreatureSpell::Fireball, level: 1, cooldown: 11_345 },
+    SpellSlot { spell: CreatureSpell::HealCreature, level: 2, cooldown: 11_345 },
+    SpellSlot { spell: CreatureSpell::Firebomb, level: 8, cooldown: 11_345 },
 ];
 const DARK_ELF_SPELLS: &[SpellSlot] = &[
-    SpellSlot { spell: CreatureSpell::Arrow, level: 1 },
-    SpellSlot { spell: CreatureSpell::GuidedBolt, level: 8 },
+    SpellSlot { spell: CreatureSpell::Arrow, level: 1, cooldown: 6_021 },
+    SpellSlot { spell: CreatureSpell::GuidedBolt, level: 8, cooldown: 6_021 },
 ];
 const MISTRESS_SPELLS: &[SpellSlot] = &[
-    SpellSlot { spell: CreatureSpell::Lightning, level: 4 },
-    SpellSlot { spell: CreatureSpell::Freeze, level: 8 },
-    SpellSlot { spell: CreatureSpell::HailStorm, level: 10 },
+    SpellSlot { spell: CreatureSpell::Lightning, level: 4, cooldown: 2_170 },
+    SpellSlot { spell: CreatureSpell::Freeze, level: 8, cooldown: 2_170 },
+    SpellSlot { spell: CreatureSpell::HailStorm, level: 10, cooldown: 2_170 },
 ];
 const SALAMANDER_SPELLS: &[SpellSlot] = &[
-    SpellSlot { spell: CreatureSpell::SalamanderSpit, level: 4 },
-    SpellSlot { spell: CreatureSpell::SalamanderFireball, level: 8 },
+    SpellSlot { spell: CreatureSpell::SalamanderSpit, level: 4, cooldown: 4_382 },
+    SpellSlot { spell: CreatureSpell::SalamanderFireball, level: 8, cooldown: 4_382 },
 ];
-const DARK_ANGEL_SPELLS: &[SpellSlot] = &[SpellSlot { spell: CreatureSpell::HailStorm, level: 8 }];
+const DARK_ANGEL_SPELLS: &[SpellSlot] =
+    &[SpellSlot { spell: CreatureSpell::HailStorm, level: 8, cooldown: 4_505 }];
 
 /// A `CreatureSpells.kwd` row whose shipped name names its caster.
 ///
@@ -8236,34 +8230,33 @@ impl World {
                 if distance <= aggro || alerted {
                     fighting = true;
                     creature.job = Job::Fight;
-                    // A caster casts the shipped rows its name owns. The
-                    // roster comes from the record names; the engine's own
-                    // spell choice is not recovered, so the port heals when
-                    // badly hurt, freezes an unfrozen target, and otherwise
-                    // uses its first damaging spell.
+                    // The engine walks the caster's three shipped rows and
+                    // keeps the last that passes: the row must name a spell the
+                    // caster's level has opened (`+0x17`) and the spell must be
+                    // able to affect the target now. Heal only when hurt and
+                    // freeze only an unfrozen target stand in for the unread
+                    // `+0xe8(spell)+0x27` validity bit; damage always passes.
                     if creature.spell_cooldown == 0 && distance <= creature.kind.range() + 2 {
-                        let hurt = creature.hp * 2 < creature.max_hp();
-                        let spellbook = creature.kind.spellbook();
-                        let spell = if hurt {
-                            spellbook.iter().copied().find(|spell| spell.heals())
-                        } else if self.heroes[index].frozen == 0 {
-                            spellbook
-                                .iter()
-                                .copied()
-                                .find(|spell| spell.freezes())
-                                .or_else(|| {
-                                    spellbook
-                                        .iter()
-                                        .copied()
-                                        .find(|spell| spell.damage() > 0)
-                                })
-                        } else {
-                            spellbook
-                                .iter()
-                                .copied()
-                                .find(|spell| spell.damage() > 0)
-                        };
-                        if let Some(spell) = spell {
+                        let level = creature.level();
+                        let frozen = self.heroes[index].frozen > 0;
+                        let chosen = creature
+                            .kind
+                            .spell_slots()
+                            .iter()
+                            .filter(|slot| u32::from(slot.level) <= level)
+                            .filter(|slot| {
+                                if slot.spell.heals() {
+                                    creature.hp < creature.max_hp()
+                                } else if slot.spell.freezes() {
+                                    !frozen
+                                } else {
+                                    slot.spell.damage() > 0
+                                }
+                            })
+                            .last()
+                            .copied();
+                        if let Some(slot) = chosen {
+                            let spell = slot.spell;
                             if spell.heals() {
                                 creature.hp = creature.max_hp();
                             } else if spell.freezes() {
@@ -8272,9 +8265,11 @@ impl World {
                                 self.heroes[index].hp -= spell.damage();
                                 if self.heroes[index].hp <= 0 {
                                     creature.kills += 1;
+                                    creature.add_xp(COMBAT_XP);
                                 }
                             }
-                            creature.spell_cooldown = CREATURE_SPELL_COOLDOWN;
+                            // The slot's own 12.12 cooldown paces the next cast.
+                            creature.spell_cooldown = slot.cooldown_ticks();
                         }
                     }
                     if distance <= creature.kind.range() && self.heroes[index].hp > 0 {
@@ -8298,6 +8293,7 @@ impl World {
                             }
                             if hero.hp <= 0 {
                                 creature.kills += 1;
+                                creature.add_xp(COMBAT_XP);
                             }
                         }
                     } else if creature.kind != CreatureKind::Imp && creature.move_cooldown == 0 {
@@ -16396,17 +16392,17 @@ mod tests {
         assert_eq!(
             CreatureKind::Warlock.spell_slots(),
             &[
-                SpellSlot { spell: CreatureSpell::Fireball, level: 1 },
-                SpellSlot { spell: CreatureSpell::HealCreature, level: 2 },
-                SpellSlot { spell: CreatureSpell::Firebomb, level: 8 }
+                SpellSlot { spell: CreatureSpell::Fireball, level: 1, cooldown: 11_345 },
+                SpellSlot { spell: CreatureSpell::HealCreature, level: 2, cooldown: 11_345 },
+                SpellSlot { spell: CreatureSpell::Firebomb, level: 8, cooldown: 11_345 }
             ]
         );
         assert_eq!(
             CreatureKind::Mistress.spell_slots(),
             &[
-                SpellSlot { spell: CreatureSpell::Lightning, level: 4 },
-                SpellSlot { spell: CreatureSpell::Freeze, level: 8 },
-                SpellSlot { spell: CreatureSpell::HailStorm, level: 10 }
+                SpellSlot { spell: CreatureSpell::Lightning, level: 4, cooldown: 2_170 },
+                SpellSlot { spell: CreatureSpell::Freeze, level: 8, cooldown: 2_170 },
+                SpellSlot { spell: CreatureSpell::HailStorm, level: 10, cooldown: 2_170 }
             ],
             "the shipped Mistress slots, including her level gates"
         );
@@ -16414,9 +16410,15 @@ mod tests {
         // slots name Disruption, Hail Storm and Skeleton Army instead.
         assert_eq!(
             CreatureKind::DarkAngel.spell_slots(),
-            &[SpellSlot { spell: CreatureSpell::HailStorm, level: 8 }]
+            &[SpellSlot { spell: CreatureSpell::HailStorm, level: 8, cooldown: 4_505 }]
         );
         assert!(CreatureKind::Imp.spell_slots().is_empty());
+        assert_eq!(
+            CreatureKind::Warlock.spell_slots()[0].cooldown_ticks(),
+            34,
+            "11345 in 12.12 is 2.77 s, rounded up to 34 ticks"
+        );
+        assert_eq!(CreatureKind::Mistress.spell_slots()[0].cooldown_ticks(), 7);
     }
 
     #[test]
@@ -16451,7 +16453,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hurt_warlock_heals_itself_at_any_level_under_the_policy() {
+    fn a_hurt_warlock_heals_itself_when_its_heal_slot_opens() {
         let mut world = world_with_specials(&[]);
         world.creatures.clear();
         let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
@@ -16473,6 +16475,25 @@ mod tests {
             frozen: 0,
             fear: 0,
         });
+        // Level 1 has only Fireball open, so the last passing row is damage.
+        world.step();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == warlock)
+            .unwrap();
+        assert_eq!(caster.hp, 1, "Heal opens at level 2");
+        assert_eq!(caster.spell_cooldown, 34, "the Fireball slot's own cooldown");
+
+        // At level 2 Heal is the last passing row and the same caster heals.
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == warlock)
+            .unwrap();
+        world.creatures[index].xp = XP_PER_LEVEL;
+        world.creatures[index].spell_cooldown = 0;
+        assert_eq!(world.creatures[index].level(), 2);
         world.step();
         let caster = world
             .creatures
@@ -16480,7 +16501,7 @@ mod tests {
             .find(|creature| creature.id == warlock)
             .unwrap();
         assert_eq!(caster.hp, max);
-        assert_eq!(caster.spell_cooldown, CREATURE_SPELL_COOLDOWN);
+        assert_eq!(caster.spell_cooldown, 34);
     }
 
     #[test]
@@ -17447,17 +17468,42 @@ mod tests {
                         }
                     }
                 }
+                // One of each affordable kind per pass, so the mana buys a
+                // mixed army instead of being spent on the first kind alone.
                 for kind in [
                     CreatureKind::BlackKnight,
+                    CreatureKind::DarkAngel,
+                    CreatureKind::Mistress,
+                    CreatureKind::Salamander,
+                    CreatureKind::Vampire,
                     CreatureKind::Troll,
                     CreatureKind::Warlock,
                     CreatureKind::Goblin,
                     CreatureKind::Skeleton,
                     CreatureKind::Imp,
                 ] {
-                    while world.summon(kind).is_ok() {}
+                    let _ = world.summon(kind);
                 }
-                while world.cast(Spell::Thunderbolt).is_ok() {}
+                // Aimed Keeper spells need the hero's tile; a plain `cast`
+                // finds no target and the harness was spending nothing.
+                if let Some(at) = world.heroes.first().map(|hero| hero.at) {
+                    while world.cast_at(Spell::Thunderbolt, at).is_ok() {}
+                    while world.cast_at(Spell::Inferno, at).is_ok() {}
+                    if world.heroes.len() > 8 {
+                        while world.cast_at(Spell::Turncoat, at).is_ok() {}
+                    }
+                }
+                // A player sends the whole army at the intruders; the harness
+                // used to let every creature choose on its own.
+                let army: Vec<u32> = world
+                    .creatures
+                    .iter()
+                    .filter(|creature| !creature.is_rival(world.keeper_id()))
+                    .map(|creature| creature.id)
+                    .collect();
+                for id in army {
+                    let _ = world.creature_attack(id);
+                }
                 // Heal names one creature, like the original: mend the
                 // worst-wounded one each pass.
                 let keeper = world.keeper_id();

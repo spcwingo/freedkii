@@ -2125,16 +2125,24 @@ source of those 72 bytes is `Data/editor/Creatures.kwd` at record offset
 `CreatureSpells.kwd` record number), minimum level at `+0x17`, cooldown at
 `+0x10`. The Warlock's `[1,14,2]`/`[1,2,8]` and the Mistress's
 `[4,3,11]`/`[4,8,10]` match their Fireball/Heal/Firebomb and
-Lightning/Freeze/Hail Storm lists. The port uses that list in shipped order
-but still chooses by effect rather than by the engine's last-passing-row rule:
-a badly hurt caster heals if its list has the heal, otherwise it freezes an
-unfrozen target if it can, otherwise it uses its first damaging spell, and
-then waits ten seconds. The slot minimum levels are parsed (`spell_slots`) but
-not applied yet, because the campaign balance harness assumes a caster can use
-its whole list; applying them is the next step. Imps' shipped rows
-(Teleport, Haste), Skeleton Army and the generically named rows (Gas Cloud,
-Slow, Drain, ...) are left unassigned rather than invented; the save carries
-each creature's spell timer.
+Lightning/Freeze/Hail Storm lists. The port now implements that choice: it
+walks the three slots in table order, drops a slot whose minimum level is above
+the caster's, drops a heal at full health and a freeze on an already frozen
+target (the stand-in for the unread `+0x27` validity bit), and casts the last
+slot that passes. A level-1 Warlock therefore throws Fireball only, a level-2
+Warlock heals when hurt, and a level-8 Warlock casts Firebomb. The chosen
+slot's own `+0x10` cooldown now paces the next cast instead of the old
+fixed ten seconds: Warlock 34 ticks (11345 in 12.12), Mistress 7, Dark Elf 18,
+Salamander 13, Dark Angel 14. Imps' shipped rows (Teleport, Haste), Skeleton
+Army and the generically named rows (Gas Cloud, Slow, Drain, ...) are left
+unassigned rather than invented; the save carries each creature's spell timer.
+
+The executable levels creatures only through work and training (`0x4501b0`
+has no combat caller), so the port's `COMBAT_XP` award of one level for a
+killing blow is FreeDKII policy, not shipped behaviour. It exists so campaign
+creatures can reach their shipped spell slots without a training room, and
+`every_campaign_level_is_winnable` now relies on it at the early levels whose
+only casters start at level 1.
 
 ## Open questions
 
