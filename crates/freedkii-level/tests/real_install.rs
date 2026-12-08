@@ -1265,17 +1265,27 @@ fn the_temple_ships_the_realms_sacrifice_recipes() {
         .sacrifices
         .iter()
         .any(|recipe| recipe.reward_object() == Some(TempleReward::ManaBoost)));
-    // Only the two Receive Imps recipes ask for Keeper creatures alone. The
-    // Mana Boost, Reveal Map and Make Safe recipes name Monks, Fireflies,
-    // Knights or Dwarves — heroes the port's hand cannot offer — so they stay
-    // recorded but unplayed.
+    // Four object recipes are payable now that captured heroes fill their
+    // slots: both Receive Imps recipes ask for Keeper creatures, the Mana
+    // Boost recipe asks for three Monks and Make Safe for two Dwarves and a
+    // Mistress. Reveal Map needs a Firefly, which has no HeroKind here, so it
+    // stays recorded but unplayed.
     assert_eq!(
         world
             .sacrifices
             .iter()
             .filter(|recipe| recipe.reward == 2 && SacrificeRecipe::is_playable(recipe))
             .count(),
-        2
+        4
+    );
+    assert!(
+        !world
+            .sacrifices
+            .iter()
+            .find(|recipe| recipe.reward_object() == Some(TempleReward::RevealMap))
+            .expect("the Reveal Map recipe")
+            .is_playable(),
+        "Firefly is not modelled, so Reveal Map cannot be paid"
     );
 }
 
@@ -1806,7 +1816,10 @@ fn every_shipped_map_starts_as_its_own_game() {
         );
     }
 
-    // Every other map loads and starts too, named after its own file.
+    // Every other map loads and starts too, named after its own file. The
+    // authored `Special [ ... ]` pickups the campaign places live across the
+    // shipped maps, not only the twenty scripted campaign levels.
+    let mut specials = 0usize;
     for name in &names {
         let loaded = freedkii_level::load_named(&dir, name).unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(&loaded.name(), name);
@@ -1814,7 +1827,19 @@ fn every_shipped_map_starts_as_its_own_game() {
             .to_map_world(1, Difficulty::Easy)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(world.is_skirmish());
+        assert!(
+            world
+                .specials
+                .iter()
+                .all(|special| matches!(special.object_id, 117..=129)),
+            "{name}: a special outside the Objects.kwd rows"
+        );
+        specials += world.specials.len();
     }
+    assert!(
+        specials > 0,
+        "the shipped maps place Special [ ... ] pickups"
+    );
 }
 
 /// MPD6 has no rival Keeper: its own tree wins it once the level score passes

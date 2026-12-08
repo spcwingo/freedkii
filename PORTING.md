@@ -775,11 +775,20 @@ The `Things` layer also places loose gold. `Objects.kwd` rows 1-3 (`Gold`,
 field, and the first map of every campaign realm together places 77 piles
 worth 43,700 gold (all 56 shipped maps place 81 worth 46,802). A pile lies
 on the floor tile the author painted until an imp reaches it; the whole
-amount then goes to the treasury, as if the imp had carried it in. Other
-object rows — spell books and the `Special [...]` pickups 117-129 — are
-decoded but not staged: their effects need magnitudes the executable
-hardcodes, which are not recovered, and guessing would put unverifiable gold
-or spells into a realm.
+amount then goes to the treasury, as if the imp had carried it in.
+
+The `Special [ ... ]` object rows 117 to 129 are staged where the author
+painted them — 180 across the 56 shipped maps. Clicking one runs the recovered
+body of `FUN_0049aee0` and removes it. Increase Level, Increase Gold, Mana
+Boost, Stun Imps, Receive Imps, Make Happy, Make Unhappy and Heal All have
+effects here; Reveal Map and Make Safe are logged as no-ops because FreeDKII
+has no fog of war and no wall health; Destroy Walls, Kill Creatures and
+Locate Hidden Land stay recorded but do nothing because their targets are not
+recovered. Increase Gold adds the port's own 1,000 gold (the shipped
+gold-per-tile global is runtime BSS), Stun Imps holds the enemy imp's stun
+timer for ten seconds in place of job `0xce`, and Receive Imps reuses the
+temple's three level-5 arrivals. Spell books are decoded but still not staged:
+learning a spell has no recovered magnitude or rule.
 
 A Thief hero goes for that loose gold before the Keeper's heart. The third
 realm's own briefing introduces him as the creature who "will ever try to
@@ -962,10 +971,17 @@ on a corridor tile of its own (a floor tile with open ground on one axis and
 walls on the other) and, when no new chokepoint is open, sets the strongest
 affordable trap within eight tiles of its heart, paying the shipped costs and
 still keeping one payday's wages in hand. The placement rules and the
-`RIVAL_TRAP_RADIUS` are the port's, not a recovered AI table. Spells and
-research are still not modelled, and the port does not recover the original's
-build-before-recruit policy, so the recruitment order is the shipped table
-order rather than a reconstructed AI plan.
+`RIVAL_TRAP_RADIUS` are the port's, not a recovered AI table. Difficulty also
+changes the plan: an easy rival reserves two paydays and lays no traps, a
+normal rival reserves one and buys one defence per decision, and a hard rival
+keeps one payday back but may hang a door and still lay a trap in the same
+decision. A rival's spell thinking ticks at half speed on easy and double
+speed on hard; the easy plan only heals, calls its army home and conjures gold
+when broke, while the hard plan strikes the enemy in sight first, then heals
+and summons Horny before conjuring gold. Research is still not modelled, and
+the port does not recover the original's build-before-recruit policy, so the
+recruitment order is the shipped table order rather than a reconstructed AI
+plan.
 
 A fallen heart kills its remaining army, and razing every rival heart wins the
 realm. Creature ownership is `owner == 0` for the human Keeper and the rival's
@@ -1971,24 +1987,25 @@ The shipped sixteen, with `Creatures.kwd`/`Objects.kwd` names:
 
 FreeDKII plays the ten recipes whose every ingredient and reward is a Keeper
 creature, matching the waiting creatures as a multiset (the slots are a set;
-the queue only fixes arrival order) on the first two, then the first three. It
-also plays the two object-granting recipes whose ingredients the temple can
-hold: Receive Imps (124, twice). The other three object recipes — Reveal Map
-(118), Make Safe (119) and Mana Boost (122) — name heroes (Firefly, Knight,
-Dwarf, Monk) and stay recorded without consuming anything. The effects are
-the recovered bodies of `FUN_0049aee0`. Mana Boost adds the port's
-own 1,000 mana (the original's `DAT_006dd640` is runtime BSS) clamped to the
-bar; Receive Imps brings three level-5 imps (the count is the port's policy,
-the four recovered level-ups are not); Reveal Map and Make Safe are logged but
-change nothing, because FreeDKII draws no fog of war and has no wall-health
-model. The remaining recovered specials (Increase Level, Destroy Walls,
-Increase Gold, Stun Imps, Make Happy, Make Unhappy, Kill Creatures, Heal All
-and Locate Hidden Land) are not granted by any shipped recipe and stay
-unimplemented, as do the 180 specials the campaign places on its maps. The
-waiting creatures
-are the creatures themselves, flagged `sacrificing`, so lifting one back out of
-the temple is always possible; save format 26 writes both the flag and the
-table.
+the queue only fixes arrival order) on the first two, then the first three. A
+captured hero fills a slot too: lift a prisoner out of a prison with the Hand
+and put it on a temple tile, and the matcher counts creatures and captives
+together; a captive waiting there is not turned into a skeleton. That makes
+four of the five object recipes payable — Mana Boost (3 Monk) and Make Safe
+(2 Dwarf + Mistress) join the two Receive Imps recipes. Reveal Map still asks
+for a Firefly (record 12), which has no `HeroKind` here, and the creature
+recipes naming a Rogue stay recorded and unplayed.
+
+The effects are the recovered bodies of `FUN_0049aee0`. Mana Boost adds the
+port's own 1,000 mana (the original's `DAT_006dd640` is runtime BSS) clamped to
+the bar; Receive Imps brings three level-5 imps (the count is the port's
+policy, the four recovered level-ups are not); Reveal Map and Make Safe are
+logged but change nothing, because FreeDKII draws no fog of war and has no
+wall-health model. The other recovered specials run only from the map-placed
+pickups described in the Things section, because no shipped recipe grants
+them. The waiting creatures are the creatures themselves, flagged
+`sacrificing`, so lifting one back out of the temple is always possible; save
+format 46 writes the flag, the recipe table and the staged specials.
 
 ## Open questions
 

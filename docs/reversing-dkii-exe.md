@@ -1064,13 +1064,11 @@ byte, stale pointers the table always ships, and one flag word (0x201 on
 `Increase Level`, 0x200 on the other twelve), so the effect has to live in
 code keyed on the object id.
 
-The campaign does place them: 180 object records across the 56 maps, with
-Reveal Map (117) 77 times, Locate Hidden Land (128) 25, Stun Imps (122) 19,
-Make Unhappy (125) 18, Destroy Walls (119) 14, Mana Boost (121) 12, Make Happy
-(124) 9, Make Safe (118) 9, Increase Gold (120) 4, Receive Imps (123) 1 and
-Kill Creatures (126) 1, alongside Hero Gate 2x2 (113) 53 times and the MPD
-markers (129/130). FreeDKII decodes those records but stages nothing for them,
-so every one of those tiles is inert.
+The shipped maps do place them: 180 object records across the 56 maps, led by
+Reveal Map, Locate Hidden Land, Stun Imps and Make Unhappy, alongside Hero
+Gate 2x2 (113) 53 times and the MPD markers (129/130). FreeDKII now stages
+each one where the author painted it and runs the effect when the Hand uses
+it.
 
 The exe does dispatch on the id: `FUN_00406a30` loads the object id from
 `definition+0x12b`, subtracts 8, refuses anything above 0x79, and jumps
@@ -1090,8 +1088,9 @@ queues the constants 0x71, 0x7c and 0x82 instead. Just before the dispatch the
 function calls the object's own method through `vtable+0x74`, so the effect
 lives in that object method, not in the ring; the constants are network
 message ids, as the next paragraphs show. The effect method itself is
-`FUN_0049aee0`, and every id it handles now has a body. The port still keeps
-the objects inert rather than inventing the effects.
+`FUN_0049aee0`, and every id it handles now has a body. FreeDKII stages the
+objects and runs those bodies on use; the effects that need machinery this
+port lacks are listed with the Temple rewards below.
 
 The object path and the ring are separate. The carrying/dropping state machine
 `FUN_00406a30` is a `CPlayer` method that keeps its drag state at `+0x1398`,
@@ -1151,20 +1150,23 @@ not this table: its cases are `0x0a`/`0x4a`/`0x82`, not object ids, so the
 old "0x82 versus row 130" contradiction does not affect the per-object
 effects; the ids in `FUN_0049aee0` all match their rows exactly.
 
-FreeDKII now pays the two Temple recipes whose ingredients are Keeper
-creatures and whose reward is one of these specials — Receive Imps (124,
-twice) — in `World::apply_temple_reward`, and it implements the Mana Boost
-effect for any recipe table that asks it of Keeper creatures. The other three
-object recipes — Reveal Map (118), Make Safe (119) and Mana Boost (122) —
-name heroes (Firefly, Knight, Dwarf, Monk), so the temple cannot hold their
-offerings and they stay recorded. Mana Boost adds the port's own 1,000
-(the original's `DAT_006dd640` is runtime BSS) and Receive Imps brings three
-level-5 imps (the count `DAT_006dd9fa` is BSS too; the four level-ups are
-recovered). Reveal Map and Make Safe are logged and change nothing, because
-FreeDKII draws no fog of war and has no wall-health model. The other recovered
-ids are not granted by any shipped recipe, so they remain unimplemented, and
-the campaign's 180 placed specials still stage nothing. This table is the
-reference for the rest.
+FreeDKII pays the four Temple recipes whose rewards are these specials and
+whose slots captured heroes can fill — Receive Imps (124, twice), Mana Boost
+(3 Monk) and Make Safe (2 Dwarf + Mistress) — in `World::apply_temple_reward`.
+Reveal Map still asks for a Firefly (record 12), which has no `HeroKind` here,
+so it stays recorded. Mana Boost adds the port's own 1,000 (the original's
+`DAT_006dd640` is runtime BSS) and Receive Imps brings three level-5 imps (the
+count `DAT_006dd9fa` is BSS too; the four level-ups are recovered). Reveal Map
+and Make Safe are logged and change nothing, because FreeDKII draws no fog of
+war and has no wall-health model.
+
+The campaign's 180 placed specials now run through `World::use_special_at`:
+Increase Level, Increase Gold, Mana Boost, Stun Imps, Receive Imps, Make Happy,
+Make Unhappy and Heal All have effects; Destroy Walls, Kill Creatures and
+Locate Hidden Land are consumed with a log line saying their target is not
+recovered. Increase Gold adds the port's own 1,000 (the shipped gold-per-tile
+global is BSS), and Stun Imps uses a ten-second stun timer in place of the
+unrecovered job `0xce`. This table is the reference for the rest.
 
 ## Recovered: the keeper spell definition map
 

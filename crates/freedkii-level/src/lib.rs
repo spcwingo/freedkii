@@ -74,7 +74,8 @@ pub use variables::{VariablesError, VariablesFile};
 
 use freedkii_core::{
     Crate, CrateKind, CreatureKind, Difficulty, DoorKind, GoldPile, Grid, PlacedCreature,
-    PlacedDoor, PlacedHero, PlacedKeeper, PlacedTrap, PortalGem, ResearchStep as WorldResearchStep,
+    PlacedDoor, PlacedHero, PlacedKeeper, PlacedSpecial, PlacedTrap, PortalGem,
+    ResearchStep as WorldResearchStep,
     ResearchTarget, RoomKind, SacrificeItem, SacrificeRecipe, Scenario, Spell, Tile, TrapKind, World,
     MANA_MAX, PAYDAY_INTERVAL, TICKS_PER_SECOND,
 };
@@ -938,6 +939,16 @@ impl LoadedLevel {
                             scenario.portal_gems.push(PortalGem {
                                 at: object.at,
                                 owner: object.player_id,
+                            });
+                        }
+                        // Rows 117 to 129 are the `Special [ ... ]` pickups.
+                        // The original uses one by carrying and dropping it;
+                        // the core stages the object and applies its effect on
+                        // a click.
+                        if matches!(object.object_id, 117..=129) {
+                            scenario.specials.push(PlacedSpecial {
+                                at: object.at,
+                                object_id: object.object_id,
                             });
                         }
                     }

@@ -1826,6 +1826,35 @@ pub enum HeroKind {
 }
 
 impl HeroKind {
+    /// The `Creatures.kwd` record this hero uses.
+    ///
+    /// The sacrifice recipes name heroes by these records: Knight 13, Dwarf
+    /// 14, Giant 15, Wizard 16, Elven Archer 17, Thief 18, Monk 19, Fairy 20,
+    /// Black Knight 22 and Guard 25. `Chicken` is a spell form, not a record.
+    pub fn kwd_index(self) -> u8 {
+        match self {
+            HeroKind::Guard => 25,
+            HeroKind::Thief => 18,
+            HeroKind::Dwarf => 14,
+            HeroKind::ElvenArcher => 17,
+            HeroKind::Knight => 13,
+            HeroKind::Monk => 19,
+            HeroKind::Wizard => 16,
+            HeroKind::Fairy => 20,
+            HeroKind::Giant => 15,
+            HeroKind::BlackKnight => 22,
+            HeroKind::Chicken => 0,
+        }
+    }
+
+    /// The hero a `Creatures.kwd` record names, if this port models it.
+    pub fn from_kwd_index(index: u8) -> Option<HeroKind> {
+        HeroKind::ALL
+            .iter()
+            .copied()
+            .find(|kind| kind.kwd_index() == index)
+    }
+
     /// Every real hero type.
     pub const ALL: [HeroKind; 10] = [
         HeroKind::Guard,
@@ -2960,6 +2989,45 @@ impl Difficulty {
             Difficulty::Hard => 10_000,
         }
     }
+
+    /// Paydays of wages a rival keeps in hand before buying a defence.
+    ///
+    /// Part of the port's rival plan, like the placement rules themselves:
+    /// an easy rival is more careful with its treasury.
+    pub fn rival_reserve_paydays(self) -> u32 {
+        match self {
+            Difficulty::Easy => 2,
+            Difficulty::Normal | Difficulty::Hard => 1,
+        }
+    }
+
+    /// Defences a rival may buy in one building decision.
+    ///
+    /// A hard rival hangs its door and still has the decision to lay a trap;
+    /// the other settings buy one.
+    pub fn rival_defence_attempts(self) -> u32 {
+        match self {
+            Difficulty::Easy | Difficulty::Normal => 1,
+            Difficulty::Hard => 2,
+        }
+    }
+
+    /// Whether a rival lays traps at all. An easy rival only hangs doors.
+    pub fn rival_uses_traps(self) -> bool {
+        self != Difficulty::Easy
+    }
+
+    /// Ticks between a rival's spell decisions.
+    ///
+    /// The easy rival thinks at half speed and the hard one at double speed;
+    /// [`RIVAL_SPELL_INTERVAL`] is the normal cadence.
+    pub fn rival_spell_interval(self) -> u64 {
+        match self {
+            Difficulty::Easy => RIVAL_SPELL_INTERVAL * 2,
+            Difficulty::Normal => RIVAL_SPELL_INTERVAL,
+            Difficulty::Hard => (RIVAL_SPELL_INTERVAL / 2).max(1),
+        }
+    }
 }
 
 /// Sound-relevant moments. The terminal front end turns these into cues; the
@@ -3085,6 +3153,34 @@ impl SacrificeItem {
         }
         CreatureKind::from_kwd_index(self.id)
     }
+
+    /// The hero this slot names, if any.
+    ///
+    /// The shipped recipes name hero records this way too, which is why a
+    /// captured hero can fill a slot. `Firefly` (12) and `Rogue` (21) have no
+    /// [`HeroKind`] in this port, so recipes asking for them stay unplayable.
+    pub fn hero_kind(self) -> Option<HeroKind> {
+        if self.kind != SACRIFICE_CREATURE {
+            return None;
+        }
+        HeroKind::from_kwd_index(self.id)
+    }
+
+    /// The offering this slot accepts, if this port can hold it.
+    fn offering_key(self) -> Option<OfferingKey> {
+        self.creature_kind()
+            .map(OfferingKey::Creature)
+            .or_else(|| self.hero_kind().map(OfferingKey::Hero))
+    }
+}
+
+/// One thing waiting in the temple, as the recipes compare it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OfferingKey {
+    /// A Keeper creature.
+    Creature(CreatureKind),
+    /// A captured hero, by its `Creatures.kwd` type.
+    Hero(HeroKind),
 }
 
 /// One temple sacrifice recipe (`SACRIFICES_ID`, variable 43).
@@ -3132,38 +3228,38 @@ impl SacrificeRecipe {
         TempleReward::from_object_id(self.reward_id)
     }
 
-    /// Whether this port can carry the recipe out: every ingredient is a
-    /// Keeper creature and the reward is one this port can pay.
+    /// Whether this port can carry the recipe out: every ingredient is one
+    /// this port can hold and the reward is one it can pay.
     ///
-    /// Recipes naming a hero (`Firefly`, `Knight`, `Monk`, `Dwarf`, `Rogue`)
-    /// are recorded but never consume anything: the temple cannot hold a
-    /// creature the Keeper does not own. An `Objects.kwd` reward is playable
-    /// when it is one of the four specials the shipped recipes grant, all of
-    /// which have a recovered effect (see [`TempleReward`]).
+    /// A Keeper creature or a captured hero fills a slot. `Firefly` and
+    /// `Rogue` have no [`HeroKind`] here, so recipes naming them are recorded
+    /// but never consume anything. An `Objects.kwd` reward is playable when it
+    /// is one of the four specials the shipped recipes grant, all of which
+    /// have a recovered effect (see [`TempleReward`]).
     pub fn is_playable(&self) -> bool {
         self.item_count() >= 2
             && self
                 .items
                 .iter()
-                .all(|item| item.is_empty() || item.creature_kind().is_some())
+                .all(|item| item.is_empty() || item.offering_key().is_some())
             && (self.reward_creature().is_some() || self.reward_object().is_some())
     }
 
-    /// Whether `kinds` are exactly this recipe's ingredients, in any order.
-    fn accepts(&self, kinds: &[CreatureKind]) -> bool {
-        self.item_count() == kinds.len() && self.accepts_prefix(kinds)
+    /// Whether `keys` are exactly this recipe's ingredients, in any order.
+    fn accepts(&self, keys: &[OfferingKey]) -> bool {
+        self.item_count() == keys.len() && self.accepts_prefix(keys)
     }
 
-    /// Whether `kinds` can be extended to this recipe's full set.
-    fn accepts_prefix(&self, kinds: &[CreatureKind]) -> bool {
-        if self.item_count() < kinds.len() {
+    /// Whether `keys` can be extended to this recipe's full set.
+    fn accepts_prefix(&self, keys: &[OfferingKey]) -> bool {
+        if self.item_count() < keys.len() {
             return false;
         }
         let mut slots = self.items;
-        for kind in kinds {
+        for key in keys {
             let Some(slot) = slots
                 .iter_mut()
-                .find(|item| item.creature_kind() == Some(*kind))
+                .find(|item| item.offering_key() == Some(*key))
             else {
                 return false;
             };
@@ -3189,6 +3285,19 @@ pub const TEMPLE_MANA_BOOST: u32 = 1_000;
 pub const TEMPLE_RECEIVE_IMPS: u32 = 3;
 /// Level a `Receive Imps` arrival starts at: one, raised four times.
 pub const TEMPLE_IMP_LEVEL: u8 = 5;
+/// Gold a placed `Increase Gold` special adds.
+///
+/// The original fills the user's Treasuries and heart, counting treasury
+/// tiles times the gold-per-tile global `DAT_006dd630` (unknown, BSS). FreeDKII
+/// has no treasury capacity model, so the special adds this fixed amount and
+/// says so in the log; the number is the port's policy.
+pub const SPECIAL_GOLD: u32 = 1_000;
+/// Ticks a placed `Stun Imps` special leaves every enemy imp jobless.
+///
+/// The original gives the imp job `0xce`; the port has no that job, so it
+/// holds the imp's stun timer instead. Ten seconds matches the shipped fear,
+/// freeze and guard-post durations.
+pub const SPECIAL_STUN_TICKS: u8 = 10 * TICKS_PER_SECOND as u8;
 
 /// A temple reward that is an `Objects.kwd` `Special [ ... ]` object.
 ///
@@ -3406,6 +3515,8 @@ pub struct World {
     pub gold_piles: Vec<GoldPile>,
     /// Loose Portal Gems placed by action 2 or by `Things.kld` object 28.
     pub portal_gems: Vec<PortalGem>,
+    /// `Objects.kwd` specials the map placed and the Hand has not used.
+    pub specials: Vec<PlacedSpecial>,
     /// Trap and door crates, each waiting for an imp to haul it to the
     /// workshop.
     pub crates: Vec<Crate>,
@@ -3632,6 +3743,45 @@ pub struct Crate {
     pub contents: CrateKind,
 }
 
+/// A `Special [ ... ]` object the level author placed.
+///
+/// `Things.kld` objects 117 to 129 are the thirteen special pickups; the
+/// campaign places 180 of them across its 56 maps. The original uses one by
+/// carrying it and putting it down: the drop runs the object's own method
+/// `FUN_0049aee0`, whose ids are these `Objects.kwd` rows. FreeDKII stages the
+/// object where the author painted it and applies the same effect with
+/// [`World::use_special_at`] when the Hand clicks it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlacedSpecial {
+    /// Tile.
+    pub at: (i32, i32),
+    /// 1-based `Objects.kwd` record, 117 `Increase Level` to 129 `Locate
+    /// Hidden Land`.
+    pub object_id: u8,
+}
+
+impl PlacedSpecial {
+    /// Display name, as `Objects.kwd` spells it.
+    pub fn name(self) -> &'static str {
+        match self.object_id {
+            117 => "Increase Level",
+            118 => "Reveal Map",
+            119 => "Make Safe",
+            120 => "Destroy Walls",
+            121 => "Increase Gold",
+            122 => "Mana Boost",
+            123 => "Stun Imps",
+            124 => "Receive Imps",
+            125 => "Make Happy",
+            126 => "Make Unhappy",
+            127 => "Kill Creatures",
+            128 => "Heal All",
+            129 => "Locate Hidden Land",
+            _ => "Special",
+        }
+    }
+}
+
 /// The trap or door inside a crate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CrateKind {
@@ -3698,6 +3848,8 @@ pub struct Scenario {
     pub gold_piles: Vec<GoldPile>,
     /// Loose Portal Gems the map's `Things.kld` places.
     pub portal_gems: Vec<PortalGem>,
+    /// `Objects.kwd` specials the map's `Things.kld` places.
+    pub specials: Vec<PlacedSpecial>,
     /// Trap and door crates lying on the floor, waiting for an imp.
     pub crates: Vec<Crate>,
 }
@@ -3861,6 +4013,7 @@ impl World {
             doors: Vec::new(),
             gold_piles: Vec::new(),
             portal_gems: Vec::new(),
+            specials: Vec::new(),
             crates: Vec::new(),
             spares: Vec::new(),
             bridge_under: Vec::new(),
@@ -4040,6 +4193,13 @@ impl World {
         for gem in &scenario.portal_gems {
             if world.grid.get(gem.at.0, gem.at.1).is_some() {
                 world.portal_gems.push(*gem);
+            }
+        }
+        // A special lies on the tile the author painted; it is used by
+        // clicking it, so a record off the map is the only one dropped.
+        for special in &scenario.specials {
+            if world.grid.get(special.at.0, special.at.1).is_some() {
+                world.specials.push(*special);
             }
         }
         // A crate lies where the author painted it, on open ground only, for
@@ -5030,19 +5190,29 @@ impl World {
     ///
     /// The level's `SACRIFICES_ID` table (variable id 43) ships the
     /// combinations the Temple accepts; the loader copies it in table order.
-    /// Only recipes this port can carry out are ever matched, so a recipe
-    /// naming a hero or one of the `Objects.kwd` specials stays recorded
-    /// without consuming a player's creatures.
+    /// Only recipes this port can carry out are ever matched. A captured hero
+    /// can fill a hero slot; `Firefly` and `Rogue` have no [`HeroKind`] here,
+    /// so a recipe naming either stays recorded without consuming anything.
     pub fn set_sacrifices(&mut self, recipes: &[SacrificeRecipe]) {
         self.sacrifices = recipes.to_vec();
     }
 
-    /// How many creatures are waiting in the temple.
+    /// How many creatures and captured heroes are waiting in the temple.
+    ///
+    /// A prisoner left on a temple tile is an offering rather than a future
+    /// skeleton; lifting it back off the tile returns it to the prison queue.
     pub fn temple_offerings(&self) -> usize {
-        self.creatures
+        let creatures = self
+            .creatures
             .iter()
             .filter(|creature| creature.sacrificing)
-            .count()
+            .count();
+        let captives = self
+            .prisoners
+            .iter()
+            .filter(|prisoner| matches!(self.grid.get(prisoner.at.0, prisoner.at.1), Some(Tile::Temple)))
+            .count();
+        creatures + captives
     }
 
     /// Offer one creature to the temple and check the combination.
@@ -5070,35 +5240,81 @@ impl World {
     /// then the first three, waiting creatures as a multiset and keeps waiting
     /// while some recipe can still use everything offered.
     pub fn check_temple_sacrifice(&mut self) -> SacrificeOutcome {
-        let mut offered: Vec<(u32, CreatureKind, (i32, i32))> = self
+        // Creatures wait where they were dropped; captured heroes wait in the
+        // prison queue but count once their prisoner is standing on a temple
+        // tile. Creatures first, by id, then the captives in queue order.
+        let mut offered: Vec<(OfferingKey, (i32, i32), Option<u32>, Option<usize>)> = self
             .creatures
             .iter()
             .filter(|creature| creature.sacrificing)
-            .map(|creature| (creature.id, creature.kind, creature.at))
+            .map(|creature| {
+                (
+                    OfferingKey::Creature(creature.kind),
+                    creature.at,
+                    Some(creature.id),
+                    None,
+                )
+            })
             .collect();
-        offered.sort_by_key(|(id, _, _)| *id);
-        let kinds: Vec<CreatureKind> = offered.iter().take(3).map(|(_, kind, _)| *kind).collect();
-        if kinds.len() < 2 {
+        offered.sort_by_key(|(_, _, id, _)| *id);
+        for (index, prisoner) in self.prisoners.iter().enumerate() {
+            if matches!(
+                self.grid.get(prisoner.at.0, prisoner.at.1),
+                Some(Tile::Temple)
+            ) {
+                offered.push((
+                    OfferingKey::Hero(prisoner.kind),
+                    prisoner.at,
+                    None,
+                    Some(index),
+                ));
+            }
+        }
+        let keys: Vec<OfferingKey> = offered.iter().take(3).map(|(key, _, _, _)| *key).collect();
+        if keys.len() < 2 {
             return SacrificeOutcome::Waiting {
-                offered: kinds.len(),
+                offered: keys.len(),
             };
         }
-        for count in 2..=kinds.len() {
+        for count in 2..=keys.len() {
             let found = self
                 .sacrifices
                 .iter()
-                .find(|recipe| recipe.is_playable() && recipe.accepts(&kinds[..count]))
+                .find(|recipe| recipe.is_playable() && recipe.accepts(&keys[..count]))
                 .copied();
             let Some(recipe) = found else {
                 continue;
             };
-            let consumed: Vec<u32> = offered[..count].iter().map(|(id, _, _)| *id).collect();
-            let at = offered[0].2;
+            let at = offered[0].1;
+            let consumed_creatures: Vec<u32> = offered[..count]
+                .iter()
+                .filter_map(|(_, _, id, _)| *id)
+                .collect();
+            let mut consumed_prisoners: Vec<usize> = offered[..count]
+                .iter()
+                .filter_map(|(_, _, _, index)| *index)
+                .collect();
+            // The reward belongs to the player whose creatures were offered,
+            // which is not necessarily `keeper_id()`: the port uses both 0
+            // and the script's player id for the human side.
+            let owner = consumed_creatures
+                .first()
+                .and_then(|id| {
+                    self.creatures
+                        .iter()
+                        .find(|creature| creature.id == *id)
+                })
+                .map(|creature| creature.owner)
+                .unwrap_or_else(|| self.keeper_id());
+            self.creatures
+                .retain(|creature| !consumed_creatures.contains(&creature.id));
+            consumed_prisoners.sort_unstable();
+            for index in consumed_prisoners.into_iter().rev() {
+                self.prisoners.remove(index);
+            }
+            self.sacrifices_made = self.sacrifices_made.saturating_add(1);
             if let Some(reward) = recipe.reward_creature() {
-                self.creatures
-                    .retain(|creature| !consumed.contains(&creature.id));
                 self.spawn_creature(reward, at);
-                self.sacrifices_made = self.sacrifices_made.saturating_add(1);
                 self.log(format!(
                     "The temple accepts the sacrifice and grants a {}.",
                     reward.name()
@@ -5107,18 +5323,6 @@ impl World {
                 return SacrificeOutcome::Granted { creature: reward };
             }
             if let Some(object) = recipe.reward_object() {
-                // The reward belongs to the player whose creatures were
-                // offered, which is not necessarily `keeper_id()`: the port
-                // uses both 0 and the script's player id for the human side.
-                let owner = self
-                    .creatures
-                    .iter()
-                    .find(|creature| creature.id == consumed[0])
-                    .map(|creature| creature.owner)
-                    .unwrap_or_else(|| self.keeper_id());
-                self.creatures
-                    .retain(|creature| !consumed.contains(&creature.id));
-                self.sacrifices_made = self.sacrifices_made.saturating_add(1);
                 self.apply_temple_reward(object, at, owner);
                 return SacrificeOutcome::GrantedSpecial { object };
             }
@@ -5126,10 +5330,10 @@ impl World {
         let extendable = self
             .sacrifices
             .iter()
-            .any(|recipe| recipe.is_playable() && recipe.accepts_prefix(&kinds));
+            .any(|recipe| recipe.is_playable() && recipe.accepts_prefix(&keys));
         if extendable {
             SacrificeOutcome::Waiting {
-                offered: kinds.len(),
+                offered: keys.len(),
             }
         } else {
             SacrificeOutcome::Refused
@@ -5176,6 +5380,127 @@ impl World {
             reward.name(),
             reward.description()
         ));
+    }
+
+    /// Use the special object lying on `at`.
+    ///
+    /// The campaign places 180 of these across its maps. The original uses one
+    /// by carrying it and putting it down; FreeDKII applies it on the click
+    /// and removes it, which is this port's own interaction. A special that
+    /// has no effect in this port is still consumed and says so in the log.
+    pub fn use_special_at(&mut self, at: (i32, i32)) -> Result<String, String> {
+        let Some(index) = self.specials.iter().position(|special| special.at == at) else {
+            return Err("There is no special object on that tile.".to_string());
+        };
+        let special = self.specials.remove(index);
+        let outcome = self.apply_special(special.object_id, at);
+        let message = format!("{}: {outcome}", special.name());
+        self.log(message.clone());
+        Ok(message)
+    }
+
+    /// Apply one placed `Objects.kwd` special, the body of `FUN_0049aee0`
+    /// mapped onto this port's machinery. `at` is the tile the object stood
+    /// on, which is where `Receive Imps` lands.
+    fn apply_special(&mut self, object_id: u8, at: (i32, i32)) -> String {
+        let keeper = self.keeper_id();
+        match object_id {
+            117 => {
+                let mut raised = 0;
+                for creature in self.creatures.iter_mut().filter(|creature| {
+                    !creature.is_rival(keeper) && creature.hp > 0
+                }) {
+                    let next = creature
+                        .curves
+                        .total_xp_for((creature.level() + 1).min(MAX_LEVEL));
+                    if creature.add_xp(next.saturating_sub(creature.xp)) > 0 {
+                        raised += 1;
+                    }
+                    creature.hp = creature.max_hp();
+                }
+                format!("{raised} of your creatures gain a level and are healed.")
+            }
+            118 => {
+                "the map is already fully visible in this port, so nothing changes".to_string()
+            }
+            119 => {
+                "this port has no wall health, so your walls were already safe".to_string()
+            }
+            120 => {
+                "not modelled: this port has no wall health to drain".to_string()
+            }
+            121 => {
+                self.gold = self.gold.saturating_add(SPECIAL_GOLD);
+                format!("{SPECIAL_GOLD} gold is added to your treasury.")
+            }
+            122 => {
+                let cap = self.mana_max.max(self.mana);
+                self.mana = self.mana.saturating_add(TEMPLE_MANA_BOOST).min(cap);
+                format!("{TEMPLE_MANA_BOOST} mana is restored.")
+            }
+            123 => {
+                let mut stunned = 0;
+                for creature in self.creatures.iter_mut().filter(|creature| {
+                    creature.is_rival(keeper) && creature.kind == CreatureKind::Imp && creature.hp > 0
+                }) {
+                    creature.stun = SPECIAL_STUN_TICKS;
+                    creature.job = Job::Idle;
+                    creature.cooldown = SPECIAL_STUN_TICKS as u32;
+                    creature.move_cooldown = SPECIAL_STUN_TICKS as u32;
+                    stunned += 1;
+                }
+                format!("{stunned} enemy imp(s) are stunned.")
+            }
+            124 => {
+                for _ in 0..TEMPLE_RECEIVE_IMPS {
+                    self.spawn_owned_creature(CreatureKind::Imp, at, keeper);
+                }
+                format!("{TEMPLE_RECEIVE_IMPS} imps arrive to serve you.")
+            }
+            125 => {
+                let mut cheered = 0;
+                for creature in self
+                    .creatures
+                    .iter_mut()
+                    .filter(|creature| !creature.is_rival(keeper) && creature.hp > 0)
+                {
+                    creature.morale = 100;
+                    cheered += 1;
+                }
+                format!("{cheered} of your creatures are made happy.")
+            }
+            126 => {
+                let mut saddened = 0;
+                for creature in self
+                    .creatures
+                    .iter_mut()
+                    .filter(|creature| creature.is_rival(keeper) && creature.hp > 0)
+                {
+                    creature.morale = 0;
+                    saddened += 1;
+                }
+                format!("{saddened} enemy creature(s) are made unhappy.")
+            }
+            127 => {
+                "not modelled: the original kills the creature named by the using argument, which the port has not recovered".to_string()
+            }
+            128 => {
+                let mut healed = 0;
+                for creature in self
+                    .creatures
+                    .iter_mut()
+                    .filter(|creature| !creature.is_rival(keeper) && creature.hp > 0)
+                {
+                    creature.hp = creature.max_hp();
+                    healed += 1;
+                }
+                format!("{healed} of your creatures are healed to full.")
+            }
+            129 => {
+                "not modelled: what the original's land index selects is still unsettled".to_string()
+            }
+            _ => "nothing happens".to_string(),
+        }
     }
 
     /// The step the library is working on, if any is left.
@@ -7445,8 +7770,9 @@ impl World {
     ///
     /// Like the room plan, this is the port's own policy: the original's trap
     /// and door placement is not recovered. A rival needs a Workshop tile
-    /// first, then keeps one payday's wages in hand and buys at most one
-    /// defence per decision, the same cadence as its room building. It hangs a
+    /// first, then keeps a difficulty-dependent reserve of wages in hand and
+    /// buys one defence per decision — a hard rival keeps the decision open
+    /// for a trap after its door. It hangs a
     /// door on a corridor tile of its own — a floor tile with open ground on
     /// one axis and walls on the other, the shape that actually splits a
     /// passage — choosing the toughest affordable door the realm offers. When
@@ -7468,54 +7794,72 @@ impl World {
             if self.rival_room_tiles(id, RoomKind::Workshop).is_empty() {
                 continue;
             }
-            let wages: u32 = self
-                .creatures
-                .iter()
-                .filter(|creature| creature.owner == id && creature.hp > 0)
-                .fold(0u32, |total, creature| {
-                    total.saturating_add(creature.kind.pay())
-                });
-            let door = self
-                .available_doors
-                .iter()
-                .copied()
-                .filter(|door| door.buildable())
-                .filter(|door| self.rivals[index].gold >= door.cost().saturating_add(wages))
-                .max_by_key(|door| door.hp());
-            if let Some(kind) = door {
-                if let Some(at) = self.rival_door_site(id, heart) {
-                    self.rivals[index].gold -= kind.cost();
-                    self.grid.set(at.0, at.1, Tile::Door);
-                    self.grid.set_owner(at.0, at.1, id);
-                    self.doors.push(Door {
-                        at,
-                        kind,
-                        hp: kind.hp(),
-                        owner: id,
-                        retaliate: 0,
+            let paydays = self.difficulty.rival_reserve_paydays();
+            for _ in 0..self.difficulty.rival_defence_attempts() {
+                let wages: u32 = self
+                    .creatures
+                    .iter()
+                    .filter(|creature| creature.owner == id && creature.hp > 0)
+                    .fold(0u32, |total, creature| {
+                        total.saturating_add(creature.kind.pay())
                     });
-                    self.log(format!("{name} hangs a {} at ({}, {}).", kind.name(), at.0, at.1));
-                    continue;
+                let reserve = wages.saturating_mul(paydays);
+                let door = self
+                    .available_doors
+                    .iter()
+                    .copied()
+                    .filter(|door| door.buildable())
+                    .filter(|door| self.rivals[index].gold >= door.cost().saturating_add(reserve))
+                    .max_by_key(|door| door.hp());
+                if let Some(kind) = door {
+                    if let Some(at) = self.rival_door_site(id, heart) {
+                        self.rivals[index].gold -= kind.cost();
+                        self.grid.set(at.0, at.1, Tile::Door);
+                        self.grid.set_owner(at.0, at.1, id);
+                        self.doors.push(Door {
+                            at,
+                            kind,
+                            hp: kind.hp(),
+                            owner: id,
+                            retaliate: 0,
+                        });
+                        self.log(format!(
+                            "{name} hangs a {} at ({}, {}).",
+                            kind.name(),
+                            at.0,
+                            at.1
+                        ));
+                        continue;
+                    }
                 }
-            }
-            let trap = self
-                .available_traps
-                .iter()
-                .copied()
-                .filter(|trap| self.rivals[index].gold >= trap.cost().saturating_add(wages))
-                .max_by_key(|trap| trap.cost());
-            if let Some(kind) = trap {
-                if let Some(at) = self.rival_trap_site(id, heart) {
-                    self.rivals[index].gold -= kind.cost();
-                    self.traps.push(Trap {
-                        at,
-                        kind,
-                        charges: kind.charges(),
-                        owner: id,
-                        cooldown: 0,
-                    });
-                    self.log(format!("{name} sets a {} at ({}, {}).", kind.name(), at.0, at.1));
+                if !self.difficulty.rival_uses_traps() {
+                    break;
                 }
+                let trap = self
+                    .available_traps
+                    .iter()
+                    .copied()
+                    .filter(|trap| self.rivals[index].gold >= trap.cost().saturating_add(reserve))
+                    .max_by_key(|trap| trap.cost());
+                if let Some(kind) = trap {
+                    if let Some(at) = self.rival_trap_site(id, heart) {
+                        self.rivals[index].gold -= kind.cost();
+                        self.traps.push(Trap {
+                            at,
+                            kind,
+                            charges: kind.charges(),
+                            owner: id,
+                            cooldown: 0,
+                        });
+                        self.log(format!(
+                            "{name} sets a {} at ({}, {}).",
+                            kind.name(),
+                            at.0,
+                            at.1
+                        ));
+                    }
+                }
+                break;
             }
         }
     }
@@ -7598,15 +7942,17 @@ impl World {
     /// shipped `KeeperSpells.kwd` costs are shared, so a rival pays the same
     /// price the human Keeper does out of its own [`RivalKeeper::mana`]. Which
     /// spell a computer Keeper picks is the port's policy — the original's AI
-    /// tables are not recovered — and it is ordered cheapest-and-safest first:
+    /// tables are not recovered. The normal plan is cheapest-and-safest first:
     /// mend a badly hurt creature, turn or strike an enemy inside the rival's
     /// sight, call the army home when one is close, conjure gold when the purse
     /// cannot meet two paydays, and finally summon Horny when the mana bar
-    /// allows it. A rival casts at most one spell per decision.
+    /// allows it. Difficulty changes that plan and the cadence (see
+    /// [`Difficulty::rival_spell_interval`]). A rival casts at most one spell
+    /// per decision.
     fn run_rival_spells(&mut self) {
         if self.rivals.is_empty()
             || self.tick == 0
-            || self.tick % RIVAL_SPELL_INTERVAL != 0
+            || self.tick % self.difficulty.rival_spell_interval() != 0
         {
             return;
         }
@@ -7626,25 +7972,17 @@ impl World {
     }
 
     /// The spell a rival would cast with `mana` in hand, if any.
+    ///
+    /// Difficulty changes the plan, not just the cost: an easy rival only
+    /// heals, calls its army home and conjures gold when broke; a normal
+    /// rival uses the cautious order below; a hard rival strikes first and
+    /// only then heals, then summons Horny before conjuring gold.
     fn rival_spell_choice(&self, side: u8, heart: (i32, i32), mana: u32) -> Option<Spell> {
         let offered = |spell: Spell| self.available_spells.contains(&spell) && mana >= spell.cost();
         let wounded = self.creatures.iter().any(|creature| {
             creature.owner == side && creature.hp > 0 && creature.hp * 2 < creature.max_hp()
         });
-        if wounded && offered(Spell::Heal) {
-            return Some(Spell::Heal);
-        }
-        if let Some((hero, _)) = self.rival_spell_target(side, heart) {
-            if hero && offered(Spell::Turncoat) {
-                return Some(Spell::Turncoat);
-            }
-            if offered(Spell::Thunderbolt) {
-                return Some(Spell::Thunderbolt);
-            }
-            if offered(Spell::CallToArms) {
-                return Some(Spell::CallToArms);
-            }
-        }
+        let target = self.rival_spell_target(side, heart);
         let gold = self
             .rivals
             .iter()
@@ -7658,11 +7996,63 @@ impl World {
             .fold(0u32, |total, creature| {
                 total.saturating_add(creature.kind.pay())
             });
-        if gold < wages.saturating_mul(2) && offered(Spell::CreateGold) {
-            return Some(Spell::CreateGold);
-        }
-        if offered(Spell::SummonHorny) {
-            return Some(Spell::SummonHorny);
+        let broke = gold < wages.saturating_mul(2);
+        match self.difficulty {
+            Difficulty::Easy => {
+                if wounded && offered(Spell::Heal) {
+                    return Some(Spell::Heal);
+                }
+                if target.is_some() && offered(Spell::CallToArms) {
+                    return Some(Spell::CallToArms);
+                }
+                if broke && offered(Spell::CreateGold) {
+                    return Some(Spell::CreateGold);
+                }
+            }
+            Difficulty::Normal => {
+                if wounded && offered(Spell::Heal) {
+                    return Some(Spell::Heal);
+                }
+                if let Some((hero, _)) = target {
+                    if hero && offered(Spell::Turncoat) {
+                        return Some(Spell::Turncoat);
+                    }
+                    if offered(Spell::Thunderbolt) {
+                        return Some(Spell::Thunderbolt);
+                    }
+                    if offered(Spell::CallToArms) {
+                        return Some(Spell::CallToArms);
+                    }
+                }
+                if broke && offered(Spell::CreateGold) {
+                    return Some(Spell::CreateGold);
+                }
+                if offered(Spell::SummonHorny) {
+                    return Some(Spell::SummonHorny);
+                }
+            }
+            Difficulty::Hard => {
+                if let Some((hero, _)) = target {
+                    if hero && offered(Spell::Turncoat) {
+                        return Some(Spell::Turncoat);
+                    }
+                    if offered(Spell::Thunderbolt) {
+                        return Some(Spell::Thunderbolt);
+                    }
+                    if offered(Spell::CallToArms) {
+                        return Some(Spell::CallToArms);
+                    }
+                }
+                if wounded && offered(Spell::Heal) {
+                    return Some(Spell::Heal);
+                }
+                if offered(Spell::SummonHorny) {
+                    return Some(Spell::SummonHorny);
+                }
+                if broke && offered(Spell::CreateGold) {
+                    return Some(Spell::CreateGold);
+                }
+            }
         }
         None
     }
@@ -8404,6 +8794,14 @@ impl World {
         let steps = if torture { 2 } else { 1 };
         let mut converted = Vec::new();
         for (index, prisoner) in self.prisoners.iter_mut().enumerate() {
+            // A captive standing on a temple tile is waiting as an offering,
+            // not turning into a skeleton.
+            if matches!(
+                self.grid.get(prisoner.at.0, prisoner.at.1),
+                Some(Tile::Temple)
+            ) {
+                continue;
+            }
             prisoner.progress = prisoner.progress.saturating_add(steps);
             if prisoner.progress >= 3 {
                 converted.push(index);
@@ -8791,7 +9189,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 45\n");
+        out.push_str("freedkii-save 46\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -9162,6 +9560,12 @@ impl World {
                 gem.at.0, gem.at.1, gem.owner
             ));
         }
+        for special in &self.specials {
+            out.push_str(&format!(
+                "special {} {} {}\n",
+                special.at.0, special.at.1, special.object_id
+            ));
+        }
         for loose in &self.crates {
             let (kind, token) = loose.contents.save_words();
             out.push_str(&format!(
@@ -9230,6 +9634,7 @@ impl World {
                 | "freedkii-save 43"
                 | "freedkii-save 44"
                 | "freedkii-save 45"
+                | "freedkii-save 46"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -9343,6 +9748,7 @@ impl World {
         let mut prisoners = Vec::new();
         let mut gold_piles = Vec::new();
         let mut portal_gems = Vec::new();
+        let mut specials = Vec::new();
         let mut crates = Vec::new();
         let mut spares = Vec::new();
         let mut dig_orders = Vec::new();
@@ -10094,6 +10500,14 @@ impl World {
                     let owner = take_num(&mut parts, key)? as u8;
                     portal_gems.push(PortalGem { at, owner });
                 }
+                "special" => {
+                    let at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                    let object_id = take_num(&mut parts, key)? as u8;
+                    specials.push(PlacedSpecial { at, object_id });
+                }
                 "crate" => {
                     let at = (
                         take_num(&mut parts, key)? as i32,
@@ -10227,6 +10641,7 @@ impl World {
             doors,
             gold_piles,
             portal_gems,
+            specials,
             crates,
             spares,
             bridge_under,
@@ -12666,7 +13081,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 45", "freedkii-save 17", 1);
+            .replacen("freedkii-save 46", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -13415,7 +13830,8 @@ mod tests {
         world.set_available_doors(&[DoorKind::Wooden]);
         world.set_available_traps(&[TrapKind::Spike]);
         world.tick = RIVAL_BUILD_INTERVAL;
-        // One decision places at most one defence, so the door comes first.
+        // At normal difficulty one decision places at most one defence, so
+        // the door comes first.
         world.run_rival_defences();
         world.run_rival_defences();
 
@@ -13434,6 +13850,92 @@ mod tests {
             world.rivals[0].gold,
             100_000 - DoorKind::Wooden.cost() - TrapKind::Spike.cost(),
             "both defences are paid from the rival's own purse"
+        );
+    }
+
+    /// A rival at the same map position and purse plans differently on each
+    /// difficulty: hard strikes first and buys two defences, easy heals and
+    /// only hangs doors.
+    fn difficulty_rival_world(difficulty: Difficulty) -> World {
+        let mut grid = Grid::filled(24, 16, Tile::Floor);
+        grid.set(2, 8, Tile::Heart);
+        grid.set_owner(2, 8, 3);
+        grid.set(14, 8, Tile::Heart);
+        grid.set_owner(14, 8, 4);
+        grid.set(14, 10, Tile::Workshop);
+        grid.set_owner(14, 10, 4);
+        grid.set(17, 7, Tile::Rock);
+        grid.set(17, 9, Tile::Rock);
+        for x in 12..=20 {
+            for y in 6..=11 {
+                if grid.get(x, y) == Some(Tile::Floor) {
+                    grid.set_owner(x, y, 4);
+                }
+            }
+        }
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Gormagon".to_string(),
+                personality: 5,
+                gold: 100_000,
+                mana: 0,
+                heart_at: (14, 8),
+                creatures: Vec::new(),
+                roster: Vec::new(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, difficulty, grid, (2, 8), (0, 0), scenario);
+        world.set_available_doors(&[DoorKind::Wooden]);
+        world.set_available_traps(&[TrapKind::Spike]);
+        world.tick = RIVAL_BUILD_INTERVAL;
+        world
+    }
+
+    #[test]
+    fn rival_plans_follow_the_difficulty() {
+        let mut hard = difficulty_rival_world(Difficulty::Hard);
+        hard.spawn_owned_creature(CreatureKind::Goblin, (15, 8), 5);
+        let wounded = hard.spawn_owned_creature(CreatureKind::Goblin, (13, 8), 4);
+        hard.creatures
+            .iter_mut()
+            .find(|creature| creature.id == wounded)
+            .unwrap()
+            .hp = 1;
+
+        let mut easy = difficulty_rival_world(Difficulty::Easy);
+        easy.spawn_owned_creature(CreatureKind::Goblin, (15, 8), 5);
+        let wounded = easy.spawn_owned_creature(CreatureKind::Goblin, (13, 8), 4);
+        easy.creatures
+            .iter_mut()
+            .find(|creature| creature.id == wounded)
+            .unwrap()
+            .hp = 1;
+
+        assert_eq!(
+            hard.rival_spell_choice(4, (14, 8), 500_000),
+            Some(Spell::Thunderbolt),
+            "a hard rival strikes the enemy in sight before healing"
+        );
+        assert_eq!(
+            easy.rival_spell_choice(4, (14, 8), 500_000),
+            Some(Spell::Heal),
+            "an easy rival mends its own before answering"
+        );
+
+        hard.run_rival_defences();
+        assert!(hard.doors.iter().any(|door| door.owner == 4));
+        assert!(hard.traps.iter().any(|trap| trap.owner == 4));
+
+        easy.run_rival_defences();
+        assert!(easy.doors.iter().any(|door| door.owner == 4));
+        assert!(
+            !easy.traps.iter().any(|trap| trap.owner == 4),
+            "an easy rival only hangs doors"
         );
     }
 
@@ -14549,6 +15051,135 @@ mod tests {
         assert_eq!(world.mana, TEMPLE_MANA_BOOST);
         assert_eq!(world.temple_offerings(), 0, "the recipe consumed the imps");
         assert_eq!(world.sacrifices_made, 1);
+    }
+
+    /// A map's placed specials are staged where the author painted them and
+    /// their recovered effects run when the Hand uses them.
+    #[test]
+    fn placed_specials_take_effect_and_leave_the_map() {
+        let grid = Grid::filled(20, 10, Tile::Floor);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            specials: vec![
+                PlacedSpecial {
+                    at: (5, 5),
+                    object_id: 122,
+                },
+                PlacedSpecial {
+                    at: (6, 5),
+                    object_id: 124,
+                },
+                PlacedSpecial {
+                    at: (7, 5),
+                    object_id: 117,
+                },
+            ],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(0, 7, Difficulty::Normal, grid, (2, 2), (0, 0), scenario);
+        world.creatures.clear();
+        world.mana = 0;
+        world.mana_max = 50_000;
+
+        let message = world.use_special_at((5, 5)).unwrap();
+        assert!(message.contains("Mana Boost"), "{message}");
+        assert_eq!(world.mana, TEMPLE_MANA_BOOST);
+
+        let goblin = world.spawn_creature(CreatureKind::Goblin, (8, 5));
+        world.use_special_at((7, 5)).unwrap();
+        let goblin = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == goblin)
+            .unwrap();
+        assert_eq!(goblin.level(), 2, "Increase Level raises it once");
+        assert_eq!(goblin.hp, goblin.max_hp());
+
+        world.use_special_at((6, 5)).unwrap();
+        assert_eq!(
+            world
+                .creatures
+                .iter()
+                .filter(|creature| creature.kind == CreatureKind::Imp)
+                .count() as u32,
+            TEMPLE_RECEIVE_IMPS
+        );
+        assert!(world.specials.is_empty());
+        assert!(world.use_special_at((6, 5)).is_err());
+
+        // The unused object travels in the save.
+        world.specials.push(PlacedSpecial {
+            at: (9, 5),
+            object_id: 125,
+        });
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(
+            loaded.specials,
+            vec![PlacedSpecial {
+                at: (9, 5),
+                object_id: 125
+            }]
+        );
+    }
+
+    /// Captured heroes fill the recipe slots that name their `Creatures.kwd`
+    /// record; a captive waiting on a temple tile is not turned into a
+    /// skeleton.
+    #[test]
+    fn the_temple_accepts_captured_heroes() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.mana = 0;
+        world.mana_max = 50_000;
+        world.grid.set(2, 2, Tile::Prison);
+        world.grid.set(10, 10, Tile::Temple);
+        world.grid.set(11, 10, Tile::Temple);
+        let dwarf = SacrificeItem {
+            kind: SACRIFICE_CREATURE,
+            id: HeroKind::Dwarf.kwd_index(),
+        };
+        world.set_sacrifices(&[object_recipe(
+            [dwarf, dwarf, SacrificeItem::default()],
+            TempleReward::ManaBoost,
+        )]);
+        assert!(world.sacrifices[0].is_playable());
+        for at in [(10, 10), (11, 10)] {
+            world.prisoners.push(Prisoner {
+                kind: HeroKind::Dwarf,
+                at,
+                progress: 0,
+            });
+        }
+        assert_eq!(world.temple_offerings(), 2);
+        world.tick = 120;
+        world.run_prisoners();
+        assert_eq!(
+            world.prisoners.len(),
+            2,
+            "offerings do not turn into skeletons"
+        );
+        assert_eq!(
+            world.check_temple_sacrifice(),
+            SacrificeOutcome::GrantedSpecial {
+                object: TempleReward::ManaBoost
+            }
+        );
+        assert!(world.prisoners.is_empty(), "the recipe consumed them");
+        assert_eq!(world.mana, TEMPLE_MANA_BOOST);
+
+        // Firefly (12) has no HeroKind here, so a recipe naming it stays
+        // recorded but unplayable.
+        let firefly = SacrificeItem {
+            kind: SACRIFICE_CREATURE,
+            id: 12,
+        };
+        assert!(!object_recipe(
+            [firefly, dwarf, SacrificeItem::default()],
+            TempleReward::RevealMap
+        )
+        .is_playable());
     }
 
     /// The shipped Receive Imps recipe spends its offering and brings fresh

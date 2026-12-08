@@ -23,8 +23,8 @@ use font8x8::{UnicodeFonts, BASIC_FONTS};
 use freedkii_audio::Cue;
 use freedkii_core::{
     script::Subject, Crate, Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, GoldPile,
-    Hero, HeroKind, Outcome, Prisoner, ResearchTarget, RoomKind, SacrificeOutcome, Spell, Tile,
-    Trap, TrapKind, World,
+    Hero, HeroKind, Outcome, PlacedSpecial, Prisoner, ResearchTarget, RoomKind, SacrificeOutcome,
+    Spell, Tile, Trap, TrapKind, World,
 };
 use freedkii_render::Framebuffer;
 use freedkii_render::{creature_colour, room_colour};
@@ -1897,6 +1897,26 @@ fn temple_recipe_lines(world: &World) -> Vec<String> {
     lines
 }
 
+/// The toast line for a temple offering.
+fn sacrifice_message(outcome: SacrificeOutcome) -> String {
+    match outcome {
+        SacrificeOutcome::Granted { creature } => format!(
+            "The temple accepts the sacrifice and grants a {}.",
+            creature.name()
+        ),
+        SacrificeOutcome::GrantedSpecial { object } => format!(
+            "The temple accepts the sacrifice: {} - {}.",
+            object.name(),
+            object.description()
+        ),
+        SacrificeOutcome::Waiting { offered } => format!(
+            "The temple holds the offering. {offered} creature{} wait.",
+            if offered == 1 { "" } else { "s" }
+        ),
+        SacrificeOutcome::Refused => "The temple has no use for that offering.".to_string(),
+    }
+}
+
 fn minimap_centre() -> (i32, i32) {
     (92, 654)
 }
@@ -2061,6 +2081,8 @@ fn map_cell(index: usize) -> Rect {
 enum Carried {
     /// A creature picked up from the dungeon.
     Creature(Creature),
+    /// A captured hero lifted out of its prison.
+    Prisoner(Prisoner),
     /// A loose gold pile the Hand lifted, worth this many coins.
     Gold(u32),
 }
@@ -2986,6 +3008,14 @@ impl Game {
             };
             return;
         }
+        if button == Click::Left {
+            if self.world.specials.iter().any(|special| special.at == (tx, ty)) {
+                if let Ok(message) = self.world.use_special_at((tx, ty)) {
+                    self.toast = Some((message, Instant::now()));
+                }
+                return;
+            }
+        }
         if button == Click::Left && self.world.gold_piles.iter().any(|pile| pile.at == (tx, ty)) {
             self.pick_up_gold((tx, ty));
             return;
@@ -3429,13 +3459,29 @@ impl Game {
         }
         let Some(at) = self.hover else {
             self.toast = Some((
-                "Hover a pile or a creature, then press H to pick it up.".to_string(),
+                "Hover a pile, captive or creature, then press H to pick it up.".to_string(),
                 Instant::now(),
             ));
             return;
         };
         if self.world.gold_piles.iter().any(|pile| pile.at == at) {
             self.pick_up_gold(at);
+            return;
+        }
+        if let Some(index) = self
+            .world
+            .prisoners
+            .iter()
+            .position(|prisoner| prisoner.at == at)
+        {
+            let prisoner = self.world.prisoners.remove(index);
+            self.carried = Some(Carried::Prisoner(prisoner));
+            self.drag = None;
+            self.toast = Some((
+                "Carrying a captive. Drop it in the temple to offer it, or on a floor tile."
+                    .to_string(),
+                Instant::now(),
+            ));
             return;
         }
         let Some(index) = self.world.creatures.iter().position(|creature| {
@@ -3463,6 +3509,31 @@ impl Game {
         };
         let mut creature = match carried {
             Carried::Creature(creature) => creature,
+            Carried::Prisoner(prisoner) => {
+                if at.0 < 0
+                    || at.1 < 0
+                    || at.0 >= self.map_w()
+                    || at.1 >= self.map_h()
+                    || !matches!(self.world.grid.get(at.0, at.1), Some(tile) if tile.is_walkable())
+                {
+                    self.carried = Some(Carried::Prisoner(prisoner));
+                    self.toast = Some((
+                        "A captive can only be put down on open ground.".to_string(),
+                        Instant::now(),
+                    ));
+                    return;
+                }
+                let temple =
+                    matches!(self.world.grid.get(at.0, at.1), Some(Tile::Temple));
+                self.world.prisoners.push(Prisoner { at, ..prisoner });
+                if temple {
+                    let outcome = self.world.check_temple_sacrifice();
+                    self.toast = Some((sacrifice_message(outcome), Instant::now()));
+                } else {
+                    self.toast = None;
+                }
+                return;
+            }
             Carried::Gold(amount) => {
                 match self.world.drop_gold(at, amount) {
                     Ok(()) => self.toast = None,
@@ -3506,23 +3577,7 @@ impl Game {
         self.world.note_creature_dropped();
         if temple {
             let outcome = self.world.offer_temple_sacrifice(id);
-            let message = match outcome {
-                SacrificeOutcome::Granted { creature } => format!(
-                    "The temple accepts the sacrifice and grants a {}.",
-                    creature.name()
-                ),
-                SacrificeOutcome::GrantedSpecial { object } => format!(
-                    "The temple accepts the sacrifice: {} - {}.",
-                    object.name(),
-                    object.description()
-                ),
-                SacrificeOutcome::Waiting { offered } => format!(
-                    "The temple holds the offering. {offered} creature{} wait.",
-                    if offered == 1 { "" } else { "s" }
-                ),
-                SacrificeOutcome::Refused => "The temple has no use for that creature.".to_string(),
-            };
-            self.toast = Some((message, Instant::now()));
+            self.toast = Some((sacrifice_message(outcome), Instant::now()));
         } else {
             self.toast = None;
         }
@@ -4012,7 +4067,7 @@ impl Game {
         };
         let held = match &self.carried {
             Some(Carried::Gold(_)) => art.cursor_gold.as_ref(),
-            Some(Carried::Creature(_)) => art.cursor_thing.as_ref(),
+            Some(Carried::Creature(_) | Carried::Prisoner(_)) => art.cursor_thing.as_ref(),
             None if self.mode == Mode::Dig => art.cursor_pick.as_ref(),
             None => art.cursor_idle.as_ref(),
         };
@@ -4497,6 +4552,7 @@ impl Game {
             Trap(&'a Trap),
             Door(&'a Door),
             Prisoner(&'a Prisoner),
+            Special(&'a PlacedSpecial),
             Creature(&'a Creature),
             Hero(&'a Hero),
             Heart,
@@ -4511,6 +4567,9 @@ impl Game {
         }
         for loose in &self.world.crates {
             actors.push((loose.at.0 + loose.at.1, 0, Actor::Crate(loose)));
+        }
+        for special in &self.world.specials {
+            actors.push((special.at.0 + special.at.1, 0, Actor::Special(special)));
         }
         for trap in &self.world.traps {
             actors.push((trap.at.0 + trap.at.1, 0, Actor::Trap(trap)));
@@ -4640,6 +4699,20 @@ impl Game {
                         cy,
                         [168, 166, 176, 255],
                         6 * half_w / 15,
+                        0,
+                        0,
+                        false,
+                        half_w,
+                    );
+                }
+                Actor::Special(special) => {
+                    let (cx, cy) = self.tile_centre(special.at.0, special.at.1);
+                    draw_unit(
+                        canvas,
+                        cx,
+                        cy,
+                        [232, 206, 110, 255],
+                        5 * half_w / 15,
                         0,
                         0,
                         false,
@@ -5006,6 +5079,17 @@ impl Game {
                         9 * half_w / 15,
                         creature.hp,
                         creature.max_hp(),
+                        false,
+                        half_w,
+                    ),
+                    Carried::Prisoner(_prisoner) => draw_unit(
+                        canvas,
+                        cx,
+                        cy - 30,
+                        [168, 166, 176, 255],
+                        6 * half_w / 15,
+                        0,
+                        0,
                         false,
                         half_w,
                     ),
@@ -5652,6 +5736,19 @@ impl Game {
                         1,
                         PARCHMENT,
                     );
+                }
+                Carried::Prisoner(prisoner) => {
+                    canvas.text(
+                        950,
+                        598,
+                        &format!(
+                            "CARRYING CAPTIVE {}",
+                            prisoner.kind.name().to_ascii_uppercase()
+                        ),
+                        1,
+                        GOLD,
+                    );
+                    canvas.text(950, 614, "DROP IT IN THE TEMPLE TO OFFER IT", 1, DIM);
                 }
                 Carried::Gold(amount) => {
                     canvas.text(950, 598, &format!("CARRYING {amount} GOLD"), 1, GOLD);
@@ -7145,8 +7242,8 @@ impl ApplicationHandler for App {
 mod tests {
     use super::*;
     use freedkii_core::{
-        ResearchStep, SacrificeItem, SacrificeRecipe, TempleReward, SACRIFICE_REWARD_CREATURE,
-        SACRIFICE_REWARD_OBJECT,
+        ResearchStep, SacrificeItem, SacrificeRecipe, TempleReward, SACRIFICE_CREATURE,
+        SACRIFICE_REWARD_CREATURE, SACRIFICE_REWARD_OBJECT,
     };
 
     fn options() -> GuiOptions {
@@ -7563,6 +7660,65 @@ mod tests {
         let close = temple_close_rect(lines.len());
         game.press(close.x + 4, close.y + 4, Click::Left);
         assert!(game.temple_panel.is_none());
+    }
+
+    /// Clicking a map special runs it, and a captive can be carried from its
+    /// prison into the temple to fill a hero recipe slot.
+    #[test]
+    fn a_special_pickup_and_a_captive_can_be_used() {
+        let mut game = game();
+        game.world.creatures.clear();
+        game.world.grid.set(5, 5, Tile::Floor);
+        game.world.specials.push(PlacedSpecial {
+            at: (5, 5),
+            object_id: 124,
+        });
+        game.cam_x = 5.0;
+        game.cam_y = 5.0;
+        let (px, py) = game.tile_centre(5, 5);
+        game.press(px, py, Click::Left);
+        assert!(game.world.specials.is_empty());
+        assert_eq!(
+            game.world
+                .creatures
+                .iter()
+                .filter(|creature| creature.kind == CreatureKind::Imp)
+                .count(),
+            3,
+            "Receive Imps brings its three arrivals"
+        );
+
+        game.world.grid.set(6, 6, Tile::Temple);
+        game.world.prisoners.push(Prisoner {
+            kind: HeroKind::Dwarf,
+            at: (4, 4),
+            progress: 0,
+        });
+        game.hover = Some((4, 4));
+        game.toggle_carry();
+        assert!(matches!(game.carried, Some(Carried::Prisoner(_))));
+        let dwarf = SacrificeItem {
+            kind: SACRIFICE_CREATURE,
+            id: HeroKind::Dwarf.kwd_index(),
+        };
+        game.world.set_sacrifices(&[SacrificeRecipe {
+            items: [dwarf, dwarf, SacrificeItem::default()],
+            reward: SACRIFICE_REWARD_OBJECT,
+            reward_id: i32::from(TempleReward::ManaBoost.object_id()),
+            speech: 0,
+        }]);
+        game.world.prisoners.push(Prisoner {
+            kind: HeroKind::Dwarf,
+            at: (6, 6),
+            progress: 0,
+        });
+        game.world.mana = 0;
+        game.drop_carried((6, 6));
+        assert!(game.world.prisoners.is_empty(), "the recipe consumed both");
+        assert!(
+            game.world.mana > 0,
+            "the Mana Boost recipe was paid to the Keeper"
+        );
     }
 
     #[test]
