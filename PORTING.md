@@ -2244,10 +2244,13 @@ The low nibble is a small code, not a set of flags: the tile writer `0x448a40`
 stores 0, `8`, `1` or `3` from `[thing+0x17b]` bits 0, 7 and 8, and the
 creature hook `0x49d590` ors on `0x4` (class trait `0x40` or
 `[creature+0x110]`) and `0x2` (the tile cell's `+0xb` bit 0, read by
-`0x449b50`). Nothing reads `0x1`..`0x4` back: every indexed byte test in the
-image masks `0x8`, the occupancy accessor masks `0xf0`, and the pathing
-notification `0x4c4970` applies no mask. The walk depends on `0x8` alone, so
-the port keeps ignoring the rest of the nibble.
+`0x449b50`). Nothing tests `0x1`..`0x4` for a walk decision: every indexed byte
+test in the image masks `0x8`, the occupancy accessor masks `0xf0`, and the
+pathing notification `0x4c4970` applies no mask. The two tile-writer codes are
+the liquids - `Terrain.kwd` row 4, Water, is the only row with bit 7 set and
+row 5, Lava, the only one with bit 8 - and the sole whole-byte reader is the
+magic-shot line walker `FUN_004a8c00`, which compares a cell with `4`. The walk
+depends on `0x8` alone, so the port keeps ignoring the rest of the nibble.
 
 
 Past the cell flag the query walks the thing chain on the cell (`0x44b430`

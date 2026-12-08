@@ -2005,11 +2005,15 @@ fn ahead_of_facing(from: (i32, i32), facing: (i32, i32), at: (i32, i32)) -> bool
 /// one byte per cell at `+0xc`. Three facts about that byte are pinned. Bit
 /// `0x8` of the low nibble is the cell's "blocks the walk" flag - `0x449d20`
 /// refuses the cell on it (`test byte[cell],0x8` at `0x449d43`) before it looks
-/// at any thing, and `0x8` is the only bit of the low nibble anything reads:
+/// at any thing, and `0x8` is the only bit that changes a walk decision:
 /// the tile writer `0x448a40` stores codes 0, `8`, `1`, `3`, the creature hook
 /// `0x49d590` ors `0x4` and `0x2` on, the occupancy accessor `0x4c7b60` masks
-/// only `0xf0`, the pathing notification `0x4c4970` applies no mask, and no
-/// code tests `0x1`..`0x4` back. The high nibble is the
+/// only `0xf0`, and the pathing notification `0x4c4970` applies no mask. Codes
+/// `1` and `3` are the water and lava cells - bit `0x80` of `+0x17b` is set
+/// only on `Terrain.kwd` row 4, Water, and bit `0x100` only on row 5, Lava -
+/// and the only whole-byte comparison, in the magic-shot line walker
+/// `FUN_004a8c00` at `0x4a8e69`, tests for `4`, so neither can change a walk.
+/// The high nibble is the
 /// occupant's owner number: `0x4a75f0` reads `[[thing+0x2a]+0x1000]` straight
 /// into a comparison with a player index (`0x4a760a`..`0x4a7617`), and `+0x2a`
 /// is the owner pointer kept beside the owner id at `+0x28` (`0x4ab7a0` stores

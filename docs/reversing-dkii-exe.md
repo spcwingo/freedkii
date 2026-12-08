@@ -2260,6 +2260,10 @@ only. All room floors have bit 0 clear: most room rows carry `0x30000034`,
 Library/Training Room/Prison `0x10000034` and Portal `0x20000034`. The predicate
 therefore means "this tile can be dug", and it never pays inside a room.
 
+The same dword pins the two liquid bits the cell writer uses: bit 7 (`0x80`)
+is set on Water alone and bit 8 (`0x100`) on Lava alone, which is why
+`0x448a40` turns them into the cell codes `1` and `3`.
+
 The training payout is a creature AI state, not a room object: `0x475f90` reads
 the creature at `this+8`, checks the cap in `0x6dd984`, scales definition `+0x6b9`
 by level row 16 (`0x6cf048+0x1ef`), and passes the result to `0x457650` →
@@ -2930,12 +2934,23 @@ Eligibility, as the scan applies it:
   `3` (bit 8) and stores it (`0x448a83`, `0x448a9b`), and the creature hook
   `0x49d590` ors on `0x4` when the class trait byte has `0x40` or
   `[creature+0x110]` is set, then `0x2` when the tile cell's `+0xb` bit 0 is
-  set (`0x449b50`). Nothing reads those bits back. Every indexed byte test in
-  the image masks `0x8` (17 sites), the occupancy accessor `0x4c7b60` masks
-  `0xf0`, the one whole-byte comparison is an equality with `4`
-  (`0x4a8e69`, `0x4a8e8e`), the raw getter `0x4c780f` has no callers, and the
-  pathing notification `0x4c4970` applies no mask. So `0x1`..`0x4` of the low
-  nibble never change the walk; only `0x8` does. The high nibble is the
+  set (`0x449b50`). The shipped terrain table pins the two codes the tile
+  writer adds: bit 7 (`0x80`) is set only on `Terrain.kwd` row 4, Water, and
+  bit 8 (`0x100`) only on row 5, Lava, so `1` marks a water cell and `3` a
+  lava cell. Neither they nor the `0x2`/`0x4` the creature hook ors on change
+  the walk: every indexed byte test in the image masks `0x8` (17 sites), the
+  occupancy accessor `0x4c7b60` masks `0xf0`, the pathing notification
+  `0x4c4970` applies no mask, and the only whole-byte comparison is an
+  equality with `4` in the magic-shot line walker `FUN_004a8c00` (`0x4a8e69`,
+  `0x4a8e8e`; its callers are `0x482715`, `0x492ee7` and `0x4a231e`). The byte
+  map also keeps a raw cell lookup: its initialiser `0x4c7230` registers
+  `0x4c77f0` through `0x4c8900`, which stores the function and the map in the
+  globals at `0x6d8490`/`0x6d84a0`, and the code around
+  `0x4c9765`..`0x4c9c8e` calls that pair and passes the byte on to a helper at
+  `[0x6935c0]`. The `0x4c780f` load reported earlier as a callerless getter is
+  the body of `0x4c77f0`, just past its virtual `+0x1fc` cell test, not a
+  function of its own. So `0x1`..`0x4` of the low nibble never
+  change the walk; only `0x8` does. The high nibble is the
   occupant's owner number: `FUN_004a75f0` reads `[[thing+0x2a]+0x1000]` into a
   comparison with a player index (`0x4a760a`..`0x4a7617`), and `+0x2a` is the
   owner pointer kept beside the owner id at `+0x28` - `0x4ab7a0` stores both
