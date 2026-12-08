@@ -2159,14 +2159,30 @@ about twenty degrees either side of the facing. Friend or foe comes from
 `pick_along_facing`, with the score in 12.12 fixed point like the original, and
 drops the old most-wounded-healer and strongest-hero policies.
 
-Two substitutions remain, both stated rather than hidden. The port has no
-facing field, so it uses the direction to the hero the caster is engaging - the
-direction a fighting creature's facing holds in the original - which means a
-caster whose chosen slot has nothing in that cone casts nothing. And the port
-keeps its own cast reach (`range + 2`) as the candidate filter instead of the
-engine's `0x31000`/`0x5b000` squared-distance gates, because the port's action
-range is already the narrower check; the engine's outer gate would only widen
-the scan past what the port models.
+The cone is read per level. `GlobalVariables.kwd` record 187 is the global (the
+shipped 45), and a level's own `Variables.kld` overrides it like every other
+rule: the shipped `Sec` and `Secret2` maps set it to **0**, which makes the seed
+zero and refuses every target. `World::spell_cone` carries the merged value,
+`configure_spell_cone` clamps it to a full circle, and a save stores it so a
+reload cannot drift from the level.
+
+The port also stores the facing, as the original does. `Creature::facing` turns
+to each step the creature takes and to the hero it engages, and a cast aims
+along that vector, so the picker reads a direction rather than a freshly
+looked-up hero. Distance uses the engine's own gates:
+`squared_distance < 0x5b000 / 4096` (91 tile-squared, just under 9.55 tiles) for
+the hostile scan and `< 0x31000 / 4096` (49, exactly 7 tiles) for the
+beneficial one, with the engine's `jae` refusal spelled as `<`. The old
+`range + 2` filter is gone: a creature starts a cast whenever it is fighting
+and the picker decides.
+
+One mapping stays approximate and is stated rather than hidden. The engine
+walks five lists (the map's per-thing list, three side lists and a `'^'`-marked
+one) and applies the two gates to particular lists; the port has two flat
+lists, so the wide gate covers hero candidates and the tight one ally
+candidates. A thing the engine would have found on an inner list at nine tiles
+is therefore out of the port's ally scan, and one on a wide list at seven is
+still in the hero scan.
 
 The engine's picker can never return the caster itself: the direction to its
 own tile has zero length, so `0x509080` leaves the normalised facing at zero and

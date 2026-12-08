@@ -2883,9 +2883,15 @@ its object's `[+0x338]` (`0x5098a0`) with two out buffers (`0x508bb4`,
 from and the creature's facing angles. `[+0x338]` is `0x5098a0`, so the picker
 aims with the direction the caster is actually looking rather than one the
 caller invented; the shot itself spawns from the row's separate muzzle offsets
-at `+6/+0xA/+0xE`, read by the handler `0x490550`. `FreeDKII` has no facing field; it uses the direction to
-the hero the caster is engaging, which is where a fighting creature's facing
-points, and documents that substitution in `PORTING.md`.
+at `+6/+0xA/+0xE`, read by the handler `0x490550`. `FreeDKII` stores that
+direction on the creature (`Creature::facing`), turning it on each step and on
+the hero it engages, and aims along it.
+
+The cone cell is per level. `DAT_006dd9f6` is `GlobalVariables.kwd` record 187
+overlaid with the level's own `Variables.kld`, and the shipped `Sec` and
+`Secret2` maps set it to **0**: the seed becomes zero, no score can be smaller,
+and the picker refuses every candidate. The port reads the merged table in
+`to_world` and saves the value with the world.
 
 ## Recovered: what fills the three creature-spell rows
 

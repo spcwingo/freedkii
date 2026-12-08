@@ -117,6 +117,12 @@ pub mod id {
     pub const MAXIMUM_MANA_GAIN_PER_SECOND: u16 = 235;
     /// Creatures in a full possession group. Global 8.
     pub const MAXIMUM_GROUP_NUMBER_OF_FOLLOWERS: u16 = 223;
+    /// The spell target picker's cone in degrees, the word `0x6dd9f6`.
+    /// `0x509080` seeds its best score with `cone * 0x800 / 0x168`; the
+    /// shipped global is 45, and a level's own `Variables.kld` overrides it
+    /// like any other rule. `Sec` and `Secret2` ship 0, which refuses every
+    /// target.
+    pub const SPELL_TARGET_CONE: u16 = 187;
 }
 
 /// One scalar variable: `i32` value plus two words the original keeps beside

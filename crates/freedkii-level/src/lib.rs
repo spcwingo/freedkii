@@ -1160,6 +1160,11 @@ impl LoadedLevel {
             if let Some(cap) = variables.value(variables::id::TRAINING_ROOM_MAX_EXPERIENCE_LEVEL) {
                 world.configure_training_cap(cap as u32);
             }
+            // The spell target picker's cone, the word `0x6dd9f6`. The
+            // shipped global is 45; `Sec` and `Secret2` override it to 0.
+            if let Some(cone) = variables.value(variables::id::SPELL_TARGET_CONE) {
+                world.configure_spell_cone(cone);
+            }
             // Condition 73's group ceiling, the low byte of `0x6dda58`.
             if let Some(cap) = variables.value(variables::id::MAXIMUM_GROUP_NUMBER_OF_FOLLOWERS) {
                 if cap >= 0 {

@@ -1947,16 +1947,32 @@ pub struct Cast {
     pub target: CastTarget,
 }
 
-/// The cone the spell target picker accepts, from `GlobalVariables.kwd`
-/// record 187.
+/// The shipped value of the spell target picker's cone, from
+/// `GlobalVariables.kwd` record 187, in degrees.
 ///
 /// The picker `0x509080` seeds its best score with `cone * 0x800 / 0x168`
 /// (`0x5090a1`..`0x5090c5`). The shipped global row carries 45, so the seed is
 /// 256 of 4096: a thing is only eligible when `0x1000 - dot` is smaller than
 /// that, which is about twenty degrees either side of the caster's facing. A
-/// level file may override the row; the port has no per-level reader for this
-/// cell, so this is the shipped global value.
+/// level's own `Variables.kld` overrides the row like any other rule - the
+/// shipped `Sec` and `Secret2` maps set it to 0, which refuses every target -
+/// and [`World::spell_cone`] carries the value in play.
 pub const SPELL_TARGET_CONE: i32 = 45;
+
+/// The wide squared-distance gate on the engine's thing lists, `0x5b000` in
+/// 12.12 units: 91 tile-squared, just under 9.55 tiles.
+pub const SPELL_TARGET_RANGE_SQUARED: i32 = 0x5b000 / 4096;
+
+/// The tight squared-distance gate on the inner lists, `0x31000`: 49
+/// tile-squared, exactly 7 tiles. `0x509080` refuses a thing when the sum is
+/// at or past the gate (`jae`), so the port compares with `<`.
+pub const SPELL_TARGET_NEAR_SQUARED: i32 = 0x31000 / 4096;
+
+fn squared_distance(from: (i32, i32), to: (i32, i32)) -> i32 {
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    dx * dx + dy * dy
+}
 
 /// The engine's alignment score for one point: `0x1000` minus the cosine
 /// between the facing and the direction to the point, in 12.12 units.
@@ -1994,11 +2010,16 @@ fn integer_sqrt(value: u64) -> u64 {
 ///
 /// Things outside the cone are skipped, and `None` means the caster starts no
 /// action at all (`0x508e0c` jumps past the action starter).
-fn pick_along_facing<I>(from: (i32, i32), facing: (i32, i32), candidates: I) -> Option<u32>
+fn pick_along_facing<I>(
+    cone: i32,
+    from: (i32, i32),
+    facing: (i32, i32),
+    candidates: I,
+) -> Option<u32>
 where
     I: IntoIterator<Item = (u32, (i32, i32))>,
 {
-    let seed = SPELL_TARGET_CONE * 0x800 / 0x168;
+    let seed = cone * 0x800 / 0x168;
     let mut best: Option<(i32, u32)> = None;
     for (id, at) in candidates {
         let score = facing_score(from, facing, at);
@@ -2031,6 +2052,14 @@ pub struct Creature {
     pub trigger: u16,
     /// Tile.
     pub at: (i32, i32),
+    /// The direction this creature last faced, as a step vector in tiles.
+    ///
+    /// The engine keeps a facing at `+0xf3`, and the spell routine hands those
+    /// angles to the picker `0x509080` through `[+0x338]`. The port has no
+    /// 16-bit angle pair, so it stores the direction at the grid's resolution:
+    /// a creature turns to the way it walks and to the hero it engages, and a
+    /// cast aims along this vector rather than at a freshly looked-up hero.
+    pub facing: (i32, i32),
     /// Current hit points.
     pub hp: i32,
     /// Experience; level is derived from it.
@@ -2182,6 +2211,7 @@ impl Creature {
             owner: 0,
             trigger: 0,
             at,
+            facing: (1, 0),
             hp: kind.base_hp(),
             xp: 0,
             curves: LevelCurves::default(),
@@ -4002,6 +4032,9 @@ pub struct World {
     pub gate_at: (i32, i32),
     /// The level's per-level percentage curves.
     pub curves: LevelCurves,
+    /// The spell target picker's cone in degrees, `GlobalVariables.kwd`
+    /// variable 187 overlaid with the level's own `Variables.kld`.
+    pub spell_cone: i32,
     /// Waves released so far.
     pub waves_spawned: u32,
     /// Waves this level sends in total.
@@ -4566,6 +4599,7 @@ impl World {
             heart_at,
             gate_at,
             curves,
+            spell_cone: SPELL_TARGET_CONE,
             waves_spawned: 0,
             waves_total: (5 + level).min(10),
             log: Vec::new(),
@@ -7109,6 +7143,14 @@ impl World {
         ));
     }
 
+    /// Set the spell target picker's cone, clamped to a full circle.
+    ///
+    /// The shipped global is [`SPELL_TARGET_CONE`]; a level's `Variables.kld`
+    /// overrides variable 187, and two shipped maps set it to zero.
+    pub fn configure_spell_cone(&mut self, cone: i32) {
+        self.spell_cone = cone.clamp(0, 360);
+    }
+
     /// Adopt the level's training-room cap: `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL`
     /// (variable 126), which the original stores in the byte the training tick
     /// `0x475f90` compares against `creature+0x402`. A value outside the level
@@ -8319,7 +8361,7 @@ impl World {
                     if let Some(step) =
                         path_step_for(&grid, &doors, keeper, creature.at, self.heart_at)
                     {
-                        creature.at = step;
+                        face_step(creature, step);
                         creature.move_cooldown = creature.kind.move_cooldown();
                     }
                 }
@@ -8350,7 +8392,7 @@ impl World {
                         if let Some(step) =
                             path_step_for(&grid, &doors, keeper, creature.at, goal)
                         {
-                            creature.at = step;
+                            face_step(creature, step);
                             creature.move_cooldown = creature.kind.move_cooldown();
                         }
                     }
@@ -8386,7 +8428,13 @@ impl World {
                     // bit 0 of the definition's `+0x27`, is bit 0 of the
                     // `CreatureSpells.kwd` record dword at `+0xD4`, which is
                     // set in all 39 shipped rows, so it filters nothing.
-                    if creature.spell_cooldown == 0 && distance <= creature.kind.range() + 2 {
+                    // A fighting creature turns to the hero it engages, and
+                    // the picker below reads that stored facing.
+                    let turn = (target.0 - creature.at.0, target.1 - creature.at.1);
+                    if turn != (0, 0) {
+                        creature.facing = turn;
+                    }
+                    if creature.spell_cooldown == 0 {
                         let level = creature.level();
                         let chosen = creature
                             .kind
@@ -8397,15 +8445,12 @@ impl World {
                             .copied();
                         if let Some(slot) = chosen {
                             let spell = slot.spell;
-                            // The engine asks its own object for a point and the
-                            // caster's facing angles (`[+0x338]`, `0x5098a0`)
-                            // and hands those to the picker `0x509080`, which keeps
-                            // the thing most nearly straight ahead inside the
-                            // cone. The port has no facing field, so the caster
-                            // looks at the hero it is engaging: in a fight that
-                            // is the direction the original's facing holds too.
-                            let facing = (target.0 - creature.at.0, target.1 - creature.at.1);
-                            let reach = creature.kind.range() + 2;
+                            // The picker `0x509080` builds its cone from the
+                            // facing `[+0x338]` hands the spell routine and
+                            // keeps the thing most nearly straight ahead, gated
+                            // by the sibling lists' squared distances. The port
+                            // reads the facing the creature last turned to.
+                            let facing = creature.facing;
                             let aim = if spell.heals() {
                                 // Beneficial: bit 2 of the spell record's `+0x27`
                                 // inverts `FUN_004b58c0`'s friend/foe answer, so
@@ -8414,30 +8459,30 @@ impl World {
                                 // issue: the slot runs as action 16 like any
                                 // other cast.
                                 pick_along_facing(
+                                    self.spell_cone,
                                     creature.at,
                                     facing,
                                     allies
                                         .iter()
                                         .filter(|ally| ally.1 == creature.owner && ally.3 > 0)
                                         .filter(|ally| {
-                                            (ally.2 .0 - creature.at.0).abs()
-                                                + (ally.2 .1 - creature.at.1).abs()
-                                                <= reach
+                                            squared_distance(creature.at, ally.2)
+                                                < SPELL_TARGET_NEAR_SQUARED
                                         })
                                         .map(|ally| (ally.0, ally.2)),
                                 )
                                 .map(CastTarget::Creature)
                             } else {
                                 pick_along_facing(
+                                    self.spell_cone,
                                     creature.at,
                                     facing,
                                     self.heroes
                                         .iter()
                                         .filter(|hero| {
                                             hero.hp > 0
-                                                && (hero.at.0 - creature.at.0).abs()
-                                                    + (hero.at.1 - creature.at.1).abs()
-                                                    <= reach
+                                                && squared_distance(creature.at, hero.at)
+                                                    < SPELL_TARGET_RANGE_SQUARED
                                         })
                                         .map(|hero| (hero.id, hero.at)),
                                 )
@@ -8483,7 +8528,7 @@ impl World {
                         if let Some(step) =
                             path_step_for(&grid, &doors, keeper, creature.at, target)
                         {
-                            creature.at = step;
+                            face_step(creature, step);
                             creature.move_cooldown = creature.kind.move_cooldown();
                         } else {
                             break_blocking_door(creature, &mut grid, &mut doors, keeper, target);
@@ -8549,7 +8594,7 @@ impl World {
                         if let Some(step) =
                             path_step_for(&grid, &doors, keeper, creature.at, target)
                         {
-                            creature.at = step;
+                            face_step(creature, step);
                             creature.move_cooldown = creature.kind.move_cooldown();
                         } else {
                             break_blocking_door(creature, &mut grid, &mut doors, keeper, target);
@@ -10467,7 +10512,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 49\n");
+        out.push_str("freedkii-save 50\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -10487,6 +10532,7 @@ impl World {
         out.push_str(&format!("mana {}\n", self.mana));
         out.push_str(&format!("mana_max {}\n", self.mana_max));
         out.push_str(&format!("payday {}\n", self.payday_interval));
+        out.push_str(&format!("spell_cone {}\n", self.spell_cone));
         out.push_str("flags");
         for flag in self.script_state.flags {
             out.push_str(&format!(" {flag}"));
@@ -10974,6 +11020,7 @@ impl World {
                 | "freedkii-save 47"
                 | "freedkii-save 48"
                 | "freedkii-save 49"
+                | "freedkii-save 50"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -11002,6 +11049,7 @@ impl World {
         let mut mana = STARTING_MANA;
         let mut mana_max = MANA_MAX;
         let mut payday_interval = PAYDAY_INTERVAL;
+        let mut spell_cone = SPELL_TARGET_CONE;
         let mut research = 0u32;
         let mut manufacturing = 0u32;
         // The order is the level's, so a save written before it was stored
@@ -11167,6 +11215,8 @@ impl World {
                 "mana" => mana = take_num(&mut parts, key)?,
                 "mana_max" => mana_max = take_num(&mut parts, key)?,
                 "payday" => payday_interval = take_num(&mut parts, key)? as u64,
+                // Appended in v50; older saves keep the shipped cone.
+                "spell_cone" => spell_cone = (take_num(&mut parts, key)? as i32).clamp(0, 360),
                 "flags" => {
                     for slot in &mut script_flags {
                         if let Some(value) = parts.next() {
@@ -11649,6 +11699,9 @@ impl World {
                         sacrificing,
                         frozen,
                         spell_cooldown,
+                        // A facing is not in the save: the creature turns on
+                        // its first step or fight after loading.
+                        facing: (1, 0),
                         // A cast in flight is not in the save: the timer is,
                         // so the caster simply picks again when it runs out.
                         casting: None,
@@ -12051,6 +12104,7 @@ impl World {
             mana,
             mana_max,
             payday_interval,
+            spell_cone,
             imp_minimum: MINIMUM_IMPS,
             free_imp_interval: FREE_IMP_INTERVAL,
             training_max_level: TRAINING_ROOM_MAX_LEVEL,
@@ -12190,6 +12244,15 @@ fn take_num<'a>(parts: &mut impl Iterator<Item = &'a str>, key: &str) -> Result<
         .map_err(|_| format!("{key}: bad number"))
 }
 
+/// Move a creature one step and turn it to face that step.
+fn face_step(creature: &mut Creature, step: (i32, i32)) {
+    let delta = (step.0 - creature.at.0, step.1 - creature.at.1);
+    if delta != (0, 0) {
+        creature.facing = delta;
+    }
+    creature.at = step;
+}
+
 fn step_creature(
     creature: &mut Creature,
     grid: &mut Grid,
@@ -12201,7 +12264,7 @@ fn step_creature(
         return;
     }
     if let Some(step) = path_step_for(grid, doors, side, creature.at, target) {
-        creature.at = step;
+        face_step(creature, step);
         creature.move_cooldown = creature.kind.move_cooldown();
     } else {
         break_blocking_door(creature, grid, doors, side, target);
@@ -12256,7 +12319,7 @@ fn break_blocking_door(
     }
     if creature.move_cooldown == 0 {
         if let Some(step) = path_step_for(grid, doors, side, creature.at, door_at) {
-            creature.at = step;
+            face_step(creature, step);
             creature.move_cooldown = creature.kind.move_cooldown();
         }
     }
@@ -13506,7 +13569,7 @@ mod tests {
                 legacy.push('\n');
             }
         }
-        let legacy = legacy.replacen("freedkii-save 49", "freedkii-save 28", 1);
+        let legacy = legacy.replacen("freedkii-save 50", "freedkii-save 28", 1);
         let loaded = World::load_text(&legacy).unwrap();
         assert_eq!(loaded.curves.health_percent(2), 125);
         assert_eq!(loaded.curves.research_percent(10), 100, "old saves default");
@@ -14631,7 +14694,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 49", "freedkii-save 17", 1);
+            .replacen("freedkii-save 50", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -16796,15 +16859,33 @@ mod tests {
         assert_eq!(facing_score((5, 5), (1, 0), (5, 13)), 0x1000);
         assert_eq!(facing_score((5, 5), (1, 0), (3, 5)), 0x2000);
         assert_eq!(
-            pick_along_facing((5, 5), (1, 0), [(1, (13, 5)), (2, (5, 13))]),
+            pick_along_facing(SPELL_TARGET_CONE, (5, 5), (1, 0), [(1, (13, 5)), (2, (5, 13))]),
             Some(1),
             "the thing in the cone wins over the closer-looking one at 90 degrees"
         );
         assert_eq!(
-            pick_along_facing((5, 5), (1, 0), [(2, (5, 13))]),
+            pick_along_facing(SPELL_TARGET_CONE, (5, 5), (1, 0), [(2, (5, 13))]),
             None,
             "nothing in the cone means no action at all"
         );
+    }
+
+    #[test]
+    fn a_level_can_close_the_spell_cone() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.spawn_creature(CreatureKind::Warlock, (5, 5));
+        world.heroes.push(test_hero(603, (9, 5), 100));
+        // Two shipped maps set `GlobalVariables.kwd` record 187 to zero, which
+        // makes the picker's seed zero: no score can be smaller, so nothing is
+        // ever targeted and no slot is spent.
+        world.configure_spell_cone(0);
+        world.step();
+        assert!(
+            world.creatures[0].casting.is_none(),
+            "a zero cone refuses every target"
+        );
+        assert_eq!(world.creatures[0].spell_cooldown, 0, "no cast, no cooldown");
     }
 
     #[test]

@@ -22,6 +22,38 @@ fn maps_dir() -> Option<PathBuf> {
     }
 }
 
+/// The spell target picker's cone is variable 187. The shipped global row
+/// carries 45; `Sec` and `Secret2` ship their own `Variables.kld` that set it
+/// to 0, and the global-plus-level merge is what carries that into the world.
+#[test]
+fn the_spell_cone_comes_from_the_merged_variables() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let level1 = load(&dir, 0).expect("level 1");
+    let variables = level1.variables.as_ref().expect("level 1 variables");
+    assert_eq!(
+        variables.value(freedkii_level::variables::id::SPELL_TARGET_CONE),
+        Some(45),
+        "the shipped global cone"
+    );
+    let world = level1
+        .to_world(1, 11, Difficulty::Normal)
+        .expect("level 1 world");
+    assert_eq!(world.spell_cone, 45, "the world carries the shipped cone");
+
+    for name in ["Sec", "Secret2"] {
+        let level = load_named(&dir, name).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let variables = level.variables.as_ref().expect("merged variables");
+        assert_eq!(
+            variables.value(freedkii_level::variables::id::SPELL_TARGET_CONE),
+            Some(0),
+            "{name} sets the cone to zero"
+        );
+    }
+}
+
 /// The level file's entry word and each player's trigger word are the real
 /// chains the original runs; the rest of a map's unreferenced roots are not.
 #[test]
