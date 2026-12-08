@@ -1128,9 +1128,9 @@ numbers; every case matches its name:
 | 124 | Receive Imps | `FUN_0049b810`: spawns `DAT_006dd9fa` imps around the tile, copies the species of an existing imp, levels each four times and gives job `0xd3` |
 | 125 | Make Happy | `FUN_0049ba70`: `FUN_0047f2b0` on each creature in the user's list |
 | 126 | Make Unhappy | `FUN_0049bb30`: `FUN_00483d70` on every other player's creatures, then `creature+0x456 = 100` |
-| 127 | Kill Creatures | `FUN_0049bc20`: the creature named by the effect's second argument takes its whole health as damage through `FUN_004a98b0` |
+| 127 | Kill Creatures | `FUN_0049bc20`: its `u16` argument indexes `DAT_006d95c8` to a creature, skips one owned by the user, and deals that creature's whole health as damage through `FUN_004a98b0` |
 | 128 | Heal All | `FUN_0049bcf0`: every creature in the user's list is healed to its level-scaled maximum |
-| 129 | Locate Hidden Land | `FUN_0049be10`: maps `DAT_00749850` (5→0, 8→1, `0xb`→2, `0x10`→3), calls `FUN_00558430(index, 1)` and bumps `DAT_00749893`; what that index selects is not settled |
+| 129 | Locate Hidden Land | `FUN_0049be10`: maps `DAT_00749850` (5→0, 8→1, `0xb`→2, `0x10`→3), calls `FUN_00558430(index, 1)` on the `0x749848` map overlay and bumps `DAT_00749893`; the effect is a minimap reveal, which this port does not model |
 
 The room-kind numbering the gold arm uses is the descriptor table's, not
 `Rooms.kwd`'s row order: `0x693d30` holds 0x29-byte entries, the kind byte at
@@ -1150,11 +1150,11 @@ not this table: its cases are `0x0a`/`0x4a`/`0x82`, not object ids, so the
 old "0x82 versus row 130" contradiction does not affect the per-object
 effects; the ids in `FUN_0049aee0` all match their rows exactly.
 
-FreeDKII pays the four Temple recipes whose rewards are these specials and
+FreeDKII pays all five Temple recipes whose rewards are these specials and
 whose slots captured heroes can fill — Receive Imps (124, twice), Mana Boost
-(3 Monk) and Make Safe (2 Dwarf + Mistress) — in `World::apply_temple_reward`.
-Reveal Map still asks for a Firefly (record 12), which has no `HeroKind` here,
-so it stays recorded. Mana Boost adds the port's own 1,000 (the original's
+(3 Monk), Make Safe (2 Dwarf + Mistress) and Reveal Map (Firefly + Dark Angel
++ Knight) — in `World::apply_temple_reward`. Firefly and Rogue have their own
+`HeroKind`s. Mana Boost adds the port's own 1,000 (the original's
 `DAT_006dd640` is runtime BSS) and Receive Imps brings three level-5 imps (the
 count `DAT_006dd9fa` is BSS too; the four level-ups are recovered). Reveal Map
 and Make Safe are logged and change nothing, because FreeDKII draws no fog of
@@ -1162,9 +1162,10 @@ war and has no wall-health model.
 
 The campaign's 180 placed specials now run through `World::use_special_at`:
 Increase Level, Increase Gold, Mana Boost, Stun Imps, Receive Imps, Make Happy,
-Make Unhappy and Heal All have effects; Destroy Walls, Kill Creatures and
-Locate Hidden Land are consumed with a log line saying their target is not
-recovered. Increase Gold adds the port's own 1,000 (the shipped gold-per-tile
+Make Unhappy and Heal All have effects. Destroy Walls and Make Safe have no
+wall health to drain, Kill Creatures names the creature using the object (a
+Hand click has none), and Locate Hidden Land marks a map overlay the port does
+not have; all three are consumed with a log line. Increase Gold adds the port's own 1,000 (the shipped gold-per-tile
 global is BSS), and Stun Imps uses a ten-second stun timer in place of the
 unrecovered job `0xce`. This table is the reference for the rest.
 
@@ -2649,8 +2650,8 @@ species byte at `thing+0x12b`, so category-6 records name a creature id, not a
 party: `Secret1Triggers.kld` pairs category 6 with kind 74 (nodes 2 and 4),
 which no shipped `Creatures.kwd` record uses, so the original also counts zero
 for it. The core keeps the hero's `HeroKind`, so a record naming a real hero
-species would count it while an id the core folds into a kind (Rogue → Thief)
-would over-count; no shipped record does. Conditions 40..42 read the terrain
+species would count it while an id the core folds into a kind (a named lord
+→ Knight) would over-count; no shipped record does. Conditions 40..42 read the terrain
 code and owner kept on each tile: the loader copies both from the map, so
 Reinforced Wall 9 and the bridges 17/26 keep their own codes even though the
 simulation folds them into Rock and Floor, and the Keeper writes its id as it

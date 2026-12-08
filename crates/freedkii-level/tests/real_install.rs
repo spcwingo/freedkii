@@ -1265,27 +1265,26 @@ fn the_temple_ships_the_realms_sacrifice_recipes() {
         .sacrifices
         .iter()
         .any(|recipe| recipe.reward_object() == Some(TempleReward::ManaBoost)));
-    // Four object recipes are payable now that captured heroes fill their
-    // slots: both Receive Imps recipes ask for Keeper creatures, the Mana
-    // Boost recipe asks for three Monks and Make Safe for two Dwarves and a
-    // Mistress. Reveal Map needs a Firefly, which has no HeroKind here, so it
-    // stays recorded but unplayed.
+    // All five object recipes are payable now that captured heroes fill their
+    // slots: both Receive Imps recipes ask for Keeper creatures, Mana Boost
+    // asks for three Monks, Make Safe for two Dwarves and a Mistress, and
+    // Reveal Map for a Firefly and a Knight, all of which this port models.
     assert_eq!(
         world
             .sacrifices
             .iter()
             .filter(|recipe| recipe.reward == 2 && SacrificeRecipe::is_playable(recipe))
             .count(),
-        4
+        5
     );
     assert!(
-        !world
+        world
             .sacrifices
             .iter()
             .find(|recipe| recipe.reward_object() == Some(TempleReward::RevealMap))
             .expect("the Reveal Map recipe")
             .is_playable(),
-        "Firefly is not modelled, so Reveal Map cannot be paid"
+        "Firefly and Knight are both modelled, so Reveal Map can be paid"
     );
 }
 

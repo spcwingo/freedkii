@@ -781,10 +781,11 @@ The `Special [ ... ]` object rows 117 to 129 are staged where the author
 painted them — 180 across the 56 shipped maps. Clicking one runs the recovered
 body of `FUN_0049aee0` and removes it. Increase Level, Increase Gold, Mana
 Boost, Stun Imps, Receive Imps, Make Happy, Make Unhappy and Heal All have
-effects here; Reveal Map and Make Safe are logged as no-ops because FreeDKII
-has no fog of war and no wall health; Destroy Walls, Kill Creatures and
-Locate Hidden Land stay recorded but do nothing because their targets are not
-recovered. Increase Gold adds the port's own 1,000 gold (the shipped
+effects here; Reveal Map is a no-op because FreeDKII has no fog of war, and
+Make Safe and Destroy Walls are no-ops because it has no wall health. Kill
+Creatures names the creature that uses the object, and a Hand click carries no
+creature, so it kills nothing. Locate Hidden Land marks its map overlay, which
+this port does not have. Increase Gold adds the port's own 1,000 gold (the shipped
 gold-per-tile global is runtime BSS), Stun Imps holds the enemy imp's stun
 timer for ten seconds in place of job `0xce`, and Receive Imps reuses the
 temple's three level-5 arrivals. Spell books are decoded but still not staged:
@@ -897,8 +898,8 @@ Firefly, 13 Knight, 14 Dwarf, 15 Giant, 16 Wizard, 17 Elven Archer, 18 Thief,
 25 Guard, 26 Prince Felix, 27 Horny, 28 Stone Knight, 29 Lord Of The Land, 30
 Royal Guard, 31 Prince Balder, and 32–44 the unique variants. `freedkii-level`
 carries the whole 44-name table and maps each id to a `CreatureKind` or
-`HeroKind` (Rogue fights as a Thief, Firefly as a Fairy, the princes and kings
-as Knights and bosses).
+`HeroKind` (Firefly and Rogue have their own kinds; the princes and kings
+fight as Knights and bosses).
 
 `Players.kld` records are `content_size / count` bytes (205 in the campaign).
 The fields used are fixed from the start and the end of the record:
@@ -1991,10 +1992,12 @@ the queue only fixes arrival order) on the first two, then the first three. A
 captured hero fills a slot too: lift a prisoner out of a prison with the Hand
 and put it on a temple tile, and the matcher counts creatures and captives
 together; a captive waiting there is not turned into a skeleton. That makes
-four of the five object recipes payable — Mana Boost (3 Monk) and Make Safe
-(2 Dwarf + Mistress) join the two Receive Imps recipes. Reveal Map still asks
-for a Firefly (record 12), which has no `HeroKind` here, and the creature
-recipes naming a Rogue stay recorded and unplayed.
+all five object recipes payable — Mana Boost (3 Monk), Make Safe (2 Dwarf +
+Mistress) and Reveal Map (Firefly + Dark Angel + Knight) join the two Receive
+Imps recipes. Firefly (record 12) and Rogue (24) are modelled as their own
+hero kinds, with health and damage read from their `Creatures.kwd` records;
+their range, pacing and bounty follow the fairy and thief they used to be
+folded into.
 
 The effects are the recovered bodies of `FUN_0049aee0`. Mana Boost adds the
 port's own 1,000 mana (the original's `DAT_006dd640` is runtime BSS) clamped to

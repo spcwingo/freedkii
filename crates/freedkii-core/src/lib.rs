@@ -1463,7 +1463,7 @@ impl CreatureKind {
     /// The creature a `Creatures.kwd` record names, if the Keeper can have it.
     ///
     /// The shipped sacrifice table names records 12 to 24 as well — Firefly,
-    /// Knight, Dwarf, Monk, Rogue — but those are heroes, not Keeper
+    /// Knight, Dwarf, Monk, Rogue — and those are heroes, not Keeper
     /// creatures, so they answer `None` here.
     pub fn from_kwd_index(index: u8) -> Option<CreatureKind> {
         CreatureKind::ALL
@@ -1821,6 +1821,10 @@ pub enum HeroKind {
     Giant,
     /// Elite knight.
     BlackKnight,
+    /// Small flyer that casts from a distance.
+    Firefly,
+    /// Lightly armed skirmisher.
+    Rogue,
     /// A hero transformed by the Chicken spell.
     Chicken,
 }
@@ -1828,9 +1832,10 @@ pub enum HeroKind {
 impl HeroKind {
     /// The `Creatures.kwd` record this hero uses.
     ///
-    /// The sacrifice recipes name heroes by these records: Knight 13, Dwarf
-    /// 14, Giant 15, Wizard 16, Elven Archer 17, Thief 18, Monk 19, Fairy 20,
-    /// Black Knight 22 and Guard 25. `Chicken` is a spell form, not a record.
+    /// The sacrifice recipes name heroes by these records: Firefly 12, Knight
+    /// 13, Dwarf 14, Giant 15, Wizard 16, Elven Archer 17, Thief 18, Monk 19,
+    /// Fairy 20, Black Knight 22, Rogue 24 and Guard 25. `Chicken` is a spell
+    /// form, not a record.
     pub fn kwd_index(self) -> u8 {
         match self {
             HeroKind::Guard => 25,
@@ -1843,6 +1848,8 @@ impl HeroKind {
             HeroKind::Fairy => 20,
             HeroKind::Giant => 15,
             HeroKind::BlackKnight => 22,
+            HeroKind::Firefly => 12,
+            HeroKind::Rogue => 24,
             HeroKind::Chicken => 0,
         }
     }
@@ -1856,7 +1863,7 @@ impl HeroKind {
     }
 
     /// Every real hero type.
-    pub const ALL: [HeroKind; 10] = [
+    pub const ALL: [HeroKind; 12] = [
         HeroKind::Guard,
         HeroKind::Thief,
         HeroKind::Dwarf,
@@ -1867,6 +1874,8 @@ impl HeroKind {
         HeroKind::Fairy,
         HeroKind::Giant,
         HeroKind::BlackKnight,
+        HeroKind::Firefly,
+        HeroKind::Rogue,
     ];
 
     /// Base hit points at level 1.
@@ -1890,6 +1899,8 @@ impl HeroKind {
             HeroKind::Fairy => 150,
             HeroKind::Giant => 400,
             HeroKind::BlackKnight => 400,
+            HeroKind::Firefly => 100,
+            HeroKind::Rogue => 165,
             // The Chicken spell's form is not a `Creatures.kwd` record.
             HeroKind::Chicken => 12,
         }
@@ -1909,6 +1920,8 @@ impl HeroKind {
             HeroKind::Fairy => 22,
             HeroKind::Giant => 45,
             HeroKind::BlackKnight => 40,
+            HeroKind::Firefly => 13,
+            HeroKind::Rogue => 40,
             HeroKind::Chicken => 0,
         }
     }
@@ -1918,7 +1931,7 @@ impl HeroKind {
         match self {
             HeroKind::ElvenArcher => 4,
             HeroKind::Wizard => 4,
-            HeroKind::Fairy => 3,
+            HeroKind::Fairy | HeroKind::Firefly => 3,
             _ => 1,
         }
     }
@@ -1926,7 +1939,7 @@ impl HeroKind {
     /// Ticks per tile of movement.
     pub fn move_cooldown(self) -> u32 {
         match self {
-            HeroKind::Thief | HeroKind::Fairy => 4,
+            HeroKind::Thief | HeroKind::Fairy | HeroKind::Firefly | HeroKind::Rogue => 4,
             HeroKind::Giant => 9,
             _ => 6,
         }
@@ -1945,6 +1958,8 @@ impl HeroKind {
             HeroKind::Fairy => 30,
             HeroKind::Giant => 60,
             HeroKind::BlackKnight => 70,
+            HeroKind::Firefly => 30,
+            HeroKind::Rogue => 15,
             HeroKind::Chicken => 0,
         }
     }
@@ -1971,6 +1986,8 @@ impl HeroKind {
             HeroKind::Fairy => "fairy",
             HeroKind::Giant => "giant",
             HeroKind::BlackKnight => "black knight",
+            HeroKind::Firefly => "firefly",
+            HeroKind::Rogue => "rogue",
             HeroKind::Chicken => "chicken",
         }
     }
@@ -1988,6 +2005,8 @@ impl HeroKind {
             HeroKind::Fairy => "fairy",
             HeroKind::Giant => "giant",
             HeroKind::BlackKnight => "blackknight",
+            HeroKind::Firefly => "firefly",
+            HeroKind::Rogue => "rogue",
             HeroKind::Chicken => "chicken",
         }
     }
@@ -3157,8 +3176,8 @@ impl SacrificeItem {
     /// The hero this slot names, if any.
     ///
     /// The shipped recipes name hero records this way too, which is why a
-    /// captured hero can fill a slot. `Firefly` (12) and `Rogue` (21) have no
-    /// [`HeroKind`] in this port, so recipes asking for them stay unplayable.
+    /// captured hero can fill a slot. Firefly (12) and Rogue (24) are modelled
+    /// separately from Fairy and Thief, so every named hero resolves.
     pub fn hero_kind(self) -> Option<HeroKind> {
         if self.kind != SACRIFICE_CREATURE {
             return None;
@@ -3231,11 +3250,10 @@ impl SacrificeRecipe {
     /// Whether this port can carry the recipe out: every ingredient is one
     /// this port can hold and the reward is one it can pay.
     ///
-    /// A Keeper creature or a captured hero fills a slot. `Firefly` and
-    /// `Rogue` have no [`HeroKind`] here, so recipes naming them are recorded
-    /// but never consume anything. An `Objects.kwd` reward is playable when it
-    /// is one of the four specials the shipped recipes grant, all of which
-    /// have a recovered effect (see [`TempleReward`]).
+    /// A Keeper creature or a captured hero fills a slot, and every hero
+    /// record the recipes name has a [`HeroKind`]. An `Objects.kwd` reward is
+    /// playable when it is one of the four specials the shipped recipes grant,
+    /// all of which have a recovered effect (see [`TempleReward`]).
     pub fn is_playable(&self) -> bool {
         self.item_count() >= 2
             && self
@@ -5191,8 +5209,8 @@ impl World {
     /// The level's `SACRIFICES_ID` table (variable id 43) ships the
     /// combinations the Temple accepts; the loader copies it in table order.
     /// Only recipes this port can carry out are ever matched. A captured hero
-    /// can fill a hero slot; `Firefly` and `Rogue` have no [`HeroKind`] here,
-    /// so a recipe naming either stays recorded without consuming anything.
+    /// can fill a hero slot. Every hero record the shipped recipes name has a
+    /// [`HeroKind`], so every recipes this port decodes can be matched.
     pub fn set_sacrifices(&mut self, recipes: &[SacrificeRecipe]) {
         self.sacrifices = recipes.to_vec();
     }
@@ -5482,7 +5500,7 @@ impl World {
                 format!("{saddened} enemy creature(s) are made unhappy.")
             }
             127 => {
-                "not modelled: the original kills the creature named by the using argument, which the port has not recovered".to_string()
+                "nothing is killed: the original kills the creature that uses the object, and a Hand click carries no creature into the effect".to_string()
             }
             128 => {
                 let mut healed = 0;
@@ -5497,7 +5515,7 @@ impl World {
                 format!("{healed} of your creatures are healed to full.")
             }
             129 => {
-                "not modelled: what the original's land index selects is still unsettled".to_string()
+                "nothing is located: the original marks hidden land on its map overlay, which this port does not have".to_string()
             }
             _ => "nothing happens".to_string(),
         }
@@ -11116,9 +11134,9 @@ fn nearest_door_index(doors: &[Door], from: (i32, i32), side: u8) -> Option<usiz
 
 fn creature_for_hero(kind: HeroKind) -> CreatureKind {
     match kind {
-        HeroKind::Guard | HeroKind::Thief => CreatureKind::Goblin,
+        HeroKind::Guard | HeroKind::Thief | HeroKind::Rogue => CreatureKind::Goblin,
         HeroKind::Dwarf | HeroKind::Giant => CreatureKind::Troll,
-        HeroKind::ElvenArcher | HeroKind::Fairy => CreatureKind::DarkElf,
+        HeroKind::ElvenArcher | HeroKind::Fairy | HeroKind::Firefly => CreatureKind::DarkElf,
         HeroKind::Knight => CreatureKind::BlackKnight,
         HeroKind::Monk | HeroKind::Chicken => CreatureKind::Skeleton,
         HeroKind::Wizard => CreatureKind::Warlock,
@@ -15169,16 +15187,27 @@ mod tests {
         assert!(world.prisoners.is_empty(), "the recipe consumed them");
         assert_eq!(world.mana, TEMPLE_MANA_BOOST);
 
-        // Firefly (12) has no HeroKind here, so a recipe naming it stays
-        // recorded but unplayable.
+        // Firefly (12) and Rogue (24) are their own records, so the shipped
+        // recipes that name them are payable too.
         let firefly = SacrificeItem {
             kind: SACRIFICE_CREATURE,
-            id: 12,
+            id: HeroKind::Firefly.kwd_index(),
         };
-        assert!(!object_recipe(
+        assert!(object_recipe(
             [firefly, dwarf, SacrificeItem::default()],
             TempleReward::RevealMap
         )
+        .is_playable());
+        let rogue = SacrificeItem {
+            kind: SACRIFICE_CREATURE,
+            id: 24,
+        };
+        assert!(SacrificeRecipe {
+            items: [rogue, rogue, SacrificeItem::default()],
+            reward: SACRIFICE_REWARD_CREATURE,
+            reward_id: i32::from(CreatureKind::Salamander.kwd_index()),
+            speech: 0,
+        }
         .is_playable());
     }
 

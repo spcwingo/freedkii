@@ -1362,7 +1362,8 @@ fn room_furniture(room: RoomKind) -> Option<(&'static str, f64)> {
 ///
 /// Archers ship no idle cycle, so their standing `Archer-Pray` pose is used;
 /// the chicken's `Chicken-Idle` is a static mesh, so its walk cycle is used.
-const HERO_MESHES: [&str; 11] = [
+/// Firefly ships only a bed model, so the fairy's idle stands in for it.
+const HERO_MESHES: [&str; 13] = [
     "Guard-Idle1.kmf",
     "Thief-Idle1.kmf",
     "Dwarf-Idle1.kmf",
@@ -1373,6 +1374,8 @@ const HERO_MESHES: [&str; 11] = [
     "Fai-Idle1.kmf",
     "Giant-Idle1.kmf",
     "DRKnight-Idle1.kmf",
+    "Fai-Idle1.kmf",
+    "Rogue-Idle1.kmf",
     "Chicken-Walk.kmf",
 ];
 

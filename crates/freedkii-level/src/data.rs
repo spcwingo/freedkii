@@ -769,18 +769,20 @@ pub fn keeper_creature(id: u8) -> Option<CreatureKind> {
 
 /// Map a `Creatures.kwd` id to a hero type.
 ///
-/// Rogue and the named lords have no separate hero type in the core, so they
-/// become the closest one: a Rogue fights like a Thief, a prince or king like
-/// a Knight, a Firefly flies and casts like a Fairy.
+/// The named lords have no separate hero type in the core, so they become the
+/// closest one: a prince or king fights like a Knight. Firefly, Rogue and
+/// their Unique variants have their own kinds.
 pub fn hero_kind(id: u8) -> Option<HeroKind> {
     Some(match id {
         2 | 13 | 21 | 26 | 28 | 29 | 31 => HeroKind::Knight,
-        12 | 20 | 32 => HeroKind::Fairy,
+        12 | 32 => HeroKind::Firefly,
+        20 => HeroKind::Fairy,
         14 => HeroKind::Dwarf,
         15 => HeroKind::Giant,
         16 => HeroKind::Wizard,
         17 => HeroKind::ElvenArcher,
-        18 | 24 | 40 => HeroKind::Thief,
+        18 => HeroKind::Thief,
+        24 | 40 => HeroKind::Rogue,
         19 => HeroKind::Monk,
         22 => HeroKind::BlackKnight,
         25 | 30 => HeroKind::Guard,
@@ -916,7 +918,11 @@ mod tests {
         assert_eq!(keeper_creature(27), Some(CreatureKind::Horny));
         assert_eq!(keeper_creature(44), Some(CreatureKind::DarkAngel));
         assert_eq!(hero_kind(13), Some(HeroKind::Knight));
-        assert_eq!(hero_kind(24), Some(HeroKind::Thief));
+        assert_eq!(hero_kind(12), Some(HeroKind::Firefly));
+        assert_eq!(hero_kind(32), Some(HeroKind::Firefly));
+        assert_eq!(hero_kind(24), Some(HeroKind::Rogue));
+        assert_eq!(hero_kind(40), Some(HeroKind::Rogue));
+        assert_eq!(hero_kind(20), Some(HeroKind::Fairy));
         assert!(is_lord(21));
     }
 }
