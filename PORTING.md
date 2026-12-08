@@ -2222,7 +2222,13 @@ nonzero argument it stores `[[creature+0x2a]+0x1000] << 4`, ors `0x4` when
 `[class+0x8b] & 0x40` or `[creature+0x110]` is set, and ors `0x2` when
 `0x449b50` answers yes; with a zero argument it writes `0` over a cell whose
 high nibble is set, and `0x49d660` later toggles just bit `0x4` as
-`[creature+0x110]` comes and goes.
+`[creature+0x110]` comes and goes. That high nibble is the owner number, not a
+footprint: `0x4a75f0` compares `[[thing+0x2a]+0x1000]` with a player index
+(`0x4a760a`..`0x4a7617`), and `+0x2a` is the owner pointer kept beside the
+owner id at `+0x28` (`0x4ab7a0` stores both from a 16-bit id in the table at
+`0x6d95c8`, `0x4ab8b0` clears both). Because the value is shifted up four
+bits, an unowned cell's nibble stays zero, which is why the resting `8` reads
+as empty and `0x4c7b60` tests `(byte & 0xf0) != 0` for "a creature is here".
 
 Past the cell flag the query walks the thing chain on the cell (`0x44b430`
 asks the level's `[+0x1d8](x, y)` for a 16-bit handle, then follows the `+0xc`

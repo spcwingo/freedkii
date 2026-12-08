@@ -989,6 +989,12 @@ impl Grid {
     }
 
     /// The player that owns `(x, y)`, or 0 when no one does.
+    ///
+    /// The original keeps this in the high nibble of the byte-per-cell map
+    /// rather than in the tile: a creature spawns by writing its owner's
+    /// player number (`[[creature+0x2a]+0x1000]`) shifted up four bits
+    /// (`0x49d590`), which is why `(byte & 0xf0) != 0` reads as "a creature
+    /// stands here" and the level's resting `8` reads as unoccupied.
     pub fn owner(&self, x: i32, y: i32) -> u8 {
         self.index(x, y).map(|i| self.owners[i]).unwrap_or(0)
     }
@@ -1997,13 +2003,19 @@ fn ahead_of_facing(from: (i32, i32), facing: (i32, i32), at: (i32, i32)) -> bool
 /// one byte per cell at `+0xc`. Two fields of that byte are pinned. Bit `0x8`
 /// of the low nibble is the cell's "blocks the walk" flag - `0x449d20` refuses
 /// the cell on it (`test byte[cell],0x8` at `0x449d43`) before it looks at any
-/// thing. The high nibble is a different field, and it is nonzero on every
-/// cell that can hold a creature: `0x4c7b60` returns `(byte & 0xf0) != 0`, and
-/// both `0x44b430` (the "creature at (x, y)" lookup) and the area scan
-/// `0x4490c0` answer "nothing here" without reading the thing chain when it is
-/// zero. Neither field is the `.kld` tile's own flag byte: the shipped maps
-/// write only 1..7 there, so bit `0x8` is never set in the file and the byte
-/// is runtime state built from the map, not a file column.
+/// thing. The high nibble is the occupant's owner number: `0x4a75f0` reads
+/// `[[thing+0x2a]+0x1000]` straight into a comparison with a player index
+/// (`0x4a760a`..`0x4a7617`), and `+0x2a` is the owner pointer kept beside the
+/// owner id at `+0x28` (`0x4ab7a0` stores both from a 16-bit id in the table
+/// at `0x6d95c8`; `0x4ab8b0` clears both). A creature stores that byte shifted
+/// up by four bits, so the nibble also answers "is a creature here":
+/// `0x4c7b60` returns `(byte & 0xf0) != 0`, and both `0x44b430` (the "creature
+/// at (x, y)" lookup) and the area scan `0x4490c0` answer "nothing here"
+/// without reading the thing chain when it is zero. The resting `8` the level
+/// constructor leaves has a zero high nibble, so an empty cell reads as
+/// unoccupied. Neither field is the `.kld` tile's own flag byte: the shipped
+/// maps write only 1..7 there, so bit `0x8` is never set in the file and the
+/// byte is runtime state built from the map, not a file column.
 ///
 /// The map is written through two setters on that object: `0x4c7a70` stores
 /// and then notifies `0x4c4970`, so the pathing map can follow the change, and
