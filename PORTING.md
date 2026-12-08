@@ -2182,6 +2182,13 @@ level, flags, health, objective player, trigger and ids. `Creature::new`
 therefore starts at `(0, -1)`, the tile step that angle names; the quarter-turn
 seed is what the original gives the spawns that do not come from a map record.
 
+Storing that step instead of the angle word loses nothing either gate reads,
+because both are homogeneous in the facing: `0x50a480` compares `cross^2` with
+`3 * dot^2`, and `0x509080` divides by the normalised length. Any positive
+multiple of a step therefore names the same ray as the unit vector the angle's
+sine and cosine tables build, so the port keeps the grid-resolution step and
+turns the angle into it only where the code reads a direction.
+
 Two more of the engine's eligibility tests are modelled. `0x50a480` is a
 bearing gate before the scoring: the direction to a candidate is folded into
 the facing and must lie within `facing - 0x155 .. facing + 0x155` of the
@@ -2201,6 +2208,22 @@ here" without touching the thing chain when it is zero. Neither field comes
 from the `.kld`: the shipped maps write only 1..7 into the tile's flag byte, so
 bit `0x8` is never set in the file and this map is runtime state.
 
+The map is written through two setters on that object: `0x4c7a70` stores and
+then notifies `0x4c4970`, so the pathing map can follow, and `0x4c7ab0` stores
+silently; `0x4c7980` allocates the byte array and zeroes it. Three callers
+supply every byte. The level constructor `0x447fa0` writes `8` into every cell
+(`0x447ffa`) before anything is carved, so "blocks the walk" is the resting
+state. Placing a map thing rewrites the byte from the thing's `+0x17b` bits
+(`0x448a40`..`0x448a83`): bit 0 gives `8`, bit `0x80` gives `1`, bit `0x100`
+gives `3`, and the level flag `[level+0x62b9] & 0x40` picks the silent setter.
+A creature owns its cell on spawn and despawn (`0x49d590`, called from the
+constructor at `0x49c077` and the `Things.kld` path at `0x49d4c7`): with a
+nonzero argument it stores `[[creature+0x2a]+0x1000] << 4`, ors `0x4` when
+`[class+0x8b] & 0x40` or `[creature+0x110]` is set, and ors `0x2` when
+`0x449b50` answers yes; with a zero argument it writes `0` over a cell whose
+high nibble is set, and `0x49d660` later toggles just bit `0x4` as
+`[creature+0x110]` comes and goes.
+
 Past the cell flag the query walks the thing chain on the cell (`0x44b430`
 asks the level's `[+0x1d8](x, y)` for a 16-bit handle, then follows the `+0xc`
 link through the table at `0x6d95c8`) and stops the line on a class-4 thing
@@ -2208,10 +2231,15 @@ link through the table at `0x6d95c8`) and stops the line on a class-4 thing
 That byte is a per-class trait byte, with `0x20` and `0x80` tested elsewhere,
 and `0x40` is pinned to the behaviour rather than to a name: `0x44b4f0` drops
 its per-shape footprint test for a plain `<= 0x1800` (1.5-tile) radius when the
-bit is set, and `0x4ac370` refuses to treat such a creature as an ordinary
-critter. Nothing the port loads carries the bit, so `line_is_clear` models the
-part it can defend - undug rock and closed doors block the line - and leaves a
-blocking creature out. Distance uses the engine's own gates:
+bit is set, `0x4ac370` refuses to treat such a creature as an ordinary critter,
+and the constructor branches on it (`0x49bffb`) to pick the `+0x36` or `+0x6c`
+footprint block. No shipped creature can carry it: the class record is built
+with the byte cleared, inside the `0x8a`..`0x96` block the loader zeroes
+(`0x4ed0b5`), and nothing in the image sets bit `0x40` on a `+0x8b` byte - no
+instruction ors it, and the only other stores to that offset belong to path
+records, which keep coordinates there (`0x4f0fa2`..`0x4f658f`). `line_is_clear`
+therefore ignores creatures entirely, as the original does for shipped data,
+and blocks undug rock and closed doors. Distance uses the engine's own gates:
 `squared_distance < 0x5b000 / 4096` (91 tile-squared, just under 9.55 tiles) for
 the hostile scan and `< 0x31000 / 4096` (49, exactly 7 tiles) for the
 beneficial one, with the engine's `jae` refusal spelled as `<`. The old

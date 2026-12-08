@@ -2005,6 +2005,23 @@ fn ahead_of_facing(from: (i32, i32), facing: (i32, i32), at: (i32, i32)) -> bool
 /// write only 1..7 there, so bit `0x8` is never set in the file and the byte
 /// is runtime state built from the map, not a file column.
 ///
+/// The map is written through two setters on that object: `0x4c7a70` stores
+/// and then notifies `0x4c4970`, so the pathing map can follow the change, and
+/// `0x4c7ab0` stores silently; `0x4c7980` allocates the byte array and zeroes
+/// it. Three callers supply every byte. The level constructor `0x447fa0`
+/// writes `8` into every cell (`0x447ffa`) before anything is carved, so
+/// "blocks the walk" is the resting state. Placing a map thing rewrites the
+/// byte from the thing's `+0x17b` bits (`0x448a40`..`0x448a83`): bit 0 gives
+/// `8`, bit `0x80` gives `1`, bit `0x100` gives `3`, and the level flag
+/// `[level+0x62b9] & 0x40` picks the silent setter over the notifying one. A
+/// creature owns its cell on spawn and despawn (`0x49d590`, called from the
+/// constructor at `0x49c077` and the `Things.kld` path at `0x49d4c7`): with a
+/// nonzero argument it stores `[[creature+0x2a]+0x1000] << 4`, ors `0x4` when
+/// `[class+0x8b] & 0x40` or `[creature+0x110]` is set, and ors `0x2` when
+/// `0x449b50` answers yes; with a zero argument it writes `0` over a cell whose
+/// high nibble is set, and `0x49d660` later toggles just bit `0x4` as
+/// `[creature+0x110]` comes and goes.
+///
 /// Past the cell flag the query walks the thing chain on the cell (`0x44b430`
 /// asks the level's `[+0x1d8](x, y)` for a 16-bit handle, then follows the
 /// `+0xc` link through the table at `0x6d95c8`) and stops the line on a
@@ -2013,11 +2030,16 @@ fn ahead_of_facing(from: (i32, i32), facing: (i32, i32), at: (i32, i32)) -> bool
 /// tested elsewhere - and `0x40` is pinned to the behaviour rather than to a
 /// name: `0x44b4f0` replaces its per-shape footprint test with a plain
 /// `<= 0x1800` (1.5-tile) radius when the bit is set, and `0x4ac370` refuses
-/// to treat such a creature as an ordinary critter. Nothing the port reads
-/// carries that bit, so `line_is_clear` models the part it can defend - the
-/// line may not pass undug rock or a closed door - and leaves blocking
-/// creatures out. The caster's and the target's own cells are not tested,
-/// since both stand on them.
+/// to treat such a creature as an ordinary critter, and the constructor
+/// branches on it (`0x49bffb`) to pick the `+0x36` or `+0x6c` footprint block.
+/// No shipped creature can carry it. The class record is built with the byte
+/// cleared, inside the `0x8a`..`0x96` block the loader zeroes (`0x4ed0b5`),
+/// and nothing in the image sets bit `0x40` on a `+0x8b` byte: no instruction
+/// ors it, and the only other stores to that offset belong to path records,
+/// which keep coordinates there (`0x4f0fa2`..`0x4f658f`). `line_is_clear`
+/// therefore ignores creatures entirely, as the original does for shipped
+/// data, and still blocks undug rock and closed doors. The caster's and the
+/// target's own cells are not tested, since both stand on them.
 fn line_is_clear(grid: &Grid, from: (i32, i32), to: (i32, i32)) -> bool {
     let (mut x, mut y) = from;
     let dx = (to.0 - from.0).abs();
@@ -2165,6 +2187,11 @@ pub struct Creature {
     /// 16-bit angle, so it stores the direction at the grid's resolution: a
     /// creature turns to the way it walks and to the hero it engages, and a
     /// cast aims along this vector rather than at a freshly looked-up hero.
+    /// Storing the step and not the angle loses nothing either gate reads:
+    /// both are homogeneous in the facing. `0x50a480` compares `cross^2` with
+    /// `3 * dot^2`, and `0x509080` divides by the normalised length, so any
+    /// positive multiple of a step names the same ray as the unit vector the
+    /// angle word's sine and cosine tables build.
     pub facing: (i32, i32),
     /// Current hit points.
     pub hp: i32,
@@ -16968,6 +16995,42 @@ mod tests {
             .find(|creature| creature.id == warlock)
             .unwrap();
         assert_eq!(caster.spell_cooldown, 34, "the Heal slot's cooldown");
+    }
+
+    #[test]
+    fn a_facing_step_names_the_same_ray_at_every_scale() {
+        // Both engine gates are homogeneous in the facing: `0x50a480`
+        // compares `cross^2` with `3 * dot^2`, and `0x509080` divides by the
+        // normalised length. The port therefore stores the tile step the
+        // creature turned to instead of the engine's angle word, and any
+        // positive multiple of that step has to read as the same ray.
+        let headings = [
+            (0, -1),
+            (1, -1),
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (-1, 1),
+            (-1, 0),
+            (-1, -1),
+        ];
+        for heading in headings {
+            for scale in [1, 2, 3, 8, 64] {
+                let scaled = (heading.0 * scale, heading.1 * scale);
+                for target in [(9, 4), (2, 9), (5, 12), (1, 1)] {
+                    assert_eq!(
+                        ahead_of_facing((5, 5), heading, target),
+                        ahead_of_facing((5, 5), scaled, target),
+                        "{heading:?} x{scale} names the same ray"
+                    );
+                    assert_eq!(
+                        facing_score((5, 5), heading, target),
+                        facing_score((5, 5), scaled, target),
+                        "{heading:?} x{scale} scores the same"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

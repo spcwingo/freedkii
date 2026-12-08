@@ -2885,16 +2885,39 @@ Eligibility, as the scan applies it:
   "nothing here" without reading the thing chain when it is zero. Neither
   field is a `.kld` column - the shipped maps write only 1..7 into the tile
   flag byte, so bit `0x8` is never set in the file - which makes the map
-  runtime state. Past the cell flag the query asks the level's `[+0x1d8](x, y)`
+  runtime state. It is written through two setters on that object:
+  `0x4c7a70`, which stores and then notifies `0x4c4970` so the pathing map can
+  follow, and `0x4c7ab0`, which stores silently; `0x4c7980` allocates the byte
+  array and zeroes it. Three callers supply every byte. The level constructor
+  `0x447fa0` writes `8` into every cell (`0x447ffa`) before anything is
+  carved, so "blocks the walk" is the resting state. Placing a map thing
+  rewrites the byte from the thing's `+0x17b` bits
+  (`0x448a40`..`0x448a83`): bit 0 gives `8`, bit `0x80` gives `1`, bit `0x100`
+  gives `3`, and the level flag `[level+0x62b9] & 0x40` picks the silent
+  setter. A creature owns its cell on spawn and despawn (`0x49d590`, called
+  from the constructor at `0x49c077` and the `Things.kld` path at `0x49d4c7`):
+  with a nonzero argument it stores `[[creature+0x2a]+0x1000] << 4`, ors `0x4`
+  when `[class+0x8b] & 0x40` or `[creature+0x110]` is set, and ors `0x2` when
+  `0x449b50` answers yes; with a zero argument it writes `0` over a cell whose
+  high nibble is set, and `0x49d660` later toggles just bit `0x4` as
+  `[creature+0x110]` comes and goes.
+
+  Past the cell flag the query asks the level's `[+0x1d8](x, y)`
   for a 16-bit thing handle, follows the `+0xc` link through the table at
   `0x6d95c8`, and stops the line on a class-4 thing (`[thing+0x12]`) whose
   class record byte `[thing+0xf6]+0x8b` has bit `0x40`. That byte is a
   per-class trait byte (`0x20` and `0x80` are tested at other sites); `0x40`
   is pinned to the behaviour, not to a name: `0x44b4f0` replaces its per-shape
   footprint test with a plain `<= 0x1800` (1.5-tile) radius when the bit is
-  set, and `0x4ac370` refuses to treat such a creature as an ordinary critter.
-  Nothing the port loads carries the bit, so its `line_is_clear` treats undug
-  rock and closed doors as blocking and says so in `PORTING.md`.
+  set, `0x4ac370` refuses to treat such a creature as an ordinary critter, and
+  the constructor branches on it (`0x49bffb`) to pick the `+0x36` or `+0x6c`
+  footprint block. No shipped creature can carry it. The class record is built
+  with the byte cleared, inside the `0x8a`..`0x96` block the loader zeroes
+  (`0x4ed0b5`), and nothing in the image sets bit `0x40` on a `+0x8b` byte: no
+  instruction ors it, and the only other stores to that offset belong to path
+  records, which keep coordinates there (`0x4f0fa2`..`0x4f658f`). The port's
+  `line_is_clear` therefore ignores creatures entirely, as the original does
+  for shipped data, and blocks undug rock and closed doors.
 
 `FUN_00509080` is also what pins the facing convention. Its third argument
 points at the pair of angle words the spell routine takes from `[+0x338]`, and
@@ -2907,6 +2930,12 @@ as `(sin yaw, -cos yaw)` (`0x50912c` and `0x509132` negate the cosines), so yaw
 constructor `0x49bf10` writes `0x200` into `+0xf3` only when its third argument
 byte is zero (`0x49c043`), and the `Things.kld` spawn path at `0x4ad3e8` pushes
 `1` for it after storing the record's creature id at `+0xf5`.
+
+The port stores the step, not the angle, and loses nothing either gate reads,
+because both are homogeneous in the facing: `0x50a480` compares `cross^2` with
+`3 * dot^2`, and `0x509080` divides by the normalised length. Any positive
+multiple of a step therefore names the same ray as the unit vector the sine and
+cosine tables build from the angle word.
 
 `FUN_00509080` normalises with four bits of length past the tile grid. It
 squares the direction, shifts the square left by four (`0x50915e`), roots it
