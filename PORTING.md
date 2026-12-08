@@ -1966,10 +1966,12 @@ The shipped sixteen, with `Creatures.kwd`/`Objects.kwd` names:
 FreeDKII plays the ten recipes whose every ingredient and reward is a Keeper
 creature, matching the waiting creatures as a multiset (the slots are a set;
 the queue only fixes arrival order) on the first two, then the first three. The
-six `Objects.kwd` rewards — Reveal Map, Make Safe, Destroy Walls, Increase
-Gold, Mana Boost, Stun Imps, Receive Imps — stay recorded but never match:
-their effects live in the object records and are not recovered, so a player
-cannot lose creatures to a reward this port cannot pay. The waiting creatures
+object rewards the sixteen recipes name — Reveal Map (118), Make Safe (119),
+Destroy Walls (120), Increase Gold (121), Mana Boost (122), Stun Imps (123)
+and Receive Imps (124) — stay recorded but never match: their effects are now
+recovered (`docs/reversing-dkii-exe.md`), but the port has not implemented
+them, so a player cannot lose creatures to a reward this port cannot pay. The
+waiting creatures
 are the creatures themselves, flagged `sacrificing`, so lifting one back out of
 the temple is always possible; save format 26 writes both the flag and the
 table.
@@ -2521,10 +2523,13 @@ table.
   away, and each realm ends when its guardian's Portal Gem is claimed. The
   computer Keepers a map names now field their authored armies as rival
   factions that defend their hearts, use their shipped gold, pay their own
-  wages, draw their own creature pools, and work their home gold seams with
-  their imps and raise and expand rooms with their own gold, though the shipped
-  AI policy bytes are not modelled. Full job priorities, the complete 20-realm map set and real
-  combat pacing are still open.
+  wages, draw their own creature pools, work their home gold seams with their
+  imps, raise and expand rooms with their own gold, grow Lair and Hatchery
+  with the army they hold, and cast Keeper spells from their own mana at the
+  shipped costs. The shipped AI policy bytes are still not modelled, so spell
+  choice, spell pacing and the army-sized room targets are the port's own.
+  Full job priorities, the complete 20-realm map set and real combat pacing
+  are still open.
 - **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game
   cues play the shipped MPEG waves through FFmpeg. The `.tgq` films in
   `Data/Movies` now play too: FFmpeg's `ea` demuxer and `tqi` decoder stream

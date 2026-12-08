@@ -100,6 +100,11 @@ pub const RIVAL_ROOM_ORDER: [RoomKind; 6] = [
     RoomKind::Library,
     RoomKind::Casino,
 ];
+/// Ticks between a computer Keeper's spell decisions: one cast every four
+/// seconds at the port's twelve ticks a second. The original's AI spell policy
+/// is not recovered, so this is FreeDKII's own pacing, like
+/// [`RIVAL_BUILD_INTERVAL`].
+pub const RIVAL_SPELL_INTERVAL: u64 = 4 * TICKS_PER_SECOND as u64;
 /// Gold in the treasury at the start.
 pub const STARTING_GOLD: u32 = 800;
 /// Mana granted at the start.
@@ -5803,6 +5808,7 @@ impl World {
         self.rival_payday();
         self.run_rival_economy();
         self.run_rival_builders();
+        self.run_rival_spells();
         self.run_portal();
         self.spawn_wave();
         self.run_workers();
@@ -7201,10 +7207,11 @@ impl World {
     /// The original gives every player the same build rules and its own
     /// treasury; the shipped `Rooms.kwd` records carry the per-tile cost the
     /// human Keeper's build menu already charges. A rival takes the first room
-    /// in [`RIVAL_ROOM_ORDER`] that the realm offers and that it has not grown
-    /// to [`RIVAL_ROOM_SIZE`] tiles, then lays one tile of it. The first tile
-    /// raises the room and each later tile extends it, so a rival's dungeon
-    /// grows one tile at a time from its own heart outward.
+    /// in [`RIVAL_ROOM_ORDER`] that the realm offers and that is short of its
+    /// target from [`rival_room_target`], then lays one tile of it. The first
+    /// tile raises the room and each later tile extends it, so a rival's
+    /// dungeon grows one tile at a time from its own heart outward, and its
+    /// Lair and Hatchery follow the size of the army it actually holds.
     ///
     /// A rival keeps one payday's wages in hand: it will not spend its last
     /// gold on rooms and then lose its army to a short treasury. Only a rival
@@ -7221,13 +7228,18 @@ impl World {
             }
             let id = self.rivals[index].id;
             let heart = self.rivals[index].heart_at;
+            let army = self
+                .creatures
+                .iter()
+                .filter(|creature| creature.owner == id && creature.hp > 0)
+                .count();
             let mut want = None;
             for room in RIVAL_ROOM_ORDER {
                 if !self.room_available(room) {
                     continue;
                 }
                 let have = self.rival_room_tiles(id, room).len();
-                if have < RIVAL_ROOM_SIZE {
+                if have < rival_room_target(room, army) {
                     want = Some((room, have));
                     break;
                 }
@@ -7262,6 +7274,205 @@ impl World {
                 self.log(format!("{name} raises a {}.", room.name()));
             }
         }
+    }
+
+    /// Computer Keepers cast Keeper spells from their own mana.
+    ///
+    /// Every player in the original keeps its own mana bar and spell book; the
+    /// shipped `KeeperSpells.kwd` costs are shared, so a rival pays the same
+    /// price the human Keeper does out of its own [`RivalKeeper::mana`]. Which
+    /// spell a computer Keeper picks is the port's policy — the original's AI
+    /// tables are not recovered — and it is ordered cheapest-and-safest first:
+    /// mend a badly hurt creature, turn or strike an enemy inside the rival's
+    /// sight, call the army home when one is close, conjure gold when the purse
+    /// cannot meet two paydays, and finally summon Horny when the mana bar
+    /// allows it. A rival casts at most one spell per decision.
+    fn run_rival_spells(&mut self) {
+        if self.rivals.is_empty()
+            || self.tick == 0
+            || self.tick % RIVAL_SPELL_INTERVAL != 0
+        {
+            return;
+        }
+        for index in 0..self.rivals.len() {
+            if !self.rivals[index].alive() {
+                continue;
+            }
+            let id = self.rivals[index].id;
+            let heart = self.rivals[index].heart_at;
+            let mana = self.rivals[index].mana;
+            let Some(spell) = self.rival_spell_choice(id, heart, mana) else {
+                continue;
+            };
+            self.rivals[index].mana = mana - spell.cost();
+            self.rival_cast(id, heart, spell);
+        }
+    }
+
+    /// The spell a rival would cast with `mana` in hand, if any.
+    fn rival_spell_choice(&self, side: u8, heart: (i32, i32), mana: u32) -> Option<Spell> {
+        let offered = |spell: Spell| self.available_spells.contains(&spell) && mana >= spell.cost();
+        let wounded = self.creatures.iter().any(|creature| {
+            creature.owner == side && creature.hp > 0 && creature.hp * 2 < creature.max_hp()
+        });
+        if wounded && offered(Spell::Heal) {
+            return Some(Spell::Heal);
+        }
+        if let Some((hero, _)) = self.rival_spell_target(side, heart) {
+            if hero && offered(Spell::Turncoat) {
+                return Some(Spell::Turncoat);
+            }
+            if offered(Spell::Thunderbolt) {
+                return Some(Spell::Thunderbolt);
+            }
+            if offered(Spell::CallToArms) {
+                return Some(Spell::CallToArms);
+            }
+        }
+        let gold = self
+            .rivals
+            .iter()
+            .find(|rival| rival.id == side)
+            .map(|rival| rival.gold)
+            .unwrap_or(0);
+        let wages: u32 = self
+            .creatures
+            .iter()
+            .filter(|creature| creature.owner == side && creature.hp > 0)
+            .fold(0u32, |total, creature| {
+                total.saturating_add(creature.kind.pay())
+            });
+        if gold < wages.saturating_mul(2) && offered(Spell::CreateGold) {
+            return Some(Spell::CreateGold);
+        }
+        if offered(Spell::SummonHorny) {
+            return Some(Spell::SummonHorny);
+        }
+        None
+    }
+
+    /// The nearest hostile thing inside a rival's sight, and whether it is a
+    /// hero. Heroes are hostile to every Keeper, so they are candidates too.
+    fn rival_spell_target(&self, side: u8, heart: (i32, i32)) -> Option<(bool, (i32, i32))> {
+        let mut best: Option<(i32, bool, (i32, i32))> = None;
+        for hero in &self.heroes {
+            let distance = (hero.at.0 - heart.0).abs() + (hero.at.1 - heart.1).abs();
+            if distance <= RIVAL_SENSE
+                && best.map(|(closest, _, _)| distance < closest).unwrap_or(true)
+            {
+                best = Some((distance, true, hero.at));
+            }
+        }
+        for creature in &self.creatures {
+            if creature.owner == side || creature.hp <= 0 {
+                continue;
+            }
+            let distance =
+                (creature.at.0 - heart.0).abs() + (creature.at.1 - heart.1).abs();
+            if distance <= RIVAL_SENSE
+                && best.map(|(closest, _, _)| distance < closest).unwrap_or(true)
+            {
+                best = Some((distance, false, creature.at));
+            }
+        }
+        best.map(|(_, hero, at)| (hero, at))
+    }
+
+    /// Work one chosen spell, with the same effect the human Keeper's cast has.
+    fn rival_cast(&mut self, side: u8, heart: (i32, i32), spell: Spell) {
+        let name = self
+            .rivals
+            .iter()
+            .find(|rival| rival.id == side)
+            .map(|rival| rival.name.clone())
+            .unwrap_or_else(|| "The rival".to_string());
+        match spell {
+            Spell::Heal => {
+                let index = self
+                    .creatures
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, creature)| {
+                        creature.owner == side && creature.hp > 0 && creature.hp < creature.max_hp()
+                    })
+                    .min_by_key(|(_, creature)| {
+                        (creature.hp as i64) * 1000 / creature.max_hp().max(1) as i64
+                    })
+                    .map(|(index, _)| index);
+                if let Some(index) = index {
+                    let max = self.creatures[index].max_hp();
+                    self.creatures[index].hp = (self.creatures[index].hp + 25_000).min(max);
+                    let kind = self.creatures[index].kind.name();
+                    self.log(format!("{name} heals a {kind}."));
+                }
+            }
+            Spell::Thunderbolt => {
+                if let Some((_, at)) = self.rival_spell_target(side, heart) {
+                    if let Some(hero) = self.heroes.iter_mut().find(|hero| hero.at == at) {
+                        hero.hp -= 200;
+                    } else if let Some(creature) = self
+                        .creatures
+                        .iter_mut()
+                        .find(|creature| creature.at == at && creature.owner != side)
+                    {
+                        creature.take_damage(200);
+                    }
+                    self.log(format!("{name} calls down a thunderbolt."));
+                }
+            }
+            Spell::Turncoat => {
+                if let Some((true, at)) = self.rival_spell_target(side, heart) {
+                    if let Some(index) = self.heroes.iter().position(|hero| hero.at == at) {
+                        let hero = self.heroes.remove(index);
+                        let kind = creature_for_hero(hero.kind);
+                        self.spawn_owned_creature(kind, at, side);
+                        self.log(format!(
+                            "{name} bends a {} to its service.",
+                            hero.kind.name()
+                        ));
+                    }
+                }
+            }
+            Spell::CallToArms => {
+                let ids: Vec<u32> = self
+                    .creatures
+                    .iter()
+                    .filter(|creature| creature.owner == side && creature.hp > 0)
+                    .map(|creature| creature.id)
+                    .collect();
+                for id in ids {
+                    let at = self.free_spot(heart);
+                    if let Some(creature) = self
+                        .creatures
+                        .iter_mut()
+                        .find(|creature| creature.id == id)
+                    {
+                        creature.at = at;
+                    }
+                }
+                self.log(format!("{name}'s creatures converge on its heart."));
+            }
+            Spell::CreateGold => {
+                let at = self.free_spot(heart);
+                self.add_gold_pile(at, 300);
+                self.log(format!("{name} hardens mana into 300 gold at {}, {}.", at.0, at.1));
+            }
+            Spell::SummonHorny => {
+                self.spawn_owned_creature(CreatureKind::Horny, heart, side);
+                self.log(format!("{name} summons the Horned Reaper!"));
+                self.event(GameEvent::Summon);
+            }
+            _ => {}
+        }
+    }
+
+    /// Spawn a creature owned by a computer Keeper rather than the human.
+    fn spawn_owned_creature(&mut self, kind: CreatureKind, at: (i32, i32), owner: u8) -> u32 {
+        let id = self.spawn_creature(kind, at);
+        if let Some(creature) = self.creatures.iter_mut().find(|creature| creature.id == id) {
+            creature.owner = owner;
+        }
+        id
     }
 
     /// The tiles a rival owns of one room kind.
@@ -10121,6 +10332,22 @@ fn rival_portal_allowance(grid: &Grid, owner: u8) -> usize {
     }
 }
 
+/// Room tiles a computer Keeper wants for an army of `army` creatures.
+///
+/// The shipped `Rooms.kwd` rows carry no recovered capacity rule, and the
+/// original's per-player build list is not decoded, so this is the port's own
+/// plan: one Lair tile per living creature and one Hatchery tile per two, with
+/// every other room at [`RIVAL_ROOM_SIZE`]. The army-sized rooms therefore keep
+/// growing while the creatures they serve do, and the rest of the dungeon
+/// stays at its fixed shape.
+pub fn rival_room_target(room: RoomKind, army: usize) -> usize {
+    match room {
+        RoomKind::Lair => RIVAL_ROOM_SIZE.max(army),
+        RoomKind::Hatchery => RIVAL_ROOM_SIZE.max((army + 1) / 2),
+        _ => RIVAL_ROOM_SIZE,
+    }
+}
+
 /// The rival whose dungeon-heart tile stands on or next to `at`.
 fn rival_heart_under(grid: &Grid, rivals: &[RivalKeeper], at: (i32, i32)) -> Option<usize> {
     for (index, rival) in rivals.iter().enumerate() {
@@ -12773,6 +13000,166 @@ mod tests {
         );
         assert_eq!(world.portal_arrivals, 0, "it is not the human's arrival");
         assert_eq!(world.rivals[0].roster_next, 1);
+    }
+
+    /// The plan's room targets follow the army: a Lair tile per creature and
+    /// a Hatchery tile per two, with the other rooms at their fixed size.
+    #[test]
+    fn a_rivals_room_targets_follow_its_army() {
+        assert_eq!(rival_room_target(RoomKind::Lair, 4), RIVAL_ROOM_SIZE);
+        assert_eq!(rival_room_target(RoomKind::Lair, 12), 12);
+        assert_eq!(rival_room_target(RoomKind::Hatchery, 8), RIVAL_ROOM_SIZE);
+        assert_eq!(rival_room_target(RoomKind::Hatchery, 20), 10);
+        assert_eq!(rival_room_target(RoomKind::Treasury, 20), RIVAL_ROOM_SIZE);
+    }
+
+    /// A rival holding more creatures than the fixed room size grows its Lair
+    /// to one tile per creature.
+    #[test]
+    fn a_rivals_lair_grows_with_its_army() {
+        let mut grid = Grid::filled(30, 25, Tile::Floor);
+        grid.set(15, 12, Tile::Heart);
+        grid.set_owner(15, 12, 4);
+        let creatures = (0..12)
+            .map(|i| PlacedCreature {
+                kind: CreatureKind::Goblin,
+                level: 1,
+                at: (13 + (i % 3) as i32, 12 + (i / 3) as i32),
+                health_percent: 100,
+                gold: 0,
+                trigger: 0,
+            })
+            .collect();
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Gormagon".to_string(),
+                personality: 5,
+                gold: 100_000,
+                mana: 0,
+                heart_at: (15, 12),
+                creatures,
+                roster: Vec::new(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 1), (0, 0), scenario);
+        world.set_available_rooms(&[RoomKind::Lair]);
+        for _ in 0..12 {
+            world.tick += RIVAL_BUILD_INTERVAL;
+            world.run_rival_builders();
+        }
+        assert!(
+            world.rival_room_tiles(4, RoomKind::Lair).len() >= 12,
+            "twelve creatures want twelve Lair tiles"
+        );
+    }
+
+    /// A rival answers an enemy inside its sight with a spell paid from its own
+    /// mana, at the shipped `KeeperSpells.kwd` price.
+    #[test]
+    fn a_rival_casts_a_spell_from_its_own_mana() {
+        let mut grid = Grid::filled(14, 10, Tile::Floor);
+        grid.set(2, 5, Tile::Heart);
+        grid.set_owner(2, 5, 3);
+        grid.set(10, 5, Tile::Heart);
+        grid.set_owner(10, 5, 4);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Gormagon".to_string(),
+                personality: 5,
+                gold: 5_000,
+                mana: Spell::Thunderbolt.cost(),
+                heart_at: (10, 5),
+                creatures: vec![PlacedCreature {
+                    kind: CreatureKind::Goblin,
+                    level: 1,
+                    at: (10, 6),
+                    health_percent: 100,
+                    gold: 0,
+                    trigger: 0,
+                }],
+                roster: Vec::new(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (2, 5), (0, 0), scenario);
+        // A Black Knight has enough hit points to show the exact 200.
+        let intruder = world.spawn_creature(CreatureKind::BlackKnight, (9, 5));
+        let before = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == intruder)
+            .unwrap()
+            .hp;
+        world.tick = RIVAL_SPELL_INTERVAL;
+        world.run_rival_spells();
+        assert_eq!(world.rivals[0].mana, 0, "the rival pays the shipped cost");
+        let after = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == intruder)
+            .unwrap()
+            .hp;
+        assert_eq!(after, before - 200, "Thunderbolt strikes the intruder");
+    }
+
+    /// A rival's Heal mends its own wounded creature rather than the human's.
+    #[test]
+    fn a_rival_heals_its_own_wounded_creature() {
+        let mut grid = Grid::filled(12, 9, Tile::Floor);
+        grid.set(2, 4, Tile::Heart);
+        grid.set_owner(2, 4, 3);
+        grid.set(8, 4, Tile::Heart);
+        grid.set_owner(8, 4, 4);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Gormagon".to_string(),
+                personality: 5,
+                gold: 5_000,
+                mana: Spell::Heal.cost(),
+                heart_at: (8, 4),
+                creatures: vec![PlacedCreature {
+                    kind: CreatureKind::Goblin,
+                    level: 1,
+                    at: (8, 5),
+                    health_percent: 10,
+                    gold: 0,
+                    trigger: 0,
+                }],
+                roster: Vec::new(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (2, 4), (0, 0), scenario);
+        let hurt = world
+            .creatures
+            .iter()
+            .find(|creature| creature.owner == 4)
+            .unwrap()
+            .hp;
+        world.tick = RIVAL_SPELL_INTERVAL;
+        world.run_rival_spells();
+        assert_eq!(world.rivals[0].mana, 0, "Heal costs its shipped 5000");
+        let after = world
+            .creatures
+            .iter()
+            .find(|creature| creature.owner == 4)
+            .unwrap()
+            .clone();
+        assert!(after.hp > hurt, "the rival's own creature is mended");
+        assert_eq!(after.hp, after.max_hp(), "a full Heal fills the bar");
     }
 
     /// A rival's Casino pays it and its own treasury pays its army; an empty

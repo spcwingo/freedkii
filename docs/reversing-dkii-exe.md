@@ -1052,7 +1052,7 @@ Gold` conjures a 300-gold pile, its own number. The stride is not a code
 immediate (no `imul` by 0x196 in `.text`), so find it through the loader's
 stride or the table's base rather than by scanning for 406.
 
-## Open: the `Special [ ... ]` objects' effects
+## Recovered: the `Special [ ... ]` effects and the `+0x240` ring
 
 The shot, creature and spell maps came from copiers. The special objects do
 not have one: `Objects.kwd` rows 116 to 128 are named `Special [ Increase
@@ -1088,53 +1088,74 @@ a tile into `thing+0x1398`/`+0x13a5`. A second path runs when a flag in
 `definition+0x12c`'s target is clear: it compare-chains ids 95, 116 and 130 and
 queues the constants 0x71, 0x7c and 0x82 instead. Just before the dispatch the
 function calls the object's own method through `vtable+0x74`, so the effect
-lives in that object method or in whatever drains the ring; the constants'
-meaning (message id or spawned object id) is not established either. Until
-that path is followed the names in `Objects.kwd` are the only evidence of what
-each effect does, and the port keeps the objects inert rather than inventing
-the effects.
+lives in that object method, not in the ring; the constants are network
+message ids, as the next paragraphs show. The effect method itself is
+`FUN_0049aee0`, and every id it handles now has a body. The port still keeps
+the objects inert rather than inventing the effects.
 
-The drain side is now partly found, and it lives in the **player**, not in the
-object. The carrying/dropping state machine is `FUN_00406a30`, a `CPlayer`
-method that keeps its drag state at `+0x1398`, and it names the constants
-plainly: a carried thing whose type is 117-126, 128 or 129 queues the constant
-`0x58`, type 127 (`Heal All`) is handled inline (state 5, the type and the tile
-stored at `+0x13a7`/`+0x13a5`), and the earlier branch queues `0x71` for type
-95, `0x7c` for type 116 (`Increase Level`) and `0x82` for type 130.
+The object path and the ring are separate. The carrying/dropping state machine
+`FUN_00406a30` is a `CPlayer` method that keeps its drag state at `+0x1398`,
+and it names the constants plainly: a carried thing whose type is 117-126, 128
+or 129 queues `0x58`, type 127 (`Kill Creatures`) is handled inline (state 5,
+the type and the tile stored at `+0x13a7`/`+0x13a5`), and the earlier branch
+queues `0x71` for type 95, `0x7c` for type 116 (`Increase Level`) and `0x82`
+for type 130. Those are network message ids, not effects.
 
-`FUN_00493430` is the other half: another `CPlayer` method (no static callers,
-so it is virtual) that dispatches on `player+0x12b` and does the effect.
-`0x0a` sets a facing and plays a sound, `0x4a` ('J') writes a position and
-rotation into `+0x149`/`+0x14d`, and `0x82` **walks the player's creature list
-and drives each owned creature's level** to `(byte at +0x149 + 9) % 10 + 1`.
-The list head is `DAT_006d95c8[*(u16 *)(DAT_006cfee0 + 2)]`, the chain runs
-through each creature's `+8`, and the filter is `+0x3e9 & 0x100` (in the
-dungeon). The loop reaches the target with the two helpers beside this
-section: `0x483630` steps the level up and returns at once from level 10, its
-ceiling (called nine times when the creature sits at level 1, so the decrement
-path below can always converge), and `0x4834b0` steps it down, leaving health
-alone — its ratio is recomputed against the old maximum, so the scaling cancels
-(the level-change section below works the arithmetic out).
+The ring those messages go into is the player's **outgoing packet ring**:
+`FUN_00519a30` writes at the write index in `+0x248` and refuses once
+`+0x240` holds 32 records, `FUN_00519ab0` reads the record at `+0x244` and
+decrements `+0x240`, and `FUN_0051ac80` is the drain loop. It pulls records
+until the ring is empty and hands each 18-byte record to the sink registered
+at `+0x10` (after the filter at `+0x14`) and then to the broadcast sink at
+`+0x18`, counting drops at `+0x270`/`+0x274`. So the ring serialises and
+forwards a message; it never applies the effect, which is why draining it
+leads to sockets rather than to the world.
 
-One contradiction stays open: the queue builds `0x82` for object type 130, and
-`Objects.kwd` row 130 is `3D Front End Gem Holder`, a menu prop that has no
-business raising creature levels, while the row that does read plausibly
-(`Increase Level`, 116) carries `0x7c`. Either the ids in `Things.kld` are row
-index + 1 for the front-end rows, or `player+0x12b` is a UI mode rather than
-the queued constant; settling that needs one run of the retail game with a
-breakpoint on `0x4936e6`, which is where the `0x82` branch starts.
+`FUN_0049aee0` is where the effect runs. It is a virtual method on the special
+object (`ECX` is the object, the argument the using player), so no static call
+reaches it, and it switches on the object's own type byte at `thing+0x12b` —
+the same byte `FUN_00406a30` reads. The ids are exact `Objects.kwd` row
+numbers; every case matches its name:
 
-A local `objdump` pass over `0x493430` fixes the dispatcher's shape: the byte
-at `player+0x12b` minus `0x0a` takes `0x4936df` (the `0x0a` case), minus
-another `0x40` takes `0x493665` (the `0x4a` case), and minus another `0x38`
-takes `0x4935a7` (the `0x82` case). The `0x82` arm walks
-`DAT_006d95c8[*(u16 *)(DAT_006cfee0 + 8)]`, filters on bit `0x100` of
-`+0x3e9`, and drives the level at `+0x402` to `(byte at +0x149 + 9) % 10 + 1`
-with `0x483630` and `0x4834b0`. No case in that function reads the `0x58` the
-object path queues, so the ring is drained elsewhere, and no per-object-id
-effect table has been located. The six Temple rewards therefore stay
-unrecovered, and the port keeps the objects inert rather than inventing an
-effect for each name.
+| id | `Objects.kwd` | body |
+| --- | --- | --- |
+| 117 | Increase Level | `FUN_0049b150`: each creature in the user's list (`player+6`, next `+0x10`) gains one level through `0x483630` and is healed by its level-scaled maximum through `FUN_004a98b0` |
+| 118 | Reveal Map | inline: when the user is the local player (`DAT_006cfee0` vtable `+0x264`), `FUN_0044aa40` sets bit `0x20` of every tile's flag byte (`tile+9`), redraws each tile and rebuilds the minimap; the reveal is per client |
+| 119 | Make Safe | `FUN_0049b270`: for a tile owned by the user, each of the eight neighbours that is diggable (`FUN_0044c860`) and owned by the user or by `DAT_006dd5d0` has its wall health (`tile+6`) raised to the terrain row's `+0x1ad` through `FUN_0044bab0` |
+| 120 | Destroy Walls | `FUN_0049b480`: every diggable tile outside the user's ownership whose terrain definition `+0x17b` has bit `0x800` is drained to zero wall health (`FUN_0044bab0(-health)`, so the wall collapses) |
+| 121 | Increase Gold | `FUN_0049b5a0`: fills the user's rooms of kind 1 (Treasury) and kind 5 (Dungeon Heart) to capacity — treasury tiles times the gold-per-tile global, `DAT_006dd630 << 4` for the heart — dropping the difference as gold with `FUN_004e8860` |
+| 122 | Mana Boost | inline: `FUN_004b7c90` adds `DAT_006dd640` to the user's mana at `player+0x82`, clamped to `+0xfee`, and the same amount to `+0xff2` (`OneShotManaGain`) |
+| 123 | Stun Imps | `FUN_0049b700`: every other player's imps (definition `+0x686` bit 0) not standing on the reward tile are given job `0xce` |
+| 124 | Receive Imps | `FUN_0049b810`: spawns `DAT_006dd9fa` imps around the tile, copies the species of an existing imp, levels each four times and gives job `0xd3` |
+| 125 | Make Happy | `FUN_0049ba70`: `FUN_0047f2b0` on each creature in the user's list |
+| 126 | Make Unhappy | `FUN_0049bb30`: `FUN_00483d70` on every other player's creatures, then `creature+0x456 = 100` |
+| 127 | Kill Creatures | `FUN_0049bc20`: the creature named by the effect's second argument takes its whole health as damage through `FUN_004a98b0` |
+| 128 | Heal All | `FUN_0049bcf0`: every creature in the user's list is healed to its level-scaled maximum |
+| 129 | Locate Hidden Land | `FUN_0049be10`: maps `DAT_00749850` (5→0, 8→1, `0xb`→2, `0x10`→3), calls `FUN_00558430(index, 1)` and bumps `DAT_00749893`; what that index selects is not settled |
+
+The room-kind numbering the gold arm uses is the descriptor table's, not
+`Rooms.kwd`'s row order: `0x693d30` holds 0x29-byte entries, the kind byte at
+`+7` and four code pointers from `+8`, and kind 13's first pointer is the
+Temple constructor `0x4e63c0` (row 12), so kind = row + 1. Kind 1's pointer
+family (`0x4e8480`, `0x4e8760`, `0x4e8840`, `0x4e8860`) is the gold code, which
+pins kind 1 as Treasury.
+
+Two pieces around the table stay open. The Temple's reward applier
+`FUN_004e64d0` resets the three slots and the FIFO and switches on the reward
+kind — 1 spawns a creature with `FUN_004ae430`, 2 creates the `Objects.kwd`
+thing with `FUN_004ae5f0`, 3 feeds an id to `FUN_004da430` and `FUN_004b7c90`,
+4 adds to `player+0xff2` — but it too has no static caller, so how a matched
+recipe reaches it is still unlocated. And the `FUN_00493430` dispatcher on
+`player+0x12b` described in the earlier notes is a player-use state machine,
+not this table: its cases are `0x0a`/`0x4a`/`0x82`, not object ids, so the
+old "0x82 versus row 130" contradiction does not affect the per-object
+effects; the ids in `FUN_0049aee0` all match their rows exactly.
+
+FreeDKII still keeps the specials inert. `PORTING.md` records the object
+rewards but deliberately does not match a recipe it cannot pay, and the
+campaign's 180 placed specials stage nothing, because applying them needs the
+reveal/minimap, wall-health, job and treasury machinery above. This table is
+the reference for implementing them.
 
 ## Recovered: the keeper spell definition map
 
