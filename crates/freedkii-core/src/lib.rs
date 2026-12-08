@@ -96,10 +96,10 @@ pub const RIVAL_BUILD_INTERVAL: u64 = 60;
 pub const RIVAL_ROOM_SIZE: usize = 9;
 /// The rooms a rival raises, in the order it wants them.
 ///
-/// The original keeps a build list per player; FreeDKII has one availability
-/// list per realm, so a rival may raise any room the realm offers. This order
-/// is the port's own reading of what a dungeon needs first, not a recovered
-/// AI table, and rooms missing from the realm are skipped.
+/// The original keeps a build list per player, and so does FreeDKII: a rival
+/// may raise a room its own `AVAILABILITY` rows open. This order is the port's
+/// own reading of what a dungeon needs first, not a recovered AI table, and
+/// rooms the realm withholds from that player are skipped.
 pub const RIVAL_ROOM_ORDER: [RoomKind; 7] = [
     RoomKind::Treasury,
     RoomKind::Lair,
@@ -3934,12 +3934,54 @@ pub struct RivalKeeper {
     pub roster: Vec<CreatureKind>,
     /// How many of [`RivalKeeper::roster`] its portal has already drawn.
     pub roster_next: usize,
+    /// The rooms its own `AVAILABILITY` rows open.
+    pub available_rooms: Vec<RoomKind>,
+    /// The spells its own rows offer.
+    pub available_spells: Vec<Spell>,
+    /// The traps its own rows let its workshop make.
+    pub available_traps: Vec<TrapKind>,
+    /// The doors its own rows let it hang.
+    pub available_doors: Vec<DoorKind>,
+    /// The library steps its own researchable rows allow, in realm order.
+    pub research_order: Vec<ResearchStep>,
+    /// Index of the step its library studies next.
+    pub research_step: usize,
+    /// Research points banked toward that step.
+    pub research_progress: u32,
 }
 
 impl RivalKeeper {
     /// Whether its dungeon heart still stands.
     pub fn alive(&self) -> bool {
         self.heart_hp > 0
+    }
+
+    /// Whether this Keeper's own availability rows let it raise the room.
+    /// Bridges are not in the level's room list, so they stay open to it.
+    pub fn room_available(&self, room: RoomKind) -> bool {
+        room.is_bridge() || self.available_rooms.contains(&room)
+    }
+
+    /// Whether its own spell book offers the spell.
+    pub fn spell_available(&self, spell: Spell) -> bool {
+        self.available_spells.contains(&spell)
+    }
+
+    /// The library step it studies next, if its rows leave one.
+    pub fn research_target(&self) -> Option<ResearchStep> {
+        self.research_order.get(self.research_step).copied()
+    }
+
+    /// Percent of the current step's points banked, 0 to 100.
+    pub fn research_percent(&self) -> u32 {
+        match self.research_target() {
+            Some(step) if step.points > 0 => {
+                let percent = u64::from(self.research_progress) * 100 / u64::from(step.points);
+                (percent as u32).min(100)
+            }
+            Some(_) => 100,
+            None => 0,
+        }
     }
 }
 
@@ -4398,6 +4440,16 @@ impl World {
                 heart_max: heart_hp,
                 roster: placed.roster.clone(),
                 roster_next: 0,
+                // Until the level loader applies the realm's per-player
+                // availability, a rival starts with everything open, the same
+                // defaults the world itself carries.
+                available_rooms: RoomKind::ALL.to_vec(),
+                available_spells: Spell::ALL.to_vec(),
+                available_traps: TrapKind::ALL.to_vec(),
+                available_doors: DoorKind::ALL.to_vec(),
+                research_order: Vec::new(),
+                research_step: 0,
+                research_progress: 0,
             };
             for unit in &placed.creatures {
                 let id = world.next_id;
@@ -5507,6 +5559,51 @@ impl World {
             .copied()
             .filter(|room| rooms.contains(room))
             .collect();
+    }
+
+    /// Give one computer Keeper the availability its own player rows define.
+    ///
+    /// `AVAILABILITY` is per player: the level's base rows (player 0) plus
+    /// that player's own overrides. The level loader calls this for every
+    /// rival it stages, so a rival's build menu, spell book, workshop and
+    /// library queue are its own rather than the human Keeper's. The lists are
+    /// kept in table order, the same way [`World::set_available_rooms`] keeps
+    /// the Keeper's.
+    pub fn set_rival_availability(
+        &mut self,
+        id: u8,
+        rooms: &[RoomKind],
+        spells: &[Spell],
+        traps: &[TrapKind],
+        doors: &[DoorKind],
+        research_order: Vec<ResearchStep>,
+    ) {
+        let Some(rival) = self.rivals.iter_mut().find(|rival| rival.id == id) else {
+            return;
+        };
+        rival.available_rooms = RoomKind::ALL
+            .iter()
+            .copied()
+            .filter(|room| rooms.contains(room))
+            .collect();
+        rival.available_spells = Spell::ALL
+            .iter()
+            .copied()
+            .filter(|spell| spells.contains(spell))
+            .collect();
+        rival.available_traps = TrapKind::ALL
+            .iter()
+            .copied()
+            .filter(|kind| traps.contains(kind))
+            .collect();
+        rival.available_doors = DoorKind::ALL
+            .iter()
+            .copied()
+            .filter(|kind| doors.contains(kind))
+            .collect();
+        rival.research_order = research_order;
+        rival.research_step = 0;
+        rival.research_progress = 0;
     }
 
     /// Replace the realm's library research order.
@@ -6766,6 +6863,7 @@ impl World {
         self.payday();
         self.rival_payday();
         self.run_rival_economy();
+        self.run_rival_research();
         self.run_rival_builders();
         self.run_rival_defences();
         self.run_rival_spells();
@@ -8304,6 +8402,127 @@ impl World {
         }
     }
 
+    /// Computer Keepers study in their own libraries.
+    ///
+    /// `AVAILABILITY` and `RESEARCH_ORDER` are per player, so a rival studies
+    /// the steps its own rows leave researchable, in the table's order and at
+    /// the table's shipped cost. The rate is the human Keeper's: each
+    /// research-capable creature's shipped `Creatures.kwd` skill (`+0xF08`)
+    /// over the realm's cadence, scaled by the level's row-17 percentage and
+    /// banked once a second. A library tile seats one researcher, so only the
+    /// rival's best researchers staff its library and extra ones add nothing.
+    ///
+    /// A rival's creatures take no jobs, so this pass stands in for the walk
+    /// to a library seat the human Keeper's researchers make. That scheduling
+    /// is the one port policy here; the rate, costs, order and per-player
+    /// availability are shipped data.
+    fn run_rival_research(&mut self) {
+        if self.rivals.is_empty() || self.tick == 0 || self.tick % TICKS_PER_SECOND as u64 != 0
+        {
+            return;
+        }
+        for index in 0..self.rivals.len() {
+            if !self.rivals[index].alive() {
+                continue;
+            }
+            let id = self.rivals[index].id;
+            let seats = self.rival_room_tiles(id, RoomKind::Library).len();
+            if seats == 0 {
+                continue;
+            }
+            let mut rates: Vec<u32> = self
+                .creatures
+                .iter()
+                .filter(|creature| creature.owner == id && creature.hp > 0)
+                .filter(|creature| creature.kind.research_rate() > 0)
+                .map(|creature| {
+                    creature.kind.research_rate()
+                        * self.curves.research_percent(creature.level())
+                        / 100
+                })
+                .filter(|rate| *rate > 0)
+                .collect();
+            if rates.is_empty() {
+                continue;
+            }
+            rates.sort_unstable_by(|left, right| right.cmp(left));
+            let points: u32 = rates.into_iter().take(seats).sum();
+            self.rival_add_research_points(index, points);
+        }
+    }
+
+    /// Bank one rival's library points and unlock whatever the step names.
+    fn rival_add_research_points(&mut self, index: usize, points: u32) {
+        if points == 0 {
+            return;
+        }
+        let mut messages = Vec::new();
+        {
+            let rival = &mut self.rivals[index];
+            rival.research_progress = rival.research_progress.saturating_add(points);
+            loop {
+                // A step the realm already grants costs nothing and is skipped.
+                while let Some(step) = rival.research_order.get(rival.research_step).copied() {
+                    if !rival_has_target(rival, step.target) {
+                        break;
+                    }
+                    rival.research_step += 1;
+                }
+                let Some(step) = rival.research_order.get(rival.research_step).copied() else {
+                    break;
+                };
+                if rival.research_progress < step.points {
+                    break;
+                }
+                rival.research_progress = 0;
+                rival.research_step += 1;
+                let name = rival.name.clone();
+                match step.target {
+                    ResearchTarget::Room(room) => {
+                        if !rival.available_rooms.contains(&room) {
+                            rival.available_rooms.push(room);
+                            rival.available_rooms.sort_by_key(|kind| {
+                                RoomKind::ALL.iter().position(|entry| entry == kind)
+                            });
+                        }
+                        messages.push(format!("{name}'s library opens the {}.", room.name()));
+                    }
+                    ResearchTarget::Trap(kind) => {
+                        if !rival.available_traps.contains(&kind) {
+                            rival.available_traps.push(kind);
+                            rival.available_traps.sort_by_key(|entry| {
+                                TrapKind::ALL.iter().position(|candidate| candidate == entry)
+                            });
+                        }
+                        messages.push(format!(
+                            "{name}'s workshop can now make the {}.",
+                            kind.name()
+                        ));
+                    }
+                    ResearchTarget::Spell(spell) => {
+                        if !rival.available_spells.contains(&spell) {
+                            rival.available_spells.push(spell);
+                            rival.available_spells.sort_by_key(|entry| {
+                                Spell::ALL.iter().position(|candidate| candidate == entry)
+                            });
+                        }
+                        messages
+                            .push(format!("{name}'s spell book now holds {}.", spell.name()));
+                    }
+                    // A rival's portal draws the `CREATURE_POOL` rows its map
+                    // authored. A researched creature has no authored count to
+                    // join, so the step is recorded and changes nothing else.
+                    ResearchTarget::Creature(kind) => {
+                        messages.push(format!("{name}'s library studies the {}.", kind.name()));
+                    }
+                }
+            }
+        }
+        for message in messages {
+            self.log(message);
+        }
+    }
+
     /// Computer Keepers raise rooms with the gold they mine.
     ///
     /// The original gives every player the same build rules and its own
@@ -8337,7 +8556,7 @@ impl World {
                 .count();
             let mut want = None;
             for room in RIVAL_ROOM_ORDER {
-                if !self.room_available(room) {
+                if !self.rivals[index].room_available(room) {
                     continue;
                 }
                 let have = self.rival_room_tiles(id, room).len();
@@ -8416,7 +8635,7 @@ impl World {
                         total.saturating_add(creature.kind.pay())
                     });
                 let reserve = wages.saturating_mul(paydays);
-                let door = self
+                let door = self.rivals[index]
                     .available_doors
                     .iter()
                     .copied()
@@ -8447,7 +8666,7 @@ impl World {
                 if !self.difficulty.rival_uses_traps() {
                     break;
                 }
-                let trap = self
+                let trap = self.rivals[index]
                     .available_traps
                     .iter()
                     .copied()
@@ -8590,7 +8809,10 @@ impl World {
     /// rival uses the cautious order below; a hard rival strikes first and
     /// only then heals, then summons Horny before conjuring gold.
     fn rival_spell_choice(&self, side: u8, heart: (i32, i32), mana: u32) -> Option<Spell> {
-        let offered = |spell: Spell| self.available_spells.contains(&spell) && mana >= spell.cost();
+        // Each Keeper casts from its own spell book: the realm's availability
+        // rows are per player, and its library can research more.
+        let rival = self.rivals.iter().find(|rival| rival.id == side)?;
+        let offered = |spell: Spell| rival.spell_available(spell) && mana >= spell.cost();
         let wounded = self.creatures.iter().any(|creature| {
             creature.owner == side && creature.hp > 0 && creature.hp * 2 < creature.max_hp()
         });
@@ -9822,7 +10044,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 48\n");
+        out.push_str("freedkii-save 49\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -10128,6 +10350,46 @@ impl World {
             }
             out.push('\n');
         }
+        // Format 49 writes each rival's own availability and library state;
+        // the realm's rows are per player, so it is not the Keeper's list.
+        for rival in &self.rivals {
+            out.push_str(&format!("rival_rooms {}", rival.id));
+            for room in &rival.available_rooms {
+                out.push_str(&format!(" {}", room.token()));
+            }
+            out.push('\n');
+            out.push_str(&format!("rival_spells {}", rival.id));
+            for spell in &rival.available_spells {
+                out.push_str(&format!(" {}", spell.token()));
+            }
+            out.push('\n');
+            out.push_str(&format!("rival_traps {}", rival.id));
+            for kind in &rival.available_traps {
+                out.push_str(&format!(" {}", kind.token()));
+            }
+            out.push('\n');
+            out.push_str(&format!("rival_doors {}", rival.id));
+            for kind in &rival.available_doors {
+                out.push_str(&format!(" {}", kind.token()));
+            }
+            out.push('\n');
+            out.push_str(&format!(
+                "rival_research {} {} {}\n",
+                rival.id, rival.research_step, rival.research_progress
+            ));
+            for step in &rival.research_order {
+                let (kind, token) = match step.target {
+                    ResearchTarget::Room(room) => ("room", room.token()),
+                    ResearchTarget::Creature(kind) => ("creature", kind.token()),
+                    ResearchTarget::Trap(kind) => ("trap", kind.token()),
+                    ResearchTarget::Spell(spell) => ("spell", spell.token()),
+                };
+                out.push_str(&format!(
+                    "rival_research_next {} {} {kind} {token}\n",
+                    rival.id, step.points
+                ));
+            }
+        }
         for hero in &self.heroes {
             out.push_str(&format!(
                 "hero {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
@@ -10288,6 +10550,7 @@ impl World {
                 | "freedkii-save 46"
                 | "freedkii-save 47"
                 | "freedkii-save 48"
+                | "freedkii-save 49"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -10399,6 +10662,16 @@ impl World {
         let mut gem_carriers = std::collections::BTreeSet::new();
         let mut rivals: Vec<RivalKeeper> = Vec::new();
         let mut rival_rosters: Vec<(u8, usize, Vec<CreatureKind>)> = Vec::new();
+        // Rival availability and research arrived in format 49. A save that
+        // predates them keeps the old behaviour, where every rival shared the
+        // human Keeper's lists.
+        let mut rival_rooms: std::collections::BTreeMap<u8, Vec<RoomKind>> = Default::default();
+        let mut rival_spells: std::collections::BTreeMap<u8, Vec<Spell>> = Default::default();
+        let mut rival_traps: std::collections::BTreeMap<u8, Vec<TrapKind>> = Default::default();
+        let mut rival_doors: std::collections::BTreeMap<u8, Vec<DoorKind>> = Default::default();
+        let mut rival_research: std::collections::BTreeMap<u8, (usize, u32)> = Default::default();
+        let mut rival_orders: std::collections::BTreeMap<u8, Vec<ResearchStep>> =
+            Default::default();
         let mut traps = Vec::new();
         let mut doors = Vec::new();
         let mut prisoners = Vec::new();
@@ -10988,6 +11261,16 @@ impl World {
                         heart_max,
                         roster: Vec::new(),
                         roster_next: 0,
+                        // Format 49 fills these from their own lines below;
+                        // the post-load pass gives older saves the Keeper's
+                        // lists back.
+                        available_rooms: RoomKind::ALL.to_vec(),
+                        available_spells: Spell::ALL.to_vec(),
+                        available_traps: TrapKind::ALL.to_vec(),
+                        available_doors: DoorKind::ALL.to_vec(),
+                        research_order: Vec::new(),
+                        research_step: 0,
+                        research_progress: 0,
                     });
                 }
                 "rival_roster" => {
@@ -11001,6 +11284,76 @@ impl World {
                         roster.push(kind);
                     }
                     rival_rosters.push((id, roster_next, roster));
+                }
+                "rival_rooms" => {
+                    let id = take_num(&mut parts, key)? as u8;
+                    let mut rooms = Vec::new();
+                    for token in parts {
+                        let room = RoomKind::parse(token)
+                            .ok_or_else(|| format!("rival_rooms: unknown room '{token}'"))?;
+                        rooms.push(room);
+                    }
+                    rival_rooms.insert(id, rooms);
+                }
+                "rival_spells" => {
+                    let id = take_num(&mut parts, key)? as u8;
+                    let mut spells = Vec::new();
+                    for token in parts {
+                        let spell = Spell::parse(token)
+                            .ok_or_else(|| format!("rival_spells: unknown spell '{token}'"))?;
+                        spells.push(spell);
+                    }
+                    rival_spells.insert(id, spells);
+                }
+                "rival_traps" => {
+                    let id = take_num(&mut parts, key)? as u8;
+                    let mut traps = Vec::new();
+                    for token in parts {
+                        let trap = TrapKind::parse(token)
+                            .ok_or_else(|| format!("rival_traps: unknown trap '{token}'"))?;
+                        traps.push(trap);
+                    }
+                    rival_traps.insert(id, traps);
+                }
+                "rival_doors" => {
+                    let id = take_num(&mut parts, key)? as u8;
+                    let mut doors = Vec::new();
+                    for token in parts {
+                        let door = DoorKind::parse(token)
+                            .ok_or_else(|| format!("rival_doors: unknown door '{token}'"))?;
+                        doors.push(door);
+                    }
+                    rival_doors.insert(id, doors);
+                }
+                "rival_research" => {
+                    let id = take_num(&mut parts, key)? as u8;
+                    let step = take_num(&mut parts, key)? as usize;
+                    let progress = take_num(&mut parts, key)?;
+                    rival_research.insert(id, (step, progress));
+                }
+                "rival_research_next" => {
+                    let id = take_num(&mut parts, key)? as u8;
+                    let points = take_num(&mut parts, key)?;
+                    let kind = parts.next().ok_or("rival_research_next: missing kind")?;
+                    let token = parts
+                        .next()
+                        .ok_or("rival_research_next: missing target")?;
+                    let target = match kind {
+                        "room" => RoomKind::parse(token).map(ResearchTarget::Room),
+                        "creature" => CreatureKind::parse(token).map(ResearchTarget::Creature),
+                        "trap" => TrapKind::parse(token).map(ResearchTarget::Trap),
+                        "spell" => Spell::parse(token).map(ResearchTarget::Spell),
+                        other => {
+                            return Err(format!("rival_research_next: bad kind '{other}'"))
+                        }
+                    };
+                    let target = target.ok_or_else(|| {
+                        format!("rival_research_next: unknown target '{token}'")
+                    })?;
+                    rival_orders
+                        .entry(id)
+                        .or_default()
+                        .push(ResearchStep { target, points });
                 }
                 "hero" => {
                     let id = take_num(&mut parts, key)?;
@@ -11358,6 +11711,35 @@ impl World {
             next_id,
             rng: Rng(rng_state),
         };
+        // Rival availability arrived in format 49. Older saves had one shared
+        // list per realm, so their rivals take the Keeper's lists back.
+        let keeper_rooms = world.available_rooms.clone();
+        let keeper_spells = world.available_spells.clone();
+        let keeper_traps = world.available_traps.clone();
+        let keeper_doors = world.available_doors.clone();
+        let keeper_order = world.research_order.clone();
+        for rival in &mut world.rivals {
+            let id = rival.id;
+            rival.available_rooms = rival_rooms
+                .remove(&id)
+                .unwrap_or_else(|| keeper_rooms.clone());
+            rival.available_spells = rival_spells
+                .remove(&id)
+                .unwrap_or_else(|| keeper_spells.clone());
+            rival.available_traps = rival_traps
+                .remove(&id)
+                .unwrap_or_else(|| keeper_traps.clone());
+            rival.available_doors = rival_doors
+                .remove(&id)
+                .unwrap_or_else(|| keeper_doors.clone());
+            rival.research_order = rival_orders
+                .remove(&id)
+                .unwrap_or_else(|| keeper_order.clone());
+            if let Some((step, progress)) = rival_research.remove(&id) {
+                rival.research_step = step.min(rival.research_order.len());
+                rival.research_progress = progress;
+            }
+        }
         let curves = world.curves;
         for creature in &mut world.creatures {
             creature.curves = curves;
@@ -11687,6 +12069,16 @@ fn nearest_owned_portal(grid: &Grid, from: (i32, i32), owner: u8) -> Option<(i32
         }
     }
     best.map(|(_, at)| at)
+}
+
+/// Whether one rival's own lists already hold a research target.
+fn rival_has_target(rival: &RivalKeeper, target: ResearchTarget) -> bool {
+    match target {
+        ResearchTarget::Room(room) => rival.room_available(room),
+        ResearchTarget::Creature(kind) => rival.roster.contains(&kind),
+        ResearchTarget::Trap(kind) => rival.available_traps.contains(&kind),
+        ResearchTarget::Spell(spell) => rival.available_spells.contains(&spell),
+    }
 }
 
 /// The nearest portal tile `owner` holds, claimed or still raw.
@@ -12680,7 +13072,7 @@ mod tests {
                 legacy.push('\n');
             }
         }
-        let legacy = legacy.replacen("freedkii-save 44", "freedkii-save 28", 1);
+        let legacy = legacy.replacen("freedkii-save 49", "freedkii-save 28", 1);
         let loaded = World::load_text(&legacy).unwrap();
         assert_eq!(loaded.curves.health_percent(2), 125);
         assert_eq!(loaded.curves.research_percent(10), 100, "old saves default");
@@ -13805,7 +14197,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 48", "freedkii-save 17", 1);
+            .replacen("freedkii-save 49", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -14508,6 +14900,7 @@ mod tests {
         let mut world =
             World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 1), (0, 0), scenario);
         world.set_available_rooms(&[RoomKind::Lair]);
+        world.set_rival_availability(4, &[RoomKind::Lair], &[], &[], &[], Vec::new());
         for _ in 0..12 {
             world.tick += RIVAL_BUILD_INTERVAL;
             world.run_rival_builders();
@@ -14558,6 +14951,14 @@ mod tests {
             World::from_scenario(6, 1, Difficulty::Normal, grid, (2, 8), (0, 0), scenario);
         world.set_available_doors(&[DoorKind::Wooden]);
         world.set_available_traps(&[TrapKind::Spike]);
+        world.set_rival_availability(
+            4,
+            &[],
+            &[],
+            &[TrapKind::Spike],
+            &[DoorKind::Wooden],
+            Vec::new(),
+        );
         world.tick = RIVAL_BUILD_INTERVAL;
         // At normal difficulty one decision places at most one defence, so
         // the door comes first.
@@ -14621,6 +15022,14 @@ mod tests {
             World::from_scenario(6, 1, difficulty, grid, (2, 8), (0, 0), scenario);
         world.set_available_doors(&[DoorKind::Wooden]);
         world.set_available_traps(&[TrapKind::Spike]);
+        world.set_rival_availability(
+            4,
+            &[],
+            &[Spell::Thunderbolt, Spell::Heal, Spell::CreateGold],
+            &[TrapKind::Spike],
+            &[DoorKind::Wooden],
+            Vec::new(),
+        );
         world.tick = RIVAL_BUILD_INTERVAL;
         world
     }
@@ -15217,6 +15626,13 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
+            available_rooms: vec![RoomKind::Treasury],
+            available_spells: Vec::new(),
+            available_traps: Vec::new(),
+            available_doors: Vec::new(),
+            research_order: Vec::new(),
+            research_step: 0,
+            research_progress: 0,
         });
         let before = world.rivals[0].gold;
         for _ in 0..RIVAL_BUILD_INTERVAL {
@@ -15248,6 +15664,140 @@ mod tests {
                 .any(|next| tiles.contains(next))
         });
         assert!(beside, "expansion stays beside the room it grows");
+    }
+
+    #[test]
+    fn a_rival_casts_only_from_its_own_spell_book() {
+        let mut world = open_world();
+        // The human Keeper's book holds Thunderbolt, not Heal.
+        world.set_available_spells(&[Spell::Thunderbolt]);
+        world.rivals.push(RivalKeeper {
+            id: 5,
+            name: "Morgana".to_string(),
+            personality: 4,
+            gold: 0,
+            mana: 100_000,
+            heart_at: (20, 12),
+            heart_hp: 400,
+            heart_max: 900,
+            roster: Vec::new(),
+            roster_next: 0,
+            available_rooms: Vec::new(),
+            available_spells: vec![Spell::Heal],
+            available_traps: Vec::new(),
+            available_doors: Vec::new(),
+            research_order: Vec::new(),
+            research_step: 0,
+            research_progress: 0,
+        });
+        world.creatures.clear();
+        // A badly hurt creature of its own gives the rival a reason to heal.
+        let hurt = world.spawn_owned_creature(CreatureKind::Goblin, (20, 12), 5);
+        if let Some(creature) = world.creatures.iter_mut().find(|unit| unit.id == hurt) {
+            creature.hp = 1;
+        }
+        assert_eq!(
+            world.rival_spell_choice(5, (20, 12), 100_000),
+            Some(Spell::Heal),
+            "the rival's own book holds Heal"
+        );
+        // Taking it away leaves the rival with nothing, even though the human
+        // Keeper still has Thunderbolt in that realm.
+        world.rivals[0].available_spells.clear();
+        assert_eq!(
+            world.rival_spell_choice(5, (20, 12), 100_000),
+            None,
+            "the human Keeper's spell book is not the rival's"
+        );
+    }
+
+    #[test]
+    fn a_rival_library_researches_its_own_spells() {
+        let mut world = open_world();
+        world.configure_imps(0, 100_000);
+        world.creatures.clear();
+        world.set_available_spells(&[]);
+        let rate = CreatureKind::Warlock.research_rate();
+        assert!(rate > 0, "a warlock has a shipped research skill");
+        world.rivals.push(RivalKeeper {
+            id: 5,
+            name: "Morgana".to_string(),
+            personality: 4,
+            gold: 0,
+            mana: 0,
+            heart_at: (20, 12),
+            heart_hp: 400,
+            heart_max: 900,
+            roster: Vec::new(),
+            roster_next: 0,
+            available_rooms: vec![RoomKind::Library],
+            available_spells: Vec::new(),
+            available_traps: Vec::new(),
+            available_doors: Vec::new(),
+            research_order: vec![ResearchStep {
+                target: ResearchTarget::Spell(Spell::Thunderbolt),
+                points: rate,
+            }],
+            research_step: 0,
+            research_progress: 0,
+        });
+        // One library tile seats one researcher, so the second warlock adds
+        // nothing; one second at the shipped rate meets the step.
+        world.grid.set(20, 10, Tile::Library);
+        world.grid.set_owner(20, 10, 5);
+        world.spawn_owned_creature(CreatureKind::Warlock, (20, 10), 5);
+        world.spawn_owned_creature(CreatureKind::Warlock, (21, 10), 5);
+        for _ in 0..TICKS_PER_SECOND {
+            world.step();
+        }
+        assert!(
+            world.rivals[0].spell_available(Spell::Thunderbolt),
+            "the library unlocks the step's own spell: {:?}",
+            world.log
+        );
+        assert_eq!(world.rivals[0].research_step, 1);
+        assert_eq!(
+            world.rivals[0].research_progress, 0,
+            "the original discards the overflow"
+        );
+    }
+
+    #[test]
+    fn a_rival_without_a_library_researches_nothing() {
+        let mut world = open_world();
+        world.configure_imps(0, 100_000);
+        world.creatures.clear();
+        world.rivals.push(RivalKeeper {
+            id: 5,
+            name: "Morgana".to_string(),
+            personality: 4,
+            gold: 0,
+            mana: 0,
+            heart_at: (20, 12),
+            heart_hp: 400,
+            heart_max: 900,
+            roster: Vec::new(),
+            roster_next: 0,
+            available_rooms: Vec::new(),
+            available_spells: Vec::new(),
+            available_traps: Vec::new(),
+            available_doors: Vec::new(),
+            research_order: vec![ResearchStep {
+                target: ResearchTarget::Spell(Spell::Thunderbolt),
+                points: 1,
+            }],
+            research_step: 0,
+            research_progress: 0,
+        });
+        world.spawn_owned_creature(CreatureKind::Warlock, (20, 10), 5);
+        for _ in 0..TICKS_PER_SECOND * 2 {
+            world.step();
+        }
+        assert_eq!(
+            world.rivals[0].research_progress, 0,
+            "no library tile, no research"
+        );
+        assert!(!world.rivals[0].spell_available(Spell::Thunderbolt));
     }
 
     /// A flat world with the given object ids placed, for the special tests.
@@ -15716,6 +16266,16 @@ mod tests {
             heart_max: 900,
             roster: vec![CreatureKind::Troll, CreatureKind::Skeleton],
             roster_next: 1,
+            available_rooms: vec![RoomKind::Lair, RoomKind::Library],
+            available_spells: vec![Spell::Heal],
+            available_traps: vec![TrapKind::Spike],
+            available_doors: vec![DoorKind::Wooden],
+            research_order: vec![ResearchStep {
+                target: ResearchTarget::Spell(Spell::Thunderbolt),
+                points: 1_000,
+            }],
+            research_step: 0,
+            research_progress: 400,
         });
         world.creatures[0].owner = 5;
         let loaded = World::load_text(&world.save_text()).unwrap();
@@ -15727,6 +16287,18 @@ mod tests {
             vec![CreatureKind::Troll, CreatureKind::Skeleton]
         );
         assert_eq!(loaded.rivals[0].roster_next, 1);
+        assert_eq!(
+            loaded.rivals[0].available_rooms,
+            vec![RoomKind::Lair, RoomKind::Library]
+        );
+        assert_eq!(loaded.rivals[0].available_spells, vec![Spell::Heal]);
+        assert_eq!(loaded.rivals[0].available_traps, vec![TrapKind::Spike]);
+        assert_eq!(loaded.rivals[0].available_doors, vec![DoorKind::Wooden]);
+        assert_eq!(loaded.rivals[0].research_progress, 400);
+        assert_eq!(
+            loaded.rivals[0].research_target().map(|step| step.target),
+            Some(ResearchTarget::Spell(Spell::Thunderbolt))
+        );
         assert_eq!(loaded.creatures[0].owner, 5);
         assert_eq!(loaded.state_hash(), world.state_hash());
     }

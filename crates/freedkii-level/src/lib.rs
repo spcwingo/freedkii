@@ -1234,51 +1234,45 @@ impl LoadedLevel {
                     .collect();
                 world.set_available_spells(&spells);
                 // The library studies the realm's `RESEARCH_ORDER` (variable
-                // id 17) one step at a time. Only the records the realm marks
-                // researchable belong in the queue; the rest are already
-                // granted (or hidden) and cost nothing. The table's kinds are
-                // 1 room, 2 creature, 3 trap and 4 spell, so its 4 is a spell
-                // while availability's 4 is a door.
-                let mut order = Vec::new();
-                for step in &variables.research_order {
-                    let target = match step.kind {
-                        1 => {
-                            RoomKind::from_kwd_index(step.type_id as u32).map(ResearchTarget::Room)
-                        }
-                        2 => keeper_creature(step.type_id as u8).map(ResearchTarget::Creature),
-                        3 => TrapKind::ALL
+                // id 17) one step at a time. Only the records this player's
+                // availability marks researchable belong in the queue; the
+                // rest are already granted (or hidden) and cost nothing.
+                world.set_research_order(player_research_order(variables, keeper));
+                // Availability is per player, so every rival Keeper gets the
+                // rooms, spells, traps and doors its own rows open, and its
+                // library studies the steps its own rows leave researchable.
+                if let Some(players) = &self.players {
+                    for player in players.keepers() {
+                        // `keepers()` lists ids 4 and up, so the cast is safe.
+                        let rows = player.id as u16;
+                        let spell_ids = variables.available_records(variables::KIND_SPELL, rows);
+                        let trap_ids = variables.available_records(variables::KIND_TRAP, rows);
+                        let door_ids = variables.available_records(variables::KIND_DOOR, rows);
+                        let spells: Vec<Spell> = Spell::ALL
                             .iter()
                             .copied()
-                            .find(|kind| i32::from(kind.kwd_index()) == step.type_id)
-                            .map(ResearchTarget::Trap),
-                        4 => Spell::ALL
+                            .filter(|spell| spell_ids.contains(&(spell.kwd_index() as i32)))
+                            .collect();
+                        let traps: Vec<TrapKind> = TrapKind::ALL
                             .iter()
                             .copied()
-                            .find(|spell| i32::from(spell.kwd_index()) == step.type_id)
-                            .map(ResearchTarget::Spell),
-                        _ => None,
-                    };
-                    let kind = match step.kind {
-                        1 => variables::KIND_ROOM,
-                        2 => variables::KIND_CREATURE,
-                        3 => variables::KIND_TRAP,
-                        4 => variables::KIND_SPELL,
-                        _ => continue,
-                    };
-                    if !variables
-                        .researchable_records(kind, keeper)
-                        .contains(&step.type_id)
-                    {
-                        continue;
-                    }
-                    if let Some(target) = target {
-                        order.push(WorldResearchStep {
-                            target,
-                            points: step.points.max(0) as u32,
-                        });
+                            .filter(|kind| trap_ids.contains(&(kind.kwd_index() as i32)))
+                            .collect();
+                        let doors: Vec<DoorKind> = DoorKind::ALL
+                            .iter()
+                            .copied()
+                            .filter(|kind| door_ids.contains(&(kind.kwd_index() as i32)))
+                            .collect();
+                        world.set_rival_availability(
+                            rows as u8,
+                            &variables.available_rooms(rows),
+                            &spells,
+                            &traps,
+                            &doors,
+                            player_research_order(variables, rows),
+                        );
                     }
                 }
-                world.set_research_order(order);
                 // The Temple matches the creatures dropped into it against
                 // the realm's `SACRIFICES_ID` rows (variable id 43). The
                 // global table ships all sixteen; no level overrides it.
@@ -1315,6 +1309,55 @@ impl LoadedLevel {
         world.map_part = self.part;
         Ok(world)
     }
+}
+
+/// The library steps one player's own availability rows allow.
+///
+/// The realm's `RESEARCH_ORDER` (variable id 17) lists the objects its library
+/// may study, in order, with a cost. `AVAILABILITY` is per player, so a step
+/// belongs in this queue only when *this* player's rows mark it researchable;
+/// rows that are merely hidden, locked or already granted are dropped. The
+/// table's kinds are 1 room, 2 creature, 3 trap and 4 spell, so its 4 is a
+/// spell while availability's 4 is a door.
+fn player_research_order(variables: &VariablesFile, player: u16) -> Vec<WorldResearchStep> {
+    let mut order = Vec::new();
+    for step in &variables.research_order {
+        let target = match step.kind {
+            1 => RoomKind::from_kwd_index(step.type_id as u32).map(ResearchTarget::Room),
+            2 => keeper_creature(step.type_id as u8).map(ResearchTarget::Creature),
+            3 => TrapKind::ALL
+                .iter()
+                .copied()
+                .find(|kind| i32::from(kind.kwd_index()) == step.type_id)
+                .map(ResearchTarget::Trap),
+            4 => Spell::ALL
+                .iter()
+                .copied()
+                .find(|spell| i32::from(spell.kwd_index()) == step.type_id)
+                .map(ResearchTarget::Spell),
+            _ => None,
+        };
+        let kind = match step.kind {
+            1 => variables::KIND_ROOM,
+            2 => variables::KIND_CREATURE,
+            3 => variables::KIND_TRAP,
+            4 => variables::KIND_SPELL,
+            _ => continue,
+        };
+        if !variables
+            .researchable_records(kind, player)
+            .contains(&step.type_id)
+        {
+            continue;
+        }
+        if let Some(target) = target {
+            order.push(WorldResearchStep {
+                target,
+                points: step.points.max(0) as u32,
+            });
+        }
+    }
+    order
 }
 
 /// `Data/Settings/HiScores.dat`, given the install's `Data/editor/maps`.

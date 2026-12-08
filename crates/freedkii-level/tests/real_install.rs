@@ -1552,6 +1552,98 @@ fn rival_keepers_come_from_the_shipped_files() {
     assert_eq!(with_keepers, 14, "the campaign stages 14 rival Keepers");
 }
 
+/// Availability is per player, so each rival Keeper is given the rooms,
+/// spells, traps, doors and library steps its own `AVAILABILITY` rows open.
+///
+/// The rows' player id is the key: a rival's build menu and spell book must be
+/// its own, not the human Keeper's, and the realm's researchable rows must be
+/// queued for it. The check runs over every campaign level that stages one.
+#[test]
+fn rivals_get_their_own_availability_rows() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let mut rivals_checked = 0;
+    let mut research_orders = 0;
+    for level in 1..=20u32 {
+        let Ok(loaded) = load(&dir, level) else {
+            continue;
+        };
+        let Some(variables) = loaded.variables.as_ref() else {
+            continue;
+        };
+        let Ok(world) = loaded.to_world(level, 1, Difficulty::Normal) else {
+            continue;
+        };
+        for rival in &world.rivals {
+            rivals_checked += 1;
+            let rows = u16::from(rival.id);
+            let rooms = variables.available_rooms(rows);
+            assert_eq!(
+                rival.available_rooms.len(),
+                rooms.len(),
+                "level {level}: {}'s build menu is its own",
+                rival.name
+            );
+            for room in &rival.available_rooms {
+                assert!(
+                    rooms.contains(room),
+                    "level {level}: {} got a room its rows do not open",
+                    rival.name
+                );
+            }
+            // `KeeperSpells.kwd` ships 13 records; two of them (Possession
+            // and Create Imp) have no castable `Spell`, so the book is the
+            // mapped subset of the rows, exactly as the Keeper's is.
+            let spell_ids =
+                variables.available_records(freedkii_level::variables::KIND_SPELL, rows);
+            let spells: Vec<Spell> = Spell::ALL
+                .iter()
+                .copied()
+                .filter(|spell| spell_ids.contains(&(spell.kwd_index() as i32)))
+                .collect();
+            assert_eq!(
+                rival.available_spells, spells,
+                "level {level}: {}'s spell book is its own",
+                rival.name
+            );
+            let trap_ids =
+                variables.available_records(freedkii_level::variables::KIND_TRAP, rows);
+            let traps: Vec<freedkii_core::TrapKind> = freedkii_core::TrapKind::ALL
+                .iter()
+                .copied()
+                .filter(|kind| trap_ids.contains(&(kind.kwd_index() as i32)))
+                .collect();
+            assert_eq!(
+                rival.available_traps, traps,
+                "level {level}: {}'s workshop is its own",
+                rival.name
+            );
+            let door_ids =
+                variables.available_records(freedkii_level::variables::KIND_DOOR, rows);
+            let doors: Vec<DoorKind> = DoorKind::ALL
+                .iter()
+                .copied()
+                .filter(|kind| door_ids.contains(&(kind.kwd_index() as i32)))
+                .collect();
+            assert_eq!(
+                rival.available_doors, doors,
+                "level {level}: {}'s doors are its own",
+                rival.name
+            );
+            if !rival.research_order.is_empty() {
+                research_orders += 1;
+            }
+        }
+    }
+    assert!(rivals_checked > 0, "the campaign stages rival Keepers");
+    assert!(
+        research_orders > 0,
+        "some rival's own rows leave work for its library"
+    );
+}
+
 /// The campaign's seas, lava rivers and authored crossings are really there.
 /// Water and lava used to be folded into walkable dirt and solid rock; the
 /// terrain layer keeps them distinct, so the loader's own codes are the

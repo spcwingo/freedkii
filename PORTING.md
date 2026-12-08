@@ -973,8 +973,9 @@ of its own heart, then claims dirt in the same radius. The shipped free-imp
 rule is also applied per dungeon, so a rival below the authored minimum
 receives its own worker at the same interval as the human Keeper. This is the
 shipped imp work applied symmetrically, not the original build planner. Rivals
-do raise rooms: a rival takes the first room in its own need order that the
-realm offers and has not grown to nine tiles, then lays one tile per decision
+do raise rooms: a rival takes the first room in its own need order that its
+own availability rows open and that has not grown to nine tiles, then lays
+one tile per decision
 beside the room or near its heart, paying the shipped `Rooms.kwd` per-tile
 cost from its own treasury while keeping one payday's wages in hand. The room
 order and the nine-tile shape are the port's; only the Casino acts (its
@@ -991,10 +992,30 @@ keeps one payday back but may hang a door and still lay a trap in the same
 decision. A rival's spell thinking ticks at half speed on easy and double
 speed on hard; the easy plan only heals, calls its army home and conjures gold
 when broke, while the hard plan strikes the enemy in sight first, then heals
-and summons Horny before conjuring gold. Research is still not modelled, and
-the port does not recover the original's build-before-recruit policy, so the
-recruitment order is the shipped table order rather than a reconstructed AI
-plan.
+and summons Horny before conjuring gold. The port does not recover the
+original's build-before-recruit policy, so the recruitment order is the
+shipped table order rather than a reconstructed AI plan.
+
+Availability is per player, and the port applies it that way. Each
+`AVAILABILITY` row carries a player id; `VariablesFile::records_in_state`
+merges the player-0 base with that player's own rows in file order, so a
+rival's build menu, spell book, workshop doors and traps are the ones its own
+rows open, not the human Keeper's, and the same per-player filter selects the
+`RESEARCH_ORDER` steps its library may study. `World::set_rival_availability`
+stores those lists on the rival in table order, as the human Keeper's lists
+are kept, and the level loader calls it for every rival it stages. Save format
+49 writes them with the rival's library cursor; a save from before 49 carries
+none and its rivals keep the old shared-list behaviour.
+
+A rival's own library then studies that queue at the shipped rate: each
+research-capable creature's `Creatures.kwd` skill (`+0xF08`) over the level's
+cadence, scaled by the level's row-17 percentage, banked once a second. The
+one stand-in is scheduling — a rival's creatures take no jobs, so the pass
+seats its best such creatures on its Library tiles (one researcher per tile,
+as the human Keeper's library seats one) instead of walking them there. The
+steps, costs, rate and per-player queues are shipped data; finishing a step
+adds its room, spell or trap to that rival's lists, and a researched creature
+step is recorded without touching the map's authored `CREATURE_POOL` roster.
 
 A fallen heart kills its remaining army, and razing every rival heart wins the
 realm. Creature ownership is `owner == 0` for the human Keeper and the rival's
@@ -2640,8 +2661,10 @@ each creature's spell timer.
   wages, draw their own creature pools, work their home gold seams with their
   imps, raise and expand rooms with their own gold, grow Lair and Hatchery
   with the army they hold, and cast Keeper spells from their own mana at the
-  shipped costs. The shipped AI policy bytes are still not modelled, so spell
-  choice, spell pacing and the army-sized room targets are the port's own.
+  shipped costs, keep their own per-player availability rows, and research
+  their own `RESEARCH_ORDER` steps in their own libraries. The shipped AI
+  policy bytes are still not modelled, so spell choice, spell pacing and the
+  army-sized room targets are the port's own.
   Full job priorities, the complete 20-realm map set and real combat pacing
   are still open.
 - **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game
