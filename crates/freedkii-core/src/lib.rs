@@ -17705,6 +17705,12 @@ mod tests {
                 (RoomKind::GuardRoom, 2),
                 (RoomKind::Workshop, 1),
                 (RoomKind::Prison, 1),
+                // Vampire and Dark Angel are the only kinds with a room
+                // requirement, and the harness used to summon both into a
+                // dungeon that never built their Graveyard or Temple, so those
+                // two summons failed on every pass of every level.
+                (RoomKind::Temple, 1),
+                (RoomKind::Graveyard, 2),
             ];
 
             for _ in 0..12_000 {
@@ -17720,6 +17726,15 @@ mod tests {
                 }
                 // One of each affordable kind per pass, so the mana buys a
                 // mixed army instead of being spent on the first kind alone.
+                // Imps dig and never fight, so a player keeps a handful of
+                // them and buys soldiers with the rest; without this cap the
+                // spare mana went into imps - level 13 ended with 124 of them
+                // and no fighting creature at all.
+                let imps = world
+                    .creatures
+                    .iter()
+                    .filter(|creature| creature.kind == CreatureKind::Imp)
+                    .count();
                 for kind in [
                     CreatureKind::BlackKnight,
                     CreatureKind::DarkAngel,
@@ -17730,9 +17745,11 @@ mod tests {
                     CreatureKind::Warlock,
                     CreatureKind::Goblin,
                     CreatureKind::Skeleton,
-                    CreatureKind::Imp,
                 ] {
                     let _ = world.summon(kind);
+                }
+                if imps < 12 {
+                    let _ = world.summon(CreatureKind::Imp);
                 }
                 // Aimed Keeper spells need the hero's tile; a plain `cast`
                 // finds no target and the harness was spending nothing.

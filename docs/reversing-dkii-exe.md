@@ -2751,7 +2751,17 @@ creature:
   (`0x48e64c`), so the wait is measured from when the action was issued, not
   from the previous shot;
 - the definition's `+0x44` shot type must be nonzero, else the handler logs
-  `0x6902ec` and returns 0.
+  `"Creature Spell %d has no Shot Type associated"` (`0x6902ec`) and returns
+  0, so no shot spawns and the action ends. The read is `0x49062d`, after
+  `[+0xe8]` has mapped the slot's spell id to its record. `+0x44` is a byte of
+  the 70-byte (`0x46`) runtime spell record - array at `settings+0x1614`, count
+  at `+0x161c`, spell id at `+0x43` - and the record loader `FUN_004ec440`
+  fills it from byte `+0x137` of its source row, guarded by the row's `+0x30`
+  presence word (`0x4ec612`..`0x4ec61f`). A spell that casts through action 16
+  cannot do anything without one, and the beneficial rows have no other path
+  (see the flag table above), so a shipped heal carries a shot type just as a
+  Fireball does - which is why the port models a heal as a shot whose impact
+  delivers the heal.
 
 The dispatcher reads the handler's return in the opposite way one might guess: a
 **nonzero** result keeps the action alive (`0x48e962` jumps to the epilogue),
@@ -2809,8 +2819,50 @@ Invisible`) carry `0x80`; every other row, including `Warlock Heal Creature`
 (`0x104`), is a plain action-16 cast, so a heal is a shot like a Fireball and
 its effect arrives with the shot's impact. With no target the routine jumps to
 `0x508e2d`, which builds a direction vector from the caster and spawns no
-action 16. What the picker itself weighs - range, line of sight, friend or foe -
-is still untraced.
+action 16. What the picker itself weighs is recovered in the next section.
+
+## Recovered: what the spell target picker weighs
+
+`[edx+0x334]` is slot `0x334` of the spell system's class vtable at `0x65f31c`
+(229 slots; the neighbours `+0x330` and `+0x338` are `0x508f80` and
+`0x5098a0`), so the picker is `FUN_00509080`. It takes four arguments -
+`(creature, casterPos, facingPos, beneficial)` - and returns a 16-bit thing id,
+or 0 when nothing qualifies.
+
+It measures neither distance nor health nor threat. It builds one facing from
+`facingPos` with the sin/cos tables (`DAT_006b61e8`, `DAT_006b59e8`), then
+scores every candidate by how far **in front** of that facing it lies:
+
+- `score = 0x1000 - dot(toTarget, facing)` in 12-bit units, so 0 is dead ahead
+  and lower is better;
+- the scan starts from `DAT_006dd9f6 * 0x800 / 0x168`, the cone half-angle
+  setting in degrees converted to a 12-bit circle, so anything outside
+  `+-angle` never enters;
+- the best score wins, so the picker returns the most nearly straight-ahead
+  eligible thing, not the nearest and not the strongest.
+
+Eligibility, as the scan applies it:
+
+- it walks the map's per-thing list at `+0x7a`, then the three lists at `+0x6`,
+  `+0xc` and `+0xe`, and a `+0xa`-rooted list restricted to things whose byte
+  at `+0x12b` is `'^'`;
+- two squared-distance gates bound the search: `0x5b000` on the wide lists
+  (about 6.7 tiles at `0x1000` per tile) and the tighter `0x31000` (about 5);
+- a tile-bit test on the map cell under the thing, `thing+0x108 == 0`, and
+  `thing+0x10b & 0x30 == 0` drop things that cannot be targeted at all;
+- `FUN_004b58c0(id)` decides friend or foe, and its answer is **inverted when
+  `beneficial` is set** - that argument is bit 2 of the spell record's `+0x27`,
+  the `0x04` of the shipped flag words - so a hostile spell skips its own side
+  and a beneficial one skips the enemy;
+- `FUN_0050a480(param_3, param_2, &pos)` is the reach/path test and
+  `FUN_00449e70(from, &pos, 0, 1)` the height-and-line test.
+
+So the engine's target choice is "the most straight-ahead eligible thing inside
+a cone of the configured half-angle, within five to seven tiles, on the right
+side of the friend/foe test". A beneficial cast therefore mends whichever ally
+lies most nearly straight ahead, not the most wounded one; the port's
+most-wounded healer policy stays a deliberate stand-in rather than a
+reconstruction (`PORTING.md`).
 
 ## Recovered: what fills the three creature-spell rows
 

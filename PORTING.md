@@ -2146,10 +2146,17 @@ target is now traced to the caster's own spell routine (`0x508e07`, in
 `docs/reversing-dkii-exe.md`), which starts action 16 with the thing id the
 spell system's picker returned (`[edx+0x334]`) and the slot index, or with the
 caster's own id when the spell record's flag bit `0x80` marks it self-targeted.
-What the picker weighs is still untraced, so target choice stays port policy: a
-healer mends the most wounded creature of its own Keeper within its cast reach
-(itself when nobody is hurt), and a damage or freeze spell is aimed at the
-strongest hero in reach, by maximum hit points, instead of at the nearest one.
+That picker is now traced (`docs/reversing-dkii-exe.md`): it scores every
+candidate by how nearly straight ahead of the caster's facing it lies - inside a
+configured cone half-angle and a five-to-seven-tile squared-distance gate -
+with friend or foe decided by `0x4b58c0` and **inverted** for beneficial casts,
+so it takes the most-in-front eligible thing rather than the nearest or the
+strongest. Target choice therefore stays port policy: a healer mends the most
+wounded creature of its own Keeper within its cast reach (itself when nobody is
+hurt), and a damage or freeze spell is aimed at the strongest hero in reach, by
+maximum hit points, instead of at the nearest one. Neither policy reads a facing
+or a cone, so a pass that renews the army's orders can name a different thing
+than the engine would.
 
 A cast is not instant. `0x490550` spawns nothing before
 `now > creature+0x3a4 + row[+2]`, where the action starter `0x48e430` stamped
@@ -2173,6 +2180,16 @@ Warlock's 34-tick slot needs its orders renewed sooner than once per 20 ticks,
 so `every_campaign_level_is_winnable` now plays in 10-tick passes; with the
 older blind pass the last defenders were re-targeted after their shot had
 already left and level 14 fell.
+
+Two holes in the harness left the late levels winning on their last fighter.
+The summons of Vampire and Dark Angel - the only kinds with a room requirement -
+always failed, because the harness never built their Graveyard or Temple, and
+the mana left over each pass went into imps, which dig and never fight: level 13
+finished with 124 imps and no fighting creature at all. The harness now builds
+one Temple and two Graveyards and stops summoning imps past twelve. Every level
+then wins with 30 to 62 fighting creatures left and an untouched heart (level 13:
+55 fighters, level 14: 60, was 0 and 1), so the gate no longer turns on a single
+survivor.
 
 The executable levels creatures only through work and training (`0x4501b0`
 has no combat caller), so the port's `COMBAT_XP` award of one level for a
