@@ -2315,9 +2315,9 @@ The markers that separate row groups are:
   `0x10000` on 1, 9 and 30, `0x20000` on 9, `0x40000` on 1, 2, 6 and 30,
   `0x80000` on 5, `0x100000` on 4, `0x800000` on 2, 6 and 33, and `0x1000000`
   on 1, 4, 5, 6, 7 and 30;
-- `0x10000000` on every row but the portal and hero-gate family (12, 29,
-  33-37), and `0x20000000` on the sixteen proper rooms and gates (10-14,
-  17-19, 21-26, 28, 29).
+- `0x10000000` on 27 rows - all but Rock (2), Portal (12), Fog Of War (27),
+  Edge of Map (30) and the hero gates (28, 29, 33-37) - and `0x20000000` on the
+  sixteen proper rooms and gates (10-14, 17-19, 21-26, 28, 29).
 
 A strict count of the byte's test sites - a mask on the same `test` line, or a
 `test al` immediately after the load - gives: bit 0 (`0x1`) 54 sites, bit 1
