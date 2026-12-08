@@ -2167,9 +2167,20 @@ zero and refuses every target. `World::spell_cone` carries the merged value,
 reload cannot drift from the level.
 
 The port also stores the facing, as the original does. `Creature::facing` turns
-to each step the creature takes and to the hero it engages, and a cast aims
-along that vector, so the picker reads a direction rather than a freshly
-looked-up hero. Distance uses the engine's own gates:
+to each step the creature takes and to the hero it engages, a cast aims along
+that vector, and the save carries it, so a reloaded creature aims the same way.
+The picker reads a direction rather than a freshly looked-up hero.
+
+Two more of the engine's eligibility tests are modelled. `0x50a480` is a
+bearing gate before the scoring: the direction to a candidate is folded into
+the facing and must lie within `facing - 0x155 .. facing + 0x155` of the
+2048-unit circle, about sixty degrees either side, which the port compares as
+`|cross|^2 < 3 * dot^2` with `dot > 0`. `0x449e70(from, to, 0, 1)` walks the
+cells between caster and target and asks `0x449d20` about each. That per-cell
+query tests a map-cell flag byte (bit `0x8`) and walks a thing chain
+(`+0xc` link, `+0x12 == 4`, `[thing+0x8b] & 0x40`); none of those is pinned to a
+shipped flag, so the port maps "blocked" to undug rock and closed doors and
+says so at `line_is_clear`. Distance uses the engine's own gates:
 `squared_distance < 0x5b000 / 4096` (91 tile-squared, just under 9.55 tiles) for
 the hostile scan and `< 0x31000 / 4096` (49, exactly 7 tiles) for the
 beneficial one, with the engine's `jae` refusal spelled as `<`. The old

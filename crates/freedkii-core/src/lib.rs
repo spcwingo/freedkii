@@ -1974,6 +1974,58 @@ fn squared_distance(from: (i32, i32), to: (i32, i32)) -> i32 {
     dx * dx + dy * dy
 }
 
+/// `0x50a480`, the bearing gate the picker runs before scoring a candidate.
+///
+/// It takes the direction from the caster to the candidate (`0x6500d4`), folds
+/// it into the caster's facing by a half turn, and accepts only
+/// `facing - 0x155 .. facing + 0x155` of the 2048-unit circle - about sixty
+/// degrees either side (`0x50a4bd`..`0x50a4ef`). The port compares the same
+/// window with whole numbers: `|cross|^2 < 3 * dot^2` with `dot > 0` is exactly
+/// `-60 < angle < 60` degrees.
+fn ahead_of_facing(from: (i32, i32), facing: (i32, i32), at: (i32, i32)) -> bool {
+    let dir = (at.0 - from.0, at.1 - from.1);
+    let dot = facing.0 * dir.0 + facing.1 * dir.1;
+    let cross = facing.0 * dir.1 - facing.1 * dir.0;
+    dot > 0 && cross * cross < 3 * dot * dot
+}
+
+/// `0x449e70(from, to, 0, 1)`: the engine walks the cells between the two
+/// 16.16 points and asks `0x449d20` about each.
+///
+/// That query tests a map-cell flag byte (bit `0x8`) and walks a thing chain
+/// (`+0xc` link, `+0x12 == 4`, `[thing+0x8b] & 0x40`); none of those is pinned
+/// to a shipped flag yet, so the port uses the reading it can defend: the line
+/// may not pass undug rock or a closed door. The caster's and the target's own
+/// cells are not tested, since both stand on them.
+fn line_is_clear(grid: &Grid, from: (i32, i32), to: (i32, i32)) -> bool {
+    let (mut x, mut y) = from;
+    let dx = (to.0 - from.0).abs();
+    let dy = (to.1 - from.1).abs();
+    let step_x = if from.0 < to.0 { 1 } else { -1 };
+    let step_y = if from.1 < to.1 { 1 } else { -1 };
+    let mut error = dx - dy;
+    while (x, y) != to {
+        let walk = 2 * error;
+        if walk > -dy {
+            error -= dy;
+            x += step_x;
+        }
+        if walk < dx {
+            error += dx;
+            y += step_y;
+        }
+        if (x, y) == to {
+            break;
+        }
+        match grid.get(x, y) {
+            Some(Tile::Rock) | Some(Tile::Door) => return false,
+            None => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 /// The engine's alignment score for one point: `0x1000` minus the cosine
 /// between the facing and the direction to the point, in 12.12 units.
 ///
@@ -2022,6 +2074,9 @@ where
     let seed = cone * 0x800 / 0x168;
     let mut best: Option<(i32, u32)> = None;
     for (id, at) in candidates {
+        if !ahead_of_facing(from, facing, at) {
+            continue;
+        }
         let score = facing_score(from, facing, at);
         if score >= seed {
             continue;
@@ -8468,6 +8523,7 @@ impl World {
                                         .filter(|ally| {
                                             squared_distance(creature.at, ally.2)
                                                 < SPELL_TARGET_NEAR_SQUARED
+                                                && line_is_clear(&grid, creature.at, ally.2)
                                         })
                                         .map(|ally| (ally.0, ally.2)),
                                 )
@@ -8483,6 +8539,7 @@ impl World {
                                             hero.hp > 0
                                                 && squared_distance(creature.at, hero.at)
                                                     < SPELL_TARGET_RANGE_SQUARED
+                                                && line_is_clear(&grid, creature.at, hero.at)
                                         })
                                         .map(|hero| (hero.id, hero.at)),
                                 )
@@ -10512,7 +10569,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 50\n");
+        out.push_str("freedkii-save 51\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -10767,7 +10824,7 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -10790,7 +10847,9 @@ impl World {
                 creature.frozen,
                 creature.owner,
                 creature.trigger,
-                creature.spell_cooldown
+                creature.spell_cooldown,
+                creature.facing.0,
+                creature.facing.1
             ));
         }
         out.push_str("group");
@@ -11021,6 +11080,7 @@ impl World {
                 | "freedkii-save 48"
                 | "freedkii-save 49"
                 | "freedkii-save 50"
+                | "freedkii-save 51"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -11677,6 +11737,14 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    // Appended in v51; older saves face the creature east, its
+                    // spawn heading, and it turns on its first step.
+                    let fx = parts.next().and_then(|value| value.parse().ok());
+                    let fy = parts.next().and_then(|value| value.parse().ok());
+                    let facing = match (fx, fy) {
+                        (Some(x), Some(y)) if (x, y) != (0, 0) => (x, y),
+                        _ => (1, 0),
+                    };
                     creatures.push(Creature {
                         id,
                         kind,
@@ -11699,9 +11767,7 @@ impl World {
                         sacrificing,
                         frozen,
                         spell_cooldown,
-                        // A facing is not in the save: the creature turns on
-                        // its first step or fight after loading.
-                        facing: (1, 0),
+                        facing,
                         // A cast in flight is not in the save: the timer is,
                         // so the caster simply picks again when it runs out.
                         casting: None,
@@ -13569,7 +13635,7 @@ mod tests {
                 legacy.push('\n');
             }
         }
-        let legacy = legacy.replacen("freedkii-save 50", "freedkii-save 28", 1);
+        let legacy = legacy.replacen("freedkii-save 51", "freedkii-save 28", 1);
         let loaded = World::load_text(&legacy).unwrap();
         assert_eq!(loaded.curves.health_percent(2), 125);
         assert_eq!(loaded.curves.research_percent(10), 100, "old saves default");
@@ -14694,7 +14760,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 50", "freedkii-save 17", 1);
+            .replacen("freedkii-save 51", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -16867,6 +16933,62 @@ mod tests {
             pick_along_facing(SPELL_TARGET_CONE, (5, 5), (1, 0), [(2, (5, 13))]),
             None,
             "nothing in the cone means no action at all"
+        );
+    }
+
+    #[test]
+    fn a_wider_cone_heals_an_ally_the_shipped_cone_skips() {
+        // The caster faces the hero it engages (due east), and the hurt ally
+        // sits at (5, 4) from it: inside the engine's 60-degree bearing gate and
+        // the 7-tile gate (41 tile-squared), but outside the shipped 45-degree
+        // cone's seed of 256, since the picker scores its 12.12 direction about
+        // 683. A narrower offset cannot be used: `unit_12` truncates the length
+        // to an integer, so short diagonals read as if they were more nearly
+        // straight ahead than they are.
+        let build = |cone: i32| {
+            let mut world = world_with_specials(&[]);
+            world.creatures.clear();
+            let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
+            let ally = world.spawn_creature(CreatureKind::Goblin, (10, 9));
+            let caster = world
+                .creatures
+                .iter()
+                .position(|creature| creature.id == warlock)
+                .unwrap();
+            world.creatures[caster].xp = XP_PER_LEVEL;
+            world.creatures[caster].spell_cooldown = 0;
+            let ally_index = world
+                .creatures
+                .iter()
+                .position(|creature| creature.id == ally)
+                .unwrap();
+            world.creatures[ally_index].hp = 1;
+            world.heroes.push(test_hero(601, (9, 5), 100));
+            world.configure_spell_cone(cone);
+            world.step();
+            (world, caster, ally)
+        };
+
+        let (narrow, caster, _) = build(SPELL_TARGET_CONE);
+        assert!(
+            narrow.creatures[caster].casting.is_none(),
+            "the shipped cone does not reach an ally off the facing"
+        );
+        assert_eq!(
+            narrow.creatures[caster].spell_cooldown, 0,
+            "no cast, no cooldown"
+        );
+
+        let (wide, caster, ally) = build(180);
+        assert!(
+            matches!(
+                wide.creatures[caster].casting,
+                Some(Cast {
+                    target: CastTarget::Creature(id),
+                    ..
+                }) if id == ally
+            ),
+            "a 180-degree cone heals the ally"
         );
     }
 

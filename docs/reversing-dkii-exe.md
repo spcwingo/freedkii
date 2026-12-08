@@ -2868,8 +2868,17 @@ Eligibility, as the scan applies it:
   `beneficial` is set** - that argument is bit 2 of the spell record's `+0x27`,
   the `0x04` of the shipped flag words - so a hostile spell skips its own side
   and a beneficial one skips the enemy;
-- `FUN_0050a480(param_3, param_2, &pos)` is the reach/path test and
-  `FUN_00449e70(from, &pos, 0, 1)` the height-and-line test.
+- `FUN_0050a480(param_3, param_2, &pos)` is a bearing gate, not a path test:
+  it takes the direction from `param_2` to the candidate (`0x6500d4`), folds it
+  into the facing by a half turn and accepts only `facing - 0x155 .. facing +
+  0x155` of the 2048-unit circle, about sixty degrees either side
+  (`0x50a4bd`..`0x50a4ef`).
+- `FUN_00449e70(from, &pos, 0, 1)` walks the cells between the two 16.16 points
+  with a DDA and asks `FUN_00449d20` about each. That query tests a map-cell
+  flag byte (bit `0x8`) and walks a thing chain (`+0xc` link, `+0x12 == 4`,
+  `[thing+0x8b] & 0x40`); the flags are not yet tied to a shipped value, so the
+  port's `line_is_clear` treats undug rock and closed doors as blocking and
+  says so in `PORTING.md`.
 
 So the engine's target choice is "the most straight-ahead eligible thing inside
 the 45 setting's cone, within seven to nine and a half tiles, on the right side
@@ -2885,7 +2894,7 @@ aims with the direction the caster is actually looking rather than one the
 caller invented; the shot itself spawns from the row's separate muzzle offsets
 at `+6/+0xA/+0xE`, read by the handler `0x490550`. `FreeDKII` stores that
 direction on the creature (`Creature::facing`), turning it on each step and on
-the hero it engages, and aims along it.
+the hero it engages, aims along it, and saves it with the creature.
 
 The cone cell is per level. `DAT_006dd9f6` is `GlobalVariables.kwd` record 187
 overlaid with the level's own `Variables.kld`, and the shipped `Sec` and
