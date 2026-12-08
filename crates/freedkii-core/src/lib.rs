@@ -482,6 +482,22 @@ pub fn terrain_breaks_with_special(code: u8) -> bool {
     code == 9
 }
 
+/// The tile a dug-out `Terrain.kwd` row collapses to.
+///
+/// The byte at `+0x1DA` is the 1-based terrain code the row leaves behind:
+/// Rock (2), Gold (6) and the claimed path (8) name Dirt Path (3), and
+/// Reinforced Wall (9) names Rock (2), which is why a dug reinforced wall has
+/// to be broken a second time. Gems (7) names Gems, which would leave the seam
+/// standing; the port removes a mined seam, so that row answers `None` and the
+/// digging path takes the tile away as Dirt.
+pub fn terrain_collapse(code: u8) -> Option<Tile> {
+    match code {
+        2 | 6 | 8 => Some(Tile::Dirt),
+        9 => Some(Tile::Rock),
+        _ => None,
+    }
+}
+
 /// A tile of the dungeon.
 ///
 /// Rooms are tiles: a room is simply an area of tiles of that room's kind, so
@@ -1166,13 +1182,21 @@ pub fn burrow_step(
         match grid.get(next.0, next.1) {
             None | Some(Tile::Heart) | Some(Tile::HeroGate) => continue,
             Some(Tile::Rock) => {
-                // The neighbours are what border the rival's ground, so read
-                // the breach before the wall itself turns to dirt.
-                let breached = borders_other_player(grid, next, side);
                 if !grid.weaken_wall(next.0, next.1, damage.max(1)).unwrap_or(true) {
                     return (from, false);
                 }
-                grid.set(next.0, next.1, Tile::Dirt);
+                let open = terrain_collapse(grid.terrain_code(next.0, next.1))
+                    .unwrap_or(Tile::Dirt);
+                grid.set(next.0, next.1, open);
+                if open == Tile::Rock {
+                    // A reinforced wall shed its facing and left rock: the imp
+                    // stays beside it and works the next layer.
+                    grid.set_terrain_code(next.0, next.1, 2);
+                    return (from, false);
+                }
+                // The neighbours are what border the rival's ground, so read
+                // the breach before the wall itself turns to dirt.
+                let breached = borders_other_player(grid, next, side);
                 return (next, breached);
             }
             Some(_) => return (next, false),
@@ -7422,11 +7446,21 @@ impl World {
                             if !collapsed {
                                 continue;
                             }
-                            // Check before opening the tile: the wall is what
-                            // borders the rival's ground.
-                            let breach = borders_other_player(&grid, target, keeper);
-                            grid.set(target.0, target.1, Tile::Dirt);
-                            self.dig_orders.remove(0);
+                            // The row's own collapse byte decides what is left
+                            // behind: a reinforced wall leaves Rock, so the
+                            // order stays queued for the next layer. Only a
+                            // tile that opens into ground can be a breach, and
+                            // the check has to run before the wall turns.
+                            let open = terrain_collapse(grid.terrain_code(target.0, target.1))
+                                .unwrap_or(Tile::Dirt);
+                            let breach = open != Tile::Rock
+                                && borders_other_player(&grid, target, keeper);
+                            grid.set(target.0, target.1, open);
+                            if open == Tile::Rock {
+                                grid.set_terrain_code(target.0, target.1, 2);
+                            } else {
+                                self.dig_orders.remove(0);
+                            }
                             if breach {
                                 self.script_state.walls_breached =
                                     self.script_state.walls_breached.saturating_add(1);
@@ -15424,6 +15458,42 @@ mod tests {
             .unwrap();
         assert_eq!(caster.hp, max);
         assert_eq!(caster.spell_cooldown, CREATURE_SPELL_COOLDOWN);
+    }
+
+    #[test]
+    fn a_dug_reinforced_wall_collapses_into_rock_first() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.imp_minimum = 0;
+        world.free_imp_interval = u64::MAX;
+        world.grid.set(5, 5, Tile::Rock);
+        world.grid.set_terrain_code(5, 5, 9);
+        assert_eq!(world.grid.wall(5, 5), Some(900));
+        let id = world.next_id;
+        world.next_id += 1;
+        let mut imp = Creature::new(id, CreatureKind::Imp, (5, 5));
+        imp.curves = world.curves;
+        world.creatures.push(imp);
+        world.dig_orders.push((5, 5));
+
+        // 900 health at three a tick, then the facing comes off.
+        for _ in 0..300 {
+            world.step();
+        }
+        assert_eq!(world.grid.get(5, 5), Some(Tile::Rock));
+        assert_eq!(world.grid.terrain_code(5, 5), 2, "the row's collapse is Rock");
+        assert_eq!(world.grid.wall(5, 5), Some(660));
+        assert_eq!(
+            world.dig_orders.first().copied(),
+            Some((5, 5)),
+            "the order is not finished while rock remains"
+        );
+
+        for _ in 0..240 {
+            world.step();
+        }
+        assert_ne!(world.grid.get(5, 5), Some(Tile::Rock));
+        assert!(world.dig_orders.is_empty());
     }
 
     #[test]

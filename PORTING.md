@@ -2032,10 +2032,15 @@ into the terrain definition's `+0x2B7` (`0x56504f`), and the map seeds each tile
 from its authored code: Rock, Gold, Dirt and the claimed path 660, Gems 100,
 Reinforced Wall 900, room floors 10,000, both bridges and both mana vaults
 2,000, hero lairs 660, hero stone bridges 208, the three 2x2/3x1/first hero
-gates 100, the front-end gate 144, and the sealed scenery and claim scan 1. `FUN_0044bab0` subtracts damage
-from the word, clamps it at zero and collapses the tile through the terrain
-row's collapse byte at `+0x1DA`; for the three diggable kinds that is Dirt
-(3), except Reinforced Wall, which becomes Rock (2).
+gates 100, the front-end gate 144, and the sealed scenery and claim scan 1.
+`FUN_0044bab0` subtracts damage from the word, clamps it at zero and collapses
+the tile through the terrain row's collapse byte at `+0x1DA`, a 1-based
+terrain code: Rock (2), Gold (6) and the claimed path (8) name Dirt Path (3),
+Reinforced Wall (9) names Rock (2), and Gems (7) names Gems. Both digging
+paths use that table, so a dug reinforced wall leaves rock behind and its
+order stays queued for a second layer, while a mined gem seam is removed as
+Dirt — the row's self-collapse would otherwise leave the seam standing, so
+removing it is port policy.
 
 An ordered imp dig now uses that health: each work tick subtracts the imp's
 shipped per-hit damage (3) and the wall opens only when the word reaches zero,
