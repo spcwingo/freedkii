@@ -2041,10 +2041,18 @@ An ordered imp dig now uses that health: each work tick subtracts the imp's
 shipped per-hit damage (3) and the wall opens only when the word reaches zero,
 which takes 220 ticks for Rock and 300 for Reinforced Wall. This work rate is
 FreeDKII's policy — the executable's own per-hit amount is not recovered — and
-the gold, gem and breach awards still happen only on the collapse. An imp
-travelling to a distant order still fast-tunnels through intervening rock in
-one step (`burrow_step`), a pathing shortcut this port has always had and does
-not count as a breach.
+the gold, gem and breach awards still happen only on the collapse.
+
+An imp travelling to a distant order digs the same way (`burrow_step`). Rock
+in its path is worn down at the same per-tick rate and only opens when its
+word reaches zero, so a wall is never crossed in a single step; walking onto
+a gold or gem seam leaves it for a dig order rather than mining it in
+passing. A tile opened this way that borders another player's ground raises
+the "Player Enemy Breached" count exactly like an ordered dig. The pace is
+therefore the same minutes of work the original spends: on the retail level 1
+layout, a gold seam nine tiles from the heart opens around tick 880 and a rock
+tile in the far corner around tick 1540, both counted at the twelve ticks the
+engine runs per game second.
 
 Creature magic uses the rows of `CreatureSpells.kwd` whose shipped names begin
 with a creature's name: Warlock Fireball, Firebomb and Heal Creature; Dark Elf

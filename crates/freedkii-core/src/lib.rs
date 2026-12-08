@@ -1135,9 +1135,24 @@ fn borders_other_player(grid: &Grid, at: (i32, i32), side: u8) -> bool {
 
 /// One step toward `to`, digging rock out of the way. Imps never touch the
 /// heart or the hero gate.
-pub fn burrow_step(grid: &mut Grid, from: (i32, i32), to: (i32, i32)) -> (i32, i32) {
+///
+/// A rock tile in the way is worked exactly like an ordered dig: the step
+/// subtracts `damage` from the wall's shipped `Terrain.kwd` health and the
+/// tile only opens once that word reaches zero, so a travelling imp does not
+/// phase through rock in a single step. Rock, gold and gem tiles are the
+/// diggable kinds; walking onto gold or gems leaves the seam for a dig order.
+///
+/// Returns the new position and whether opening the tile broke into another
+/// player's ground, which the caller counts as a wall breach.
+pub fn burrow_step(
+    grid: &mut Grid,
+    from: (i32, i32),
+    to: (i32, i32),
+    side: u8,
+    damage: u16,
+) -> ((i32, i32), bool) {
     if from == to {
-        return from;
+        return (from, false);
     }
     let dx = (to.0 - from.0).signum();
     let dy = (to.1 - from.1).signum();
@@ -1151,13 +1166,19 @@ pub fn burrow_step(grid: &mut Grid, from: (i32, i32), to: (i32, i32)) -> (i32, i
         match grid.get(next.0, next.1) {
             None | Some(Tile::Heart) | Some(Tile::HeroGate) => continue,
             Some(Tile::Rock) => {
+                // The neighbours are what border the rival's ground, so read
+                // the breach before the wall itself turns to dirt.
+                let breached = borders_other_player(grid, next, side);
+                if !grid.weaken_wall(next.0, next.1, damage.max(1)).unwrap_or(true) {
+                    return (from, false);
+                }
                 grid.set(next.0, next.1, Tile::Dirt);
-                return next;
+                return (next, breached);
             }
-            Some(_) => return next,
+            Some(_) => return (next, false),
         }
     }
-    from
+    (from, false)
 }
 
 /// The creature types available to the Keeper. Names are the shipped DK2
@@ -7452,7 +7473,14 @@ impl World {
                         }
                     }
                     } else {
-                        creature.at = burrow_step(&mut grid, creature.at, target);
+                        let damage = creature.damage().max(1) as u16;
+                        let (at, breached) =
+                            burrow_step(&mut grid, creature.at, target, side, damage);
+                        creature.at = at;
+                        if breached {
+                            self.script_state.walls_breached =
+                                self.script_state.walls_breached.saturating_add(1);
+                        }
                     }
                     continue;
                 }
@@ -7530,7 +7558,14 @@ impl World {
                         }
                         creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                     } else if creature.move_cooldown == 0 {
-                        creature.at = burrow_step(&mut grid, creature.at, target);
+                        let damage = creature.damage().max(1) as u16;
+                        let (at, breached) =
+                            burrow_step(&mut grid, creature.at, target, side, damage);
+                        creature.at = at;
+                        if breached {
+                            self.script_state.walls_breached =
+                                self.script_state.walls_breached.saturating_add(1);
+                        }
                         creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                     }
                 }
@@ -7559,7 +7594,13 @@ impl World {
             };
             if let Some(target) = haul {
                 if creature.move_cooldown == 0 {
-                    creature.at = burrow_step(&mut grid, creature.at, target);
+                    let damage = creature.damage().max(1) as u16;
+                    let (at, breached) = burrow_step(&mut grid, creature.at, target, side, damage);
+                    creature.at = at;
+                    if breached {
+                        self.script_state.walls_breached =
+                            self.script_state.walls_breached.saturating_add(1);
+                    }
                     creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                 }
                 continue;
@@ -7592,7 +7633,13 @@ impl World {
             }
             if let Some(dirt) = grid.find_nearest(creature.at, Tile::Dirt) {
                 if creature.move_cooldown == 0 {
-                    creature.at = burrow_step(&mut grid, creature.at, dirt);
+                    let damage = creature.damage().max(1) as u16;
+                    let (at, breached) = burrow_step(&mut grid, creature.at, dirt, side, damage);
+                    creature.at = at;
+                    if breached {
+                        self.script_state.walls_breached =
+                            self.script_state.walls_breached.saturating_add(1);
+                    }
                     creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                 }
             }
@@ -12076,7 +12123,10 @@ mod tests {
         } else {
             world.dig(seam.0, seam.1).unwrap();
         }
-        for _ in 0..400 {
+        // The nearest seam is nine tiles from the heart and opens around tick
+        // 880 once the imps have worked the rock in the way; the port pays the
+        // mined gold on the collapse only.
+        for _ in 0..1_200 {
             world.step();
         }
         assert!(
@@ -12093,7 +12143,10 @@ mod tests {
         let rock = (18, 2);
         assert_eq!(world.grid.get(rock.0, rock.1), Some(Tile::Rock));
         world.dig(rock.0, rock.1).unwrap();
-        for _ in 0..600 {
+        // The imps now carve the tunnel at the shipped work rate, one worn
+        // wall at a time, so this corner takes about 1540 ticks rather than
+        // 600; the test only checks that the order is eventually carried out.
+        for _ in 0..2_400 {
             world.step();
         }
         assert_ne!(world.grid.get(rock.0, rock.1), Some(Tile::Rock));
@@ -15374,6 +15427,41 @@ mod tests {
     }
 
     #[test]
+    fn a_travelling_imp_wears_a_wall_down_and_counts_the_breach() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.imp_minimum = 0;
+        world.free_imp_interval = u64::MAX;
+        // The rival owns the dirt behind the wall the imp has to cross, so
+        // opening it is a breach.
+        world.grid.set(6, 5, Tile::Dirt);
+        world.grid.set_owner(6, 5, 5);
+        world.grid.set(5, 5, Tile::Rock);
+        let id = world.next_id;
+        world.next_id += 1;
+        let mut imp = Creature::new(id, CreatureKind::Imp, (4, 5));
+        imp.curves = world.curves;
+        world.creatures.push(imp);
+
+        world.step();
+        assert_eq!(
+            world.grid.get(5, 5),
+            Some(Tile::Rock),
+            "one swing does not open a rock wall"
+        );
+        assert_eq!(world.grid.wall(5, 5), Some(660 - 3));
+        assert_eq!(world.script_state.walls_breached, 0);
+
+        // A travelling imp swings once per movement turn (eight ticks), so
+        // 660 health at three a blow needs 220 turns: about 1760 ticks.
+        for _ in 0..1_900 {
+            world.step();
+        }
+        assert_ne!(world.grid.get(5, 5), Some(Tile::Rock));
+        assert_eq!(world.script_state.walls_breached, 1);
+    }
+
+    #[test]
     fn a_dig_through_a_wall_beside_a_rival_counts_as_a_breach() {
         // A flat map with no script or portal, so no free worker arrives to
         // fast-tunnel the tile through `burrow_step` while it is under test.
@@ -16346,3 +16434,4 @@ mod tests {
         );
     }
 }
+
