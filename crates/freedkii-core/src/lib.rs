@@ -21,7 +21,7 @@
 pub mod hiscores;
 pub mod script;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 /// Map width in tiles.
 pub const MAP_WIDTH: i32 = 40;
@@ -1028,6 +1028,39 @@ impl Grid {
                         Some((_, known)) if known <= distance => {}
                         _ => best = Some(((x, y), distance)),
                     }
+                }
+            }
+        }
+        best.map(|(position, _)| position)
+    }
+
+    /// The nearest `wanted` tile that `owner` may use.
+    ///
+    /// A Keeper's rooms are its own, so a rival's researcher must walk to a
+    /// seat in its own library rather than the human's. Tiles nobody has
+    /// claimed count for `unclaimed_for`, the Keeper whose build orders raised
+    /// them.
+    pub fn find_nearest_usable(
+        &self,
+        from: (i32, i32),
+        wanted: Tile,
+        owner: u8,
+        unclaimed_for: u8,
+    ) -> Option<(i32, i32)> {
+        let mut best: Option<((i32, i32), i32)> = None;
+        for y in 0..self.height {
+            for x in 0..self.width {
+                if self.get(x, y) != Some(wanted) {
+                    continue;
+                }
+                let tile_owner = self.owner(x, y);
+                if tile_owner != owner && !(tile_owner == 0 && owner == unclaimed_for) {
+                    continue;
+                }
+                let distance = (x - from.0).abs() + (y - from.1).abs();
+                match best {
+                    Some((_, known)) if known <= distance => {}
+                    _ => best = Some(((x, y), distance)),
                 }
             }
         }
@@ -6863,7 +6896,6 @@ impl World {
         self.payday();
         self.rival_payday();
         self.run_rival_economy();
-        self.run_rival_research();
         self.run_rival_builders();
         self.run_rival_defences();
         self.run_rival_spells();
@@ -7135,18 +7167,31 @@ impl World {
         // researcher studies several times as fast. A library without a
         // researcher banks nothing.
         if self.tick % TICKS_PER_SECOND as u64 == 0 {
-            let points: u32 = self
-                .creatures
-                .iter()
-                .filter(|creature| creature.job == Job::Research && !creature.is_rival(keeper))
-                .map(|creature| {
-                    let rate = creature.kind.research_rate();
-                    rate * self.curves.research_percent(creature.level()) / 100
-                })
-                .sum();
+            // Every Keeper's researchers bank into their own library. The
+            // human Keeper's queue is the realm's; a rival's is its own, so
+            // the points are split by owner before they are banked.
+            let mut points: u32 = 0;
+            let mut rivals: BTreeMap<u8, u32> = BTreeMap::new();
+            for creature in &self.creatures {
+                if creature.job != Job::Research {
+                    continue;
+                }
+                let rate = creature.kind.research_rate();
+                let earned = rate * self.curves.research_percent(creature.level()) / 100;
+                if creature.is_rival(keeper) {
+                    *rivals.entry(creature.owner).or_insert(0) += earned;
+                } else {
+                    points += earned;
+                }
+            }
             if points > 0 {
                 self.research = self.research.saturating_add(points);
                 self.add_research_points(points);
+            }
+            for (owner, points) in rivals {
+                if let Some(index) = self.rivals.iter().position(|rival| rival.id == owner) {
+                    self.rival_add_research_points(index, points);
+                }
             }
             // Each workshop worker banks its manufacturing rate (`+0xF0A`
             // over the cadence) scaled by level row 18, three times a second:
@@ -7811,15 +7856,32 @@ impl World {
         let training_max_level = self.training_max_level;
 
         // Research is the researcher's own skill, so only the kinds with a
-        // research rate staff a library. A library tile seats one researcher.
-        let library_seats = (0..grid.height())
+        // research rate staff a library. A library tile seats one researcher,
+        // and each Keeper's seats belong to that Keeper: a rival studies in
+        // its own library, not the human Keeper's.
+        let library_seats: BTreeMap<u8, usize> = (0..grid.height())
             .flat_map(|y| (0..grid.width()).map(move |x| (x, y)))
             .filter(|(x, y)| grid.get(*x, *y) == Some(Tile::Library))
-            .count();
-        let mut researchers = creatures
+            .fold(BTreeMap::new(), |mut seats, (x, y)| {
+                // An unclaimed room is the human Keeper's: its build orders
+                // raised it, and rivals cannot use it.
+                let tile_owner = grid.owner(x, y);
+                let seat_owner = if tile_owner == 0 { keeper } else { tile_owner };
+                *seats.entry(seat_owner).or_insert(0) += 1;
+                seats
+            });
+        let mut researchers: BTreeMap<u8, usize> = creatures
             .iter()
             .filter(|creature| creature.job == Job::Research)
-            .count();
+            .fold(BTreeMap::new(), |mut staff, creature| {
+                let owner = if creature.owner == 0 {
+                    keeper
+                } else {
+                    creature.owner
+                };
+                *staff.entry(owner).or_insert(0) += 1;
+                staff
+            });
         // Only a troll or a bile demon manufactures, and a workshop tile
         // seats one worker, the same way a library tile seats a researcher.
         let workshop_seats = (0..grid.height())
@@ -7857,12 +7919,12 @@ impl World {
 
         // Rival creatures are fought by id so this pass can keep its single
         // mutable borrow; the damage is applied once the loop is done.
-        let rival_units: Vec<(u32, (i32, i32))> = creatures
+        let rival_units: Vec<(u32, (i32, i32), u8)> = creatures
             .iter()
             .filter(|creature| {
                 creature.is_rival(keeper) && !self.script_state.allied(keeper, creature.owner)
             })
-            .map(|creature| (creature.id, creature.at))
+            .map(|creature| (creature.id, creature.at, creature.owner))
             .collect();
         let mut rival_hits: Vec<(u32, i32)> = Vec::new();
         let mut fallen_heart: Option<String> = None;
@@ -7884,6 +7946,43 @@ impl World {
 
         for creature in creatures.iter_mut() {
             if creature.is_rival(keeper) {
+                // A computer Keeper's creatures take no player orders and
+                // keep no hunger or fatigue, but its own library seats its
+                // researchers: walk to that seat and study there. The job
+                // point is banked by `income`, the same as the human
+                // Keeper's researchers.
+                if creature.kind.research_rate() > 0 {
+                    let owner = creature.owner;
+                    let seats = library_seats.get(&owner).copied().unwrap_or(0);
+                    if seats == 0 {
+                        if creature.job == Job::Research {
+                            creature.job = Job::Idle;
+                        }
+                        continue;
+                    }
+                    let employed = researchers.entry(owner).or_insert(0);
+                    let was_researching = creature.job == Job::Research;
+                    let seat_owner = grid.owner(creature.at.0, creature.at.1);
+                    let at_seat = grid.get(creature.at.0, creature.at.1)
+                        == Some(Tile::Library)
+                        && seat_owner == owner;
+                    if at_seat || was_researching || *employed < seats {
+                        if !was_researching {
+                            *employed += 1;
+                        }
+                        creature.job = Job::Research;
+                        if !at_seat && creature.move_cooldown == 0 {
+                            if let Some(target) = grid.find_nearest_usable(
+                                creature.at,
+                                Tile::Library,
+                                owner,
+                                keeper,
+                            ) {
+                                step_creature(creature, &mut grid, &mut doors, owner, target);
+                            }
+                        }
+                    }
+                }
                 continue;
             }
             if creature.cooldown > 0 {
@@ -8070,16 +8169,28 @@ impl World {
             // when standing beside one of its heart tiles. The heart is the
             // objective, so it is struck before the guards are.
             if let Some(index) = rival_heart_under(&grid, &self.rivals, creature.at) {
-                if creature.cooldown == 0 {
-                    let damage = creature.damage();
-                    self.rivals[index].heart_hp -= damage;
-                    creature.cooldown = CREATURE_ATTACK_COOLDOWN;
-                    if self.rivals[index].heart_hp <= 0 {
-                        self.rivals[index].heart_hp = 0;
-                        fallen_heart = Some(self.rivals[index].name.clone());
+                // A Keeper's creatures do not strike their own heart, nor an
+                // allied one's.
+                let creature_owner = if creature.owner == 0 {
+                    keeper
+                } else {
+                    creature.owner
+                };
+                let heart_owner = self.rivals[index].id;
+                if heart_owner != creature_owner
+                    && !self.script_state.allied(creature_owner, heart_owner)
+                {
+                    if creature.cooldown == 0 {
+                        let damage = creature.damage();
+                        self.rivals[index].heart_hp -= damage;
+                        creature.cooldown = CREATURE_ATTACK_COOLDOWN;
+                        if self.rivals[index].heart_hp <= 0 {
+                            self.rivals[index].heart_hp = 0;
+                            fallen_heart = Some(self.rivals[index].name.clone());
+                        }
                     }
+                    continue;
                 }
-                continue;
             }
             // A rival Keeper's creatures are the second enemy: fight the
             // nearest one in reach, or close on it the way an intruding hero
@@ -8087,7 +8198,9 @@ impl World {
             if !fighting {
                 if let Some((id, target, distance)) = rival_units
                     .iter()
-                    .map(|(id, at)| {
+                    // A Keeper's own creatures are its allies, not its enemies.
+                    .filter(|(_, _, owner)| *owner != creature.owner)
+                    .map(|(id, at, _)| {
                         (
                             *id,
                             *at,
@@ -8183,25 +8296,42 @@ impl World {
                 continue;
             }
 
-            // A researcher walks to a free library seat and studies there.
-            // A library with no researcher banks nothing, as in the original.
+            // A researcher walks to a free library seat of its own Keeper and
+            // studies there. A library with no researcher banks nothing, as
+            // in the original.
             if creature.kind.research_rate() > 0 {
+                // A creature nobody has claimed is the human Keeper's, as in
+                // `Creature::is_rival`.
+                let owner = if creature.owner == 0 {
+                    keeper
+                } else {
+                    creature.owner
+                };
+                let seats = library_seats.get(&owner).copied().unwrap_or(0);
+                let employed = researchers.entry(owner).or_insert(0);
                 let was_researching = creature.job == Job::Research;
-                if grid.get(creature.at.0, creature.at.1) == Some(Tile::Library) {
+                let seat_owner = grid.owner(creature.at.0, creature.at.1);
+                let at_seat = grid.get(creature.at.0, creature.at.1) == Some(Tile::Library)
+                    && (seat_owner == owner || (seat_owner == 0 && owner == keeper));
+                if at_seat {
                     creature.job = Job::Research;
                     if !was_researching {
-                        researchers += 1;
+                        *employed += 1;
                     }
                     continue;
                 }
-                if researchers < library_seats {
+                // A researcher already walking keeps its seat reserved even
+                // though the staff count includes it.
+                if was_researching || *employed < seats {
                     creature.job = Job::Research;
                     if !was_researching {
-                        researchers += 1;
+                        *employed += 1;
                     }
                     if creature.move_cooldown == 0 {
-                        if let Some(target) = grid.find_nearest(creature.at, Tile::Library) {
-                            step_creature(creature, &mut grid, &mut doors, keeper, target);
+                        if let Some(target) =
+                            grid.find_nearest_usable(creature.at, Tile::Library, owner, keeper)
+                        {
+                            step_creature(creature, &mut grid, &mut doors, owner, target);
                         }
                     }
                     continue;
@@ -8399,55 +8529,6 @@ impl World {
                 kind.name(),
                 self.rivals[index].name
             ));
-        }
-    }
-
-    /// Computer Keepers study in their own libraries.
-    ///
-    /// `AVAILABILITY` and `RESEARCH_ORDER` are per player, so a rival studies
-    /// the steps its own rows leave researchable, in the table's order and at
-    /// the table's shipped cost. The rate is the human Keeper's: each
-    /// research-capable creature's shipped `Creatures.kwd` skill (`+0xF08`)
-    /// over the realm's cadence, scaled by the level's row-17 percentage and
-    /// banked once a second. A library tile seats one researcher, so only the
-    /// rival's best researchers staff its library and extra ones add nothing.
-    ///
-    /// A rival's creatures take no jobs, so this pass stands in for the walk
-    /// to a library seat the human Keeper's researchers make. That scheduling
-    /// is the one port policy here; the rate, costs, order and per-player
-    /// availability are shipped data.
-    fn run_rival_research(&mut self) {
-        if self.rivals.is_empty() || self.tick == 0 || self.tick % TICKS_PER_SECOND as u64 != 0
-        {
-            return;
-        }
-        for index in 0..self.rivals.len() {
-            if !self.rivals[index].alive() {
-                continue;
-            }
-            let id = self.rivals[index].id;
-            let seats = self.rival_room_tiles(id, RoomKind::Library).len();
-            if seats == 0 {
-                continue;
-            }
-            let mut rates: Vec<u32> = self
-                .creatures
-                .iter()
-                .filter(|creature| creature.owner == id && creature.hp > 0)
-                .filter(|creature| creature.kind.research_rate() > 0)
-                .map(|creature| {
-                    creature.kind.research_rate()
-                        * self.curves.research_percent(creature.level())
-                        / 100
-                })
-                .filter(|rate| *rate > 0)
-                .collect();
-            if rates.is_empty() {
-                continue;
-            }
-            rates.sort_unstable_by(|left, right| right.cmp(left));
-            let points: u32 = rates.into_iter().take(seats).sum();
-            self.rival_add_research_points(index, points);
         }
     }
 
@@ -9168,11 +9249,12 @@ impl World {
 
     /// Computer Keepers hold their dungeon.
     ///
-    /// Their creatures are the ones `Things.kld` placed for them. They fight
-    /// anything of another Keeper that comes within sight or sets foot on
-    /// their ground, break doors in the way, and otherwise stand by their own
-    /// heart. The original's rival economy — mining, building, recruiting —
-    /// is not modelled yet, so the army is the authored one.
+    /// Their creatures are the ones `Things.kld` placed for them plus any
+    /// their portal draws. They fight anything of another Keeper that comes
+    /// within sight or sets foot on their ground, break doors in the way, and
+    /// otherwise stand by their own heart; a researcher instead holds the
+    /// library seat `run_creatures` gives it. Gold, rooms and research are the
+    /// rival's own and are run by their own passes.
     fn run_rivals(&mut self) {
         // Wild creatures use the same pass but have no heart, so a realm with
         // only wild creatures must still run it.
@@ -9279,6 +9361,11 @@ impl World {
                     }
                     continue;
                 }
+            }
+            // A researcher holds its library seat instead of drifting back to
+            // the heart; `run_creatures` walks it there.
+            if creatures[index].job == Job::Research {
+                continue;
             }
             // Nothing in sight: stand by the heart the level gave it.
             let Some(heart) = hearts
@@ -15752,7 +15839,13 @@ mod tests {
         }
         assert!(
             world.rivals[0].spell_available(Spell::Thunderbolt),
-            "the library unlocks the step's own spell: {:?}",
+            "the library unlocks the step's own spell: jobs {:?}, progress {}, log {:?}",
+            world
+                .creatures
+                .iter()
+                .map(|creature| (creature.at, creature.owner, creature.job))
+                .collect::<Vec<_>>(),
+            world.rivals[0].research_progress,
             world.log
         );
         assert_eq!(world.rivals[0].research_step, 1);
@@ -15760,6 +15853,45 @@ mod tests {
             world.rivals[0].research_progress, 0,
             "the original discards the overflow"
         );
+    }
+
+    #[test]
+    fn a_rival_researcher_walks_to_its_own_library_seat() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.rivals.push(RivalKeeper {
+            id: 5,
+            name: "Morgana".to_string(),
+            personality: 4,
+            gold: 0,
+            mana: 0,
+            heart_at: (20, 12),
+            heart_hp: 400,
+            heart_max: 900,
+            roster: Vec::new(),
+            roster_next: 0,
+            available_rooms: vec![RoomKind::Library],
+            available_spells: Vec::new(),
+            available_traps: Vec::new(),
+            available_doors: Vec::new(),
+            research_order: Vec::new(),
+            research_step: 0,
+            research_progress: 0,
+        });
+        world.grid.set(20, 6, Tile::Library);
+        world.grid.set_owner(20, 6, 5);
+        let id = world.spawn_owned_creature(CreatureKind::Warlock, (18, 6), 5);
+        let mut seated = false;
+        for _ in 0..600 {
+            world.step();
+            let creature = world.creatures.iter().find(|unit| unit.id == id).unwrap();
+            if creature.at == (20, 6) && creature.job == Job::Research {
+                seated = true;
+                break;
+            }
+        }
+        assert!(seated, "the rival's researcher walks into its own seat");
     }
 
     #[test]

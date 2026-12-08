@@ -2696,14 +2696,47 @@ spawned through `0x4ae830(game+8, ...)` from the row's muzzle offset at
 is zero logs "Creature Spell %d has no Shot Type associated"
 (`0x6902ec`, code at `0x490631`) instead.
 
-Two things stay open. The 266-byte record produced by `FUN_005608a0` is about
+One thing stays open. The 266-byte record produced by `FUN_005608a0` is about
 `0x140` bytes, and it does **not** carry the `+0x27`/`+0x31`/`+0x44` fields the
 selection reads, so `(+0xe8(id))` resolves a different definition than the
-copied creature-spell object. And the code that fills `player+0x5e1` is not
-identified; `0x6cfee0`, reached from the vtable slot, is BSS, so its `+0xe4`
-and `+0xe8` targets cannot be resolved statically. Until the source of those
-three rows is found the port keeps its name-linked policy instead of feeding
-the engine's table.
+copied creature-spell object; `0x6cfee0`, reached from the vtable slot, is
+BSS, so its `+0xe4` and `+0xe8` targets cannot be resolved statically. The
+source of the three rows themselves is recovered below.
+
+## Recovered: what fills the three creature-spell rows
+
+The rows at `player+0x5e1` are built by `Player::InitFrom` (`0x48a150`, called
+from `0x512f55` with the level's per-player definition object). They are not
+read from `CreatureSpells.kwd`: they are copied from a three-entry table in
+that definition object.
+
+- **Presence**: the dword at `definition+0x26c + 4*i` for `i = 0..2`
+  (`0x55ffe0` returns it). A zero dword leaves the row empty.
+- **Source records**: 24 bytes each at `definition+0x11b4 + 24*i`. Field
+  readers: `0x560000` (`+0x16`, spell id), `0x560020` (`+0x17`, minimum
+  creature level), `0x560040` (`+0x10`, shot cooldown as a 12.12 value),
+  `0x560060` (a pointer to `+0x0/+0x4/+0x8`, the three muzzle offsets) and
+  `0x560090` (`+0x0d`, the trailing byte).
+- **Destination rows**: 19 bytes each at `player+0x5e1 + 19*i`, with the live
+  count in `player+0x789`. The copy is `0x48b36f`..`0x48b403`, which writes
+  `0x560000(i)` to row `+0`, `0x560020(i)` to row `+1`, the product
+  `0x560040(i) * scale >> 12` to the dword at row `+2`, the three muzzle
+  dwords to `+6/+0xa/+0xe`, and `0x560090(i)` to row `+0x12`.
+
+The same routine fills two neighbouring tables the selection does not read:
+two 3-byte entries at `player+0x5da` (count `+0x788`) from `0x55ff80`,
+`0x55ffc0` and `0x55ffa0`, and four 2-byte entries at `player+0x61c` (count
+`+0x78a`) from `0x5600b0`, `0x5600f0` and `0x5600d0`. The constructor clears
+all three tables (`0x489d21`, `memset(player+0x5e1, 0, 0x13 * 3)`), and the
+destructor frees them (`0x48a109`).
+
+Still open is the file offset that supplies the 24-byte records. The object
+copy at `0x567011` and onward takes the presence dwords from a parsed player
+record (`+0x1c4`..) in the same field-by-field way as the rest of that
+structure, so the table arrives per player with the level/player definition
+rather than with a creature table. Until that offset is recovered the port
+keeps its name-linked creature-spell policy instead of feeding the engine's
+table.
 
 The AI settings dump at `0x4f91c1..0x4f94f8` (`esi+0x4b2` bits `0x17..0x19`
 `SpellPreference`, `0x1a..0x1b` `UseKeeperSpells`) belongs to the

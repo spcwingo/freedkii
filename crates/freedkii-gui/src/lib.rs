@@ -5473,6 +5473,41 @@ impl Game {
         canvas.text(tx + 6, ty + 6, &text, 1, PARCHMENT);
     }
 
+    /// A one-line HUD summary of what the computer Keepers are studying.
+    ///
+    /// The original keeps this on its Keeper screen; FreeDKII shows it under
+    /// the human Keeper's own research total so a rival's library is visible
+    /// while the realm is played. Only living Keepers with a queued step
+    /// appear, so a realm with no rival research draws nothing.
+    fn rival_study_line(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        for rival in &self.world.rivals {
+            if !rival.alive() {
+                continue;
+            }
+            let Some(step) = rival.research_target() else {
+                continue;
+            };
+            let target = match step.target {
+                ResearchTarget::Room(room) => room.name(),
+                ResearchTarget::Creature(kind) => kind.name(),
+                ResearchTarget::Spell(spell) => spell.name(),
+                ResearchTarget::Trap(kind) => kind.name(),
+            };
+            parts.push(format!(
+                "{}: {} {}%",
+                rival.name.to_ascii_uppercase(),
+                target.to_ascii_uppercase(),
+                rival.research_percent()
+            ));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(format!("RIVAL STUDY  {}", parts.join("   ")))
+        }
+    }
+
     fn draw_top(&self, canvas: &mut Canvas) {
         canvas.rect(0, 0, LOGICAL_W, TOP_H, [30, 24, 20, 255]);
         canvas.rect(0, TOP_H - 2, LOGICAL_W, 2, GOLD_DARK);
@@ -5508,6 +5543,12 @@ impl Game {
         resource(canvas, 258, self.world.mana.to_string(), "MANA", 1);
         resource(canvas, 366, self.world.research.to_string(), "RESEARCH", 2);
         resource(canvas, 474, self.world.score.to_string(), "SCORE", 3);
+
+        // What the computer Keepers' libraries are working on, beside the
+        // human Keeper's own research total.
+        if let Some(line) = self.rival_study_line() {
+            canvas.text(150, 37, &fit(&line, 100), 1, DIM);
+        }
 
         let message = if self.group_select {
             "GROUP SELECT: click a creature to add it; Ctrl+G releases.".to_string()
@@ -7935,6 +7976,39 @@ mod tests {
         assert_eq!(game.possessed, None);
         assert!(!game.group_select);
         assert_eq!(game.world.group_count(), 0);
+    }
+
+    #[test]
+    fn the_top_bar_names_what_a_rival_is_studying() {
+        let mut game = game();
+        game.world.rivals.push(freedkii_core::RivalKeeper {
+            id: 5,
+            name: "Morgana".to_string(),
+            personality: 4,
+            gold: 0,
+            mana: 0,
+            heart_at: (10, 10),
+            heart_hp: 400,
+            heart_max: 900,
+            roster: Vec::new(),
+            roster_next: 0,
+            available_rooms: Vec::new(),
+            available_spells: Vec::new(),
+            available_traps: Vec::new(),
+            available_doors: Vec::new(),
+            research_order: vec![ResearchStep {
+                target: ResearchTarget::Spell(Spell::Heal),
+                points: 100,
+            }],
+            research_step: 0,
+            research_progress: 25,
+        });
+        let line = game.rival_study_line().expect("a rival is studying");
+        assert!(line.contains("MORGANA"), "{line}");
+        assert!(line.contains("HEAL 25%"), "{line}");
+        // A fallen Keeper's library studies nothing.
+        game.world.rivals[0].heart_hp = 0;
+        assert!(game.rival_study_line().is_none());
     }
 
     #[test]

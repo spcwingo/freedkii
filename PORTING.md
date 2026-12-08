@@ -1009,11 +1009,14 @@ none and its rivals keep the old shared-list behaviour.
 
 A rival's own library then studies that queue at the shipped rate: each
 research-capable creature's `Creatures.kwd` skill (`+0xF08`) over the level's
-cadence, scaled by the level's row-17 percentage, banked once a second. The
-one stand-in is scheduling — a rival's creatures take no jobs, so the pass
-seats its best such creatures on its Library tiles (one researcher per tile,
-as the human Keeper's library seats one) instead of walking them there. The
-steps, costs, rate and per-player queues are shipped data; finishing a step
+cadence, scaled by the level's row-17 percentage, banked once a second. A
+rival's researchers take the same job the human Keeper's do: `run_creatures`
+gives a research-capable creature a free seat in its own library (one seat per
+tile, claimed only on tiles its Keeper owns, plus unclaimed tiles for the
+human), walks it there one step per move cooldown, and keeps it at the seat
+instead of drifting back to the heart. A rival with no library owns no seat,
+so none of its creatures take the job. The steps, costs, rate and per-player
+queues are shipped data; finishing a step
 adds its room, spell or trap to that rival's lists, and a researched creature
 step is recorded without touching the map's authored `CREATURE_POOL` roster.
 
@@ -2096,8 +2099,13 @@ recovered (`docs/reversing-dkii-exe.md`): it walks the *player's* three-slot
 creature-spell table at `player+0x5e1`, skips an empty row, a row whose
 minimum creature level is above the caster's, and a row whose spell bit 0 of
 `(+0xe8(spell id))+0x27` is clear, and keeps the **last** row that passes.
-What fills that table is still unidentified, so the port cannot feed the same
-rows; its caster AI stays policy: a badly hurt caster heals if its list has
+What fills that table is now traced (`docs/reversing-dkii-exe.md`):
+`Player::InitFrom` (`0x48a150`) copies three 24-byte records from the level's
+per-player definition object (`+0x11b4`, gated by the presence dwords at
+`+0x26c`) into the 19-byte rows, so the rows are per player and do not come
+from `CreatureSpells.kwd`. The shipped file offset that holds those records is
+still open, so the port cannot feed the same rows; its caster AI stays policy:
+a badly hurt caster heals if its list has
 the heal, otherwise it freezes an unfrozen target if it can, otherwise it uses
 its first damaging spell, and then waits ten seconds. Imps' shipped rows
 (Teleport, Haste), Skeleton Army and the generically named rows (Gas Cloud,
