@@ -2099,15 +2099,20 @@ layout, a gold seam nine tiles from the heart opens at tick 7,073 and a rock
 tile in the far corner at tick 12,329, both counted at the twelve ticks the
 engine runs per game second.
 
-Creature magic uses the rows of `CreatureSpells.kwd` whose shipped names begin
-with a creature's name: Warlock Fireball, Firebomb and Heal Creature; Dark Elf
-Guided Bolt and Arrow; Mistress Freeze, Lightning and Hail Storm; Salamander
-Spit and Fireball; Dark Angel Hail Storm and Dark Angel Firebomb. Their row ids,
-mana prices (`+0xC8`) and the matching `Shots.kwd` damages (`+0x98`: Fireball
-50, Firebomb 250, Lightning and Hail Storm 25, Guided Bolt and Arrow 100,
-Salamander shots 50) are shipped values. The executable's own choice is now
-recovered (`docs/reversing-dkii-exe.md`): it walks the *player's* three-slot
-creature-spell table at `player+0x5e1`, skips an empty row, a row whose
+Creature magic now takes each caster's list from its three shipped spell slots:
+Warlock Fireball, Heal Creature and Firebomb (levels 1, 2 and 8); Dark Elf
+Arrow and Guided Bolt (1 and 8); Mistress Lightning, Freeze and Hail Storm (4,
+8 and 10); Salamander Spit and Fireball (4 and 8); Dark Angel Hail Storm (8).
+The slots name 1-based rows of `CreatureSpells.kwd`; their row ids, mana prices
+(`+0xC8`) and the matching `Shots.kwd` damages (`+0x98`: Fireball 50, Firebomb
+250, Lightning and Hail Storm 25, Guided Bolt and Arrow 100, Salamander shots
+50) are shipped values. The Dark Angel no longer gets a Firebomb: its shipped
+slots are Disruption, Hail Storm and Skeleton Army, and only the Hail Storm is
+modelled. Imp Haste/Teleport, Vampire Slow/Drain/Raise Dead, Bile Demon Gas
+Cloud/Gas Missile, Horny's Reaper Fireball, Dark Elf Knives and Dark Angel
+Disruption/Skeleton Army are left out rather than given invented effects. The
+executable's own choice is recovered (`docs/reversing-dkii-exe.md`): it walks
+the creature's three-slot table at `player+0x5e1`, skips an empty row, a row whose
 minimum creature level is above the caster's, and a row whose spell bit 0 of
 `(+0xe8(spell id))+0x27` is clear, and keeps the **last** row that passes.
 What fills that table is now traced (`docs/reversing-dkii-exe.md`):
@@ -2120,11 +2125,13 @@ source of those 72 bytes is `Data/editor/Creatures.kwd` at record offset
 `CreatureSpells.kwd` record number), minimum level at `+0x17`, cooldown at
 `+0x10`. The Warlock's `[1,14,2]`/`[1,2,8]` and the Mistress's
 `[4,3,11]`/`[4,8,10]` match their Fireball/Heal/Firebomb and
-Lightning/Freeze/Hail Storm lists. The port has not switched to the table yet;
-its caster AI stays policy:
-a badly hurt caster heals if its list has
-the heal, otherwise it freezes an unfrozen target if it can, otherwise it uses
-its first damaging spell, and then waits ten seconds. Imps' shipped rows
+Lightning/Freeze/Hail Storm lists. The port uses that list in shipped order
+but still chooses by effect rather than by the engine's last-passing-row rule:
+a badly hurt caster heals if its list has the heal, otherwise it freezes an
+unfrozen target if it can, otherwise it uses its first damaging spell, and
+then waits ten seconds. The slot minimum levels are parsed (`spell_slots`) but
+not applied yet, because the campaign balance harness assumes a caster can use
+its whole list; applying them is the next step. Imps' shipped rows
 (Teleport, Haste), Skeleton Army and the generically named rows (Gas Cloud,
 Slow, Drain, ...) are left unassigned rather than invented; the save carries
 each creature's spell timer.

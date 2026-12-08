@@ -1380,34 +1380,55 @@ impl CreatureKind {
         }
     }
 
-    /// The shipped `CreatureSpells.kwd` rows whose names begin with this
-    /// creature's name, in table order.
+    /// The spells in the creature's shipped slots, in table order, for the
+    /// port's caster policy.
     ///
-    /// The generic rows name no caster and are omitted. Imp's two rows are
-    /// `Imp Teleport` and `Imp Haste`; the port has no teleport and does not
-    /// model creature haste, so they are left out of its list rather than
-    /// given invented effects.
+    /// The policy picks by effect (heal, freeze, then damage) and does not yet
+    /// apply the slots' minimum levels; `spell_slots` carries the shipped
+    /// levels for the engine's own last-passing-row choice. Until that choice
+    /// replaces the policy a caster may use a slot its level has not opened.
     pub fn spellbook(self) -> &'static [CreatureSpell] {
         match self {
             CreatureKind::Warlock => &[
                 CreatureSpell::Fireball,
-                CreatureSpell::Firebomb,
                 CreatureSpell::HealCreature,
+                CreatureSpell::Firebomb,
             ],
-            CreatureKind::DarkElf => &[CreatureSpell::GuidedBolt, CreatureSpell::Arrow],
+            CreatureKind::DarkElf => &[CreatureSpell::Arrow, CreatureSpell::GuidedBolt],
             CreatureKind::Mistress => &[
-                CreatureSpell::Freeze,
                 CreatureSpell::Lightning,
+                CreatureSpell::Freeze,
                 CreatureSpell::HailStorm,
             ],
             CreatureKind::Salamander => &[
                 CreatureSpell::SalamanderSpit,
                 CreatureSpell::SalamanderFireball,
             ],
-            CreatureKind::DarkAngel => &[
-                CreatureSpell::HailStorm,
-                CreatureSpell::DarkAngelFirebomb,
-            ],
+            CreatureKind::DarkAngel => &[CreatureSpell::HailStorm],
+            _ => &[],
+        }
+    }
+
+    /// The creature's three shipped spell slots, in the order
+    /// `Creatures.kwd` stores them at record `+0xDC4`.
+    ///
+    /// Each slot names a 1-based `CreatureSpells.kwd` record and the creature
+    /// level from which the slot opens: the Warlock's `[1,14,2]` at levels
+    /// `[1,2,8]` is Fireball, Heal Creature, Firebomb; the Mistress's
+    /// `[4,3,11]` at `[4,8,10]` is Lightning, Freeze, Hail Storm. Slots whose
+    /// spell the port has no effect for are left out rather than given an
+    /// invented effect, so the Imp (Haste, Teleport), Vampire (Slow, Drain,
+    /// Raise Dead), Bile Demon (Gas Cloud, Gas Missile), Horny (Reaper
+    /// Fireball), Dark Elf's Knives, Dark Angel's Disruption and Skeleton Army
+    /// and the Elven Archer's arrows do not appear. What remains is what the
+    /// caster AI can actually cast.
+    pub fn spell_slots(self) -> &'static [SpellSlot] {
+        match self {
+            CreatureKind::Warlock => WARLOCK_SPELLS,
+            CreatureKind::DarkElf => DARK_ELF_SPELLS,
+            CreatureKind::Mistress => MISTRESS_SPELLS,
+            CreatureKind::Salamander => SALAMANDER_SPELLS,
+            CreatureKind::DarkAngel => DARK_ANGEL_SPELLS,
             _ => &[],
         }
     }
@@ -1765,6 +1786,36 @@ impl Job {
         .find(|job| job.token() == text)
     }
 }
+
+/// One of a creature's three shipped spell slots, with the level it opens
+/// at, as `Creatures.kwd` stores it at record `+0xDC4`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct SpellSlot {
+    /// The `CreatureSpells.kwd` row this slot names.
+    pub spell: CreatureSpell,
+    /// Minimum creature level that may use the slot.
+    pub level: u8,
+}
+
+const WARLOCK_SPELLS: &[SpellSlot] = &[
+    SpellSlot { spell: CreatureSpell::Fireball, level: 1 },
+    SpellSlot { spell: CreatureSpell::HealCreature, level: 2 },
+    SpellSlot { spell: CreatureSpell::Firebomb, level: 8 },
+];
+const DARK_ELF_SPELLS: &[SpellSlot] = &[
+    SpellSlot { spell: CreatureSpell::Arrow, level: 1 },
+    SpellSlot { spell: CreatureSpell::GuidedBolt, level: 8 },
+];
+const MISTRESS_SPELLS: &[SpellSlot] = &[
+    SpellSlot { spell: CreatureSpell::Lightning, level: 4 },
+    SpellSlot { spell: CreatureSpell::Freeze, level: 8 },
+    SpellSlot { spell: CreatureSpell::HailStorm, level: 10 },
+];
+const SALAMANDER_SPELLS: &[SpellSlot] = &[
+    SpellSlot { spell: CreatureSpell::SalamanderSpit, level: 4 },
+    SpellSlot { spell: CreatureSpell::SalamanderFireball, level: 8 },
+];
+const DARK_ANGEL_SPELLS: &[SpellSlot] = &[SpellSlot { spell: CreatureSpell::HailStorm, level: 8 }];
 
 /// A `CreatureSpells.kwd` row whose shipped name names its caster.
 ///
@@ -16343,14 +16394,29 @@ mod tests {
             ]
         );
         assert_eq!(
-            CreatureKind::Warlock.spellbook(),
+            CreatureKind::Warlock.spell_slots(),
             &[
-                CreatureSpell::Fireball,
-                CreatureSpell::Firebomb,
-                CreatureSpell::HealCreature
+                SpellSlot { spell: CreatureSpell::Fireball, level: 1 },
+                SpellSlot { spell: CreatureSpell::HealCreature, level: 2 },
+                SpellSlot { spell: CreatureSpell::Firebomb, level: 8 }
             ]
         );
-        assert!(CreatureKind::Imp.spellbook().is_empty());
+        assert_eq!(
+            CreatureKind::Mistress.spell_slots(),
+            &[
+                SpellSlot { spell: CreatureSpell::Lightning, level: 4 },
+                SpellSlot { spell: CreatureSpell::Freeze, level: 8 },
+                SpellSlot { spell: CreatureSpell::HailStorm, level: 10 }
+            ],
+            "the shipped Mistress slots, including her level gates"
+        );
+        // Record 35 is `Dark Angel Firebomb`, but the Dark Angel's shipped
+        // slots name Disruption, Hail Storm and Skeleton Army instead.
+        assert_eq!(
+            CreatureKind::DarkAngel.spell_slots(),
+            &[SpellSlot { spell: CreatureSpell::HailStorm, level: 8 }]
+        );
+        assert!(CreatureKind::Imp.spell_slots().is_empty());
     }
 
     #[test]
@@ -16385,7 +16451,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hurt_warlock_heals_itself() {
+    fn a_hurt_warlock_heals_itself_at_any_level_under_the_policy() {
         let mut world = world_with_specials(&[]);
         world.creatures.clear();
         let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
@@ -17411,11 +17477,12 @@ mod tests {
                 }
             }
 
-            let combat = world
+                        let combat = world
                 .creatures
                 .iter()
                 .filter(|c| c.kind != CreatureKind::Imp)
                 .count();
+
             println!(
                 "level {}: {:?} at tick {} heart {} combat {} imps {} heroes {} gold {} mana {} research {}",
                 level + 1,
