@@ -1850,6 +1850,53 @@ fn restart_rect() -> Rect {
     Rect::new(1184, 674, 84, 30)
 }
 
+/// The temple panel's frame, sized to its recipe list.
+fn temple_panel_rect(lines: usize) -> Rect {
+    let height = 152 + lines as i32 * 18;
+    Rect::new((LOGICAL_W - 700) / 2, (LOGICAL_H - height) / 2, 700, height)
+}
+
+fn temple_close_rect(lines: usize) -> Rect {
+    let panel = temple_panel_rect(lines);
+    Rect::new(panel.x + panel.w / 2 - 60, panel.y + panel.h - 42, 120, 28)
+}
+
+/// The temple's playable recipes, one line each: the ingredients as a
+/// multiset in table order, then the reward. Recipes this port cannot pay —
+/// the hero ingredients and the specials outside [`freedkii_core::TempleReward`]
+/// — are left out, because the temple never accepts them.
+fn temple_recipe_lines(world: &World) -> Vec<String> {
+    let mut lines = Vec::new();
+    for recipe in &world.sacrifices {
+        if !recipe.is_playable() {
+            continue;
+        }
+        let reward = match (recipe.reward_creature(), recipe.reward_object()) {
+            (Some(creature), _) => creature.name().to_ascii_uppercase(),
+            (_, Some(object)) => object.name().to_ascii_uppercase(),
+            _ => continue,
+        };
+        let mut ingredients: Vec<(String, usize)> = Vec::new();
+        for item in recipe.items.iter().filter(|item| !item.is_empty()) {
+            let name = item
+                .creature_kind()
+                .map(|kind| kind.name().to_ascii_uppercase())
+                .unwrap_or_else(|| format!("CREATURE #{}", item.id));
+            match ingredients.iter_mut().find(|(known, _)| *known == name) {
+                Some((_, count)) => *count += 1,
+                None => ingredients.push((name, 1)),
+            }
+        }
+        let list = ingredients
+            .iter()
+            .map(|(name, count)| format!("{count} x {name}"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        lines.push(format!("{list}  ->  {reward}"));
+    }
+    lines
+}
+
 fn minimap_centre() -> (i32, i32) {
     (92, 654)
 }
@@ -2043,6 +2090,8 @@ pub struct Game {
     zoom: usize,
     accumulator: f64,
     toast: Option<(String, Instant)>,
+    /// The temple tile whose recipe panel is open, while it is open.
+    temple_panel: Option<(i32, i32)>,
     last_cue: Option<Instant>,
     /// The retail map this level was loaded from, if any.
     pub original_map: Option<PathBuf>,
@@ -2155,6 +2204,7 @@ impl Game {
             zoom: 1,
             accumulator: 0.0,
             toast,
+            temple_panel: None,
             last_cue: None,
             original_map,
             briefing,
@@ -2895,6 +2945,14 @@ impl Game {
             return;
         }
 
+        if self.temple_panel.is_some() {
+            let lines = temple_recipe_lines(&self.world);
+            if temple_close_rect(lines.len()).contains(x, y) {
+                self.temple_panel = None;
+                return;
+            }
+        }
+
         if !self.widescreen() {
             if minimap_rect().contains(x, y) {
                 self.click_minimap(x, y);
@@ -2915,6 +2973,17 @@ impl Game {
             if button == Click::Left {
                 self.drop_carried((tx, ty));
             }
+            return;
+        }
+        if button == Click::Left
+            && !matches!(self.mode, Mode::Dig | Mode::Rooms)
+            && matches!(self.world.grid.get(tx, ty), Some(Tile::Temple))
+        {
+            self.temple_panel = if self.temple_panel == Some((tx, ty)) {
+                None
+            } else {
+                Some((tx, ty))
+            };
             return;
         }
         if button == Click::Left && self.world.gold_piles.iter().any(|pile| pile.at == (tx, ty)) {
@@ -3442,6 +3511,11 @@ impl Game {
                     "The temple accepts the sacrifice and grants a {}.",
                     creature.name()
                 ),
+                SacrificeOutcome::GrantedSpecial { object } => format!(
+                    "The temple accepts the sacrifice: {} - {}.",
+                    object.name(),
+                    object.description()
+                ),
                 SacrificeOutcome::Waiting { offered } => format!(
                     "The temple holds the offering. {offered} creature{} wait.",
                     if offered == 1 { "" } else { "s" }
@@ -3529,6 +3603,7 @@ impl Game {
         self.group_select = false;
         self.possessed = None;
         self.carried = None;
+        self.temple_panel = None;
         self.centre_heart();
         self.toast = None;
         self.subtitle = None;
@@ -3573,6 +3648,7 @@ impl Game {
                 self.group_select = false;
                 self.possessed = None;
                 self.carried = None;
+                self.temple_panel = None;
                 self.centre_heart();
                 self.toast = None;
                 self.subtitle = None;
@@ -3806,6 +3882,11 @@ impl Game {
                     Instant::now(),
                 ));
             }
+            "escape" => {
+                if self.temple_panel.take().is_none() {
+                    return false;
+                }
+            }
             "1" => self.mode = Mode::Creatures,
             "2" => self.mode = Mode::Rooms,
             "3" => self.mode = Mode::Spells,
@@ -3908,6 +3989,9 @@ impl Game {
             self.draw_top(&mut canvas);
             self.draw_bar(&mut canvas);
         }
+        if let Some(at) = self.temple_panel {
+            self.draw_temple(&mut canvas, at);
+        }
         self.draw_subtitle(&mut canvas);
         if self.showing_briefing() {
             self.draw_briefing(&mut canvas);
@@ -3938,6 +4022,73 @@ impl Game {
         if let Some(held) = held {
             canvas.sprite(held, x - 8, y - 32, 2);
         }
+    }
+
+    /// The temple's recipe panel: every combination the realm accepts and
+    /// what it pays, opened by clicking a temple tile.
+    fn draw_temple(&self, canvas: &mut Canvas, at: (i32, i32)) {
+        let lines = temple_recipe_lines(&self.world);
+        let panel = temple_panel_rect(lines.len());
+        canvas.blend_rect(0, 0, LOGICAL_W, LOGICAL_H, [0, 0, 0, 150]);
+        canvas.rect(panel.x, panel.y, panel.w, panel.h, [14, 10, 8, 245]);
+        canvas.frame_rect(panel.x, panel.y, panel.w, panel.h, 2, GOLD_DARK);
+        let art = self.art.as_ref();
+        canvas.text_auto_centred(
+            art.and_then(|art| art.font_heading.as_ref()),
+            panel.x + panel.w / 2,
+            panel.y + 18,
+            "TEMPLE",
+            2,
+            GOLD,
+        );
+        canvas.text(
+            panel.x + 24,
+            panel.y + 52,
+            &format!("TEMPLE AT ({}, {})", at.0, at.1),
+            1,
+            DIM,
+        );
+        let offerings = self.world.temple_offerings();
+        canvas.text(
+            panel.x + 24,
+            panel.y + 72,
+            &format!(
+                "{offerings} creature{} wait. Drop a creature on a temple tile to offer it.",
+                if offerings == 1 { "" } else { "s" }
+            ),
+            1,
+            PARCHMENT,
+        );
+        if lines.is_empty() {
+            canvas.text(
+                panel.x + 24,
+                panel.y + 98,
+                "This realm ships no temple recipes.",
+                1,
+                DIM,
+            );
+        } else {
+            for (index, line) in lines.iter().enumerate() {
+                canvas.text(
+                    panel.x + 24,
+                    panel.y + 98 + index as i32 * 18,
+                    line,
+                    1,
+                    PARCHMENT,
+                );
+            }
+        }
+        let close = temple_close_rect(lines.len());
+        canvas.rect(close.x, close.y, close.w, close.h, PANEL_DARK);
+        canvas.frame_rect(close.x, close.y, close.w, close.h, 1, GOLD_DARK);
+        canvas.text_auto_centred(
+            art.and_then(|art| art.font_label.as_ref()),
+            close.x + close.w / 2,
+            close.y + 6,
+            "CLOSE",
+            2,
+            PARCHMENT,
+        );
     }
 
     /// The in-game save/load window: six numbered slots over the paused
@@ -6993,7 +7144,10 @@ impl ApplicationHandler for App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use freedkii_core::{ResearchStep, SacrificeItem, SacrificeRecipe, SACRIFICE_REWARD_CREATURE};
+    use freedkii_core::{
+        ResearchStep, SacrificeItem, SacrificeRecipe, TempleReward, SACRIFICE_REWARD_CREATURE,
+        SACRIFICE_REWARD_OBJECT,
+    };
 
     fn options() -> GuiOptions {
         GuiOptions {
@@ -7362,6 +7516,53 @@ mod tests {
             .creatures
             .iter()
             .any(|creature| creature.kind == CreatureKind::BileDemon));
+    }
+
+    #[test]
+    fn the_temple_panel_lists_recipes_and_offerings() {
+        let mut game = game();
+        game.world.creatures.clear();
+        game.world.grid.set(5, 5, Tile::Temple);
+        game.world.set_sacrifices(&[
+            SacrificeRecipe {
+                items: [
+                    SacrificeItem::creature(CreatureKind::Vampire),
+                    SacrificeItem::creature(CreatureKind::Vampire),
+                    SacrificeItem::default(),
+                ],
+                reward: SACRIFICE_REWARD_CREATURE,
+                reward_id: 3,
+                speech: 0,
+            },
+            SacrificeRecipe {
+                items: [
+                    SacrificeItem::creature(CreatureKind::Imp),
+                    SacrificeItem::creature(CreatureKind::Imp),
+                    SacrificeItem::creature(CreatureKind::Imp),
+                ],
+                reward: SACRIFICE_REWARD_OBJECT,
+                reward_id: i32::from(TempleReward::ManaBoost.object_id()),
+                speech: 0,
+            },
+        ]);
+        game.world
+            .creatures
+            .push(Creature::new(1, CreatureKind::Vampire, (5, 4)));
+        let lines = temple_recipe_lines(&game.world);
+        assert!(lines.iter().any(|line| line == "2 x VAMPIRE  ->  BILE DEMON"));
+        assert!(lines.iter().any(|line| line == "3 x IMP  ->  MANA BOOST"));
+
+        // The camera is centred on the temple, so its tile is under the
+        // middle of the view; a left click opens the panel.
+        game.cam_x = 5.0;
+        game.cam_y = 5.0;
+        let (px, py) = game.tile_centre(5, 5);
+        game.press(px, py, Click::Left);
+        assert_eq!(game.temple_panel, Some((5, 5)));
+
+        let close = temple_close_rect(lines.len());
+        game.press(close.x + 4, close.y + 4, Click::Left);
+        assert!(game.temple_panel.is_none());
     }
 
     #[test]

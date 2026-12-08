@@ -956,10 +956,16 @@ realm offers and has not grown to nine tiles, then lays one tile per decision
 beside the room or near its heart, paying the shipped `Rooms.kwd` per-tile
 cost from its own treasury while keeping one payday's wages in hand. The room
 order and the nine-tile shape are the port's; only the Casino acts (its
-income), the other rooms are structure. Spells and research are still not
-modelled, and the port does not recover the original's build-before-recruit
-policy, so the recruitment order is the shipped table order rather than a
-reconstructed AI plan.
+income), the other rooms are structure. Once it owns a Workshop, a rival also
+defends its dungeon at the same cadence: it hangs the toughest affordable door
+on a corridor tile of its own (a floor tile with open ground on one axis and
+walls on the other) and, when no new chokepoint is open, sets the strongest
+affordable trap within eight tiles of its heart, paying the shipped costs and
+still keeping one payday's wages in hand. The placement rules and the
+`RIVAL_TRAP_RADIUS` are the port's, not a recovered AI table. Spells and
+research are still not modelled, and the port does not recover the original's
+build-before-recruit policy, so the recruitment order is the shipped table
+order rather than a reconstructed AI plan.
 
 A fallen heart kills its remaining army, and razing every rival heart wins the
 realm. Creature ownership is `owner == 0` for the human Keeper and the rival's
@@ -1965,12 +1971,20 @@ The shipped sixteen, with `Creatures.kwd`/`Objects.kwd` names:
 
 FreeDKII plays the ten recipes whose every ingredient and reward is a Keeper
 creature, matching the waiting creatures as a multiset (the slots are a set;
-the queue only fixes arrival order) on the first two, then the first three. The
-object rewards the sixteen recipes name — Reveal Map (118), Make Safe (119),
-Destroy Walls (120), Increase Gold (121), Mana Boost (122), Stun Imps (123)
-and Receive Imps (124) — stay recorded but never match: their effects are now
-recovered (`docs/reversing-dkii-exe.md`), but the port has not implemented
-them, so a player cannot lose creatures to a reward this port cannot pay. The
+the queue only fixes arrival order) on the first two, then the first three. It
+also plays the two object-granting recipes whose ingredients the temple can
+hold: Receive Imps (124, twice). The other three object recipes — Reveal Map
+(118), Make Safe (119) and Mana Boost (122) — name heroes (Firefly, Knight,
+Dwarf, Monk) and stay recorded without consuming anything. The effects are
+the recovered bodies of `FUN_0049aee0`. Mana Boost adds the port's
+own 1,000 mana (the original's `DAT_006dd640` is runtime BSS) clamped to the
+bar; Receive Imps brings three level-5 imps (the count is the port's policy,
+the four recovered level-ups are not); Reveal Map and Make Safe are logged but
+change nothing, because FreeDKII draws no fog of war and has no wall-health
+model. The remaining recovered specials (Increase Level, Destroy Walls,
+Increase Gold, Stun Imps, Make Happy, Make Unhappy, Kill Creatures, Heal All
+and Locate Hidden Land) are not granted by any shipped recipe and stay
+unimplemented, as do the 180 specials the campaign places on its maps. The
 waiting creatures
 are the creatures themselves, flagged `sacrificing`, so lifting one back out of
 the temple is always possible; save format 26 writes both the flag and the

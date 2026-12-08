@@ -1151,11 +1151,20 @@ not this table: its cases are `0x0a`/`0x4a`/`0x82`, not object ids, so the
 old "0x82 versus row 130" contradiction does not affect the per-object
 effects; the ids in `FUN_0049aee0` all match their rows exactly.
 
-FreeDKII still keeps the specials inert. `PORTING.md` records the object
-rewards but deliberately does not match a recipe it cannot pay, and the
-campaign's 180 placed specials stage nothing, because applying them needs the
-reveal/minimap, wall-health, job and treasury machinery above. This table is
-the reference for implementing them.
+FreeDKII now pays the two Temple recipes whose ingredients are Keeper
+creatures and whose reward is one of these specials — Receive Imps (124,
+twice) — in `World::apply_temple_reward`, and it implements the Mana Boost
+effect for any recipe table that asks it of Keeper creatures. The other three
+object recipes — Reveal Map (118), Make Safe (119) and Mana Boost (122) —
+name heroes (Firefly, Knight, Dwarf, Monk), so the temple cannot hold their
+offerings and they stay recorded. Mana Boost adds the port's own 1,000
+(the original's `DAT_006dd640` is runtime BSS) and Receive Imps brings three
+level-5 imps (the count `DAT_006dd9fa` is BSS too; the four level-ups are
+recovered). Reveal Map and Make Safe are logged and change nothing, because
+FreeDKII draws no fog of war and has no wall-health model. The other recovered
+ids are not granted by any shipped recipe, so they remain unimplemented, and
+the campaign's 180 placed specials still stage nothing. This table is the
+reference for the rest.
 
 ## Recovered: the keeper spell definition map
 

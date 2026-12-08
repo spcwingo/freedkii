@@ -72,6 +72,10 @@ pub const GUARD_POST_ALERT_TIME: u32 = 10 * TICKS_PER_SECOND;
 /// AI policy bytes are not decoded yet, so every rival uses the same sight
 /// reach, FreeDKII's own scale like the guard post's five tiles.
 pub const RIVAL_SENSE: i32 = 12;
+/// Tiles from its heart where a rival sets its traps. Part of the port's own
+/// rival plan, like [`RIVAL_ROOM_SIZE`]: the original's trap placement is not
+/// recovered.
+pub const RIVAL_TRAP_RADIUS: i32 = 8;
 /// Ticks a creature needs per tile of movement.
 pub const CREATURE_MOVE_COOLDOWN: u32 = 8;
 /// Ticks a hero needs per tile of movement.
@@ -92,12 +96,13 @@ pub const RIVAL_ROOM_SIZE: usize = 9;
 /// list per realm, so a rival may raise any room the realm offers. This order
 /// is the port's own reading of what a dungeon needs first, not a recovered
 /// AI table, and rooms missing from the realm are skipped.
-pub const RIVAL_ROOM_ORDER: [RoomKind; 6] = [
+pub const RIVAL_ROOM_ORDER: [RoomKind; 7] = [
     RoomKind::Treasury,
     RoomKind::Lair,
     RoomKind::Hatchery,
     RoomKind::TrainingRoom,
     RoomKind::Library,
+    RoomKind::Workshop,
     RoomKind::Casino,
 ];
 /// Ticks between a computer Keeper's spell decisions: one cast every four
@@ -3119,19 +3124,29 @@ impl SacrificeRecipe {
             .and_then(CreatureKind::from_kwd_index)
     }
 
-    /// Whether this port can carry the recipe out: every ingredient and the
-    /// reward is a Keeper creature.
+    /// The `Objects.kwd` special this recipe grants, if any.
+    pub fn reward_object(&self) -> Option<TempleReward> {
+        if self.reward != SACRIFICE_REWARD_OBJECT {
+            return None;
+        }
+        TempleReward::from_object_id(self.reward_id)
+    }
+
+    /// Whether this port can carry the recipe out: every ingredient is a
+    /// Keeper creature and the reward is one this port can pay.
     ///
     /// Recipes naming a hero (`Firefly`, `Knight`, `Monk`, `Dwarf`, `Rogue`)
-    /// or an `Objects.kwd` special are recorded but never consume anything,
-    /// because the original's effects for those objects are not recovered.
+    /// are recorded but never consume anything: the temple cannot hold a
+    /// creature the Keeper does not own. An `Objects.kwd` reward is playable
+    /// when it is one of the four specials the shipped recipes grant, all of
+    /// which have a recovered effect (see [`TempleReward`]).
     pub fn is_playable(&self) -> bool {
         self.item_count() >= 2
             && self
                 .items
                 .iter()
                 .all(|item| item.is_empty() || item.creature_kind().is_some())
-            && self.reward_creature().is_some()
+            && (self.reward_creature().is_some() || self.reward_object().is_some())
     }
 
     /// Whether `kinds` are exactly this recipe's ingredients, in any order.
@@ -3158,6 +3173,92 @@ impl SacrificeRecipe {
     }
 }
 
+/// Mana a temple `Mana Boost` reward adds.
+///
+/// The original's effect reads the runtime global `DAT_006dd640`, which lives
+/// in BSS without an initialiser in the file, so the amount is FreeDKII's own
+/// policy — like the trap damages — not a recovered constant. It is clamped to
+/// the realm's mana ceiling when granted.
+pub const TEMPLE_MANA_BOOST: u32 = 1_000;
+
+/// Imps a temple `Receive Imps` reward brings.
+///
+/// The original spawns `DAT_006dd9fa` imps; that global lives in BSS without
+/// an initialiser in the file, so the count is FreeDKII's own policy. The
+/// recovered body levels each arrival four times, which is level 5.
+pub const TEMPLE_RECEIVE_IMPS: u32 = 3;
+/// Level a `Receive Imps` arrival starts at: one, raised four times.
+pub const TEMPLE_IMP_LEVEL: u8 = 5;
+
+/// A temple reward that is an `Objects.kwd` `Special [ ... ]` object.
+///
+/// Five of the shipped sixteen recipes grant an object; between them they name
+/// four specials: Reveal Map (118), Make Safe (119), Mana Boost (122) and
+/// Receive Imps (124, in two recipes). Their bodies are recovered from the
+/// object method `FUN_0049aee0`; this enum is the subset a recipe can pay, and
+/// [`World::apply_temple_reward`] applies each with the port's own machinery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TempleReward {
+    /// 118 `Special [ Reveal Map ]`.
+    RevealMap,
+    /// 119 `Special [ Make Safe ]`.
+    MakeSafe,
+    /// 122 `Special [ Mana Boost ]`.
+    ManaBoost,
+    /// 124 `Special [ Receive Imps ]`.
+    ReceiveImps,
+}
+
+impl TempleReward {
+    /// Every special a shipped recipe grants.
+    pub const ALL: [TempleReward; 4] = [
+        TempleReward::RevealMap,
+        TempleReward::MakeSafe,
+        TempleReward::ManaBoost,
+        TempleReward::ReceiveImps,
+    ];
+
+    /// Its 1-based `Objects.kwd` record.
+    pub fn object_id(self) -> u8 {
+        match self {
+            TempleReward::RevealMap => 118,
+            TempleReward::MakeSafe => 119,
+            TempleReward::ManaBoost => 122,
+            TempleReward::ReceiveImps => 124,
+        }
+    }
+
+    /// The special an `Objects.kwd` record names, if a recipe can grant it.
+    pub fn from_object_id(id: i32) -> Option<TempleReward> {
+        u8::try_from(id).ok().and_then(|id| {
+            TempleReward::ALL
+                .iter()
+                .copied()
+                .find(|reward| reward.object_id() == id)
+        })
+    }
+
+    /// Display name, as `Objects.kwd` spells it.
+    pub fn name(self) -> &'static str {
+        match self {
+            TempleReward::RevealMap => "Reveal Map",
+            TempleReward::MakeSafe => "Make Safe",
+            TempleReward::ManaBoost => "Mana Boost",
+            TempleReward::ReceiveImps => "Receive Imps",
+        }
+    }
+
+    /// What the reward does in this port, for the log and the temple panel.
+    pub fn description(self) -> &'static str {
+        match self {
+            TempleReward::RevealMap => "the map is revealed",
+            TempleReward::MakeSafe => "your dungeon's walls are made safe",
+            TempleReward::ManaBoost => "your mana is restored",
+            TempleReward::ReceiveImps => "imps arrive to serve you",
+        }
+    }
+}
+
 /// What the temple did with an offering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SacrificeOutcome {
@@ -3166,10 +3267,16 @@ pub enum SacrificeOutcome {
         /// How many creatures are waiting, up to the three slots.
         offered: usize,
     },
-    /// A recipe completed and the temple granted its reward.
+    /// A recipe completed and the temple granted its creature reward.
     Granted {
         /// The creature that appeared.
         creature: CreatureKind,
+    },
+    /// A recipe completed and the temple granted one of its `Objects.kwd`
+    /// specials.
+    GrantedSpecial {
+        /// The special the temple applied.
+        object: TempleReward,
     },
     /// No shipped recipe can use these creatures; nothing was consumed.
     Refused,
@@ -4985,21 +5092,36 @@ impl World {
             let Some(recipe) = found else {
                 continue;
             };
-            let Some(reward) = recipe.reward_creature() else {
-                continue;
-            };
             let consumed: Vec<u32> = offered[..count].iter().map(|(id, _, _)| *id).collect();
             let at = offered[0].2;
-            self.creatures
-                .retain(|creature| !consumed.contains(&creature.id));
-            self.spawn_creature(reward, at);
-            self.sacrifices_made = self.sacrifices_made.saturating_add(1);
-            self.log(format!(
-                "The temple accepts the sacrifice and grants a {}.",
-                reward.name()
-            ));
-            self.event(GameEvent::Summon);
-            return SacrificeOutcome::Granted { creature: reward };
+            if let Some(reward) = recipe.reward_creature() {
+                self.creatures
+                    .retain(|creature| !consumed.contains(&creature.id));
+                self.spawn_creature(reward, at);
+                self.sacrifices_made = self.sacrifices_made.saturating_add(1);
+                self.log(format!(
+                    "The temple accepts the sacrifice and grants a {}.",
+                    reward.name()
+                ));
+                self.event(GameEvent::Summon);
+                return SacrificeOutcome::Granted { creature: reward };
+            }
+            if let Some(object) = recipe.reward_object() {
+                // The reward belongs to the player whose creatures were
+                // offered, which is not necessarily `keeper_id()`: the port
+                // uses both 0 and the script's player id for the human side.
+                let owner = self
+                    .creatures
+                    .iter()
+                    .find(|creature| creature.id == consumed[0])
+                    .map(|creature| creature.owner)
+                    .unwrap_or_else(|| self.keeper_id());
+                self.creatures
+                    .retain(|creature| !consumed.contains(&creature.id));
+                self.sacrifices_made = self.sacrifices_made.saturating_add(1);
+                self.apply_temple_reward(object, at, owner);
+                return SacrificeOutcome::GrantedSpecial { object };
+            }
         }
         let extendable = self
             .sacrifices
@@ -5012,6 +5134,48 @@ impl World {
         } else {
             SacrificeOutcome::Refused
         }
+    }
+
+    /// Apply one of the temple's `Objects.kwd` special rewards.
+    ///
+    /// The bodies are the recovered ones from `FUN_0049aee0`, mapped onto the
+    /// machinery this port has:
+    ///
+    /// - 118 Reveal Map sets the revealed flag on every map tile. FreeDKII
+    ///   draws no fog of war, so the whole map is already visible; the reward
+    ///   is recorded and leaves it as it was.
+    /// - 119 Make Safe raises every friendly neighbouring wall to its terrain's
+    ///   full health. The core has no wall-health model — a wall is
+    ///   [`Tile::Rock`] until it is dug — so the walls are already safe.
+    /// - 122 Mana Boost adds [`TEMPLE_MANA_BOOST`] and clamps to the realm's
+    ///   mana ceiling.
+    /// - 124 Receive Imps spawns [`TEMPLE_RECEIVE_IMPS`] imps at
+    ///   [`TEMPLE_IMP_LEVEL`] around the offering, owned by the offering
+    ///   player. The original's count comes from a BSS global, so the number
+    ///   is the port's policy; the four level-ups are recovered.
+    fn apply_temple_reward(&mut self, reward: TempleReward, at: (i32, i32), owner: u8) {
+        match reward {
+            TempleReward::ManaBoost => {
+                let cap = self.mana_max.max(self.mana);
+                self.mana = self.mana.saturating_add(TEMPLE_MANA_BOOST).min(cap);
+            }
+            TempleReward::ReceiveImps => {
+                for _ in 0..TEMPLE_RECEIVE_IMPS {
+                    let id = self.spawn_creature_at(CreatureKind::Imp, at, TEMPLE_IMP_LEVEL);
+                    if let Some(creature) = self.creatures.iter_mut().find(|c| c.id == id) {
+                        creature.owner = owner;
+                    }
+                }
+            }
+            TempleReward::RevealMap | TempleReward::MakeSafe => {}
+        }
+        self.log(format!(
+            "The temple accepts the sacrifice at ({}, {}) and grants {}: {}.",
+            at.0,
+            at.1,
+            reward.name(),
+            reward.description()
+        ));
     }
 
     /// The step the library is working on, if any is left.
@@ -5808,6 +5972,7 @@ impl World {
         self.rival_payday();
         self.run_rival_economy();
         self.run_rival_builders();
+        self.run_rival_defences();
         self.run_rival_spells();
         self.run_portal();
         self.spawn_wave();
@@ -7274,6 +7439,157 @@ impl World {
                 self.log(format!("{name} raises a {}.", room.name()));
             }
         }
+    }
+
+    /// Computer Keepers defend their dungeons with doors and traps.
+    ///
+    /// Like the room plan, this is the port's own policy: the original's trap
+    /// and door placement is not recovered. A rival needs a Workshop tile
+    /// first, then keeps one payday's wages in hand and buys at most one
+    /// defence per decision, the same cadence as its room building. It hangs a
+    /// door on a corridor tile of its own — a floor tile with open ground on
+    /// one axis and walls on the other, the shape that actually splits a
+    /// passage — choosing the toughest affordable door the realm offers. When
+    /// it has no new chokepoint it lays the strongest affordable trap within
+    /// [`RIVAL_TRAP_RADIUS`] of its heart. Both are paid from its own treasury
+    /// at the shipped `Doors.kwd`/manual costs; the workshop's manufacturing
+    /// points are not modelled for either side's rival.
+    fn run_rival_defences(&mut self) {
+        if self.rivals.is_empty() || self.tick == 0 || self.tick % RIVAL_BUILD_INTERVAL != 0 {
+            return;
+        }
+        for index in 0..self.rivals.len() {
+            if !self.rivals[index].alive() {
+                continue;
+            }
+            let id = self.rivals[index].id;
+            let heart = self.rivals[index].heart_at;
+            let name = self.rivals[index].name.clone();
+            if self.rival_room_tiles(id, RoomKind::Workshop).is_empty() {
+                continue;
+            }
+            let wages: u32 = self
+                .creatures
+                .iter()
+                .filter(|creature| creature.owner == id && creature.hp > 0)
+                .fold(0u32, |total, creature| {
+                    total.saturating_add(creature.kind.pay())
+                });
+            let door = self
+                .available_doors
+                .iter()
+                .copied()
+                .filter(|door| door.buildable())
+                .filter(|door| self.rivals[index].gold >= door.cost().saturating_add(wages))
+                .max_by_key(|door| door.hp());
+            if let Some(kind) = door {
+                if let Some(at) = self.rival_door_site(id, heart) {
+                    self.rivals[index].gold -= kind.cost();
+                    self.grid.set(at.0, at.1, Tile::Door);
+                    self.grid.set_owner(at.0, at.1, id);
+                    self.doors.push(Door {
+                        at,
+                        kind,
+                        hp: kind.hp(),
+                        owner: id,
+                        retaliate: 0,
+                    });
+                    self.log(format!("{name} hangs a {} at ({}, {}).", kind.name(), at.0, at.1));
+                    continue;
+                }
+            }
+            let trap = self
+                .available_traps
+                .iter()
+                .copied()
+                .filter(|trap| self.rivals[index].gold >= trap.cost().saturating_add(wages))
+                .max_by_key(|trap| trap.cost());
+            if let Some(kind) = trap {
+                if let Some(at) = self.rival_trap_site(id, heart) {
+                    self.rivals[index].gold -= kind.cost();
+                    self.traps.push(Trap {
+                        at,
+                        kind,
+                        charges: kind.charges(),
+                        owner: id,
+                        cooldown: 0,
+                    });
+                    self.log(format!("{name} sets a {} at ({}, {}).", kind.name(), at.0, at.1));
+                }
+            }
+        }
+    }
+
+    /// A corridor tile a rival can hang a door on: its own floor, with open
+    /// ground on one axis and blocked ground on the other, and no trap or door
+    /// yet. The nearest such tile to its heart wins.
+    fn rival_door_site(&self, side: u8, heart: (i32, i32)) -> Option<(i32, i32)> {
+        let mut best: Option<(i32, (i32, i32))> = None;
+        let walkable = |at: (i32, i32)| {
+            matches!(self.grid.get(at.0, at.1), Some(tile) if tile.is_walkable())
+        };
+        let blocked = |at: (i32, i32)| !walkable(at);
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                let at = (x, y);
+                if self.grid.get(x, y) != Some(Tile::Floor) || self.grid.owner(x, y) != side {
+                    continue;
+                }
+                if self.doors.iter().any(|door| door.at == at)
+                    || self.traps.iter().any(|trap| trap.at == at)
+                {
+                    continue;
+                }
+                let horizontal = walkable((x - 1, y))
+                    && walkable((x + 1, y))
+                    && blocked((x, y - 1))
+                    && blocked((x, y + 1));
+                let vertical = walkable((x, y - 1))
+                    && walkable((x, y + 1))
+                    && blocked((x - 1, y))
+                    && blocked((x + 1, y));
+                if !horizontal && !vertical {
+                    continue;
+                }
+                let distance = (x - heart.0).abs() + (y - heart.1).abs();
+                if distance > RIVAL_SENSE {
+                    continue;
+                }
+                if best.map(|(closest, _)| distance < closest).unwrap_or(true) {
+                    best = Some((distance, at));
+                }
+            }
+        }
+        best.map(|(_, at)| at)
+    }
+
+    /// A floor tile within [`RIVAL_TRAP_RADIUS`] of a rival's heart that holds
+    /// no trap, door, creature or hero.
+    fn rival_trap_site(&self, side: u8, heart: (i32, i32)) -> Option<(i32, i32)> {
+        let mut best: Option<(i32, (i32, i32))> = None;
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                let at = (x, y);
+                if self.grid.get(x, y) != Some(Tile::Floor) || self.grid.owner(x, y) != side {
+                    continue;
+                }
+                let distance = (x - heart.0).abs() + (y - heart.1).abs();
+                if distance == 0 || distance > RIVAL_TRAP_RADIUS {
+                    continue;
+                }
+                if self.traps.iter().any(|trap| trap.at == at)
+                    || self.doors.iter().any(|door| door.at == at)
+                    || self.creatures.iter().any(|creature| creature.at == at)
+                    || self.heroes.iter().any(|hero| hero.at == at)
+                {
+                    continue;
+                }
+                if best.map(|(closest, _)| distance < closest).unwrap_or(true) {
+                    best = Some((distance, at));
+                }
+            }
+        }
+        best.map(|(_, at)| at)
     }
 
     /// Computer Keepers cast Keeper spells from their own mana.
@@ -13058,6 +13374,69 @@ mod tests {
         );
     }
 
+    /// A rival with a workshop hangs a door on a corridor chokepoint and then
+    /// lays a trap near its heart, paying both shipped prices from its purse.
+    #[test]
+    fn a_rival_defends_a_chokepoint_and_its_heart() {
+        let mut grid = Grid::filled(24, 16, Tile::Floor);
+        grid.set(2, 8, Tile::Heart);
+        grid.set_owner(2, 8, 3);
+        grid.set(14, 8, Tile::Heart);
+        grid.set_owner(14, 8, 4);
+        grid.set(14, 10, Tile::Workshop);
+        grid.set_owner(14, 10, 4);
+        // A corridor with walls above and below, three tiles from the heart.
+        grid.set(17, 7, Tile::Rock);
+        grid.set(17, 9, Tile::Rock);
+        for x in 12..=20 {
+            for y in 6..=11 {
+                if grid.get(x, y) == Some(Tile::Floor) {
+                    grid.set_owner(x, y, 4);
+                }
+            }
+        }
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Gormagon".to_string(),
+                personality: 5,
+                gold: 100_000,
+                mana: 0,
+                heart_at: (14, 8),
+                creatures: Vec::new(),
+                roster: Vec::new(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (2, 8), (0, 0), scenario);
+        world.set_available_doors(&[DoorKind::Wooden]);
+        world.set_available_traps(&[TrapKind::Spike]);
+        world.tick = RIVAL_BUILD_INTERVAL;
+        // One decision places at most one defence, so the door comes first.
+        world.run_rival_defences();
+        world.run_rival_defences();
+
+        let door = world
+            .doors
+            .iter()
+            .find(|door| door.owner == 4)
+            .expect("a door on the corridor");
+        assert_eq!(door.at, (17, 8));
+        assert_eq!(door.kind, DoorKind::Wooden);
+        assert!(
+            world.traps.iter().any(|trap| trap.owner == 4),
+            "a trap guards the approach to the heart"
+        );
+        assert_eq!(
+            world.rivals[0].gold,
+            100_000 - DoorKind::Wooden.cost() - TrapKind::Spike.cost(),
+            "both defences are paid from the rival's own purse"
+        );
+    }
+
     /// A rival answers an enemy inside its sight with a spell paid from its own
     /// mana, at the shipped `KeeperSpells.kwd` price.
     #[test]
@@ -14122,6 +14501,95 @@ mod tests {
         assert_eq!(world.temple_offerings(), 2);
         assert!(world.creatures.iter().any(|c| c.id == vampire));
         assert!(world.creatures.iter().any(|c| c.id == goblin));
+    }
+
+    fn object_recipe(items: [SacrificeItem; 3], object: TempleReward) -> SacrificeRecipe {
+        SacrificeRecipe {
+            items,
+            reward: SACRIFICE_REWARD_OBJECT,
+            reward_id: i32::from(object.object_id()),
+            speech: 0,
+        }
+    }
+
+    /// A Mana Boost recipe spends its offering and fills the Keeper's mana
+    /// bar by the port's policy amount. (The shipped recipe asks for three
+    /// Monks, who are heroes the port's hand cannot offer, so this test uses
+    /// Keeper creatures to exercise the recovered effect.)
+    #[test]
+    fn the_temple_pays_a_mana_boost_from_three_imps() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.mana = 0;
+        world.mana_max = 50_000;
+        world.set_sacrifices(&[object_recipe(
+            [
+                SacrificeItem::creature(CreatureKind::Imp),
+                SacrificeItem::creature(CreatureKind::Imp),
+                SacrificeItem::creature(CreatureKind::Imp),
+            ],
+            TempleReward::ManaBoost,
+        )]);
+        let ids: Vec<u32> = (0..3)
+            .map(|index| world.spawn_creature(CreatureKind::Imp, (10 + index, 10)))
+            .collect();
+        for (index, id) in ids.iter().enumerate() {
+            let outcome = world.offer_temple_sacrifice(*id);
+            if index < 2 {
+                assert_eq!(outcome, SacrificeOutcome::Waiting { offered: index + 1 });
+            } else {
+                assert_eq!(
+                    outcome,
+                    SacrificeOutcome::GrantedSpecial {
+                        object: TempleReward::ManaBoost
+                    }
+                );
+            }
+        }
+        assert_eq!(world.mana, TEMPLE_MANA_BOOST);
+        assert_eq!(world.temple_offerings(), 0, "the recipe consumed the imps");
+        assert_eq!(world.sacrifices_made, 1);
+    }
+
+    /// The shipped Receive Imps recipe spends its offering and brings fresh
+    /// imps at the recovered level: one raised four times.
+    #[test]
+    fn the_temple_receives_imps_from_a_two_imp_recipe() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.set_sacrifices(&[object_recipe(
+            [
+                SacrificeItem::creature(CreatureKind::Imp),
+                SacrificeItem::creature(CreatureKind::Imp),
+                SacrificeItem::default(),
+            ],
+            TempleReward::ReceiveImps,
+        )]);
+        let first = world.spawn_creature(CreatureKind::Imp, (10, 10));
+        let second = world.spawn_creature(CreatureKind::Imp, (11, 10));
+        assert_eq!(
+            world.offer_temple_sacrifice(first),
+            SacrificeOutcome::Waiting { offered: 1 }
+        );
+        assert_eq!(
+            world.offer_temple_sacrifice(second),
+            SacrificeOutcome::GrantedSpecial {
+                object: TempleReward::ReceiveImps
+            }
+        );
+        let imps: Vec<&Creature> = world
+            .creatures
+            .iter()
+            .filter(|creature| creature.kind == CreatureKind::Imp)
+            .collect();
+        assert_eq!(imps.len() as u32, TEMPLE_RECEIVE_IMPS);
+        assert!(
+            imps.iter()
+                .all(|creature| creature.level() == u32::from(TEMPLE_IMP_LEVEL)),
+            "every arrival is raised the recovered four times"
+        );
+        assert!(imps.iter().all(|creature| creature.owner == 0));
+        assert_eq!(world.temple_offerings(), 0);
     }
 
     #[test]

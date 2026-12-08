@@ -4,7 +4,8 @@
 //! print a skip line and return; they never pass silently.
 
 use freedkii_core::{
-    CreatureKind, Difficulty, DoorKind, ResearchStep, ResearchTarget, RoomKind, Spell, Tile, World,
+    CreatureKind, Difficulty, DoorKind, ResearchStep, ResearchTarget, RoomKind, SacrificeRecipe,
+    Spell, TempleReward, Tile, World,
 };
 use freedkii_level::{load, load_named, LevelMap, Thing, TriggersFile};
 use std::collections::VecDeque;
@@ -1245,16 +1246,37 @@ fn the_temple_ships_the_realms_sacrifice_recipes() {
         .expect("the table's two-Vampire recipe");
     assert_eq!(gift.reward_creature(), Some(CreatureKind::BileDemon));
 
-    // The six recipes that grant an Objects.kwd special stay recorded: their
-    // effects are not recovered, so none of them may consume a creature.
+    // Five of the sixteen grant an Objects.kwd special, and all five name a
+    // special whose effect this port implements.
     assert!(world
         .sacrifices
         .iter()
         .any(|recipe| recipe.reward == 2 && recipe.reward_id == 122));
-    assert!(!world
+    assert_eq!(
+        world
+            .sacrifices
+            .iter()
+            .filter(|recipe| recipe.reward == 2)
+            .count(),
+        5,
+        "five recipes grant a Special [ ... ] object"
+    );
+    assert!(world
         .sacrifices
         .iter()
-        .any(|recipe| recipe.reward == 2 && recipe.is_playable()));
+        .any(|recipe| recipe.reward_object() == Some(TempleReward::ManaBoost)));
+    // Only the two Receive Imps recipes ask for Keeper creatures alone. The
+    // Mana Boost, Reveal Map and Make Safe recipes name Monks, Fireflies,
+    // Knights or Dwarves — heroes the port's hand cannot offer — so they stay
+    // recorded but unplayed.
+    assert_eq!(
+        world
+            .sacrifices
+            .iter()
+            .filter(|recipe| recipe.reward == 2 && SacrificeRecipe::is_playable(recipe))
+            .count(),
+        2
+    );
 }
 
 #[test]
