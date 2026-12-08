@@ -2297,21 +2297,27 @@ different function and makes no such call. Bit 4 is therefore the room-floor
 marker, not a claim permission: the claim path reads bit 2 instead
 (`0x4a7408`).
 
-The remaining bits of the same dword are markers the row sets and the
-`test ... [+0x17b]` sites share. Bit 2 (`0x4`) covers 27 rows - the 17 room
-rows, 8, 9, 28, 29 and 32-37 - with five tests, one of which (`0x4a7408`)
-counts the cells of one terrain code inside a rectangle. Bit 3 (`0x8`) covers
-six rows (2, 6, 7, 9, 27, 38) with 31 tests; bit 5 (`0x20`) covers 22 rows
-(the room rows plus 8, 9, 32, 34, 36) with two tests (`0x40a276`, `0x4375ce`);
-bit 6 (`0x40`) covers rows 1, 9 and 30 with one test (`0x44b8dc`). The upper
-half is sparse: bit 16 (`0x10000`) on rows 1, 9, 30 with eleven tests, bit 17
-(`0x20000`) on row 9 with one (`0x43ab63`), bit 18 (`0x40000`) on rows 1, 2,
-6, 30, bit 19 (`0x80000`) on row 5, bit 20 (`0x100000`) on row 4 with no test,
-bit 23 (`0x800000`) on rows 2, 6, 33, bit 24 (`0x1000000`) on rows 1, 4, 5, 6,
-7, 30 with nine tests, bit 28 (`0x10000000`) on 27 rows with three, and bit 29
-(`0x20000000`) on 16 rows (10-14, 17-19, 21-26, 28, 29) with thirty. Bits 10,
-11, 12, 13 and 15 appear on two to five rows each and are not traced either.
-Only bits 0, 1, 4, 7 and 8 are pinned to a behaviour; the rest stay open.
+The remaining bits are markers the row sets share, and most of them have no
+direct byte test at all. A strict count - a mask on the same `test` line, or a
+`test al` immediately after the load - gives: bit 0 (`0x1`) 54 sites, bit 1
+(`0x2`) 9, bit 2 (`0x4`) 7, bit 3 (`0x8`) 31, bit 4 (`0x10`) 4, bit 6 (`0x40`)
+1, bit 7 (`0x80`) 27 plus 3 combined `0x81` tests, bit 17 (`0x20000`) 1
+(`0x44bb46`), bit 19 (`0x80000`) 1 (`0x4eb606`), bit 24 (`0x1000000`) 2
+(`0x44155f`, `0x485497`) and bit 29 (`0x20000000`) 28. Bit 5 (`0x20`, 22
+rows) and bits 8, 16, 18, 20, 23, 28 and the 10/11/12/13/15 group have no test
+in the image, so the engine never branches on them directly; the two `0x20`
+hits an earlier sweep reported are `[cell+0x9] & 0x20`, not terrain.
+
+What the tested markers do: bit 2 gates the placement path - `0x44ca2f` uses
+`[def+0x1ad] >> 1` as a height, `0x4ec2fe` compares `+0x1ab`/`+0x1ad` and the
+bytes at `+0x1c4`/`+0x1c5`, `0x4489ff` substitutes the default word
+`[0x6dd5d0]` when it is clear, and `0x4a7408` counts one terrain code over a
+rectangle. Bit 3 rejects a cell in the two identical placement tests
+(`0x436d20`, `0x44a662`) and keeps a `0x2000` bit set at `0x441529`. Bit 6 has
+one test: `0x44b8dc` treats the tile as occupied when the terrain manager's
+`[+0x21c](x, y, 0)` answers zero. Bit 7 is the water marker and has 27
+tests; bit 8 (lava) has no direct test. Bit 29 marks the room rows. Only bits 0, 1, 4, 7 and 8 are pinned to a behaviour; the rest
+stay unnamed.
 
 The training payout is a creature AI state, not a room object: `0x475f90` reads
 the creature at `this+8`, checks the cap in `0x6dd984`, scales definition `+0x6b9`
@@ -3057,6 +3063,24 @@ Eligibility, as the scan applies it:
   pass, where two things' values are added and handed to `0x4c8360` with both
   positions. That makes it a light radius, not a health or size field.
 
+  The pass is driven from the renderer at `0x40dd63`: a draw routine saves the
+  thing's `+0x1a7`/`+0x1ab` position, replaces it with the tile coordinates it
+  is about to draw (`<< 4`), calls `0x4c7cf0` with the tile's two coordinates,
+  the thing, two out pointers and the possessed bit
+  (`([thing+0x3e5] >> 7) & 1`), restores the position, and hands the two out
+  values to the draw path (`[+0x20c]`, then `[+0x240](x >> 12, y >> 12)`). So
+  the query runs once per drawn thing at that thing's tile, and its last
+  argument is the possessed bit. `0x4c7cf0` builds the vector from the thing's
+  position to the tile, normalises it with `0x4c7ff0`/`0x4c7f40`, converts the
+  squared length with `0x650060`, compares `distance + [thing+0x1ff]` against
+  the running best, and calls the four services to collect candidates;
+  `0x4c8360` is the 3-D distance helper - it loads six floats, scales them by
+  the double at `0x65ea18`, and answers `0x7fffffff` when the pair is out of
+  range. The winner's position and value land in `0x6d7af0`/`0x6d7af4`/
+  `0x6d7af8`, and `0x6d7b08` is raised for the duration of the search
+  (`0x4c7e55`) and cleared after it (`0x4c7e8a`), which keeps the visitors from
+  re-entering the search.
+
   That pass decides whether light crosses a cell edge with `[0x6935c0]`,
   which is the predicate `0x4bec70(cell_a, cell_b)`. It returns 0 for a
   blocked edge and `(cell_b & 3) + 1` (1..4) otherwise. An edge is blocked
@@ -3082,7 +3106,16 @@ Eligibility, as the scan applies it:
   `1` or `3` and the constructor fills `8`, so `4` means the byte started at
   `0` (unowned, unblocked, no liquid, `0x2` clear) and the hook ors `0x4`
   while `[creature+0x110]` is set. That is the value the beam walker singles
-  out; what `[creature+0x110]` represents is still open. The port has no per-cell lighting and no viewed-creature
+  out.
+
+  `[creature+0x110]` is a 32-bit state word, not a pointer: the constructor
+  stores 0 (`0x49bf97`), the updater compares it with 3 (`0x49cc19`), and its
+  one setter is `0x49d6e0` - it takes an argument, spawns or retargets an
+  effect at the creature's `+0x1a` position through the manager at `[0x74b100]`
+  (effect class `0xe9` or `0xea`, the definition's `+0xa9` and the previous
+  effect at `+0x2e` as arguments), stores the new effect at `+0x2e` and the
+  argument at `+0x110`. A nonzero value is the only way a shipped cell acquires
+  `0x4`. What the state and the two effect classes mean is still open. The port has no per-cell lighting and no viewed-creature
   state, so it keeps modelling the nibble as `0x8` plus the liquid codes.
 
   Past the cell flag the query asks the level's `[+0x1d8](x, y)`
