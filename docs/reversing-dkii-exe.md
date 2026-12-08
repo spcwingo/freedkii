@@ -2297,27 +2297,49 @@ different function and makes no such call. Bit 4 is therefore the room-floor
 marker, not a claim permission: the claim path reads bit 2 instead
 (`0x4a7408`).
 
-The remaining bits are markers the row sets share, and most of them have no
-direct byte test at all. A strict count - a mask on the same `test` line, or a
+Once the rows are read by name the remaining bits form a property lattice, not
+38 unrelated sets. Rows 10-26 all carry `0x30000034`, except Portal 12
+`0x20000034` and Library, Training Room and Prison (15, 16, 20) `0x10000034`.
+The markers that separate row groups are:
+
+- `0x8` solid or undiscovered: Rock (2), Gold (6), Gems (7), Reinforced Wall
+  (9), Fog Of War (27), Claim Scan (38) - exactly the six rows the two
+  placement tests (`0x436d20`, `0x44a662`) reject;
+- `0x40` impassable wall: Impenetrable Rock (1), Reinforced Wall (9), Edge of
+  Map (30) - the three rows the occupancy test `0x44b8dc` rejects;
+- `0x20` claimed: Claimed Path (8), Reinforced Wall (9), every room (10-26),
+  Claimed Vault (32), Hero Gate [FrontEnd] (34), Hero Stone Bridge (36) - 22
+  rows, and the engine never tests it;
+- bits 10-24 are per-row detail: `0x400` on 8 and 35, `0x800` on 9, `0x1000`
+  on 4 and 5, `0x2000` on 8, 9 and 35, `0x8000` on 3, 8, 31, 32 and 35,
+  `0x10000` on 1, 9 and 30, `0x20000` on 9, `0x40000` on 1, 2, 6 and 30,
+  `0x80000` on 5, `0x100000` on 4, `0x800000` on 2, 6 and 33, and `0x1000000`
+  on 1, 4, 5, 6, 7 and 30;
+- `0x10000000` on every row but the portal and hero-gate family (12, 29,
+  33-37), and `0x20000000` on the sixteen proper rooms and gates (10-14,
+  17-19, 21-26, 28, 29).
+
+A strict count of the byte's test sites - a mask on the same `test` line, or a
 `test al` immediately after the load - gives: bit 0 (`0x1`) 54 sites, bit 1
 (`0x2`) 9, bit 2 (`0x4`) 7, bit 3 (`0x8`) 31, bit 4 (`0x10`) 4, bit 6 (`0x40`)
 1, bit 7 (`0x80`) 27 plus 3 combined `0x81` tests, bit 17 (`0x20000`) 1
 (`0x44bb46`), bit 19 (`0x80000`) 1 (`0x4eb606`), bit 24 (`0x1000000`) 2
-(`0x44155f`, `0x485497`) and bit 29 (`0x20000000`) 28. Bit 5 (`0x20`, 22
-rows) and bits 8, 16, 18, 20, 23, 28 and the 10/11/12/13/15 group have no test
-in the image, so the engine never branches on them directly; the two `0x20`
-hits an earlier sweep reported are `[cell+0x9] & 0x20`, not terrain.
+(`0x44155f`, `0x485497`) and bit 29 (`0x20000000`) 28. Bit 5 (`0x20`) and
+bits 8, 10-16, 18, 20, 23 and 28 have no test in the image, so the engine
+never branches on them directly; the two `0x20` hits an earlier sweep
+reported are `[cell+0x9] & 0x20`, not terrain.
 
 What the tested markers do: bit 2 gates the placement path - `0x44ca2f` uses
 `[def+0x1ad] >> 1` as a height, `0x4ec2fe` compares `+0x1ab`/`+0x1ad` and the
 bytes at `+0x1c4`/`+0x1c5`, `0x4489ff` substitutes the default word
 `[0x6dd5d0]` when it is clear, and `0x4a7408` counts one terrain code over a
-rectangle. Bit 3 rejects a cell in the two identical placement tests
-(`0x436d20`, `0x44a662`) and keeps a `0x2000` bit set at `0x441529`. Bit 6 has
-one test: `0x44b8dc` treats the tile as occupied when the terrain manager's
-`[+0x21c](x, y, 0)` answers zero. Bit 7 is the water marker and has 27
-tests; bit 8 (lava) has no direct test. Bit 29 marks the room rows. Only bits 0, 1, 4, 7 and 8 are pinned to a behaviour; the rest
-stay unnamed.
+rectangle. Bit 3 being solid is what the two placement tests reject, and
+`0x441529` keeps a `0x2000` status bit set when it is present. Bit 6 being an
+impassable wall is what `0x44b8dc` tests - the tile counts as occupied when
+the terrain manager's `[+0x21c](x, y, 0)` answers zero. Bit 7 is water (27
+tests) and bit 8, lava, has no direct test because the cell writer reads both
+as liquid codes. Every other marker is data the engine carries but never
+branches on.
 
 The training payout is a creature AI state, not a room object: `0x475f90` reads
 the creature at `this+8`, checks the cap in `0x6dd984`, scales definition `+0x6b9`
@@ -3081,6 +3103,12 @@ Eligibility, as the scan applies it:
   (`0x4c7e55`) and cleared after it (`0x4c7e8a`), which keeps the visitors from
   re-entering the search.
 
+  The two draw slots hang off the view object at `[view+0x53]`: `+0x20c` takes
+  the pair the query returned (29 call sites in the image) and a nonzero answer
+  skips the draw (`0x40dd90` jumps to `0x40e282`), after which `+0x240` draws at
+  `(x >> 12, y >> 12)`. `+0x240` has no other call site, so it belongs to this
+  path alone.
+
   That pass decides whether light crosses a cell edge with `[0x6935c0]`,
   which is the predicate `0x4bec70(cell_a, cell_b)`. It returns 0 for a
   blocked edge and `(cell_b & 3) + 1` (1..4) otherwise. An edge is blocked
@@ -3115,7 +3143,12 @@ Eligibility, as the scan applies it:
   (effect class `0xe9` or `0xea`, the definition's `+0xa9` and the previous
   effect at `+0x2e` as arguments), stores the new effect at `+0x2e` and the
   argument at `+0x110`. A nonzero value is the only way a shipped cell acquires
-  `0x4`. What the state and the two effect classes mean is still open. The port has no per-cell lighting and no viewed-creature
+  `0x4`.   The manager is the engine object installed at `0x74b518` (`0x55d580`), which
+  also serves name-based resource loads through `+0x1c`; `+0x20` returns an
+  instance for `(position, id, definition word, previous instance)`. Its ids
+  (`0x32d` at `0x46feca`, `0xe9`/`0xea` at `0x49d6c7` and `0x4d883f`) are table
+  entries rather than thing class ids, because class ids index `0x6cd1a0`.
+  What the state and the two ids select is still open. The port has no per-cell lighting and no viewed-creature
   state, so it keeps modelling the nibble as `0x8` plus the liquid codes.
 
   Past the cell flag the query asks the level's `[+0x1d8](x, y)`
