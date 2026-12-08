@@ -2226,9 +2226,18 @@ high nibble is set, and `0x49d660` later toggles just bit `0x4` as
 footprint: `0x4a75f0` compares `[[thing+0x2a]+0x1000]` with a player index
 (`0x4a760a`..`0x4a7617`), and `+0x2a` is the owner pointer kept beside the
 owner id at `+0x28` (`0x4ab7a0` stores both from a 16-bit id in the table at
-`0x6d95c8`, `0x4ab8b0` clears both). Because the value is shifted up four
-bits, an unowned cell's nibble stays zero, which is why the resting `8` reads
-as empty and `0x4c7b60` tests `(byte & 0xf0) != 0` for "a creature is here".
+`0x6d95c8`, `0x4ab8b0` clears both). The id resolves to one of the seven
+player records the manager allocates in `0x4b80f0` (7 x `0x1029` bytes at
+`[manager+0xa]`), and that constructor writes the 1-based number into each
+record's `+0x1000` (`0x4b8192`). Because the value is shifted up four bits, an
+unowned cell's nibble stays zero, which is why the resting `8` reads as empty
+and `0x4c7b60` tests `(byte & 0xf0) != 0` for "a creature is here".
+
+The `0x8` bit is the only one of that byte the walk query reads, and the
+pathing notification `0x4c4970` applies no mask, so the low bits `0x2` and
+`0x4` the spawn hook sets never change the walk - the port keeps ignoring
+them.
+
 
 Past the cell flag the query walks the thing chain on the cell (`0x44b430`
 asks the level's `[+0x1d8](x, y)` for a 16-bit handle, then follows the `+0xc`

@@ -1281,10 +1281,11 @@ The direction of that weighting is not established (it divides by the distance
 to the owner's tile rather than multiplying by it), so only the arithmetic is
 recorded. `FUN_004bbfd0` is just `return this + 0xb43`, and the call passes
 `this+0x2a` - the address of the owner pair, not the pointer it holds - so the
-tile is the owner's own position words at `+0xb43`/`+0xb45`. `+0x2a` is the
-owner pointer kept beside the owner id at `+0x28` (`0x4ab7a0` fills both from a
-16-bit id, `0x4ab8b0` clears both), the same field the cell map's high nibble
-comes from.
+tile is the player record's own position words at `+0xb43`/`+0xb45`. `+0x2a` is
+the owner pointer kept beside the owner id at `+0x28` (`0x4ab7a0` fills both
+from a 16-bit id, `0x4ab8b0` clears both), the same field the cell map's high
+nibble comes from. The port has no per-player position of its own, so this
+distance has no counterpart there; only the arithmetic is ported.
 
 `FUN_0045df40` is the check:
 
@@ -2884,19 +2885,26 @@ Eligibility, as the scan applies it:
   `[level+0x18] + 4` (width `+4`, height `+8`, one byte per cell at `+0xc`).
   Bit `0x8` of the low nibble is the cell's "blocks the walk" flag and is
   tested first (`test byte[cell],0x8`, `0x449d43`), before any thing is looked
-  at. The high nibble is the occupant's owner number: `FUN_004a75f0` reads
-  `[[thing+0x2a]+0x1000]` into a comparison with a player index
-  (`0x4a760a`..`0x4a7617`), and `+0x2a` is the owner pointer kept beside the
-  owner id at `+0x28` - `0x4ab7a0` stores both from a 16-bit id looked up in
-  the table at `0x6d95c8`, and `0x4ab8b0` clears both. A creature writes that
-  same byte shifted up by four bits, so the nibble doubles as the occupant
+  at, and that `0x8` is the only bit of the byte the query reads: the pathing
+  notification `0x4c4970` applies no mask either, so the low bits `0x2` and
+  `0x4` that the spawn hook sets never change the walk. The high nibble is the
+  occupant's owner number: `FUN_004a75f0` reads `[[thing+0x2a]+0x1000]` into a
+  comparison with a player index (`0x4a760a`..`0x4a7617`), and `+0x2a` is the
+  owner pointer kept beside the owner id at `+0x28` - `0x4ab7a0` stores both
+  from a 16-bit id looked up in the table at `0x6d95c8`, and `0x4ab8b0` clears
+  both. That id resolves to one of the seven player records the player manager
+  allocates in its constructor `0x4b80f0` (count 7 at `+0x0`, the records are
+  7 x `0x1029` bytes at `[manager+0xa]`, `0x7123` bytes in all), and the same
+  constructor writes the 1-based player number into `+0x1000` of each record
+  (`0x4b8192`), so 0 is the only value that means unowned. A creature writes
+  that same byte shifted up by four bits, so the nibble doubles as the occupant
   test: `0x4c7b60` returns `(byte & 0xf0) != 0`, and `0x44b430` (the
   "creature at (x, y)" lookup) and the area scan `0x4490c0` both answer
   "nothing here" without reading the thing chain when it is zero. The resting
   `8` the level constructor leaves has a zero high nibble, so an empty cell
-  reads as unoccupied. Neither field is a `.kld` column - the shipped maps write only 1..7 into the tile
-  flag byte, so bit `0x8` is never set in the file - which makes the map
-  runtime state. It is written through two setters on that object:
+  reads as unoccupied. Neither field is a `.kld` column - the shipped maps
+  write only 1..7 into the tile flag byte, so bit `0x8` is never set in the
+  file - which makes the map runtime state. It is written through two setters on that object:
   `0x4c7a70`, which stores and then notifies `0x4c4970` so the pathing map can
   follow, and `0x4c7ab0`, which stores silently; `0x4c7980` allocates the byte
   array and zeroes it. Three callers supply every byte. The level constructor
