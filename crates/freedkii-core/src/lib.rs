@@ -117,13 +117,14 @@ pub fn hatchery_generation_ticks(tiles: u32, base: u32) -> u64 {
     (scaled as u64).saturating_mul(ROOM_CADENCE_TICKS)
 }
 
-/// Damage a magic door's fireball deals. FreeDKII's own combat scale, like
-/// the trap damages.
+/// Damage a magic door's fireball deals. FreeDKII's own combat scale; no
+/// shipped row carries it.
 pub const MAGIC_DOOR_DAMAGE: i32 = 30;
 /// Ticks between a sentry trap's bolts.
 pub const SENTRY_COOLDOWN: u32 = TICKS_PER_SECOND;
-/// Damage one sentry bolt deals: the manual's "minimal".
-pub const SENTRY_DAMAGE: i32 = 10;
+/// Damage one sentry bolt deals: the `Cannon Ball` row `Traps.kwd` names at
+/// `+0x20D` carries 50 at `Shots.kwd +0x98`.
+pub const SENTRY_DAMAGE: i32 = 50;
 /// Tiles a sentry can see, in Manhattan distance.
 pub const SENTRY_RANGE: i32 = 3;
 /// Tiles a freeze or fear trap reaches, in Manhattan distance. The manual
@@ -3445,6 +3446,53 @@ impl TrapKind {
         }
     }
 
+    /// The `Shots.kwd` row this trap fires, as the shot table's 1-based
+    /// index, or `None` for a trap with no shot.
+    ///
+    /// `Traps.kwd` holds it as a byte at `+0x20D`; the trap copier `0x566410`
+    /// moves it to definition `+0x2B5`, the object builder at `0x4A0E56` stores
+    /// it in the trap's settings at `+0xBB`, and `0x49E400` spawns that row
+    /// through `0x4ADC30` when the trap fires. Every record names the row of
+    /// its own name: 27 `Spike`, 59 `Lightning Trap Shot`, 58 `Gas Trap Cloud`,
+    /// 14 `Fireburst`, 26 `Boulder`, 13 `Alarm`, 44 `Cannon Ball` for the
+    /// sentry, 45 `Freeze Trap Shot`, 25 `Fear`, 39 `Trigger Trap`, and none
+    /// for the guard post, whose record stores 0.
+    pub fn shot(self) -> Option<u8> {
+        match self {
+            TrapKind::Spike => Some(27),
+            TrapKind::Lightning => Some(59),
+            TrapKind::Gas => Some(58),
+            TrapKind::Fireburst => Some(14),
+            TrapKind::Boulder => Some(26),
+            TrapKind::Alarm => Some(13),
+            TrapKind::Sentry => Some(44),
+            TrapKind::Freeze => Some(45),
+            TrapKind::Fear => Some(25),
+            TrapKind::Trigger => Some(39),
+            TrapKind::GuardPost => None,
+        }
+    }
+
+    /// Damage the trap's shot carries, from the `Shots.kwd` damage column at
+    /// `+0x98` (which the shot copier moves to `Data1`): 50 spike, 25
+    /// lightning, 50 gas, 50 fireburst, 5 alarm, 50 cannon ball, 12 freeze.
+    /// The boulder, fear and trigger rows carry 0; the boulder trap's own
+    /// crushing damage is the port's, since the object it rolls is not
+    /// recovered.
+    pub fn damage(self) -> i32 {
+        match self {
+            TrapKind::Spike => 50,
+            TrapKind::Lightning => 25,
+            TrapKind::Gas => 50,
+            TrapKind::Fireburst => 50,
+            TrapKind::Boulder => 0,
+            TrapKind::Alarm => 5,
+            TrapKind::Sentry => SENTRY_DAMAGE,
+            TrapKind::Freeze => 12,
+            TrapKind::Fear | TrapKind::Trigger | TrapKind::GuardPost => 0,
+        }
+    }
+
     /// The trap a `Traps.kwd` record names.
     ///
     /// Records 1 to 11 are the buildable traps; the table's later rows are
@@ -4136,7 +4184,7 @@ impl SacrificeRecipe {
 ///
 /// The original's effect reads the runtime global `DAT_006dd640`, which lives
 /// in BSS without an initialiser in the file, so the amount is FreeDKII's own
-/// policy — like the trap damages — not a recovered constant. It is clamped to
+/// policy, not a recovered constant. It is clamped to
 /// the realm's mana ceiling when granted.
 pub const TEMPLE_MANA_BOOST: u32 = 1_000;
 
@@ -13625,42 +13673,45 @@ fn fire_trap_effect(
     match kind {
         TrapKind::Spike => {
             for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
-                hero.hp -= 30;
+                hero.hp -= kind.damage();
             }
             for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
-                creature.take_damage(30);
+                creature.take_damage(kind.damage());
             }
             logs.push("Spikes erupt from the floor.");
         }
         TrapKind::Lightning => {
             for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
-                hero.hp -= 55;
+                hero.hp -= kind.damage();
             }
             for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
-                creature.take_damage(55);
+                creature.take_damage(kind.damage());
             }
             logs.push("A lightning trap discharges.");
         }
         TrapKind::Gas => {
             for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
-                hero.hp -= 12;
+                hero.hp -= kind.damage();
                 hero.poison = 14;
             }
             for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
-                creature.take_damage(12);
+                creature.take_damage(kind.damage());
             }
             logs.push("Poison gas floods the corridor.");
         }
         TrapKind::Fireburst => {
             for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
-                hero.hp -= 40;
+                hero.hp -= kind.damage();
             }
             for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
-                creature.take_damage(40);
+                creature.take_damage(kind.damage());
             }
             logs.push("A fireburst trap detonates.");
         }
         TrapKind::Boulder => {
+            // The `Boulder` shot row carries no damage: the crushing is the
+            // rolling object's, which is not recovered, so the port keeps its
+            // own scale here.
             for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
                 hero.hp -= 45;
             }
@@ -13670,14 +13721,17 @@ fn fire_trap_effect(
             logs.push("A boulder rolls through the ranks.");
         }
         TrapKind::Alarm => {
-            // An alarm alerts the good side, whoever laid it.
+            // An alarm alerts the good side, whoever laid it. Its `Alarm`
+            // shot carries the shipped 5 damage.
             for hero in heroes.iter_mut() {
+                hero.hp -= kind.damage();
                 hero.enraged = 200;
             }
             logs.push("An alarm trap shrieks; the heroes fly into a rage.");
         }
         TrapKind::Freeze => {
             for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+                hero.hp -= kind.damage();
                 // A weak intruder shatters in the ice instead of thawing.
                 if hero.hp * 100 <= hero.max_hp * FREEZE_SHATTER_PERCENT {
                     hero.hp = 0;
@@ -13686,6 +13740,7 @@ fn fire_trap_effect(
                 }
             }
             for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+                creature.take_damage(kind.damage());
                 if creature.hp * 100 <= creature.max_hp() * FREEZE_SHATTER_PERCENT {
                     creature.hp = 0;
                 } else {
@@ -15404,6 +15459,65 @@ mod tests {
     }
 
     #[test]
+    fn the_traps_fire_the_shots_their_records_name() {
+        // `Traps.kwd +0x20D` names each trap's `Shots.kwd` row; the damage is
+        // that row's `+0x98`. Every name matches: Spike, Lightning Trap Shot,
+        // Gas Trap Cloud, Fireburst, Boulder, Alarm, Cannon Ball (the sentry),
+        // Freeze Trap Shot, Fear and Trigger Trap.
+        let rows = [
+            (TrapKind::Spike, Some(27), 50),
+            (TrapKind::Lightning, Some(59), 25),
+            (TrapKind::Gas, Some(58), 50),
+            (TrapKind::Fireburst, Some(14), 50),
+            (TrapKind::Boulder, Some(26), 0),
+            (TrapKind::Alarm, Some(13), 5),
+            (TrapKind::Sentry, Some(44), SENTRY_DAMAGE),
+            (TrapKind::Freeze, Some(45), 12),
+            (TrapKind::Fear, Some(25), 0),
+            (TrapKind::Trigger, Some(39), 0),
+            (TrapKind::GuardPost, None, 0),
+        ];
+        for (kind, shot, damage) in rows {
+            assert_eq!(kind.shot(), shot, "{} shot", kind.name());
+            assert_eq!(kind.damage(), damage, "{} damage", kind.name());
+        }
+        assert_eq!(SENTRY_DAMAGE, 50);
+    }
+
+    #[test]
+    fn a_spike_trap_takes_the_shipped_fifty() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.heroes.push(Hero {
+            id: 90,
+            kind: HeroKind::Knight,
+            at: (20, 11),
+            hp: 500,
+            max_hp: 500,
+            boss: false,
+            damage: 40,
+            bounty: 0,
+            cooldown: 999,
+            move_cooldown: 999,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        let keeper = world.keeper_id();
+        world.traps.push(Trap {
+            at: (20, 11),
+            kind: TrapKind::Spike,
+            charges: 1,
+            owner: keeper,
+            cooldown: 0,
+        });
+        world.step();
+        assert_eq!(world.heroes[0].hp, 500 - 50);
+    }
+
+    #[test]
     fn a_guard_post_sends_the_defenders_after_what_it_spots() {
         let mut world = open_world();
         world.creatures.clear();
@@ -15897,8 +16011,8 @@ mod tests {
         });
         world.step();
         assert_eq!(
-            world.heroes[0].hp, 70,
-            "the spike fires at the trigger's target"
+            world.heroes[0].hp, 50,
+            "the spike fires its shipped 50 at the trigger's target"
         );
         assert_eq!(world.traps.len(), 2);
         assert_eq!(world.traps[0].charges, 3);

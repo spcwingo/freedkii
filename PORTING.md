@@ -913,17 +913,29 @@ against the files, and `spell_costs` pins the eleven keeper spells to
 `KeeperSpells.kwd +0x11C`, so the shop's prices are the shipped ones and
 cannot drift.
 A sentry sees three tiles (Manhattan), fires one bolt at the nearest
-intruder for 10 damage, and needs a second between shots; its `shots` byte
-gives it eight charges. The other trap damages remain FreeDKII's combat
-scale, as the manual describes them only as small, average, substantial or
-devastating.
+intruder for 50 damage, and needs a second between shots; its `shots` byte
+gives it eight charges.
+
+A trap's damage is no longer FreeDKII's own scale. `Traps.kwd` names a shot
+at `+0x20D`; the trap copier `0x566410` moves it to definition `+0x2B5`, the
+object builder `0x4A0E56` stores it in the trap's settings at `+0xBB`, and the
+firing routine `0x49E400` spawns that `Shots.kwd` row through `0x4ADC30`.
+The shipped column names each trap's own row, and the port takes the row's
+`+0x98` damage: 50 spike, 25 lightning, 50 gas, 50 fireburst, 5 alarm, 50
+for the sentry's `Cannon Ball`, 12 for the `Freeze Trap Shot`. The boulder,
+fear and trigger rows carry 0; the boulder trap's crushing damage belongs to
+the object it rolls, which is not recovered, so its 45 stays the port's own
+number and is marked as such. A guard post has no shot (the byte is 0). The
+`freedkii-kwd` `building_costs` test pins every trap's byte and damage to
+the files.
 
 A freeze trap senses intruders within one tile and catches everyone in that
 3x3 blast for ten seconds: they can neither move nor fight, and an intruder
 already at or below a quarter of its health shatters outright. A fear trap
 covers the same blast and sends intruders running for home for ten seconds.
 The manual gives neither a radius nor a duration, so both are FreeDKII's own
-scale, like the trap damages. A trigger trap fires the trap on the next tile
+scale; the freeze trap's 12 damage is the `Freeze Trap Shot` row's. A trigger
+trap fires the trap on the next tile
 (the four orthogonal neighbours of the same owner) at the intruder that
 stepped on it, and a trigger that is set off passes the chain on, matching
 the manual's line of four triggers walking a trap four tiles away. Each

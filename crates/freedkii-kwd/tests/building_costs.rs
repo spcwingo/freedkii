@@ -121,6 +121,57 @@ fn trap_costs_match_the_core() {
 }
 
 #[test]
+fn each_trap_names_its_own_shot() {
+    let (Some(traps), Some(shots)) = (editor_file("Traps.kwd"), editor_file("Shots.kwd")) else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let traps = Table::parse(&traps).unwrap();
+    let shots = Table::parse(&shots).unwrap();
+
+    // `Traps.kwd` holds a shot id byte at `+0x20D`. The trap copier `0x566410`
+    // moves it to definition `+0x2B5`, `0x4A0E56` stores it in the trap's
+    // settings at `+0xBB`, and `0x49E400` spawns that `Shots.kwd` row through
+    // `0x4ADC30`. The damage the core applies is the row's `+0x98`, the column
+    // the shot impact reads.
+    let traps_rows = [
+        (1u32, TrapKind::Gas, "Gas Trap", "Gas Trap Cloud"),
+        (2, TrapKind::Boulder, "Boulder Trap", "Boulder"),
+        (3, TrapKind::Sentry, "Sentry Trap", "Cannon Ball"),
+        (4, TrapKind::Alarm, "Alarm Trap", "Alarm"),
+        (5, TrapKind::Fireburst, "Fireburst Trap", "Fireburst"),
+        (6, TrapKind::Lightning, "Lightning Trap", "Lightning Trap Shot"),
+        (7, TrapKind::Freeze, "Freeze Trap", "Freeze Trap Shot"),
+        (8, TrapKind::Fear, "Fear Trap", "Fear"),
+        (9, TrapKind::Trigger, "Trigger Trap", "Trigger Trap"),
+        (10, TrapKind::Spike, "Spike Trap", "Spike"),
+        (11, TrapKind::GuardPost, "Guard Post", ""),
+    ];
+    for (id, kind, name, shot_name_expected) in traps_rows {
+        let record = traps.record(id as usize - 1).unwrap();
+        let shipped = u32::from(record[0x20D]);
+        assert_eq!(
+            shipped,
+            u32::from(kind.shot().unwrap_or(0)),
+            "{name} shot byte is the shipped 0x20D field"
+        );
+        if let Some(shot) = kind.shot() {
+            let row = shots.record(shot as usize - 1).unwrap();
+            let damage = i32::from_le_bytes([row[0x98], row[0x99], row[0x9a], row[0x9b]]);
+            assert_eq!(damage, kind.damage(), "{name} fires shot {shot}'s damage");
+            // The row at the trap's shot id is spelled for the trap: the gas
+            // trap fires `Gas Trap Cloud`, the sentry a `Cannon Ball`, and the
+            // freeze trap a `Freeze Trap Shot`.
+            let shot_name = shots.name(shot as usize - 1).unwrap().trim().to_owned();
+            assert_eq!(
+                shot_name, shot_name_expected,
+                "{name} fires the row named for it (shot {shot})"
+            );
+        }
+    }
+}
+
+#[test]
 fn door_costs_match_the_core() {
     let Some(bytes) = editor_file("Doors.kwd") else {
         eprintln!("skipped: set DK2_DATA to the game's Data directory");

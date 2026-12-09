@@ -1715,6 +1715,46 @@ nothing in the executable reads those two fields again, so their use is
 unestablished. The damage is the signed **dword at `+0x98`** (`+0x9c` is its
 companion), which the shot carries as `Data1` and the impact subtracts.
 
+## Recovered: what a trap fires
+
+`Traps.kwd` carries the trap's projectile as a byte at record `+0x20D`. The
+trap copier `FUN_00566410` moves it to definition `+0x2B5`, the object builder
+at `0x4A0E56` copies it into the trap's settings at `+0xBB` when the definition
+flag `+0x84` is set, and `FUN_0049E400` fires it: it takes the trap's settings
+through `[trap+0xf6]`, spawns the row at `+0xBB` through `0x4ADC30` (with the
+owner at `[trap+0x28]` and the aim vector at `+0xC1`/`+0xC5`/`+0xC9` scaled by
+the same tile-arrow tables the cast path uses), then tests the returned thing's
+`[+0x124]`. The shipped column names each trap's own row:
+
+| trap | byte | shot | shot damage |
+| --- | --- | --- | --- |
+| Gas Trap | 58 | `Gas Trap Cloud` | 50 |
+| Boulder Trap | 26 | `Boulder` | 0 |
+| Sentry Trap | 44 | `Cannon Ball` | 50 |
+| Alarm Trap | 13 | `Alarm` | 5 |
+| Fireburst Trap | 14 | `Fireburst` | 50 |
+| Lightning Trap | 59 | `Lightning Trap Shot` | 25 |
+| Freeze Trap | 45 | `Freeze Trap Shot` | 12 |
+| Fear Trap | 25 | `Fear` | 0 |
+| Trigger Trap | 39 | `Trigger Trap` | 0 |
+| Spike Trap | 27 | `Spike` | 50 |
+| Guard Post | 0 | none | 0 |
+
+The damage column is the shot impact's `Data1` (see the shot map above), so the
+port now takes a trap's damage from the row its record names instead of its own
+scale: spike 50, gas 50, fireburst 50, lightning 25, alarm 5, sentry 50 (the
+cannon ball), freeze 12. The boulder, fear and trigger rows carry 0. For fear
+and trigger that agrees with their effects; the boulder trap's crushing damage
+belongs to the object it rolls, whose damage is not recovered, so the port
+keeps its own number there and says so. A guard post has no shot at all, and
+its `+0x20D` byte is 0. The freeze trap's 12 is applied to the blast before its
+shatter-or-freeze choice.
+
+The `+0x20D` byte sits just before the record's sound-bank name at `+0x20E`
+(`:TRAP_GAS`, `*TRAP_SENTRY`, ...), which the same copier copies as a 33-byte
+blob into `+0x2B6` onward; the two are separate fields, and `+0x20A`..`+0x20C`
+are copied as three more bytes (`+0x2B2`..`+0x2B4`).
+
 ## Partly recovered: a shot at runtime, and the one health entry point
 
 A flying shot is not a heap object like a creature: every shot lives in a fixed
