@@ -3865,22 +3865,67 @@ running through kind 0x15 (Hero Gate Front End):
 +0x0d  u32  resize handler
 +0x11  u32  unused (zero in every row)
 +0x15  u32  tick
-+0x19  u32  per-kind constant, not an object size (see below)
++0x19  u32  use-action id (0 = none)
 ```
 
 The dispatch code addresses a row as `kind * 0x29 + 0x693d37`, an anchor four
 rows before the first real row (`0x693ddb`). Kinds 0..3 therefore resolve into
 the level-name string data just before the table, so nothing below 4 is a
-usable kind. The `+0x19` word is `0x5c` for the Hatchery, `0x8e` for the
-Casino and `0x86` for the Combat Pit; it cannot be an object size because the
-Casino tick reads `+0xa4` of its own object. What the number means is not
-established.
+usable kind. The `+0x19` word cannot be an object size — the Casino tick reads
+`+0xa4` of its own object. Its getter is `0x4dbe30`; the interaction code at
+`0x46d7cb`, which resolves the thing under the cursor through the game vtable
+`+0x1d4`, posts the value through `FUN_00471c10`, which queues a message on the
+object, and the sibling getter `0x4dbe70` posts `+0x1d` the same way at
+`0x46d622`. The values are action ids: the Casino's `0x8e` is the id its tick
+forces on gamblers through `FUN_00483240`. So `+0x19` is the action a creature
+is given when told to use that kind of room; rooms with no such action (both
+bridges, the graveyard, the gates) carry 0. Which action each remaining id
+names is not recovered here.
 
 This corrects an earlier reading of this document: the row at `0x693f9e`,
 kind 0xf, is the Casino — init `0x4cc380`, resize `0x4cd180` three times, tick
 `0x4cc3a0`, constant `0x8e`. The adjacent row at `0x693fc7`, kind 0x10
 (Combat Pit), is init `0x4cda80`, tick `0x4cdab0`, constant `0x86`; the two
 were swapped.
+
+Reading all 18 rows gives the full dispatch map (R1..R3 are the three resize
+handlers; `+0x11` is zero in every row):
+
+```text
+kind  room            init      R1        R2        R3        tick      act
+0x04  Hatchery        4d2fc0    4eb320    4d33d0    4d3430    4d3000     92
+0x05  Heart           4cebc0    4cec20    4eb320    000000    4cf020     71
+0x06  Library         4e7b00    4d6950    4d6290    4d69a0    4d5930     53
+0x07  Training Room   4e7b00    4e7ad0    4e7a50    4e7ad0    4e7a40    108
+0x08  (bridge)        4d5330    4eb320    4eb320    4eb320    4cc0d0      0
+0x09  Guard Room      4d5330    4d2f90    4d2f90    4d2f90    4d2cd0     97
+0x0a  Workshop        4e9610    4ea4c0    4ea140    4ea570    4e9710     63
+0x0b  Prison          4d7a20    4d7d20    4d7c50    4d7d50    4d7be0    114
+0x0c  Torture Chamber 4e7b00    4e6b80    4e6ad0    4e6b80    4cdab0    127
+0x0d  Temple          4e63c0    4e6020    4e6020    4e6020    4e5ee0    101
+0x0e  Graveyard       4d2330    4d2340    4d24c0    4d2660    4d2380      0
+0x0f  Casino          4cc380    4cd180    4cd180    4cd180    4cc3a0    142
+0x10  Combat Pit      4cda80    4cdf70    4cdd70    4cdf70    4cdab0    134
+0x11  Stone Bridge    4d5330    4eb320    4eb320    4eb320    000000      0
+0x12  Hero Gate       4d3db0    000000    4d3dd0    000000    000000      0
+0x13  Hero Gate       4d3db0    000000    4d4ff0    000000    000000      0
+0x14  (empty row)     000000    000000    000000    000000    000000      0
+0x15  ?               4d4760    4d4790    4d40a0    000000    4d47e0      0
+```
+
+The last column is the use-action id; `0x08` (bridge, 0), `0x0e` (graveyard,
+0) and the gate rows show the zero case.
+
+The names follow the shipped record ordering, which the anchored rows confirm
+(Hatchery 4, Heart 5, Prison 0xb, Temple 0xd, Graveyard 0xe, Casino 0xf,
+Combat Pit 0x10). The 8..10 naming rests on that ordering alone: row 8's tick
+`0x4cc0d0` walks the room's tiles every `5 * setting19` ticks and row 0x0a's
+`0x4e9710` is just as busy, so neither body by itself proves which is the
+bridge and which the Workshop. The Torture Chamber (0x0c) and Combat Pit
+(0x10) share tick `0x4cdab0`, which fits both being rooms where occupants take
+damage; that shared tick counts down a per-room byte at `+0x49` and then acts
+on the room's owner at `+0x421`.
+
 The real `0x4cc380` zeroes `+0x4a` (ModeSwitch), `+0x4b` and `+0x4f` (the
 pay-out placement tile), `+0x39` and `+0x3d` (the two mode counters), `+0x41`
 (the running-effect flag), `+0x53` (Activation) and `+0xa0` (Functional).
