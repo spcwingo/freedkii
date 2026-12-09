@@ -4028,8 +4028,10 @@ from the `0xb59` base) while the second half draws without refreshing.
 The object behind `+0x19`, the `+0x425` flag and the virtual target are
 unrecovered, so the port keeps its single past-deadline (`<=` guard) walk
 with the restamp-first ordering and does not model the twelve-tick split.
-Below-deadline entry to `0x4d10a0` is unrecovered (no direct `E8` caller
-was found; the only pointer is at file `0x2917c7`): taken literally the
+Below-deadline entry to `0x4d10a0` is unrecovered (an image-wide scan
+finds no direct `E8` caller; the only pointer is at file `0x2917c7`): room
+ticks dispatch through the room-kind table's code pointers, so the caller
+is a virtual tick with no static edge. Taken literally the
 fall-through would draw on every early tick, so the port treats the
 caller's `>=` guard as the entry condition and the internal `je` as the
 past-vs-equal split.
