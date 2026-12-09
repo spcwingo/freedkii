@@ -7629,9 +7629,10 @@ impl World {
             }
         }
         // The Casino room object has no flat yield. Its tick `FUN_004cc3a0`
-        // pays the gamblers standing in the room through the mode switch, and
-        // the gambling job `FUN_00475ab0` wagers from each creature's own
-        // purse, with the big win in `FUN_004ccb50`/`FUN_004ccd60`. Those
+        // moves settings-based gold for the gamblers standing in the room
+        // through the mode switch, and the gambling job `FUN_00475ab0` wagers
+        // from each creature's own purse, with the big-win selector in
+        // `FUN_004ccb50` and the follow-up in `FUN_004ccd60`. Those
         // amounts are game settings 272..282, and this install ships no tweak
         // block (its `DK2.vol` is an empty placeholder), so the
         // one-gold-per-forty-ticks-per-tile below is the port's stand-in —

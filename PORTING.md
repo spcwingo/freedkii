@@ -540,16 +540,23 @@ no invulnerable timer and no shot objects, only instant spells).
 
 The Casino's own room object has no gold rule. Its descriptor row is kind
 `0xf` in the packed table at `0x693ddb` (stride `0x29`): init `0x4cc380`,
-tick `0x4cc3a0`, size `0x8e`. `FUN_004cc3a0` runs every
+tick `0x4cc3a0`, constant `0x8e`. `FUN_004cc3a0` runs every
 `12 * player+8` ticks, picks a random room tile and spawns the gambling
 object, then moves the gamblers (job `0x96`) through the mode switch; the
-mode-switch branch pays each of them through `FUN_004cd1d0` with
-`-settings[272] * 4` or `-settings[273] * 4`. The job `FUN_00475ab0` takes a
-wager from the creature's own purse and rolls the one-in-42 big win, whose
-payout `FUN_004ccd60` is `min(winnings * 25 / 100, purse)` plus the gold piles
-`min(winnings / 4, purse)`. Settings 272..282 do not ship in this install, so
-the port keeps the manual's flat one-gold-per-forty-ticks-per-tile as a
-documented stand-in and does not claim it as the original rule.
+mode-switch branch pushes `-settings[272] * 4` or `-settings[273] * 4` per
+creature through `FUN_004cd1d0`. That call resolves the room's placement tile
+and finds the player there: a positive amount credits the player's treasury
+(`FUN_004938c0`), a negative one is charged to that treasury first and then to
+the creature's owner (`FUN_004b0f10`). The job `FUN_00475ab0` takes a wager
+from the creature's own purse and calls the big win on an LCG remainder of 42
+(the odds are `1/settings[278]` or `1/settings[279]`, not a fixed one in 42).
+The follow-up `FUN_004ccd60` removes `min(winnings * 25 / 100, purse)` from the purse through
+`FUN_00483460` and drops `min(purse, winnings / 4)` as one to three piles. The
+direction of that deduction is recovered but its meaning (win, rake or spilled
+coins) is not, so nothing in the port depends on it. Settings 272..282 do not
+ship in this install, so the port keeps the manual's flat
+one-gold-per-forty-ticks-per-tile as a documented stand-in and does not claim
+it as the original rule.
 
 The creature health entrance is ported too. `Creature::take_damage` is
 `FUN_004a98b0` for a creature: the amount is scaled by 128/128 and by 160/128

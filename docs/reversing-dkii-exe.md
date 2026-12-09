@@ -3865,13 +3865,22 @@ running through kind 0x15 (Hero Gate Front End):
 +0x0d  u32  resize handler
 +0x11  u32  unused (zero in every row)
 +0x15  u32  tick
-+0x19  u32  room object size
++0x19  u32  per-kind constant, not an object size (see below)
 ```
+
+The dispatch code addresses a row as `kind * 0x29 + 0x693d37`, an anchor four
+rows before the first real row (`0x693ddb`). Kinds 0..3 therefore resolve into
+the level-name string data just before the table, so nothing below 4 is a
+usable kind. The `+0x19` word is `0x5c` for the Hatchery, `0x8e` for the
+Casino and `0x86` for the Combat Pit; it cannot be an object size because the
+Casino tick reads `+0xa4` of its own object. What the number means is not
+established.
 
 This corrects an earlier reading of this document: the row at `0x693f9e`,
 kind 0xf, is the Casino — init `0x4cc380`, resize `0x4cd180` three times, tick
-`0x4cc3a0`, size `0x8e`. The adjacent row at `0x693fc7`, kind 0x10 (Combat
-Pit), is init `0x4cda80`, tick `0x4cdab0`, size `0x86`; the two were swapped.
+`0x4cc3a0`, constant `0x8e`. The adjacent row at `0x693fc7`, kind 0x10
+(Combat Pit), is init `0x4cda80`, tick `0x4cdab0`, constant `0x86`; the two
+were swapped.
 The real `0x4cc380` zeroes `+0x4a` (ModeSwitch), `+0x4b` and `+0x4f` (the
 pay-out placement tile), `+0x39` and `+0x3d` (the two mode counters), `+0x41`
 (the running-effect flag), `+0x53` (Activation) and `+0xa0` (Functional).
@@ -3881,26 +3890,36 @@ random tile of the room through the LCG, spawns effect object `0x140` (the
 gambling prop) and arms `+0x3d`. When `+0x3d` is set it walks the creature
 list for the gamblers — the ones whose action is `0x96` — sends each through
 `FUN_00483240` with `0x8e`, clears `+0x3d` and plays the machine sound. A
-separate pass pays the room's mode switch: for every creature in the room it
+separate pass works the room's mode switch: for every creature in the room it
 calls `FUN_004cd1d0(creature, -(settings[272] * 4))` in mode 0 and
-`-(settings[273] * 4)` in mode 1. `FUN_004cd1d0` pays a positive amount into
-the room owner's treasury (`FUN_004938c0`, which adds to player `+0x149`) or
-spawns a gold pile on the `+0x4b`/`+0x4f` placement tile through `FUN_004ae5f0`;
-a negative amount comes out of the creature's carried gold (`FUN_00483460`)
-and then the owner's treasury.
+`-(settings[273] * 4)` in mode 1. `FUN_004cd1d0` resolves the room from the
+creature's `+0x3b8`, reads the placement tile at `+0x4b`/`+0x4f` and finds the
+player there. A positive amount is added to that player's treasury through
+`FUN_004938c0` (`player+0x149`, saturating); a negative amount is charged to
+that treasury first and the remainder to the creature's owner through
+`FUN_004b0f10`, capped by the owner's `+0x7e`. Both Casino calls are negative, so
+they debit the treasury at the placement tile rather than credit it.
 
 The wagering itself is the gambling job `FUN_00475ab0` (action id 0x96). It
-takes the creature's GoldHeld (`+0x3fa`); mode 0 grants experience
-(`settings[274]`) and calls the gold effect with `settings[272]`, mode 1 grants
-`settings[275]` and subtracts gold. After the wager it rolls the LCG modulo 36
-(mode 0) or 40 (mode 1) and, on 42, calls the big-winner selector
-`FUN_004ccb50(room, creature)`: that writes a countdown
-`settings[280] * cadence` to `+0x3f1`, the winnings `max(sum, settings[282])`
-to `+0x3f3`, zeroes the slapped count (`+0x3f5`), and sets the room's effect
+bails out unless the creature's GoldHeld (`+0x3fa`) exceeds `|settings[273]|`.
+Mode 0 adds `settings[272]` to the carried gold (`FUN_00483380`, capped by the
+definition's carry limit `+0x69c`) and plays effects with `settings[274]`;
+mode 1 removes `settings[273]` (`FUN_00483460`) and plays them with
+`settings[275]`. After the wager it advances the LCG (`* 0x19660d + 0x3c6ef35f`,
+`ror 13`) and divides by `settings[278]` (mode 0) or `settings[279]` (mode 1); a
+remainder of 42 calls the big-winner selector `FUN_004ccb50(room, creature)`:
+that writes a countdown `settings[280] * cadence` to `+0x3f1`, the winnings
+`max(FUN_004b4c80(room), settings[282])` to `+0x3f3`, zeroes the slapped count
+(`+0x3f5`), and sets the room's effect
 flag `+0x41` and start tick `+0x45`. The countdown is served by
-`FUN_004ccd60`, which pays `min(winnings * 25 / 100, GoldHeld)` through
-`FUN_00483460`, grants experience, and spawns gold piles totalling
-`min(winnings / 4, GoldHeld)`, split one/two/three piles at 1000 and 3000.
+`FUN_004ccd60`: it removes `min(winnings * 25 / 100, GoldHeld)` from the
+creature's carried gold through `FUN_00483460` (that function only subtracts
+from `+0x3fa`), plays effect `0x473800` with a quarter of
+`FUN_0047f630(creature+0x26d, 5)`, then drops `min(GoldHeld, winnings / 4)` as
+one, two or three piles (cutoffs 1000 and 3000) at the creature and fires
+effect `0x1388` on the room's other creatures. The arithmetic and the direction
+of the deduction are recovered; whether this step is the win being paid, a
+rake, or spilled coins is not, so no income claim rests on it.
 
 None of settings 272..282 ship in this install, so the port cannot reproduce
 the house edge or the winnings. It keeps the printed manual's flat
@@ -3917,9 +3936,14 @@ the level's definition health (`definition+0x692` scaled by the table at
 non-creature arm. The level-up at `0x4835e6` calls it with
 `newMax - currentMax`, which is why the positive side is the heal cap.
 
-The action dispatcher `FUN_00483da0` calls the same entrance at `0x4840e9`
-with `-(definition+0x61a)`, and one branch at `0x483e9c` does the same when the
-action's target kind byte is 0xc. The field comes from `Creatures.kwd` record
+The creature job handler `FUN_00483da0` (it switches on the job id at
+`+0x25d`) calls the same entrance at `0x4840e9` with `-(definition+0x61a)`,
+and one branch at `0x483e9c` does the same when the target thing's kind byte
+(`+0x18`) is 0xc. Both calls pass the creature itself as the health target and
+use its own definition. The `0x4840e9` call sits on the shared tail that first
+serves a pending big-win countdown (`+0x3f1` through `FUN_004ccd60`) or plays
+effect `0x473800`; the `0x483e9c` branch returns straight after the call. The
+field comes from `Creatures.kwd` record
 `+0xF16` through the row filler at `0x55f332`, which stores it to settings
 `+0x1306`, and the definition filler `0x48a431` copies that to `+0x61a`. The
 eating paths pass `+0x694` and refill health (`0x45476e` is one), which fixes
