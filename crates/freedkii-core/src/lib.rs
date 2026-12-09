@@ -2929,7 +2929,7 @@ impl RoomKind {
             RoomKind::Library => "produces research, unlocking summons",
             RoomKind::GuardRoom => "defenders within 5 tiles hit harder",
             RoomKind::Workshop => "makes traps; banks door points",
-            RoomKind::Casino => "+1 gold per 40 ticks per tile",
+            RoomKind::Casino => "+1 gold / 40 ticks per tile (port stand-in)",
             RoomKind::Temple => "heals the heart and raises fallen creatures",
             RoomKind::Prison => "captures heroes; they convert to skeletons",
             RoomKind::CombatPit => "trains past the cap, required for Horny",
@@ -7628,6 +7628,14 @@ impl World {
                 self.mana = (self.mana + tiles).min(self.mana_max);
             }
         }
+        // The Casino room object has no flat yield. Its tick `FUN_004cc3a0`
+        // pays the gamblers standing in the room through the mode switch, and
+        // the gambling job `FUN_00475ab0` wagers from each creature's own
+        // purse, with the big win in `FUN_004ccb50`/`FUN_004ccd60`. Those
+        // amounts are game settings 272..282, and this install ships no tweak
+        // block (its `DK2.vol` is an empty placeholder), so the
+        // one-gold-per-forty-ticks-per-tile below is the port's stand-in —
+        // the printed manual's room income — and not the original rule.
         if self.tick % 40 == 0 {
             let casinos = self.room_count(RoomKind::Casino) as u32;
             self.gold = self.gold.saturating_add(casinos);
@@ -7685,6 +7693,14 @@ impl World {
                 self.manufacturing = self.manufacturing.saturating_add(workshop);
             }
         }
+        // The original's only health *gain* path the executable shows is the
+        // health entrance `FUN_004a98b0` (positive delta, clamped to the
+        // level's definition health) and the idle action calls it at
+        // `0x4840e9` with `-(definition+0x61a)`, a field filled from
+        // `Creatures.kwd` `+0xF16` (100..273 across the 44 shipped rows). The
+        // sign of that call and the cadence it runs at are not settled, so the
+        // lair top-up below stays the port's own rule rather than a claim
+        // about the original.
         if self.tick % 20 == 0 {
             let lairs = self.room_count(RoomKind::Lair) as i32;
             if lairs > 0 {
@@ -9111,8 +9127,8 @@ impl World {
     /// `Players.kld` record supplies the starting gold and mana the level
     /// stages, its `Variables.kld` `CREATURE_POOL` rows supply the creatures
     /// its portal may still draw, and its creatures' `Creatures.kwd` wages are
-    /// paid from its own gold. The port reuses the human Keeper's room income
-    /// for a rival's owned Casino tiles and the same per-creature mana tick; it
+    /// paid from its own gold. The port gives a rival the same port-policy
+    /// Casino yield as the human Keeper and the same per-creature mana tick; it
     /// does not invent a build or attack plan beyond the existing rival pass.
     fn run_rival_economy(&mut self) {
         if self.rivals.is_empty() {
@@ -9138,8 +9154,9 @@ impl World {
                 self.rivals[index].mana = mana;
             }
         }
-        // A Casino pays its owner one gold per forty ticks, the same room
-        // rule the human Keeper's income uses (manual 7.8's gambling room).
+        // The same port-policy Casino yield the human Keeper gets. The room
+        // object itself pays nothing (see `step`); the original's gambling
+        // settings are not shipped, so this flat yield is the stand-in.
         if self.tick % 40 == 0 {
             let mut gains = vec![0u32; self.rivals.len()];
             for y in 0..self.grid.height() {
@@ -9290,7 +9307,8 @@ impl World {
     /// gold on rooms and then lose its army to a short treasury. Only a rival
     /// with no tile of the room yet logs the raise; expansion is silent. The
     /// rooms are structure, exactly as they are for the human Keeper — the
-    /// Casino's income is the one effect this pass gives a rival directly.
+    /// port-policy Casino yield is the one effect this pass gives a rival
+    /// directly.
     fn run_rival_builders(&mut self) {
         if self.rivals.is_empty() || self.tick == 0 || self.tick % RIVAL_BUILD_INTERVAL != 0 {
             return;
@@ -9858,7 +9876,7 @@ impl World {
     /// Pay each rival's army from its own treasury.
     ///
     /// `payday` covers the human Keeper; a rival's gold is the `Players.kld`
-    /// starting purse plus its Casinos' income. A short treasury costs its
+    /// starting purse plus the port-policy Casino yield. A short treasury costs its
     /// creatures heart, and a creature at zero morale abandons the dungeon.
     fn rival_payday(&mut self) {
         if self.tick % self.payday_interval != 0 || self.rivals.is_empty() {
@@ -16056,10 +16074,11 @@ mod tests {
         assert_eq!(after.hp, after.max_hp(), "a full Heal fills the bar");
     }
 
-    /// A rival's Casino pays it and its own treasury pays its army; an empty
-    /// treasury costs morale until the creature leaves.
+    /// A rival's Casino pays the port's stand-in yield and its own treasury
+    /// pays its army; an empty treasury costs morale until the creature
+    /// leaves.
     #[test]
-    fn a_rival_earns_from_its_casino_and_pays_its_own_wages() {
+    fn a_rival_earns_port_casino_gold_and_pays_its_own_wages() {
         let mut grid = Grid::filled(12, 9, Tile::Floor);
         grid.set(1, 4, Tile::Heart);
         grid.set_owner(1, 4, 3);
@@ -16091,7 +16110,7 @@ mod tests {
             World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 4), (0, 0), scenario);
         world.tick = 39;
         world.step();
-        assert_eq!(world.rivals[0].gold, 11, "one Casino pays at tick 40");
+        assert_eq!(world.rivals[0].gold, 11, "the Casino stand-in pays at tick 40");
 
         // Empty the purse and bill four paydays: the Goblin's morale falls
         // from 100 to zero and it abandons the rival.

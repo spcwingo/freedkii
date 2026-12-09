@@ -3767,8 +3767,8 @@ rule. The genuine economy state is the two `GoldTally` words (Treasury `+0x49`,
 Dungeon Heart `+0x49`), `SuckGold`, the Hatchery's `GenerationSpeed` and
 `ChickensGenerated`, the Graveyard's `DecomposeValue`, and the Casino's
 `ModeSwitch` plus its pay-out placement tiles. The hatchery's three are now
-placed (see "Recovered: how a hatchery makes chickens" below); the Casino and
-Graveyard rules are still open.
+placed (see "Recovered: how a hatchery makes chickens" below) and the Casino's
+rule is recovered below; the Graveyard's rule is still open.
 
 The player object carries the lair and prison totals the job code reads:
 `+0x105` LairCalculated, `+0x109` LairAvailability, `+0x10d` Lair (u16), and
@@ -3840,26 +3840,92 @@ The cast truncates toward zero: `0x626e60` (`__ftol`) sets the x87 control word
 with `or ah, 0x0c`. `FUN_004d3040` is the same recompute reached with the value
 already on the FPU stack (`__ftol() * DAT_006dd618`).
 
-The one number still missing is the setting itself. No file in this retail data
-directory carries the tweak block: the settings are zeroed at `0x4fe54f` and
-only the per-id dispatcher `0x510af0` writes them, from records this install
-does not ship (its `DK2.vol` is a zero-byte placeholder). So the *shape* of the
-rate is recovered and its base is not. The port carries the arithmetic as
-`hatchery_generation_ticks(tiles, base)` and keeps its capacity-based food model
-until a shipped base turns up.
+Setting 18 is the global at `0x6dd614`: the init `0x4d2fc0` reads it at
+`0x4d2fd1`, multiplies it by the level cadence and stores the result in
+`+0x4d`, and the resize handler `0x4d33d0` reads it at `0x4d33d3` before the
+same multiply. The only writer in the executable is `0x510b1d`, inside the
+per-id dispatcher `0x510af0`, and no file in this retail data directory carries
+the tweak block: the settings are zeroed at `0x4fe54f` and filled from records
+this install does not ship (its `DK2.vol` is a zero-byte placeholder). So the
+*shape* of the rate is recovered and its base is not. The port carries the
+arithmetic as `hatchery_generation_ticks(tiles, base)` and keeps its
+capacity-based food model until a shipped base turns up.
 
-## Recovered: what a casino room object does, and what it does not
+## Recovered: the room descriptor table, and how a casino pays
 
-The Casino's room object carries no gold rule. `FUN_004cda80` initialises it:
-`+0x49` and `+0x4a` (the two effect counters) to 0, `+0x53` (Activation) to the
-current tick, `+0x57` to 0, and `Functional` (`+0xa0`) to 0. The tick
-`FUN_004cdab0` only counts those two bytes down, reseeding `+0x49` from the
-game's LCG modulo `DAT_006dd618 * 4` and `+0x4a` modulo `DAT_006dd618 << 5`, and
-plays the animation on the two furniture objects the room lists at
-`*(room+0x19)+0x421` and `+0x423`. `FUN_004cd640` is the creature-side job
-chooser (`FUN_004b1610(0xf)` returns the gambling job) with the distance and
-busy checks around it. The pay-out itself belongs to the casino's game objects,
-not to the room, which is why a room sweep finds counters and no income.
+The room kinds are dispatched from a packed table at `0x693ddb` (file
+`0x2917db`), one `0x29`-byte row per kind, starting at kind 4 (Hatchery) and
+running through kind 0x15 (Hero Gate Front End):
+
+```text
++0x00  u8   kind
++0x01  u32  init
++0x05  u32  resize handler
++0x09  u32  resize handler
++0x0d  u32  resize handler
++0x11  u32  unused (zero in every row)
++0x15  u32  tick
++0x19  u32  room object size
+```
+
+This corrects an earlier reading of this document: the row at `0x693f9e`,
+kind 0xf, is the Casino — init `0x4cc380`, resize `0x4cd180` three times, tick
+`0x4cc3a0`, size `0x8e`. The adjacent row at `0x693fc7`, kind 0x10 (Combat
+Pit), is init `0x4cda80`, tick `0x4cdab0`, size `0x86`; the two were swapped.
+The real `0x4cc380` zeroes `+0x4a` (ModeSwitch), `+0x4b` and `+0x4f` (the
+pay-out placement tile), `+0x39` and `+0x3d` (the two mode counters), `+0x41`
+(the running-effect flag), `+0x53` (Activation) and `+0xa0` (Functional).
+
+`FUN_004cc3a0` is the Casino tick. Every `12 * [player+8]` ticks it picks a
+random tile of the room through the LCG, spawns effect object `0x140` (the
+gambling prop) and arms `+0x3d`. When `+0x3d` is set it walks the creature
+list for the gamblers — the ones whose action is `0x96` — sends each through
+`FUN_00483240` with `0x8e`, clears `+0x3d` and plays the machine sound. A
+separate pass pays the room's mode switch: for every creature in the room it
+calls `FUN_004cd1d0(creature, -(settings[272] * 4))` in mode 0 and
+`-(settings[273] * 4)` in mode 1. `FUN_004cd1d0` pays a positive amount into
+the room owner's treasury (`FUN_004938c0`, which adds to player `+0x149`) or
+spawns a gold pile on the `+0x4b`/`+0x4f` placement tile through `FUN_004ae5f0`;
+a negative amount comes out of the creature's carried gold (`FUN_00483460`)
+and then the owner's treasury.
+
+The wagering itself is the gambling job `FUN_00475ab0` (action id 0x96). It
+takes the creature's GoldHeld (`+0x3fa`); mode 0 grants experience
+(`settings[274]`) and calls the gold effect with `settings[272]`, mode 1 grants
+`settings[275]` and subtracts gold. After the wager it rolls the LCG modulo 36
+(mode 0) or 40 (mode 1) and, on 42, calls the big-winner selector
+`FUN_004ccb50(room, creature)`: that writes a countdown
+`settings[280] * cadence` to `+0x3f1`, the winnings `max(sum, settings[282])`
+to `+0x3f3`, zeroes the slapped count (`+0x3f5`), and sets the room's effect
+flag `+0x41` and start tick `+0x45`. The countdown is served by
+`FUN_004ccd60`, which pays `min(winnings * 25 / 100, GoldHeld)` through
+`FUN_00483460`, grants experience, and spawns gold piles totalling
+`min(winnings / 4, GoldHeld)`, split one/two/three piles at 1000 and 3000.
+
+None of settings 272..282 ship in this install, so the port cannot reproduce
+the house edge or the winnings. It keeps the printed manual's flat
+gold-per-forty-ticks-per-tile as an explicitly labelled stand-in; the room
+object itself, as the table and the tick show, has no flat income.
+
+## Recovered: the health entrance and the idle top-up
+
+Every health change in a creature goes through `FUN_004a98b0(thing, delta,
+roomTag, isSpell)`. `[thing+0x40]` is current health; a zero delta just returns
+it. For a creature the positive path clamps the delta so health cannot pass
+the level's definition health (`definition+0x692` scaled by the table at
+`settings+0xe1+2*level`), and a negative delta is added unclamped in the
+non-creature arm. The level-up at `0x4835e6` calls it with
+`newMax - currentMax`, which is why the positive side is the heal cap.
+
+The creature's idle action `FUN_00483da0` calls the same entrance
+unconditionally at `0x4840e9` with `-(definition+0x61a)`; the other branch, at
+`0x483e9c`, does the same when the action's target kind byte is 0xc. The field
+comes from `Creatures.kwd` record `+0xF16` through the row filler at
+`0x55f332`, which stores it to settings `+0x1306`, and the definition filler
+`0x48a431` copies that to `+0x61a`. The shipped column is 100..273 (Imp 100,
+Black Knight 240, Dark Angel 273), so the raw number is far too large to be a
+per-tick heal and the call's sign and cadence are not settled; the port keeps
+its lair rule and records the located call rather than guessing.
 
 ## Still open
 

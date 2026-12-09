@@ -40,7 +40,7 @@ What is implemented and verified:
 - a 40x24 map per level, generated deterministically from the seed and level:
   a starting hall, an L-shaped corridor to the gate and six diggable seams;
 - digging, mining (40 gold per tile, 130 for gems) and claiming;
-- 15 room records (13 rooms plus wooden and stone bridges), all with real effects: casino income, lair healing,
+- 15 room records (13 rooms plus wooden and stone bridges), all with real effects: port-policy casino income, lair healing,
   training and combat pits, hatchery food capacity and starvation, library
   research by a researcher creature, guard-room damage bonus, workshop-gated
   traps and workshop-manufactured doors, temple
@@ -502,8 +502,10 @@ The hatchery's chicken timer is recovered but not yet wired in: `FUN_004d2fc0`
 sets room `+0x4d` to game setting 18 times the cadence (4), `FUN_004d33d0`
 recomputes it on a resize as `(int)(setting / pow(tiles, 0.315477776)) * 4`, and
 `FUN_004d3000` lays a chicken whenever `+0x49 + +0x4d <= now`, counting it in
-`+0x51`. The setting's numeric base lives in the tweak block at `0x6dd5d8`,
-which nothing in this install populates (the install's `DK2.vol` is an empty
+`+0x51`. Setting 18's slot is the global at `0x6dd5d8 + (18 - 3) * 4 = 0x6dd614`;
+the room init reads it at `0x4d2fd1`, the resize handler at `0x4d33d3`, and
+the only writer is the settings dispatcher at `0x510b1d`. Its numeric base
+lives in the tweak block at `0x6dd5d8`, which nothing in this install populates (the install's `DK2.vol` is an empty
 placeholder), so `hatchery_generation_ticks(tiles, base)` carries the shipped
 arithmetic and the port keeps its capacity-and-starvation food model until the
 base can be read.
@@ -535,6 +537,19 @@ The impact's remaining rules are recorded but not modelled: the invulnerability
 word at `creature+0x444`, the Combat Pit's yield below 21% health, and the
 class-2 and class-4 skips all need state the port does not carry (the port has
 no invulnerable timer and no shot objects, only instant spells).
+
+The Casino's own room object has no gold rule. Its descriptor row is kind
+`0xf` in the packed table at `0x693ddb` (stride `0x29`): init `0x4cc380`,
+tick `0x4cc3a0`, size `0x8e`. `FUN_004cc3a0` runs every
+`12 * player+8` ticks, picks a random room tile and spawns the gambling
+object, then moves the gamblers (job `0x96`) through the mode switch; the
+mode-switch branch pays each of them through `FUN_004cd1d0` with
+`-settings[272] * 4` or `-settings[273] * 4`. The job `FUN_00475ab0` takes a
+wager from the creature's own purse and rolls the one-in-42 big win, whose
+payout `FUN_004ccd60` is `min(winnings * 25 / 100, purse)` plus the gold piles
+`min(winnings / 4, purse)`. Settings 272..282 do not ship in this install, so
+the port keeps the manual's flat one-gold-per-forty-ticks-per-tile as a
+documented stand-in and does not claim it as the original rule.
 
 The creature health entrance is ported too. `Creature::take_damage` is
 `FUN_004a98b0` for a creature: the amount is scaled by 128/128 and by 160/128
@@ -985,8 +1000,9 @@ alliances are respected, so a realm that pairs its rivals sees them stop
 fighting each other.
 
 A rival's economy uses the same shipped rules as the human Keeper where the
-files supply them. It starts with its `Players.kld` gold and mana, collects one
-gold per forty ticks from each Casino slab it owns, and earns the per-creature
+files supply them. It starts with its `Players.kld` gold and mana, collects the
+same port-policy one gold per forty ticks from each Casino slab it owns, and
+earns the per-creature
 mana share on the same one-second tick and cap as the human Keeper. On the
 shipped pay period it pays its own army's `Creatures.kwd` wages from its own
 treasury; a paid army gains heart, a short treasury costs every creature heart
@@ -1011,7 +1027,7 @@ one tile per decision
 beside the room or near its heart, paying the shipped `Rooms.kwd` per-tile
 cost from its own treasury while keeping one payday's wages in hand. The room
 order and the nine-tile shape are the port's; only the Casino acts (its
-income), the other rooms are structure. Once it owns a Workshop, a rival also
+port-policy yield), the other rooms are structure. Once it owns a Workshop, a rival also
 defends its dungeon at the same cadence: it hangs the toughest affordable door
 on a corridor tile of its own (a floor tile with open ground on one axis and
 walls on the other) and, when no new chokepoint is open, sets the strongest
