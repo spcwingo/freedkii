@@ -950,7 +950,9 @@ A guard post is the manual's alarm without the damage: it watches a sphere
 of five tiles (FreeDKII's own scale, the guard room's reach, since the
 manual draws the sphere but does not size it) and when an intruder enters
 it, its owner's creatures inside the same sphere go after that intruder even
-from beyond their usual aggro. It never fires and is never spent; its one
+from beyond their usual aggro. It watches only the other side: a post's own
+creatures are never the intruder it reports, so a rival's post does not alarm
+itself. It never fires and is never spent; its one
 charge only marks it standing. Only the Keeper keeps creature state, so a
 guard post another player owns still raises the alarm in the log but has no
 creatures of its own for the sighting to reach. The good side's posts are

@@ -11125,9 +11125,12 @@ impl World {
                         (hero.at.0 - at.0).abs() + (hero.at.1 - at.1).abs() <= GUARD_POST_RADIUS
                     })
                 } else {
+                    // A post watches the other side, never its owner's own
+                    // creatures, so a rival's post does not alarm itself.
                     creatures.iter().any(|creature| {
-                        (creature.at.0 - at.0).abs() + (creature.at.1 - at.1).abs()
-                            <= GUARD_POST_RADIUS
+                        creature_side(creature, keeper) != owner
+                            && (creature.at.0 - at.0).abs() + (creature.at.1 - at.1).abs()
+                                <= GUARD_POST_RADIUS
                     })
                 };
                 if !spotted {
@@ -15643,6 +15646,36 @@ mod tests {
 
         let loaded = World::load_text(&world.save_text()).unwrap();
         assert_eq!(loaded.traps[0].kind, TrapKind::GuardPost);
+    }
+
+    #[test]
+    fn a_guard_post_ignores_its_owners_creatures() {
+        let mut world = open_world();
+        world.heroes.clear();
+        world.creatures.clear();
+        let keeper = world.keeper_id();
+        let rival = if keeper == 1 { 2 } else { 1 };
+        // A rival's post and a rival's creature: the post must not call that
+        // creature an intruder.
+        world.spawn_creature(CreatureKind::Troll, (6, 11));
+        world.creatures[0].owner = rival;
+        world.creatures[0].move_cooldown = 999;
+        world.traps.push(Trap {
+            at: (5, 11),
+            kind: TrapKind::GuardPost,
+            charges: 1,
+            owner: rival,
+            cooldown: 0,
+        });
+        world.step();
+        assert_eq!(world.traps[0].cooldown, 0, "own creature is no intruder");
+
+        // A Keeper creature in the same sphere is one.
+        world.spawn_creature(CreatureKind::Troll, (7, 11));
+        world.creatures[1].owner = keeper;
+        world.creatures[1].move_cooldown = 999;
+        world.step();
+        assert_eq!(world.traps[0].cooldown, GUARD_POST_ALERT_TIME);
     }
 
     #[test]
