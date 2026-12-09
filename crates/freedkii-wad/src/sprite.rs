@@ -11,6 +11,12 @@
 //! ...   frame data
 //! ```
 //!
+//! `DKII.exe`'s own loader (`0x5ac780`, probe `0x5ac6f0`) confirms that layout:
+//! it reads the count at `+4`, then rewrites each 8-byte entry in place to a
+//! pointer `buffer + offset` and a packed `height << 16 | width`. The offsets
+//! are therefore from the start of the file, and the packed form is what the
+//! draw path reads. The loader takes no palette argument and stores none.
+//!
 //! Frame data is a byte stream with three kinds of token:
 //!
 //! - `0x00`: end the current row;

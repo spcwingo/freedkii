@@ -377,8 +377,10 @@ rather than polled, and that site is still unfound.
 types 1..51; its cases are 1, 2, 4, 5, 6, 7, 8, 9, 14, 16, 17, 18, 22, 23, 25,
 32, 39, 40, 41, 44, 45, 46, 47, 48, 49 and 51, and the rest reach 0x50d6d0 and
 log `Unhandled Trigger Action`. Types 3, 10..13, 15, 19..21, 24, 26..31, 33..38,
-42, 43 and 50 have no case there. Before that, the player performer
-`FUN_004be6b0` handles:
+42, 43 and 50 have no case there. Type 3 `Send To Action Point` is not merely
+unclaimed by this layer: none of the 56 shipped `Triggers.kld` files contains an
+action of that type, so the missing case is only reachable from a hand-authored
+script. Before that, the player performer `FUN_004be6b0` handles:
 
 | type | action | evidence in `FUN_004be6b0` |
 | --- | --- | --- |
@@ -395,6 +397,15 @@ log `Unhandled Trigger Action`. Types 3, 10..13, 15, 19..21, 24, 26..31, 33..38,
 | 38 | Set Widescreen Mode | case 0x26 at `0x4be9fd`: current-player check, message 0x74 `[1,0,0,player]`, then the screen object's vtable slot 0x38 (on) or 0x34 (off) |
 | 42 | Make Objective | six slots; the first free gets the word at the player's `+4` (its id) and type 0, the player's dungeon heart |
 | 50 | Set Slaps Limit | case 0x32 at `0x4beace` pushes `[record+4]` through vtable `+0x36c`; setter `0x4fe2d0` stores at `Level+0x6338`, initialised to `0xffffffff` at `0x4fed58`; HUD reads it at `0x425a64`/`0x426142` as `max - Level+0xec2` |
+
+The middle performer's own switch is a second two-table pair: it subtracts 10
+from the type and rejects anything above 0x28 (`0x4be6d4`..`0x4be6dd`), then
+indexes the byte table `0x4beb40` and the pointer table `0x4beb08`, so only
+types 10..50 reach its cases; everything else is handed to the base performer
+at `0x4beae7`, which loads the game object from `[0x6cfee4]` into `ecx` and
+calls `0x50c980`. The base performer is the only layer that logs an unhandled
+action, so an id no layer claims is reported once, from the bottom of the
+chain.
 
 **38 Set Widescreen Mode.** Case 0x26 (`0x4be9fd`) is the switch for the view
 the level intro uses. After the current-player check it builds a message with
@@ -2753,6 +2764,33 @@ threat and dread above has the proof), and attribute 6 — `+0xF1E` to `+0x69c`
 `Data/Text`, so the core keeps its own numbers for armour and the rest rather
 than guess from the id order. Threat is consumed by `FUN_0045d8f0`, which
 broadcasts a creature's level-scaled threat to its neighbours as dread.
+
+## Recovered: the `PSFB` sprite-sheet loader
+
+Two routines read the magic. `0x5ac6f0` is only a probe: it opens the file
+through the resource vtable (`+0x18` size, `+0x10` seek, `+0x14` tell, `+0x8`
+read), demands at least four bytes, reads the first dword and returns true only
+for `"PSFB"`. `0x5ac780` is the loader, and it settles the entry layout the
+port documents:
+
+```text
++0x04  u32  frame count n
++0x08  8 * n  { u16 width, u16 height, u32 offset }   offset from file start
+```
+
+After reading the whole file it records the table pointer (`buffer + 8`) at
+`+0xc`, the count at `+0x10` and the file size at `+0x8`/`+0x14`, then walks
+the table in place (`0x5ac833`..`0x5ac864`). Each 8-byte entry is rewritten to
+`{ u32 buffer + offset, u32 height << 16 | width }`, so the in-memory form is
+a pointer plus packed height/width and the offsets are relative to the buffer,
+not the entry. The walk trusts the offsets; the engine does not range-check
+them here, and the port's own bounds checks are what reject a bad sheet.
+
+No palette is read, stored, or passed in: the decoded bytes stay palette
+indices, and the loader has no colour-table argument. The table therefore
+belongs to the draw path, which is still unfound (see open question 2 in
+`PORTING.md`). The frame RLE the port decodes is untouched by this routine; it
+only fixes up the table.
 
 ## Camera paths (`Paths.WAD`)
 

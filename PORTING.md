@@ -2346,7 +2346,10 @@ only casters start at level 1.
 1. Meaning of the `0x4C` header word and of entry `group`/`hash`.
 2. `PSFB` palette. The frame table and RLE are decoded; the retail install does
    not ship the palette used by these legacy sheets, so exported colours are an
-   approximation.
+   approximation. `DKII.exe`'s loader (`0x5ac780`) neither reads nor receives
+   one: it only rewrites the frame table into pointers plus packed
+   height/width, so the colour table belongs to whatever draws the sheet, and
+   that draw path is still unfound.
 3. `.kmf` semantics: the chunk tree, vertex formats, index tables and keyframe
    lookup are decoded and every retail mesh parses, but the `HEAD` "one", the
    `CTRL` records, the mm factor and the frame-factor function are unread. Each
