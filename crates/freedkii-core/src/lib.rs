@@ -10820,6 +10820,9 @@ impl World {
             let mut target: Option<((i32, i32), Option<usize>, Option<usize>)> = None;
             let mut nearest = i32::MAX;
             for (slot, hero) in heroes.iter().enumerate() {
+                if hero.hp <= 0 {
+                    continue;
+                }
                 let distance = (hero.at.0 - at.0).abs() + (hero.at.1 - at.1).abs();
                 if distance < nearest {
                     nearest = distance;
@@ -10827,6 +10830,9 @@ impl World {
                 }
             }
             for (slot, unit) in creatures.iter().enumerate() {
+                if unit.hp <= 0 {
+                    continue;
+                }
                 // Another rival is a target too, unless the script allied the
                 // two Keepers; the human Keeper is an enemy unless a script
                 // allied it as well.
@@ -10954,7 +10960,8 @@ impl World {
             }
 
             let adjacent = creatures.iter().position(|creature| {
-                (creature.at.0 - hero.at.0).abs() + (creature.at.1 - hero.at.1).abs() <= 1
+                creature.hp > 0
+                    && (creature.at.0 - hero.at.0).abs() + (creature.at.1 - hero.at.1).abs() <= 1
             });
             if let Some(index) = adjacent {
                 if hero.cooldown == 0 {
@@ -10970,7 +10977,10 @@ impl World {
             let range = hero.kind.range();
             if range > 1 {
                 let in_range = creatures.iter().position(|creature| {
-                    (creature.at.0 - hero.at.0).abs() + (creature.at.1 - hero.at.1).abs() <= range
+                    creature.hp > 0
+                        && (creature.at.0 - hero.at.0).abs()
+                            + (creature.at.1 - hero.at.1).abs()
+                            <= range
                 });
                 if let Some(index) = in_range {
                     if hero.cooldown == 0 {
@@ -15683,6 +15693,38 @@ mod tests {
         );
         assert!(!fired, "a corpse does not spend a charge");
         assert!(logs.is_empty());
+    }
+
+    #[test]
+    fn a_creature_ignores_a_dead_hero() {
+        // A body can stand on the field until cleanup. A defender must walk to
+        // a real intruder instead of swinging at the corpse.
+        let mut world = open_world();
+        world.heroes.clear();
+        world.creatures.clear();
+        let keeper = world.keeper_id();
+        world.spawn_creature(CreatureKind::Troll, (20, 11));
+        world.creatures[0].owner = keeper;
+        world.creatures[0].cooldown = 0;
+        world.creatures[0].move_cooldown = 999;
+        world.heroes.push(Hero {
+            id: 92,
+            kind: HeroKind::Knight,
+            at: (21, 11),
+            hp: 0,
+            max_hp: 500,
+            boss: false,
+            damage: 40,
+            bounty: 0,
+            cooldown: 999,
+            move_cooldown: 999,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        world.step();
+        assert_eq!(world.creatures[0].cooldown, 0, "no swing at the body");
     }
 
     #[test]

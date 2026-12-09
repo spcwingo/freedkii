@@ -947,7 +947,8 @@ trap never hurts heroes (the alarm's damage is skipped when the good player
 owns it). The freeze/fear radius and duration remain FreeDKII's own scale. A
 trap's trigger and its area sensing only count the living: a creature or hero
 at zero health that cleanup has not yet removed neither sets a trap off nor
-spends its charge.
+spends its charge. The same living check gates combat targeting, so neither
+side wastes a swing or a shot on a body still awaiting cleanup.
 
 A guard post is the manual's alarm without the damage: it watches a sphere
 of five tiles (FreeDKII's own scale, the guard room's reach, since the
