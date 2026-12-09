@@ -2327,14 +2327,18 @@ creature spell at a hero and only when a hero was in sight - and the two tests
 `a_creature_spell_can_strike_an_enemy_keeper_creature` and
 `a_creature_spell_spares_an_allied_keepers_creature` pin the new behaviour.
 
-The creature clocks are shared with the rival pass. A computer Keeper's
-creature used to take the early rival branch before its attack, spell and move
-cooldowns were decremented, or its stun and freeze timers; a freeze trap could
-leave one frozen for the rest of the realm. `tick_creature_clock` now runs
-before the branch, so rivals thaw, recover and release any issued cast on the
-same ticks the human Keeper's creatures do. Rival creatures still do not pick
-creature spells of their own: their whole field policy (facing, targets,
-melee) is the AI work listed under M4, not a recovered rule yet.
+The creature clocks have one owner. A computer Keeper's creature used to take
+the early rival branch in `run_creatures` before any of its timers moved, and
+then had its attack, move, stun and freeze timers decremented in its own
+`run_rivals` pass, so a frozen rival still ate, trained and worked until the
+later pass ran. `tick_creature_clock` now runs once for every creature before
+the rival branch, and `run_rivals` no longer carries a second copy of the
+clock. A rival caster now issues its shipped `Creatures.kwd` spell rows
+through the same picker when it sees an intruder out of melee reach. Facing
+that intruder is the port's field AI, not a recovered priority; the spell,
+its damage and its cooldown are the shipped table's. The rest of the rival's
+field policy (target choice, melee cadence) is still the AI work listed under
+M4.
 
 The cone is read per level. `GlobalVariables.kwd` record 187 is the global (the
 shipped 45), and a level's own `Variables.kld` overrides it like every other

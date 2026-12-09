@@ -9151,9 +9151,9 @@ impl World {
     /// run out. Returns true when the creature must skip the rest of its
     /// update (stunned, frozen, or kneeling at a temple).
     ///
-    /// Every creature runs this, rival Keeper's included: the original keeps
-    /// the cooldown, stun and freeze clocks on the thing itself, and a rival's
-    /// monsters thaw and recover on the same ticks the human Keeper's do.
+    /// Every creature runs this once, rival Keeper's included, before either
+    /// creature pass: the original keeps the cooldown, stun and freeze clocks
+    /// on the thing itself, so one tick moves one tick for all of them.
     fn tick_creature_clock(
         &mut self,
         creature: &mut Creature,
@@ -10930,25 +10930,29 @@ impl World {
             .filter(|rival| rival.alive())
             .map(|rival| (rival.id, rival.heart_at))
             .collect();
+        // Caster spells read their allies' wounds from a snapshot, as the
+        // human pass does; a rival warlock or dark angel casts through the
+        // same shipped rows and picker.
+        let allies: Vec<(u32, u8, (i32, i32), i32, i32)> = creatures
+            .iter()
+            .map(|creature| {
+                (
+                    creature.id,
+                    creature.owner,
+                    creature.at,
+                    creature.hp,
+                    creature.max_hp(),
+                )
+            })
+            .collect();
 
         for index in 0..creatures.len() {
             if !creatures[index].is_rival(keeper) {
                 continue;
             }
-            if creatures[index].cooldown > 0 {
-                creatures[index].cooldown -= 1;
-            }
-            if creatures[index].move_cooldown > 0 {
-                creatures[index].move_cooldown -= 1;
-            }
-            if creatures[index].stun > 0 {
-                creatures[index].stun -= 1;
-                continue;
-            }
-            if creatures[index].frozen > 0 {
-                creatures[index].frozen -= 1;
-                continue;
-            }
+            // The stun, freeze and cooldown clocks already ran for every
+            // creature in `run_creatures` this tick; decrementing them here
+            // as well made rival timers run at double speed.
             let owner = creatures[index].owner;
             let at = creatures[index].at;
             // The nearest thing that is not its own: a hero or the human
@@ -11003,20 +11007,34 @@ impl World {
                             }
                             creatures[index].cooldown = CREATURE_ATTACK_COOLDOWN;
                         }
-                    } else if creatures[index].kind != CreatureKind::Imp
-                        && creatures[index].move_cooldown == 0
-                    {
-                        if let Some(step) = path_step_for(&grid, &doors, owner, at, target_at) {
-                            creatures[index].at = step;
-                            creatures[index].move_cooldown = creatures[index].kind.move_cooldown();
+                    } else if creatures[index].kind != CreatureKind::Imp {
+                        // Out of reach: face the intruder and cast through the
+                        // same rows and picker the human's creatures use. The
+                        // issued cast releases from `tick_creature_clock` on
+                        // the slot's own cooldown; this is the port's field AI
+                        // choosing to aim, not a recovered priority.
+                        let step = (target_at.0 - at.0, target_at.1 - at.1);
+                        creatures[index].facing = if step.0.abs() >= step.1.abs() {
+                            (step.0.signum(), 0)
                         } else {
-                            break_blocking_door(
-                                &mut creatures[index],
-                                &mut grid,
-                                &mut doors,
-                                owner,
-                                target_at,
-                            );
+                            (0, step.1.signum())
+                        };
+                        self.cast_creature_spell(&mut creatures[index], &allies, &grid, keeper);
+                        if creatures[index].move_cooldown == 0 {
+                            if let Some(step) = path_step_for(&grid, &doors, owner, at, target_at)
+                            {
+                                creatures[index].at = step;
+                                creatures[index].move_cooldown =
+                                    creatures[index].kind.move_cooldown();
+                            } else {
+                                break_blocking_door(
+                                    &mut creatures[index],
+                                    &mut grid,
+                                    &mut doors,
+                                    owner,
+                                    target_at,
+                                );
+                            }
                         }
                     }
                     continue;
@@ -19307,11 +19325,11 @@ mod tests {
         );
     }
 
-    /// A rival Keeper's creature runs the same cooldown, stun and freeze
-    /// clocks the human Keeper's creatures do; the rival pass used to skip
-    /// them, leaving a frozen rival frozen for the rest of the realm.
+    /// A rival Keeper's creature runs the same clock as the human Keeper's,
+    /// once per tick. `run_rivals` used to carry a second copy of the clock,
+    /// so after the shared one was hoisted both timers ran at double speed.
     #[test]
-    fn a_rival_creature_thaws_and_recovers_on_the_shared_clock() {
+    fn a_rival_creature_ticks_its_clock_once_per_step() {
         let mut world = world_with_specials(&[]);
         world.creatures.clear();
         let goblin = world.spawn_creature(CreatureKind::Goblin, (5, 5));
@@ -19321,10 +19339,19 @@ mod tests {
             .position(|creature| creature.id == goblin)
             .unwrap();
         world.creatures[index].owner = 5;
-        world.creatures[index].frozen = 5;
-        world.creatures[index].cooldown = 5;
-        world.creatures[index].move_cooldown = 5;
-        for _ in 0..5 {
+        world.creatures[index].frozen = 10;
+        world.creatures[index].cooldown = 10;
+        world.creatures[index].move_cooldown = 10;
+        world.step();
+        let thawing = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == goblin)
+            .unwrap();
+        assert_eq!(thawing.frozen, 9, "one freeze tick per step, not two");
+        assert_eq!(thawing.cooldown, 9, "one attack tick per step, not two");
+        assert_eq!(thawing.move_cooldown, 9, "one move tick per step, not two");
+        for _ in 0..9 {
             world.step();
         }
         let thawed = world
@@ -19335,6 +19362,73 @@ mod tests {
         assert_eq!(thawed.frozen, 0, "the freeze timer runs down");
         assert_eq!(thawed.cooldown, 0, "the attack timer runs down");
         assert_eq!(thawed.move_cooldown, 0, "the move timer runs down");
+    }
+
+    /// A rival Keeper's caster uses its shipped spell rows and picker on the
+    /// enemy it can see, the same way the human Keeper's creatures do. This is
+    /// the port's field AI choosing to face an intruder; the spell, its cost
+    /// and its cooldown come from the shipped tables.
+    #[test]
+    fn a_rival_caster_issues_its_shipped_spell_at_an_enemy_creature() {
+        let mut grid = Grid::filled(13, 5, Tile::Floor);
+        grid.set(1, 2, Tile::Heart);
+        grid.set_owner(1, 2, 3);
+        grid.set(1, 3, Tile::Heart);
+        grid.set_owner(1, 3, 4);
+        grid.set(12, 4, Tile::Heart);
+        grid.set_owner(12, 4, 5);
+        let keeper = |id, name: &str, heart_at, kind, at| PlacedKeeper {
+            id,
+            name: name.to_string(),
+            personality: 4,
+            gold: 0,
+            mana: 0,
+            heart_at,
+            creatures: vec![PlacedCreature {
+                kind,
+                level: 1,
+                at,
+                health_percent: 100,
+                gold: 0,
+                trigger: 0,
+            }],
+            roster: Vec::new(),
+        };
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![
+                keeper(4, "Fabian", (1, 3), CreatureKind::Warlock, (4, 2)),
+                keeper(5, "Faust", (12, 4), CreatureKind::Goblin, (10, 2)),
+            ],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 2), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        let warlock = world
+            .creatures
+            .iter()
+            .find(|creature| creature.owner == 4)
+            .unwrap()
+            .id;
+        let goblin = world
+            .creatures
+            .iter()
+            .find(|creature| creature.owner == 5)
+            .unwrap()
+            .id;
+        world.step();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == warlock)
+            .unwrap();
+        assert_eq!(
+            caster.casting.map(|cast| cast.target),
+            Some(CastTarget::EnemyCreature(goblin)),
+            "the rival warlock aims its shipped spell at the enemy creature"
+        );
     }
 
     /// An allied Keeper's creature is on the caster's side, so the hostile
