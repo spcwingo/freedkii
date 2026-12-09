@@ -56,7 +56,11 @@ pub mod id {
     pub const DIG_ROCK_HEALTH: u16 = 8;
     /// Damage a room takes per second of enemy claim. Global -4000.
     pub const CONVERT_ROOM_HEALTH: u16 = 14;
-    /// Clock units the portal walk waits per squared creature count. Setting
+    /// The walk scheduler's flat base, added to the squared creature count.
+    /// Global 25. Entry 0 of the setter table (variable id 3, no shift)
+    /// stores it into setting slot 3 (`0x6dd5d8`). No shipped level
+    /// overrides it.
+    pub const PORTAL_WALK_BASE: u16 = 3;
     /// slot 19 (`0x6dd618`) holds it and `FUN_004d10a0` multiplies the
     /// player's squared `+0x4d` count by it at `0x4d10e3`; the shipped slot
     /// value is 4. The slot is not fed by file record 19 — record 19 has no
@@ -65,6 +69,10 @@ pub mod id {
     /// (see `HATCHERY_GENERATION_BASE`), so slot 19 is fed by file record
     /// 21, whose shipped global is 4. No shipped level overrides it.
     pub const PORTAL_ATTRACTION_INTERVAL: u16 = 19;
+    /// The walk scheduler's interval as a file record: variable 21 feeds
+    /// setting slot 19 (`0x6dd618`), shipped as 4, overridden nowhere.
+    /// (File record 19 itself has no setter and ships nowhere.)
+    pub const PORTAL_WALK_INTERVAL: u16 = 21;
     /// The hatchery's laying base, in setting-slot ticks. Global 25.
     ///
     /// The variable-to-setting routing shifts in the upper block: the

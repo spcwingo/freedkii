@@ -573,12 +573,27 @@ Three of the base cases settle shipped behaviour:
   (its record is zeroed) while other slots divide by `max(0x1000, +0xb65)`.
   A successful weighted draw then subtracts `0x1000` from both words of every
   player, in the same branch as the draw, so one charge yields one arrival.
-  The update `FUN_004d10a0` schedules that walk from the player's squared
-  creature count times setting slot 19 (`0x6dd618`, fed by variable 21 and
-  shipped as 4 — the old note called it "variable 19" and read its absence
-  from every file as a zero interval; file record 19 indeed ships nowhere,
-  but the slot it named never depended on it), and the charge mechanism
-  paces the arrivals themselves. Action 37
+  The update `FUN_004d10a0` fires each player's walk from `last (+0x49)
+  + (count (+0x4d)^2 + slot 3) * slot 19`, restamping `+0x49` with the
+  level clock on the due path; slots 3 and 19 ship as 25 and 4 (variables
+  3 and 21; file record 19 has no setter and ships nowhere).   Decoded with
+  capstone from the unanalysed gap at `0x4d10a0` (fastcall, player in
+  `ecx`/`edi`; both `0x4d10b3` and `0x4d114e` jump to the epilogue at
+  `0x4d120f`, `pop edi; pop esi; mov eax, 1; ...`, confirming the exit):
+  the walk runs only while the word at `+0x1d` differs from slot 1
+  (`0x6dd5d0`, always zero — it has no setter), and bails unless
+  `0x4da430()`'s `+0x132` is zero; then `esi = count^2`, `esi += slot3`,
+  `esi *= slot19`, `eax` is the clock accessor
+  `*(*(DAT_006d850c + 4) + 4)`, and `ecx = (eax >= esi)` is saved while
+  an exact `eax == esi` skips the due path. The due path calls
+  `0x4d1400(player, 1)`, rereads the clock, and stamps `+0x49`. A second
+  block recomputes the same deadline, subtracts `3 * slot19` (12), and
+  requires the clock to equal that tick exactly before calling
+  `0x4d1400(player, 0)` and continuing into the spawn (`+0x19`/`+0x425`
+  gate, virtual calls at vtable `+0x1d8` and `+0x388`, coordinate `shl 0xc`
+  fixed point). What sets `+0x1d` is unrecovered. The port runs
+  the due-path schedule per player and lets its draw decide, leaving the
+  exact-equality spawn gate and the `-12` variant unmodelled. Action 37
   is not the charge writer: `0x4be9d5` only sets or clears the `+0x76` bit
   0x400 that `FUN_004d1de0` tests. `FUN_004d2250` returns the room's furniture
   word at `+0x64`, except the Prison and Graveyard, which count through the

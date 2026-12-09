@@ -1213,6 +1213,13 @@ impl LoadedLevel {
             if let Some(cone) = variables.value(variables::id::SPELL_TARGET_CONE) {
                 world.configure_spell_cone(cone);
             }
+            // The portal walk schedule, `last + (count^2 + base) * interval`:
+            // variable 3 feeds setting slot 3 (25 shipped; level 1 uses 18,
+            // `Secret1` 10000) and variable 21 feeds slot 19 (4 shipped,
+            // overridden nowhere).
+            let base = variables.value_or(variables::id::PORTAL_WALK_BASE, 25);
+            let interval = variables.value_or(variables::id::PORTAL_WALK_INTERVAL, 4);
+            world.configure_portal_schedule(base, interval);
             // Condition 73's group ceiling, the low byte of `0x6dda58`.
             if let Some(cap) = variables.value(variables::id::MAXIMUM_GROUP_NUMBER_OF_FOLLOWERS) {
                 if cap >= 0 {

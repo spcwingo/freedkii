@@ -57,9 +57,12 @@ fn the_spell_cone_comes_from_the_merged_variables() {
 /// The hatchery's laying base is game setting slot 18, fed by
 /// `GlobalVariables.kwd` record 20: the per-id setter table routes variable
 /// 20 to slot 18 (`0x510b1d` writes `0x6dd614`), the shipped record carries
-/// 25, and no shipped level overrides it. Slot 19 (the portal walk
-/// interval) is likewise fed by record 21, shipped as 4 — never by record
-/// 19, which has no setter and ships nowhere.
+/// 25, and no shipped level overrides it. The portal walk's `last + (count^2
+/// + base) * interval` schedule is likewise shipped: slot 3 from record 3
+/// (25 globally, but level 1 uses 18, levels 2 and 3 use 20 and 22,
+/// `Level10` 30 and `Secret1` 10000) and slot 19 from record 21 (4,
+/// overridden nowhere) — never from record 19, which has no setter and
+/// ships nowhere.
 #[test]
 fn the_setting_slots_come_from_their_shifted_variables() {
     let Some(dir) = maps_dir() else {
@@ -68,6 +71,7 @@ fn the_setting_slots_come_from_their_shifted_variables() {
     };
     let names = freedkii_level::map_names(&dir);
     assert!(!names.is_empty(), "shipped maps to check");
+    let mut saw = std::collections::BTreeMap::new();
     for name in &names {
         let level = load_named(&dir, name).unwrap_or_else(|error| panic!("{name}: {error}"));
         let variables = level.variables.as_ref().expect("merged variables");
@@ -76,9 +80,24 @@ fn the_setting_slots_come_from_their_shifted_variables() {
             Some(freedkii_core::HATCHERY_BASE as i32),
             "{name}: the shipped hatchery base"
         );
+        saw.insert(
+            name.clone(),
+            variables.value(freedkii_level::variables::id::PORTAL_WALK_BASE),
+        );
+        // Levels not in the retune list below ride the shipped 25.
+        if !matches!(
+            name.as_str(),
+            "level1" | "level2" | "level3" | "Level10" | "Secret1"
+        ) {
+            assert_eq!(
+                variables.value(freedkii_level::variables::id::PORTAL_WALK_BASE),
+                Some(freedkii_core::PORTAL_WALK_BASE as i32),
+                "{name}: the shipped walk base"
+            );
+        }
         assert_eq!(
-            variables.value(21),
-            Some(4),
+            variables.value(freedkii_level::variables::id::PORTAL_WALK_INTERVAL),
+            Some(freedkii_core::PORTAL_WALK_INTERVAL as i32),
             "{name}: the shipped portal walk interval"
         );
         assert_eq!(
@@ -87,6 +106,27 @@ fn the_setting_slots_come_from_their_shifted_variables() {
             "{name}: file record 19 ships nowhere and feeds nothing"
         );
     }
+    // Five shipped levels retune the walk base; everything else, and every
+    // interval, rides the globals.
+    for (name, base) in [("level1", 18), ("level2", 20), ("level3", 22)] {
+        assert_eq!(saw.get(name), Some(&Some(base)), "{name} retunes the base");
+    }
+    assert_eq!(saw.get("Level10"), Some(&Some(30)), "Level10 retunes the base");
+    // `Secret1`'s 10000 all but disables the walk: one arrival every 40000
+    // ticks.
+    assert_eq!(saw.get("Secret1"), Some(&Some(10000)), "Secret1 retunes the base");
+    // The loader carries the merged schedule into the world the same way it
+    // carries the spell cone.
+    let level1 = load_named(&dir, "level1").expect("level 1");
+    let world = level1
+        .to_world(1, 11, Difficulty::Normal)
+        .expect("level 1 world");
+    assert_eq!(world.portal_walk_base, 18, "level 1's walk base");
+    assert_eq!(
+        world.portal_walk_interval,
+        freedkii_core::PORTAL_WALK_INTERVAL,
+        "the shipped interval everywhere"
+    );
 }
 
 /// The level file's entry word and each player's trigger word are the real

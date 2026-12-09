@@ -8142,6 +8142,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
+            last_portal_walk: 0,
             available_rooms: Vec::new(),
             available_spells: Vec::new(),
             available_traps: Vec::new(),

@@ -1035,11 +1035,13 @@ earns the per-creature
 mana share on the same one-second tick and cap as the human Keeper. On the
 shipped pay period it pays its own army's `Creatures.kwd` wages from its own
 treasury; a paid army gains heart, a short treasury costs every creature heart
-and a creature whose heart reaches zero abandons the dungeon. Every 180 ticks
-its own portals draw the next `Variables.kld` `CREATURE_POOL` row for that
+and a creature whose heart reaches zero abandons the dungeon. Each player
+walks its own portal schedule — `last + (count^2 + 25) * 4`, the shipped
+`FUN_004d10a0` formula with both settings pinned by the shipped globals —
+so its own portals draw the next `Variables.kld` `CREATURE_POOL` row for that
 player, using the same fifteen-for-the-first-portal and five-for-each-further
-allowance as the human's portal. The roster and its cursor are saved with the
-rival. Level 10's five-row roster and the zero-row factions therefore stay as
+allowance as the human's portal. The roster, its cursor and the walk stamp
+are saved with the rival. Level 10's five-row roster and the zero-row factions therefore stay as
 the map authored them, while level 18's Nemesis, Fabian and Faust and the
 skirmish Keepers can reinforce from their shipped pools. Every imp now works
 for the Keeper whose side it is on: the existing worker pass mines gold and
@@ -2855,9 +2857,9 @@ only casters start at level 1.
     port now models it: a creature whose morale reaches zero sets the
     `Leaving` job, walks to its nearest claimed portal and disappears there,
     and the arrival clock holds for ten ticks (`PORTAL_DEPARTURE_BLOCK`). The
-    port's flat 180-tick clock still paces the walk: the original schedules it
-    from variable 19, which no shipped file carries, so the shipped interval is
-    zero and only the block and the allowance bound a player. The cap in front
+    port now paces each player's walk on the shipped `FUN_004d10a0` schedule
+    (`last + (count^2 + 25) * 4`, both settings pinned by the shipped globals),
+    restamping on every due walk the way `+0x49` does. The cap in front
     of the weight is recovered: a player gets no wheel record once the flagged
     count of its `+0x6` chain reaches `A + (N-1) × B`, where `N` is its
     kind-3 (Portal) count from `0x4d2210` and `A`/`B` are bytes of `0x6dd93c`,

@@ -77,6 +77,23 @@ pub const HATCHERY_GENERATION_EXPONENT: f64 = 0.315_477_776;
 /// and no shipped level overrides it. See [`HATCHERY_BASE`] and
 /// `docs/reversing-dkii-exe.md`, "Recovered: how a hatchery makes chickens".
 pub const HATCHERY_BASE: u32 = 25;
+
+/// The walk scheduler's flat base, game setting slot 3 (`0x6dd5d8`).
+///
+/// `FUN_004d10a0` fires a player's portal walk when the level clock reaches
+/// `last_walk + (count^2 + base) * interval`, where `count` is the player's
+/// `+0x4d` creature count. Slot 3 is entry 0 of the setter table (variable
+/// id 3, no shift), the shipped `GlobalVariables.kwd` record carries 25,
+/// and no shipped level overrides it.
+pub const PORTAL_WALK_BASE: u32 = 25;
+
+/// The walk scheduler's per-squared-creature interval, game setting slot 19
+/// (`0x6dd618`).
+///
+/// Fed by `GlobalVariables.kwd` record 21 (the upper setters land two slots
+/// below their variable ids), shipped as 4, overridden by no shipped level.
+/// Two starting Imps make the first walk due at `(4 + 25) * 4 = 116` ticks.
+pub const PORTAL_WALK_INTERVAL: u32 = 4;
 pub fn hatchery_generation_ticks(tiles: u32, base: u32) -> u64 {
     if tiles == 0 || base == 0 {
         return 0;
@@ -4364,6 +4381,19 @@ pub struct World {
     pub portal_arrivals: u32,
     /// Ticks left on the draw block a departure sets (`0x4510e0`).
     pub portal_block: u32,
+    /// The level clock the Keeper's portal walk last fired on: the port's
+    /// `+0x49` stamp. `FUN_004d10a0` restamps it whenever the walk is due;
+    /// the arrival checks that follow run after the stamp, so a due walk
+    /// with no portal or a closed gate still advances the schedule.
+    pub last_portal_walk: u64,
+    /// The level's walk base (`+ setting slot 3`): `GlobalVariables.kwd`
+    /// record 3, 25 shipped, overridden by five levels (level 1 uses 18,
+    /// `Secret1` 10000 — its portal never walks). The loader adopts the
+    /// merged value; generated levels keep [`PORTAL_WALK_BASE`].
+    pub portal_walk_base: u32,
+    /// The level's walk interval (`x setting slot 19`): record 21, shipped
+    /// as 4 and overridden nowhere. Same adoption as the base.
+    pub portal_walk_interval: u32,
     /// Heroes slain (captured heroes do not count).
     pub heroes_slain: u32,
     /// Campaign score.
@@ -4461,6 +4491,9 @@ pub struct RivalKeeper {
     pub roster: Vec<CreatureKind>,
     /// How many of [`RivalKeeper::roster`] its portal has already drawn.
     pub roster_next: usize,
+    /// The level clock this rival's portal walk last fired on (see
+    /// [`World::last_portal_walk`]).
+    pub last_portal_walk: u64,
     /// The rooms its own `AVAILABILITY` rows open.
     pub available_rooms: Vec<RoomKind>,
     /// The spells its own rows offer.
@@ -4931,6 +4964,9 @@ impl World {
             boss_slain: false,
             portal_arrivals: 0,
             portal_block: 0,
+            last_portal_walk: 0,
+            portal_walk_base: PORTAL_WALK_BASE,
+            portal_walk_interval: PORTAL_WALK_INTERVAL,
             heroes_slain: 0,
             score: 0,
             events: Vec::new(),
@@ -4970,6 +5006,7 @@ impl World {
                 heart_max: heart_hp,
                 roster: placed.roster.clone(),
                 roster_next: 0,
+            last_portal_walk: 0,
                 // Until the level loader applies the realm's per-player
                 // availability, a rival starts with everything open, the same
                 // defaults the world itself carries.
@@ -7699,6 +7736,21 @@ impl World {
         self.spell_cone = cone.clamp(0, 360);
     }
 
+    /// Adopt the level's portal walk schedule: `PORTAL_WALK_BASE`
+    /// (variable 3) and `PORTAL_WALK_INTERVAL` (variable 21).
+    ///
+    /// Five shipped levels override the base (level 1's 18, `Secret1`'s
+    /// 10000); no shipped file overrides the interval. A non-positive base
+    /// or interval is ignored, keeping the shipped defaults.
+    pub fn configure_portal_schedule(&mut self, base: i32, interval: i32) {
+        if base > 0 {
+            self.portal_walk_base = base as u32;
+        }
+        if interval > 0 {
+            self.portal_walk_interval = interval as u32;
+        }
+    }
+
     /// Adopt the level's training-room cap: `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL`
     /// (variable 126), which the original stores in the byte the training tick
     /// `0x475f90` compares against `creature+0x402`. A value outside the level
@@ -8018,11 +8070,14 @@ impl World {
     /// and creatures, scales it by the attraction word, and divides by
     /// `max(1, +0xb65)`, zeroing the record outright when `+0xb65` is exactly
     /// ten; the draw's tail spends one unit from both words per pass. The
-    /// update `FUN_004d10a0` schedules that walk from
-    /// `creature_count * creature_count * setting slot 19` (fed by variable
-    /// 21, shipped as 4 — never by file record 19, which has no setter and
-    /// ships nowhere). The port keeps its own 180-tick draw pacing until
-    /// `0x4d10a0`'s interplay with the arrival charge is recovered. A player
+    /// The update `FUN_004d10a0` fires each player's walk from `last (+0x49)
+    /// + (count (+0x4d)^2 + slot 3) * slot 19`, restamping `+0x49` with the
+    /// level clock on the due path; the spawn itself follows in the second
+    /// half past an exact-equality gate the port does not model. Slots 3
+    /// and 19 ship as 25 and 4 (variables 3 and 21; file record 19 has no
+    /// setter and ships nowhere). The port runs this schedule per player and
+    /// lets the draw that follows decide, as the original does after the
+    /// stamp. A player
     /// is capped before the wheel: once its flagged creature count reaches
     /// `15 + 5 * (portals - 1)` (variables 73 and 177 at `0x6dd93c`) it gets
     /// no record and cannot be picked, while every extra portal raises the
@@ -8052,16 +8107,27 @@ impl World {
     /// `+0x12b`; the arrival keeps the type its slot was given before it was
     /// pooled. No draw or portal instruction chooses a creature type.
     fn run_portal(&mut self) {
-        // A departure holds the draw for ten passes; the original's walks run
-        // every update, so ten ticks is the shipped delay.
+        // A departure holds the draw for ten passes. `FUN_004d10a0` fires a
+        // player's walk when the level clock reaches
+        // `last + (count^2 + PORTAL_WALK_BASE) * PORTAL_WALK_INTERVAL`, then
+        // restamps `+0x49` before the arrival checks run, so a due walk with
+        // no portal or a closed gate still advances the schedule. A blocked
+        // draw holds everything, departure included.
         if self.portal_block > 0 {
             self.portal_block -= 1;
             return;
         }
-        if self.tick % 180 != 0 {
+        let keeper = self.keeper_id();
+        let army = self
+            .creatures
+            .iter()
+            .filter(|creature| !creature.is_rival(keeper))
+            .count() as u64;
+        let wait = (army * army + self.portal_walk_base as u64) * self.portal_walk_interval as u64;
+        if self.tick < self.last_portal_walk + wait {
             return;
         }
-        let keeper = self.keeper_id();
+        self.last_portal_walk = self.tick;
         let Some(portal) = nearest_owned_portal(&self.grid, self.heart_at, keeper) else {
             return;
         };
@@ -8073,13 +8139,8 @@ impl World {
         if !self.script_state.portal_status {
             return;
         }
-        let army = self
-            .creatures
-            .iter()
-            .filter(|creature| !creature.is_rival(keeper))
-            .count();
         let allowance = self.portal_allowance();
-        if allowance == 0 || army >= allowance {
+        if allowance == 0 || army as usize >= allowance {
             return;
         }
 
@@ -9546,20 +9607,12 @@ impl World {
                 }
             }
         }
-        // The portal walk runs on its own 180-tick clock for every player.
-        if self.tick % 180 != 0 {
-            return;
-        }
+        // Portal walks are per player in the original (`FUN_004d10a0` keeps
+        // each player's own `+0x49` stamp), so each rival runs the same
+        // `last + (count^2 + base) * interval` schedule as the Keeper.
         for index in 0..self.rivals.len() {
             let id = self.rivals[index].id;
             if !self.rivals[index].alive() {
-                continue;
-            }
-            let Some(portal) = rival_portal(&self.grid, self.rivals[index].heart_at, id) else {
-                continue;
-            };
-            let allowance = rival_portal_allowance(&self.grid, id);
-            if allowance == 0 {
                 continue;
             }
             let living = self
@@ -9567,6 +9620,20 @@ impl World {
                 .iter()
                 .filter(|creature| creature.owner == id && creature.hp > 0)
                 .count();
+            let wait =
+                (living as u64 * living as u64 + self.portal_walk_base as u64)
+                    * self.portal_walk_interval as u64;
+            if self.tick < self.rivals[index].last_portal_walk + wait {
+                continue;
+            }
+            self.rivals[index].last_portal_walk = self.tick;
+            let Some(portal) = rival_portal(&self.grid, self.rivals[index].heart_at, id) else {
+                continue;
+            };
+            let allowance = rival_portal_allowance(&self.grid, id);
+            if allowance == 0 {
+                continue;
+            }
             if living >= allowance {
                 continue;
             }
@@ -11378,6 +11445,11 @@ impl World {
         out.push_str(&format!("boss_slain {}\n", self.boss_slain as u8));
         out.push_str(&format!("portal_arrivals {}\n", self.portal_arrivals));
         out.push_str(&format!("portal_block {}\n", self.portal_block));
+        out.push_str(&format!("portal_walk_at {}\n", self.last_portal_walk));
+        out.push_str(&format!(
+            "portal_schedule {} {}\n",
+            self.portal_walk_base, self.portal_walk_interval
+        ));
         out.push_str(&format!("next_id {}\n", self.next_id));
         out.push_str(&format!("rng {}\n", self.rng.0));
         out.push_str(&format!(
@@ -11734,6 +11806,8 @@ impl World {
         let mut mana_max = MANA_MAX;
         let mut payday_interval = PAYDAY_INTERVAL;
         let mut spell_cone = SPELL_TARGET_CONE;
+        let mut portal_walk_base = PORTAL_WALK_BASE;
+        let mut portal_walk_interval = PORTAL_WALK_INTERVAL;
         let mut research = 0u32;
         let mut manufacturing = 0u32;
         // The order is the level's, so a save written before it was stored
@@ -11788,6 +11862,7 @@ impl World {
         let mut gem_claimed = false;
         let mut boss_slain = false;
         let mut portal_arrivals = 0u32;
+        let mut last_portal_walk = 0u64;
         let mut portal_block = 0u32;
         let mut next_id = 1u32;
         let mut rng_state = 1u64;
@@ -11817,6 +11892,7 @@ impl World {
         let mut gem_carriers = std::collections::BTreeSet::new();
         let mut rivals: Vec<RivalKeeper> = Vec::new();
         let mut rival_rosters: Vec<(u8, usize, Vec<CreatureKind>)> = Vec::new();
+        let mut rival_walks: std::collections::BTreeMap<u8, u64> = Default::default();
         // Rival availability and research arrived in format 49. A save that
         // predates them keeps the old behaviour, where every rival shared the
         // human Keeper's lists.
@@ -12129,6 +12205,13 @@ impl World {
                 "boss_slain" => boss_slain = take_num(&mut parts, key)? != 0,
                 "portal_arrivals" => portal_arrivals = take_num(&mut parts, key)?,
                 "portal_block" => portal_block = take_num(&mut parts, key)?,
+                "portal_walk_at" => last_portal_walk = take_num(&mut parts, key)? as u64,
+                "portal_schedule" => {
+                    portal_walk_base = take_num(&mut parts, key).unwrap_or(PORTAL_WALK_BASE);
+                    portal_walk_interval = take_num(&mut parts, key)
+                        .unwrap_or(PORTAL_WALK_INTERVAL)
+                        .max(1);
+                },
                 "next_id" => next_id = take_num(&mut parts, key)?,
                 "rng" => {
                     rng_state = parts
@@ -12430,6 +12513,7 @@ impl World {
                         heart_max,
                         roster: Vec::new(),
                         roster_next: 0,
+            last_portal_walk: 0,
                         // Format 49 fills these from their own lines below;
                         // the post-load pass gives older saves the Keeper's
                         // lists back.
@@ -12453,6 +12537,10 @@ impl World {
                         roster.push(kind);
                     }
                     rival_rosters.push((id, roster_next, roster));
+                }
+                "rival_walk" => {
+                    let id = take_num(&mut parts, key)? as u8;
+                    rival_walks.insert(id, take_num(&mut parts, key)? as u64);
                 }
                 "rival_rooms" => {
                     let id = take_num(&mut parts, key)? as u8;
@@ -12751,6 +12839,9 @@ impl World {
             if let Some(rival) = rivals.iter_mut().find(|rival| rival.id == id) {
                 rival.roster = roster;
                 rival.roster_next = next.min(rival.roster.len());
+                if let Some(walk) = rival_walks.remove(&id) {
+                    rival.last_portal_walk = walk;
+                }
             }
         }
         let bridge_under = bridges.unwrap_or_default();
@@ -12873,6 +12964,9 @@ impl World {
             boss_slain,
             portal_arrivals,
             portal_block,
+            last_portal_walk,
+            portal_walk_base,
+            portal_walk_interval,
             heroes_slain,
             score,
             events: Vec::new(),
@@ -16240,14 +16334,22 @@ mod tests {
     #[test]
     fn a_claimed_portal_brings_creatures() {
         let mut world = World::start(5, 0);
+        // The generated level starts with an army, which would stretch the
+        // first wait past the interesting ticks; start bare so the drives
+        // below land exactly on the shipped schedule.
+        world.creatures.clear();
         let portal = (world.heart_at.0 + 3, world.heart_at.1);
         world.grid.set(portal.0, portal.1, Tile::Portal);
-        world.tick = 179;
+        // A bare walk is due every `(0 + 25) * 4 = 100` ticks; the unclaimed
+        // portal stays silent, but the due walk still restamps `+0x49`, so
+        // the next walk is due at 200.
+        world.tick = 99;
         world.step();
         assert_eq!(world.portal_arrivals, 0, "unclaimed portals stay silent");
+        assert_eq!(world.last_portal_walk, 100);
 
         world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
-        world.tick = 359;
+        world.tick = 199;
         world.step();
         assert_eq!(world.portal_arrivals, 1);
         assert!(world
@@ -16259,14 +16361,78 @@ mod tests {
         // action 37's close silences the portal; reopening it resumes the
         // attraction.
         world.script_state.portal_status = false;
-        world.tick = 539;
+        world.tick = 303;
         world.step();
         assert_eq!(world.portal_arrivals, 1, "a closed portal draws nothing");
 
         world.script_state.portal_status = true;
-        world.tick = 719;
+        world.tick = 407;
         world.step();
         assert_eq!(world.portal_arrivals, 2, "the reopened portal draws again");
+    }
+
+    /// The walk scheduler fires on `last + (count^2 + 25) * 4`: bare at 100,
+    /// then `(1 + 25) * 4 = 104` later once the first arrival counts.
+    #[test]
+    fn portal_walks_follow_the_shipped_schedule() {
+        let mut world = World::start(5, 0);
+        world.creatures.clear();
+        let portal = (world.heart_at.0 + 3, world.heart_at.1);
+        world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
+        world.tick = 99;
+        world.step();
+        assert_eq!(world.portal_arrivals, 1, "the bare walk is due at 100");
+        assert_eq!(world.last_portal_walk, 100);
+
+        world.tick = 199;
+        world.step();
+        assert_eq!(
+            world.portal_arrivals, 1,
+            "one creature stretches the wait to (1 + 25) * 4"
+        );
+        world.tick = 203;
+        world.step();
+        assert_eq!(world.portal_arrivals, 2, "the stretched walk lands at 204");
+    }
+
+    /// Each rival keeps its own `+0x49` stamp, so a bare rival's walk lands
+    /// at 100 whatever the Keeper's schedule is doing.
+    #[test]
+    fn rivals_walk_their_own_schedule() {
+        let mut world = open_world();
+        world.rivals.push(RivalKeeper {
+            id: 5,
+            name: "Morgana".to_string(),
+            personality: 4,
+            gold: 5_000,
+            mana: 0,
+            heart_at: (20, 12),
+            heart_hp: 400,
+            heart_max: 900,
+            roster: vec![CreatureKind::Goblin],
+            roster_next: 0,
+            last_portal_walk: 0,
+            available_rooms: Vec::new(),
+            available_spells: Vec::new(),
+            available_traps: Vec::new(),
+            available_doors: Vec::new(),
+            research_order: Vec::new(),
+            research_step: 0,
+            research_progress: 0,
+        });
+        world.grid.set(21, 12, Tile::ClaimedPortal);
+        world.grid.set_owner(21, 12, 5);
+        world.tick = 99;
+        world.step();
+        assert!(
+            world
+                .creatures
+                .iter()
+                .any(|creature| creature.owner == 5),
+            "the rival's bare walk lands at 100, not on the Keeper's clock"
+        );
+        let rival = world.rivals.iter().find(|rival| rival.id == 5).expect("Morgana");
+        assert_eq!(rival.last_portal_walk, 100);
     }
 
     /// One portal supports fifteen creatures and every additional portal adds
@@ -16299,12 +16465,12 @@ mod tests {
         {
             world.spawn_creature(CreatureKind::Goblin, portal);
         }
-        world.tick = 179;
+        world.tick = 999;
         world.step();
         assert_eq!(world.portal_arrivals, 0, "a full portal draws nothing");
 
         world.creatures.clear();
-        world.tick = 539;
+        world.tick = 1099;
         world.step();
         assert_eq!(world.portal_arrivals, 1, "space in the army draws again");
     }
@@ -16314,11 +16480,12 @@ mod tests {
     #[test]
     fn a_levels_portal_roster_is_consumed_in_order() {
         let mut world = World::start(5, 0);
+        world.creatures.clear();
         let portal = (world.heart_at.0 + 3, world.heart_at.1);
         world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
         world.set_portal_roster(vec![CreatureKind::Troll, CreatureKind::Skeleton]);
 
-        world.tick = 179;
+        world.tick = 99;
         world.step();
         assert_eq!(world.portal_arrivals, 1);
         assert!(world
@@ -16326,7 +16493,7 @@ mod tests {
             .iter()
             .any(|creature| creature.kind == CreatureKind::Troll));
 
-        world.tick = 359;
+        world.tick = 203;
         world.step();
         assert_eq!(world.portal_arrivals, 2);
         assert!(world
@@ -16334,7 +16501,7 @@ mod tests {
             .iter()
             .any(|creature| creature.kind == CreatureKind::Skeleton));
 
-        world.tick = 539;
+        world.tick = 319;
         world.step();
         assert_eq!(world.portal_arrivals, 2, "an empty roster draws no more");
     }
@@ -16408,7 +16575,7 @@ mod tests {
                 .filter(|creature| creature.owner == 4)
                 .count(),
             1,
-            "the rival's first pool row emerges at the 180-tick portal walk"
+            "the rival's first pool row emerges on its own shipped walk"
         );
         assert_eq!(world.portal_arrivals, 0, "it is not the human's arrival");
         assert_eq!(world.rivals[0].roster_next, 1);
@@ -17187,6 +17354,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
+            last_portal_walk: 0,
             available_rooms: vec![RoomKind::Treasury],
             available_spells: Vec::new(),
             available_traps: Vec::new(),
@@ -17243,6 +17411,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
+            last_portal_walk: 0,
             available_rooms: Vec::new(),
             available_spells: vec![Spell::Heal],
             available_traps: Vec::new(),
@@ -17291,6 +17460,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
+            last_portal_walk: 0,
             available_rooms: vec![RoomKind::Library],
             available_spells: Vec::new(),
             available_traps: Vec::new(),
@@ -17345,6 +17515,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
+            last_portal_walk: 0,
             available_rooms: vec![RoomKind::Library],
             available_spells: Vec::new(),
             available_traps: Vec::new(),
@@ -17384,6 +17555,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
+            last_portal_walk: 0,
             available_rooms: Vec::new(),
             available_spells: Vec::new(),
             available_traps: Vec::new(),
@@ -17431,6 +17603,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
+            last_portal_walk: 0,
             available_rooms: Vec::new(),
             available_spells: Vec::new(),
             available_traps: Vec::new(),
@@ -17475,6 +17648,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
+            last_portal_walk: 0,
             available_rooms: Vec::new(),
             available_spells: Vec::new(),
             available_traps: Vec::new(),
@@ -17516,6 +17690,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
+            last_portal_walk: 0,
             available_rooms: Vec::new(),
             available_spells: Vec::new(),
             available_traps: Vec::new(),
@@ -18358,6 +18533,7 @@ mod tests {
             heart_max: 900,
             roster: vec![CreatureKind::Troll, CreatureKind::Skeleton],
             roster_next: 1,
+            last_portal_walk: 0,
             available_rooms: vec![RoomKind::Lair, RoomKind::Library],
             available_spells: vec![Spell::Heal],
             available_traps: vec![TrapKind::Spike],
