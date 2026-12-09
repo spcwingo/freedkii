@@ -3435,10 +3435,97 @@ No reader of any of the three has been tied to a shipped rule, so the port
 claims no meaning for them.
 
 The fields this leaves unidentified are carried into the room object but no
-gameplay rule has been tied to them: room effects (income, healing, food,
-training) are the exe's own handlers, not record fields, so the port keeps its
-own rates. The offsets are recorded here so the engine's own values can
-replace them once a handler is read out.
+gameplay rule has been tied to them: room effects (healing, food, training)
+are the exe's own handlers, not record fields, so the port keeps its own rates
+for those. The offsets are recorded here so the engine's own values can
+replace them once a handler is read out. Mana is different: it is not a room
+field at all, and the rate is shipped in `Terrain.kwd` — see the next section.
+
+## Recovered: the per-tile mana rate
+
+Mana comes from claimed tiles, and the tile's rate is in the shipped table.
+`Terrain.kwd` record `+0x19c` is a `u16`; only three of the 38 rows are
+non-zero:
+
+| row | terrain | `+0x19c` |
+|---|---|---|
+| 7 | `Claimed Path` | 1 |
+| 8 | `Reinforced Wall` | 1 |
+| 31 | `Claimed Vault` | 100 |
+
+Every other row is 0, the `Treasury` row 9 among them, so a treasury tile adds
+no mana in the original. The chain from the record to the player is short:
+
+1. `0x565020` copies a record (`ebx`) into the runtime terrain definition
+   (`ebp`) and puts the word at `+0x254` (see the next section for the copy).
+2. `0x4eb1b0` zeroes a tile-type table entry and `0x4eb330` merges the
+   definition into it; `definition +0x254` is written to `entry +0x187`, and
+   that copy is the entry's only writer.
+3. `0x44e4e0` changes a tile's owner. It takes the tile's terrain code from the
+   low 12 bits of the word at `thing +0x8`, indexes the entry table at
+   `0x6cd1a0`, reads `entry +0x187` with `movsx`, subtracts it from the old
+   owner's `player +0xfe6` and adds it to the new owner's.
+
+So the number is a per-tile *rate* carried on the player, not a one-off award:
+`+0xfe6` is the field the shipped player dump names `ManaGainPerSecond`. The
+tick at `0x4b7380` spends it — it sums `+0xfe6`, `+0xfea`
+(`BasicManaPerSecond`) and `+0xff2` (`OneShotManaGain`), clamps the sum to
+variable 235, subtracts the upkeep sum from `0x4b7a60`, scales by `player
++0x86` (`ManaIncreaseRate`) with the difficulty factor at `0x74aa3a`, and
+hands the result to `0x4b7c90`, which clamps `player +0x82` (`CurrentMana`) to
+`[0, +0xfee]` (`MaxMana`). The cadence comes from `0x6dd618`, and every field
+name involved says "per second".
+
+Nothing else writes `+0xfe6`: the player initialiser `0x4afda8` zeroes it, the
+ownership change adjusts it, and `0x4b7e30`/`0x4b7e60` move value between it
+and the imp and trap upkeep buckets as those things come and go. **No room
+handler writes it, so no room generates mana.** FreeDKII used to give every
+treasury a hundred units per ten ticks and every claimed vault five hundred;
+both were stand-ins. The port now pays the shipped rate once a second: 100 per
+claimed mana-vault tile, 1 per claimed path tile, and nothing for a treasury.
+`Reinforced Wall` ships 1 too, but the port folds reinforced wall terrain into
+rock, which is never owned, so those tiles pay nothing.
+
+## Recovered: the `Terrain.kwd` record layout
+
+`Data/editor/Terrain.kwd` is the same 56-byte header followed by 38 records of
+552 (`0x228`) bytes. `0x565020` copies one record (`ebx`) into the runtime
+terrain definition (`ebp`), so this mapping is the copy itself:
+
+| record | size | definition | observed |
+|---|---|---|---|
+| `+0x000` | 32 | `+0xb8` | row name, `Impenetrable Rock`, … |
+| `+0x020` | `0x54` | `+0xd8` | art block |
+| `+0x074` | `0x54` | `+0x12c` | art block |
+| `+0x0c8` | `0x54` | `+0x180` | art block |
+| `+0x11c` | `0x54` | `+0x1d4` | art block |
+| `+0x170` | `0x18` | `+0x228` | six dwords |
+| `+0x188` | `u32` | `+0x240` | 0 in every shipped row |
+| `+0x18c` | `u32` | `+0x244` | 6144, 2048 or 0 |
+| `+0x190` | `u32` | `+0x248` (OR'd in) | flag word |
+| `+0x194` | `u16` | `+0x24c` | 100 on water and lava, −67 on hero lair, 0 elsewhere |
+| `+0x196` | `u16` | `+0x24e` | 2…499, one per row; not identified |
+| `+0x198` | `u16` | `+0x250` | 504 on most rows, the row's own smaller number on others |
+| `+0x19a` | `u16` | `+0x252` | 3000 on the gold and gem rows, 0 elsewhere |
+| `+0x19c` | `u16` | `+0x254` | **the mana rate**: 1, 1, 100, else 0 |
+| `+0x19e` | `u16` | `+0x256` | 32 000 on three rows, 0 elsewhere |
+| `+0x1a0`…`+0x1ac` | 7 × `u16` | `+0x258`…`+0x264` | sprite ids, e.g. 2477/2476 |
+| `+0x1ae` | 16 × `u16` | `+0x266` | id list |
+| `+0x1ce` | `u8` | `+0x286` | flag byte |
+| `+0x1cf` | 3 | `+0x287` | three bytes |
+| `+0x1d2` | `u8` | `+0x28a` | flag byte |
+| `+0x1d3` | 3 | `+0x28b` | three bytes |
+| `+0x1d6` | `u8` | `+0x28e` | terrain code used to index the entry table |
+| `+0x1d7` | `u16` | `+0x28f` | 1, 100, 165, 660, 900, 2000 or 10 000 |
+| `+0x1d9`…`+0x1de` | 6 × `u8` | `+0x291`…`+0x296` | flag bytes |
+| `+0x1df` | 32 | `+0x297` | string |
+| `+0x1ff` | `u16` | `+0x2b7` | same shape as `+0x1d7` |
+| `+0x201`…`+0x203` | 3 × `u8` | `+0x2b9`…`+0x2bb` | flag bytes |
+| `+0x204` | 32 | `+0x2bc` | string |
+| `+0x224` | `u32` | `+0x2dc` | 4628 on most rows, 0 on rock, gold, gems, portal and the hero gates |
+
+`0x4eb330` also sums the first `0x2e0` bytes of the definition into the
+entry's own `+0x84`, which is how the entry table can be checked for drift.
 
 ## Still open
 

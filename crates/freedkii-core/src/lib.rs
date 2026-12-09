@@ -220,6 +220,31 @@ pub const MANA_PER_CREATURE: u32 = 250;
 /// payment is the only term the cap bounds.
 pub const MANA_INCOME_CAP: u32 = 500;
 
+/// The mana a claimed tile of each terrain adds per second.
+///
+/// `Terrain.kwd` carries the original's per-tile mana rate at record `+0x19c`:
+/// 100 on the *Claimed Vault* row (31), 1 on *Claimed Path* (7) and
+/// *Reinforced Wall* (8), and 0 on every other row — the treasury's among
+/// them, which is why a treasury generates no mana here. The terrain copier
+/// `0x565020` copies that word to `+0x254` of the runtime terrain definition
+/// and `0x4eb330` merges it into the tile-type table entry at `+0x187`; the
+/// ownership change `0x44e4e0` adds the signed word to the new owner's
+/// `ManaGainPerSecond` (`player+0xfe6`, the name the shipped player dump
+/// prints) and subtracts it from the old owner's, so the total is exactly the
+/// claimed tiles' rates. It is a rate, not a one-off: `0x4b73f0` sums that and
+/// the other named mana fields, subtracts the maintenance cost, multiplies by
+/// `ManaIncreaseRate` (`player+0x86`) and clamps the bar to `MaxMana`
+/// (`player+0xfee`).
+///
+/// The port applies the rate once a second, the unit the field name carries.
+/// *Reinforced Wall* also ships 1 but the port folds reinforced walls into
+/// rock, which is never owned, so those tiles pay nothing here.
+pub const MANA_PER_VAULT_TILE: u32 = 100;
+
+/// A claimed path tile's own `Terrain.kwd` rate; see
+/// [`MANA_PER_VAULT_TILE`].
+pub const MANA_PER_CLAIMED_PATH_TILE: u32 = 1;
+
 /// The shipped per-level percentage curves.
 ///
 /// `GlobalVariables.kwd` carries them as variable id 65 records
@@ -540,7 +565,8 @@ pub enum Tile {
     /// Natural mana reservoir (manual 7.8, 10.1.1.3). Walkable but never
     /// buildable; a claimed vault feeds the Keeper's mana.
     ManaVault,
-    /// Gold storage and mana income.
+    /// Gold storage. Its `Terrain.kwd` row ships `+0x19c` 0, so a treasury
+    /// tile adds no mana; claimed vaults do.
     Treasury,
     /// Heals creatures.
     Lair,
@@ -2708,7 +2734,7 @@ impl Hero {
 /// A buildable room. Sizes are whatever the player builds; bigger is better.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum RoomKind {
-    /// Raises mana income.
+    /// Stores gold.
     Treasury,
     /// Heals creatures.
     Lair,
@@ -2843,7 +2869,7 @@ impl RoomKind {
     /// One-line description used by the room list.
     pub fn effect(self) -> &'static str {
         match self {
-            RoomKind::Treasury => "+1 mana per 10 ticks per 2 tiles",
+            RoomKind::Treasury => "stores gold",
             RoomKind::Lair => "heals your creatures",
             RoomKind::TrainingRoom => "creatures gain experience",
             RoomKind::Hatchery => "feeds 2 creatures per tile",
@@ -7253,17 +7279,22 @@ impl World {
     }
 
     /// Claimed mana vault tiles, which feed the mana bar every income tick.
-    fn claimed_mana_vaults(&self) -> u32 {
+    fn claimed_mana_rate(&self) -> u32 {
         let keeper = self.keeper_id();
-        let mut vaults = 0;
+        let mut rate = 0;
         for y in 0..self.grid.height() {
             for x in 0..self.grid.width() {
-                if self.grid.get(x, y) == Some(Tile::ManaVault) && self.grid.owner(x, y) == keeper {
-                    vaults += 1;
+                if self.grid.owner(x, y) != keeper {
+                    continue;
                 }
+                rate += match self.grid.get(x, y) {
+                    Some(Tile::ManaVault) => MANA_PER_VAULT_TILE,
+                    Some(Tile::Floor) => MANA_PER_CLAIMED_PATH_TILE,
+                    _ => 0,
+                };
             }
         }
-        vaults
+        rate
     }
 
     /// Total wages owed by the current army at the next payday.
@@ -7473,8 +7504,8 @@ impl World {
         // The original's per-creature tick at `0x476600` pays each creature's
         // `Creatures.kwd` `+0xF18` word (250) into its owner's mana, scaled by
         // level row 10 and capped at variable 235 (500) on each mana clock.
-        // The port's own room income stands in for the heart and basic terms
-        // and is not folded into that cap. Rivals have no mana economy here, so only
+        // The claimed-tile rate below is a separate `Terrain.kwd` term and is
+        // not folded into that cap. Rivals have no mana economy here, so only
         // the human Keeper's creatures pay. The converted-creature uplift is
         // variable 112 + 100 %, shipped as 0 %, so it changes nothing.
         if self.tick % TICKS_PER_SECOND as u64 == 0 {
@@ -7490,18 +7521,14 @@ impl World {
                 });
             self.mana = (self.mana + paid.min(MANA_INCOME_CAP)).min(self.mana_max);
         }
-        if self.tick % 10 == 0 {
-            let treasuries = self.room_count(RoomKind::Treasury) as u32;
-            // The mana bar is configured from the level variables, so a treasury
-            // feeds it in hundreds rather than units.
-            let vaults = self.claimed_mana_vaults();
-            // Manual 7.8: a vault generates far more mana than a regular tile.
-            // The exe adds a signed word `+0x187` from the claimed tile type's
-            // runtime definition record (`0x44e5d7`); that table is built at
-            // startup and not read from the shipped files, so the rate is not
-            // recovered and each claimed vault adds five hundred to the bar
-            // per income tick, again in hundreds rather than units.
-            self.mana = (self.mana + 100 * (1 + treasuries) + 500 * vaults).min(self.mana_max);
+        // Every claimed tile pays its `Terrain.kwd` rate into
+        // `ManaGainPerSecond`: a mana vault pays 100, claimed path 1, and every
+        // other terrain — the treasury's included — pays nothing.
+        if self.tick % TICKS_PER_SECOND as u64 == 0 {
+            let tiles = self.claimed_mana_rate();
+            if tiles > 0 {
+                self.mana = (self.mana + tiles).min(self.mana_max);
+            }
         }
         if self.tick % 40 == 0 {
             let casinos = self.room_count(RoomKind::Casino) as u32;
@@ -13451,15 +13478,33 @@ mod tests {
     }
 
     #[test]
-    fn treasury_raises_mana_income() {
-        let mut plain = open_world();
-        let mut built = open_world();
-        built.build(20, 6, 4, 1, RoomKind::Treasury).unwrap();
-        for _ in 0..200 {
-            plain.step();
-            built.step();
-        }
-        assert!(built.mana > plain.mana, "{} vs {}", built.mana, plain.mana);
+    fn claimed_tiles_pay_their_shipped_terrain_rate() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.mana = 0;
+        let keeper = world.keeper_id();
+        let path = world.claimed_mana_rate();
+        let (x, y) = world.heart_at;
+
+        // A treasury adds no mana: its `Terrain.kwd` row 9 ships `+0x19c` 0.
+        world.gold = 100_000;
+        world.build(x + 3, y + 3, 2, 1, RoomKind::Treasury).unwrap();
+        assert_eq!(world.claimed_mana_rate(), path, "a treasury pays nothing");
+
+        // A claimed vault is the only room tile the table pays for, and a
+        // claimed path is worth one unit a second.
+        world.grid.set(x + 1, y, Tile::ManaVault);
+        world.grid.set_owner(x + 1, y, keeper);
+        assert_eq!(world.claimed_mana_rate(), path + MANA_PER_VAULT_TILE);
+
+        world.tick = TICKS_PER_SECOND as u64 - 1;
+        world.step();
+        assert_eq!(world.mana, path + MANA_PER_VAULT_TILE);
+
+        // An unclaimed vault belongs to nobody and pays nobody.
+        world.grid.set_owner(x + 1, y, 0);
+        assert_eq!(world.claimed_mana_rate(), path);
     }
 
     #[test]
@@ -13563,7 +13608,7 @@ mod tests {
         world.step();
         assert_eq!(
             world.mana,
-            2 * MANA_PER_CREATURE,
+            world.claimed_mana_rate() + 2 * MANA_PER_CREATURE,
             "two imps pay 250 each on the mana clock"
         );
 
@@ -13573,7 +13618,11 @@ mod tests {
         world.mana = 0;
         world.tick = 2 * TICKS_PER_SECOND as u64 - 1;
         world.step();
-        assert_eq!(world.mana, MANA_INCOME_CAP, "the gross income is capped");
+        assert_eq!(
+            world.mana,
+            world.claimed_mana_rate() + MANA_INCOME_CAP,
+            "the gross income is capped"
+        );
     }
 
     #[test]
@@ -13589,7 +13638,10 @@ mod tests {
         world.tick = TICKS_PER_SECOND as u64 - 1;
         world.step();
         assert_eq!(world.creatures[index].level(), 4);
-        assert_eq!(world.mana, MANA_PER_CREATURE * 25 / 100);
+        assert_eq!(
+            world.mana,
+            world.claimed_mana_rate() + MANA_PER_CREATURE * 25 / 100
+        );
 
         let loaded = World::load_text(&world.save_text()).expect("a readable save");
         assert_eq!(loaded.curves.mana_percent(4), 25);
@@ -17718,11 +17770,11 @@ mod tests {
             .expect_err("the manual forbids building on a vault");
         assert!(refused.contains("mana vault"), "{refused}");
 
-        world.tick = 9;
+        world.tick = TICKS_PER_SECOND as u64 - 1;
         world.step();
         assert!(
-            world.mana >= 500,
-            "a claimed vault supplies mana: {}",
+            world.mana >= MANA_PER_VAULT_TILE,
+            "a claimed vault supplies its shipped 100 mana: {}",
             world.mana
         );
 
@@ -18334,9 +18386,10 @@ mod tests {
             );
             // Winning is not enough: the gate must keep margin. Before the
             // harness built the room-gated kinds' rooms, level 13 finished with
-            // no fighter and level 14 with one. The shipped run now ends every
-            // level with 30 to 55 fighting creatures and an untouched heart, so
-            // a floor of 25 catches a collapse without pinning the exact run.
+            // no fighter and level 14 with one. With mana now coming only from
+            // the claimed tiles' `Terrain.kwd` rates, the run ends every level
+            // with 22 to 44 fighting creatures and an untouched heart, so a
+            // floor of 20 catches a collapse without pinning the exact run.
             let fighters = world
                 .creatures
                 .iter()
@@ -18345,7 +18398,7 @@ mod tests {
                 })
                 .count();
             assert!(
-                fighters >= 25,
+                fighters >= 20,
                 "level {} won with only {} fighters",
                 level + 1,
                 fighters

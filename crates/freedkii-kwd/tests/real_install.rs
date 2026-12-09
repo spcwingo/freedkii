@@ -141,6 +141,51 @@ fn room_records_carry_their_shipped_costs_and_script_names() {
 }
 
 #[test]
+fn terrain_rows_carry_the_shipped_tile_mana_rate() {
+    let Some(dir) = editor_dir() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+
+    // `0x565020` copies a `Terrain.kwd` record (`ebx`) into the runtime terrain
+    // definition (`ebp`), taking the `u16` at `+0x19c` to `+0x254` of the
+    // definition. `0x4eb330` merges that definition into the tile-type table
+    // entry at `+0x187`, and the ownership change `0x44e4e0` adds the signed
+    // word to the new owner's `ManaGainPerSecond` (`player+0xfe6`) and takes
+    // it back from the old owner. Only three shipped rows are non-zero, which
+    // is what makes the field identifiable at all: the two claimed-path rows
+    // pay one and the claimed vault pays a hundred.
+    const TILE_MANA: usize = 0x19c;
+
+    let bytes = fs::read(dir.join("Terrain.kwd")).unwrap();
+    let terrain = Table::parse(&bytes).unwrap();
+    assert_eq!(terrain.count(), 38);
+
+    let names = terrain.names();
+    for (name, rate) in [("Claimed Path", 1u16), ("Reinforced Wall", 1), ("Claimed Vault", 100)] {
+        let row = names
+            .iter()
+            .position(|candidate| *candidate == name)
+            .unwrap_or_else(|| panic!("{name} row is missing"));
+        assert_eq!(terrain.u16_field(row, TILE_MANA), Some(rate), "{name}");
+    }
+
+    let paying: Vec<(&str, u16)> = names
+        .iter()
+        .enumerate()
+        .filter_map(|(row, name)| {
+            let rate = terrain.u16_field(row, TILE_MANA)?;
+            (rate != 0).then_some((*name, rate))
+        })
+        .collect();
+    assert_eq!(
+        paying.len(),
+        3,
+        "only the vault and the two claimed-wall rows pay mana: {paying:?}"
+    );
+}
+
+#[test]
 fn every_listed_table_exists_and_matches_its_kind() {
     let Some(dir) = editor_dir() else {
         eprintln!("skipped: set DK2_DATA to the game's Data directory");

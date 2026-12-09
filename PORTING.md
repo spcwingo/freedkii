@@ -40,7 +40,7 @@ What is implemented and verified:
 - a 40x24 map per level, generated deterministically from the seed and level:
   a starting hall, an L-shaped corridor to the gate and six diggable seams;
 - digging, mining (40 gold per tile, 130 for gems) and claiming;
-- 15 room records (13 rooms plus wooden and stone bridges), all with real effects: treasury and casino income, lair healing,
+- 15 room records (13 rooms plus wooden and stone bridges), all with real effects: casino income, lair healing,
   training and combat pits, hatchery food capacity and starvation, library
   research by a researcher creature, guard-room damage bonus, workshop-gated
   traps and workshop-manufactured doors, temple
@@ -1708,13 +1708,19 @@ them and gave no mana. Both `Mana Vault` 31 and `Claimed Vault` 32 are now
 `Tile::ManaVault`: walkable, refused by `World::build` as the manual's "may
 not be built upon" (7.8), and counted for the Keeper's mana supply when the
 tile's stored owner is the Keeper — the handwritten terrain is the claim
-(10.1.1.3). The exe's per-vault rate was not recovered, so each claimed
-vault adds 500 to the bar per income tick, in the same hundreds-scale the treasury contribution already uses; that amount is FreeDKII's own and is
-marked here rather than presented as the original's. Creature income is
+(10.1.1.3). The rate is shipped rather than a stand-in: `Terrain.kwd` record `+0x19c`
+reaches the pool through the terrain definition's `+0x254` and the tile-type
+entry's `+0x187`, and the shipped rows are 100 for `Claimed Vault`, 1 for
+`Claimed Path` and `Reinforced Wall`, and 0 for the other thirty-five —
+`Treasury` among them, so no room generates mana and the port no longer gives
+one any. Each claimed vault tile pays 100 a second and each claimed path tile
+1, in the `ManaGainPerSecond` term the original adds before the cap;
+reinforced walls pay nothing in the port because it folds them into rock.
+Creature income is
 shipped: each of the Keeper's creatures pays the `Creatures.kwd` word at
 `+0xF18` (250 in every row) once a second, scaled by mana row 10 and capped
 at variable 235's 500. The original clamps its heart, basic and creature
-terms together; the port's room income stands in for the first two and stays
+terms together; the port's tile rate stands in for the first two and stays
 outside that cap, so only the creature payment is bounded by it. What the
 executable calls the pool is player `+0xfe6`: the mana clock at `0x4b7380`
 adds it to basic mana `+0xfea` and one-shot gain `+0xff2`, caps the sum at
@@ -1723,8 +1729,8 @@ the imp and trap upkeep words `+0xfda`/`+0xfde`. Claiming a tile adds a signed w
 thing's definition record (the table at `0x6cd1a0`, indexed by the tile's
 type byte `+0xa`) to the pool (`0x44e5d7`, `0x44e61f`), and `0x4b7db0` moves a
 creature type's `+0x5c` word between imp upkeep and the pool when an imp
-comes or goes; the room and vault payments above are the port's reading of
-that per-tile term, not a separate heart rate. Variables 166 and 167 are
+comes or goes; the tile payments above are that per-tile term itself, and no
+other writer of `+0xfe6` exists, so a room cannot raise it. Variables 166 and 167 are
 named "Dungeon Heart max mana increase" and "Dungeon Heart mana generation
 increase per second" and hold 32000 and 30, while the clock's gain cap is variable 235's 500 and
 the full bar is variable 222's 200000, so an "increase" value is not the

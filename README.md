@@ -209,7 +209,7 @@ Costs are the shipped `Rooms.kwd` values (record offset `0x0378`).
 
 | Room | Cost/tile | Effect |
 | --- | --- | --- |
-| treasury | 200 | mana income, +100 per tile per 10 ticks |
+| treasury | 200 | stores gold; its tiles add no mana |
 | lair | 300 | heals your creatures |
 | training room | 500 | creatures gain experience |
 | hatchery | 300 | feeds two creatures per tile; unfed creatures starve |

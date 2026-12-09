@@ -194,6 +194,13 @@ impl<'a> Table<'a> {
         self.record(index).ok()?.get(offset).copied()
     }
 
+    /// A little-endian `u16` at `offset` inside a record, if it fits.
+    pub fn u16_field(&self, index: usize, offset: usize) -> Option<u16> {
+        let record = self.record(index).ok()?;
+        let bytes = record.get(offset..offset + 2)?;
+        Some(u16::from_le_bytes([bytes[0], bytes[1]]))
+    }
+
     /// A little-endian `u32` at `offset` inside a record, if it fits.
     pub fn u32_field(&self, index: usize, offset: usize) -> Option<u32> {
         let record = self.record(index).ok()?;
