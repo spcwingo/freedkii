@@ -3932,6 +3932,27 @@ scheduled from `count^2 * slot19` = `count^2 * 4`. Wiring that pacing needs
 `0x4d10a0`'s interplay with the arrival charge (`+0xb65`), which is still
 unrecovered, so the port keeps its own draw pacing.
 
+### The chicken-laying gate (`0x4d3726`)
+
+The hatchery tick's second call is the gate: `0x4d3726` calls `0x4da430`,
+which maps the room's `+0x1d` owner word through the table at `0x6d95c8`
+to a player struct (unclaimed tiles fall through to the human Keeper's
+slot, the way the feeding path reads them), then loads byte
+`[player + 0x1c1]` and compares it with byte `0x6dd953`. A stale jump
+table labeled that byte "IGenerator"; it is setting slot 31+2 in the
+shifted block, fed by `GlobalVariables.kwd` variable 86 through the stub
+at `0x510dbb` (`mov [0x6dd953], al`). The shipped global is 12 and none
+of the 280 shipped `.kld` files overrides it. The tick lays only while the
+byte stays below 12, then checks `si == [room + 0xe]` at `0x4d373f` before
+calling the creation helper `FUN_004ae5f0(0x2f, owner, pos)`. The `+0x1c1`
+byte's own setter is `0x4d3470`: it is raised on type-9 creation
+(`0x4b6527`) and lowered on type-9 removal (`0x4b656b`, `0x4ab9bd`), so
+the gated set is the live type-9 things — whether those are chickens is
+not established (chicken creation uses type `0x2f`, the pattern search
+uses kind `0x23`), and the room-`+0xe` half of the gate is unrecovered.
+The port applies the shipped 12 as a per-side live-chicken ceiling
+(`CHICKEN_CAP_PER_SIDE`) beside the room's two-per-tile blurb.
+
 ## Recovered: the room descriptor table, and how a casino pays
 
 The room kinds are dispatched from a packed table at `0x693ddb` (file

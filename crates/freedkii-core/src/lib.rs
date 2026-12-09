@@ -78,6 +78,17 @@ pub const HATCHERY_GENERATION_EXPONENT: f64 = 0.315_477_776;
 /// `docs/reversing-dkii-exe.md`, "Recovered: how a hatchery makes chickens".
 pub const HATCHERY_BASE: u32 = 25;
 
+/// Per-side live-chicken ceiling from shipped `GlobalVariables.kwd` record 86.
+///
+/// Setter `0x510dbb` stores the byte at `0x6dd953` (shipped global 12, no
+/// shipped level override); the hatchery tick at `0x4d3726` lays only while
+/// the owning player's `+0x1c1` byte stays below it. That byte is written by
+/// `0x4d3470` on type-9 creation/removal, so its counted set is not proven
+/// to be chickens (chicken creation uses `0x2f`); the port applies the shipped
+/// 12 as a per-side live-chicken cap beside the room's two-per-tile rule.
+/// See `docs/reversing-dkii-exe.md`, "Recovered: how a hatchery makes chickens".
+pub const CHICKEN_CAP_PER_SIDE: u32 = 12;
+
 /// The walk scheduler's flat base, game setting slot 3 (`0x6dd5d8`).
 ///
 /// `FUN_004d10a0` fires a player's portal walk when the level clock reaches
@@ -4401,6 +4412,10 @@ pub struct World {
     /// The level's hatchery base (`x setting slot 18`): record 20, 25
     /// shipped, overridden nowhere. Same adoption as the portal base.
     pub hatchery_base: u32,
+    /// Per-side live-chicken ceiling (`GlobalVariables.kwd` record 86): 12
+    /// shipped, overridden nowhere. Same adoption as the hatchery base; the
+    /// original gates `[player + 0x1c1] < 0x6dd953` at `0x4d3726`.
+    pub chicken_cap: u32,
     /// The level clock each Keeper's hatchery last laid on: the port's
     /// per-owner `+0x49` stamp. The original stamps each room separately;
     /// one clock per owner is the port's simplification.
@@ -4999,6 +5014,7 @@ impl World {
             portal_walk_interval: PORTAL_WALK_INTERVAL,
             chickens: Vec::new(),
             hatchery_base: HATCHERY_BASE,
+            chicken_cap: CHICKEN_CAP_PER_SIDE,
             hatchery_last: std::collections::BTreeMap::new(),
             heroes_slain: 0,
             score: 0,
@@ -7794,6 +7810,15 @@ impl World {
         }
     }
 
+    /// Adopt the level's chicken cap: `CHICKEN_CAP_PER_SIDE` (variable 86),
+    /// shipped as 12 and overridden by no shipped level. A non-positive
+    /// value is ignored, keeping the shipped default.
+    pub fn configure_chicken_cap(&mut self, cap: i32) {
+        if cap > 0 {
+            self.chicken_cap = cap as u32;
+        }
+    }
+
     /// Adopt the level's training-room cap: `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL`
     /// (variable 126), which the original stores in the byte the training tick
     /// `0x475f90` compares against `creature+0x402`. A value outside the level
@@ -8423,10 +8448,14 @@ impl World {
     /// the feeding path reads them): when the level clock reaches `last +
     /// hatchery_generation_ticks(tiles, base)` a bird is laid on one of
     /// that side's hatchery tiles and the clock restamps. The original
-    /// keeps a clock per room and gates laying on an unrecovered level
-    /// counter (`[FUN_004da430() + 0x1c1] < DAT_006dd953`); the port's cap
-    /// is live birds per side stopping at twice the side's hatchery
-    /// tiles, after the room's own "feeds 2 creatures per tile" blurb.
+    /// keeps a clock per room and gates laying twice: `[player + 0x1c1] <
+    /// 0x6dd953` at `0x4d3726` (variable 86, shipped 12) and the room's
+    /// `+0xe` against the counted birds at `0x4d373f`. The `+0x1c1` byte is
+    /// written by `0x4d3470` on type-9 creation/removal, so its counted set
+    /// is not proven to be chickens; the port's cap is live birds per side
+    /// stopping at the smaller of twice the side's hatchery tiles (the
+    /// room's own "feeds 2 creatures per tile" blurb) and the shipped
+    /// per-side 12.
     /// Laid birds step onto an adjacent tile of the same side's hatchery
     /// every eight ticks, offset by id so the flock desynchronises.
     fn run_hatcheries(&mut self) {
@@ -8455,7 +8484,8 @@ impl World {
                 .iter()
                 .filter(|bird| side_of(bird.owner) == side)
                 .count();
-            if wait > 0 && self.tick >= last + wait && live < 2 * tiles.len() {
+            let cap = (2 * tiles.len() as u32).min(self.chicken_cap.max(1)) as usize;
+            if wait > 0 && self.tick >= last + wait && live < cap {
                 let at = tiles
                     .iter()
                     .copied()
@@ -11450,7 +11480,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 52\n");
+        out.push_str("freedkii-save 53\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -11641,6 +11671,7 @@ impl World {
                 self.portal_walk_base, self.portal_walk_interval
             ));
             out.push_str(&format!("hatchery_base {}\n", self.hatchery_base));
+            out.push_str(&format!("chicken_cap {}\n", self.chicken_cap));
         out.push_str(&format!("next_id {}\n", self.next_id));
         out.push_str(&format!("rng {}\n", self.rng.0));
         out.push_str(&format!(
@@ -11980,6 +12011,7 @@ impl World {
                 | "freedkii-save 50"
                 | "freedkii-save 51"
                 | "freedkii-save 52"
+                | "freedkii-save 53"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -12012,6 +12044,7 @@ impl World {
         let mut portal_walk_base = PORTAL_WALK_BASE;
         let mut portal_walk_interval = PORTAL_WALK_INTERVAL;
         let mut hatchery_base = HATCHERY_BASE;
+        let mut chicken_cap = CHICKEN_CAP_PER_SIDE;
         let mut research = 0u32;
         let mut manufacturing = 0u32;
         // The order is the level's, so a save written before it was stored
@@ -12422,6 +12455,11 @@ impl World {
                 "next_id" => next_id = take_num(&mut parts, key)?,
                 "hatchery_base" => {
                     hatchery_base = take_num(&mut parts, key).unwrap_or(HATCHERY_BASE).max(1);
+                },
+                "chicken_cap" => {
+                    chicken_cap = take_num(&mut parts, key)
+                        .unwrap_or(CHICKEN_CAP_PER_SIDE)
+                        .max(1);
                 },
                 "rng" => {
                     rng_state = parts
@@ -13204,6 +13242,7 @@ impl World {
             portal_walk_interval,
             chickens,
             hatchery_base,
+            chicken_cap,
             hatchery_last,
             heroes_slain,
             score,
@@ -15794,7 +15833,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 52", "freedkii-save 17", 1);
+            .replacen("freedkii-save 53", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -16084,6 +16123,55 @@ mod tests {
     }
 
     #[test]
+    fn a_large_hatchery_stops_at_the_shipped_twelve() {
+        // Nine tiles would feed eighteen by the room's two-per-tile blurb,
+        // but the shipped per-side gate (`0x4d3726`, variable 86 = 12)
+        // holds the flock at twelve.
+        let mut world = World::campaign(4);
+        let keeper = world.keeper_id();
+        world.chicken_cap = CHICKEN_CAP_PER_SIDE;
+        for creature in world.creatures.iter_mut() {
+            creature.hunger = 0;
+        }
+        let heart = world.heart_at;
+        let mut tiles = 0u32;
+        'raise: for radius in 1i32..=7 {
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx.abs() + dy.abs() != radius {
+                        continue;
+                    }
+                    let at = (heart.0 + dx, heart.1 + dy);
+                    if matches!(world.grid.get(at.0, at.1), Some(tile) if tile.is_walkable())
+                        && world.grid.get(at.0, at.1) != Some(Tile::Heart)
+                    {
+                        world.grid.set(at.0, at.1, Tile::Hatchery);
+                        world.grid.set_owner(at.0, at.1, keeper);
+                        tiles += 1;
+                        if tiles == 9 {
+                            break 'raise;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(tiles, 9, "room for a nine-tile hatchery");
+        let wait = hatchery_generation_ticks(9, world.hatchery_base);
+        for _ in 0..wait * 20 {
+            world.step();
+            for creature in world.creatures.iter_mut() {
+                creature.hunger = creature.hunger.min(56);
+            }
+        }
+        let flock = world
+            .chickens
+            .iter()
+            .filter(|bird| bird.owner == keeper)
+            .count();
+        assert_eq!(flock, 12, "the shipped twelve holds: {flock}");
+    }
+
+    #[test]
     fn a_meal_needs_a_bird_on_the_tile() {
         let mut world = World::campaign(4);
         let keeper = world.keeper_id();
@@ -16234,11 +16322,12 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 52\n"));
+        assert!(saved.starts_with("freedkii-save 53\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
         assert_eq!(loaded.hatchery_base, world.hatchery_base);
+        assert_eq!(loaded.chicken_cap, world.chicken_cap);
         assert_eq!(loaded.state_hash(), world.state_hash());
     }
 

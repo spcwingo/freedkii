@@ -513,8 +513,10 @@ no setter and is ignored, for the slot's feeder. `hatchery_generation_ticks`
 carries the shipped arithmetic with `HATCHERY_BASE` = 25, and since the
 chicken increment the port lays real birds on it: each Keeper's hatcheries
 share one per-owner `+0x49` clock (the original keeps one per room and
-gates laying on an unrecovered level counter), live birds stop at twice
-the owner's hatchery tiles, and a hungry creature walks to the nearest
+gates laying twice: `[player + 0x1c1] < 0x6dd953` at `0x4d3726` — variable
+86, shipped 12 — and the room's `+0xe` against the counted birds at
+`0x4d373f`), live birds stop at the smaller of twice the owner's hatchery
+tiles and the shipped per-side 12, and a hungry creature walks to the nearest
 bird of its own side on its own hatchery and eats it whole — one
 `hunger_step`th of the bar plus `health_per_chicken` per bird, with
 nothing served when no bird is on the tile. An unclaimed tile reads as

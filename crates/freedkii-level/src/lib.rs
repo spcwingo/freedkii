@@ -1225,6 +1225,12 @@ impl LoadedLevel {
             // schedule above paces portal walks.
             let hatchery = variables.value_or(variables::id::HATCHERY_GENERATION_BASE, 25);
             world.configure_hatchery_base(hatchery);
+            // The chicken-laying gate, `[player + 0x1c1] < 0x6dd953` at
+            // `0x4d3726`: variable 86 feeds the byte, shipped as 12,
+            // overridden nowhere. The port applies it as the per-side
+            // live-chicken ceiling beside the two-per-tile rule.
+            let chicken_cap = variables.value_or(variables::id::CHICKEN_LAYING_CAP, 12);
+            world.configure_chicken_cap(chicken_cap);
             // Condition 73's group ceiling, the low byte of `0x6dda58`.
             if let Some(cap) = variables.value(variables::id::MAXIMUM_GROUP_NUMBER_OF_FOLLOWERS) {
                 if cap >= 0 {

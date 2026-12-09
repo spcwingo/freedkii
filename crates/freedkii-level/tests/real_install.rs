@@ -110,6 +110,11 @@ fn the_setting_slots_come_from_their_shifted_variables() {
             Some(4),
             "{name}: the shipped route replacement"
         );
+        assert_eq!(
+            variables.value(freedkii_level::variables::id::CHICKEN_LAYING_CAP),
+            Some(freedkii_core::CHICKEN_CAP_PER_SIDE as i32),
+            "{name}: the shipped chicken gate"
+        );
     }
     // Five shipped levels retune the walk base; everything else, and every
     // interval, rides the globals.
@@ -131,6 +136,11 @@ fn the_setting_slots_come_from_their_shifted_variables() {
         world.portal_walk_interval,
         freedkii_core::PORTAL_WALK_INTERVAL,
         "the shipped interval everywhere"
+    );
+    assert_eq!(
+        world.chicken_cap,
+        freedkii_core::CHICKEN_CAP_PER_SIDE,
+        "the shipped chicken gate everywhere"
     );
 }
 

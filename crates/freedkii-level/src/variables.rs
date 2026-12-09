@@ -99,6 +99,19 @@ pub mod id {
     /// value; the executable routes file record 20 to the hatchery slot and
     /// nowhere else. No shipped level overrides it.
     pub const HATCHERY_GENERATION_BASE: u16 = 20;
+    /// Cap on the per-player counter that gates chicken laying. Global 12.
+    ///
+    /// Setter `0x510dbb` stores the byte at `0x6dd953`; the hatchery tick
+    /// `0x4d3726` calls `FUN_004da430` (which maps the room's `+0x1d` owner
+    /// word through the table at `0x6d95c8`) and lays only while
+    /// `[player + 0x1c1] < 0x6dd953`. The setter at `0x4d3470` writes that
+    /// `+0x1c1` byte, raised on type-9 creation (`0x4b6527`) and lowered on
+    /// removal (`0x4b656b`, `0x4ab9bd`), so it counts live type-9 things.
+    /// Whether those are chickens is not established in this build (chicken
+    /// creation uses type `0x2f`, pattern search type `0x23`), so the port
+    /// applies the shipped 12 as a per-side live-chicken ceiling. No shipped
+    /// level overrides it.
+    pub const CHICKEN_LAYING_CAP: u16 = 86;
     /// Hit points a dead body keeps before it rots. Global 60 s.
     pub const DEAD_BODY_DIES_AFTER_SECONDS: u16 = 23;
     /// Gold a treasury tile can hold. Global 3000.
