@@ -3999,14 +3999,17 @@ unmodelled.
 
 `0x4d3480` enumerates the room's tiles (`+0x2e`/`+0x2d` extents through
 the `*0x1d8` tile walk) and keeps those where `0x44c330(0x4e)` returns 0.
-`0x44c330` walks the tile's stacked things (up to three) and returns 1
-when one maps through `0x6d95c8` to a class-2 thing (`+0x12 == 2`; class 2
+`0x44c330` walks the passed tile's stacked-thing chain and returns 1
+when one entry maps through `0x6d95c8` to a class-2 thing (`+0x12 == 2`; class 2
 is the object/furniture class — class 4 is creatures per the `0x44b4f0`
 line-of-sight note) with `+0x12b == 0x4e`; id `0x4e` is `Objects.kwd`
 row 78, `Hatchery Pillar`, so the shape is a blocker test and the
 candidates are the pillar-free tiles. The probe is generic: `0x44c330`
 finds the class-2 thing of type `arg` stacked on a tile (0x4e free-tile
-probe, 0x23 eater coop probe).
+probe, 0x23 eater coop probe). The outer `inc esi; test esi,esi; jbe`
+tile loop never repeats — `esi` is 1 after the first tile, so the `jbe`
+falls through and exactly one tile's chain is walked per call; the chain
+walk itself (`jne 0x44c34e` on the `+0xc` link) has no counter.
 The pick is uniform: the Numerical Recipes LCG (`imul 0x19660d`,
 `add 0x3c6ef35f`, `ror 0xd` at `0x4d3542..0x4d3556`) selects
 `(rand % count) + 1`, and a second enumeration walks to that ordinal.
