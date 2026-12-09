@@ -2459,7 +2459,15 @@ only casters start at level 1.
 5. `.map` sound mapping files, which carry a 16-byte GUID
    (`{E9612C01-31D0-11D2-B409-00A0C993F203}`). The `.sdt` banks themselves
    are decoded; the mapping from game events to individual entries is curated
-   because the original event tables are not in the level files.
+   because the original event tables are not in the level files. What a `.map`
+   does carry is one readable array and a dumped structure: `creature_impSFX.map`
+   stores 34 records of 20 bytes from `+0x34` — a small id (195..246, then
+   762..841), a constant 1, a zero, a sample id (7..1000) and a trailing flag
+   that is 1 on five records — and the bytes after the array look like process
+   addresses (`0x044741a0`, `0x001b f074`), so the file is a memory image rather
+   than a self-describing table. The ids match nothing shipped: `Objects.kwd`
+   has 137 rows, the imp's two banks hold 73 entries each, and the sample ids run
+   to 1000, so which cue an id names is still unproven.
 6. `DKII.exe` import table and subsystem layout — the import table is read (12
    DLLs, 229 imports: DirectPlay through `weanetr.dll`, FMOD's `QMIXER` and
    DirectSound, no Miles), and the executable now opens in Ghidra; the recipe
