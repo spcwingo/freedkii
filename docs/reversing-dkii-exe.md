@@ -3683,16 +3683,117 @@ whole numbers), documented at `DOOR_REPAIR_PERIOD_TICKS`.
 The game's own dump names the timer: `0x49dd80` prints `NextHealthGainTick %d`
 from `+0x119` and `Health %d` from `+0x35`.
 
+## Recovered: the room object's fields, from the engine's own dump
+
+`0x4dc230` is the room-object dump. It prints a common header and then one
+per-room-type block, so its `printf` labels map the room structure directly.
+The object is packed, not aligned: the per-type blocks overlay the same bytes
+from `+0x49` on, which is why the same displacement means different things for
+different room kinds.
+
+The common header, as printed:
+
+| offset | width | label |
+| --- | --- | --- |
+| `+0x4` | u16 | Room_TagId |
+| `+0x6`, `+0x8` | u16 x2 | PlayerRoomListNode |
+| `+0xa` | u16 | CreatureList |
+| `+0xc` | u16 | ObjectList |
+| `+0xe` | u16 | AutoPlacedObjectList |
+| `+0x10` | u16 | DeadBodyList |
+| `+0x18` | u8 | TypeId (the room kind used in every room switch) |
+| `+0x1d` | u16 | PlayerId |
+| `+0x1f`, `+0x21` | u16 x2 | RoomManagerNode |
+| `+0x23`, `+0x25` | u16 x2 | ChangedAreaRoomListNode |
+| `+0x27`, `+0x29` | u16 x2 | CentrePos |
+| `+0x2b`, `+0x2c` | u8 x2 | NavigationPos |
+| `+0x2d`, `+0x2e` | u8 x2 | FirstSlab |
+| `+0x2f`, `+0x30` | u8 x2 | LastSlab |
+| `+0x31` | u32 | Closing |
+| `+0x35` | u32 | Health |
+| `+0x41` | u32 | DiscoModeActive |
+| `+0x45` | u32 | SData_DiscoModeStartedOnGameTick |
+| `+0x64` | u16 | TotalCapacity |
+| `+0x66` | u16 | TotalFighterCapacity |
+| `+0x68` | u16 | UsedCapacity |
+| `+0x6a` | u16 | UsedCreatureCapacity |
+| `+0x6c` | u16 | UsedObjectCapacity |
+| `+0x6e` | u16 | UsedDeadBodyCapacity |
+| `+0x70` | u32 | GameTickLastUpdated |
+| `+0x74` | u32 | GameTickStartFight |
+| `+0x78` | u32 | GameTickFightDuration |
+| `+0x7c` | u8 | MinimumRoomFightDurationSeconds |
+| `+0x7d` | u8 | SpecialTileOffset |
+| `+0x7e` | u32 | SparkPosition |
+| `+0x82` | i16 | SparkPositionUpdate |
+| `+0x84`, `+0x85` | u8 x2 | SparkSlab |
+| `+0x86` | u8 | SparkEdge |
+| `+0x87` | u32 | BeingDeleted |
+| `+0x8b` | u32 | GameTickLastFightEffect |
+| `+0x8f` | u32 | RoomWallAlignmentMapX |
+| `+0x93` | u32 | RoomWallAlignmentMapY |
+| `+0x97` | bit 0 | Destroyed |
+| `+0x98` | u32 | Orientation |
+| `+0x9c` | u32 | GameTickLastOnChangeSize |
+| `+0xa0` | u32 | Functional |
+| `+0xa4` | u16 | Size |
+
+And the per-type block of each kind the dump covers:
+
+| kind | room | fields |
+| --- | --- | --- |
+| 1 | Treasury | `+0x49` GoldTally |
+| 3 | Entrance | `+0x49` GameTickLastGenerated, `+0x4d` CreaturesGeneratedSinceLastClaim |
+| 4 | Hatchery | `+0x49` GameTickLastGenerated, `+0x4d` GenerationSpeed, `+0x51` ChickensGenerated |
+| 5 | Dungeon Heart | `+0x49` GoldTally, `+0x4d` Destroyed, `+0x51` SuckGold, `+0x55` EffectCounter (u8), `+0x56` RegenerateHealthCounter (u8), `+0x57` LastGameTickHealth (u32), `+0x5b` GameTickStartedConstructionSequence, `+0x5f` GameTickLastGeneratedDamagedSFX |
+| 6 | Library | none |
+| 8, 0x11 | Bridge | `+0x49` FlagToBurn |
+| 9 | Guard Post | `+0x49` Left, `+0x4b` Right, `+0x4d` Top, `+0x4f` Bottom (four u16) |
+| 10 | Workshop | `+0x49` SteamEffectCounter, `+0x4d` SmokeEffectCounter, `+0x51` LavaBubblingEffectCounter, `+0x55` LavaSpillEffectCounter, `+0x59` MaxCrates |
+| 0xb | Prison | `+0x49` DripEffectCounter (u8), `+0x4a` FliesEffectCounter (u8), `+0x4b` SafeCreatureCapacity (u16), `+0x4d` PrisonJailBroken, `+0x51` DoorTileX, `+0x55` DoorTileY, `+0x59` Activation, `+0x5d` DoorOpen, `+0x61` DelayAutoCloseDoorCount (u8) |
+| 0xc | Torture | `+0x49` DripEffectCounter (u8), `+0x4a` FliesEffectCounter (u8) |
+| 0xd | Temple | `+0x49` Sacrifice_Items: 3 x {Type u32, TypeId u8} at a 5-byte stride; `+0x58` QueueHeadIndex, `+0x59` QueueTailIndex (signed bytes), `+0x5a` QueueLength, `+0x5b` MistEffectCounter, `+0x5c` HandIdleEffectCounter, `+0x5d` SplashEffectGameTickLastActivate |
+| 0xe | Graveyard | `+0x49` DecomposeValue, `+0x4d` EffectCounter (u8) |
+| 0xf | Casino | `+0x49` DripEffectCounter (u8), `+0x4a` ModeSwitch (u8), `+0x4b` PayOutPlacementX, `+0x4f` PayOutPlacementY, `+0x53` Activation |
+| 0x10 | Combat Pit | `+0x49` DripEffectCounter, `+0x4a` FliesEffectCounter, `+0x4b` HatchTileX, `+0x4f` HatchTileY, `+0x53` GameTickLastFight, `+0x57` PitLiftId (u16) |
+| 0x12 | Hero Gate | `+0x49` EntranceTileX, `+0x4d` EntranceTileY |
+| 0x13 | Hero Gate Tile | the same two words |
+| 0x15 | Hero Gate Front End | `+0x49` GemHolderSoundHandle, `+0x4d` GemHolderTagId (u16), `+0x4f` NoChains (u8), `+0x50` 8 x ChainTagId (u16, stride 2), `+0x60` FrontEndTick |
+
+Two things follow that matter for the port. Every effect counter in this table is
+a *presentation* counter — steam, smoke, drips, flies, lava, mist — and none of
+them is a yield or a rate, which is why the earlier sweep found no room economy
+rule. The genuine economy state is the two `GoldTally` words (Treasury `+0x49`,
+Dungeon Heart `+0x49`), `SuckGold`, the Hatchery's `GenerationSpeed` and
+`ChickensGenerated`, the Graveyard's `DecomposeValue`, and the Casino's
+`ModeSwitch` plus its pay-out placement tiles; the rules that consume them are
+still open.
+
+The player object carries the lair and prison totals the job code reads:
+`+0x105` LairCalculated, `+0x109` LairAvailability, `+0x10d` Lair (u16), and
+`+0x10f` / `+0x113` / `+0x117` the same three for prison, all printed by
+`0x473ed0`. `0x46c050` is the one function that writes the lair pair: it fills
+`LairCalculated` as a done-flag and `LairAvailability` with a small status from
+the generic availability query `0x4bc050`, caching the count in `Lair` — a
+claimability check for the job system, not a capacity formula.
+
 ### Still open: creatures do not take this path yet
 
 Creature rows are 5449 bytes and go through `0x55F170` into a much larger
 definition object, not through the 732-byte converted record above, so the
 creature full-health word and any creature repair rate are still unplaced. The
-separate module at `0x4dc230` prints `RegenerateHealthCounter %d` from `+0x56`
-and `LastGameTickHealth %d` from `+0x57` and has not been decompiled to its
-update; the port's lair healing stays its own until one of those links closes.
+port's lair healing stays its own until one of those links closes.
 `*(thing + 0xf6)` itself, though, is no longer open: it is the definition slot,
 and the door rows prove what its `+0x91`/`+0x93` pair means.
+
+`0x4dc230` is not a regeneration module, despite what an earlier note here said.
+It is the room dump described above, and `RegenerateHealthCounter %d` and
+`LastGameTickHealth %d` are the Dungeon Heart's counters at room `+0x56` (u8)
+and `+0x57` (u32), not creature state. In this build the only instruction that
+reads the room's `+0x56` byte is that dump; the same holds for the `+0x57` word,
+so no heart regeneration rate can be read out of the pair. What it does
+tell us is that the heart was meant to heal on a counter, and nothing about how
+much or how often.
 
 ## Still open
 
