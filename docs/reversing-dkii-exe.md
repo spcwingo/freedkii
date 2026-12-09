@@ -592,8 +592,9 @@ Three of the base cases settle shipped behaviour:
   `0x4d1400(player, 0)` and continuing into the spawn (`+0x19`/`+0x425`
   gate, virtual calls at vtable `+0x1d8` and `+0x388`, coordinate `shl 0xc`
   fixed point). What sets `+0x1d` is unrecovered. The port runs
-  the due-path schedule per player and lets its draw decide, leaving the
-  exact-equality spawn gate and the `-12` variant unmodelled. Action 37
+  the past-deadline schedule per player (`<=` guard) and lets its draw
+  decide, leaving the exact-equality spawn gate and the `-12` variant
+  unmodelled. Action 37
   is not the charge writer: `0x4be9d5` only sets or clears the `+0x76` bit
   0x400 that `FUN_004d1de0` tests. `FUN_004d2250` returns the room's furniture
   word at `+0x64`, except the Prison and Graveyard, which count through the
@@ -3971,18 +3972,30 @@ The port picks uniformly over its free tiles with its own generator.
 `0x4d10a0` skips rooms whose `+0x1d` owner word equals the word at
 `0x6dd5d0` (written once at `0x5079d9` from a session object; which side
 that word names is unrecovered — neutral, current player and hero-owner
-are all live readings), then runs two halves. The first fires when
-`now >= last + (count^2 + base) * interval` (count is room `+0x4d`, base
-is slot 3 at `0x4d10d3`, interval slot 19 at `0x4d10e3`), calls
-`0x4d1400(1)` and restamps `+0x49 = now`. The second fires only on exact
-equality at `0x4d1145..0x4d1147` (`sete`):
+are all live readings), then runs two halves. The first fires only past
+`last + (count^2 + base) * interval` (count is room `+0x4d`, base
+is slot 3 at `0x4d10d3`, interval slot 19 at `0x4d10e3`): `0x4d10f2..0x4d10fb`
+computes `now >= deadline` into `[esp+0xc]` and `je 0x4d1114` skips exact
+equality, so the `0x4d1400(1)` call and the `+0x49 = now` restamp at
+`0x4d1101..0x4d1111` run only when `now` is strictly past the deadline.
+The second fires only on exact equality at `0x4d1145..0x4d1147` (`sete`):
 `now == last + (count^2 + base - 3) * interval` — twelve ticks before the
 restamp at shipped values — then calls `0x4d1400(0)` and requires a
 nonzero word at `[room+0x19]+0x425`, a `*0x1d8` virtual call on the
-`+0x2d`/`+0x2e` bytes, and `0x44e4c0` before spawning. The object behind
-`+0x19`, the `+0x425` flag and the virtual target are unrecovered, so the
-port keeps its single `>=` walk with the restamp-first ordering and does
-not model the twelve-tick split.
+`+0x2d`/`+0x2e` bytes, and `0x44e4c0` before spawning. The flag in
+`0x4d1400` gates the `0x4d1220` attraction refresh: the entry at `0x4d1425`
+compares the stack arg with zero and skips the `0x4da430`/`0x4d1220` call
+when it is zero, so the first half refreshes every qualifying slot's
+`+0xb5d` to `0xa000` (the `movl $0xa000,0x4(%ecx)` at `0x4d13c0`, slot+4
+from the `0xb59` base) while the second half draws without refreshing.
+The object behind `+0x19`, the `+0x425` flag and the virtual target are
+unrecovered, so the port keeps its single past-deadline (`<=` guard) walk
+with the restamp-first ordering and does not model the twelve-tick split.
+Below-deadline entry to `0x4d10a0` is unrecovered (no direct `E8` caller
+was found; the only pointer is at file `0x2917c7`): taken literally the
+fall-through would draw on every early tick, so the port treats the
+caller's `>=` guard as the entry condition and the internal `je` as the
+past-vs-equal split.
 
 ## Recovered: the room descriptor table, and how a casino pays
 

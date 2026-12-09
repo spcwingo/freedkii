@@ -1049,7 +1049,7 @@ mana share on the same one-second tick and cap as the human Keeper. On the
 shipped pay period it pays its own army's `Creatures.kwd` wages from its own
 treasury; a paid army gains heart, a short treasury costs every creature heart
 and a creature whose heart reaches zero abandons the dungeon. Each player
-walks its own portal schedule — `last + (count^2 + 25) * 4`, the shipped
+walks its own portal schedule — past `last + (count^2 + 25) * 4`, the shipped
 `FUN_004d10a0` formula with both settings pinned by the shipped globals —
 so its own portals draw the next `Variables.kld` `CREATURE_POOL` row for that
 player, using the same fifteen-for-the-first-portal and five-for-each-further
@@ -2814,14 +2814,19 @@ only casters start at level 1.
     1.0, `0xa000` = 10.0).
     `FUN_004d1080` clears the player's creature counter `+0x4d` and stores the
     game clock (`0x50b3c0`) at `+0x49`. The player update `FUN_004d10a0`
-    schedules the walk when the clock reaches `last + count*count * v`, where
-    `count` is `+0x4d` and `v` is global variable 19 (setter `0x510b2a` stores
-    it at `0x6dd618`); it then stores the clock and later calls
-    `FUN_004d1400(player, 0)`, while `FUN_004d1400(player, 1)` runs at
-    `count*count - 3` variable units. No shipped Variables file carries record
-    19, so the shipped `v` is zero, both calls are due on the next update, and
-    the second one returns before doing anything because it can never earn an
-    arrival.
+    runs the due path (`0x4d1400(player, 1)`, then restamps `+0x49`) only
+    past `last + (count^2 + slot 3) * slot 19`, where `count` is `+0x4d`
+    and slots 3/19 are game settings (variables 3 and 21, shipped 25 and 4;
+    file record 19 has no setter and ships nowhere): exact equality jumps
+    past it (`je 0x4d1114`) to a second block that fires only on exact
+    equality twelve ticks earlier (`now == last + (count^2 + base - 3) *
+    interval`), calls `0x4d1400(player, 0)` without the `0x4d1220`
+    attraction refresh, and gates the spawn on `[room+0x19]+0x425 != 0`
+    with virtual calls at `+0x1d8`/`+0x388` that stay unrecovered. The
+    refresh flag is the difference between the two `0x4d1400` calls:
+    nonzero runs `0x4d1220` (each qualifying slot's `+0xb5d` back to
+    `0xa000`), zero skips it. The port runs the past-deadline schedule and
+    leaves the twelve-tick-early exact-equality spawn unmodelled.
     `FUN_004d1400(player, refresh)`: with a non-zero refresh it first calls
     `0x4d1220`, which writes `0xa000` to a slot's `+0xb5d` for every player
     that passes `FUN_004d1c50` (availability rows at `+0x788`, kinds 0..4
@@ -2871,8 +2876,8 @@ only casters start at level 1.
     `Leaving` job, walks to its nearest claimed portal and disappears there,
     and the arrival clock holds for ten ticks (`PORTAL_DEPARTURE_BLOCK`). The
     port now paces each player's walk on the shipped `FUN_004d10a0` schedule
-    (`last + (count^2 + 25) * 4`, both settings pinned by the shipped globals),
-    restamping on every due walk the way `+0x49` does. The cap in front
+    (past `last + (count^2 + 25) * 4`, both settings pinned by the shipped globals),
+    restamping on every past-deadline walk the way `+0x49` does. The cap in front
     of the weight is recovered: a player gets no wheel record once the flagged
     count of its `+0x6` chain reaches `A + (N-1) × B`, where `N` is its
     kind-3 (Portal) count from `0x4d2210` and `A`/`B` are bytes of `0x6dd93c`,
