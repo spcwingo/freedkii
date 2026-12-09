@@ -5504,6 +5504,47 @@ impl World {
         self.group.len()
     }
 
+    /// Order every living Keeper creature in the group to walk to `at`,
+    /// returning how many were given the order.
+    ///
+    /// Port policy, not recovered original behaviour: the executable's command
+    /// table and the action block a selection writes are unrecovered
+    /// (PORTING, "The player's command interface"). What the shipped data does
+    /// expose is the script's own per-creature destination, trigger action 15
+    /// `Set Objective` (`FUN_00484360`, ported as `script::set_objective`): a
+    /// creature given a point walks to it at its move cooldown and forgets the
+    /// point on arrival. A group order reuses exactly that path through
+    /// [`Creature::objective`], so an ordered creature keeps the same cadence,
+    /// still engages enemies it meets, and only resumes following its
+    /// possessed leader once it has arrived. Solid rock is refused rather than
+    /// left as an order no creature could ever finish.
+    pub fn order_group_move(&mut self, at: (i32, i32)) -> Result<usize, String> {
+        self.prune_group();
+        let members = self.grouped_creatures();
+        if members.is_empty() {
+            return Err("no creatures are in the group".to_string());
+        }
+        if !matches!(self.grid.get(at.0, at.1), Some(tile) if tile.is_walkable()) {
+            return Err("the order needs a walkable tile".to_string());
+        }
+        for creature in self
+            .creatures
+            .iter_mut()
+            .filter(|creature| members.contains(&creature.id))
+        {
+            creature.objective = Some(at);
+            creature.job = Job::Idle;
+        }
+        let count = members.len();
+        self.log(format!(
+            "{count} creature{} ordered to ({}, {}).",
+            if count == 1 { " is" } else { "s are" },
+            at.0,
+            at.1
+        ));
+        Ok(count)
+    }
+
     /// Record a Keeper spell by its 1-based `KeeperSpells.kwd` record.
     fn note_keeper_spell(&mut self, record: u8) {
         if record == 0 {
@@ -8698,7 +8739,13 @@ impl World {
                 creature.take_damage(1);
             }
 
-            if Some(creature.id) != leader && self.group.contains(&creature.id) {
+            // A follower walks after its leader unless the group has an order
+            // of its own: `order_group_move` sets each member's objective, and
+            // the objective path below takes over until it is reached.
+            if Some(creature.id) != leader
+                && self.group.contains(&creature.id)
+                && creature.objective.is_none()
+            {
                 if let Some(goal) = leader_at {
                     let distance = (goal.0 - creature.at.0).abs()
                         + (goal.1 - creature.at.1).abs();
@@ -15343,6 +15390,70 @@ mod tests {
         let hp = world.creatures[index].hp;
         world.slap(new_at.0, new_at.1).unwrap();
         assert_eq!(world.creatures[index].hp, hp - 1);
+    }
+
+    #[test]
+    fn a_group_order_refuses_an_empty_group_and_solid_rock() {
+        let mut world = World::campaign(6);
+        let error = world.order_group_move((1, 1)).unwrap_err();
+        assert!(error.contains("no creatures"), "{error}");
+
+        let id = world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind != CreatureKind::Imp)
+            .map(|creature| creature.id)
+            .expect("a starting warlock");
+        world.add_to_group(id).unwrap();
+        let rock = (0..world.grid.height())
+            .flat_map(|y| (0..world.grid.width()).map(move |x| (x, y)))
+            .find(|(x, y)| world.grid.get(*x, *y) == Some(Tile::Rock))
+            .expect("the map has rock");
+        let error = world.order_group_move(rock).unwrap_err();
+        assert!(error.contains("walkable"), "{error}");
+    }
+
+    #[test]
+    fn an_ordered_group_walks_to_its_tile_and_then_follows_again() {
+        let mut world = World::campaign(6);
+        let (id, from) = world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind != CreatureKind::Imp)
+            .map(|creature| (creature.id, creature.at))
+            .expect("a starting warlock");
+        world.add_to_group(id).unwrap();
+
+        let target = (0..world.grid.height())
+            .flat_map(|y| (0..world.grid.width()).map(move |x| (x, y)))
+            .filter(|at| world.grid.get(at.0, at.1).is_some_and(Tile::is_walkable))
+            .filter(|at| {
+                let distance = (at.0 - from.0).abs() + (at.1 - from.1).abs();
+                (2..=4).contains(&distance)
+            })
+            .find(|at| {
+                path_step_for(&world.grid, &world.doors, world.keeper_id(), from, *at).is_some()
+            })
+            .expect("a reachable tile a few steps away");
+
+        assert_eq!(world.order_group_move(target).unwrap(), 1);
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == id)
+            .unwrap();
+        assert_eq!(world.creatures[index].objective, Some(target));
+        for _ in 0..600 {
+            world.step();
+            if world.creatures[index].objective.is_none() {
+                break;
+            }
+        }
+        assert_eq!(
+            world.creatures[index].objective, None,
+            "the order completes on arrival"
+        );
+        assert_eq!(world.creatures[index].at, target);
     }
 
     #[test]

@@ -2182,6 +2182,126 @@ fn a_keeper_army_razes_a_rival_heart_on_a_shipped_map() {
     );
 }
 
+/// The group order is the port's answer to having no recovered command
+/// interface: `World::order_group_move` gives each follower the same
+/// walk-to-a-point objective the level script's action 15 uses. This test
+/// marches an ordered group across Alcatraz from several tiles away, so the
+/// march itself is exercised rather than a creature placed on the heart.
+#[test]
+fn an_ordered_group_marches_across_the_map_and_razes_the_heart() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let loaded = freedkii_level::load_named(&dir, "Alcatraz").expect("Alcatraz");
+    let mut world = loaded
+        .to_map_world(3, Difficulty::Normal)
+        .expect("Alcatraz world");
+    assert_eq!(world.rivals.len(), 1, "Alcatraz stages one rival");
+
+    // The heart is painted as a block of tiles, so the march starts clear of
+    // all of them: a creature standing on any heart tile strikes it at once.
+    let hearts: Vec<(i32, i32)> = (0..world.grid.height())
+        .flat_map(|y| (0..world.grid.width()).map(move |x| (x, y)))
+        .filter(|(x, y)| {
+            world.grid.get(*x, *y) == Some(Tile::Heart)
+                && world.grid.owner(*x, *y) == world.rivals[0].id
+        })
+        .collect();
+    let heart = *hearts.first().expect("the rival's heart is painted on the map");
+    let from_heart = |at: (i32, i32)| {
+        hearts
+            .iter()
+            .map(|tile| (at.0 - tile.0).abs() + (at.1 - tile.1).abs())
+            .min()
+            .unwrap_or(0)
+    };
+
+    // A floor tile five to ten steps out with a walk to the heart: close
+    // enough to arrive in a bounded number of ticks, far enough that the
+    // group must actually march.
+    let start = (0..world.grid.height())
+        .flat_map(|y| (0..world.grid.width()).map(move |x| (x, y)))
+        .filter(|at| world.grid.get(at.0, at.1).is_some_and(Tile::is_walkable))
+        .filter(|at| from_heart(*at) > 1)
+        .filter(|at| (5..=10).contains(&from_heart(*at)))
+        .find(|at| {
+            freedkii_core::path_step_for(
+                &world.grid,
+                &world.doors,
+                world.keeper_id(),
+                *at,
+                heart,
+            )
+            .is_some()
+        })
+        .expect("a floor tile within ten steps of the heart");
+
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let id = world.creatures.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        let mut soldier = freedkii_core::Creature::new(id, CreatureKind::BlackKnight, start);
+        soldier.owner = 0;
+        soldier.hp = 100_000;
+        world.creatures.push(soldier);
+        world.add_to_group(id).expect("the group takes the soldier");
+        ids.push(id);
+    }
+    assert_eq!(world.order_group_move(heart).expect("the order is given"), 3);
+    for id in &ids {
+        let soldier = world.creatures.iter().find(|c| c.id == *id).unwrap();
+        assert_eq!(soldier.objective, Some(heart), "the soldier holds the order");
+        assert_ne!(soldier.at, heart, "the soldier starts away from the heart");
+    }
+
+    let mut reached = false;
+    let mut razed_at = None;
+    for tick in 0..120 * freedkii_core::TICKS_PER_SECOND {
+        world.step();
+        // The strike against a heart comes before the objective step and
+        // ends the creature's turn, so a group that walks up to the heart
+        // through the tiles around it stops there and strikes instead of
+        // finishing the last step onto the ordered tile. Either outcome is
+        // arrival at the heart.
+        if !reached {
+            reached = ids.iter().any(|id| {
+                world
+                    .creatures
+                    .iter()
+                    .find(|c| c.id == *id)
+                    .is_some_and(|soldier| {
+                        soldier.objective.is_none()
+                            || hearts.iter().any(|tile| {
+                                (soldier.at.0 - tile.0).abs()
+                                    + (soldier.at.1 - tile.1).abs()
+                                    <= 1
+                            })
+                    })
+            });
+        }
+        if world.rivals[0].heart_hp <= 0 {
+            razed_at.get_or_insert(tick);
+        }
+        if world.outcome.is_some() {
+            break;
+        }
+    }
+    assert!(reached, "the ordered group reached the rival's heart");
+    assert!(
+        razed_at.is_some(),
+        "the ordered group razed the heart: {} left",
+        world.rivals[0].heart_hp
+    );
+    assert_eq!(world.rivals[0].heart_hp, 0);
+    for _ in 0..30 * freedkii_core::TICKS_PER_SECOND {
+        if world.outcome.is_some() {
+            break;
+        }
+        world.step();
+    }
+    assert_eq!(world.outcome, Some(freedkii_core::Outcome::Victory));
+}
+
 /// MPD6 has no rival Keeper: its own tree wins it once the level score passes
 /// 50,000, through a three-second timer nested under that score condition.
 /// The timer only runs if the walker keeps polling a once-only condition's

@@ -3041,6 +3041,14 @@ impl Game {
             }
             return;
         }
+        // A right click while possessing sends the followers to the tile.
+        // The original's command table is unrecovered, so this is a port
+        // policy built on the shipped script action's own walk-to-a-point
+        // path (`World::order_group_move`).
+        if self.possessed.is_some() && button == Click::Right && self.world.group_count() > 0 {
+            self.order_group((tx, ty));
+            return;
+        }
         if button == Click::Right {
             self.drag = None;
             self.sell(tx, ty);
@@ -3618,6 +3626,24 @@ impl Game {
             Err(message) => self.toast = Some((message, Instant::now())),
         }
         self.collect_sound();
+    }
+
+    /// Send the possessed group to a tile.
+    fn order_group(&mut self, at: (i32, i32)) {
+        match self.world.order_group_move(at) {
+            Ok(count) => {
+                self.toast = Some((
+                    format!(
+                        "{count} creature{} to ({}, {}).",
+                        if count == 1 { " marches" } else { "s march" },
+                        at.0,
+                        at.1
+                    ),
+                    Instant::now(),
+                ))
+            }
+            Err(message) => self.toast = Some((message, Instant::now())),
+        }
     }
 
     fn move_possessed(&mut self, dx: i32, dy: i32) {
@@ -5588,7 +5614,8 @@ impl Game {
         }
 
         let message = if self.group_select {
-            "GROUP SELECT: click a creature to add it; Ctrl+G releases.".to_string()
+            "GROUP SELECT: click a creature to add it; right-click sends them; Ctrl+G releases."
+                .to_string()
         } else {
             self.toast
                 .as_ref()

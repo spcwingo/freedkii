@@ -2684,7 +2684,7 @@ impl World {
             if let Some(step) =
                 crate::path_step_for(grid, doors, self.keeper_id(), creature.at, target)
             {
-                creature.at = step;
+                crate::face_step(creature, step);
                 creature.move_cooldown = creature.kind.move_cooldown();
             }
         }

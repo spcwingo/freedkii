@@ -1632,9 +1632,12 @@ while possessing, 7 selects followers and a click adds the creature under the
 cursor, up to variable 223's ceiling (the low byte of `0x6dda58`, shipped 8);
 Ctrl+G releases them and leaving possession disbands the party, as the shipped
 manual's 15.3.1 says. A grouped creature walks one step per move cooldown
-toward its possessed leader until adjacent, and `World::group_count` is the
-number of living Keeper creatures still in it, so mpd3's `>= 5` record is
-satisfiable.
+toward its possessed leader until adjacent, unless the Keeper orders the group
+somewhere: a right click while possessing gives every member the same
+walk-to-a-point objective the script's action 15 uses
+(`World::order_group_move`), and a follower resumes following once it arrives.
+`World::group_count` is the number of living Keeper creatures still in it, so
+mpd3's `>= 5` record is satisfiable.
 37 likewise reads the creature's carried gold — the treat purse, seeded from a
 placed creature's record gold — against `Creatures.kwd` `+0xF1E` scaled by the
 level's gold row (stat 6), which is the top layer's `0x491d09` calculation. 12
@@ -2880,21 +2883,27 @@ only casters start at level 1.
     keeps its slot's species. The port's room-to-creature table therefore
     stands in for a pool whose ordering and typing we have not observed.
 
-15. The player's command interface. The port has no multi-creature selection or
-    attack-move. The Keeper reaches its creatures through the Hand (pick up,
-    drop, slap), through dig orders (`World::dig_area`, the tutorial's "tag"),
-    through possession (`World::move_creature` moves the possessed creature one
-    tile) and through the per-creature spell and attack paths. A rival's heart
-    is struck when a Keeper creature stands on or beside one of its heart tiles
+15. The player's command interface. The port has selection only where the
+    shipped manual describes it — the possessed group (7 and clicks, Ctrl+G) —
+    and it has no attack-move, patrol, stance or formation orders. The Keeper
+    reaches its creatures through the Hand (pick up, drop, slap), through dig
+    orders (`World::dig_area`, the tutorial's "tag"), through possession
+    (`World::move_creature` moves the possessed creature one tile), through
+    `World::order_group_move` (a right click while possessing walks every
+    follower to the clicked tile) and through the per-creature spell and attack
+    paths. The group order is a port policy, not a recovered one: the shipped
+    data exposes only the script's per-creature destination (action 15, ported
+    as `script::set_objective`), so the order reuses that walk and keeps its
+    cadence, letting enemies it passes interrupt the march. A rival's heart is
+    struck when a Keeper creature stands on or beside one of its heart tiles
     and its attack comes round, the same path that breaks a blocking door, so a
-    skirmish map is won by taking a creature to the heart — by possessing a
-    soldier and walking it, or by letting the armies meet — rather than by
-    ordering a group across the map. A probe that built rooms and recruited on
-    `Bottleneck` for 20,000 ticks while moving nobody left the rival's heart at
-    its full 1,200 and the Keeper broke, which is that design's expected
-    consequence rather than a fault in the strike. What the original's
-    selection and order interface sends, and which field of the AI's action
-    block it writes, is unrecovered.
+    skirmish map is won by taking creatures to the heart. A probe that built
+    rooms and recruited on `Bottleneck` for 20,000 ticks while moving nobody
+    left the rival's heart at its full 1,200 and the Keeper broke, which is why
+    the order exists; it is also that design's expected consequence rather than
+    a fault in the strike. What the original's selection and order interface
+    sends, and which field of the AI's action block it writes, is still
+    unrecovered.
 
 ## Milestones
 
