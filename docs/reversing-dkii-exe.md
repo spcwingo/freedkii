@@ -3956,9 +3956,11 @@ raiser at `0x4b6527` runs only after
 `0x4ab9bd`) call it only when `0x493fa0(thing, ...)` accepts it — and
 `0x493fa0`/`0x493fc0` both refuse anything whose `thing+0x12b` is not
 `0x9` (`0x493fa0` stores its argument at `+0x149` on type-9 things, which
-the hatchery path later copies onto arrivals at `0x4d3777`). So the gated
-set is the live type-9 things: not chickens, which are type `0x2f`. The
-second gate counts the coops
+the hatchery path later copies onto arrivals at `0x4d3777`). The two
+callers pass 1 on creation (`0x4b6517`) and 0 on removal (`0x4b6557`),
+and `0x493fc0` returns the stored bit — so `+0x149` is a liveness bit
+and `+0x1c1` counts live type-9 things, whose kind stays unrecovered.
+The second gate counts the coops
 on the room's tiles (`0x4d3755..0x4d377c` walks the `+0xe` chain through
 `+0x129`, counting `+0x12b == 0x23`) and picks the
 `(rand % count) + 1`-th as the new bird's pattern
