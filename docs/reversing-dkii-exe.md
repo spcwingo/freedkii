@@ -3973,8 +3973,13 @@ pure tile resolver — it masks `roomtile+2` with `0xfff` and indexes
 mov 0x6d95c8(,%eax,4),%eax; ret`). The `*0x1d8` virtual ahead of it takes
 the room's `+0x2d`/`+0x2e` bytes as tile coords, so that pair walks from
 tile coords to the thing on a neighbouring tile; the `*0x388` virtual
-past it is still unrecovered — it is called on the same tile-session
-object with `[room+0x19]+0x425` as its argument, so the spawn side stays
+past it is the same tile-session call shape with one more argument: the
+portaler pushes four dwords (three fixed-point coords, then the owner
+word from `room+0x1d`) plus a leading small int, and the sibling caller
+at `0x4d48a6` passes `0x15d` in that slot where the portal path passes
+`[room+0x19]+0x425`. So `+0x2d`/`+0x2e` name the tile, `+0x1d` its owner,
+and the leading value selects what to do there; the portal's value and
+the object behind `+0x19` stay unrecovered, so the spawn side stays
 unmodelled.
 
 ### The chicken placement pick (`0x4d3480`)
