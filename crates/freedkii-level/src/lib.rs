@@ -135,6 +135,54 @@ pub const TERRAIN_NAMES: [&str; 38] = [
     "Claim Scan",
 ];
 
+/// The `+0x190` flag word of each `Terrain.kwd` record, in record order.
+///
+/// Read from the shipped table beside [`TERRAIN_NAMES`]; the loader does not
+/// use it, so it stays here for the engine's own bit groups: every room word
+/// ends in `0x34`, the Portal and the hero gates use `0x20000034`/`0x20000014`
+/// instead, and Impenetrable Rock and Edge of Map share all but bit 28.
+/// `docs/reversing-dkii-exe.md` records which bits the engine tests.
+pub const TERRAIN_FLAGS: [u32; 38] = [
+    0x1105_0043, // Impenetrable Rock
+    0x0084_0009, // Rock
+    0x1000_8000, // Dirt Path
+    0x1110_1082, // Water
+    0x1108_1102, // Lava
+    0x1184_0009, // Gold
+    0x1100_000b, // Gems
+    0x1000_a424, // Claimed Path
+    0x1003_286d, // Reinforced Wall
+    0x3000_0034, // Treasury
+    0x3000_0034, // Lair
+    0x2000_0034, // Portal
+    0x3000_0034, // Hatchery
+    0x3000_0034, // Dungeon Heart
+    0x1000_0034, // Library
+    0x1000_0034, // Training Room
+    0x3000_0034, // Wooden Bridge
+    0x3000_0034, // Guard Room
+    0x3000_0034, // Work Shop
+    0x1000_0034, // Prison
+    0x3000_0034, // Torture Chamber
+    0x3000_0034, // Temple
+    0x3000_0034, // Graveyard
+    0x3000_0034, // Casino
+    0x3000_0034, // Combat Pit
+    0x3000_0034, // Stone Bridge
+    0x0000_000b, // Fog Of War
+    0x2000_0014, // Hero Gate
+    0x2000_0014, // Hero Gate [ Tile ]
+    0x0105_0043, // Edge of Map
+    0x1000_8000, // Mana Vault
+    0x1000_8024, // Claimed Vault
+    0x0080_0014, // Hero Gate [ 2x2 ]
+    0x0000_0034, // Hero Gate [ FrontEnd ]
+    0x0000_a404, // Hero Lair
+    0x0000_0034, // Hero Stone Bridge
+    0x0000_0014, // Hero Gate [ 3x1 ]
+    0x1000_000b, // Claim Scan
+];
+
 /// One `.kld` terrain tile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LevelTile {
@@ -1771,6 +1819,42 @@ mod tests {
             "a room on the neutral slot belongs to the Neutral Player"
         );
         assert_eq!(grid.owner(1, 0), 0, "neutral path still reports no owner");
+    }
+
+    #[test]
+    fn terrain_flags_are_the_shipped_words() {
+        assert_eq!(TERRAIN_FLAGS.len(), TERRAIN_NAMES.len());
+        // Spot checks across the table, including the two records that share
+        // their name prefix and the one word no other row repeats.
+        assert_eq!(TERRAIN_FLAGS[0], 0x1105_0043, "Impenetrable Rock");
+        assert_eq!(TERRAIN_FLAGS[3], 0x1110_1082, "Water");
+        assert_eq!(TERRAIN_FLAGS[4], 0x1108_1102, "Lava");
+        assert_eq!(TERRAIN_FLAGS[11], 0x2000_0034, "Portal");
+        assert_eq!(TERRAIN_FLAGS[13], 0x3000_0034, "Dungeon Heart");
+        assert_eq!(TERRAIN_FLAGS[29], 0x0105_0043, "Edge of Map");
+        assert_eq!(TERRAIN_FLAGS[37], 0x1000_000b, "Claim Scan");
+    }
+
+    #[test]
+    fn terrain_flag_groups_match_the_shipped_rows() {
+        let count = |bit: u32| TERRAIN_FLAGS.iter().filter(|word| *word & bit != 0).count();
+        assert_eq!(count(0x4), 27, "bit 2");
+        assert_eq!(count(0x20), 22, "bit 5");
+        assert_eq!(count(0x1000_0000), 27, "bit 28");
+        assert_eq!(count(0x2000_0000), 16, "bit 29");
+    }
+
+    #[test]
+    fn terrain_flag_words_compose_from_a_shared_base() {
+        // Gold is Rock plus `0x11000000`; Claim Scan is Fog Of War plus
+        // `0x10000000`; Edge of Map is Impenetrable Rock minus `0x10000000`.
+        assert_eq!(TERRAIN_FLAGS[5], TERRAIN_FLAGS[1] | 0x1100_0000);
+        assert_eq!(TERRAIN_FLAGS[37], TERRAIN_FLAGS[26] | 0x1000_0000);
+        assert_eq!(TERRAIN_FLAGS[29], TERRAIN_FLAGS[0] & !0x1000_0000);
+        // The Portal keeps a room's low word but swaps bit 28 for bit 29.
+        assert_eq!(TERRAIN_FLAGS[11], TERRAIN_FLAGS[9] & !0x1000_0000);
+        assert_eq!(TERRAIN_FLAGS[11] & 0x1000_0000, 0);
+        assert!(TERRAIN_FLAGS.iter().all(|word| *word != 0));
     }
 
     #[test]

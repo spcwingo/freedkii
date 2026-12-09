@@ -3089,8 +3089,8 @@ Eligibility, as the scan applies it:
   thing's `+0x1a7`/`+0x1ab` position, replaces it with the tile coordinates it
   is about to draw (`<< 4`), calls `0x4c7cf0` with the tile's two coordinates,
   the thing, two out pointers and the possessed bit
-  (`([thing+0x3e5] >> 7) & 1`), restores the position, and hands the two out
-  values to the draw path (`[+0x20c]`, then `[+0x240](x >> 12, y >> 12)`). So
+  (`([thing+0x3e5] >> 7) & 1`),   restores the position, and tests the two out values against the level object
+  (`[+0x20c]`, then `[+0x240]`, both described below). So
   the query runs once per drawn thing at that thing's tile, and its last
   argument is the possessed bit. `0x4c7cf0` builds the vector from the thing's
   position to the tile, normalises it with `0x4c7ff0`/`0x4c7f40`, converts the
@@ -3103,11 +3103,28 @@ Eligibility, as the scan applies it:
   (`0x4c7e55`) and cleared after it (`0x4c7e8a`), which keeps the visitors from
   re-entering the search.
 
-  The two draw slots hang off the view object at `[view+0x53]`: `+0x20c` takes
-  the pair the query returned (29 call sites in the image) and a nonzero answer
-  skips the draw (`0x40dd90` jumps to `0x40e282`), after which `+0x240` draws at
-  `(x >> 12, y >> 12)`. `+0x240` has no other call site, so it belongs to this
-  path alone.
+  The two slots hang off the object at `[view+0x53]`, which is the level object
+  itself: it is `[[view+4]+0x14]`, the same pointer as global `0x6cd15c`, which
+  `0x43fa4d` fills from `[[0x6cd158]+4]+0x14` just after the thing constructor
+  installs `CBridgeThing`'s vtable at `0x43fa3b`. Its vtable is `0x65f31c`,
+  RTTI `.?AVCWorld@@` (installed by the level constructor at `0x4fd5e4` and
+  `0x4fe34d`; it is also the vtable the spell section above calls the game's,
+  so the game, level and cell grid are one object, not three); the abstract
+  `CWorldInterface` (`0x65f6cc`) declares the same
+  two slots as `return 0` stubs (`0x50b250`, `0x50b230`), which `CWorld`
+  overrides.
+
+  `+0x20c` = `0x4fdae0` takes one pointer to the two fixed-point values the
+  query returned (29 call sites in the image). It shifts both down by 12,
+  indexes the byte map at `[this+0x9f2]` (whose header holds a stride at `+8`
+  and a base at `+0x10`), and answers bit `0x8` of the tile byte - the solid
+  bit the tile writer and the light predicate already use - so a nonzero
+  answer skips the draw (`0x40dd90` jumps to `0x40e282`). `+0x240` =
+  `0x4fdde0` takes the two tile coordinates (`x >> 12`, `y >> 12`, pushed at
+  `0x40dda8`/`0x40ddaf`), forwards them to `0x449b00` on the cell grid at
+  `this+0x9da`, and answers 1 when the 16-byte cell record's `+0x108` and
+  `+0x10c` are both null; nonzero skips the draw the same way (`0x40ddb8`).
+  `+0x240` has no other call site, so it belongs to this path alone.
 
   That pass decides whether light crosses a cell edge with `[0x6935c0]`,
   which is the predicate `0x4bec70(cell_a, cell_b)`. It returns 0 for a
@@ -3138,19 +3155,37 @@ Eligibility, as the scan applies it:
 
   `[creature+0x110]` is a 32-bit state word, not a pointer: the constructor
   stores 0 (`0x49bf97`), the updater compares it with 3 (`0x49cc19`), and its
-  one setter is `0x49d6e0` - it takes an argument, spawns or retargets an
-  effect at the creature's `+0x1a` position through the manager at `[0x74b100]`
-  (effect class `0xe9` or `0xea`, the definition's `+0xa9` and the previous
-  effect at `+0x2e` as arguments), stores the new effect at `+0x2e` and the
+  one setter is `0x49d6e0` - it takes an argument, starts or replaces a sound
+  at the creature's `+0x1a` position through the manager at `[0x74b100]`
+  (sound id `0xe9` or `0xea`, the definition's `+0xa9` and the previous
+  handle at `+0x2e` as arguments), stores the new handle at `+0x2e` and the
   argument at `+0x110`. A nonzero value is the only way a shipped cell acquires
   `0x4`.
 
-  The manager is the engine object installed at `0x74b518` (`0x55d580`), which
-  also serves name-based resource loads through `+0x1c`; `+0x20` returns an
-  instance for `(position, id, definition word, previous instance)`. Its ids
-  (`0x32d` at `0x46feca`, `0xe9`/`0xea` at `0x49d6c7` and `0x4d883f`) are table
-  entries rather than thing class ids, because class ids index `0x6cd1a0`.
-  What the state and the two ids select is still open.
+  The manager is the sound system: the object at `0x74b518` carries RTTI
+  `.?AVCSoundSystem@@` and vtable `0x6607cc`, and its constructor is
+  `0x55d590`. `+0x20` (`0x55dd10`) takes `(position, sound id, definition
+  word, previous handle)` and returns the handle of the instance it started
+  or replaced; `+0x1c` loads a sound by name, and its callers pass `0x67fccc`
+  `"GLOBAL\\"`, `0x67fcbc` `"OPTIONS_SPEECH"` and `0x67fcd4`
+  `"OPTIONS_MUSIC"` (`0x402e97`..`0x402ed4`), caching the results at
+  `[this+0x46]`, `[+0x4a]` and `[+0x4e]`. An id indexes a 1040-byte per-sound
+  record table based at `0x74b108`, `0x410` bytes before the object; the code
+  around it reads the counters at `0x74b50c`/`0x74b514` and cycles the
+  seventeen entries at `0x660780`, wrapping the counter at `0x74b578`. So the
+  ids (`0x32d` at `0x46feca`, `0xe9`/`0xea` at `0x49d6c7` and `0x4d883f`) are
+  sound ids, not thing class ids - class ids index `0x6cd1a0` and never reach
+  this call.
+
+  `0xe9` and `0xea` are the two halves of one toggle: the same boolean picks
+  between them. At `0x49d6b7`..`0x49d6ea` the value being stored at
+  `[creature+0x110]` chooses `0xe9` when nonzero and `0xea` when zero
+  (`0x49d6c7`, `0x49d6ce`), and that call site sends speech id `0x2e` or
+  `0x2f` and animation id `0x38` or `0x39` alongside; at
+  `0x4d87e0`..`0x4d88a1` the same pair brackets `[edi+0x59]` going 1 then 0.
+  Both sites pass the handle the previous call returned (`[creature+0x2e]`,
+  `[edi+0x14]`) and store the new one back, so the pair starts and stops one
+  looping sound rather than naming two effect classes.
 
   The port has no per-cell lighting and no viewed-creature state, so it keeps
   modelling the nibble as `0x8` plus the liquid codes.
