@@ -3936,14 +3936,23 @@ the level's definition health (`definition+0x692` scaled by the table at
 non-creature arm. The level-up at `0x4835e6` calls it with
 `newMax - currentMax`, which is why the positive side is the heal cap.
 
-The creature job handler `FUN_00483da0` (it switches on the job id at
-`+0x25d`) calls the same entrance at `0x4840e9` with `-(definition+0x61a)`,
-and one branch at `0x483e9c` does the same when the target thing's kind byte
-(`+0x18`) is 0xc. Both calls pass the creature itself as the health target and
-use its own definition. The `0x4840e9` call sits on the shared tail that first
-serves a pending big-win countdown (`+0x3f1` through `FUN_004ccd60`) or plays
-effect `0x473800`; the `0x483e9c` branch returns straight after the call. The
-field comes from `Creatures.kwd` record
+`FUN_00483da0` is the thing-message handler, not an action dispatcher: the
+virtual dispatcher at `0x4b7220` resolves the target thing and calls it with
+the message object and payload, and it switches on the message id at `+0x25d`
+(0x43..0xc2). It calls the health entrance at `0x4840e9` with
+`-(definition+0x61a)` on a shared tail, and again at `0x483e9c`. Both calls
+pass the creature itself as the health target and use its own definition.
+
+The `0x483e9c` call is gated on the creature's current room. `+0x3b8` is the
+room thing — the casino's `FUN_004cd1d0` reaches the placement tile
+`+0x4b`/`+0x4f` through it — and the branch fires when that room's kind byte
+(`+0x18`) is 0xc. Kind 12 in the shipped room ordering is the Torture Chamber
+(Prison is 0xb, Temple 0xd), so this branch is torture damage, and `+0x61a`
+lines up with that role rather than a "target kind". The shared tail repeats
+the same subtraction after serving a pending big-win countdown (`+0x3f1`
+through `FUN_004ccd60`) or playing effect `0x473800`, so the subtraction is not
+exclusively torture and the message that reaches it is still open. The field
+comes from `Creatures.kwd` record
 `+0xF16` through the row filler at `0x55f332`, which stores it to settings
 `+0x1306`, and the definition filler `0x48a431` copies that to `+0x61a`. The
 eating paths pass `+0x694` and refill health (`0x45476e` is one), which fixes

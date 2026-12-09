@@ -558,6 +558,17 @@ ship in this install, so the port keeps the manual's flat
 one-gold-per-forty-ticks-per-tile as a documented stand-in and does not claim
 it as the original rule.
 
+`FUN_00483da0` is the thing-message handler, not an action dispatcher: the
+virtual dispatcher at `0x4b7220` calls it with the message object and payload.
+It damages the receiving creature by `definition+0x61a` at `0x4840e9` on a
+shared tail, and again at `0x483e9c` when the creature's current room (`+0x3b8`,
+the same pointer the casino's `FUN_004cd1d0` uses to find the placement tile)
+has kind `0xc` — 12 in the shipped ordering, the Torture Chamber. That branch
+is torture damage and `Creatures.kwd` `+0xF16` is its source; the tail repeats
+the subtraction for other messages, whose trigger interval is not recovered.
+The port keeps its conversion timer and does not model health loss from
+torture.
+
 The creature health entrance is ported too. `Creature::take_damage` is
 `FUN_004a98b0` for a creature: the amount is scaled by 128/128 and by 160/128
 while the creature is frozen (`Creature::frozen`, the port's `FreezeTimer`, set
