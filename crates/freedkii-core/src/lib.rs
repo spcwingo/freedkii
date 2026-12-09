@@ -70,12 +70,13 @@ pub const HATCHERY_GENERATION_EXPONENT: f64 = 0.315_477_776;
 /// `GameTickLastGenerated + GenerationSpeed <= now`, so the returned value is
 /// that interval in engine ticks.
 ///
-/// `base` is game setting 18 (`DAT_006dd614`, the sixteenth dword of the
-/// settings block at `0x6dd5d8`). Its numeric value is not carried by any file
-/// in this retail data directory — the block is zeroed at startup and only the
-/// per-id dispatcher `0x510af0` writes it — so callers pass the level's
-/// setting rather than a made-up default. See `docs/reversing-dkii-exe.md`,
-/// "Recovered: how a hatchery makes chickens".
+/// `base` is game setting slot 18 (`DAT_006dd614`, the sixteenth dword of the
+/// settings block at `0x6dd5d8`). It is shipped: the per-id setter table
+/// routes `GlobalVariables.kwd` record 20 to that slot (the upper setters
+/// run two slots below their variable ids), the shipped record carries 25,
+/// and no shipped level overrides it. See [`HATCHERY_BASE`] and
+/// `docs/reversing-dkii-exe.md`, "Recovered: how a hatchery makes chickens".
+pub const HATCHERY_BASE: u32 = 25;
 pub fn hatchery_generation_ticks(tiles: u32, base: u32) -> u64 {
     if tiles == 0 || base == 0 {
         return 0;
@@ -8018,9 +8019,11 @@ impl World {
     /// `max(1, +0xb65)`, zeroing the record outright when `+0xb65` is exactly
     /// ten; the draw's tail spends one unit from both words per pass. The
     /// update `FUN_004d10a0` schedules that walk from
-    /// `creature_count * creature_count * variable 19`, and every shipped
-    /// Variables file leaves variable 19 at zero. A player is capped before
-    /// the wheel: once its flagged creature count reaches
+    /// `creature_count * creature_count * setting slot 19` (fed by variable
+    /// 21, shipped as 4 — never by file record 19, which has no setter and
+    /// ships nowhere). The port keeps its own 180-tick draw pacing until
+    /// `0x4d10a0`'s interplay with the arrival charge is recovered. A player
+    /// is capped before the wheel: once its flagged creature count reaches
     /// `15 + 5 * (portals - 1)` (variables 73 and 177 at `0x6dd93c`) it gets
     /// no record and cannot be picked, while every extra portal raises the
     /// cap by five. A creature leaving through

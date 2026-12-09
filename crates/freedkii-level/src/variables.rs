@@ -56,14 +56,30 @@ pub mod id {
     pub const DIG_ROCK_HEALTH: u16 = 8;
     /// Damage a room takes per second of enemy claim. Global -4000.
     pub const CONVERT_ROOM_HEALTH: u16 = 14;
-    /// Clock units the portal walk waits per squared creature count. Setter
-    /// `0x510b2a` stores it into `0x6dd618`, and `FUN_004d10a0` multiplies
-    /// the player's squared `+0x4d` count by it at `0x4d10e3`. No shipped
-    /// `Variables` file carries record 19, so the shipped value is zero and
-    /// the walk is due on every player update.
+    /// Clock units the portal walk waits per squared creature count. Setting
+    /// slot 19 (`0x6dd618`) holds it and `FUN_004d10a0` multiplies the
+    /// player's squared `+0x4d` count by it at `0x4d10e3`; the shipped slot
+    /// value is 4. The slot is not fed by file record 19 — record 19 has no
+    /// setter (table entry 16 is the do-nothing default) and no shipped file
+    /// carries it. The upper setters run two slots below their variable ids
+    /// (see `HATCHERY_GENERATION_BASE`), so slot 19 is fed by file record
+    /// 21, whose shipped global is 4. No shipped level overrides it.
     pub const PORTAL_ATTRACTION_INTERVAL: u16 = 19;
-    /// Gold one gem mining step yields. Global 25.
-    pub const GOLD_MINED_FROM_GEMS: u16 = 20;
+    /// The hatchery's laying base, in setting-slot ticks. Global 25.
+    ///
+    /// The variable-to-setting routing shifts in the upper block: the
+    /// dispatcher indexes its table by variable id minus 3, and entry 17 —
+    /// variable 20 — is the 13-byte stub at `0x510b1d` that stores its word
+    /// into setting slot 18 (`0x6dd614`), the slot the hatchery init
+    /// (`0x4d2fd1`) and resize (`0x4d33d3`) multiply by the cadence. The
+    /// initialiser zeroes every single-word slot and the image holds no
+    /// immediate store to any of them, so a nonzero slot must arrive through
+    /// its setter; the experience word proves the routing runs, since it is
+    /// zero at init, the game pays 8, and its only writer is variable 179's
+    /// stub. The old gem-gold reading of this record was a guess from its
+    /// value; the executable routes file record 20 to the hatchery slot and
+    /// nowhere else. No shipped level overrides it.
+    pub const HATCHERY_GENERATION_BASE: u16 = 20;
     /// Hit points a dead body keeps before it rots. Global 60 s.
     pub const DEAD_BODY_DIES_AFTER_SECONDS: u16 = 23;
     /// Gold a treasury tile can hold. Global 3000.

@@ -573,10 +573,12 @@ Three of the base cases settle shipped behaviour:
   (its record is zeroed) while other slots divide by `max(0x1000, +0xb65)`.
   A successful weighted draw then subtracts `0x1000` from both words of every
   player, in the same branch as the draw, so one charge yields one arrival.
-  The update `FUN_004d10a0` schedules the walk from
-  `creature_count * creature_count * variable 19` (`0x6dd618`, setter
-  `0x510b2a`); no shipped Variables file carries record 19, so the shipped
-  interval is zero and the cadence comes from the charge instead. Action 37
+  The update `FUN_004d10a0` schedules that walk from the player's squared
+  creature count times setting slot 19 (`0x6dd618`, fed by variable 21 and
+  shipped as 4 — the old note called it "variable 19" and read its absence
+  from every file as a zero interval; file record 19 indeed ships nowhere,
+  but the slot it named never depended on it), and the charge mechanism
+  paces the arrivals themselves. Action 37
   is not the charge writer: `0x4be9d5` only sets or clears the `+0x76` bit
   0x400 that `FUN_004d1de0` tests. `FUN_004d2250` returns the room's furniture
   word at `+0x64`, except the Prison and Graveyard, which count through the
@@ -3872,16 +3874,46 @@ The cast truncates toward zero: `0x626e60` (`__ftol`) sets the x87 control word
 with `or ah, 0x0c`. `FUN_004d3040` is the same recompute reached with the value
 already on the FPU stack (`__ftol() * DAT_006dd618`).
 
-Setting 18 is the global at `0x6dd614`: the init `0x4d2fc0` reads it at
+Setting slot 18 is the global at `0x6dd614`: the init `0x4d2fc0` reads it at
 `0x4d2fd1`, multiplies it by the level cadence and stores the result in
 `+0x4d`, and the resize handler `0x4d33d0` reads it at `0x4d33d3` before the
-same multiply. The only writer in the executable is `0x510b1d`, inside the
-per-id dispatcher `0x510af0`, and no file in this retail data directory carries
-the tweak block: the settings are zeroed at `0x4fe54f` and filled from records
-this install does not ship (its `DK2.vol` is a zero-byte placeholder). So the
-*shape* of the rate is recovered and its base is not. The port carries the
-arithmetic as `hatchery_generation_ticks(tiles, base)` and keeps its
-capacity-based food model until a shipped base turns up.
+same multiply. The only writer in the executable is `0x510b1d`, the 13-byte
+stub `mov [0x6dd614], eax; mov eax, 1; ret 4`, and the slot's base *is*
+shipped after all: the per-id setter table routes `GlobalVariables.kwd`
+record 20 to that slot, the shipped record carries 25, and none of the 280
+shipped `.kld` files overrides it. The earlier reading mistook file record 18
+for the slot's feeder; record 18 has no setter (table entry 15 is the
+`0x51146e` do-nothing default) and is ignored. The port carries the
+arithmetic as `hatchery_generation_ticks(tiles, base)` with `HATCHERY_BASE`
+= 25 and keeps its capacity-based food model until chickens become real
+objects the timer can lay.
+
+### The variable-to-setting shift in the upper setter block
+
+The dispatcher at `0x510af0` is three instructions over the record pointer
+(`mov ecx,[esp+4]; mov eax,[ecx+0x14]; mov ecx,[ecx+0x10]`), then `add
+ec,-3; cmp ec,0xec; ja default; jmp [0x511478+ecx*4]`: the table is indexed
+by variable id minus 3, range-checked to ids 3..239. Entry 0 (variable 3)
+is the stub writing slot 3 (`0x6dd5d8`), which matches the slot rule "id N
+at `0x6dd5d8+(N-3)*4`" — but entries 1..16 (variables 4..19) are all the
+no-op default, and the stub chain resumes at entry 17 with the slots two
+behind the variable ids: variable 20's stub (`0x510b1d`) writes slot 18
+(`0x6dd614`, the hatchery base), variable 21's (`0x510b2a`) writes slot 19
+(`0x6dd618`, the portal walk interval), and so on through the consecutive
+13-byte stubs. The single-word slots are all zero at startup — the
+initialiser at `0x4fe54f` zeroes the block with `rep stosd` (decoded at file
+`0xfd94f`: `mov edi,0x6dd5d8; ...; rep stosd`), and an image-wide scan finds
+no `mov [slot], imm32` for any slot 3..34 — so every nonzero slot value
+must arrive through its setter. The experience word proves that routing
+runs: it sits at zero after init, the game pays 8 XP a tick, and its only
+writer anywhere in the image is variable 179's stub. Two corrections fall
+out. First, the hatchery base above. Second, the portal scheduler's slot 19
+is 4 (via variable 21), not zero: the old note called the slot "variable
+19" and, finding no file record 19, concluded the walk interval was zero.
+File record 19 indeed ships nowhere and feeds nothing, but the walk is
+scheduled from `count^2 * slot19` = `count^2 * 4`. Wiring that pacing needs
+`0x4d10a0`'s interplay with the arrival charge (`+0xb65`), which is still
+unrecovered, so the port keeps its own draw pacing.
 
 ## Recovered: the room descriptor table, and how a casino pays
 

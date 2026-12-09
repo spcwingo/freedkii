@@ -54,6 +54,41 @@ fn the_spell_cone_comes_from_the_merged_variables() {
     }
 }
 
+/// The hatchery's laying base is game setting slot 18, fed by
+/// `GlobalVariables.kwd` record 20: the per-id setter table routes variable
+/// 20 to slot 18 (`0x510b1d` writes `0x6dd614`), the shipped record carries
+/// 25, and no shipped level overrides it. Slot 19 (the portal walk
+/// interval) is likewise fed by record 21, shipped as 4 — never by record
+/// 19, which has no setter and ships nowhere.
+#[test]
+fn the_setting_slots_come_from_their_shifted_variables() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let names = freedkii_level::map_names(&dir);
+    assert!(!names.is_empty(), "shipped maps to check");
+    for name in &names {
+        let level = load_named(&dir, name).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let variables = level.variables.as_ref().expect("merged variables");
+        assert_eq!(
+            variables.value(freedkii_level::variables::id::HATCHERY_GENERATION_BASE),
+            Some(freedkii_core::HATCHERY_BASE as i32),
+            "{name}: the shipped hatchery base"
+        );
+        assert_eq!(
+            variables.value(21),
+            Some(4),
+            "{name}: the shipped portal walk interval"
+        );
+        assert_eq!(
+            variables.value(freedkii_level::variables::id::PORTAL_ATTRACTION_INTERVAL),
+            None,
+            "{name}: file record 19 ships nowhere and feeds nothing"
+        );
+    }
+}
+
 /// The level file's entry word and each player's trigger word are the real
 /// chains the original runs; the rest of a map's unreferenced roots are not.
 #[test]

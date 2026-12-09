@@ -499,16 +499,20 @@ training update (`CreatureKind::training_rate`), and keeps the shipped 8
 Keeper kinds to their `+0xF06` rows.
 
 The hatchery's chicken timer is recovered but not yet wired in: `FUN_004d2fc0`
-sets room `+0x4d` to game setting 18 times the cadence (4), `FUN_004d33d0`
-recomputes it on a resize as `(int)(setting / pow(tiles, 0.315477776)) * 4`, and
-`FUN_004d3000` lays a chicken whenever `+0x49 + +0x4d <= now`, counting it in
-`+0x51`. Setting 18's slot is the global at `0x6dd5d8 + (18 - 3) * 4 = 0x6dd614`;
-the room init reads it at `0x4d2fd1`, the resize handler at `0x4d33d3`, and
-the only writer is the settings dispatcher at `0x510b1d`. Its numeric base
-lives in the tweak block at `0x6dd5d8`, which nothing in this install populates (the install's `DK2.vol` is an empty
-placeholder), so `hatchery_generation_ticks(tiles, base)` carries the shipped
-arithmetic and the port keeps its capacity-and-starvation food model until the
-base can be read.
+sets room `+0x4d` to game setting slot 18 times the cadence (4),
+`FUN_004d33d0` recomputes it on a resize as `(int)(setting / pow(tiles,
+0.315477776)) * 4`, and `FUN_004d3000` lays a chicken whenever `+0x49 + +0x4d
+<= now`, counting it in `+0x51`. Slot 18 is the global at `0x6dd614`; the
+room init reads it at `0x4d2fd1`, the resize handler at `0x4d33d3`, and the
+only writer is variable 20's setter stub at `0x510b1d`. The per-id setter
+table routes by variable id minus 3, and the upper setters land two slots
+below their own ids, so `GlobalVariables.kwd` record 20 feeds slot 18: the
+shipped record carries 25 and no shipped level overrides it. The old reading
+— that no file populates the tweak block — mistook file record 18, which has
+no setter and is ignored, for the slot's feeder. `hatchery_generation_ticks`
+carries the shipped arithmetic with `HATCHERY_BASE` = 25, and the port keeps
+its capacity-and-starvation food model until chickens become real objects the
+timer can lay.
 
 The port's spell damage now comes from the shipped tables. `KeeperSpells.kwd`
 byte `+0xF0` names the shot each keeper spell casts (Thunderbolt 21, Tremor 24,
