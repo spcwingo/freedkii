@@ -1,6 +1,6 @@
 //! The shipped `.tgq` cutscenes.
 //!
-//! `Data/Movies` holds the original 320x480 EA TGQ films: the Bullfrog logo,
+//! `Data/Movies` holds the original 320x480 EA TGQ films: the brand film,
 //! one cutscene per realm and the outro. They are not decoded here — the file
 //! format is left to FFmpeg, which already decodes the install's `.sdt` waves
 //! (see `freedkii-audio`). The movie is streamed as raw RGBA frames on

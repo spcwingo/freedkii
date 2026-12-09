@@ -69,9 +69,10 @@ cycles 1x, 2x and 4x speed.
 | `M` | toggle sound |
 | `Esc` | skip a cutscene, release possession, or quit when not possessing |
 
-With FFmpeg installed, a new campaign opens with the shipped Bullfrog film and
-every realm with its own `CutSceneLevelN.tgq`, decoded from `Data/Movies` and
-skippable with any key; the outro plays when all twenty Portal Gems are won.
+With FFmpeg installed, every realm opens with its own `CutSceneLevelN.tgq`,
+decoded from `Data/Movies` and skippable with any key; the outro plays when all
+twenty Portal Gems are won. The shipped brand film (`BullfrogIntro.tgq`, the EA
+and Bullfrog logos) is not played.
 Each film's EA ADPCM soundtrack is played through the same system player as
 the game's sounds; `M` silences it, `--mute` starts muted, and a skipped film
 stops its sound with it. `--no-movies` turns the films off.

@@ -2256,16 +2256,12 @@ impl Game {
             let maps = game.skirmish_maps();
             game.menu = Some(Menu { page, maps });
         }
-        // The front end opens the way the original does: the Bullfrog mark
-        // once at the start of a campaign, then the realm's own cutscene.
-        if game.movies {
+        // The realm's own film runs before its briefing. The shipped brand
+        // film is not played: `BullfrogIntro.tgq` is the EA logo followed by
+        // the Bullfrog mark, neither of which belongs to the game.
+        if game.movies && !options.menu && options.map.is_none() {
             // A named map is not a realm, so the campaign's films stay away.
-            if options.map.is_none() && options.level == 0 && options.part == 0 {
-                game.queue_movie("BullfrogIntro.tgq");
-            }
-            if !options.menu && options.map.is_none() {
-                game.queue_cutscene(options.level);
-            }
+            game.queue_cutscene(options.level);
             game.play_queued_movie();
         }
         game

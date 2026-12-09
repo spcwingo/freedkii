@@ -1715,8 +1715,11 @@ entry's `+0x187`, and the shipped rows are 100 for `Claimed Vault`, 1 for
 `Treasury` among them, so no room generates mana and the port no longer gives
 one any. Each claimed vault tile pays 100 a second and each claimed path tile
 1, in the `ManaGainPerSecond` term the original adds before the cap;
-reinforced walls pay nothing in the port because it folds them into rock.
-Creature income is
+reinforced walls pay nothing in the port because it folds them into rock, and
+the bridges, whose rows also ship 0, are worth 1 in the original because
+`0x44e630` grants a unit while a bridge thing stands on the tile — which is
+the unit the port already pays for its folded bridge floors. Creature income
+is
 shipped: each of the Keeper's creatures pays the `Creatures.kwd` word at
 `+0xF18` (250 in every row) once a second, scaled by mana row 10 and capped
 at variable 235's 500. The original clamps its heart, basic and creature
@@ -2921,9 +2924,10 @@ only casters start at level 1.
 - **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game
   cues play the shipped MPEG waves through FFmpeg. The `.tgq` films in
   `Data/Movies` now play too: FFmpeg's `ea` demuxer and `tqi` decoder stream
-  the 320x480 frames as raw RGBA, paced against the clock, so a new campaign
-  opens with the Bullfrog intro and every realm with its `CutSceneLevelN.tgq`
-  (both skippable, `--no-movies` disables them). Each film's `adpcm_ea`
+  the 320x480 frames as raw RGBA, paced against the clock, so every realm
+  opens with its `CutSceneLevelN.tgq` (skippable, `--no-movies` disables the
+  films). The shipped brand film, `BullfrogIntro.tgq`, is deliberately not
+  played: it is the EA logo followed by the Bullfrog mark, not game content. Each film's `adpcm_ea`
   soundtrack is decoded once with `-vn -f wav` and played through the same
   system player as the cues, so the films are no longer silent; the player is
   owned by the film, and a skip or mute stops it. Campaign music and editor
