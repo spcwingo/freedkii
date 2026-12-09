@@ -1241,7 +1241,13 @@ unrecovered job `0xce`. The dword immediates stored to `+0x139` in the
 `0x496xxx`–`0x499xxx` creature-AI region are `0, 3, 6, 9, 0xd, 0xe, 0xf,
 0x10, 0x13, 0x20, 0x26` (an image-wide `movl imm, 0x139(reg)` scan;
 `0xce`/`0xd3` arrive via register, and other structs reuse the offset
-as words, so the immediate set is a lower bound, not the enum). This table is the reference for the rest.
+as words, so the immediate set is a lower bound, not the enum). The job-0
+branch seeds the job from `[thing+0x12c]+0x11b`, and nonzero jobs dispatch
+through a 5-dword-per-entry table at `0x6cfa04` (`lea 0x6cfa04(,edx,4)`
+with `edx = job*5` at `0x495f8d..0x495f90`, handler called with the
+creature in `ecx`). The table sits past the file-backed part of `.data`
+(raw end `0x2c9800` vs table file-offset `0x2cd404`), so it is built at
+run time and the job count is unrecoverable statically. This table is the reference for the rest.
 
 ## Recovered: the keeper spell definition map
 
