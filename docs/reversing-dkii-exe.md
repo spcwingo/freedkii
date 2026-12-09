@@ -3454,7 +3454,12 @@ non-zero:
 | 31 | `Claimed Vault` | 100 |
 
 Every other row is 0, the `Treasury` row 9 among them, so a treasury tile adds
-no mana in the original. The chain from the record to the player is short:
+no mana in the original. Bridges are the exception the table cannot express:
+their rows 17 and 26 ship 0, but `0x44e630` — the routine that changes a tile's
+terrain — adds 1 whenever the new tile carries a bridge thing (its definition's
+`+0x1c4` is the bridge type 17 or 26) and takes the 1 back when the bridge
+goes, so a claimed bridge pays 1 a second like a claimed path. The chain from
+the record to the player is short:
 
 1. `0x565020` copies a record (`ebx`) into the runtime terrain definition
    (`ebp`) and puts the word at `+0x254` (see the next section for the copy).
@@ -3476,8 +3481,9 @@ hands the result to `0x4b7c90`, which clamps `player +0x82` (`CurrentMana`) to
 `[0, +0xfee]` (`MaxMana`). The cadence comes from `0x6dd618`, and every field
 name involved says "per second".
 
-Nothing else writes `+0xfe6`: the player initialiser `0x4afda8` zeroes it, the
-ownership change adjusts it, and `0x4b7e30`/`0x4b7e60` move value between it
+Only four routines write `+0xfe6`: the player resets `0x4af2f0` and `0x4afda8`
+zero it, the ownership change `0x44e4e0` and the terrain change `0x44e630`
+adjust it by the rates above, and `0x4b7dc0`…`0x4b7e90` move value between it
 and the imp and trap upkeep buckets as those things come and go. **No room
 handler writes it, so no room generates mana.** FreeDKII used to give every
 treasury a hundred units per ten ticks and every claimed vault five hundred;

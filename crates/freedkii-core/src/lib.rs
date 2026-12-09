@@ -243,6 +243,10 @@ pub const MANA_PER_VAULT_TILE: u32 = 100;
 
 /// A claimed path tile's own `Terrain.kwd` rate; see
 /// [`MANA_PER_VAULT_TILE`].
+///
+/// The bridge terrains ship 0, but `0x44e630` adds one while a bridge thing
+/// stands on the tile, so the port's folded bridge floors pay the same unit as
+/// a claimed path.
 pub const MANA_PER_CLAIMED_PATH_TILE: u32 = 1;
 
 /// The shipped per-level percentage curves.
