@@ -3956,7 +3956,12 @@ calling the creation helper `FUN_004ae5f0(0x2f, owner, pos)`. The eater at
 `0x4d38ef`, bailing at `0x4d39da` otherwise) — even though `Objects.kwd`
 row 47 names id `0x2f` `Egg`, the type byte on a laid chicken is `0x2f`,
 while the pattern search below uses kind `0x23` (`Objects.kwd` row 35,
-`Chicken Coop`). The `+0x1c1` byte's own setter is `0x4d3470`: the
+`Chicken Coop`). The meal itself applies through `0x4a8b20`, a
+three-dword accumulator (`thing+0x10f += a`, `+0x113 += b`, `+0x117 += c`):
+the eater passes `{0x13e8, 0, 0x6dd989<<8 - thing+0x10b}`, so the first
+word takes a flat 5096 while the third mixes the byte global `0x6dd989`
+with `thing+0x10b`. The three field identities and both operands stay
+unrecovered, so the port keeps its whole-chicken bite model.
 raiser at `0x4b6527` runs only after
 `0x493fc0` returns nonzero for the thing, and both lowerers (`0x4b656b`,
 `0x4ab9bd`) call it only when `0x493fa0(thing, ...)` accepts it — and
