@@ -560,14 +560,21 @@ it as the original rule.
 
 `FUN_00483da0` is the thing-message handler, not an action dispatcher: the
 virtual dispatcher at `0x4b7220` calls it with the message object and payload.
-It damages the receiving creature by `definition+0x61a` at `0x4840e9` on a
-shared tail, and again at `0x483e9c` when the creature's current room (`+0x3b8`,
-the same pointer the casino's `FUN_004cd1d0` uses to find the placement tile)
-has kind `0xc` — 12 in the shipped ordering, the Torture Chamber. That branch
-is torture damage and `Creatures.kwd` `+0xF16` is its source; the tail repeats
-the subtraction for other messages, whose trigger interval is not recovered.
-The port keeps its conversion timer and does not model health loss from
-torture.
+Five ids leave early (0x4c, 0x65, 0xbe return; 0xce and 0xfc take the
+`0x484208` tail), and everything else either posts a follow-up message or runs
+the continuation at `0x483ff3`, which faces the creature, builds its movement
+vector, serves a pending casino payout or plays the hit effect, and then
+subtracts `definition+0x61a`. The creature's current room (`+0x3b8`, the same
+pointer the casino's `FUN_004cd1d0` uses to find the placement tile) selects a
+shorter path when it belongs to the payload's player: kind 0xc — 12 in the
+shipped ordering, the Torture Chamber — subtracts the same field and returns
+without the facing, vector and effect.
+
+So the field is not torture-specific, and `Creatures.kwd` `+0xF16` is its
+source. Its role is open: the shipped column is a percentage-shaped 100..273
+beside a damage column of 30..1600 and health of 500..8000. The port keeps its
+conversion timer, applies nothing from this field, and does not model torture
+health loss.
 
 The creature health entrance is ported too. `Creature::take_damage` is
 `FUN_004a98b0` for a creature: the amount is scaled by 128/128 and by 160/128

@@ -7697,14 +7697,14 @@ impl World {
         // Every health change goes through `FUN_004a98b0`, where a positive
         // delta heals and is clamped to the level's definition health. The
         // thing-message handler `FUN_00483da0` subtracts `definition+0x61a`
-        // at `0x4840e9` on its shared tail, and at `0x483e9c` when the
-        // creature's current room (`+0x3b8`) is kind 0xc, the Torture Chamber.
-        // That field is filled from `Creatures.kwd` `+0xF16` (100..273 across
-        // the 44 shipped rows), so it reads as torture damage, but the tail
-        // repeats the subtraction for other messages whose trigger interval
-        // is not recovered. The port does not model torture health loss and
-        // the lair top-up below stays its own rule rather than a claim about
-        // the original.
+        // on its continuation at `0x483ff3`, which every accepted message
+        // reaches, and on a shorter path at `0x483e9c` when the creature's
+        // current room (`+0x3b8`) is kind 0xc, the Torture Chamber. The field
+        // is filled from `Creatures.kwd` `+0xF16`, a percentage-shaped
+        // 100..273 across the 44 shipped rows beside a 30..1600 damage column
+        // and 500..8000 health, so its role is not settled and the port
+        // applies nothing from it. The lair top-up below stays the port's own
+        // rule rather than a claim about the original.
         if self.tick % 20 == 0 {
             let lairs = self.room_count(RoomKind::Lair) as i32;
             if lairs > 0 {

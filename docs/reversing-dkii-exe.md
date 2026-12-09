@@ -3988,23 +3988,40 @@ the message object and payload, and it switches on the message id at `+0x25d`
 `-(definition+0x61a)` on a shared tail, and again at `0x483e9c`. Both calls
 pass the creature itself as the health target and use its own definition.
 
-The `0x483e9c` call is gated on the creature's current room. `+0x3b8` is the
-room thing — the casino's `FUN_004cd1d0` reaches the placement tile
-`+0x4b`/`+0x4f` through it — and the branch fires when that room's kind byte
-(`+0x18`) is 0xc. Kind 12 in the shipped room ordering is the Torture Chamber
-(Prison is 0xb, Temple 0xd), so this branch is torture damage, and `+0x61a`
-lines up with that role rather than a "target kind". The shared tail repeats
-the same subtraction after serving a pending big-win countdown (`+0x3f1`
-through `FUN_004ccd60`) or playing effect `0x473800`, so the subtraction is not
-exclusively torture and the message that reaches it is still open. The field
-comes from `Creatures.kwd` record
-`+0xF16` through the row filler at `0x55f332`, which stores it to settings
-`+0x1306`, and the definition filler `0x48a431` copies that to `+0x61a`. The
-eating paths pass `+0x694` and refill health (`0x45476e` is one), which fixes
-the sign: a positive delta heals, so `0x4840e9` subtracts 100..273 points.
-Which action reaches that call and how often are not settled, and a subtraction
-is the opposite of a regeneration rule, so the port keeps its lair rule and
-records the located call rather than guessing.
+Read whole, the dispatch is narrow at the top and uniform after it. Five ids
+leave early: 0x4c, 0x65 and 0xbe return without touching health, while 0xce and
+0xfc take the `0x484208` tail, which calls `0x491be0`/`0x4bdae0` and then
+applies `-(definition+0x61a)`. For every other id the handler first asks
+whether the creature is in a room. `+0x3b8` is the room thing — the casino's
+`FUN_004cd1d0` reaches the placement tile `+0x4b`/`+0x4f` through it — and the
+room's `+0x1d` word must equal the `+0x4` word of the payload.
+With a room, kind 0xa posts message 0x43 to the creature, 0xb posts 0x78, 0xc
+applies `-(definition+0x61a)` and returns at once, and any other kind posts
+0x4d. With no room the byte map at `0x4842d4` covers ids 0x43..0xc2 and is
+almost uniform: only 0x43, 0x78, 0x81 and 0xc2 select the handler at `0x483f24`,
+which returns 0 and ends the call, and every other id selects `0x483f28`,
+which posts 0x4d to the creature's own queue at `+0x24d` through
+`FUN_00471c10` and continues when that succeeds.
+
+The continuation at `0x483ff3` faces the creature with
+`(payload - 0x400) & 0x7ff`, builds a three-word vector at `+0x103` from
+`DAT_006b61e8`/`DAT_006b59e8` in 16.16, then serves a pending big-win countdown
+(`+0x3f1` through `FUN_004ccd60`) or plays effect `0x473800` with
+`definition+0x6c9`, and finally applies `-(definition+0x61a)`. So the
+subtraction is that path's normal last step for every message it accepts, and
+the kind-0xc branch — the Torture Chamber, kind 12 in the shipped ordering
+(Prison 0xb, Temple 0xd) — is the same step *without* the facing, vector and
+effect.
+
+What `+0x61a` is remains open. It comes from `Creatures.kwd` record `+0xF16`
+through the row filler at `0x55f332`, which stores it to settings `+0x1306`,
+and the definition filler `0x48a431` copies that to `+0x61a`. The eating paths
+pass `+0x694` and refill health (`0x45476e` is one), so the health entrance's
+sign is fixed and these calls subtract. But the shipped column is 100, 115,
+125, 158, 182, 240 and 273 — a percentage-shaped set — beside a damage column
+(`+0xF14`) of 30..1600 and health (`+0xF0C`) of 500..8000, so reading it as
+hit points is not supported. The port keeps its lair rule, applies nothing
+from this field, and records the located calls rather than guessing.
 
 ## Still open
 
