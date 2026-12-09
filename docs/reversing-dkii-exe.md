@@ -3533,6 +3533,83 @@ terrain definition (`ebp`), so this mapping is the copy itself:
 `0x4eb330` also sums the first `0x2e0` bytes of the definition into the
 entry's own `+0x84`, which is how the entry table can be checked for drift.
 
+## Recovered: the `Rooms.kwd` definition object
+
+The room table is not read field by field at its use sites. `0x5642d0` copies
+one record into a definition object, setting a "changed" flag word per field,
+and the room code reads the object. The loader that drives it is `0x564600`: it
+checks the stream markers `0x79` and `0x7a`, stages each record in the global
+buffer `0x736d20`, calls `0x5642d0`, and hands the object to a per-table
+callback. Its record stride is `0x41f` (1 055) bytes, which is exactly
+`Rooms.kwd`'s: 56-byte header plus 23 × 1 055 = 24 321 bytes. For comparison a
+creature record is 5 449 bytes (`0x1549`), and 56 + 44 × 5 449 = 239 812, the
+shipped `Creatures.kwd` size.
+
+The record-to-definition map, with the definition object's own offsets:
+
+| record | width | definition |
+| --- | --- | --- |
+| `+0x368` | `u32` | `+0x43c` |
+| `+0x36c` | `u16` | `+0x440` |
+| `+0x36e` | `u8` | `+0x442` |
+| `+0x370` | `u32` | OR-ed into `+0x444` |
+| `+0x374` | `u16` | `+0x448` |
+| `+0x376` | `u16` | `+0x44a` |
+| `+0x378` | `u16` | `+0x44c` |
+| `+0x37a` | `u16` | `+0x44e` |
+| `+0x37c` | `u16` | `+0x450` |
+| `+0x37e` | `u16` | `+0x452` |
+| `+0x380` | `u16` | `+0x454` |
+| `+0x382`…`+0x391` | 8 × `u16` | `+0x456`…`+0x464` |
+| `+0x392`…`+0x399` | 8 × `u8` | `+0x466`…`+0x46d` |
+| `+0x39a`…`+0x3a1` | 8 × `u8` | `+0x46e`…`+0x475` |
+| `+0x3a2` | 32 | `+0x476` (script type name) |
+| `+0x3c2` | `u8` | `+0x496` |
+| `+0x3c3` | `u32` | `+0x497` |
+| `+0x3c7` | 84 | `+0x49b` (the eleventh art stem) |
+| `+0x41b` | `u8` | `+0x4ef` |
+| `+0x41c` | `u8` | `+0x4f0` |
+| `+0x41d` | `u16` | `+0x4f1` |
+
+The ten art stems at record `+0x20`, `+0x74`, `+0xc8`, `+0x11c`, `+0x170`,
+`+0x1c4`, `+0x218`, `+0x26c`, `+0x2c0` and `+0x314` copy to definition
+`+0xf4`…`+0x43c` in 84-byte steps of `0x54`, each with its own "changed" word.
+A creature definition object keeps its health the same way: record `+0x0f0c`
+lands at definition `+0x12fc` in the copier that contains `0x55f213`, and
+`+0x0f0e` at `+0x12fe`.
+
+These offsets are the handles for the room effects that are still open: a
+handler that reads a definition field per room type is exactly how a healing
+rate, a casino yield or a workshop rate would be expressed, and no such reader
+is claimed yet.
+
+## Partially recovered: creature health regeneration
+
+`0x49c4a0` ticks one thing. The block that regenerates health reads
+
+```c
+timer = *(u32 *)(thing + 0x119);              /* NextHealthGainTick */
+if (vtable_call_0x28(thing) == 0 && timer < now()) {
+    amount = *(i16 *)(*(int *)(thing + 0xf6) + 0x93);
+    if (amount != 0) {
+        limit = *(u16 *)(*(int *)(thing + 0xf6) + 0x91) - *(int *)(thing + 0x40);
+        if (amount > limit) amount = limit;
+        if (amount != 0) heal(amount);
+        *(u32 *)(thing + 0x119) += 0x6dd618;  /* ms per gain */
+    }
+}
+```
+
+The game's own dump names the timer: the routine at `0x49dd80` prints
+`NextHealthGainTick %d` from `+0x119` and `Health %d` from `+0x35`, and the dump
+at `0x4dc230` prints `RegenerateHealthCounter %d` from `+0x56` and
+`LastGameTickHealth %d` from `+0x57`. What `*(thing + 0xf6)` points at is not
+settled — its `+0x91`/`+0x93` pair does not match any creature-table field and
+the pointer is written outside the recovered copiers — so the amount and the
+limit are **not** yet claimed as shipped values, and the port's lair healing
+stays its own until that link is closed. `0x6dd618` is written once, by
+`0x5123a0`, and read by most of the simulation.
+
 ## Still open
 
 Condition 39's good-creature kind byte is compared with the good creature's
