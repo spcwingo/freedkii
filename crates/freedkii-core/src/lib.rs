@@ -10495,6 +10495,9 @@ impl World {
     fn rival_spell_target(&self, side: u8, heart: (i32, i32)) -> Option<(bool, (i32, i32))> {
         let mut best: Option<(i32, bool, (i32, i32))> = None;
         for hero in &self.heroes {
+            if hero.hp <= 0 {
+                continue;
+            }
             let distance = (hero.at.0 - heart.0).abs() + (hero.at.1 - heart.1).abs();
             if distance <= RIVAL_SENSE
                 && best.map(|(closest, _, _)| distance < closest).unwrap_or(true)
@@ -15725,6 +15728,34 @@ mod tests {
         });
         world.step();
         assert_eq!(world.creatures[0].cooldown, 0, "no swing at the body");
+    }
+
+    #[test]
+    fn a_rival_spell_skips_a_dead_hero() {
+        let mut world = open_world();
+        world.heroes.clear();
+        world.creatures.clear();
+        world.heroes.push(Hero {
+            id: 93,
+            kind: HeroKind::Knight,
+            at: (5, 5),
+            hp: 0,
+            max_hp: 500,
+            boss: false,
+            damage: 40,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        assert_eq!(
+            world.rival_spell_target(7, (5, 5)),
+            None,
+            "a body is not a spell target"
+        );
     }
 
     #[test]
