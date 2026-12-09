@@ -498,7 +498,7 @@ training update (`CreatureKind::training_rate`), and keeps the shipped 8
 (variable 179) for the separate digging award. A `.kwd` test pins all thirteen
 Keeper kinds to their `+0xF06` rows.
 
-The hatchery's chicken timer is recovered but not yet wired in: `FUN_004d2fc0`
+The hatchery's chicken timer is recovered and wired to real birds: `FUN_004d2fc0`
 sets room `+0x4d` to game setting slot 18 times the cadence (4),
 `FUN_004d33d0` recomputes it on a resize as `(int)(setting / pow(tiles,
 0.315477776)) * 4`, and `FUN_004d3000` lays a chicken whenever `+0x49 + +0x4d

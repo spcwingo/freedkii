@@ -8418,44 +8418,63 @@ impl World {
 
     /// Lay chickens on the shipped hatchery schedule and wander the laid ones.
     ///
-    /// Each Keeper's hatcheries share one clock (the port's per-owner
-    /// `+0x49`): when the level clock reaches `last +
+    /// Each Keeper's hatcheries share one clock (the port's per-side
+    /// `+0x49`, with unclaimed tiles reading as the human Keeper the way
+    /// the feeding path reads them): when the level clock reaches `last +
     /// hatchery_generation_ticks(tiles, base)` a bird is laid on one of
-    /// that owner's hatchery tiles and the clock restamps. The original
+    /// that side's hatchery tiles and the clock restamps. The original
     /// keeps a clock per room and gates laying on an unrecovered level
     /// counter (`[FUN_004da430() + 0x1c1] < DAT_006dd953`); the port's cap
-    /// is live birds per owner stopping at twice the owner's hatchery
+    /// is live birds per side stopping at twice the side's hatchery
     /// tiles, after the room's own "feeds 2 creatures per tile" blurb.
-    /// Laid birds step onto an adjacent tile of the same hatchery every
-    /// eight ticks, offset by id so the flock desynchronises.
+    /// Laid birds step onto an adjacent tile of the same side's hatchery
+    /// every eight ticks, offset by id so the flock desynchronises.
     fn run_hatcheries(&mut self) {
-        let mut rooms: Vec<(u8, usize, (i32, i32))> = Vec::new();
+        let keeper = self.keeper_id();
+        let side_of = |owner: u8| -> u8 {
+            if owner == 0 { keeper } else { owner }
+        };
+        let mut rooms: Vec<(u8, Vec<(i32, i32)>)> = Vec::new();
         for y in 0..self.grid.height() {
             for x in 0..self.grid.width() {
                 if self.grid.get(x, y) != Some(Tile::Hatchery) {
                     continue;
                 }
-                let owner = self.grid.owner(x, y);
-                match rooms.iter_mut().find(|(side, _, _)| *side == owner) {
-                    Some(entry) => entry.1 += 1,
-                    None => rooms.push((owner, 1, (x, y))),
+                let side = side_of(self.grid.owner(x, y));
+                match rooms.iter_mut().find(|(known, _)| *known == side) {
+                    Some(entry) => entry.1.push((x, y)),
+                    None => rooms.push((side, vec![(x, y)])),
                 }
             }
         }
-        for (owner, tiles, sample) in rooms {
-            let wait = hatchery_generation_ticks(tiles as u32, self.hatchery_base);
-            let last = self.hatchery_last.get(&owner).copied().unwrap_or(0);
+        for (side, tiles) in rooms {
+            let wait = hatchery_generation_ticks(tiles.len() as u32, self.hatchery_base);
+            let last = self.hatchery_last.get(&side).copied().unwrap_or(0);
             let live = self
                 .chickens
                 .iter()
-                .filter(|bird| bird.owner == owner)
+                .filter(|bird| side_of(bird.owner) == side)
                 .count();
-            if wait > 0 && self.tick >= last + wait && live < 2 * tiles {
-                let at = self.free_spot(sample);
+            if wait > 0 && self.tick >= last + wait && live < 2 * tiles.len() {
+                let at = tiles
+                    .iter()
+                    .copied()
+                    .find(|at| {
+                        !self.creatures.iter().any(|c| c.at == *at)
+                            && !self.heroes.iter().any(|h| h.at == *at)
+                            && !self.chickens.iter().any(|bird| bird.at == *at)
+                    })
+                    .or_else(|| {
+                        tiles.iter().copied().find(|at| {
+                            !self.creatures.iter().any(|c| c.at == *at)
+                                && !self.heroes.iter().any(|h| h.at == *at)
+                        })
+                    })
+                    .unwrap_or(tiles[0]);
                 let id = self.next_id;
                 self.next_id += 1;
-                self.chickens.push(Chicken { id, owner, at });
-                self.hatchery_last.insert(owner, self.tick);
+                self.chickens.push(Chicken { id, owner: side, at });
+                self.hatchery_last.insert(side, self.tick);
             }
         }
         let tick = self.tick;
@@ -8472,7 +8491,7 @@ impl World {
             let bird = self.chickens[index];
             let at = (bird.at.0 + dx, bird.at.1 + dy);
             if self.grid.get(at.0, at.1) == Some(Tile::Hatchery)
-                && self.grid.owner(at.0, at.1) == bird.owner
+                && side_of(self.grid.owner(at.0, at.1)) == side_of(bird.owner)
             {
                 self.chickens[index].at = at;
             }
