@@ -946,7 +946,13 @@ for it. Nothing in the player record names a tile a group should walk to, so
 the port's group move order is recorded as a policy rather than a recovery
 (what a ground click on a possessed selection does in the original stays
 unrecovered; the per-creature destination it would have to reach is the
-`MoveTo` state named by the strings at `0x689774`).
+`MoveTo` state named by the strings at `0x689774`). The attack half is now
+ported: `World::order_possessed_attack` keeps the tag/tick pair, the leader
+and its group close on the named hero or rival creature and strike it ahead of
+sighting (`World::creature_attack_target`), and the target drops when it dies,
+leaves, or possession ends (`World::release_possession` clears it with the
+party). The GUI left-clicks an enemy tile to name it and right-clicks to keep
+the policy move order.
 
 ## Verified: the fourth evaluator, an action point's own walk
 

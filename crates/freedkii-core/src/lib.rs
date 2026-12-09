@@ -4161,6 +4161,26 @@ pub enum SacrificeOutcome {
     Refused,
 }
 
+/// What the possessed creature's attack order names, the target its group
+/// turns on.
+///
+/// The executable's possession click handler (`0x5083e0`) has an attack path
+/// beside the add-to-group branch: it resolves a thing id through player
+/// vtable slot `+0x334`, stamps it with the `0x50b3c0` tick and stores both
+/// in the player record (`PossessedTargetTag` at `+0x4c3`,
+/// `PossessedTargetAttackTime` at `+0x4c5`), the shipped manual's "will
+/// attack anything that you attack" (15.3.1). The port models heroes and
+/// rival creatures, so those are the two namable things; no decay constant
+/// was recovered, so the target stands until it dies, leaves, or possession
+/// ends rather than expiring on a timer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PossessedTarget {
+    /// A hero, by stable id.
+    Hero(u32),
+    /// A rival Keeper's creature, by stable id.
+    Creature(u32),
+}
+
 /// The game.
 #[derive(Clone, Debug)]
 pub struct World {
@@ -4336,6 +4356,8 @@ pub struct World {
     pub dig_orders: Vec<(i32, i32)>,
     /// The creature the player is possessing, while possession lasts.
     possessed: Option<u32>,
+    /// The enemy the possessed creature's attack order named, while it stands.
+    possessed_target: Option<PossessedTarget>,
     next_id: u32,
     rng: Rng,
 }
@@ -4839,6 +4861,7 @@ impl World {
             script: None,
             script_state: script::ScriptState::default(),
             possessed: None,
+            possessed_target: None,
             research: 0,
             manufacturing: 0,
             research_order: Vec::new(),
@@ -5570,6 +5593,169 @@ impl World {
     /// The possessed creature, while possession lasts.
     pub fn possessed_creature(&self) -> Option<u32> {
         self.possessed
+    }
+
+    /// Leave possession: the party disbands, as manual 15.3.1 says, and the
+    /// attack order dies with it. The GUI used to clear only its own
+    /// possession flag and the group, leaving this record stale.
+    pub fn release_possession(&mut self) {
+        self.possessed = None;
+        self.group.clear();
+        self.possessed_target = None;
+    }
+
+    /// The enemy the possessed attack order named, while it stands.
+    pub fn possessed_target(&self) -> Option<PossessedTarget> {
+        self.possessed_target
+    }
+
+    /// Name the enemy the possessed group turns on, the attack path of the
+    /// possession click handler (`0x5083e0`; tag at `player+0x4c3`, tick at
+    /// `+0x4c5`).
+    ///
+    /// Port policy around the recovered write: the handler stores a thing tag
+    /// plus the `0x50b3c0` tick, but no reader of the tag has been recovered
+    /// and no decay constant ships, so the order stands until the target
+    /// dies, leaves, or possession ends. Naming a new target also cancels
+    /// the group's walk orders, so the followers chase instead of marching
+    /// past the fight.
+    pub fn order_possessed_attack(&mut self, target: PossessedTarget) -> Result<(), String> {
+        match target {
+            PossessedTarget::Hero(id) => {
+                let Some(hero) = self.heroes.iter().find(|hero| hero.id == id) else {
+                    return Err("that hero is gone".to_string());
+                };
+                if hero.hp <= 0 {
+                    return Err("that hero is already down".to_string());
+                }
+            }
+            PossessedTarget::Creature(id) => {
+                let keeper = self.keeper_id();
+                let Some(creature) = self.creatures.iter().find(|creature| creature.id == id)
+                else {
+                    return Err("that creature is gone".to_string());
+                };
+                if creature.hp <= 0 {
+                    return Err("that creature is already down".to_string());
+                }
+                if !creature.is_rival(keeper) {
+                    return Err("that creature serves you".to_string());
+                }
+            }
+        }
+        self.possessed_target = Some(target);
+        let members = self.grouped_creatures();
+        for creature in self
+            .creatures
+            .iter_mut()
+            .filter(|creature| members.contains(&creature.id))
+        {
+            creature.objective = None;
+            creature.job = Job::Fight;
+        }
+        match target {
+            PossessedTarget::Hero(id) => self.log(format!("The group turns on hero {id}.")),
+            PossessedTarget::Creature(id) => {
+                self.log(format!("The group turns on creature {id}."))
+            }
+        }
+        Ok(())
+    }
+
+    /// Strike the possessed attack order's target with one creature.
+    ///
+    /// This is [`World::creature_attack`] aimed at the named enemy instead of
+    /// the nearest hero in reach: the same range gate, the same cooldown, the
+    /// same damage (through [`Creature::take_damage`] for a creature, direct
+    /// for a hero as in the hero-fight pass), and the same bookkeeping — the
+    /// kill counts, and the port's [`COMBAT_XP`] policy award applies exactly
+    /// as it does for a nearest-hero kill.
+    pub fn creature_attack_target(
+        &mut self,
+        attacker: u32,
+        target: PossessedTarget,
+    ) -> Result<(), String> {
+        let index = self
+            .creatures
+            .iter()
+            .position(|creature| creature.id == attacker)
+            .ok_or("that creature is gone")?;
+        if self.creatures[index].stun > 0 {
+            return Err("the creature is still stunned from the drop".to_string());
+        }
+        if self.creatures[index].frozen > 0 {
+            return Err("the creature is frozen solid".to_string());
+        }
+        let (at, range) = (self.creatures[index].at, self.creatures[index].kind.range());
+        match target {
+            PossessedTarget::Hero(id) => {
+                let hero_index = self
+                    .heroes
+                    .iter()
+                    .position(|hero| hero.id == id)
+                    .ok_or("that hero is gone")?;
+                if self.heroes[hero_index].hp <= 0 {
+                    return Err("that hero is already down".to_string());
+                }
+                let distance = (self.heroes[hero_index].at.0 - at.0).abs()
+                    + (self.heroes[hero_index].at.1 - at.1).abs();
+                if distance > range {
+                    return Err("the hero is out of reach".to_string());
+                }
+                if self.creatures[index].cooldown > 0 {
+                    return Err("the creature is still recovering".to_string());
+                }
+                let damage = self.creatures[index].damage();
+                self.heroes[hero_index].hp -= damage;
+                self.creatures[index].cooldown = CREATURE_ATTACK_COOLDOWN;
+                self.creatures[index].job = Job::Fight;
+                if self.creatures[index].kind == CreatureKind::Vampire {
+                    let max = self.creatures[index].max_hp();
+                    self.creatures[index].hp =
+                        (self.creatures[index].hp + damage / 2).min(max);
+                }
+                if self.heroes[hero_index].hp <= 0 {
+                    self.creatures[index].kills += 1;
+                    self.creatures[index].add_xp(COMBAT_XP);
+                }
+                Ok(())
+            }
+            PossessedTarget::Creature(id) => {
+                let victim = self
+                    .creatures
+                    .iter()
+                    .position(|creature| creature.id == id)
+                    .ok_or("that creature is gone")?;
+                if self.creatures[victim].hp <= 0 {
+                    return Err("that creature is already down".to_string());
+                }
+                let distance = (self.creatures[victim].at.0 - at.0).abs()
+                    + (self.creatures[victim].at.1 - at.1).abs();
+                if distance > range {
+                    return Err("the creature is out of reach".to_string());
+                }
+                if self.creatures[index].cooldown > 0 {
+                    return Err("the creature is still recovering".to_string());
+                }
+                if index == victim {
+                    return Err("a creature cannot attack itself".to_string());
+                }
+                let damage = self.creatures[index].damage();
+                let hp = self.creatures[victim].take_damage(damage);
+                self.creatures[index].cooldown = CREATURE_ATTACK_COOLDOWN;
+                self.creatures[index].job = Job::Fight;
+                if self.creatures[index].kind == CreatureKind::Vampire {
+                    let max = self.creatures[index].max_hp();
+                    self.creatures[index].hp =
+                        (self.creatures[index].hp + damage / 2).min(max);
+                }
+                if hp <= 0 {
+                    self.creatures[index].kills += 1;
+                    self.creatures[index].add_xp(COMBAT_XP);
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Record a pressed GUI palette button. `kind` is 1 room, 2 creature,
@@ -8470,11 +8656,29 @@ impl World {
         // Creatures that finished a meal this tick. Kind 54 `Hunger Sated`
         // runs on the eater's own tree (`0x4729fc`).
         let mut sated = Vec::new();
-        // A possessed creature's group follows its leader. The shipped manual
-        // (15.3.1) says a clicked creature "will attack anything that you
-        // attack"; its ordinary sighting already does that, so the missing
-        // half is walking after the leader.
+        // A possessed creature's group follows its leader and turns on the
+        // Keeper's attack order. The shipped manual (15.3.1) says a clicked
+        // creature "will attack anything that you attack": the click
+        // handler (`0x5083e0`) stores the thing tag (`player+0x4c3`) with the
+        // `0x50b3c0` tick (`+0x4c5`), and the port keeps that target in
+        // `possessed_target` until it falls. A named target stands until it
+        // dies or leaves; no decay constant ships, so the tick then drops it
+        // rather than a timer.
         let leader = self.possessed;
+        match self.possessed_target {
+            Some(PossessedTarget::Hero(id)) => {
+                if !self.heroes.iter().any(|hero| hero.id == id && hero.hp > 0) {
+                    self.possessed_target = None;
+                }
+            }
+            Some(PossessedTarget::Creature(id)) => {
+                if !creatures.iter().any(|creature| creature.id == id && creature.hp > 0)
+                {
+                    self.possessed_target = None;
+                }
+            }
+            None => {}
+        }
         let leader_at = leader.and_then(|id| {
             creatures
                 .iter()
@@ -8760,7 +8964,84 @@ impl World {
                 }
             }
 
-            let mut fighting = false;
+            // The possessed attack order outranks sighting: the leader and its
+            // group close on the named enemy and strike it, the way the click
+            // handler's tag (`player+0x4c3`) directs the followers. Imps never
+            // pick the fight, as in the sighting pass below.
+            let mut directed = false;
+            if let Some(target) = self.possessed_target {
+                let ordered =
+                    Some(creature.id) == leader || self.group.contains(&creature.id);
+                if ordered && creature.kind != CreatureKind::Imp {
+                    let goal: Option<(i32, i32)> = match target {
+                        PossessedTarget::Hero(id) => self
+                            .heroes
+                            .iter()
+                            .find(|hero| hero.id == id && hero.hp > 0)
+                            .map(|hero| hero.at),
+                        PossessedTarget::Creature(id) => rival_units
+                            .iter()
+                            .find(|(victim, _, _)| *victim == id)
+                            .map(|(_, at, _)| *at),
+                    };
+                    if let Some(goal) = goal {
+                        let distance = (goal.0 - creature.at.0).abs()
+                            + (goal.1 - creature.at.1).abs();
+                        let turn = (goal.0 - creature.at.0, goal.1 - creature.at.1);
+                        if turn != (0, 0) {
+                            creature.facing = turn;
+                        }
+                        if distance <= creature.kind.range() {
+                            match target {
+                                PossessedTarget::Hero(id) => {
+                                    if let Some(index) = self
+                                        .heroes
+                                        .iter()
+                                        .position(|hero| hero.id == id)
+                                    {
+                                        if self.heroes[index].hp > 0 && creature.cooldown == 0
+                                        {
+                                            let damage = creature.damage();
+                                            self.heroes[index].hp -= damage;
+                                            creature.cooldown = CREATURE_ATTACK_COOLDOWN;
+                                            if creature.kind == CreatureKind::Vampire {
+                                                let max = creature.max_hp();
+                                                creature.hp =
+                                                    (creature.hp + damage / 2).min(max);
+                                            }
+                                            if self.heroes[index].hp <= 0 {
+                                                creature.kills += 1;
+                                                creature.add_xp(COMBAT_XP);
+                                            }
+                                        }
+                                    }
+                                }
+                                PossessedTarget::Creature(id) => {
+                                    if creature.cooldown == 0 {
+                                        rival_hits.push((id, creature.damage()));
+                                        creature.cooldown = CREATURE_ATTACK_COOLDOWN;
+                                    }
+                                }
+                            }
+                            creature.job = Job::Fight;
+                            directed = true;
+                        } else if creature.move_cooldown == 0 {
+                            if let Some(step) =
+                                path_step_for(&grid, &doors, keeper, creature.at, goal)
+                            {
+                                face_step(creature, step);
+                                creature.move_cooldown = creature.kind.move_cooldown();
+                            } else {
+                                break_blocking_door(creature, &mut grid, &mut doors, keeper, goal);
+                            }
+                            creature.job = Job::Fight;
+                            directed = true;
+                        }
+                    }
+                }
+            }
+
+            let mut fighting = directed;
             if let Some(index) = nearest_hero(&self.heroes, creature.at) {
                 let target = self.heroes[index].at;
                 let distance = (target.0 - creature.at.0).abs() + (target.1 - creature.at.1).abs();
@@ -12562,6 +12843,7 @@ impl World {
             events: Vec::new(),
             dig_orders,
             possessed: None,
+            possessed_target: None,
             next_id,
             rng: Rng(rng_state),
         };
@@ -15454,6 +15736,178 @@ mod tests {
             "the order completes on arrival"
         );
         assert_eq!(world.creatures[index].at, target);
+    }
+
+    #[test]
+    fn a_possessed_attack_order_turns_the_group_on_the_target() {
+        // The click handler's attack path (`0x5083e0`) stores the thing tag
+        // (`player+0x4c3`) with the `0x50b3c0` tick (`+0x4c5`); the port keeps
+        // that target until it falls, and the leader's group closes on it.
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.spawn_creature(CreatureKind::Troll, (20, 11));
+        world.spawn_creature(CreatureKind::Troll, (20, 12));
+        let leader = world.creatures[0].id;
+        let follower = world.creatures[1].id;
+        world.note_possession(leader);
+        world.add_to_group(follower).unwrap();
+        world.heroes.push(Hero {
+            id: 80,
+            kind: HeroKind::Knight,
+            at: (24, 11),
+            hp: 60,
+            max_hp: 60,
+            boss: false,
+            damage: 0,
+            bounty: 0,
+            cooldown: 100_000,
+            move_cooldown: 100_000,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+
+        world
+            .order_possessed_attack(PossessedTarget::Hero(80))
+            .unwrap();
+        assert_eq!(
+            world.possessed_target(),
+            Some(PossessedTarget::Hero(80))
+        );
+        // Naming a target puts the followers on a fighting footing.
+        assert!(
+            world
+                .creatures
+                .iter()
+                .find(|creature| creature.id == follower)
+                .is_some_and(|creature| creature.job == Job::Fight)
+        );
+        let start = world.heroes[0].hp;
+        let mut struck = false;
+        for _ in 0..1_200 {
+            world.step();
+            match world.heroes.iter().find(|hero| hero.id == 80) {
+                Some(hero) => {
+                    if hero.hp < start {
+                        struck = true;
+                        break;
+                    }
+                }
+                // Killed outright: the cleanup pass takes the fallen out of
+                // the level, which is a strike too.
+                None => {
+                    struck = true;
+                    break;
+                }
+            }
+        }
+        assert!(struck, "the group struck its named target");
+        // The order dies with the target: the tick then drops it.
+        for _ in 0..50 {
+            world.step();
+            if world.possessed_target().is_none() {
+                break;
+            }
+        }
+        assert_eq!(world.possessed_target(), None);
+    }
+
+    #[test]
+    fn an_attack_order_overrides_a_move_order_and_dies_with_possession() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.spawn_creature(CreatureKind::Troll, (20, 11));
+        world.spawn_creature(CreatureKind::Troll, (20, 12));
+        let leader = world.creatures[0].id;
+        let follower = world.creatures[1].id;
+        world.note_possession(leader);
+        world.add_to_group(follower).unwrap();
+        let mut rival = Creature::new(900, CreatureKind::Troll, (21, 12));
+        rival.owner = 5;
+        rival.hp = 20;
+        world.creatures.push(rival);
+
+        // A dead target cannot be named, nor can one of the Keeper's own.
+        assert!(
+            world
+                .order_possessed_attack(PossessedTarget::Creature(123_456))
+                .is_err()
+        );
+        assert!(
+            world
+                .order_possessed_attack(PossessedTarget::Creature(follower))
+                .unwrap_err()
+                .contains("serves you")
+        );
+
+        let far = (0..world.grid.height())
+            .flat_map(|y| (0..world.grid.width()).map(move |x| (x, y)))
+            .filter(|at| world.grid.get(at.0, at.1).is_some_and(Tile::is_walkable))
+            .find(|at| (at.0 - 20).abs() + (at.1 - 12).abs() >= 8)
+            .expect("a far walkable tile");
+        world.order_group_move(far).unwrap();
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == follower)
+            .unwrap();
+        assert_eq!(world.creatures[index].objective, Some(far));
+
+        world
+            .order_possessed_attack(PossessedTarget::Creature(900))
+            .unwrap();
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == follower)
+            .unwrap();
+        assert_eq!(
+            world.creatures[index].objective, None,
+            "the attack order cancels the march"
+        );
+        let start = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 900)
+            .map(|creature| creature.hp)
+            .unwrap();
+        for _ in 0..400 {
+            world.step();
+            let alive = world
+                .creatures
+                .iter()
+                .any(|creature| creature.id == 900 && creature.hp > 0);
+            if !alive {
+                break;
+            }
+        }
+        let end = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 900)
+            .map(|creature| creature.hp)
+            .unwrap_or(0);
+        assert!(end < start, "the group struck the rival");
+        world.step();
+        assert_eq!(
+            world.possessed_target(), None,
+            "the order dies with the target"
+        );
+
+        // Leaving possession disbands everything the order built.
+        let mut fresh = Creature::new(901, CreatureKind::Troll, (21, 12));
+        fresh.owner = 5;
+        world.creatures.push(fresh);
+        world
+            .order_possessed_attack(PossessedTarget::Creature(901))
+            .unwrap();
+        world.release_possession();
+        assert_eq!(world.possessed_creature(), None);
+        assert_eq!(world.group_count(), 0);
+        assert_eq!(world.possessed_target(), None);
     }
 
     #[test]

@@ -1636,6 +1636,12 @@ toward its possessed leader until adjacent, unless the Keeper orders the group
 somewhere: a right click while possessing gives every member the same
 walk-to-a-point objective the script's action 15 uses
 (`World::order_group_move`), and a follower resumes following once it arrives.
+Left-clicking an enemy while possessing names the group's attack target — the
+click handler's other path, `PossessedTargetTag` (`player+0x4c3`) with the
+`0x50b3c0` tick (`PossessedTargetAttackTime`, `+0x4c5`) — ported as
+`World::order_possessed_attack`: the leader and its group close on the named
+hero or rival creature and strike it before any nearer enemy, until the target
+dies, leaves, or possession ends (`World::release_possession` clears it).
 `World::group_count` is the number of living Keeper creatures still in it, so
 mpd3's `>= 5` record is satisfiable.
 37 likewise reads the creature's carried gold — the treat purse, seeded from a
@@ -2903,12 +2909,16 @@ only casters start at level 1.
     the order exists; it is also that design's expected consequence rather than
     a fault in the strike. What the original's selection and order interface
     sends, and which field of the AI's action block it writes, is still
-    unrecovered. What the click handler does settle is the attack command: its
-    other path stores `PossessedTargetTag` (`player+0x4c3`) and
-    `PossessedTargetAttackTime` (`player+0x4c5`), the manual's "will attack
-    anything that you attack". `PossessedMovementFlags` (`player+0x47f`) is
-    initialised and dumped but has no behavioural reader or writer in this
-    build, and no player field names a group destination.
+    unrecovered. The click handler's attack command is now ported: left-clicking
+    an enemy while possessing stores the target (`World::order_possessed_attack`
+    on the tag/tick pair above), and the group closes on it and strikes it
+    with priority over sighting until it dies, leaves, or possession ends.
+    `PossessedMovementFlags` (`player+0x47f`) is initialised and dumped but
+    has no behavioural reader or writer in this build. The
+    group move order stays a port policy, not a recovery: the shipped data
+    exposes only the script's per-creature destination, and no player field
+    names a group destination, so what a ground click on a possessed selection
+    does in the original stays unrecovered.
 
 ## Milestones
 

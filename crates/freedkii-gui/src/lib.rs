@@ -23,7 +23,7 @@ use font8x8::{UnicodeFonts, BASIC_FONTS};
 use freedkii_audio::Cue;
 use freedkii_core::{
     script::Subject, Crate, Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, GoldPile,
-    Hero, HeroKind, Outcome, PlacedSpecial, PlacedSpellbook, Prisoner, ResearchTarget, RoomKind,
+    Hero, HeroKind, Outcome, PlacedSpecial, PlacedSpellbook, PossessedTarget, Prisoner, ResearchTarget, RoomKind,
     SacrificeOutcome,
     Spell, Tile, Trap, TrapKind, World,
 };
@@ -2741,7 +2741,7 @@ impl Game {
                 None => {
                     self.possessed = None;
                     self.group_select = false;
-                    self.world.clear_group();
+                    self.world.release_possession();
                     self.toast = Some((
                         "Your possessed creature has fallen.".to_string(),
                         Instant::now(),
@@ -3037,7 +3037,7 @@ impl Game {
             if self.group_select {
                 self.add_to_possessed_group((tx, ty));
             } else {
-                self.possessed_attack();
+                self.possessed_attack_at((tx, ty));
             }
             return;
         }
@@ -3416,7 +3416,7 @@ impl Game {
         let had = self.possessed.take().is_some();
         self.group_select = false;
         if had {
-            self.world.clear_group();
+            self.world.release_possession();
             self.toast = Some(("Possession released.".to_string(), Instant::now()));
         }
         had
@@ -3617,13 +3617,45 @@ impl Game {
         ));
     }
 
-    fn possessed_attack(&mut self) {
+    /// Left-click while possessing. An enemy on the tile names the group's
+    /// attack target — the click handler's attack path (`0x5083e0`), which
+    /// stores the thing tag (`player+0x4c3`) with the `0x50b3c0` tick
+    /// (`+0x4c5`) — so the followers turn on what the Keeper attacks
+    /// (manual 15.3.1). A tile with no enemy keeps the old behaviour: the
+    /// possessed creature strikes its nearest hero in reach.
+    fn possessed_attack_at(&mut self, at: (i32, i32)) {
         let Some(id) = self.possessed else {
             return;
         };
-        match self.world.creature_attack(id) {
-            Ok(()) => self.toast = None,
-            Err(message) => self.toast = Some((message, Instant::now())),
+        let target = self
+            .world
+            .heroes
+            .iter()
+            .find(|hero| hero.at == at)
+            .map(|hero| PossessedTarget::Hero(hero.id))
+            .or_else(|| {
+                let keeper = self.world.keeper_id();
+                self.world
+                    .creatures
+                    .iter()
+                    .find(|creature| {
+                        creature.at == at && creature.hp > 0 && creature.is_rival(keeper)
+                    })
+                    .map(|creature| PossessedTarget::Creature(creature.id))
+            });
+        if let Some(target) = target {
+            match self.world.order_possessed_attack(target) {
+                Ok(()) => {
+                    self.toast = None;
+                    let _ = self.world.creature_attack_target(id, target);
+                }
+                Err(message) => self.toast = Some((message, Instant::now())),
+            }
+        } else {
+            match self.world.creature_attack(id) {
+                Ok(()) => self.toast = None,
+                Err(message) => self.toast = Some((message, Instant::now())),
+            }
         }
         self.collect_sound();
     }
@@ -8040,6 +8072,60 @@ mod tests {
         assert_eq!(game.possessed, None);
         assert!(!game.group_select);
         assert_eq!(game.world.group_count(), 0);
+    }
+
+    #[test]
+    fn clicking_an_enemy_while_possessing_names_the_group_target() {
+        // The click handler's attack path (`0x5083e0`): an enemy cursor
+        // stores the thing tag (`player+0x4c3`) with the `0x50b3c0` tick
+        // (`+0x4c5`), and the group turns on what the Keeper attacks.
+        let mut game = game();
+        let (id, at) = game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind != CreatureKind::Imp)
+            .map(|creature| (creature.id, creature.at))
+            .expect("a starting warlock");
+        game.hover = Some(at);
+        assert!(game.key("v"));
+        assert_eq!(game.possessed, Some(id));
+        let hero_at = (at.0 + 1, at.1);
+        game.world.heroes.push(Hero {
+            id: 80,
+            kind: HeroKind::Knight,
+            at: hero_at,
+            hp: 1,
+            max_hp: 60,
+            boss: false,
+            damage: 0,
+            bounty: 0,
+            cooldown: 100_000,
+            move_cooldown: 100_000,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        game.possessed_attack_at(hero_at);
+        assert_eq!(
+            game.world.possessed_target(),
+            Some(PossessedTarget::Hero(80))
+        );
+        assert!(
+            game.world
+                .heroes
+                .iter()
+                .find(|hero| hero.id == 80)
+                .is_some_and(|hero| hero.hp <= 0),
+            "the possessed creature struck the named target at once"
+        );
+        game.world.step();
+        assert_eq!(
+            game.world.possessed_target(),
+            None,
+            "the order dies with the target"
+        );
     }
 
     #[test]
