@@ -2318,6 +2318,15 @@ about twenty degrees either side of the facing. Friend or foe comes from
 `pick_along_facing`, with the score in 12.12 fixed point like the original, and
 drops the old most-wounded-healer and strongest-hero policies.
 
+The hostile arm is not a hero list. `0x509080` scans every thing and keeps
+whichever the side test admits, so a rival Keeper's creatures are candidates
+alongside heroes, and the cast routine is no part of the hero-sighting branch:
+a creature with no hero in sight still casts at an enemy Keeper's creature or
+mends an ally. Both were long-standing gaps in the port - it only ever aimed a
+creature spell at a hero and only when a hero was in sight - and the two tests
+`a_creature_spell_can_strike_an_enemy_keeper_creature` and
+`a_creature_spell_spares_an_allied_keepers_creature` pin the new behaviour.
+
 The cone is read per level. `GlobalVariables.kwd` record 187 is the global (the
 shipped 45), and a level's own `Variables.kld` overrides it like every other
 rule: the shipped `Sec` and `Secret2` maps set it to **0**, which makes the seed

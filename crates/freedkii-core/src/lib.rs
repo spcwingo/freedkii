@@ -2127,6 +2127,8 @@ pub enum CastTarget {
     Hero(u32),
     /// A creature of the caster's own Keeper, by stable id.
     Creature(u32),
+    /// An enemy creature, by stable id.
+    EnemyCreature(u32),
 }
 
 /// A cast the caster has issued but not yet released.
@@ -2360,9 +2362,32 @@ fn pick_along_facing<I>(
 where
     I: IntoIterator<Item = (u32, (i32, i32))>,
 {
+    pick_along_facing_with(
+        cone,
+        from,
+        facing,
+        candidates.into_iter().map(|(id, at)| (id, at, ())),
+    )
+    .map(|(id, ())| id)
+}
+
+/// [`pick_along_facing`] with a caller's tag carried back beside the winner.
+///
+/// The engine's picker scores every eligible thing alike; only the friend/foe
+/// test differs between a hero and a rival Keeper's creature, so the port needs
+/// to know which namespace the winning id came from.
+fn pick_along_facing_with<I, T>(
+    cone: i32,
+    from: (i32, i32),
+    facing: (i32, i32),
+    candidates: I,
+) -> Option<(u32, T)>
+where
+    I: IntoIterator<Item = (u32, (i32, i32), T)>,
+{
     let seed = cone * 0x800 / 0x168;
-    let mut best: Option<(i32, u32)> = None;
-    for (id, at) in candidates {
+    let mut best: Option<(i32, u32, T)> = None;
+    for (id, at, tag) in candidates {
         if !ahead_of_facing(from, facing, at) {
             continue;
         }
@@ -2370,11 +2395,11 @@ where
         if score >= seed {
             continue;
         }
-        if best.map_or(true, |(known, _)| score < known) {
-            best = Some((score, id));
+        if best.as_ref().map_or(true, |(known, _, _)| score < *known) {
+            best = Some((score, id, tag));
         }
     }
-    best.map(|(_, id)| id)
+    best.map(|(_, id, tag)| (id, tag))
 }
 
 /// A creature loyal to the Keeper.
@@ -9023,6 +9048,105 @@ impl World {
         }
     }
 
+    /// Walk the caster's shipped spell rows and issue the last one its level
+    /// has opened, aimed the way the engine's picker `0x509080` aims.
+    ///
+    /// The picker itself is independent of the creature's combat target: it
+    /// scores every eligible thing in front of the caster's facing, so a
+    /// creature can cast whether or not a hero is in sight. Its beneficial
+    /// arm inverts the friend/foe test and walks the caster's own side; its
+    /// hostile arm keeps heroes and enemy Keeper creatures alike.
+    fn cast_creature_spell(
+        &self,
+        creature: &mut Creature,
+        allies: &[(u32, u8, (i32, i32), i32, i32)],
+        grid: &Grid,
+        keeper: u8,
+    ) {
+        if creature.spell_cooldown != 0 {
+            return;
+        }
+        let level = creature.level();
+        let chosen = creature
+            .kind
+            .spell_slots()
+            .iter()
+            .rev()
+            .find(|slot| u32::from(slot.level) <= level)
+            .copied();
+        let Some(slot) = chosen else {
+            return;
+        };
+        let spell = slot.spell;
+        // The picker `0x509080` builds its cone from the facing `[+0x338]`
+        // hands the spell routine and keeps the thing most nearly straight
+        // ahead, gated by the sibling lists' squared distances. The port
+        // reads the facing the creature last turned to.
+        let facing = creature.facing;
+        let aim = if spell.heals() {
+            // Beneficial: bit 2 of the spell record's `+0x27` inverts
+            // `FUN_004b58c0`'s friend/foe answer, so the picker walks the
+            // caster's own side. A heal is the shot's impact, not an effect
+            // applied at issue: the slot runs as action 16 like any other
+            // cast.
+            pick_along_facing(
+                self.spell_cone,
+                creature.at,
+                facing,
+                allies
+                    .iter()
+                    .filter(|ally| ally.1 == creature.owner && ally.3 > 0)
+                    .filter(|ally| {
+                        squared_distance(creature.at, ally.2) < SPELL_TARGET_NEAR_SQUARED
+                            && line_is_clear(grid, creature.at, ally.2)
+                    })
+                    .map(|ally| (ally.0, ally.2)),
+            )
+            .map(CastTarget::Creature)
+        } else {
+            // Hostile: the picker's friend/foe test keeps everything not on
+            // the caster's side, so a rival Keeper's creatures are candidates
+            // beside the heroes (`0x509080`).
+            let caster_side = creature_side(creature, keeper);
+            let heroes = self.heroes.iter().filter(|hero| {
+                hero.hp > 0
+                    && squared_distance(creature.at, hero.at) < SPELL_TARGET_RANGE_SQUARED
+                    && line_is_clear(grid, creature.at, hero.at)
+            });
+            let enemies = allies.iter().filter(|ally| {
+                let side = if ally.1 == 0 { keeper } else { ally.1 };
+                ally.0 != creature.id
+                    && ally.3 > 0
+                    && !self.script_state.allied(caster_side, side)
+                    && squared_distance(creature.at, ally.2) < SPELL_TARGET_RANGE_SQUARED
+                    && line_is_clear(grid, creature.at, ally.2)
+            });
+            pick_along_facing_with(
+                self.spell_cone,
+                creature.at,
+                facing,
+                heroes
+                    .map(|hero| (hero.id, hero.at, CastTarget::Hero(hero.id)))
+                    .chain(
+                        enemies.map(|ally| {
+                            (ally.0, ally.2, CastTarget::EnemyCreature(ally.0))
+                        }),
+                    ),
+            )
+            .map(|(_, target)| target)
+        };
+        // A picker that finds nothing starts no action (`0x508e0c`), so the
+        // slot is not spent: only an issued cast takes the slot's 12.12
+        // cooldown.
+        if let Some(aim) = aim {
+            creature.casting = Some(Cast {
+                spell,
+                target: aim,
+            });
+            creature.spell_cooldown = slot.cooldown_ticks();
+        }
+    }
+
     /// Creatures fight nearby heroes, then see to their own needs. Imps only
     /// fight in self-defence; the rest eat, sleep and train between battles.
     fn run_creatures(&mut self) {
@@ -9167,6 +9291,10 @@ impl World {
             })
             .collect();
         let mut pending_heals: Vec<(u32, i32)> = Vec::new();
+        // A hostile cast at another creature cannot borrow the creature list
+        // twice, so it is recorded with its caster and applied after the walk
+        // like the heals and the rival hits.
+        let mut pending_spell_hits: Vec<(u32, u32, CreatureSpell)> = Vec::new();
 
         for creature in creatures.iter_mut() {
             if creature.is_rival(keeper) {
@@ -9381,6 +9509,9 @@ impl World {
                                 pending_heals.push((id, max_hp));
                             }
                         }
+                        CastTarget::EnemyCreature(id) => {
+                            pending_spell_hits.push((id, creature.id, cast.spell));
+                        }
                     }
                 }
             }
@@ -9561,74 +9692,7 @@ impl World {
                     if turn != (0, 0) {
                         creature.facing = turn;
                     }
-                    if creature.spell_cooldown == 0 {
-                        let level = creature.level();
-                        let chosen = creature
-                            .kind
-                            .spell_slots()
-                            .iter()
-                            .rev()
-                            .find(|slot| u32::from(slot.level) <= level)
-                            .copied();
-                        if let Some(slot) = chosen {
-                            let spell = slot.spell;
-                            // The picker `0x509080` builds its cone from the
-                            // facing `[+0x338]` hands the spell routine and
-                            // keeps the thing most nearly straight ahead, gated
-                            // by the sibling lists' squared distances. The port
-                            // reads the facing the creature last turned to.
-                            let facing = creature.facing;
-                            let aim = if spell.heals() {
-                                // Beneficial: bit 2 of the spell record's `+0x27`
-                                // inverts `FUN_004b58c0`'s friend/foe answer, so
-                                // the picker walks the caster's own side. A heal
-                                // is the shot's impact, not an effect applied at
-                                // issue: the slot runs as action 16 like any
-                                // other cast.
-                                pick_along_facing(
-                                    self.spell_cone,
-                                    creature.at,
-                                    facing,
-                                    allies
-                                        .iter()
-                                        .filter(|ally| ally.1 == creature.owner && ally.3 > 0)
-                                        .filter(|ally| {
-                                            squared_distance(creature.at, ally.2)
-                                                < SPELL_TARGET_NEAR_SQUARED
-                                                && line_is_clear(&grid, creature.at, ally.2)
-                                        })
-                                        .map(|ally| (ally.0, ally.2)),
-                                )
-                                .map(CastTarget::Creature)
-                            } else {
-                                pick_along_facing(
-                                    self.spell_cone,
-                                    creature.at,
-                                    facing,
-                                    self.heroes
-                                        .iter()
-                                        .filter(|hero| {
-                                            hero.hp > 0
-                                                && squared_distance(creature.at, hero.at)
-                                                    < SPELL_TARGET_RANGE_SQUARED
-                                                && line_is_clear(&grid, creature.at, hero.at)
-                                        })
-                                        .map(|hero| (hero.id, hero.at)),
-                                )
-                                .map(CastTarget::Hero)
-                            };
-                            // A picker that finds nothing starts no action
-                            // (`0x508e0c`), so the slot is not spent: only an
-                            // issued cast takes the slot's 12.12 cooldown.
-                            if let Some(aim) = aim {
-                                creature.casting = Some(Cast {
-                                    spell,
-                                    target: aim,
-                                });
-                                creature.spell_cooldown = slot.cooldown_ticks();
-                            }
-                        }
-                    }
+                    self.cast_creature_spell(creature, &allies, &grid, keeper);
                     if distance <= creature.kind.range() && self.heroes[index].hp > 0 {
                         if creature.cooldown == 0 {
                             let guarded = guard_posts.iter().any(|post| {
@@ -9665,6 +9729,12 @@ impl World {
                     }
                 }
             }
+            // The spell picker has no hero requirement: a creature with no
+            // hero in sight still casts at an enemy Keeper's creature or
+            // mends an ally (the branch above already ran the same picker
+            // when a hero was in sight, and a cooldown set there keeps this
+            // call from issuing a second cast).
+            self.cast_creature_spell(creature, &allies, &grid, keeper);
             // A rival's dungeon heart is the prize of its realm: strike it
             // when standing beside one of its heart tiles. The heart is the
             // objective, so it is struck before the guards are.
@@ -9907,6 +9977,40 @@ impl World {
         for (id, damage) in rival_hits {
             if let Some(target) = creatures.iter_mut().find(|creature| creature.id == id) {
                 target.take_damage(damage);
+            }
+        }
+        for (target_id, caster_id, spell) in pending_spell_hits {
+            if target_id == caster_id {
+                continue;
+            }
+            let Some(target) = creatures
+                .iter()
+                .position(|creature| creature.id == target_id && creature.hp > 0)
+            else {
+                continue;
+            };
+            let Some(caster) = creatures
+                .iter()
+                .position(|creature| creature.id == caster_id)
+            else {
+                continue;
+            };
+            if spell.drains() {
+                let max = creatures[caster].max_hp();
+                let moved = (max * spell.drain_percent() / 100)
+                    .min(creatures[target].hp)
+                    .max(0);
+                creatures[target].hp -= moved;
+                creatures[caster].hp = (creatures[caster].hp + moved).min(max);
+            } else if spell.freezes() {
+                creatures[target].frozen = FREEZE_DURATION;
+                continue;
+            } else {
+                creatures[target].take_damage(spell.damage());
+            }
+            if creatures[target].hp <= 0 {
+                creatures[caster].kills += 1;
+                creatures[caster].add_xp(COMBAT_XP);
             }
         }
         for (id, max_hp) in pending_heals {
@@ -19121,6 +19225,94 @@ mod tests {
         assert!(
             world.heroes[0].hp <= before - 50,
             "the shot lands after the slot's cooldown and deals 50"
+        );
+    }
+
+    /// The engine's spell picker keeps every thing not on the caster's side,
+    /// not only heroes (`0x509080`), so a Warlock in a skirmish casts at a
+    /// rival Keeper's creature when it is the better target.
+    #[test]
+    fn a_creature_spell_can_strike_an_enemy_keeper_creature() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
+        let victim = world.spawn_creature(CreatureKind::Goblin, (8, 5));
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == victim)
+            .unwrap();
+        world.creatures[index].owner = 5;
+        let caster_index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == warlock)
+            .unwrap();
+        // The caster has come round to face the rival's creature.
+        world.creatures[caster_index].facing = (1, 0);
+        world.step();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == warlock)
+            .unwrap();
+        assert_eq!(
+            caster.casting.map(|cast| cast.target),
+            Some(CastTarget::EnemyCreature(victim)),
+            "the rival's creature is the hostile target"
+        );
+        let before = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == victim)
+            .unwrap()
+            .hp;
+        for _ in 0..34 {
+            world.step();
+        }
+        let after = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == victim)
+            .map(|creature| creature.hp)
+            .unwrap_or(0);
+        assert!(
+            after <= before - 50,
+            "the fireball takes 50 from the enemy creature, {after} of {before} left"
+        );
+    }
+
+    /// An allied Keeper's creature is on the caster's side, so the hostile
+    /// picker skips it exactly as it skips the caster's own dungeon.
+    #[test]
+    fn a_creature_spell_spares_an_allied_keepers_creature() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
+        let ally = world.spawn_creature(CreatureKind::Goblin, (8, 5));
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == ally)
+            .unwrap();
+        world.creatures[index].owner = 5;
+        let caster_index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == warlock)
+            .unwrap();
+        world.creatures[caster_index].facing = (1, 0);
+        let keeper = world.keeper_id();
+        world.script_state.alliances.push((keeper.min(5), keeper.max(5)));
+        world.step();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == warlock)
+            .unwrap();
+        assert!(
+            caster.casting.is_none(),
+            "an ally is not a hostile target"
         );
     }
 
