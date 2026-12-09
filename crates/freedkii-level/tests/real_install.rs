@@ -2427,3 +2427,44 @@ fn mpd6_wins_on_its_own_score_timer() {
         world.log
     );
 }
+
+/// Every shipped map survives its first six seconds of simulation.
+///
+/// A world's `step` runs the trigger tree, the rival pass, the room effects,
+/// the trap and door timers and every creature's job, so a short run is the
+/// cheapest way to walk the combinations a hand-picked map does not cover.
+/// Nothing here asserts a rule: the point is that no shipped map panics or
+/// stalls the tick, campaign levels included.
+#[test]
+fn every_shipped_map_survives_its_first_seconds() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let breath = freedkii_core::TICKS_PER_SECOND * 6;
+
+    let mut maps = 0;
+    for name in freedkii_level::map_names(&dir) {
+        let loaded = load_named(&dir, &name).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let mut world = loaded
+            .to_map_world(name.len() as u64, Difficulty::Normal)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        for _ in 0..breath {
+            world.step();
+        }
+        maps += 1;
+    }
+    assert!(maps >= 45, "only {maps} maps ran");
+
+    // The twenty campaign realms run the wave clock and descent on top of the
+    // same tick.
+    for index in 0..20u32 {
+        let loaded = load(&dir, index).unwrap_or_else(|error| panic!("level {}: {error}", index + 1));
+        let mut world = loaded
+            .to_world(index + 1, u64::from(index) + 1, Difficulty::Normal)
+            .unwrap_or_else(|error| panic!("level {}: {error}", index + 1));
+        for _ in 0..breath {
+            world.step();
+        }
+    }
+}

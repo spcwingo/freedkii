@@ -52,7 +52,7 @@ usage:
   freedkii wad extract <archive> <out-dir>  extract every entry
   freedkii wad sprites <archive> <out-dir>  decode every PSFB sheet to PNG frames
   freedkii wad paths <archive>             list the KCS camera paths and their keyframes
-  freedkii tables <editor-dir> [--all] [--creatures]
+  freedkii tables <editor-dir> [--all] [--creatures] [--traps]
                                             list the game's .kwd rule tables
 ";
 
@@ -130,6 +130,7 @@ fn run(args: &[String]) -> Result<(), String> {
             ),
             args.iter().any(|arg| arg == "--all"),
             args.iter().any(|arg| arg == "--creatures"),
+            args.iter().any(|arg| arg == "--traps"),
         ),
         Some("wad") => match args.get(1).map(String::as_str) {
             Some("list") => wad_list(Path::new(args.get(2).ok_or("wad list needs a file")?)),
@@ -1388,7 +1389,7 @@ fn inspect(dir: &Path) -> Result<(), String> {
 }
 
 /// Print every fixed-stride `.kwd` rule table and the first record names.
-fn tables(dir: &Path, all: bool, creatures: bool) -> Result<(), String> {
+fn tables(dir: &Path, all: bool, creatures: bool, traps: bool) -> Result<(), String> {
     if !dir.is_dir() {
         return Err(format!("{} is not a directory", dir.display()));
     }
@@ -1434,6 +1435,10 @@ fn tables(dir: &Path, all: bool, creatures: bool) -> Result<(), String> {
         ));
     }
 
+    if traps {
+        print_shipped_trap_shots(dir)?;
+    }
+
     let globals = dir.join(NON_TABLE);
     if globals.is_file() {
         let bytes = fs::read(&globals).map_err(|e| format!("{}: {e}", globals.display()))?;
@@ -1476,6 +1481,78 @@ fn print_shipped_creature_stats(table: &Table) {
             word(0x0F1C),
         );
     }
+}
+
+/// Print the trap-to-shot chain straight from the shipped tables.
+///
+/// Each `Traps.kwd` record names its `Shots.kwd` row in the byte at `+0x20D`
+/// and that row carries the damage at `+0x98`. `Doors.kwd` rows name a trap
+/// record in the byte at `+0x227`; only the magic door does.
+fn print_shipped_trap_shots(dir: &Path) -> Result<(), String> {
+    let read = |file: &str| -> Result<Vec<u8>, String> {
+        let path = dir.join(file);
+        if !path.is_file() {
+            return Err(format!("{} is missing", path.display()));
+        }
+        fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let trap_bytes = read("Traps.kwd")?;
+    let shot_bytes = read("Shots.kwd")?;
+    let door_bytes = read("Doors.kwd")?;
+    let traps = Table::parse(&trap_bytes).map_err(|e| format!("Traps.kwd: {e:?}"))?;
+    let shots = Table::parse(&shot_bytes).map_err(|e| format!("Shots.kwd: {e:?}"))?;
+    let word = |record: &[u8], offset: usize| -> u16 {
+        u16::from_le_bytes([record[offset], record[offset + 1]])
+    };
+
+    println!();
+    println!("shipped trap shots (Traps.kwd +0x20D -> Shots.kwd +0x98):");
+    for index in 0..traps.count() as usize {
+        let Ok(record) = traps.record(index) else {
+            continue;
+        };
+        if record.len() <= 0x20D {
+            continue;
+        }
+        let name = traps.name(index).unwrap_or("?");
+        let shot = record[0x20D];
+        let price = word(record, 0x1F2);
+        let outcome = if shot == 0 {
+            "no shot".to_string()
+        } else if let Ok(row) = shots.record(usize::from(shot) - 1) {
+            format!(
+                "shot {shot:>2} {:<22} {:>3}",
+                shots.name(usize::from(shot) - 1).unwrap_or("?"),
+                word(row, 0x98)
+            )
+        } else {
+            format!("shot {shot:>2} (names no shipped row)")
+        };
+        println!("  {:>2} {name:<18} {price:>4}g  {outcome}", index + 1);
+    }
+
+    let doors = Table::parse(&door_bytes).map_err(|e| format!("Doors.kwd: {e:?}"))?;
+    println!();
+    println!("shipped door trap rows (Doors.kwd +0x227):");
+    for index in 0..doors.count() as usize {
+        let Ok(record) = doors.record(index) else {
+            continue;
+        };
+        if record.len() <= 0x227 {
+            continue;
+        }
+        let name = doors.name(index).unwrap_or("?");
+        match record[0x227] {
+            0 => println!("  {name:<18} no trap"),
+            row => {
+                let target = traps
+                    .name(usize::from(row) - 1)
+                    .unwrap_or("a record that does not exist");
+                println!("  {name:<18} trap {row:>2} {target}");
+            }
+        }
+    }
+    Ok(())
 }
 
 fn wad_list(path: &Path) -> Result<(), String> {
