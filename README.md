@@ -641,7 +641,9 @@ damage, doors blocking heroes until broken, creature needs and room jobs,
 possession, carrying and slapping, drop-stun, portal attraction, guardian and
 Portal Gem victory, starvation, prison conversion, determinism, save/load
 round-trips, difficulty scaling, army carry-over, an idle player losing, a
-scripted player winning, and all twenty campaign levels being winnable.
+scripted player winning, all twenty campaign levels being winnable, and every
+one of the install's maps stepping without a panic and loading the same way
+twice.
 
 ## AI assistance
 

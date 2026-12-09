@@ -1978,6 +1978,127 @@ fn every_shipped_map_starts_as_its_own_game() {
     assert_eq!(spellbooks, 9, "the shipped maps place nine spell books");
 }
 
+/// A fingerprint of everything the simulation would drift on if the walk
+/// were not deterministic: the clock, the two purses, and every creature's
+/// identity, tile, health and experience.
+fn fingerprint(world: &World) -> String {
+    let mut out = format!(
+        "{}|{}|{}|{}|{}\n",
+        world.tick,
+        world.gold,
+        world.mana,
+        world.creatures.len(),
+        world.heroes.len()
+    );
+    for creature in &world.creatures {
+        out.push_str(&format!(
+            "{} {:?} {} {} {} {}\n",
+            creature.id,
+            creature.kind,
+            creature.at.0,
+            creature.at.1,
+            creature.hp,
+            creature.xp
+        ));
+    }
+    for hero in &world.heroes {
+        out.push_str(&format!("h {} {} {}\n", hero.at.0, hero.at.1, hero.hp));
+    }
+    out
+}
+
+/// Every shipped map not only starts: it runs a stretch of game time with its
+/// rival Keepers, its own trigger tree and its placed army, stays inside the
+/// grid, and loads the same way twice.
+///
+/// The campaign realms are stepped for thousands of ticks by the winnability
+/// harness, but the Setup screen's maps and the secret levels were only ever
+/// built and read. This catches a panic or a drift in the walk that only those
+/// maps' authors' data reaches.
+#[test]
+fn every_shipped_map_steps_without_panicking() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let names = freedkii_level::map_names(&dir);
+    assert!(names.len() >= 50, "only {} maps listed", names.len());
+
+    for name in &names {
+        let loaded =
+            freedkii_level::load_named(&dir, name).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut world = loaded
+            .to_map_world(7, Difficulty::Normal)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(world.tick, 0, "{name}: a map starts at tick zero");
+
+        // Eight seconds of game time. Long enough for the rivals' first
+        // spells, the wave clock and the placed trees to run.
+        for _ in 0..8 * freedkii_core::TICKS_PER_SECOND {
+            world.step();
+            if world.outcome.is_some() {
+                break;
+            }
+        }
+        assert!(world.tick > 0, "{name}: the clock never advanced");
+        let width = world.grid.width();
+        let height = world.grid.height();
+        assert!(
+            world.gold < 10_000_000,
+            "{name}: gold ran away to {}",
+            world.gold
+        );
+        for creature in &world.creatures {
+            assert!(
+                creature.at.0 >= 0
+                    && creature.at.0 < width
+                    && creature.at.1 >= 0
+                    && creature.at.1 < height,
+                "{name}: {:?} is off the grid at {:?}",
+                creature.kind,
+                creature.at
+            );
+            assert!(
+                creature.hp >= 0 && creature.hp <= creature.max_hp(),
+                "{name}: {:?} has {} of {} hit points",
+                creature.kind,
+                creature.hp,
+                creature.max_hp()
+            );
+        }
+        for hero in &world.heroes {
+            assert!(
+                hero.at.0 >= 0
+                    && hero.at.0 < width
+                    && hero.at.1 >= 0
+                    && hero.at.1 < height,
+                "{name}: a hero is off the grid at {:?}",
+                hero.at
+            );
+        }
+
+        // Two loads of the same map with the same seed must walk identically:
+        // nothing in the simulation may read a clock, a hash order or a
+        // thread's timing. Three seconds is enough for every source of drift to
+        // show up in a creature's tile or the purses.
+        let mut first = loaded
+            .to_map_world(7, Difficulty::Normal)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let mut second = loaded
+            .to_map_world(7, Difficulty::Normal)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        for _ in 0..3 * freedkii_core::TICKS_PER_SECOND {
+            first.step();
+            second.step();
+        }
+        assert_eq!(
+            fingerprint(&first),
+            fingerprint(&second),
+            "{name}: two identical loads diverged"
+        );
+    }
+}
+
 /// MPD6 has no rival Keeper: its own tree wins it once the level score passes
 /// 50,000, through a three-second timer nested under that score condition.
 /// The timer only runs if the walker keeps polling a once-only condition's
