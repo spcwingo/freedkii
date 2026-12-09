@@ -3993,7 +3993,10 @@ at `0x4d48a6` passes `0x15d` in that slot where the portal path passes
 `[room+0x19]+0x425`. So `+0x2d`/`+0x2e` name the tile, `+0x1d` its owner,
 and the leading value selects what to do there; the portal's value and
 the object behind `+0x19` stay unrecovered, so the spawn side stays
-unmodelled.
+unmodelled. `room+0x19` is the room definition pointer (the room-info
+note names it), so `[room+0x19]+0x425` is per-kind definition data, not
+per-instance state — but the definition's `+0x425` word itself is still
+unread.
 
 ### The chicken placement pick (`0x4d3480`)
 
