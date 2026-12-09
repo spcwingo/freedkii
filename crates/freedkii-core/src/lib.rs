@@ -11040,6 +11040,10 @@ impl World {
                     continue;
                 }
             }
+            // Nothing hostile in sight: a caster still runs its shipped rows,
+            // which is how a wounded ally in front of it draws a Heal. The
+            // picker spends nothing when its cone is empty.
+            self.cast_creature_spell(&mut creatures[index], &allies, &grid, keeper);
             // A creature with work holds its post instead of drifting back to
             // the heart; `run_creatures` walks it to the seat or room.
             if matches!(
@@ -19428,6 +19432,75 @@ mod tests {
             caster.casting.map(|cast| cast.target),
             Some(CastTarget::EnemyCreature(goblin)),
             "the rival warlock aims its shipped spell at the enemy creature"
+        );
+    }
+
+    /// Out of combat a rival caster still runs its rows, so a wounded ally in
+    /// its cone draws the shipped Heal instead of the creature idling.
+    #[test]
+    fn a_rival_caster_heals_a_wounded_ally_out_of_combat() {
+        let mut grid = Grid::filled(13, 5, Tile::Floor);
+        grid.set(1, 2, Tile::Heart);
+        grid.set_owner(1, 2, 3);
+        grid.set(12, 4, Tile::Heart);
+        grid.set_owner(12, 4, 4);
+        let roster = |kind, level, at, health_percent| PlacedCreature {
+            kind,
+            level,
+            at,
+            health_percent,
+            gold: 0,
+            trigger: 0,
+        };
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Fabian".to_string(),
+                personality: 4,
+                gold: 0,
+                mana: 0,
+                heart_at: (12, 4),
+                creatures: vec![
+                    roster(CreatureKind::Warlock, 2, (4, 2), 100),
+                    roster(CreatureKind::Goblin, 1, (7, 2), 50),
+                ],
+                roster: Vec::new(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 2), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        let warlock = world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind == CreatureKind::Warlock)
+            .unwrap()
+            .id;
+        let goblin = world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind == CreatureKind::Goblin)
+            .unwrap()
+            .id;
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == warlock)
+            .unwrap();
+        world.creatures[index].facing = (1, 0);
+        world.step();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == warlock)
+            .unwrap();
+        assert_eq!(
+            caster.casting.map(|cast| cast.target),
+            Some(CastTarget::Creature(goblin)),
+            "the wounded ally in front of the rival draws its Heal"
         );
     }
 

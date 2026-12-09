@@ -2334,9 +2334,10 @@ then had its attack, move, stun and freeze timers decremented in its own
 later pass ran. `tick_creature_clock` now runs once for every creature before
 the rival branch, and `run_rivals` no longer carries a second copy of the
 clock. A rival caster now issues its shipped `Creatures.kwd` spell rows
-through the same picker when it sees an intruder out of melee reach. Facing
-that intruder is the port's field AI, not a recovered priority; the spell,
-its damage and its cooldown are the shipped table's. The rest of the rival's
+through the same picker when it sees an intruder out of melee reach, and it
+runs the same rows out of combat so a wounded ally in front of it draws Heal.
+Facing an intruder is the port's field AI, not a recovered priority; the
+spell, its damage and its cooldown are the shipped table's. The rest of the rival's
 field policy (target choice, melee cadence) is still the AI work listed under
 M4.
 
