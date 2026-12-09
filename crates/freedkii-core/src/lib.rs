@@ -7693,13 +7693,13 @@ impl World {
                 self.manufacturing = self.manufacturing.saturating_add(workshop);
             }
         }
-        // The original's only health *gain* path the executable shows is the
-        // health entrance `FUN_004a98b0` (positive delta, clamped to the
-        // level's definition health) and the idle action calls it at
-        // `0x4840e9` with `-(definition+0x61a)`, a field filled from
-        // `Creatures.kwd` `+0xF16` (100..273 across the 44 shipped rows). The
-        // sign of that call and the cadence it runs at are not settled, so the
-        // lair top-up below stays the port's own rule rather than a claim
+        // Every health change goes through `FUN_004a98b0`, where a positive
+        // delta heals and is clamped to the level's definition health. The
+        // action dispatcher `FUN_00483da0` calls it at `0x4840e9` with
+        // `-(definition+0x61a)`, subtracted from a field filled from
+        // `Creatures.kwd` `+0xF16` (100..273 across the 44 shipped rows). That
+        // is a subtraction, and which action reaches it is not settled, so
+        // the lair top-up below stays the port's own rule rather than a claim
         // about the original.
         if self.tick % 20 == 0 {
             let lairs = self.room_count(RoomKind::Lair) as i32;

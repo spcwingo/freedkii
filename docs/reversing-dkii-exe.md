@@ -3917,15 +3917,16 @@ the level's definition health (`definition+0x692` scaled by the table at
 non-creature arm. The level-up at `0x4835e6` calls it with
 `newMax - currentMax`, which is why the positive side is the heal cap.
 
-The creature's idle action `FUN_00483da0` calls the same entrance
-unconditionally at `0x4840e9` with `-(definition+0x61a)`; the other branch, at
-`0x483e9c`, does the same when the action's target kind byte is 0xc. The field
-comes from `Creatures.kwd` record `+0xF16` through the row filler at
-`0x55f332`, which stores it to settings `+0x1306`, and the definition filler
-`0x48a431` copies that to `+0x61a`. The shipped column is 100..273 (Imp 100,
-Black Knight 240, Dark Angel 273), so the raw number is far too large to be a
-per-tick heal and the call's sign and cadence are not settled; the port keeps
-its lair rule and records the located call rather than guessing.
+The action dispatcher `FUN_00483da0` calls the same entrance at `0x4840e9`
+with `-(definition+0x61a)`, and one branch at `0x483e9c` does the same when the
+action's target kind byte is 0xc. The field comes from `Creatures.kwd` record
+`+0xF16` through the row filler at `0x55f332`, which stores it to settings
+`+0x1306`, and the definition filler `0x48a431` copies that to `+0x61a`. The
+eating paths pass `+0x694` and refill health (`0x45476e` is one), which fixes
+the sign: a positive delta heals, so `0x4840e9` subtracts 100..273 points.
+Which action reaches that call and how often are not settled, and a subtraction
+is the opposite of a regeneration rule, so the port keeps its lair rule and
+records the located call rather than guessing.
 
 ## Still open
 
