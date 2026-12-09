@@ -950,9 +950,19 @@ unrecovered; the per-creature destination it would have to reach is the
 ported: `World::order_possessed_attack` keeps the tag/tick pair, the leader
 and its group close on the named hero or rival creature and strike it ahead of
 sighting (`World::creature_attack_target`), and the target drops when it dies,
-leaves, or possession ends (`World::release_possession` clears it with the
-party). The GUI left-clicks an enemy tile to name it and right-clicks to keep
-the policy move order.
+leaves, lapses, or possession ends (`World::release_possession` clears it with
+the party). The lapse is recovered, not policy: a `Fields.java` sweep for
+every instruction naming `+0x4c3`/`+0x4c5` finds one writer (the click handler
+at `0x508971`/`0x50896b`), one reset (level/player init `FUN_0047f730`
+zeroes both words), one behavioural read (the per-player update `FUN_00480e40`
+clears the tag once `AttackTime + DAT_006dd618 * 3 < FUN_0050b3c0()`), and one
+read that only feeds the debug dump (`FUN_00488270` formats
+`PossessedTargetTag`/`PossessedTargetAttackTime` from `0x68f118`). The
+cadence word is the level's `+0x1182` (4 in every shipped level), so the order
+stands thirteen counter ticks; the `0x45bea0` hit at the same offset addresses
+a thing record through `DAT_006d95c8`, a different structure that happens to
+share the displacement. The GUI left-clicks an enemy tile to name it and
+right-clicks to keep the policy move order.
 
 ## Verified: the fourth evaluator, an action point's own walk
 

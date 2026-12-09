@@ -1641,7 +1641,13 @@ click handler's other path, `PossessedTargetTag` (`player+0x4c3`) with the
 `0x50b3c0` tick (`PossessedTargetAttackTime`, `+0x4c5`) — ported as
 `World::order_possessed_attack`: the leader and its group close on the named
 hero or rival creature and strike it before any nearer enemy, until the target
-dies, leaves, or possession ends (`World::release_possession` clears it).
+dies, leaves, or its thirteen ticks run out: the per-player update
+(`FUN_00480e40`) clears the tag once `PossessedTargetAttackTime +
+DAT_006dd618 * 3 < FUN_0050b3c0()`, and the cadence word is 4 in every
+shipped level. Level (re)init zeroes both fields (`FUN_0047f730`); the click
+handler is the only writer and the remaining reader is the debug dump, so
+nothing else consumes the tag. Leaving possession clears the order too
+(`World::release_possession`).
 `World::group_count` is the number of living Keeper creatures still in it, so
 mpd3's `>= 5` record is satisfiable.
 37 likewise reads the creature's carried gold — the treat purse, seeded from a
@@ -2912,7 +2918,10 @@ only casters start at level 1.
     unrecovered. The click handler's attack command is now ported: left-clicking
     an enemy while possessing stores the target (`World::order_possessed_attack`
     on the tag/tick pair above), and the group closes on it and strikes it
-    with priority over sighting until it dies, leaves, or possession ends.
+    with priority over sighting until it dies, leaves, its thirteen ticks run
+    out (`FUN_00480e40` clears the tag past `AttackTime + 4 * 3`), or
+    possession ends. Level (re)init zeroes both fields and the debug dump is
+    the only other reader, so the tag has no other consumer.
     `PossessedMovementFlags` (`player+0x47f`) is initialised and dumped but
     has no behavioural reader or writer in this build. The
     group move order stays a port policy, not a recovery: the shipped data

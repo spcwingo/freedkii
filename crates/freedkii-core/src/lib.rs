@@ -4170,9 +4170,11 @@ pub enum SacrificeOutcome {
 /// in the player record (`PossessedTargetTag` at `+0x4c3`,
 /// `PossessedTargetAttackTime` at `+0x4c5`), the shipped manual's "will
 /// attack anything that you attack" (15.3.1). The port models heroes and
-/// rival creatures, so those are the two namable things; no decay constant
-/// was recovered, so the target stands until it dies, leaves, or possession
-/// ends rather than expiring on a timer.
+/// rival creatures, so those are the two namable things. The tag does not
+/// stand forever: the per-player update (`FUN_00480e40`, gated on
+/// `player+0x3e5 & 0x80`) clears it once `PossessedTargetAttackTime +
+/// DAT_006dd618 * 3 < FUN_0050b3c0()`, thirteen counter ticks past the
+/// click (see [`POSSESSED_TARGET_WINDOW`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PossessedTarget {
     /// A hero, by stable id.
@@ -4180,6 +4182,21 @@ pub enum PossessedTarget {
     /// A rival Keeper's creature, by stable id.
     Creature(u32),
 }
+
+/// How long a named attack target stands, in world ticks.
+///
+/// The per-player update (`FUN_00480e40`, gated on `player+0x3e5 & 0x80`)
+/// clears `PossessedTargetTag` once `PossessedTargetAttackTime +
+/// DAT_006dd618 * 3 < FUN_0050b3c0()`. The cadence word is the level's
+/// `+0x1182` (`FUN_00562440` copies it to the settings block's `+0x12b6`,
+/// whence `FUN_005123a0` loads the global), 4 in every shipped level, so
+/// the window is 3 × 4 = 12; the strict comparison clears the tag on the
+/// thirteenth tick past the stamp. The port's [`World::tick`] is its own
+/// per-step turn counter, the analogue of `0x50b3c0`, so the same count
+/// applies. Level (re)init zeroes both fields (`FUN_0047f730`), and only
+/// the click handler writes them; the remaining reader (`FUN_00488270`) is
+/// the debug dump, so nothing else consumes the tag.
+pub const POSSESSED_TARGET_WINDOW: u64 = 12;
 
 /// The game.
 #[derive(Clone, Debug)]
@@ -4358,6 +4375,10 @@ pub struct World {
     possessed: Option<u32>,
     /// The enemy the possessed creature's attack order named, while it stands.
     possessed_target: Option<PossessedTarget>,
+    /// The [`World::tick`] the attack order was named on. The original
+    /// stores the `0x50b3c0` tick beside its tag (`+0x4c5`) and its update
+    /// clears the tag thirteen ticks later; this is the port's stamp.
+    possessed_target_tick: u64,
     next_id: u32,
     rng: Rng,
 }
@@ -4862,6 +4883,7 @@ impl World {
             script_state: script::ScriptState::default(),
             possessed: None,
             possessed_target: None,
+            possessed_target_tick: 0,
             research: 0,
             manufacturing: 0,
             research_order: Vec::new(),
@@ -5614,11 +5636,10 @@ impl World {
     /// `+0x4c5`).
     ///
     /// Port policy around the recovered write: the handler stores a thing tag
-    /// plus the `0x50b3c0` tick, but no reader of the tag has been recovered
-    /// and no decay constant ships, so the order stands until the target
-    /// dies, leaves, or possession ends. Naming a new target also cancels
-    /// the group's walk orders, so the followers chase instead of marching
-    /// past the fight.
+    /// plus the `0x50b3c0` tick, and the per-player update clears the tag
+    /// thirteen ticks later (see [`POSSESSED_TARGET_WINDOW`]), so the order
+    /// also lapses on its own. Naming a new target cancels the group's walk
+    /// orders, so the followers chase instead of marching past the fight.
     pub fn order_possessed_attack(&mut self, target: PossessedTarget) -> Result<(), String> {
         match target {
             PossessedTarget::Hero(id) => {
@@ -5644,6 +5665,7 @@ impl World {
             }
         }
         self.possessed_target = Some(target);
+        self.possessed_target_tick = self.tick;
         let members = self.grouped_creatures();
         for creature in self
             .creatures
@@ -8661,10 +8683,20 @@ impl World {
         // creature "will attack anything that you attack": the click
         // handler (`0x5083e0`) stores the thing tag (`player+0x4c3`) with the
         // `0x50b3c0` tick (`+0x4c5`), and the port keeps that target in
-        // `possessed_target` until it falls. A named target stands until it
-        // dies or leaves; no decay constant ships, so the tick then drops it
-        // rather than a timer.
+        // `possessed_target` until it falls, lapses, or possession ends. A
+        // named target stands until it dies, leaves, or its thirteen ticks
+        // run out: the per-player update (`FUN_00480e40`) clears the tag
+        // once `PossessedTargetAttackTime + DAT_006dd618 * 3 <
+        // FUN_0050b3c0()`, and the cadence word is 4 in every shipped
+        // level. Level (re)init zeroes both fields (`FUN_0047f730`).
         let leader = self.possessed;
+        if self
+            .tick
+            .saturating_sub(self.possessed_target_tick)
+            > POSSESSED_TARGET_WINDOW
+        {
+            self.possessed_target = None;
+        }
         match self.possessed_target {
             Some(PossessedTarget::Hero(id)) => {
                 if !self.heroes.iter().any(|hero| hero.id == id && hero.hp > 0) {
@@ -12844,6 +12876,7 @@ impl World {
             dig_orders,
             possessed: None,
             possessed_target: None,
+            possessed_target_tick: 0,
             next_id,
             rng: Rng(rng_state),
         };
@@ -15755,9 +15788,9 @@ mod tests {
         world.heroes.push(Hero {
             id: 80,
             kind: HeroKind::Knight,
-            at: (24, 11),
-            hp: 60,
-            max_hp: 60,
+            at: (21, 12),
+            hp: 30,
+            max_hp: 30,
             boss: false,
             damage: 0,
             bounty: 0,
@@ -15784,9 +15817,11 @@ mod tests {
                 .find(|creature| creature.id == follower)
                 .is_some_and(|creature| creature.job == Job::Fight)
         );
+        // The follower stands beside the named hero, so the strike lands
+        // inside the order's thirteen-tick window.
         let start = world.heroes[0].hp;
         let mut struck = false;
-        for _ in 0..1_200 {
+        for _ in 0..40 {
             world.step();
             match world.heroes.iter().find(|hero| hero.id == 80) {
                 Some(hero) => {
@@ -15812,6 +15847,63 @@ mod tests {
             }
         }
         assert_eq!(world.possessed_target(), None);
+    }
+
+    #[test]
+    fn a_possessed_attack_order_lapses_thirteen_ticks_past_the_click() {
+        // The per-player update (`FUN_00480e40`) clears `PossessedTargetTag`
+        // once `PossessedTargetAttackTime + DAT_006dd618 * 3 < FUN_0050b3c0()`;
+        // the cadence word is 4 in every shipped level, so the window is
+        // thirteen counter ticks. A target the group cannot reach in time
+        // survives, and the order dies on its own.
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.spawn_creature(CreatureKind::Troll, (20, 11));
+        world.spawn_creature(CreatureKind::Troll, (20, 12));
+        let leader = world.creatures[0].id;
+        let follower = world.creatures[1].id;
+        world.note_possession(leader);
+        world.add_to_group(follower).unwrap();
+        world.heroes.push(Hero {
+            id: 80,
+            kind: HeroKind::Knight,
+            at: (30, 18),
+            hp: 60,
+            max_hp: 60,
+            boss: false,
+            damage: 0,
+            bounty: 0,
+            cooldown: 100_000,
+            move_cooldown: 100_000,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        world
+            .order_possessed_attack(PossessedTarget::Hero(80))
+            .unwrap();
+        for _ in 0..5 {
+            world.step();
+        }
+        assert_eq!(
+            world.possessed_target(),
+            Some(PossessedTarget::Hero(80)),
+            "the order stands inside its window"
+        );
+        for _ in 0..20 {
+            world.step();
+        }
+        assert_eq!(
+            world.possessed_target(),
+            None,
+            "the order lapses thirteen ticks past the click"
+        );
+        assert!(
+            world.heroes.iter().any(|hero| hero.id == 80 && hero.hp == 60),
+            "the unreachable hero survives the lapsed order"
+        );
     }
 
     #[test]
