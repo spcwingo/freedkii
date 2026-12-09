@@ -13682,45 +13682,52 @@ fn fire_trap_effect(
 ) -> bool {
     let radius = kind.radius();
     let within = |pos: (i32, i32)| (pos.0 - at.0).abs() + (pos.1 - at.1).abs() <= radius;
-    let hits_heroes = owner != GOOD_PLAYER && heroes.iter().any(|hero| within(hero.at));
-    let hits_creatures = owner != keeper && creatures.iter().any(|creature| within(creature.at));
+    // A trap only ever hurts the other side. The gate and the damage loops
+    // share these two predicates so a trap never catches its owner's own
+    // creatures (or a hero trap its own heroes) when it fires.
+    let foe_hero = |hero: &Hero| owner != GOOD_PLAYER && within(hero.at);
+    let foe_creature = |creature: &Creature| {
+        creature_side(creature, keeper) != owner && within(creature.at)
+    };
+    let hits_heroes = heroes.iter().any(foe_hero);
+    let hits_creatures = creatures.iter().any(foe_creature);
     if !hits_heroes && !hits_creatures {
         return false;
     }
     match kind {
         TrapKind::Spike => {
-            for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+            for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
                 hero.hp -= kind.damage();
             }
-            for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+            for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
                 creature.take_damage(kind.damage());
             }
             logs.push("Spikes erupt from the floor.");
         }
         TrapKind::Lightning => {
-            for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+            for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
                 hero.hp -= kind.damage();
             }
-            for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+            for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
                 creature.take_damage(kind.damage());
             }
             logs.push("A lightning trap discharges.");
         }
         TrapKind::Gas => {
-            for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+            for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
                 hero.hp -= kind.damage();
                 hero.poison = 14;
             }
-            for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+            for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
                 creature.take_damage(kind.damage());
             }
             logs.push("Poison gas floods the corridor.");
         }
         TrapKind::Fireburst => {
-            for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+            for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
                 hero.hp -= kind.damage();
             }
-            for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+            for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
                 creature.take_damage(kind.damage());
             }
             logs.push("A fireburst trap detonates.");
@@ -13729,25 +13736,26 @@ fn fire_trap_effect(
             // The `Boulder` shot row carries no damage: the crushing is the
             // rolling object's, which is not recovered, so the port keeps its
             // own scale here.
-            for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+            for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
                 hero.hp -= 45;
             }
-            for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+            for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
                 creature.take_damage(45);
             }
             logs.push("A boulder rolls through the ranks.");
         }
         TrapKind::Alarm => {
             // An alarm alerts the good side, whoever laid it. Its `Alarm`
-            // shot carries the shipped 5 damage.
-            for hero in heroes.iter_mut() {
+            // shot carries the shipped 5 damage, but a hero's own alarm never
+            // hurts the heroes it is warning.
+            for hero in heroes.iter_mut().filter(|_| owner != GOOD_PLAYER) {
                 hero.hp -= kind.damage();
                 hero.enraged = 200;
             }
             logs.push("An alarm trap shrieks; the heroes fly into a rage.");
         }
         TrapKind::Freeze => {
-            for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+            for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
                 hero.hp -= kind.damage();
                 // A weak intruder shatters in the ice instead of thawing.
                 if hero.hp * 100 <= hero.max_hp * FREEZE_SHATTER_PERCENT {
@@ -13756,7 +13764,7 @@ fn fire_trap_effect(
                     hero.frozen = hero.frozen.max(FREEZE_DURATION);
                 }
             }
-            for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+            for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
                 creature.take_damage(kind.damage());
                 if creature.hp * 100 <= creature.max_hp() * FREEZE_SHATTER_PERCENT {
                     creature.hp = 0;
@@ -13767,13 +13775,13 @@ fn fire_trap_effect(
             logs.push("An icy blast freezes the intruders solid.");
         }
         TrapKind::Fear => {
-            for hero in heroes.iter_mut().filter(|hero| within(hero.at)) {
+            for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
                 if hero.fear == 0 {
                     newly_afraid.push(script::Subject::Hero(hero.id));
                 }
                 hero.fear = hero.fear.max(FEAR_DURATION);
             }
-            for creature in creatures.iter_mut().filter(|creature| within(creature.at)) {
+            for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
                 if creature.fear == 0 {
                     newly_afraid.push(script::Subject::Creature(creature.id));
                 }
@@ -15458,6 +15466,63 @@ mod tests {
         world.step();
         assert!(world.traps.is_empty(), "the trap spent its only charge");
         assert!(world.creatures.iter().all(|creature| creature.hp < before));
+    }
+
+    #[test]
+    fn an_area_trap_spares_its_owners_creatures() {
+        // A freeze trap catches everything in its 3x3 blast, but only the
+        // other side: the Keeper's trap must not freeze the Keeper's own
+        // creature standing beside the hero that set it off.
+        let mut world = open_world();
+        world.heroes.clear();
+        world.creatures.clear();
+        let keeper = world.keeper_id();
+        world.spawn_creature(CreatureKind::Troll, (20, 12));
+        world.spawn_creature(CreatureKind::Troll, (20, 10));
+        world.creatures[0].owner = keeper;
+        world.creatures[1].owner = if keeper == 1 { 2 } else { 1 };
+        for creature in &mut world.creatures {
+            creature.move_cooldown = 999;
+            creature.cooldown = 999;
+        }
+        let own_before = world.creatures[0].hp;
+        let rival_before = world.creatures[1].hp;
+        world.heroes.push(Hero {
+            id: 91,
+            kind: HeroKind::Knight,
+            at: (20, 11),
+            hp: 500,
+            max_hp: 500,
+            boss: false,
+            damage: 40,
+            bounty: 0,
+            cooldown: 999,
+            move_cooldown: 999,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        world.traps.push(Trap {
+            at: (20, 11),
+            kind: TrapKind::Freeze,
+            charges: 1,
+            owner: keeper,
+            cooldown: 0,
+        });
+        world.step();
+        assert_eq!(world.heroes[0].hp, 500 - 12, "the hero takes the blast");
+        assert!(world.heroes[0].frozen > 0);
+        assert_eq!(
+            world.creatures[0].hp, own_before,
+            "the owner's creature is spared"
+        );
+        assert_eq!(world.creatures[0].frozen, 0);
+        assert_eq!(
+            world.creatures[1].hp,
+            rival_before - 12,
+            "a rival's creature is not the owner's"
+        );
     }
 
     #[test]

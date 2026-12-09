@@ -939,7 +939,12 @@ trap fires the trap on the next tile
 (the four orthogonal neighbours of the same owner) at the intruder that
 stepped on it, and a trigger that is set off passes the chain on, matching
 the manual's line of four triggers walking a trap four tiles away. Each
-activation spends a charge of the trigger and of the trap it fires.
+activation spends a charge of the trigger and of the trap it fires. Every
+blast also checks sides: a trap's area picks out only things whose `owner` is
+not the trap's own, so a Keeper's freeze or fear trap never catches the
+Keeper's creatures standing beside the hero that set it off, and a good-side
+trap never hurts heroes (the alarm's damage is skipped when the good player
+owns it). The freeze/fear radius and duration remain FreeDKII's own scale.
 
 A guard post is the manual's alarm without the damage: it watches a sphere
 of five tiles (FreeDKII's own scale, the guard room's reach, since the
