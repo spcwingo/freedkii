@@ -3876,8 +3876,8 @@ if (room+0x4d + room+0x49 <= now) {
 return 1;
 ```
 
-`FUN_004d3480` asks the room for its creatures, picks one of the owner's
-chickens (object kind `0x23`) as the pattern, creates a new chicken with
+`FUN_004d3480` counts the `Chicken Coop` things (object kind `0x23`) on
+the room's tiles as the pattern, creates a new chicken with
 `FUN_004ae5f0(0x2f, owner, pos)` and increments `+0x51` when creation succeeds.
 
 `FUN_004d33d0` is what a resize costs. It loads the double at `0x65ea98`
@@ -3945,14 +3945,27 @@ shifted block, fed by `GlobalVariables.kwd` variable 86 through the stub
 at `0x510dbb` (`mov [0x6dd953], al`). The shipped global is 12 and none
 of the 280 shipped `.kld` files overrides it. The tick lays only while the
 byte stays below 12, then checks `si == [room + 0xe]` at `0x4d373f` before
-calling the creation helper `FUN_004ae5f0(0x2f, owner, pos)`. The `+0x1c1`
-byte's own setter is `0x4d3470`: it is raised on type-9 creation
-(`0x4b6527`) and lowered on type-9 removal (`0x4b656b`, `0x4ab9bd`), so
-the gated set is the live type-9 things — whether those are chickens is
-not established (chicken creation uses type `0x2f`, the pattern search
-uses kind `0x23`), and the room-`+0xe` half of the gate is unrecovered.
-The port applies the shipped 12 as a per-side live-chicken ceiling
-(`CHICKEN_CAP_PER_SIDE`) beside the room's two-per-tile blurb.
+calling the creation helper `FUN_004ae5f0(0x2f, owner, pos)`. The eater at
+`0x4d38d0` then gates on the same id (`cmpb $0x2f, 0x12b(%esi)` at
+`0x4d38ef`, bailing at `0x4d39da` otherwise) — even though `Objects.kwd`
+row 47 names id `0x2f` `Egg`, the type byte on a laid chicken is `0x2f`,
+while the pattern search below uses kind `0x23` (`Objects.kwd` row 35,
+`Chicken Coop`). The `+0x1c1` byte's own setter is `0x4d3470`: the
+raiser at `0x4b6527` runs only after
+`0x493fc0` returns nonzero for the thing, and both lowerers (`0x4b656b`,
+`0x4ab9bd`) call it only when `0x493fa0(thing, ...)` accepts it — and
+`0x493fa0`/`0x493fc0` both refuse anything whose `thing+0x12b` is not
+`0x9` (`0x493fa0` stores its argument at `+0x149` on type-9 things, which
+the hatchery path later copies onto arrivals at `0x4d3777`). So the gated
+set is the live type-9 things: not chickens, which are type `0x2f`. The
+second gate counts the coops
+on the room's tiles (`0x4d3755..0x4d377c` walks the `+0xe` chain through
+`+0x129`, counting `+0x12b == 0x23`) and picks the
+`(rand % count) + 1`-th as the new bird's pattern
+(`0x4d37b7..0x4d37e6`). The room-`+0xe` half of the gate is the coop
+list head, still unrecovered beyond that. The port applies the shipped 12
+as a per-side live-chicken ceiling (`CHICKEN_CAP_PER_SIDE`) beside the
+room's two-per-tile blurb.
 
 ### The chicken placement pick (`0x4d3480`)
 

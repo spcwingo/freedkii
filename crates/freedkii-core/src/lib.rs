@@ -82,9 +82,10 @@ pub const HATCHERY_BASE: u32 = 25;
 ///
 /// Setter `0x510dbb` stores the byte at `0x6dd953` (shipped global 12, no
 /// shipped level override); the hatchery tick at `0x4d3726` lays only while
-/// the owning player's `+0x1c1` byte stays below it. That byte is written by
-/// `0x4d3470` on type-9 creation/removal, so its counted set is not proven
-/// to be chickens (chicken creation uses `0x2f`); the port applies the shipped
+/// the owning player's `+0x1c1` byte stays below it. That byte counts live
+/// type-`0x9` things (`0x4d3470` runs only around `0x493fa0`/`0x493fc0`,
+/// which accept only `thing+0x12b == 0x9`); laid chickens are type `0x2f`
+/// (`0x4d38ef` gates the eater on it), so the port applies the shipped
 /// 12 as a per-side live-chicken cap beside the room's two-per-tile rule.
 /// See `docs/reversing-dkii-exe.md`, "Recovered: how a hatchery makes chickens".
 pub const CHICKEN_CAP_PER_SIDE: u32 = 12;
@@ -4655,9 +4656,11 @@ pub struct PortalGem {
 /// A laid chicken wandering its owner's hatchery.
 ///
 /// Thing type `0x2f`, created by `FUN_004ae5f0(0x2f, owner, pos)` from the
-/// laying routine `FUN_004d3480`: the room's `+0x51` counts each success,
-/// and the routine picks a random one of the owner's `#`-marked (object
-/// kind `0x23`) room things as the pattern. The bird itself never fights,
+/// laying routine `FUN_004d3480` and eaten by `FUN_004d38d0` (whose entry
+/// gate insists on `thing+0x12b == 0x2f`, even though `Objects.kwd` row 47
+/// names that id `Egg`): the routine first counts the type-`0x23`
+/// things (`Objects.kwd` 35, `Chicken Coop`) already on the room's tiles
+/// and picks a random one as the pattern. The bird itself never fights,
 /// works or carries anything, and the hand cannot pick it up: it is food.
 /// One bird sates a `hunger_step`th of the 0..100 bar and heals by
 /// `health_per_chicken`, the manual's per-chicken columns.
@@ -8464,12 +8467,19 @@ impl World {
     /// that side's hatchery tiles and the clock restamps. The original
     /// keeps a clock per room and gates laying twice: `[player + 0x1c1] <
     /// 0x6dd953` at `0x4d3726` (variable 86, shipped 12) and the room's
-    /// `+0xe` against the counted birds at `0x4d373f`. The `+0x1c1` byte is
-    /// written by `0x4d3470` on type-9 creation/removal, so its counted set
-    /// is not proven to be chickens; the port's cap is live birds per side
-    /// stopping at the smaller of twice the side's hatchery tiles (the
-    /// room's own "feeds 2 creatures per tile" blurb) and the shipped
-    /// per-side 12. The original picks the landing tile uniformly over its
+    /// `+0xe` against the counted coops at `0x4d373f`. The `+0x1c1` byte is
+    /// written by `0x4d3470` only around type-`0x9` things (`0x4b6527` and
+    /// the two removers call it only when `0x493fa0`/`0x493fc0` accept the
+    /// thing for `thing+0x12b == 0x9`), and `0x493fa0` stores the pushed
+    /// argument at `+0x149` on those things, so the gated set is the live
+    /// type-9 things, not chickens (which are type `0x2f`). The port's
+    /// cap is live birds per side stopping at the smaller of twice the
+    /// side's hatchery tiles (the room's own "feeds 2 creatures per tile"
+    /// blurb) and the shipped per-side 12. The second gate keeps only
+    /// coop-patterned tiles: `0x4d3755..0x4d377c` counts the type-`0x23`
+    /// things (`Objects.kwd` 35, `Chicken Coop`) already on the room's
+    /// tiles, and `0x4d37b7..0x4d37e6` picks the `(rand % count) + 1`-th
+    /// one as the new bird's pattern. The original picks the landing tile uniformly over its
     /// unblocked candidates (`0x4d3480`: Numerical Recipes LCG
     /// `seed = seed * 0x19660d + 0x3c6ef35f`, `ror 0xd`, index
     /// `(rand % count) + 1`); the port's generator differs (xorshift) but
