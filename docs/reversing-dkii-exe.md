@@ -581,7 +581,9 @@ Three of the base cases settle shipped behaviour:
   `ecx`/`edi`; both `0x4d10b3` and `0x4d114e` jump to the epilogue at
   `0x4d120f`, `pop edi; pop esi; mov eax, 1; ...`, confirming the exit):
   the walk runs only while the word at `+0x1d` differs from slot 1
-  (`0x6dd5d0`, always zero — it has no setter), and bails unless
+  (`0x6dd5d0`, written once at `0x5079d9` from `[session+0x84]+0x102d`,
+  beside `0x6dd5d4` from `[session+0x84]+0x4` — both words sit deep in a
+  session sub-object and their meaning is unrecovered), and bails unless
   `0x4da430()`'s `+0x132` is zero; then `esi = count^2`, `esi += slot3`,
   `esi *= slot19`, `eax` is the clock accessor
   `*(*(DAT_006d850c + 4) + 4)`, and `ecx = (eax >= esi)` is saved while
@@ -4004,8 +4006,9 @@ The port picks uniformly over its free tiles with its own generator.
 ### The portal walk's two halves (`0x4d10a0`)
 
 `0x4d10a0` skips rooms whose `+0x1d` owner word equals the word at
-`0x6dd5d0` (written once at `0x5079d9` from a session object; which side
-that word names is unrecovered — neutral, current player and hero-owner
+`0x6dd5d0` (written once at `0x5079d9` from `[session+0x84]+0x102d`, with
+`0x6dd5d4` from `[session+0x84]+0x4` beside it; which side that word
+names is unrecovered — neutral, current player and hero-owner
 are all live readings), then runs two halves. The first fires only past
 `last + (count^2 + base) * interval` (count is room `+0x4d`, base
 is slot 3 at `0x4d10d3`, interval slot 19 at `0x4d10e3`): `0x4d10f2..0x4d10fb`
