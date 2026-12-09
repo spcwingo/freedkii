@@ -219,3 +219,40 @@ fn door_costs_match_the_core() {
 
     assert_eq!(table.count(), 8, "the table ships 8 door records");
 }
+
+#[test]
+fn the_magic_door_fires_the_door_fireball() {
+    let (Some(doors), Some(traps), Some(shots)) = (
+        editor_file("Doors.kwd"),
+        editor_file("Traps.kwd"),
+        editor_file("Shots.kwd"),
+    ) else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let doors = Table::parse(&doors).unwrap();
+    let traps = Table::parse(&traps).unwrap();
+    let shots = Table::parse(&shots).unwrap();
+
+    // `Doors.kwd +0x227` is 0 for every door but the magic one, which holds
+    // 12; the door copier moves it to definition `+0x29B`, the thing builder
+    // stores it at `+0xB0`, and the retaliation fetches that settings record
+    // and spawns the shot at its `+0xBB`.
+    for (id, expected) in [(1u32, 0u8), (2, 0), (3, 0), (4, 12), (5, 0), (6, 0), (7, 0), (8, 0)] {
+        let record = doors.record(id as usize - 1).unwrap();
+        assert_eq!(
+            record[0x227], expected,
+            "door {id} settings id is the shipped 0x227 field"
+        );
+    }
+
+    // Record 12 of the trap table is the magic door itself, and its `+0x20D`
+    // shot is `Door Fireball`, whose `+0x98` the core charges.
+    let settings = traps.record(11).unwrap();
+    assert_eq!(traps.name(11).unwrap().trim(), "Magic Door");
+    assert_eq!(settings[0x20D], 57, "the magic door's shot id");
+    let shot = shots.record(56).unwrap();
+    assert_eq!(shots.name(56).unwrap().trim(), "Door Fireball");
+    let damage = i32::from_le_bytes([shot[0x98], shot[0x99], shot[0x9a], shot[0x9b]]);
+    assert_eq!(damage, freedkii_core::MAGIC_DOOR_DAMAGE);
+}

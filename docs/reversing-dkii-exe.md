@@ -1755,6 +1755,17 @@ The `+0x20D` byte sits just before the record's sound-bank name at `+0x20E`
 blob into `+0x2B6` onward; the two are separate fields, and `+0x20A`..`+0x20C`
 are copied as three more bytes (`+0x2B2`..`+0x2B4`).
 
+The trap table's last rows are not traps. Record 12 is **`Magic Door`**, which
+is how the magic door fires back: `Doors.kwd +0x227` holds 12 for that door and
+0 for the other seven, the door copier `0x560180` moves it to definition
+`+0x29B`, the thing builder `0x49D9BC` stores it at `+0xB0`, and the
+retaliation at `0x49C436` (a cooldown against the session clock at `+0x104`,
+the 8 s recharge) fetches that settings record through `[session vtable]+0x160`
+to read its `+0xBB` shot and spawns it at the attacker. So the magic door's
+fireball is shot 57, `Door Fireball`, 50 damage. Records 13 to 15 are `Spare
+Door 1` (no shot), `Hero Sentry Trap` (44) and `Hero Alarm Trap` (13), which is
+where the good side's own versions of the same settings live.
+
 ## Partly recovered: a shot at runtime, and the one health entry point
 
 A flying shot is not a heap object like a creature: every shot lives in a fixed

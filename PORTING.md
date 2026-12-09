@@ -994,9 +994,13 @@ A save from before format 18 carries no owner beside a door or trap; those
 records were the human Keeper's, so loading them assigns player 3.
 
 The magic door fires back: a creature or hero that lands a blow on one takes
-30 damage and cannot be burned again for 8 seconds (96 ticks), the guide's
-recharge. The shot's power is FreeDKII's own combat scale, like the trap
-damages; the guide gives the effect only as a magnitude of 2.0.
+50 damage and cannot be burned again for 8 seconds (96 ticks), the guide's
+recharge. The power is shipped: `Doors.kwd +0x227` holds 12 for the magic door
+(0 for every other), the door copier `0x560180` moves it to definition
+`+0x29B`, the thing builder stores it at `+0xB0`, and the retaliation at
+`0x49C436` fetches that settings record and spawns the shot at its `+0xBB`.
+`Traps.kwd` record 12 is `Magic Door`, whose `+0x20D` names shot 57,
+`Door Fireball`, and that row's `+0x98` is 50.
 
 A creature blocked by a door of another side breaks it the way a hero does:
 the creature takes a step toward the nearest enemy door when the path with

@@ -117,9 +117,16 @@ pub fn hatchery_generation_ticks(tiles: u32, base: u32) -> u64 {
     (scaled as u64).saturating_mul(ROOM_CADENCE_TICKS)
 }
 
-/// Damage a magic door's fireball deals. FreeDKII's own combat scale; no
-/// shipped row carries it.
-pub const MAGIC_DOOR_DAMAGE: i32 = 30;
+/// Damage a magic door's fireball deals: 50, the `Door Fireball` row's
+/// `Shots.kwd +0x98`.
+///
+/// `Doors.kwd` holds a settings id at record `+0x227`: 0 for every door but the
+/// magic one, which holds 12. The door copier `0x560180` moves it to
+/// definition `+0x29B`, the thing builder `0x49D9BC` stores it at `+0xB0`, and
+/// the retaliation at `0x49C436` fetches that settings record through
+/// `[session vtable]+0x160` and spawns the shot at its `+0xBB`. Record 12 of
+/// `Traps.kwd` is `Magic Door`, whose `+0x20D` names shot 57, `Door Fireball`.
+pub const MAGIC_DOOR_DAMAGE: i32 = 50;
 /// Ticks between a sentry trap's bolts.
 pub const SENTRY_COOLDOWN: u32 = TICKS_PER_SECOND;
 /// Damage one sentry bolt deals: the `Cannon Ball` row `Traps.kwd` names at
