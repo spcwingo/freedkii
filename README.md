@@ -510,7 +510,10 @@ over the level's cadence of 4, floored at one — multiplied by the level's
 row-17 percentage and banked once a second, so a level-10 warlock studies at
 seven points a second and a library without a researcher banks nothing.
 Still FreeDKII's own numbers: the creature and spell research tiers beside
-that queue, room effects, hero statistics, wave pacing and scoring.
+that queue, room effects, wave pacing and scoring. Hero health and damage are
+not among them: each hero type takes its shipped `Creatures.kwd` row
+(`0x0F0C`/`0x0F14`), so a Guard is 3000 health and 40 damage at level 1 and a
+Rogue 1650 and 40.
 Attracting a creature with mana stands in for the original's portal queues.
 Creature movement uses the original's ten-turn speed reload, which counts
 turns rather than seconds, so there is no fixed tiles-per-second rate to

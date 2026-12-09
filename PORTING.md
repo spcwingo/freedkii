@@ -28,9 +28,10 @@ creatures and casts spells, heroes arrive in waves at a gate, and the final
 wave carries the realm's Portal Gem guardian. Kill the guardian and Horny
 claims the Gem; twenty Gems complete the campaign. Creature health, melee
 damage and payday wages are now the shipped values (see "Recovered: creature
-record fields" below), as are room costs and Keeper spell mana costs; wave
-pacing, hero statistics, room effects and research tiers remain FreeDKII's
-own. `Heal` names the one creature it is cast on, as in the original, and
+record fields" below), as are room costs, Keeper spell mana costs and the
+heroes' own health and damage (their `Creatures.kwd` rows `0x0F0C`/`0x0F14`,
+for example Guard 3000/40 and Rogue 1650/40); wave pacing, room effects and
+research tiers remain FreeDKII's own. `Heal` names the one creature it is cast on, as in the original, and
 `Thunderbolt`, `Chicken`, `Turncoat` and `Create Gold` act on the clicked tile
 too; the whole-dungeon spells (Tremor, Inferno, Call to Arms) keep their own
 area.
