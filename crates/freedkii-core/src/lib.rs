@@ -9147,6 +9147,100 @@ impl World {
         }
     }
 
+    /// Advance a creature's own clocks and release a cast whose slot wait has
+    /// run out. Returns true when the creature must skip the rest of its
+    /// update (stunned, frozen, or kneeling at a temple).
+    ///
+    /// Every creature runs this, rival Keeper's included: the original keeps
+    /// the cooldown, stun and freeze clocks on the thing itself, and a rival's
+    /// monsters thaw and recover on the same ticks the human Keeper's do.
+    fn tick_creature_clock(
+        &mut self,
+        creature: &mut Creature,
+        allies: &[(u32, u8, (i32, i32), i32, i32)],
+        pending_heals: &mut Vec<(u32, i32)>,
+        pending_spell_hits: &mut Vec<(u32, u32, CreatureSpell)>,
+    ) -> bool {
+        if creature.cooldown > 0 {
+            creature.cooldown -= 1;
+        }
+        if creature.spell_cooldown > 0 {
+            creature.spell_cooldown -= 1;
+        }
+        if creature.move_cooldown > 0 {
+            creature.move_cooldown -= 1;
+        }
+        if creature.stun > 0 {
+            creature.stun -= 1;
+            return true;
+        }
+        if creature.frozen > 0 {
+            creature.frozen -= 1;
+            return true;
+        }
+        // A creature offered to the temple kneels there until the recipe
+        // completes or the player lifts it back out.
+        if creature.sacrificing {
+            return true;
+        }
+        // A cast already issued releases its shot when the slot's own cooldown
+        // runs out, counted from the tick it was issued. The engine's action
+        // 16 waits `now > creature+0x3a4 + row[+2]` before it spawns anything
+        // (`0x490550`), and a target that has gone ends the action with no
+        // shot.
+        if creature.spell_cooldown == 0 {
+            if let Some(cast) = creature.casting.take() {
+                match cast.target {
+                    CastTarget::Hero(id) => {
+                        if let Some(hero) = self
+                            .heroes
+                            .iter_mut()
+                            .find(|hero| hero.id == id && hero.hp > 0)
+                        {
+                            if cast.spell.freezes() {
+                                hero.frozen = FREEZE_DURATION;
+                            } else if cast.spell.drains() {
+                                // Slot 35 moves `Data1` percent of the caster's
+                                // level-scaled health out of the target and
+                                // back into the caster, clamped to what the
+                                // target still has.
+                                let max = creature.max_hp();
+                                let moved = (max * cast.spell.drain_percent() / 100)
+                                    .min(hero.hp)
+                                    .max(0);
+                                hero.hp -= moved;
+                                creature.hp = (creature.hp + moved).min(max);
+                                if hero.hp <= 0 {
+                                    creature.kills += 1;
+                                    creature.add_xp(COMBAT_XP);
+                                }
+                            } else {
+                                hero.hp -= cast.spell.damage();
+                                if hero.hp <= 0 {
+                                    creature.kills += 1;
+                                    creature.add_xp(COMBAT_XP);
+                                }
+                            }
+                        }
+                    }
+                    CastTarget::Creature(id) => {
+                        if let Some((id, _, _, _, max_hp)) = allies
+                            .iter()
+                            .copied()
+                            .find(|ally| ally.0 == id && ally.3 > 0)
+                        {
+                            pending_heals.push((id, max_hp));
+                        }
+                    }
+                    CastTarget::EnemyCreature(id) => {
+                        pending_spell_hits.push((id, creature.id, cast.spell));
+                    }
+                }
+            }
+        }
+        false
+    }
+
     /// Creatures fight nearby heroes, then see to their own needs. Imps only
     /// fight in self-defence; the rest eat, sleep and train between battles.
     fn run_creatures(&mut self) {
@@ -9297,6 +9391,14 @@ impl World {
         let mut pending_spell_hits: Vec<(u32, u32, CreatureSpell)> = Vec::new();
 
         for creature in creatures.iter_mut() {
+            if self.tick_creature_clock(
+                creature,
+                &allies,
+                &mut pending_heals,
+                &mut pending_spell_hits,
+            ) {
+                continue;
+            }
             if creature.is_rival(keeper) {
                 // A computer Keeper's creatures take no player orders, but its
                 // dungeon feeds and rests them on the same clocks as the
@@ -9437,83 +9539,6 @@ impl World {
                     creature.job = Job::Idle;
                 }
                 continue;
-            }
-            if creature.cooldown > 0 {
-                creature.cooldown -= 1;
-            }
-            if creature.spell_cooldown > 0 {
-                creature.spell_cooldown -= 1;
-            }
-            if creature.move_cooldown > 0 {
-                creature.move_cooldown -= 1;
-            }
-            if creature.stun > 0 {
-                creature.stun -= 1;
-                continue;
-            }
-            if creature.frozen > 0 {
-                creature.frozen -= 1;
-                continue;
-            }
-            // A creature offered to the temple kneels there until the recipe
-            // completes or the player lifts it back out.
-            if creature.sacrificing {
-                continue;
-            }
-            // A cast already issued releases its shot when the slot's own
-            // cooldown runs out, counted from the tick it was issued. The
-            // engine's action 16 waits `now > creature+0x3a4 + row[+2]`
-            // before it spawns anything (`0x490550`), and a target that has
-            // gone ends the action with no shot.
-            if creature.spell_cooldown == 0 {
-                if let Some(cast) = creature.casting.take() {
-                    match cast.target {
-                        CastTarget::Hero(id) => {
-                            if let Some(hero) = self
-                                .heroes
-                                .iter_mut()
-                                .find(|hero| hero.id == id && hero.hp > 0)
-                            {
-                                if cast.spell.freezes() {
-                                    hero.frozen = FREEZE_DURATION;
-                                } else if cast.spell.drains() {
-                                    // Slot 35 moves `Data1` percent of the
-                                    // caster's level-scaled health out of the
-                                    // target and back into the caster, clamped
-                                    // to what the target still has.
-                                    let max = creature.max_hp();
-                                    let moved = (max * cast.spell.drain_percent() / 100)
-                                        .min(hero.hp)
-                                        .max(0);
-                                    hero.hp -= moved;
-                                    creature.hp = (creature.hp + moved).min(max);
-                                    if hero.hp <= 0 {
-                                        creature.kills += 1;
-                                        creature.add_xp(COMBAT_XP);
-                                    }
-                                } else {
-                                    hero.hp -= cast.spell.damage();
-                                    if hero.hp <= 0 {
-                                        creature.kills += 1;
-                                        creature.add_xp(COMBAT_XP);
-                                    }
-                                }
-                            }
-                        }
-                        CastTarget::Creature(id) => {
-                            if let Some((id, _, _, _, max_hp)) = allies
-                                .iter()
-                                .copied()
-                                .find(|ally| ally.0 == id && ally.3 > 0)
-                            {
-                                pending_heals.push((id, max_hp));
-                            }
-                        }
-                        CastTarget::EnemyCreature(id) => {
-                            pending_spell_hits.push((id, creature.id, cast.spell));
-                        }
-                    }
-                }
             }
             // A creature that gave up walks to its Keeper's portal and leaves
             // through it. `0x450d80` is the departure; its effect `0x4510e0`
@@ -19280,6 +19305,36 @@ mod tests {
             after <= before - 50,
             "the fireball takes 50 from the enemy creature, {after} of {before} left"
         );
+    }
+
+    /// A rival Keeper's creature runs the same cooldown, stun and freeze
+    /// clocks the human Keeper's creatures do; the rival pass used to skip
+    /// them, leaving a frozen rival frozen for the rest of the realm.
+    #[test]
+    fn a_rival_creature_thaws_and_recovers_on_the_shared_clock() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        let goblin = world.spawn_creature(CreatureKind::Goblin, (5, 5));
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == goblin)
+            .unwrap();
+        world.creatures[index].owner = 5;
+        world.creatures[index].frozen = 5;
+        world.creatures[index].cooldown = 5;
+        world.creatures[index].move_cooldown = 5;
+        for _ in 0..5 {
+            world.step();
+        }
+        let thawed = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == goblin)
+            .unwrap();
+        assert_eq!(thawed.frozen, 0, "the freeze timer runs down");
+        assert_eq!(thawed.cooldown, 0, "the attack timer runs down");
+        assert_eq!(thawed.move_cooldown, 0, "the move timer runs down");
     }
 
     /// An allied Keeper's creature is on the caster's side, so the hostile

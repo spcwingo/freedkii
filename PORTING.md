@@ -2327,6 +2327,15 @@ creature spell at a hero and only when a hero was in sight - and the two tests
 `a_creature_spell_can_strike_an_enemy_keeper_creature` and
 `a_creature_spell_spares_an_allied_keepers_creature` pin the new behaviour.
 
+The creature clocks are shared with the rival pass. A computer Keeper's
+creature used to take the early rival branch before its attack, spell and move
+cooldowns were decremented, or its stun and freeze timers; a freeze trap could
+leave one frozen for the rest of the realm. `tick_creature_clock` now runs
+before the branch, so rivals thaw, recover and release any issued cast on the
+same ticks the human Keeper's creatures do. Rival creatures still do not pick
+creature spells of their own: their whole field policy (facing, targets,
+melee) is the AI work listed under M4, not a recovered rule yet.
+
 The cone is read per level. `GlobalVariables.kwd` record 187 is the global (the
 shipped 45), and a level's own `Variables.kld` overrides it like every other
 rule: the shipped `Sec` and `Secret2` maps set it to **0**, which makes the seed
