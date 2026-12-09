@@ -3855,7 +3855,7 @@ capacity-based food model until a shipped base turns up.
 
 The room kinds are dispatched from a packed table at `0x693ddb` (file
 `0x2917db`), one `0x29`-byte row per kind, starting at kind 4 (Hatchery) and
-running through kind 0x15 (Hero Gate Front End):
+running through kind 0x15:
 
 ```text
 +0x00  u8   kind
@@ -3871,6 +3871,11 @@ running through kind 0x15 (Hero Gate Front End):
 +0x25  u32  nonzero for Hatchery 2, Library 3, Training 4, Workshop 5, Guard 6,
             Torture 7, Temple 8, Casino 9, Prison 22
 ```
+
+Rows `0x12`..`0x15` lie past the seventeen shipped `Rooms.kwd` records the
+port models, so their names rest on the earlier reading of the table: `0x12`
+and `0x13` share init `0x4d3db0` and differ only in one resize handler, `0x14`
+is empty, and `0x15` has its own init `0x4d4760` and tick `0x4d47e0`.
 
 The `+0x1d` word equals `+0x19` in each of the four rows where it is set. The
 `+0x25` word runs 2..9 in build order for Hatchery, Library, Training, Workshop,
