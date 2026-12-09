@@ -3961,8 +3961,8 @@ three-dword accumulator (`thing+0x10f += a`, `+0x113 += b`, `+0x117 += c`):
 the eater passes `{0x13e8, 0, 0x6dd989<<8 - thing+0x10b}`, so the first
 word takes a flat 5096 while the third mixes the byte global `0x6dd989`
 with `thing+0x10b`. The three field identities and both operands stay
-unrecovered, so the port keeps its whole-chicken bite model.
-raiser at `0x4b6527` runs only after
+unrecovered, so the port keeps its whole-chicken bite model. The `+0x1c1`
+byte's own setter is `0x4d3470`: the raiser at `0x4b6527` runs only after
 `0x493fc0` returns nonzero for the thing, and both lowerers (`0x4b656b`,
 `0x4ab9bd`) call it only when `0x493fa0(thing, ...)` accepts it — and
 `0x493fa0`/`0x493fc0` both refuse anything whose `thing+0x12b` is not
