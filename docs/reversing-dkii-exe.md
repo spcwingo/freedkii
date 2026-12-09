@@ -3967,6 +3967,16 @@ list head, still unrecovered beyond that. The port applies the shipped 12
 as a per-side live-chicken ceiling (`CHICKEN_CAP_PER_SIDE`) beside the
 room's two-per-tile blurb.
 
+The second-half spawn path resolves one step further: `0x44e4c0` is a
+pure tile resolver — it masks `roomtile+2` with `0xfff` and indexes
+`0x6d95c8` to the thing there (`mov 0x2(%ecx),%ax; and $0xfff,%eax;
+mov 0x6d95c8(,%eax,4),%eax; ret`). The `*0x1d8` virtual ahead of it takes
+the room's `+0x2d`/`+0x2e` bytes as tile coords, so that pair walks from
+tile coords to the thing on a neighbouring tile; the `*0x388` virtual
+past it is still unrecovered — it is called on the same tile-session
+object with `[room+0x19]+0x425` as its argument, so the spawn side stays
+unmodelled.
+
 ### The chicken placement pick (`0x4d3480`)
 
 `0x4d3480` enumerates the room's tiles (`+0x2e`/`+0x2d` extents through
