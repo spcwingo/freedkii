@@ -516,7 +516,11 @@ share one per-owner `+0x49` clock (the original keeps one per room and
 gates laying twice: `[player + 0x1c1] < 0x6dd953` at `0x4d3726` — variable
 86, shipped 12 — and the room's `+0xe` against the counted birds at
 `0x4d373f`), live birds stop at the smaller of twice the owner's hatchery
-tiles and the shipped per-side 12, and a hungry creature walks to the nearest
+tiles and the shipped per-side 12; the landing tile is a uniform pick
+over the tiles free of creatures, heroes and birds (the original's
+`0x4d3480` indexes its `0x44c330`-clear candidates with
+`(rand % count) + 1` off a Numerical Recipes LCG — the port's generator
+differs but the uniform structure matches), and a hungry creature walks to the nearest
 bird of its own side on its own hatchery and eats it whole — one
 `hunger_step`th of the bar plus `health_per_chicken` per bird, with
 nothing served when no bird is on the tile. An unclaimed tile reads as

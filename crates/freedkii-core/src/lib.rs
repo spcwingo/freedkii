@@ -8455,7 +8455,11 @@ impl World {
     /// is not proven to be chickens; the port's cap is live birds per side
     /// stopping at the smaller of twice the side's hatchery tiles (the
     /// room's own "feeds 2 creatures per tile" blurb) and the shipped
-    /// per-side 12.
+    /// per-side 12. The original picks the landing tile uniformly over its
+    /// unblocked candidates (`0x4d3480`: Numerical Recipes LCG
+    /// `seed = seed * 0x19660d + 0x3c6ef35f`, `ror 0xd`, index
+    /// `(rand % count) + 1`); the port's generator differs (xorshift) but
+    /// the uniform-over-free-tiles structure matches.
     /// Laid birds step onto an adjacent tile of the same side's hatchery
     /// every eight ticks, offset by id so the flock desynchronises.
     fn run_hatcheries(&mut self) {
@@ -8486,21 +8490,33 @@ impl World {
                 .count();
             let cap = (2 * tiles.len() as u32).min(self.chicken_cap.max(1)) as usize;
             if wait > 0 && self.tick >= last + wait && live < cap {
-                let at = tiles
+                // Uniform pick over the unblocked candidates, the way
+                // `0x4d3480` indexes its `0x44c330`-clear tiles with
+                // `(rand % count) + 1`. The second tier is the port's own
+                // fallback: tiles busy only with a laid bird still take one.
+                let clear: Vec<(i32, i32)> = tiles
                     .iter()
                     .copied()
-                    .find(|at| {
+                    .filter(|at| {
                         !self.creatures.iter().any(|c| c.at == *at)
                             && !self.heroes.iter().any(|h| h.at == *at)
                             && !self.chickens.iter().any(|bird| bird.at == *at)
                     })
-                    .or_else(|| {
-                        tiles.iter().copied().find(|at| {
-                            !self.creatures.iter().any(|c| c.at == *at)
-                                && !self.heroes.iter().any(|h| h.at == *at)
-                        })
+                    .collect();
+                let crowded: Vec<(i32, i32)> = tiles
+                    .iter()
+                    .copied()
+                    .filter(|at| {
+                        !self.creatures.iter().any(|c| c.at == *at)
+                            && !self.heroes.iter().any(|h| h.at == *at)
                     })
-                    .unwrap_or(tiles[0]);
+                    .collect();
+                let pool = if clear.is_empty() { &crowded } else { &clear };
+                let at = if pool.is_empty() {
+                    tiles[0]
+                } else {
+                    pool[self.rng.range(0, pool.len() as i32 - 1) as usize]
+                };
                 let id = self.next_id;
                 self.next_id += 1;
                 self.chickens.push(Chicken { id, owner: side, at });
@@ -16169,6 +16185,48 @@ mod tests {
             .filter(|bird| bird.owner == keeper)
             .count();
         assert_eq!(flock, 12, "the shipped twelve holds: {flock}");
+    }
+
+    #[test]
+    fn chicken_landing_tiles_are_deterministic() {
+        // The uniform pick runs on the seeded clock, so two identical
+        // dungeons lay on identical tiles.
+        fn laid_tiles() -> Vec<(i32, i32)> {
+            let mut world = World::campaign(4);
+            let keeper = world.keeper_id();
+            let heart = world.heart_at;
+            let mut tiles = 0u32;
+            'raise: for radius in 1i32..=5 {
+                for dy in -radius..=radius {
+                    for dx in -radius..=radius {
+                        if dx.abs() + dy.abs() != radius {
+                            continue;
+                        }
+                        let at = (heart.0 + dx, heart.1 + dy);
+                        if matches!(world.grid.get(at.0, at.1), Some(tile) if tile.is_walkable())
+                            && world.grid.get(at.0, at.1) != Some(Tile::Heart)
+                        {
+                            world.grid.set(at.0, at.1, Tile::Hatchery);
+                            world.grid.set_owner(at.0, at.1, keeper);
+                            tiles += 1;
+                            if tiles == 4 {
+                                break 'raise;
+                            }
+                        }
+                    }
+                }
+            }
+            assert_eq!(tiles, 4, "room for a four-tile hatchery");
+            for _ in 0..20_000 {
+                world.step();
+                if world.chickens.len() >= 3 {
+                    break;
+                }
+            }
+            assert!(world.chickens.len() >= 3, "the clock lays");
+            world.chickens.iter().map(|bird| bird.at).collect()
+        }
+        assert_eq!(laid_tiles(), laid_tiles());
     }
 
     #[test]

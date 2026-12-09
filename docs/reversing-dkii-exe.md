@@ -3953,6 +3953,37 @@ uses kind `0x23`), and the room-`+0xe` half of the gate is unrecovered.
 The port applies the shipped 12 as a per-side live-chicken ceiling
 (`CHICKEN_CAP_PER_SIDE`) beside the room's two-per-tile blurb.
 
+### The chicken placement pick (`0x4d3480`)
+
+`0x4d3480` enumerates the room's tiles (`+0x2e`/`+0x2d` extents through
+the `*0x1d8` tile walk) and keeps those where `0x44c330(0x4e)` returns 0.
+`0x44c330` walks the tile's stacked things (up to three) and returns 1
+when one maps through `0x6d95c8` to a player with `+0x12 == 2` and
+`+0x12b == 0x4e`; the meaning of those two bytes is unrecovered, but the
+shape is a blocker test, so the candidates are the unblocked tiles.
+The pick is uniform: the Numerical Recipes LCG (`imul 0x19660d`,
+`add 0x3c6ef35f`, `ror 0xd` at `0x4d3542..0x4d3556`) selects
+`(rand % count) + 1`, and a second enumeration walks to that ordinal.
+The port picks uniformly over its free tiles with its own generator.
+
+### The portal walk's two halves (`0x4d10a0`)
+
+`0x4d10a0` skips rooms whose `+0x1d` owner word equals the word at
+`0x6dd5d0` (written once at `0x5079d9` from a session object; which side
+that word names is unrecovered — neutral, current player and hero-owner
+are all live readings), then runs two halves. The first fires when
+`now >= last + (count^2 + base) * interval` (count is room `+0x4d`, base
+is slot 3 at `0x4d10d3`, interval slot 19 at `0x4d10e3`), calls
+`0x4d1400(1)` and restamps `+0x49 = now`. The second fires only on exact
+equality at `0x4d1145..0x4d1147` (`sete`):
+`now == last + (count^2 + base - 3) * interval` — twelve ticks before the
+restamp at shipped values — then calls `0x4d1400(0)` and requires a
+nonzero word at `[room+0x19]+0x425`, a `*0x1d8` virtual call on the
+`+0x2d`/`+0x2e` bytes, and `0x44e4c0` before spawning. The object behind
+`+0x19`, the `+0x425` flag and the virtual target are unrecovered, so the
+port keeps its single `>=` walk with the restamp-first ordering and does
+not model the twelve-tick split.
+
 ## Recovered: the room descriptor table, and how a casino pays
 
 The room kinds are dispatched from a packed table at `0x693ddb` (file
