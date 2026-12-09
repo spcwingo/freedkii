@@ -1513,10 +1513,12 @@ impl CreatureKind {
     /// `[1,2,8]` is Fireball, Heal Creature, Firebomb; the Mistress's
     /// `[4,3,11]` at `[4,8,10]` is Lightning, Freeze, Hail Storm. Slots whose
     /// spell the port has no effect for are left out rather than given an
-    /// invented effect, so the Imp (Haste, Teleport), Vampire (Slow, Drain,
-    /// Raise Dead), Bile Demon (Gas Cloud, Gas Missile), Horny (Reaper
-    /// Fireball), Dark Elf's Knives, Dark Angel's Disruption and Skeleton Army
-    /// and the Elven Archer's arrows do not appear. What remains is what the
+    /// invented effect, so the Imp (Haste, Teleport), the Vampire's Slow and
+    /// Raise Dead, the Bile Demon (Gas Cloud, Gas Missile), the Dark Elf's
+    /// Knives, the Dark Angel's Skeleton Army and the Elven Archer's arrows do
+    /// not appear. The generic damaging rows Drain, Disruption and Reaper
+    /// Fireball do appear where the shipped table slots them, because each
+    /// one's damage is a shipped `Shots.kwd` value. What remains is what the
     /// caster AI can actually cast.
     pub fn spell_slots(self) -> &'static [SpellSlot] {
         match self {
@@ -1525,6 +1527,8 @@ impl CreatureKind {
             CreatureKind::Mistress => MISTRESS_SPELLS,
             CreatureKind::Salamander => SALAMANDER_SPELLS,
             CreatureKind::DarkAngel => DARK_ANGEL_SPELLS,
+            CreatureKind::Vampire => VAMPIRE_SPELLS,
+            CreatureKind::Horny => HORNY_SPELLS,
             _ => &[],
         }
     }
@@ -1928,8 +1932,20 @@ const SALAMANDER_SPELLS: &[SpellSlot] = &[
     SpellSlot { spell: CreatureSpell::SalamanderSpit, level: 4, cooldown: 4_382 },
     SpellSlot { spell: CreatureSpell::SalamanderFireball, level: 8, cooldown: 4_382 },
 ];
-const DARK_ANGEL_SPELLS: &[SpellSlot] =
-    &[SpellSlot { spell: CreatureSpell::HailStorm, level: 8, cooldown: 4_505 }];
+// The Dark Angel's shipped rows are Disruption, Hail Storm and Skeleton Army
+// at levels 4, 8 and 10. Skeleton Army has no modelled effect, so a level-10
+// Dark Angel keeps Hail Storm, the last row the port can cast.
+const DARK_ANGEL_SPELLS: &[SpellSlot] = &[
+    SpellSlot { spell: CreatureSpell::Disruption, level: 4, cooldown: 4_505 },
+    SpellSlot { spell: CreatureSpell::HailStorm, level: 8, cooldown: 4_505 },
+];
+// The Vampire's rows are Slow, Drain and Raise Dead at levels 4, 8 and 10.
+// Slow and Raise Dead have no modelled effect, so only Drain is listed.
+const VAMPIRE_SPELLS: &[SpellSlot] =
+    &[SpellSlot { spell: CreatureSpell::Drain, level: 8, cooldown: 2_990 }];
+// Horny carries one row, Reaper Fireball, open from level 1.
+const HORNY_SPELLS: &[SpellSlot] =
+    &[SpellSlot { spell: CreatureSpell::ReaperFireball, level: 1, cooldown: 2_539 }];
 
 /// A `CreatureSpells.kwd` row whose shipped name names its caster.
 ///
@@ -1937,8 +1953,10 @@ const DARK_ANGEL_SPELLS: &[SpellSlot] =
 /// low byte at `+0xE6`, its mana price the dword at `+0xC8`, and the rows
 /// whose names begin with a creature's name (`Warlock Fireball`, `Mistress
 /// Freeze`, ...) are that creature's spells. Rows with generic names (`Gas
-/// Cloud`, `Slow`, `Drain`, ...) name no caster, so this port leaves them
-/// unassigned rather than inventing a roster the shipped files do not state.
+/// Cloud`, `Slow`, `Drain`, ...) name no caster in themselves; the creature's
+/// own slot table at `Creatures.kwd` `+0xDC4` does (`Vampire [8, 10, 20]`,
+/// `Horny [38]`, `Dark Angel [19, 31, 22]`), so a generic row appears here
+/// only where a shipped slot names it and its damage is in `Shots.kwd`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum CreatureSpell {
     /// `Warlock Fireball`, record 1.
@@ -1963,6 +1981,12 @@ pub enum CreatureSpell {
     SalamanderFireball,
     /// `Salamander Spit`, record 39.
     SalamanderSpit,
+    /// `Drain`, record 10.
+    Drain,
+    /// `Disruption`, record 19.
+    Disruption,
+    /// `Reaper Fireball`, record 38.
+    ReaperFireball,
 }
 
 impl CreatureSpell {
@@ -1980,6 +2004,9 @@ impl CreatureSpell {
             CreatureSpell::SalamanderFireball => 26,
             CreatureSpell::DarkAngelFirebomb => 35,
             CreatureSpell::SalamanderSpit => 39,
+            CreatureSpell::Drain => 10,
+            CreatureSpell::Disruption => 19,
+            CreatureSpell::ReaperFireball => 38,
         }
     }
 
@@ -1997,6 +2024,9 @@ impl CreatureSpell {
             CreatureSpell::SalamanderFireball => "Salamander Fireball",
             CreatureSpell::DarkAngelFirebomb => "Dark Angel Firebomb",
             CreatureSpell::SalamanderSpit => "Salamander Spit",
+            CreatureSpell::Drain => "Drain",
+            CreatureSpell::Disruption => "Disruption",
+            CreatureSpell::ReaperFireball => "Reaper Fireball",
         }
     }
 
@@ -2011,19 +2041,26 @@ impl CreatureSpell {
             CreatureSpell::HealCreature => 1000,
             CreatureSpell::SalamanderFireball => 225,
             CreatureSpell::SalamanderSpit => 150,
+            CreatureSpell::Drain => 25,
+            CreatureSpell::Disruption => 990,
+            CreatureSpell::ReaperFireball => 300,
         }
     }
 
     /// Damage the matching `Shots.kwd` row carries at `+0x98`.
     ///
     /// The row is chosen by name: Fireball 50, Firebomb 250, Lightning Shot
-    /// 25, Guided Bolt 100, Arrow 100, Hail Storm 25, Salamander Fireball 50
-    /// and Salamander Spit 50. Freeze and Heal are effect spells, not damage.
+    /// 25, Guided Bolt 100, Arrow 100, Hail Storm 25, Salamander Fireball 50,
+    /// Salamander Spit 50 and the three generic rows Drain 50, Disruption 50
+    /// and Reaper Fireball 50. Freeze and Heal are effect spells, not damage.
     pub fn damage(self) -> i32 {
         match self {
             CreatureSpell::Fireball
             | CreatureSpell::SalamanderFireball
-            | CreatureSpell::SalamanderSpit => 50,
+            | CreatureSpell::SalamanderSpit
+            | CreatureSpell::Drain
+            | CreatureSpell::Disruption
+            | CreatureSpell::ReaperFireball => 50,
             CreatureSpell::Firebomb | CreatureSpell::DarkAngelFirebomb => 250,
             CreatureSpell::Lightning | CreatureSpell::HailStorm => 25,
             CreatureSpell::GuidedBolt | CreatureSpell::Arrow => 100,
@@ -18550,6 +18587,9 @@ mod tests {
             CreatureSpell::SalamanderFireball,
             CreatureSpell::DarkAngelFirebomb,
             CreatureSpell::SalamanderSpit,
+            CreatureSpell::Drain,
+            CreatureSpell::Disruption,
+            CreatureSpell::ReaperFireball,
         ]
         .iter()
         .map(|spell| (spell.record(), spell.name(), spell.cost()))
@@ -18568,8 +18608,14 @@ mod tests {
                 (26, "Salamander Fireball", 225),
                 (35, "Dark Angel Firebomb", 600),
                 (39, "Salamander Spit", 150),
+                (10, "Drain", 25),
+                (19, "Disruption", 990),
+                (38, "Reaper Fireball", 300),
             ]
         );
+        assert_eq!(CreatureSpell::Drain.damage(), 50, "Shots.kwd Drain row");
+        assert_eq!(CreatureSpell::Disruption.damage(), 50);
+        assert_eq!(CreatureSpell::ReaperFireball.damage(), 50);
         assert_eq!(
             CreatureKind::Warlock.spell_slots(),
             &[
@@ -18589,11 +18635,24 @@ mod tests {
         );
         // Record 35 is `Dark Angel Firebomb`, but the Dark Angel's shipped
         // slots name Disruption, Hail Storm and Skeleton Army instead.
+        // Skeleton Army has no modelled effect, so Hail Storm stays last.
         assert_eq!(
             CreatureKind::DarkAngel.spell_slots(),
-            &[SpellSlot { spell: CreatureSpell::HailStorm, level: 8, cooldown: 4_505 }]
+            &[
+                SpellSlot { spell: CreatureSpell::Disruption, level: 4, cooldown: 4_505 },
+                SpellSlot { spell: CreatureSpell::HailStorm, level: 8, cooldown: 4_505 }
+            ]
         );
-        assert!(CreatureKind::Imp.spell_slots().is_empty());
+        // The Vampire's shipped row at level 8 is Drain; Slow (4) and Raise
+        // Dead (10) stay unmodelled.
+        assert_eq!(
+            CreatureKind::Vampire.spell_slots(),
+            &[SpellSlot { spell: CreatureSpell::Drain, level: 8, cooldown: 2_990 }]
+        );
+        assert_eq!(
+            CreatureKind::Horny.spell_slots(),
+            &[SpellSlot { spell: CreatureSpell::ReaperFireball, level: 1, cooldown: 2_539 }]
+        );
         assert_eq!(
             CreatureKind::Warlock.spell_slots()[0].cooldown_ticks(),
             34,
@@ -18644,6 +18703,49 @@ mod tests {
         assert!(
             world.heroes[0].hp <= before - 50,
             "the shot lands after the slot's cooldown and deals 50"
+        );
+    }
+
+    #[test]
+    fn horny_casts_its_shipped_reaper_fireball() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        let horny = world.spawn_creature(CreatureKind::Horny, (5, 5));
+        world.heroes.push(Hero {
+            id: 502,
+            kind: HeroKind::Guard,
+            at: (8, 5),
+            hp: 200,
+            max_hp: 200,
+            boss: false,
+            damage: 0,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        world.step();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == horny)
+            .unwrap();
+        assert_eq!(
+            caster.casting.map(|cast| cast.spell),
+            Some(CreatureSpell::ReaperFireball),
+            "Horny carries one shipped row, Reaper Fireball, open at level 1"
+        );
+        assert_eq!(caster.spell_cooldown, 8, "2539 in 12.12 is 8 ticks");
+        let before = world.heroes[0].hp;
+        for _ in 0..8 {
+            world.step();
+        }
+        assert!(
+            world.heroes[0].hp <= before - 50,
+            "Reaper Fireball's Shots.kwd damage is 50"
         );
     }
 

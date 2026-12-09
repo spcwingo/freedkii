@@ -2225,9 +2225,17 @@ The slots name 1-based rows of `CreatureSpells.kwd`; their row ids, mana prices
 250, Lightning and Hail Storm 25, Guided Bolt and Arrow 100, Salamander shots
 50) are shipped values. The Dark Angel no longer gets a Firebomb: its shipped
 slots are Disruption, Hail Storm and Skeleton Army, and only the Hail Storm is
-modelled. Imp Haste/Teleport, Vampire Slow/Drain/Raise Dead, Bile Demon Gas
-Cloud/Gas Missile, Horny's Reaper Fireball, Dark Elf Knives and Dark Angel
-Disruption/Skeleton Army are left out rather than given invented effects. The
+modelled. Three generically named rows are modelled because the creature slot
+tables themselves name them and each one's damage is a shipped `Shots.kwd`
+value: the Vampire's Drain (record 10, slot level 8, 50), the Dark Angel's
+Disruption (19, level 4, 50) and Horny's Reaper Fireball (38, level 1, 50, 8
+ticks from 2539 in 12.12). Drain is applied as its 50 damage only: the impact
+handler's name implies a transfer back to the caster, but the amount is not
+recovered, so nothing is invented. Imp Haste/Teleport, the Vampire's Slow and
+Raise Dead, Bile Demon Gas Cloud/Gas Missile, Dark Elf Knives (its
+`Shots.kwd` row carries zero damage, so a 0-damage `Knives` would only cost
+the Dark Elf its Arrow) and the Dark Angel's Skeleton Army are left out rather
+than given invented effects. The
 executable's own choice is recovered (`docs/reversing-dkii-exe.md`): it walks
 the creature's three-slot table at `player+0x5e1`, skips an empty row, a row whose
 minimum creature level is above the caster's, and a row whose spell bit 0 of
