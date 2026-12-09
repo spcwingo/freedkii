@@ -58,8 +58,9 @@ pub mod id {
     pub const CONVERT_ROOM_HEALTH: u16 = 14;
     /// The walk scheduler's flat base, added to the squared creature count.
     /// Global 25. Entry 0 of the setter table (variable id 3, no shift)
-    /// stores it into setting slot 3 (`0x6dd5d8`). No shipped level
-    /// overrides it.
+    /// stores it into setting slot 3 (`0x6dd5d8`). Five shipped levels
+    /// retune it (level 1 uses 18, `Secret1` 10000); the rest ride the
+    /// global 25.
     pub const PORTAL_WALK_BASE: u16 = 3;
     /// slot 19 (`0x6dd618`) holds it and `FUN_004d10a0` multiplies the
     /// player's squared `+0x4d` count by it at `0x4d10e3`; the shipped slot
@@ -73,6 +74,16 @@ pub mod id {
     /// setting slot 19 (`0x6dd618`), shipped as 4, overridden nowhere.
     /// (File record 19 itself has no setter and ships nowhere.)
     pub const PORTAL_WALK_INTERVAL: u16 = 21;
+    /// The impassable-route replacement, setting slot 20 (`0x6dd61c`).
+    /// Global 4, overridden nowhere.
+    ///
+    /// Entry 19 of the setter table (variable id 22, two slots below its
+    /// own id) stores it. Its only reader, at `0x48ef55`, loads it when the
+    /// target definition's `+0x17b` has bit 1 (impassable ground) and jumps
+    /// to `0x48f0ac`, which adds it to `[creature+0x2a]+0x15a`; the
+    /// flag-clear path instead works through `0x436980` and setting slot 9
+    /// (`0x6dd5e8`), which has no setter and is always zero.
+    pub const IMPASSABLE_ROUTE_REPLACEMENT: u16 = 22;
     /// The hatchery's laying base, in setting-slot ticks. Global 25.
     ///
     /// The variable-to-setting routing shifts in the upper block: the

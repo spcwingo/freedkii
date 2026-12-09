@@ -105,6 +105,11 @@ fn the_setting_slots_come_from_their_shifted_variables() {
             None,
             "{name}: file record 19 ships nowhere and feeds nothing"
         );
+        assert_eq!(
+            variables.value(freedkii_level::variables::id::IMPASSABLE_ROUTE_REPLACEMENT),
+            Some(4),
+            "{name}: the shipped route replacement"
+        );
     }
     // Five shipped levels retune the walk base; everything else, and every
     // interval, rides the globals.

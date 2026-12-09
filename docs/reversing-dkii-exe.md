@@ -2344,8 +2344,10 @@ Bit 1 (`0x2`) is set on seven rows only - 1 Impenetrable Rock (`0x11050043`),
 Of War (`0x0000000b`), 30 Edge of Map (`0x01050043`) and 38 Claim Scan
 (`0x1000000b`) - and all nine tests of it treat the tile as ground the engine
 must not stand on, path over or grow across: `0x44c860`'s dig predicate
-requires bit 1 clear, `0x48ef55` replaces the computed route with
-`[0x6dd61c]`, `0x500b65` skips its accumulator, `0x46ee96` and `0x4ef5b9` set
+requires bit 1 clear, `0x48ef55` loads setting slot 20 (`0x6dd61c`, fed by
+variable 22 and shipped as 4) for the impassable case while the passable
+path works through `0x436980` and setting slot 9 (`0x6dd5e8`, which has no
+setter and is always zero), `0x500b65` skips its accumulator, `0x46ee96` and `0x4ef5b9` set
 a flag, and `0x4f699c`/`0x4f6a12`/`0x4f6a7b` stop growing their box. Bit 4
 (`0x10`) is set on the 17 room rows (10-26) and on rows 28, 29, 33, 34, 36
 and 37, and on nothing else; it is read at `0x4375ce`, `0x44b7f3`,

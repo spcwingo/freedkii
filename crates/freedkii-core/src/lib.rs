@@ -84,7 +84,7 @@ pub const HATCHERY_BASE: u32 = 25;
 /// `last_walk + (count^2 + base) * interval`, where `count` is the player's
 /// `+0x4d` creature count. Slot 3 is entry 0 of the setter table (variable
 /// id 3, no shift), the shipped `GlobalVariables.kwd` record carries 25,
-/// and no shipped level overrides it.
+/// and five shipped levels retune it (level 1's 18, `Secret1`'s 10000).
 pub const PORTAL_WALK_BASE: u32 = 25;
 
 /// The walk scheduler's per-squared-creature interval, game setting slot 19
@@ -94,6 +94,7 @@ pub const PORTAL_WALK_BASE: u32 = 25;
 /// below their variable ids), shipped as 4, overridden by no shipped level.
 /// Two starting Imps make the first walk due at `(4 + 25) * 4 = 116` ticks.
 pub const PORTAL_WALK_INTERVAL: u32 = 4;
+
 pub fn hatchery_generation_ticks(tiles: u32, base: u32) -> u64 {
     if tiles == 0 || base == 0 {
         return 0;
