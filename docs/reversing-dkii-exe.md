@@ -3922,9 +3922,11 @@ Combat Pit 0x10). The 8..10 naming rests on that ordering alone: row 8's tick
 `0x4cc0d0` walks the room's tiles every `5 * setting19` ticks and row 0x0a's
 `0x4e9710` is just as busy, so neither body by itself proves which is the
 bridge and which the Workshop. The Torture Chamber (0x0c) and Combat Pit
-(0x10) share tick `0x4cdab0`, which fits both being rooms where occupants take
-damage; that shared tick counts down a per-room byte at `+0x49` and then acts
-on the room's owner at `+0x421`.
+(0x10) share the tick `0x4cdab0`, which fits both being rooms that act on their
+occupants; that shared tick counts down a per-room byte at `+0x49`, then acts
+on the room's owner at `+0x421`. It calls no health entrance itself
+(`0x50b3c0`, `0x4dd3a0`, `0x44d110`, `0x472f30`, `0x44cc60`), so any damage
+lands through whatever it posts, not here.
 
 The real `0x4cc380` zeroes `+0x4a` (ModeSwitch), `+0x4b` and `+0x4f` (the
 pay-out placement tile), `+0x39` and `+0x3d` (the two mode counters), `+0x41`
