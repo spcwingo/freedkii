@@ -7778,15 +7778,19 @@ impl World {
         }
     }
 
-    /// Index of the hero standing on `at`, when one does.
+    /// Index of the living hero standing on `at`, when one does. A body
+    /// awaiting cleanup is not a spell target.
     fn hero_at(&self, at: (i32, i32)) -> Option<usize> {
-        self.heroes.iter().position(|hero| hero.at == at)
+        self.heroes
+            .iter()
+            .position(|hero| hero.at == at && hero.hp > 0)
     }
 
     fn nearest_hero_index(&self) -> Option<usize> {
         self.heroes
             .iter()
             .enumerate()
+            .filter(|(_, hero)| hero.hp > 0)
             .min_by_key(|(_, hero)| {
                 (hero.at.0 - self.heart_at.0).abs() + (hero.at.1 - self.heart_at.1).abs()
             })
@@ -15756,6 +15760,30 @@ mod tests {
             None,
             "a body is not a spell target"
         );
+    }
+
+    #[test]
+    fn keeper_spells_skip_a_dead_hero() {
+        let mut world = open_world();
+        world.heroes.clear();
+        world.heroes.push(Hero {
+            id: 94,
+            kind: HeroKind::Knight,
+            at: (5, 5),
+            hp: 0,
+            max_hp: 500,
+            boss: false,
+            damage: 40,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        assert_eq!(world.hero_at((5, 5)), None);
+        assert_eq!(world.nearest_hero_index(), None);
     }
 
     #[test]
