@@ -498,6 +498,16 @@ training update (`CreatureKind::training_rate`), and keeps the shipped 8
 (variable 179) for the separate digging award. A `.kwd` test pins all thirteen
 Keeper kinds to their `+0xF06` rows.
 
+The hatchery's chicken timer is recovered but not yet wired in: `FUN_004d2fc0`
+sets room `+0x4d` to game setting 18 times the cadence (4), `FUN_004d33d0`
+recomputes it on a resize as `(int)(setting / pow(tiles, 0.315477776)) * 4`, and
+`FUN_004d3000` lays a chicken whenever `+0x49 + +0x4d <= now`, counting it in
+`+0x51`. The setting's numeric base lives in the tweak block at `0x6dd5d8`,
+which nothing in this install populates (the install's `DK2.vol` is an empty
+placeholder), so `hatchery_generation_ticks(tiles, base)` carries the shipped
+arithmetic and the port keeps its capacity-and-starvation food model until the
+base can be read.
+
 The port's spell damage now comes from the shipped tables. `KeeperSpells.kwd`
 byte `+0xF0` names the shot each keeper spell casts (Thunderbolt 21, Tremor 24,
 Inferno 15, OneShotReaper 46), and the cast writes the spell's own amount into

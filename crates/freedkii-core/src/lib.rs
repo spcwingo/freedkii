@@ -45,6 +45,45 @@ pub const MAGIC_DOOR_RECHARGE: u32 = 8 * TICKS_PER_SECOND;
 /// `docs/reversing-dkii-exe.md`, "Recovered: what a thing's definition slot
 /// holds".
 pub const DOOR_REPAIR_PERIOD_TICKS: u64 = 10;
+/// Engine ticks in one level cadence step.
+///
+/// `Level+0x12b6` is copied from the level record's `+0x1182` word and is 4 in
+/// every shipped level; `FUN_005123a0` stores it in `DAT_006dd618`, which the
+/// room timers multiply their settings by and the workshop divides its tick
+/// counter by. The simulation runs twelve updates a second, so one cadence step
+/// is a third of a second.
+pub const ROOM_CADENCE_TICKS: u64 = 4;
+/// The exponent in the hatchery's generation-time curve.
+///
+/// `FUN_004d33d0` divides the base time by `pow(tiles, 0.315477776)`, the double
+/// at `0x65ea98`. That is `ln 2 / ln 9`, chosen so a full nine-tile hatchery
+/// halves the base interval.
+pub const HATCHERY_GENERATION_EXPONENT: f64 = 0.315_477_776;
+
+/// Ticks between the chickens a hatchery of `tiles` tiles lays.
+///
+/// The engine's hatchery initialiser `FUN_004d2fc0` stores
+/// `base * DAT_006dd618` in the room's `GenerationSpeed` (`+0x4d`), and a resize
+/// recomputes it through `FUN_004d33d0` as
+/// `(int)(base / pow(tiles, 0.315477776)) * DAT_006dd618`, truncating toward
+/// zero. `FUN_004d3000` then lays a chicken whenever
+/// `GameTickLastGenerated + GenerationSpeed <= now`, so the returned value is
+/// that interval in engine ticks.
+///
+/// `base` is game setting 18 (`DAT_006dd614`, the sixteenth dword of the
+/// settings block at `0x6dd5d8`). Its numeric value is not carried by any file
+/// in this retail data directory — the block is zeroed at startup and only the
+/// per-id dispatcher `0x510af0` writes it — so callers pass the level's
+/// setting rather than a made-up default. See `docs/reversing-dkii-exe.md`,
+/// "Recovered: how a hatchery makes chickens".
+pub fn hatchery_generation_ticks(tiles: u32, base: u32) -> u64 {
+    if tiles == 0 || base == 0 {
+        return 0;
+    }
+    let scaled = f64::from(base) / f64::from(tiles).powf(HATCHERY_GENERATION_EXPONENT);
+    (scaled as u64).saturating_mul(ROOM_CADENCE_TICKS)
+}
+
 /// Damage a magic door's fireball deals. FreeDKII's own combat scale, like
 /// the trap damages.
 pub const MAGIC_DOOR_DAMAGE: i32 = 30;
@@ -14221,6 +14260,22 @@ mod tests {
         world.repair_doors();
         assert_eq!(world.doors[0].hp, max);
         assert_eq!(DoorKind::Barricade.repair(), 1, "the row's word at 0x21C");
+    }
+
+    #[test]
+    fn a_hatcherys_generation_time_shrinks_with_its_tiles() {
+        // `0x4d33d0`: `(int)(base / pow(tiles, 0.315477776)) * 4`. Nine tiles
+        // is the full hatchery the exponent was chosen for, so it halves the
+        // base interval, and the cast truncates toward zero. The shipped
+        // constant is rounded to nine digits, which leaves `9^0.315477776` at
+        // 2.0000567 rather than 2, so a base of 60 truncates to 29 steps: 116
+        // ticks, not 120. The engine does the same.
+        assert_eq!(hatchery_generation_ticks(9, 60), 29 * ROOM_CADENCE_TICKS);
+        assert_eq!(hatchery_generation_ticks(9, 61), 30 * ROOM_CADENCE_TICKS);
+        assert_eq!(hatchery_generation_ticks(1, 60), 60 * ROOM_CADENCE_TICKS);
+        assert!(hatchery_generation_ticks(4, 60) > hatchery_generation_ticks(9, 60));
+        assert_eq!(hatchery_generation_ticks(0, 60), 0, "a missing room lays nothing");
+        assert_eq!(hatchery_generation_ticks(9, 0), 0, "an unset setting lays nothing");
     }
 
     #[test]

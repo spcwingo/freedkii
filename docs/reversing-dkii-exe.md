@@ -3766,8 +3766,9 @@ them is a yield or a rate, which is why the earlier sweep found no room economy
 rule. The genuine economy state is the two `GoldTally` words (Treasury `+0x49`,
 Dungeon Heart `+0x49`), `SuckGold`, the Hatchery's `GenerationSpeed` and
 `ChickensGenerated`, the Graveyard's `DecomposeValue`, and the Casino's
-`ModeSwitch` plus its pay-out placement tiles; the rules that consume them are
-still open.
+`ModeSwitch` plus its pay-out placement tiles. The hatchery's three are now
+placed (see "Recovered: how a hatchery makes chickens" below); the Casino and
+Graveyard rules are still open.
 
 The player object carries the lair and prison totals the job code reads:
 `+0x105` LairCalculated, `+0x109` LairAvailability, `+0x10d` Lair (u16), and
@@ -3794,6 +3795,71 @@ reads the room's `+0x56` byte is that dump; the same holds for the `+0x57` word,
 so no heart regeneration rate can be read out of the pair. What it does
 tell us is that the heart was meant to heal on a counter, and nothing about how
 much or how often.
+
+## Recovered: how a hatchery makes chickens
+
+The hatchery is the first room whose economic timer closed. Its state is the
+three fields the dump names: `+0x49` GameTickLastGenerated, `+0x4d`
+GenerationSpeed and `+0x51` ChickensGenerated.
+
+`FUN_004d2fc0` builds them. It writes the current game tick to `+0x49`, zeroes
+`+0x51`, sets `Functional` (`+0xa0`) to 1, and computes
+
+```
++0x4d = DAT_006dd614 * DAT_006dd618
+```
+
+`DAT_006dd618` is the level's cadence (4, record 223 `+0x1182` through
+`FUN_005123a0`), so the setting counts in cadence steps. `DAT_006dd614` is game
+setting 18: the settings block starts at `0x6dd5d8` (`DAT_006cf048`) and holds
+id N at `0x6dd5d8 + (N-3)*4`, which makes id 18 its sixteenth dword.
+
+`FUN_004d3000` is the tick the room manager calls:
+
+```
+if (room+0x4d + room+0x49 <= now) {
+    FUN_004d3480();          /* lay one chicken */
+    room+0x49 = now;
+}
+return 1;
+```
+
+`FUN_004d3480` asks the room for its creatures, picks one of the owner's
+chickens (object kind `0x23`) as the pattern, creates a new chicken with
+`FUN_004ae5f0(0x2f, owner, pos)` and increments `+0x51` when creation succeeds.
+
+`FUN_004d33d0` is what a resize costs. It loads the double at `0x65ea98`
+(`0.315477776`, that is `ln 2 / ln 9`, so a full nine-tile hatchery halves the
+base time) and computes
+
+```
+speed = (int)(DAT_006dd614 / pow(size, 0.315477776)) * DAT_006dd618
+```
+
+The cast truncates toward zero: `0x626e60` (`__ftol`) sets the x87 control word
+with `or ah, 0x0c`. `FUN_004d3040` is the same recompute reached with the value
+already on the FPU stack (`__ftol() * DAT_006dd618`).
+
+The one number still missing is the setting itself. No file in this retail data
+directory carries the tweak block: the settings are zeroed at `0x4fe54f` and
+only the per-id dispatcher `0x510af0` writes them, from records this install
+does not ship (its `DK2.vol` is a zero-byte placeholder). So the *shape* of the
+rate is recovered and its base is not. The port carries the arithmetic as
+`hatchery_generation_ticks(tiles, base)` and keeps its capacity-based food model
+until a shipped base turns up.
+
+## Recovered: what a casino room object does, and what it does not
+
+The Casino's room object carries no gold rule. `FUN_004cda80` initialises it:
+`+0x49` and `+0x4a` (the two effect counters) to 0, `+0x53` (Activation) to the
+current tick, `+0x57` to 0, and `Functional` (`+0xa0`) to 0. The tick
+`FUN_004cdab0` only counts those two bytes down, reseeding `+0x49` from the
+game's LCG modulo `DAT_006dd618 * 4` and `+0x4a` modulo `DAT_006dd618 << 5`, and
+plays the animation on the two furniture objects the room lists at
+`*(room+0x19)+0x421` and `+0x423`. `FUN_004cd640` is the creature-side job
+chooser (`FUN_004b1610(0xf)` returns the gambling job) with the distance and
+busy checks around it. The pay-out itself belongs to the casino's game objects,
+not to the room, which is why a room sweep finds counters and no income.
 
 ## Still open
 
