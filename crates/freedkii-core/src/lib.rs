@@ -4399,8 +4399,11 @@ pub struct RivalKeeper {
     pub name: String,
     /// AI personality byte from `Players.kld`.
     pub personality: u8,
-    /// Gold the file gave it. Kept for the record; rival economy is not
-    /// modelled yet (see `PORTING.md`).
+    /// Its purse: the gold `Players.kld` gave it, then what its Casino tiles
+    /// yield through [`World::run_rival_economy`], less what its builders,
+    /// doors, traps and paydays spend. The rooms it builds are instant, so it
+    /// keeps no workshop points and pays only gold for a defence (see
+    /// `PORTING.md`).
     pub gold: u32,
     /// Mana the file gave it.
     pub mana: u32,

@@ -2099,6 +2099,89 @@ fn every_shipped_map_steps_without_panicking() {
     }
 }
 
+/// The skirmish win is every rival Keeper's heart razed, and no test had ever
+/// struck one on a shipped map: the Setup maps were built, stepped and checked
+/// for rival armies, but the heart they defend was never touched.
+///
+/// `Alcatraz` stages one rival, so its heart is the map's whole objective. The
+/// test stands one of the Keeper's own soldiers on a floor tile of the rival's
+/// heart chamber and holds it there, then watches the heart's hit points fall
+/// and the realm fall with the last of them.
+#[test]
+fn a_keeper_army_razes_a_rival_heart_on_a_shipped_map() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let loaded = freedkii_level::load_named(&dir, "Alcatraz").expect("Alcatraz");
+    let mut world = loaded
+        .to_map_world(3, Difficulty::Normal)
+        .expect("Alcatraz world");
+    assert_eq!(world.rivals.len(), 1, "Alcatraz stages one rival");
+    let rival_id = world.rivals[0].id;
+    assert!(world.rivals[0].alive(), "the rival starts alive");
+
+    // One of the rival's own heart tiles. The strike looks at the eight tiles
+    // around a creature plus its own, so standing on the heart is in reach.
+    let mut stand = None;
+    for y in 0..world.grid.height() {
+        for x in 0..world.grid.width() {
+            if world.grid.get(x, y) == Some(Tile::Heart) && world.grid.owner(x, y) == rival_id {
+                stand = Some((x, y));
+                break;
+            }
+        }
+        if stand.is_some() {
+            break;
+        }
+    }
+    let stand = stand.expect("the rival's heart is painted on the map");
+
+    let id = world.creatures.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+    let mut soldier = freedkii_core::Creature::new(id, CreatureKind::BlackKnight, stand);
+    // The local Keeper's creatures carry owner 0.
+    soldier.owner = 0;
+    soldier.hp = 100_000;
+    world.creatures.push(soldier);
+
+    let before = world.rivals[0].heart_hp;
+    for _ in 0..2 * freedkii_core::TICKS_PER_SECOND {
+        // Hold the soldier on the chamber floor: this is a test of the strike
+        // and the win, not of the pathfinder's march across the map.
+        if let Some(soldier) = world.creatures.iter_mut().find(|c| c.id == id) {
+            soldier.at = stand;
+            soldier.cooldown = 0;
+        }
+        world.step();
+    }
+    assert!(
+        world.rivals[0].heart_hp < before,
+        "the soldier struck the rival's heart: {} -> {}",
+        before,
+        world.rivals[0].heart_hp
+    );
+
+    // Take the heart down to a single point and land the last blow.
+    world.rivals[0].heart_hp = 1;
+    for _ in 0..10 * freedkii_core::TICKS_PER_SECOND {
+        if world.outcome.is_some() {
+            break;
+        }
+        if let Some(soldier) = world.creatures.iter_mut().find(|c| c.id == id) {
+            soldier.at = stand;
+            soldier.cooldown = 0;
+        }
+        world.step();
+    }
+    assert_eq!(world.rivals[0].heart_hp, 0, "the rival's heart fell");
+    assert!(!world.rivals[0].alive());
+    assert_eq!(
+        world.outcome,
+        Some(freedkii_core::Outcome::Victory),
+        "razing the last rival heart wins the map"
+    );
+}
+
 /// MPD6 has no rival Keeper: its own tree wins it once the level score passes
 /// 50,000, through a three-second timer nested under that score condition.
 /// The timer only runs if the walker keeps polling a once-only condition's

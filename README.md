@@ -641,9 +641,10 @@ damage, doors blocking heroes until broken, creature needs and room jobs,
 possession, carrying and slapping, drop-stun, portal attraction, guardian and
 Portal Gem victory, starvation, prison conversion, determinism, save/load
 round-trips, difficulty scaling, army carry-over, an idle player losing, a
-scripted player winning, all twenty campaign levels being winnable, and every
-one of the install's maps stepping without a panic and loading the same way
-twice.
+scripted player winning, all twenty campaign levels being winnable, every one
+of the install's maps stepping without a panic and loading the same way twice,
+and a shipped skirmish map's rival heart being razed by the Keeper's own army
+to win it.
 
 ## AI assistance
 
