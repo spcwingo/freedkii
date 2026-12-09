@@ -2229,9 +2229,12 @@ modelled. Three generically named rows are modelled because the creature slot
 tables themselves name them and each one's damage is a shipped `Shots.kwd`
 value: the Vampire's Drain (record 10, slot level 8, 50), the Dark Angel's
 Disruption (19, level 4, 50) and Horny's Reaper Fireball (38, level 1, 50, 8
-ticks from 2539 in 12.12). Drain is applied as its 50 damage only: the impact
-handler's name implies a transfer back to the caster, but the amount is not
-recovered, so nothing is invented. Imp Haste/Teleport, the Vampire's Slow and
+ticks from 2539 in 12.12). Drain is the one recovered effect: slot 35 of the
+shot-impact table moves `Data1` percent of the caster's level-scaled health
+out of the target and into the caster, clamped to what the target still has,
+so its shipped 50 is a percentage, not damage. Disruption and Reaper Fireball
+are solid shots whose `+0xc5` byte is 7, so the collision handler applies
+their 50 damage. Imp Haste/Teleport, the Vampire's Slow and
 Raise Dead, Bile Demon Gas Cloud/Gas Missile, Dark Elf Knives (its
 `Shots.kwd` row carries zero damage, so a 0-damage `Knives` would only cost
 the Dark Elf its Arrow) and the Dark Angel's Skeleton Army are left out rather

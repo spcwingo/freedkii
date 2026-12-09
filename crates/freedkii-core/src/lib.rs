@@ -2051,8 +2051,10 @@ impl CreatureSpell {
     ///
     /// The row is chosen by name: Fireball 50, Firebomb 250, Lightning Shot
     /// 25, Guided Bolt 100, Arrow 100, Hail Storm 25, Salamander Fireball 50,
-    /// Salamander Spit 50 and the three generic rows Drain 50, Disruption 50
-    /// and Reaper Fireball 50. Freeze and Heal are effect spells, not damage.
+    /// Salamander Spit 50, Disruption 50 and Reaper Fireball 50. `Drain` also
+    /// carries 50 there, but slot 35 reads it as a percentage of the caster's
+    /// health rather than as damage (see [`CreatureSpell::drains`]). Freeze
+    /// and Heal are effect spells, not damage.
     pub fn damage(self) -> i32 {
         match self {
             CreatureSpell::Fireball
@@ -2076,6 +2078,27 @@ impl CreatureSpell {
     /// Whether the spell freezes its target for [`FREEZE_DURATION`].
     pub fn freezes(self) -> bool {
         self == CreatureSpell::Freeze
+    }
+
+    /// Whether the spell drains health from its target into its caster.
+    ///
+    /// Slot 35 of the shot-impact table (`0x4a6c30`) is `Drain`: it moves
+    /// `Data1` percent of the caster's level-scaled health out of the target
+    /// and into the caster, clamped to what the target still has. The shipped
+    /// `Drain` row carries 50 at `+0x98`, so its [`CreatureSpell::damage`] is a
+    /// percentage here, never a flat amount.
+    pub fn drains(self) -> bool {
+        self == CreatureSpell::Drain
+    }
+
+    /// How much of the caster's health a drain moves, in percent of its
+    /// level-scaled maximum. Zero for every other spell.
+    pub fn drain_percent(self) -> i32 {
+        if self.drains() {
+            self.damage()
+        } else {
+            0
+        }
     }
 }
 
@@ -9255,6 +9278,21 @@ impl World {
                             {
                                 if cast.spell.freezes() {
                                     hero.frozen = FREEZE_DURATION;
+                                } else if cast.spell.drains() {
+                                    // Slot 35 moves `Data1` percent of the
+                                    // caster's level-scaled health out of the
+                                    // target and back into the caster, clamped
+                                    // to what the target still has.
+                                    let max = creature.max_hp();
+                                    let moved = (max * cast.spell.drain_percent() / 100)
+                                        .min(hero.hp)
+                                        .max(0);
+                                    hero.hp -= moved;
+                                    creature.hp = (creature.hp + moved).min(max);
+                                    if hero.hp <= 0 {
+                                        creature.kills += 1;
+                                        creature.add_xp(COMBAT_XP);
+                                    }
                                 } else {
                                     hero.hp -= cast.spell.damage();
                                     if hero.hp <= 0 {
@@ -18616,6 +18654,12 @@ mod tests {
         assert_eq!(CreatureSpell::Drain.damage(), 50, "Shots.kwd Drain row");
         assert_eq!(CreatureSpell::Disruption.damage(), 50);
         assert_eq!(CreatureSpell::ReaperFireball.damage(), 50);
+        // Slot 35 reads Drain's Data1 as a percentage of the caster's
+        // health, not as damage.
+        assert!(CreatureSpell::Drain.drains());
+        assert_eq!(CreatureSpell::Drain.drain_percent(), 50);
+        assert_eq!(CreatureSpell::Disruption.drain_percent(), 0);
+        assert!(!CreatureSpell::ReaperFireball.drains());
         assert_eq!(
             CreatureKind::Warlock.spell_slots(),
             &[
@@ -18747,6 +18791,69 @@ mod tests {
             world.heroes[0].hp <= before - 50,
             "Reaper Fireball's Shots.kwd damage is 50"
         );
+    }
+
+    #[test]
+    fn a_vampire_drains_half_its_health_out_of_its_target() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        let vampire = world.spawn_creature(CreatureKind::Vampire, (5, 5));
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == vampire)
+            .unwrap();
+        // Drain is the Vampire's level-8 row.
+        world.creatures[index].xp = XP_PER_LEVEL * 7;
+        world.creatures[index].hp = 20;
+        assert_eq!(world.creatures[index].level(), 8);
+        // Four tiles away, so neither side reaches the other's melee before
+        // the shot lands.
+        world.heroes.push(Hero {
+            id: 503,
+            kind: HeroKind::Guard,
+            at: (5, 9),
+            hp: 400,
+            max_hp: 400,
+            boss: false,
+            damage: 0,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        });
+        world.step();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == vampire)
+            .unwrap();
+        assert_eq!(
+            caster.casting.map(|cast| cast.spell),
+            Some(CreatureSpell::Drain),
+            "a level-8 Vampire's last passing row is Drain"
+        );
+        assert_eq!(caster.spell_cooldown, 9, "2990 in 12.12 is 9 ticks");
+        let max_hp = caster.max_hp();
+        let moved = (max_hp * 50 / 100).min(400);
+        let hp_before = caster.hp;
+        for _ in 0..9 {
+            world.step();
+        }
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == vampire)
+            .unwrap();
+        assert_eq!(
+            world.heroes[0].hp,
+            400 - moved,
+            "Drain moves 50% of the caster's level-scaled health"
+        );
+        assert_eq!(caster.hp, hp_before + moved, "and it lands on the caster");
     }
 
     #[test]
