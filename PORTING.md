@@ -944,7 +944,10 @@ blast also checks sides: a trap's area picks out only things whose `owner` is
 not the trap's own, so a Keeper's freeze or fear trap never catches the
 Keeper's creatures standing beside the hero that set it off, and a good-side
 trap never hurts heroes (the alarm's damage is skipped when the good player
-owns it). The freeze/fear radius and duration remain FreeDKII's own scale.
+owns it). The freeze/fear radius and duration remain FreeDKII's own scale. A
+trap's trigger and its area sensing only count the living: a creature or hero
+at zero health that cleanup has not yet removed neither sets a trap off nor
+spends its charge.
 
 A guard post is the manual's alarm without the damage: it watches a sphere
 of five tiles (FreeDKII's own scale, the guard room's reach, since the

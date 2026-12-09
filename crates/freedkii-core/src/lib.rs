@@ -9084,8 +9084,9 @@ impl World {
             .filter(|trap| trap.kind == TrapKind::GuardPost && trap.owner == keeper)
             .filter(|trap| {
                 self.heroes.iter().any(|hero| {
-                    (hero.at.0 - trap.at.0).abs() + (hero.at.1 - trap.at.1).abs()
-                        <= GUARD_POST_RADIUS
+                    hero.hp > 0
+                        && (hero.at.0 - trap.at.0).abs() + (hero.at.1 - trap.at.1).abs()
+                            <= GUARD_POST_RADIUS
                 })
             })
             .map(|trap| trap.at)
@@ -11122,13 +11123,16 @@ impl World {
                 }
                 let spotted = if owner == keeper {
                     heroes.iter().any(|hero| {
-                        (hero.at.0 - at.0).abs() + (hero.at.1 - at.1).abs() <= GUARD_POST_RADIUS
+                        hero.hp > 0
+                            && (hero.at.0 - at.0).abs() + (hero.at.1 - at.1).abs()
+                                <= GUARD_POST_RADIUS
                     })
                 } else {
                     // A post watches the other side, never its owner's own
                     // creatures, so a rival's post does not alarm itself.
                     creatures.iter().any(|creature| {
-                        creature_side(creature, keeper) != owner
+                        creature.hp > 0
+                            && creature_side(creature, keeper) != owner
                             && (creature.at.0 - at.0).abs() + (creature.at.1 - at.1).abs()
                                 <= GUARD_POST_RADIUS
                     })
@@ -13582,14 +13586,13 @@ fn intruder_at(
     creatures: &[Creature],
 ) -> Option<(i32, i32)> {
     if owner != GOOD_PLAYER {
-        if let Some(hero) = heroes.iter().find(|hero| hero.at == at) {
+        if let Some(hero) = heroes.iter().find(|hero| hero.at == at && hero.hp > 0) {
             return Some(hero.at);
         }
     }
-    if let Some(creature) = creatures
-        .iter()
-        .find(|creature| creature.at == at && creature_side(creature, keeper) != owner)
-    {
+    if let Some(creature) = creatures.iter().find(|creature| {
+        creature.at == at && creature.hp > 0 && creature_side(creature, keeper) != owner
+    }) {
         return Some(creature.at);
     }
     None
@@ -13639,7 +13642,7 @@ fn fire_sentry(
     let hero_target = if owner != GOOD_PLAYER {
         heroes
             .iter()
-            .filter(|hero| distance(hero.at) <= SENTRY_RANGE)
+            .filter(|hero| hero.hp > 0 && distance(hero.at) <= SENTRY_RANGE)
             .min_by_key(|hero| distance(hero.at))
             .map(|hero| hero.at)
     } else {
@@ -13648,7 +13651,9 @@ fn fire_sentry(
     let creature_target = creatures
         .iter()
         .filter(|creature| {
-            creature_side(creature, keeper) != owner && distance(creature.at) <= SENTRY_RANGE
+            creature.hp > 0
+                && creature_side(creature, keeper) != owner
+                && distance(creature.at) <= SENTRY_RANGE
         })
         .min_by_key(|creature| distance(creature.at))
         .map(|creature| creature.at);
@@ -13688,9 +13693,9 @@ fn fire_trap_effect(
     // A trap only ever hurts the other side. The gate and the damage loops
     // share these two predicates so a trap never catches its owner's own
     // creatures (or a hero trap its own heroes) when it fires.
-    let foe_hero = |hero: &Hero| owner != GOOD_PLAYER && within(hero.at);
+    let foe_hero = |hero: &Hero| owner != GOOD_PLAYER && hero.hp > 0 && within(hero.at);
     let foe_creature = |creature: &Creature| {
-        creature_side(creature, keeper) != owner && within(creature.at)
+        creature.hp > 0 && creature_side(creature, keeper) != owner && within(creature.at)
     };
     let hits_heroes = heroes.iter().any(foe_hero);
     let hits_creatures = creatures.iter().any(foe_creature);
@@ -15646,6 +15651,38 @@ mod tests {
 
         let loaded = World::load_text(&world.save_text()).unwrap();
         assert_eq!(loaded.traps[0].kind, TrapKind::GuardPost);
+    }
+
+    #[test]
+    fn trap_sensing_skips_the_dead() {
+        // A shattering freeze leaves the body in the list until cleanup, and a
+        // spell can drop a target to zero earlier in the same tick. A trap's
+        // trigger and its area sensing must not count either corpse.
+        let mut world = open_world();
+        world.heroes.clear();
+        world.creatures.clear();
+        let keeper = world.keeper_id();
+        world.spawn_creature(CreatureKind::Troll, (5, 11));
+        world.creatures[0].owner = if keeper == 1 { 2 } else { 1 };
+        world.creatures[0].hp = 0;
+        assert_eq!(
+            intruder_at((5, 11), keeper, keeper, &world.heroes, &world.creatures),
+            None
+        );
+        let mut afraid = Vec::new();
+        let mut logs = Vec::new();
+        let fired = fire_trap_effect(
+            TrapKind::Spike,
+            (5, 11),
+            keeper,
+            keeper,
+            &mut world.heroes,
+            &mut world.creatures,
+            &mut afraid,
+            &mut logs,
+        );
+        assert!(!fired, "a corpse does not spend a charge");
+        assert!(logs.is_empty());
     }
 
     #[test]
