@@ -39,7 +39,19 @@ $GH -postScript XrefStrings.java LairId
 
 # raw bytes at a virtual address
 $GH -postScript Bytes.java 0x6dd618 8
+
+# every instruction that names a structure displacement
+$GH -postScript Fields.java 0x22c
 ```
+
+`Fields.java` prints one line per hit as
+`offset address function operand-kind text`, where the operand kind is `op0`,
+`op1`, … for the positional operand of the instruction. It skips displacements
+based on `esp`/`ebp`, which are stack frames rather than structure fields, and it
+accepts several offsets in one call. This is the tool to reach for when a field
+has to be attributed: a flat offset sweep cannot tell an instance from its
+definition, so pair the hits with the pointer field the code loads first (see
+`docs/reversing-dkii-exe.md` on the room definition object).
 
 Ghidra prints script output on stdout as `INFO  <Script>.java> …`; filter on
 that prefix.

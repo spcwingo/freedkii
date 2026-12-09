@@ -837,8 +837,8 @@ Trap costs are the manual's table: 600 gas, 1500 boulder, 1000 sentry, 500
 alarm, 6000 fireburst, 3000 lightning, 750 spike, 1500 freeze, 750 fear,
 300 trigger and 300 guard post. The
 shipped table agrees row for row: the `u16` at `Traps.kwd +0x1F2` holds
-exactly those numbers, and `Doors.kwd`'s 16.16 fixed-point price at `0x22C`
-holds 500, 1500, 1000, 6000, 3000, 400 and 1500 for the eight door rows.
+exactly those numbers, and `Doors.kwd`'s `u16` price at `0x22E` holds 500,
+1500, 1000, 6000, 3000, 400 and 1500 for the eight door rows.
 `freedkii-kwd`'s `building_costs` test pins every room, trap and door row
 against the files, and `spell_costs` pins the eleven keeper spells to
 `KeeperSpells.kwd +0x11C`, so the shop's prices are the shipped ones and
@@ -870,17 +870,32 @@ guard post another player owns still raises the alarm in the log but has no
 creatures of its own for the sighting to reach. The good side's posts are
 ordinary guard posts in the good player's hands.
 
-Door costs are shipped data: a `Doors.kwd` record holds a 16.16 fixed-point
-cost at `0x22C` — 500 wooden, 1000 braced, 1500 steel, 6000 magic, 3000
-secret, 400 barricade, 1500 for each hero row — and the six workshop prices
-match the official guide. Health is not in the table; the guide's door table
-gives 200 wooden, 600 braced, 800 steel, 1200 magic and 300 secret and
-barricade, and the heroes' barricade and portcullis use 300 and 800. The
-record's `0x234` field is manufacturing points in tenths (3000, 9000, 6000,
-12000, 9000 and 1500, so 300, 900, 600, 1200, 900 and 150), not health. The
+Door costs are shipped data: a `Doors.kwd` record holds a plain `u16` price at
+`0x22E` — 500 wooden, 1000 braced, 1500 steel, 6000 magic, 3000 secret, 400
+barricade, 1500 for each hero row — and the six workshop prices match the
+official guide. The neighbouring word at `0x22C` is health, in tenths of the
+port's hit points: 2000, 6000, 8000, 12000 and 3000 for the six buildable
+rows and 3000 and 8000 for the heroes' barricade and portcullis, so
+`DoorKind::hp` keeps the guide's 200, 600, 800, 1200, 300, 300, 300 and 800
+and the file agrees row for row. Reading `0x22C` as a 16.16 price, as this
+port first did, only appeared to work because the low half of that number is
+the health word. The record's `0x234` field is manufacturing points in tenths
+(3000, 9000, 6000, 12000, 9000 and 1500, so 300, 900, 600, 1200, 900 and
+150), a separate word again. The
 port spends those points when `place_door` hangs a door, except for a door that
 arrived as a hauled crate; `DoorKind::manufacturing_points` holds the halved
 values and the hud's door line shows the bank against the price.
+
+A damaged door repairs itself: the word at `0x21C` (2, 5, 3, 20, 10, 1, 16
+and 17 for the eight rows) is what the engine's thing update adds to a thing's
+health each time it runs, clamped to the `0x22C` maximum. That update is
+`0x49c4a0`, and `docs/reversing-dkii-exe.md` maps the definition slot it reads.
+The port applies one word every ten ticks, since the file counts health in
+tenths of a hit point: `DOOR_REPAIR_PERIOD_TICKS` and `DoorKind::repair` hold
+the two constants and `freedkii-kwd`'s `door_costs_match_the_core` test pins
+both against the shipped rows. Trap and door damage is still FreeDKII's own
+combat scale, so what a door repairs from is the port's numbers; the rate and
+the maximum are the file's.
 
 The owner decides the side. A door opens for the player that owns it and for
 no one else, so the good player's heroes walk through their own portcullis

@@ -35,6 +35,16 @@ pub const ATTACK_COOLDOWN: u32 = 18;
 pub const CREATURE_ATTACK_COOLDOWN: u32 = 14;
 /// Ticks between a magic door's retaliatory fireballs: the guide's 8 seconds.
 pub const MAGIC_DOOR_RECHARGE: u32 = 8 * TICKS_PER_SECOND;
+/// Ticks between automatic door repairs.
+///
+/// The engine repairs a thing on every update, adding the `u16` at `Doors.kwd
+/// +0x21C` to a damaged door's health while it is below the `u16` at `+0x22C`.
+/// That health word is ten times the port's hit points (2000 against a wooden
+/// door's 200), so the port applies a tenth of the repair word per tick: the
+/// whole word once every ten ticks. See
+/// `docs/reversing-dkii-exe.md`, "Recovered: what a thing's definition slot
+/// holds".
+pub const DOOR_REPAIR_PERIOD_TICKS: u64 = 10;
 /// Damage a magic door's fireball deals. FreeDKII's own combat scale, like
 /// the trap damages.
 pub const MAGIC_DOOR_DAMAGE: i32 = 30;
@@ -3396,9 +3406,13 @@ impl DoorKind {
         Self::ALL.contains(&self)
     }
 
-    /// Gold cost, as the shipped `Doors.kwd` record holds it at offset
-    /// `0x22C`: a 16.16 fixed-point number. The six buildable rows read 500,
-    /// 1500, 1000, 6000, 3000 and 400; the heroes' rows read 1500.
+    /// Gold cost, as the shipped `Doors.kwd` record holds it in the `u16` at
+    /// offset `0x22E`. The six buildable rows read 500, 1500, 1000, 6000, 3000
+    /// and 400; the heroes' rows read 1500.
+    ///
+    /// The neighbouring word at `0x22C` is health, not the fractional half of
+    /// a 16.16 price, so the cost sits at `0x22E`. Reading `0x22C` as a 16.16
+    /// number only looked right because its fraction lands on the health word.
     pub fn cost(self) -> u32 {
         match self {
             DoorKind::Wooden => 500,
@@ -3411,9 +3425,11 @@ impl DoorKind {
         }
     }
 
-    /// Hit points, from the Prima strategy guide's door table. The shipped
-    /// records hold manufacturing points at `0x234` (300, 900, 600, 1200,
-    /// 900, 150 for the six buildable rows), not health.
+    /// Hit points, from the Prima strategy guide's door table, which the
+    /// shipped records agree with: the `u16` at `Doors.kwd +0x22C` holds ten
+    /// times these values (2000, 8000, 6000, 12000, 3000, 3000, 3000 and 8000
+    /// for the eight rows), the unit the engine's health counter uses.
+    /// Manufacturing points are a separate word at `0x234`.
     pub fn hp(self) -> i32 {
         match self {
             DoorKind::Wooden => 200,
@@ -3423,6 +3439,28 @@ impl DoorKind {
             DoorKind::Secret => 300,
             DoorKind::Barricade | DoorKind::HeroBarricade => 300,
             DoorKind::HeroPortcullis => 800,
+        }
+    }
+
+    /// Hit points a damaged door regains every
+    /// [`DOOR_REPAIR_PERIOD_TICKS`] ticks.
+    ///
+    /// This is the `u16` at `Doors.kwd +0x21C`: 2 wooden, 5 steel, 3 braced, 20
+    /// magic, 10 secret, 1 barricade, 16 hero barricade and 17 hero
+    /// portcullis. The engine adds that word to a thing's health on every
+    /// update once it is below its maximum, which is why a damaged door heals
+    /// itself back to full; with health in tenths the port applies one tenth
+    /// per tick.
+    pub fn repair(self) -> i32 {
+        match self {
+            DoorKind::Wooden => 2,
+            DoorKind::Steel => 5,
+            DoorKind::Braced => 3,
+            DoorKind::Magic => 20,
+            DoorKind::Secret => 10,
+            DoorKind::Barricade => 1,
+            DoorKind::HeroBarricade => 16,
+            DoorKind::HeroPortcullis => 17,
         }
     }
 
@@ -7247,6 +7285,20 @@ impl World {
             .map(|(index, _)| index)
     }
 
+    /// Repair every damaged door at its shipped rate.
+    ///
+    /// The engine's thing update heals a thing whose health sits below its
+    /// definition's maximum by `Doors.kwd +0x21C`; the port runs that repair
+    /// every [`DOOR_REPAIR_PERIOD_TICKS`] ticks to keep the tenths exact.
+    fn repair_doors(&mut self) {
+        for door in &mut self.doors {
+            let max = door.kind.hp();
+            if door.hp < max {
+                door.hp = (door.hp + door.kind.repair()).min(max);
+            }
+        }
+    }
+
     /// Advance one tick. A finished game does not advance.
     pub fn step(&mut self) {
         if self.outcome.is_some() {
@@ -7256,6 +7308,9 @@ impl World {
         self.script_state.health_flower = self.script_state.health_flower.saturating_sub(1);
         for door in &mut self.doors {
             door.retaliate = door.retaliate.saturating_sub(1);
+        }
+        if self.tick % DOOR_REPAIR_PERIOD_TICKS == 0 {
+            self.repair_doors();
         }
         for trap in &mut self.traps {
             trap.cooldown = trap.cooldown.saturating_sub(1);
@@ -14131,6 +14186,41 @@ mod tests {
         );
         assert_eq!(world.gold, before + DoorKind::Wooden.cost() / 2);
         assert!(world.doors.is_empty());
+    }
+
+    #[test]
+    fn a_damaged_door_repairs_at_its_shipped_rate() {
+        let mut world = open_world();
+        let max = DoorKind::Magic.hp();
+        world.doors.push(Door {
+            at: (1, 1),
+            kind: DoorKind::Magic,
+            hp: max - 100,
+            owner: world.keeper_id(),
+            retaliate: 0,
+        });
+
+        // The engine heals a thing on every update, so the port repairs on the
+        // tenth tick: health in `Doors.kwd` counts in tenths of a hit point.
+        world.tick = DOOR_REPAIR_PERIOD_TICKS - 1;
+        world.step();
+        assert_eq!(
+            world.doors[0].hp,
+            max - 100 + DoorKind::Magic.repair(),
+            "a magic door regains its shipped twenty points on the tenth tick"
+        );
+        world.step();
+        assert_eq!(
+            world.doors[0].hp,
+            max - 100 + DoorKind::Magic.repair(),
+            "the repair is not due again on the eleventh tick"
+        );
+
+        // A repair never carries a door past its full health.
+        world.doors[0].hp = max - 1;
+        world.repair_doors();
+        assert_eq!(world.doors[0].hp, max);
+        assert_eq!(DoorKind::Barricade.repair(), 1, "the row's word at 0x21C");
     }
 
     #[test]

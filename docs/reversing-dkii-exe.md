@@ -3578,37 +3578,121 @@ A creature definition object keeps its health the same way: record `+0x0f0c`
 lands at definition `+0x12fc` in the copier that contains `0x55f213`, and
 `+0x0f0e` at `+0x12fe`.
 
-These offsets are the handles for the room effects that are still open: a
-handler that reads a definition field per room type is exactly how a healing
-rate, a casino yield or a workshop rate would be expressed, and no such reader
-is claimed yet.
+These offsets are the handles for the room effects that are still open, but
+sweeping them is not a plain offset grep. Two things get in the way.
 
-## Partially recovered: creature health regeneration
+First, a room *instance* carries the same numbers as its definition, so an
+absolute-offset search cannot tell a definition reader from instance state. The
+room-instance constructor `0x47f730` is the clearest case: it stores the type
+object at `+0x36f` and then reads that object's `+0x686` flags and its `+0x690`
+and `+0x692` words, the last one scaled by the level table at
+`DAT_006cf048 + 0xe1 + 2*level`. Second, code reaches a definition through a
+pointer field (`+0x36f` on the room instance, `+0x19` on the room-info struct),
+so a two-step read, not a flat displacement, is what marks a real reader.
 
-`0x49c4a0` ticks one thing. The block that regenerates health reads
+`scripts/ghidra/Fields.java` does the second half of that work: it indexes every
+instruction that names a displacement, with its function, operand position and
+text, so one offset can be triaged in a single pass. Run over the offsets above
+it leaves one clear consumer, `0x4de3e0`, and that one is presentation: the room
+info panel formats its description strings from the type record at
+`*(room + 0x19)`, switching on the room kind byte at `+0x18` and reading `+0x44e`,
+`+0x43c` and `+0x448` for the numbers it displays. No room effect is claimed as
+recovered; a lair healing rate, a casino yield and a workshop rate are still
+open, and are presumably reached from the room tick rather than through these
+display fields.
+
+## Recovered: what a thing's definition slot holds
+
+`*(thing + 0xf6)` is a pointer into a table of small per-kind definition slots.
+The table lives in the world object at `+0x15d4` (count `+0x15dc`) and each slot
+is `0xB5` (181) bytes; the player-level loader `0x512fa0` copies those slots by
+the same stride when it duplicates a level's definitions. A thing looks its own
+slot up through virtual slot `+0x138` of the object of `DAT_006cfee0`, keyed by
+the thing's kind byte at `+0xf5`:
 
 ```c
-timer = *(u32 *)(thing + 0x119);              /* NextHealthGainTick */
-if (vtable_call_0x28(thing) == 0 && timer < now()) {
-    amount = *(i16 *)(*(int *)(thing + 0xf6) + 0x93);
+/* 0x49bf10, the thing constructor */
+thing->def = (*(code **)(*DAT_006cfee0 + 0x138))(thing->kind);  /* thing->kind at +0xf5 */
+thing->health = *(u16 *)(thing->def + 0x91);                  /* full health */
+```
+
+The sibling constructor `0x49e770` uses virtual slot `+0x160` for its own kind
+family and takes the same full-health word from `+0xa2` instead. `0x49deb0`
+zeroes a slot; `0x49df70` is the only routine that fills one, and it does so
+from a converted record whose per-field "changed" flags sit at `+0x04`,
+`+0x08`, `+0x0C`, `+0x10`, `+0x18`, `+0x1C`, `+0x24`, `+0x28`, `+0x2C`,
+`+0x30`, `+0x34`, `+0x38`, `+0x3C`, `+0x40`, `+0x5C`, `+0x60` and `+0x64`:
+
+| converted record | slot | meaning |
+| --- | --- | --- |
+| `+0x2A0` | `+0x91` | full health (u16), flag `+0x30` |
+| `+0x290` | `+0x93` | repair per update (u16), flag `+0x34` |
+| `+0x2A2` | `+0x8F` | one more word, flag `+0x28` |
+| `+0x2A8` | `+0x95` | word, flag `+0x2C` |
+| `+0x2AA` / `+0x2AC` | `+0x99` / `+0x9B` | words, flags `+0x38` / `+0x3C` |
+| `+0x2A6` | `+0xAE` | word, flag `+0x64` |
+| `+0x28C` | `+0x97` | dword truncated to a short, flag `+0x24` |
+| `+0x2B8` | `+0xAD` | byte, flag `+0x04` |
+| `+0x2BA` / `+0x2BB` | `+0xB1` / `+0xB2` | bytes, flags `+0x5C` / `+0x60` |
+| name at `+0x2BC` | `+0xA9` | sound handle, flag `+0x08` |
+
+Which shipped table feeds that record is settled for the door family. The chunk
+reader `0x562CA0` walks a KWD file and reads each row into the staging buffer at
+`0x736D20`; the door callback reads `0x268` (616) bytes, and `0x560D80` converts
+that row into the record:
+
+| `Doors.kwd` row | converted record | slot |
+| --- | --- | --- |
+| `+0x22C` | `+0x2A0` | full health |
+| `+0x21C` | `+0x290` | repair per update |
+| `+0x22E` | `+0x2A2` | gold price |
+| `+0x234` | `+0x2A8` | manufacturing points |
+| `+0x218` | `+0x28C` | a height-like word (4710 or 1228) |
+
+`Doors.kwd` is exactly 56 + 8 x 616 bytes, and the fields line up: the health
+words are 2000, 8000, 6000, 12000, 3000, 3000, 3000 and 8000 (ten times the
+port's hit points, which follow the Prima table row for row), the prices are
+500, 1500, 1000, 6000, 3000, 400, 1500 and 1500, and the repair words are 2, 5,
+3, 20, 10, 1, 16 and 17. The price is a plain `u16` at `+0x22E`, **not** a
+16.16 number at `+0x22C`: reading `+0x22C` as 16.16 only looked right because
+its fraction lands on the health word (0x1F407D0 is 500.03).
+
+`0x49c4a0` ticks one thing and applies that repair on every update:
+
+```c
+if (vtable_call_0x28(thing) == 0 && *(u32 *)(thing + 0x119) < now()) {  /* NextHealthGainTick */
+    amount = *(i16 *)(thing->def + 0x93);
     if (amount != 0) {
-        limit = *(u16 *)(*(int *)(thing + 0xf6) + 0x91) - *(int *)(thing + 0x40);
+        limit = *(u16 *)(thing->def + 0x91) - *(int *)(thing + 0x40);
         if (amount > limit) amount = limit;
         if (amount != 0) heal(amount);
-        *(u32 *)(thing + 0x119) += 0x6dd618;  /* ms per gain */
+        *(u32 *)(thing + 0x119) += DAT_006dd618;
     }
 }
 ```
 
-The game's own dump names the timer: the routine at `0x49dd80` prints
-`NextHealthGainTick %d` from `+0x119` and `Health %d` from `+0x35`, and the dump
-at `0x4dc230` prints `RegenerateHealthCounter %d` from `+0x56` and
-`LastGameTickHealth %d` from `+0x57`. What `*(thing + 0xf6)` points at is not
-settled — its `+0x91`/`+0x93` pair does not match any creature-table field and
-the pointer is written outside the recovered copiers — so the amount and the
-limit are **not** yet claimed as shipped values, and the port's lair healing
-stays its own until that link is closed. `0x6dd618` is written once, by
-`0x5123a0`, and read by most of the simulation.
+So a damaged door heals itself by its row's repair word every update, never
+past the row's health word; the timer only stops a thing being healed twice in
+the same instant, and it starts at zero (set by the constructor), so the first
+update after damage heals. `DAT_006dd618` is the clock step: `0x5123a0` writes
+it once from a `u16` in the settings object at `+0x12b6`, and the simulation
+uses it to advance every timer and as a divisor elsewhere. The port therefore
+moves one word of repair per ten ticks (health in tenths, port hit points in
+whole numbers), documented at `DOOR_REPAIR_PERIOD_TICKS`.
+
+The game's own dump names the timer: `0x49dd80` prints `NextHealthGainTick %d`
+from `+0x119` and `Health %d` from `+0x35`.
+
+### Still open: creatures do not take this path yet
+
+Creature rows are 5449 bytes and go through `0x55F170` into a much larger
+definition object, not through the 732-byte converted record above, so the
+creature full-health word and any creature repair rate are still unplaced. The
+separate module at `0x4dc230` prints `RegenerateHealthCounter %d` from `+0x56`
+and `LastGameTickHealth %d` from `+0x57` and has not been decompiled to its
+update; the port's lair healing stays its own until one of those links closes.
+`*(thing + 0xf6)` itself, though, is no longer open: it is the definition slot,
+and the door rows prove what its `+0x91`/`+0x93` pair means.
 
 ## Still open
 

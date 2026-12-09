@@ -3,8 +3,9 @@
 //!
 //! `Traps.kwd` holds a whole `u16` at `0x1F2`: 600 gas, 1500 boulder, 1000
 //! sentry, 500 alarm, 6000 fireburst, 3000 lightning, 750 spike, 1500 freeze,
-//! 750 fear, 300 trigger and 300 guard post. `Doors.kwd` holds a 16.16
-//! fixed-point price at `0x22C`.
+//! 750 fear, 300 trigger and 300 guard post. `Doors.kwd` holds
+//! a health word at `0x22C` (ten times the port's hit points), a gold price at
+//! `0x22E` and a repair word at `0x21C`.
 
 use std::fs;
 use std::path::PathBuf;
@@ -153,13 +154,16 @@ fn door_costs_match_the_core() {
             "{name} lookup, buildable rows only"
         );
         let record = table.record(index).unwrap();
-        let fixed =
-            u32::from_le_bytes([record[0x22C], record[0x22D], record[0x22E], record[0x22F]]);
-        assert_eq!(
-            fixed >> 16,
-            kind.cost(),
-            "{name} gold cost is the shipped 16.16 price at 0x22C"
-        );
+        // The `u16` at `0x22C` is health, ten times the port's hit points (the
+        // engine's `0x560E92` copies it into a definition slot's `+0x91`, the
+        // maximum health the thing constructor reads). The price is the next
+        // word, at `0x22E`; the repair rate is at `0x21C`.
+        let shipped_hp = u16::from_le_bytes([record[0x22C], record[0x22D]]);
+        let price = u16::from_le_bytes([record[0x22E], record[0x22F]]);
+        let repair = u16::from_le_bytes([record[0x21C], record[0x21D]]);
+        assert_eq!(price as u32, kind.cost(), "{name} gold cost at 0x22E");
+        assert_eq!(shipped_hp as i32, kind.hp() * 10, "{name} health at 0x22C");
+        assert_eq!(repair as i32, kind.repair(), "{name} repair at 0x21C");
     }
 
     assert_eq!(table.count(), 8, "the table ships 8 door records");
