@@ -4395,6 +4395,16 @@ pub struct World {
     /// The level's walk interval (`x setting slot 19`): record 21, shipped
     /// as 4 and overridden nowhere. Same adoption as the base.
     pub portal_walk_interval: u32,
+    /// Chickens wandering the dungeon's hatcheries, laid by
+    /// [`World::run_hatcheries`] and eaten whole by hungry creatures.
+    pub chickens: Vec<Chicken>,
+    /// The level's hatchery base (`x setting slot 18`): record 20, 25
+    /// shipped, overridden nowhere. Same adoption as the portal base.
+    pub hatchery_base: u32,
+    /// The level clock each Keeper's hatchery last laid on: the port's
+    /// per-owner `+0x49` stamp. The original stamps each room separately;
+    /// one clock per owner is the port's simplification.
+    hatchery_last: std::collections::BTreeMap<u8, u64>,
     /// Heroes slain (captured heroes do not count).
     pub heroes_slain: u32,
     /// Campaign score.
@@ -4623,6 +4633,25 @@ pub struct PortalGem {
     pub at: (i32, i32),
     /// The `Players.kld` id the action named; 1 is the Good Player.
     pub owner: u8,
+}
+
+/// A laid chicken wandering its owner's hatchery.
+///
+/// Thing type `0x2f`, created by `FUN_004ae5f0(0x2f, owner, pos)` from the
+/// laying routine `FUN_004d3480`: the room's `+0x51` counts each success,
+/// and the routine picks a random one of the owner's `#`-marked (object
+/// kind `0x23`) room things as the pattern. The bird itself never fights,
+/// works or carries anything, and the hand cannot pick it up: it is food.
+/// One bird sates a `hunger_step`th of the 0..100 bar and heals by
+/// `health_per_chicken`, the manual's per-chicken columns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Chicken {
+    /// Stable id, drawn from the world's shared counter.
+    pub id: u32,
+    /// The `Players.kld` id of the Keeper whose hatchery laid it.
+    pub owner: u8,
+    /// Tile.
+    pub at: (i32, i32),
 }
 
 /// A trap or door the level author left in a crate.
@@ -4968,6 +4997,9 @@ impl World {
             last_portal_walk: 0,
             portal_walk_base: PORTAL_WALK_BASE,
             portal_walk_interval: PORTAL_WALK_INTERVAL,
+            chickens: Vec::new(),
+            hatchery_base: HATCHERY_BASE,
+            hatchery_last: std::collections::BTreeMap::new(),
             heroes_slain: 0,
             score: 0,
             events: Vec::new(),
@@ -7657,6 +7689,7 @@ impl World {
         self.run_rival_spells();
         self.run_portal();
         self.spawn_wave();
+        self.run_hatcheries();
         self.run_workers();
         self.run_creatures();
         self.run_rivals();
@@ -7749,6 +7782,15 @@ impl World {
         }
         if interval > 0 {
             self.portal_walk_interval = interval as u32;
+        }
+    }
+
+    /// Adopt the level's hatchery base: `HATCHERY_BASE` (variable 20),
+    /// shipped as 25 and overridden by no shipped level. A non-positive
+    /// base is ignored, keeping the shipped default.
+    pub fn configure_hatchery_base(&mut self, base: i32) {
+        if base > 0 {
+            self.hatchery_base = base as u32;
         }
     }
 
@@ -8331,6 +8373,112 @@ impl World {
     }
 
     /// Imps dig ordered tiles, then claim dirt into floor.
+    /// Remove one of `side`'s chickens from `at`, reporting whether a bird
+    /// was there to eat. Meals only pay out over a real bird: with none
+    /// laid the eater holds its place and stays hungry. An unclaimed tile
+    /// (`owner` 0) is the human Keeper's, the way the library seats read
+    /// it, so its birds feed `keeper`'s creatures.
+    fn take_chicken(&mut self, keeper: u8, side: u8, at: (i32, i32)) -> bool {
+        if let Some(index) = self.chickens.iter().position(|bird| {
+            (bird.owner == side || bird.owner == 0 && side == keeper) && bird.at == at
+        }) {
+            self.chickens.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// The nearest tile holding one of `side`'s chickens on that Keeper's
+    /// own hatchery: a hungry creature walks to the bird, not the building.
+    fn nearest_supper(
+        &self,
+        grid: &Grid,
+        keeper: u8,
+        side: u8,
+        from: (i32, i32),
+    ) -> Option<(i32, i32)> {
+        self.chickens
+            .iter()
+            .filter(|bird| {
+                let claimed = grid.owner(bird.at.0, bird.at.1);
+                let mine = bird.owner == side || (bird.owner == 0 && side == keeper);
+                let home = claimed == side || (claimed == 0 && side == keeper);
+                mine && home && grid.get(bird.at.0, bird.at.1) == Some(Tile::Hatchery)
+            })
+            .map(|bird| {
+                (
+                    bird.at,
+                    (bird.at.0 - from.0).abs() + (bird.at.1 - from.1).abs(),
+                )
+            })
+            .min_by_key(|(_, distance)| *distance)
+            .map(|(at, _)| at)
+    }
+
+    /// Lay chickens on the shipped hatchery schedule and wander the laid ones.
+    ///
+    /// Each Keeper's hatcheries share one clock (the port's per-owner
+    /// `+0x49`): when the level clock reaches `last +
+    /// hatchery_generation_ticks(tiles, base)` a bird is laid on one of
+    /// that owner's hatchery tiles and the clock restamps. The original
+    /// keeps a clock per room and gates laying on an unrecovered level
+    /// counter (`[FUN_004da430() + 0x1c1] < DAT_006dd953`); the port's cap
+    /// is live birds per owner stopping at twice the owner's hatchery
+    /// tiles, after the room's own "feeds 2 creatures per tile" blurb.
+    /// Laid birds step onto an adjacent tile of the same hatchery every
+    /// eight ticks, offset by id so the flock desynchronises.
+    fn run_hatcheries(&mut self) {
+        let mut rooms: Vec<(u8, usize, (i32, i32))> = Vec::new();
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                if self.grid.get(x, y) != Some(Tile::Hatchery) {
+                    continue;
+                }
+                let owner = self.grid.owner(x, y);
+                match rooms.iter_mut().find(|(side, _, _)| *side == owner) {
+                    Some(entry) => entry.1 += 1,
+                    None => rooms.push((owner, 1, (x, y))),
+                }
+            }
+        }
+        for (owner, tiles, sample) in rooms {
+            let wait = hatchery_generation_ticks(tiles as u32, self.hatchery_base);
+            let last = self.hatchery_last.get(&owner).copied().unwrap_or(0);
+            let live = self
+                .chickens
+                .iter()
+                .filter(|bird| bird.owner == owner)
+                .count();
+            if wait > 0 && self.tick >= last + wait && live < 2 * tiles {
+                let at = self.free_spot(sample);
+                let id = self.next_id;
+                self.next_id += 1;
+                self.chickens.push(Chicken { id, owner, at });
+                self.hatchery_last.insert(owner, self.tick);
+            }
+        }
+        let tick = self.tick;
+        let wandering: Vec<usize> = self
+            .chickens
+            .iter()
+            .enumerate()
+            .filter(|(_, bird)| (tick + bird.id as u64) % 8 == 0)
+            .map(|(index, _)| index)
+            .collect();
+        for index in wandering {
+            let direction = self.rng.range(0, 3);
+            let (dx, dy) = [(1, 0), (-1, 0), (0, 1), (0, -1)][direction as usize];
+            let bird = self.chickens[index];
+            let at = (bird.at.0 + dx, bird.at.1 + dy);
+            if self.grid.get(at.0, at.1) == Some(Tile::Hatchery)
+                && self.grid.owner(at.0, at.1) == bird.owner
+            {
+                self.chickens[index].at = at;
+            }
+        }
+    }
+
     fn run_workers(&mut self) {
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut grid = std::mem::take(&mut self.grid);
@@ -8819,11 +8967,15 @@ impl World {
                     creature.take_damage(1);
                 }
                 let owner = creature.owner;
-                // Finish a meal or a nap at the rival's own room.
+                // Finish a meal or a nap at the rival's own room. A meal
+                // needs a bird on the tile: one chicken sates a `step`th of
+                // the bar and heals by `health_per_chicken`, and with none
+                // laid the creature holds its place and stays hungry.
                 if creature.job == Job::Eat
                     && creature.hunger > 0
                     && grid.get(creature.at.0, creature.at.1) == Some(Tile::Hatchery)
-                    && grid.owner(creature.at.0, creature.at.1) == owner
+                                        && grid.owner(creature.at.0, creature.at.1) == owner
+                    && self.take_chicken(keeper, owner, creature.at)
                 {
                     let step = creature.kind.hunger_step().max(1);
                     let bite = (100 + step - 1) / step;
@@ -8849,9 +9001,10 @@ impl World {
                     continue;
                 }
                 if creature.kind.hunger_step() > 0 && creature.hunger >= HUNGER_LIMIT {
-                    if let Some(target) =
+                    let supper = self.nearest_supper(&grid, keeper, owner, creature.at);
+                    if let Some(target) = supper.or_else(|| {
                         grid.find_nearest_usable(creature.at, Tile::Hatchery, owner, keeper)
-                    {
+                    }) {
                         creature.job = Job::Eat;
                         step_creature(creature, &mut grid, &mut doors, owner, target);
                     } else {
@@ -9357,13 +9510,17 @@ impl World {
                 continue;
             }
 
-            // Finish a meal or a nap before choosing a new job.
+            // Finish a meal or a nap before choosing a new job. A meal
+            // needs a bird on the tile: one chicken sates a `step`th of
+            // the bar and heals by `health_per_chicken`, and with none
+            // laid the creature holds its place and stays hungry.
             if creature.job == Job::Eat
                 && creature.hunger > 0
                 && grid.get(creature.at.0, creature.at.1) == Some(Tile::Hatchery)
+                && self.take_chicken(keeper, creature_side(&*creature, keeper), creature.at)
             {
                 // The shipped byte is the number of chickens a full meal
-                // takes, so one chicken sates a `step`th of the port's 0..100
+                // takes, so one bird sates a `step`th of the port's 0..100
                 // bar (rounded up): a one-chicken eater is full at once.
                 let step = creature.kind.hunger_step().max(1);
                 let bite = (100 + step - 1) / step;
@@ -9390,7 +9547,10 @@ impl World {
             }
 
             if creature.kind.hunger_step() > 0 && creature.hunger >= HUNGER_LIMIT {
-                if let Some(target) = grid.find_nearest(creature.at, Tile::Hatchery) {
+                let supper = self.nearest_supper(&grid, keeper, creature_side(&*creature, keeper), creature.at);
+                if let Some(target) = supper
+                    .or_else(|| grid.find_nearest(creature.at, Tile::Hatchery))
+                {
                     creature.job = Job::Eat;
                     step_creature(creature, &mut grid, &mut doors, keeper, target);
                 } else {
@@ -11172,6 +11332,16 @@ impl World {
             mix(creature.sacrificing as u64);
             mix(creature.owner as u64);
         }
+        for bird in &self.chickens {
+            mix(bird.id as u64);
+            mix(bird.owner as u64);
+            mix(bird.at.0 as u64);
+            mix(bird.at.1 as u64);
+        }
+        for (side, stamp) in &self.hatchery_last {
+            mix(*side as u64);
+            mix(*stamp);
+        }
         for rival in &self.rivals {
             mix(rival.id as u64);
             mix(rival.gold as u64);
@@ -11261,7 +11431,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 51\n");
+        out.push_str("freedkii-save 52\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -11447,10 +11617,11 @@ impl World {
         out.push_str(&format!("portal_arrivals {}\n", self.portal_arrivals));
         out.push_str(&format!("portal_block {}\n", self.portal_block));
         out.push_str(&format!("portal_walk_at {}\n", self.last_portal_walk));
-        out.push_str(&format!(
-            "portal_schedule {} {}\n",
-            self.portal_walk_base, self.portal_walk_interval
-        ));
+                    out.push_str(&format!(
+                "portal_schedule {} {}\n",
+                self.portal_walk_base, self.portal_walk_interval
+            ));
+            out.push_str(&format!("hatchery_base {}\n", self.hatchery_base));
         out.push_str(&format!("next_id {}\n", self.next_id));
         out.push_str(&format!("rng {}\n", self.rng.0));
         out.push_str(&format!(
@@ -11549,6 +11720,17 @@ impl World {
                 creature.facing.1
             ));
         }
+        for bird in &self.chickens {
+            out.push_str(&format!(
+                "chicken {} {} {} {}\n",
+                bird.id, bird.owner, bird.at.0, bird.at.1
+            ));
+        }
+        out.push_str("hatchery_last");
+        for (side, stamp) in &self.hatchery_last {
+            out.push_str(&format!(" {side}:{stamp}"));
+        }
+        out.push('\n');
         out.push_str("group");
         for id in &self.group {
             out.push_str(&format!(" {id}"));
@@ -11778,6 +11960,7 @@ impl World {
                 | "freedkii-save 49"
                 | "freedkii-save 50"
                 | "freedkii-save 51"
+                | "freedkii-save 52"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -11809,6 +11992,7 @@ impl World {
         let mut spell_cone = SPELL_TARGET_CONE;
         let mut portal_walk_base = PORTAL_WALK_BASE;
         let mut portal_walk_interval = PORTAL_WALK_INTERVAL;
+        let mut hatchery_base = HATCHERY_BASE;
         let mut research = 0u32;
         let mut manufacturing = 0u32;
         // The order is the level's, so a save written before it was stored
@@ -11907,6 +12091,9 @@ impl World {
         let mut traps = Vec::new();
         let mut doors = Vec::new();
         let mut prisoners = Vec::new();
+        let mut chickens = Vec::new();
+        let mut hatchery_last: std::collections::BTreeMap<u8, u64> =
+            std::collections::BTreeMap::new();
         let mut gold_piles = Vec::new();
         let mut portal_gems = Vec::new();
         let mut specials = Vec::new();
@@ -12214,6 +12401,9 @@ impl World {
                         .max(1);
                 },
                 "next_id" => next_id = take_num(&mut parts, key)?,
+                "hatchery_base" => {
+                    hatchery_base = take_num(&mut parts, key).unwrap_or(HATCHERY_BASE).max(1);
+                },
                 "rng" => {
                     rng_state = parts
                         .next()
@@ -12763,6 +12953,31 @@ impl World {
                     let progress = take_num(&mut parts, key)? as u8;
                     prisoners.push(Prisoner { kind, at, progress });
                 }
+                // Written since format 52; older saves lay no chickens.
+                "chicken" => {
+                    let id = take_num(&mut parts, key)?;
+                    let owner = take_num(&mut parts, key)? as u8;
+                    let at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                    chickens.push(Chicken { id, owner, at });
+                }
+                // Written since format 52; older saves restart every clock.
+                "hatchery_last" => {
+                    for pair in parts {
+                        let (side, stamp) = pair.split_once(':').ok_or(
+                            "hatchery_last: expected owner:tick"
+                        )?;
+                        let side: u8 = side
+                            .parse()
+                            .map_err(|_| "hatchery_last: bad owner")?;
+                        let stamp: u64 = stamp
+                            .parse()
+                            .map_err(|_| "hatchery_last: bad tick")?;
+                        hatchery_last.insert(side, stamp);
+                    }
+                }
                 "curves" => {
                     let mut words = Vec::new();
                     while let Some(word) = parts.next() {
@@ -12968,6 +13183,9 @@ impl World {
             last_portal_walk,
             portal_walk_base,
             portal_walk_interval,
+            chickens,
+            hatchery_base,
+            hatchery_last,
             heroes_slain,
             score,
             events: Vec::new(),
@@ -15557,7 +15775,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 51", "freedkii-save 17", 1);
+            .replacen("freedkii-save 52", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -15772,6 +15990,237 @@ mod tests {
             rested.fatigue
         );
         assert_eq!(world.grid.get(rested.at.0, rested.at.1), Some(Tile::Lair));
+    }
+
+    #[test]
+    fn hatcheries_lay_chickens_on_the_shipped_schedule() {
+        let mut world = World::campaign(4);
+        let keeper = world.keeper_id();
+        let heart = world.heart_at;
+        // Raise a six-tile hatchery on walkable ground near the heart and
+        // deed it to the Keeper, the way built rooms are owned.
+        let mut tiles = 0u32;
+        'raise: for radius in 1i32..=5 {
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx.abs() + dy.abs() != radius {
+                        continue;
+                    }
+                    let at = (heart.0 + dx, heart.1 + dy);
+                    if matches!(world.grid.get(at.0, at.1), Some(tile) if tile.is_walkable())
+                        && world.grid.get(at.0, at.1) != Some(Tile::Heart)
+                    {
+                        world.grid.set(at.0, at.1, Tile::Hatchery);
+                        world.grid.set_owner(at.0, at.1, keeper);
+                        tiles += 1;
+                        if tiles == 6 {
+                            break 'raise;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(tiles, 6, "room for a six-tile hatchery");
+        let wait = hatchery_generation_ticks(tiles, world.hatchery_base);
+        assert!(wait > 2, "the shipped base paces laying over ticks");
+        for _ in 0..wait - 1 {
+            world.step();
+        }
+        assert!(
+            world.chickens.iter().all(|bird| bird.owner != keeper),
+            "nothing lays before its clock is due"
+        );
+        world.step();
+        let mine: Vec<_> = world
+            .chickens
+            .iter()
+            .filter(|bird| bird.owner == keeper)
+            .collect();
+        assert_eq!(mine.len(), 1, "the due clock lays one bird");
+        for bird in &mine {
+            assert_eq!(
+                world.grid.get(bird.at.0, bird.at.1),
+                Some(Tile::Hatchery),
+                "birds land on the hatchery"
+            );
+        }
+        assert_eq!(world.hatchery_last.get(&keeper), Some(&world.tick));
+        // The flock keeps coming until the room's own two-per-tile cap
+        // holds it. Hunger is zeroed so no eater disturbs the count.
+        for creature in world.creatures.iter_mut() {
+            creature.hunger = 0;
+        }
+        for _ in 0..wait * 12 {
+            world.step();
+            for creature in world.creatures.iter_mut() {
+                creature.hunger = creature.hunger.min(56);
+            }
+        }
+        let flock = world
+            .chickens
+            .iter()
+            .filter(|bird| bird.owner == keeper)
+            .count();
+        assert_eq!(flock, 12, "the cap holds the flock: {flock}");
+    }
+
+    #[test]
+    fn a_meal_needs_a_bird_on_the_tile() {
+        let mut world = World::campaign(4);
+        let keeper = world.keeper_id();
+        // One deeded hatchery tile with the clock wound past caring: no
+        // bird arrives on its own while the test runs.
+        let heart = world.heart_at;
+        let tile = (1i32..=5)
+            .flat_map(|radius| {
+                (-radius..=radius).flat_map(move |dy| {
+                    (-radius..=radius)
+                        .filter(move |dx| dx.abs() + dy.abs() == radius)
+                        .map(move |dx| (heart.0 + dx, heart.1 + dy))
+                })
+            })
+            .find(|at| {
+                matches!(world.grid.get(at.0, at.1), Some(tile) if tile.is_walkable())
+                    && world.grid.get(at.0, at.1) != Some(Tile::Heart)
+            })
+            .expect("a tile for one hatchery");
+        world.grid.set(tile.0, tile.1, Tile::Hatchery);
+        world.grid.set_owner(tile.0, tile.1, keeper);
+        world.hatchery_base = u32::MAX;
+        let eater = world
+            .creatures
+            .iter()
+            .position(|creature| creature.kind != CreatureKind::Imp)
+            .expect("a starting warlock");
+        world.creatures[eater].at = tile;
+        world.creatures[eater].hunger = HUNGER_LIMIT;
+        world.creatures[eater].job = Job::Eat;
+        let kind = world.creatures[eater].kind;
+        let hp = world.creatures[eater].hp;
+        world.step();
+        // The table is set but nothing is served: hunger does not fall,
+        // hit points do not rise, and the bird count stays empty.
+        assert!(
+            world.creatures[eater].hunger >= HUNGER_LIMIT,
+            "hunger without a bird: {}",
+            world.creatures[eater].hunger
+        );
+        assert_eq!(world.creatures[eater].hp, hp);
+        assert!(world.chickens.is_empty());
+        assert_eq!(world.creatures[eater].job, Job::Eat);
+        // Hand the kitchen one bird: the eater takes a whole-chicken bite.
+        let before = world.creatures[eater].hunger;
+        let id = world.next_id;
+        world.next_id += 1;
+        world.chickens.push(Chicken {
+            id,
+            owner: keeper,
+            at: tile,
+        });
+        world.step();
+        let step = kind.hunger_step().max(1);
+        let bite = (100 + step - 1) / step;
+        // The hunger clock may add its own point on the same tick the
+        // bird goes down, so both landings count as one bite eaten.
+        let after = world.creatures[eater].hunger;
+        assert!(
+            after == before - bite || after == before + 1 - bite,
+            "one bird, one bite: {before} -> {after}, bite {bite}"
+        );
+        let max = world.creatures[eater].max_hp();
+        assert_eq!(
+            world.creatures[eater].hp,
+            (hp + kind.health_per_chicken()).min(max)
+        );
+        assert!(world.chickens.is_empty(), "the bird is eaten");
+    }
+
+    #[test]
+    fn hunger_without_chickens_still_starves() {
+        let mut world = World::campaign(4);
+        let keeper = world.keeper_id();
+        let heart = world.heart_at;
+        let tile = (1i32..=5)
+            .flat_map(|radius| {
+                (-radius..=radius).flat_map(move |dy| {
+                    (-radius..=radius)
+                        .filter(move |dx| dx.abs() + dy.abs() == radius)
+                        .map(move |dx| (heart.0 + dx, heart.1 + dy))
+                })
+            })
+            .find(|at| {
+                matches!(world.grid.get(at.0, at.1), Some(tile) if tile.is_walkable())
+                    && world.grid.get(at.0, at.1) != Some(Tile::Heart)
+            })
+            .expect("a tile for one hatchery");
+        world.grid.set(tile.0, tile.1, Tile::Hatchery);
+        world.grid.set_owner(tile.0, tile.1, keeper);
+        world.hatchery_base = u32::MAX;
+        let hungry = world
+            .creatures
+            .iter()
+            .position(|creature| creature.kind != CreatureKind::Imp)
+            .expect("a starting warlock");
+        world.creatures[hungry].at = tile;
+        world.creatures[hungry].hunger = 100;
+        world.creatures[hungry].job = Job::Eat;
+        let max = world.creatures[hungry].max_hp();
+        world.creatures[hungry].hp = max;
+        // Forty ticks hold several starvation clocks; none of them finds
+        // a bird, so hunger pins at 100 while hit points fall.
+        for _ in 0..40 {
+            world.step();
+        }
+        assert_eq!(world.creatures[hungry].hunger, 100);
+        assert!(
+            world.creatures[hungry].hp < max,
+            "starvation bites with no birds"
+        );
+        assert_eq!(world.creatures[hungry].job, Job::Eat);
+        assert!(world.chickens.is_empty());
+    }
+
+    #[test]
+        fn saves_keep_chickens_and_their_clocks() {
+        let mut world = World::campaign(4);
+        let keeper = world.keeper_id();
+        let heart = world.heart_at;
+        let mut tiles = 0u32;
+        'raise: for radius in 1i32..=5 {
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx.abs() + dy.abs() != radius {
+                        continue;
+                    }
+                    let at = (heart.0 + dx, heart.1 + dy);
+                    if matches!(world.grid.get(at.0, at.1), Some(tile) if tile.is_walkable())
+                        && world.grid.get(at.0, at.1) != Some(Tile::Heart)
+                    {
+                        world.grid.set(at.0, at.1, Tile::Hatchery);
+                        world.grid.set_owner(at.0, at.1, keeper);
+                        tiles += 1;
+                        if tiles == 2 {
+                            break 'raise;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(tiles, 2, "room for a two-tile hatchery");
+        for _ in 0..5_000 {
+            world.step();
+            if !world.chickens.is_empty() {
+                break;
+            }
+        }
+        assert!(!world.chickens.is_empty(), "the clock lays");
+        let saved = world.save_text();
+        assert!(saved.starts_with("freedkii-save 52\n"));
+        let loaded = World::load_text(&saved).expect("a readable save");
+        assert_eq!(loaded.chickens, world.chickens);
+        assert_eq!(loaded.hatchery_last, world.hatchery_last);
+        assert_eq!(loaded.hatchery_base, world.hatchery_base);
+        assert_eq!(loaded.state_hash(), world.state_hash());
     }
 
     #[test]

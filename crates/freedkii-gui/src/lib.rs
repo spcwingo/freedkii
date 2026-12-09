@@ -4627,6 +4627,7 @@ impl Game {
             Trap(&'a Trap),
             Door(&'a Door),
             Prisoner(&'a Prisoner),
+            Chicken(&'a freedkii_core::Chicken),
             Special(&'a PlacedSpecial),
             Spellbook(&'a PlacedSpellbook),
             Creature(&'a Creature),
@@ -4656,9 +4657,12 @@ impl Game {
         for door in &self.world.doors {
             actors.push((door.at.0 + door.at.1, 1, Actor::Door(door)));
         }
-        for prisoner in &self.world.prisoners {
-            actors.push((prisoner.at.0 + prisoner.at.1, 2, Actor::Prisoner(prisoner)));
-        }
+                    for prisoner in &self.world.prisoners {
+                actors.push((prisoner.at.0 + prisoner.at.1, 2, Actor::Prisoner(prisoner)));
+            }
+            for bird in &self.world.chickens {
+                actors.push((bird.at.0 + bird.at.1, 2, Actor::Chicken(bird)));
+            }
         for creature in &self.world.creatures {
             actors.push((creature.at.0 + creature.at.1, 3, Actor::Creature(creature)));
         }
@@ -4783,6 +4787,12 @@ impl Game {
                         false,
                         half_w,
                     );
+                }
+                Actor::Chicken(bird) => {
+                    let (cx, cy) = self.tile_centre(bird.at.0, bird.at.1);
+                    let s = (half_w / 5).max(2);
+                    canvas.diamond(cx, cy, s * 2, s * 2 + 1, [232, 222, 190, 255]);
+                    canvas.circle(cx, cy - s - 1, s, [244, 236, 210, 255]);
                 }
                 Actor::Special(special) => {
                     let (cx, cy) = self.tile_centre(special.at.0, special.at.1);

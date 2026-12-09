@@ -5049,6 +5049,27 @@ mod tests {
         world.grid.set(9, 4, crate::Tile::Hatchery);
         let goblin = world.spawn_creature_at(crate::CreatureKind::Goblin, (9, 4), 1);
         give_tree(&mut world, goblin);
+        // A finished meal needs a real bird on the tile now: hand the
+        // kitchen one of the Keeper's own, the way the hatchery lays them.
+        let side = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == goblin)
+            .map(|creature| {
+                if creature.owner == 0 {
+                    world.keeper_id()
+                } else {
+                    creature.owner
+                }
+            })
+            .unwrap();
+        let id = world.next_id;
+        world.next_id += 1;
+        world.chickens.push(crate::Chicken {
+            id,
+            owner: side,
+            at: (9, 4),
+        });
         {
             let creature = world
                 .creatures

@@ -1220,6 +1220,11 @@ impl LoadedLevel {
             let base = variables.value_or(variables::id::PORTAL_WALK_BASE, 25);
             let interval = variables.value_or(variables::id::PORTAL_WALK_INTERVAL, 4);
             world.configure_portal_schedule(base, interval);
+            // The hatchery base is record 20 (setting slot 18, 25 shipped,
+            // overridden nowhere); it paces `run_hatcheries` the way the
+            // schedule above paces portal walks.
+            let hatchery = variables.value_or(variables::id::HATCHERY_GENERATION_BASE, 25);
+            world.configure_hatchery_base(hatchery);
             // Condition 73's group ceiling, the low byte of `0x6dda58`.
             if let Some(cap) = variables.value(variables::id::MAXIMUM_GROUP_NUMBER_OF_FOLLOWERS) {
                 if cap >= 0 {

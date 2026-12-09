@@ -510,9 +510,16 @@ below their own ids, so `GlobalVariables.kwd` record 20 feeds slot 18: the
 shipped record carries 25 and no shipped level overrides it. The old reading
 — that no file populates the tweak block — mistook file record 18, which has
 no setter and is ignored, for the slot's feeder. `hatchery_generation_ticks`
-carries the shipped arithmetic with `HATCHERY_BASE` = 25, and the port keeps
-its capacity-and-starvation food model until chickens become real objects the
-timer can lay.
+carries the shipped arithmetic with `HATCHERY_BASE` = 25, and since the
+chicken increment the port lays real birds on it: each Keeper's hatcheries
+share one per-owner `+0x49` clock (the original keeps one per room and
+gates laying on an unrecovered level counter), live birds stop at twice
+the owner's hatchery tiles, and a hungry creature walks to the nearest
+bird of its own side on its own hatchery and eats it whole — one
+`hunger_step`th of the bar plus `health_per_chicken` per bird, with
+nothing served when no bird is on the tile. An unclaimed tile reads as
+the human Keeper's, the way the library seats read it. Hunger still caps
+at 100 and the starvation clock still bites.
 
 The port's spell damage now comes from the shipped tables. `KeeperSpells.kwd`
 byte `+0xF0` names the shot each keeper spell casts (Thunderbolt 21, Tremor 24,
