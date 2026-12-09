@@ -77,6 +77,70 @@ fn doors_name_their_own_mesh_stems() {
 }
 
 #[test]
+fn room_records_carry_their_shipped_costs_and_script_names() {
+    let Some(dir) = editor_dir() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+
+    // `0x5642d0` copies a `Rooms.kwd` record (`ebx`) into the runtime room
+    // object (`ebp`). The `u16` at record `+0x378` lands at object `+0x44c`,
+    // which is the tile cost the build code reads; `+0x3a2` is the 32-byte
+    // script type name, and `+0x392` is the row's own 1-based number. The
+    // values below are the shipped ones, so a drift in any of the three
+    // offsets fails this test.
+    const TILE_COST: usize = 0x378;
+    const SCRIPT_NAME: usize = 0x3a2;
+    const ROW_ID: usize = 0x392;
+
+    let expected: [(&str, u16, &str); 23] = [
+        ("Treasury", 200, "ROOM_TREASURE"),
+        ("Lair", 300, "ROOM_LAIR"),
+        ("Portal", 0, "ROOM_PORTAL"),
+        ("Hatchery", 300, "ROOM_HATCHERY"),
+        ("Dungeon Heart", 0, "ROOM_DUNGEON_HEART"),
+        ("Library", 600, "ROOM_LIBRARY"),
+        ("Training Room", 500, "ROOM_TRAINING"),
+        ("Wooden Bridge", 200, "ROOM_BRIDGE"),
+        ("Guard Room", 600, "ROOM_GUARD_POST"),
+        ("Work Shop", 600, "ROOM_WORKSHOP"),
+        ("Prison", 750, "ROOM_PRISON"),
+        ("Torture Chamber", 1500, "ROOM_TORTURE"),
+        ("Temple", 3000, "ROOM_TEMPLE"),
+        ("Graveyard", 2000, "ROOM_GRAVEYARD"),
+        ("Casino", 750, "ROOM_CASINO"),
+        ("Combat Pit", 750, "ROOM_PIT"),
+        ("Stone Bridge", 500, "ROOM_BRIDGE"),
+        ("Hero Gate", 0, "ROOM_HERO_GATE"),
+        ("Hero Gate [ Tile ]", 0, "ROOM_HERO_GATE_BIRDLESS"),
+        ("Hero Gate [ 2x2 ]", 0, "ROOM_HERO_GATE_BIRDLESS"),
+        ("Hero Gate [ FrontEnd ]", 600, "ROOM_HERO_GATE"),
+        ("Hero Stone Bridge", 200, "ROOM_BRIDGE"),
+        ("Hero Gate [ 3x1 ]", 0, "ROOM_HERO_GATE_BIRDLESS"),
+    ];
+
+    let bytes = fs::read(dir.join("Rooms.kwd")).unwrap();
+    let rooms = Table::parse(&bytes).unwrap();
+    assert_eq!(rooms.count() as usize, expected.len());
+    for (row, (name, cost, script)) in expected.iter().enumerate() {
+        assert_eq!(rooms.name(row).unwrap(), *name, "row {row} name");
+        let record = rooms.record(row).unwrap();
+        let stored = u16::from_le_bytes([record[TILE_COST], record[TILE_COST + 1]]);
+        assert_eq!(stored, *cost, "{name} tile cost");
+        assert_eq!(
+            rooms.string_field(row, SCRIPT_NAME),
+            Some(*script),
+            "{name} script type name"
+        );
+        assert_eq!(
+            rooms.u8_field(row, ROW_ID),
+            Some(row as u8 + 1),
+            "{name} row id"
+        );
+    }
+}
+
+#[test]
 fn every_listed_table_exists_and_matches_its_kind() {
     let Some(dir) = editor_dir() else {
         eprintln!("skipped: set DK2_DATA to the game's Data directory");

@@ -2358,8 +2358,13 @@ only casters start at level 1.
    blended linearly is unproven. The `MAT2` texture stems (`impback`, ...) name
    no shipped PNG in this install, so meshes are drawn flat-shaded.
 4. `.kwd` binary record layout (fixed-size strings visible; creature
-   health/damage/pay and room/spell costs mapped, the remaining fields not yet
-   mapped). The `.kld` terrain, `Things`, `Players`, `Variables` and `Triggers`
+   health/damage/pay and room/spell costs mapped). The `Rooms.kwd` record tail
+   is now mapped field by field through the copier at `0x5642d0` — name, the
+   eleven 84-byte art resources, the tile cost at `+0x378`, the script type
+   name at `+0x3a2` and the torch mesh at `+0x3c7` — and pinned by a real-data
+   test over all 23 rows; the fields the copy leaves unidentified are listed in
+   the reversing notes, and room effects are exe handlers rather than record
+   fields, so they stay the port's own. The `.kld` terrain, `Things`, `Players`, `Variables` and `Triggers`
    layers are decoded; the variables drive the economy and the trigger tree is
    interpreted (flags, timers, objectives, speeches, hero parties, creature
    orders, portals, terrain and win/lose). The bare `Creature Attacked` and

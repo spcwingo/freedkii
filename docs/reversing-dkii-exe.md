@@ -3366,6 +3366,80 @@ The AI settings dump at `0x4f91c1..0x4f94f8` (`esi+0x4b2` bits `0x17..0x19`
 `SpellPreference`, `0x1a..0x1b` `UseKeeperSpells`) belongs to the
 computer-player controller and is unrelated to this per-creature choice.
 
+## Recovered: the `Rooms.kwd` room record
+
+`Data/editor/Rooms.kwd` is a 56-byte header followed by 23 records of 1055
+(`0x41F`) bytes: the header's row count is the dword at `+0x14` and its `+0x34`
+word is the payload size, 24 265 = 23 × 1 055. `0x5642d0` copies one record
+(`ebx`) into the runtime room object (`ebp`), so the record's tail is mapped by
+the copy itself rather than guessed from the values:
+
+| record | size | room object | observed |
+|---|---|---|---|
+| `+0x000` | name | — | `Treasury`, `Lair`, … |
+| `+0x020` | `0x54` | `+0x0f4` | `gui\rooms\treasury` and the rest of one art block |
+| `+0x074` | `0x54` | `+0x148` | `RoomIcons#0`, … |
+| `+0x0c8` | `0x54` | `+0x19c` | the row's own name again |
+| `+0x11c` | `0x54` | `+0x1f0` | not identified |
+| `+0x170` | `0x54` | `+0x244` | not identified |
+| `+0x1c4` | `0x54` | `+0x298` | not identified |
+| `+0x218` | `0x54` | `+0x2ec` | not identified |
+| `+0x26c` | `0x54` | `+0x340` | not identified |
+| `+0x2c0` | `0x54` | `+0x394` | not identified |
+| `+0x314` | `0x54` | `+0x3e8` | not identified |
+| `+0x368` | `u32` | `+0x43c` | 0 in every shipped row |
+| `+0x36c` | `u16` | `+0x440` | 40 899 in rows 1–19, 0 in rows 20–23 |
+| `+0x36e` | `u8` | `+0x442` | 180, 160, 150, 128 or 70 (0 on the hero stone bridge) |
+| `+0x374` | `u16` | `+0x448` | 2 433…2 471, usually one above `+0x376` |
+| `+0x376` | `u16` | `+0x44a` | 1 631…2 468 |
+| `+0x378` | `u16` | `+0x44c` | **tile cost**: 200, 300, 600, 750, 1 500, 3 000, 2 000 |
+| `+0x37a` | `u16` | `+0x44e` | 0 in every shipped row |
+| `+0x37c` | `u16` | `+0x450` | 2 169…2 197 on most rows, 0 elsewhere |
+| `+0x37e` | `u16` | `+0x452` | not identified |
+| `+0x380` | `u16` | `+0x454` | 6 144, 4 096 on rows 18–19, 0 on row 22 |
+| `+0x392` | `u8` | `+0x466` | the row's own 1-based number |
+| `+0x393` | `u8` | `+0x467` | 100, and 0 on the four hero-gate rows 18–20 and 23 |
+| `+0x394` | `u8` | `+0x468` | 10…37, one per row |
+| `+0x395` | `u8` | `+0x469` | not identified |
+| `+0x396` | `u8` | `+0x46a` | not identified |
+| `+0x397` | `u8` | `+0x46b` | not identified |
+| `+0x398` | `u8` | `+0x46c` | not identified |
+| `+0x399` | `u8` | `+0x46d` | not identified |
+| `+0x3a2` | `0x20` | `+0x476` | script type name, `ROOM_TREASURE` … |
+| `+0x3c3` | `u32` | `+0x497` | not identified |
+| `+0x3c7` | `0x54` | `+0x49b` | torch mesh, `Torch1` |
+
+The eleven 84-byte blocks are the room's art resources; the copier reads them
+with `rep movs` of `0x15` dwords from `record + 0x20 + 0x54 * i` (the last from
+`+0x3c7`) into `room + 0xf4 + 0x54 * i` (the last at `+0x49b`). The cost the
+port already uses is the `u16` at `+0x378`, which is 200 for Treasury, 300 for
+Lair and Hatchery, 500 for Training and the stone bridge, 600 for Library, Guard
+Room, Work Shop and the front-end gate, 750 for Prison, Casino and Combat Pit,
+1 500 for Torture Chamber, 2 000 for Graveyard and 3 000 for Temple; Portal,
+Dungeon Heart and the hero gates carry 0 because the game never sells them.
+
+`+0x3a2` names the object type the level scripts use: `ROOM_TREASURE`,
+`ROOM_LAIR`, `ROOM_PORTAL`, `ROOM_HATCHERY`, `ROOM_DUNGEON_HEART`,
+`ROOM_LIBRARY`, `ROOM_TRAINING`, `ROOM_GUARD_POST` (the guard room is a post),
+`ROOM_WORKSHOP`, `ROOM_PRISON`, `ROOM_TORTURE`, `ROOM_TEMPLE`,
+`ROOM_GRAVEYARD`, `ROOM_CASINO`, `ROOM_PIT` (the combat pit), `ROOM_BRIDGE`
+for both bridges, `ROOM_HERO_GATE` for the plain and front-end gates, and
+`ROOM_HERO_GATE_BIRDLESS` for the 1x1, 2x2 and 3x1 hero gates.
+
+One caution worth recording, because the values invite the wrong guess: the
+three bytes at `+0x397`…`+0x399` look like an RGB triple (Treasury is
+94/200/50) but are not one. In the room object, `+0x46b` and `+0x46c` are
+decremented counters (`0x481ecc`, `0x481f02`) that reset to zero, and `+0x46d`
+is compared against `0x168` (360) and rotated by `+0x78` (120) at `0x482e58`.
+No reader of any of the three has been tied to a shipped rule, so the port
+claims no meaning for them.
+
+The fields this leaves unidentified are carried into the room object but no
+gameplay rule has been tied to them: room effects (income, healing, food,
+training) are the exe's own handlers, not record fields, so the port keeps its
+own rates. The offsets are recorded here so the engine's own values can
+replace them once a handler is read out.
+
 ## Still open
 
 Condition 39's good-creature kind byte is compared with the good creature's
