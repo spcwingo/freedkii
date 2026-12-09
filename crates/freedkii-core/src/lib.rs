@@ -8515,7 +8515,8 @@ impl World {
             let cap = (2 * tiles.len() as u32).min(self.chicken_cap.max(1)) as usize;
             if wait > 0 && self.tick >= last + wait && live < cap {
                 // Uniform pick over the unblocked candidates, the way
-                // `0x4d3480` indexes its `0x44c330`-clear tiles with
+                // `0x4d3480` indexes its `0x44c330(0x4e)`-clear tiles
+                // (`0x4e` is `Objects.kwd` 78, `Hatchery Pillar`) with
                 // `(rand % count) + 1`. The second tier is the port's own
                 // fallback: tiles busy only with a laid bird still take one.
                 let clear: Vec<(i32, i32)> = tiles
