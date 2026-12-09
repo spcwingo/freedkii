@@ -1237,7 +1237,11 @@ the creature standing on the object's tile, kills a rival's and spares the
 player's, and Locate Hidden Land marks a map overlay the port does not have;
 the latter is consumed with a log line. Increase Gold adds the port's own 1,000 (the shipped gold-per-tile
 global is BSS), and Stun Imps uses a ten-second stun timer in place of the
-unrecovered job `0xce`. This table is the reference for the rest.
+unrecovered job `0xce`. The dword immediates stored to `+0x139` in the
+`0x496xxx`–`0x499xxx` creature-AI region are `0, 3, 6, 9, 0xd, 0xe, 0xf,
+0x10, 0x13, 0x20, 0x26` (an image-wide `movl imm, 0x139(reg)` scan;
+`0xce`/`0xd3` arrive via register, and other structs reuse the offset
+as words, so the immediate set is a lower bound, not the enum). This table is the reference for the rest.
 
 ## Recovered: the keeper spell definition map
 
