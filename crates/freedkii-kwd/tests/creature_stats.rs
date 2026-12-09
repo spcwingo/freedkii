@@ -641,3 +641,94 @@ fn the_core_heals_the_shipped_health_per_chicken() {
         );
     }
 }
+
+#[test]
+fn keeper_creature_spell_slots_match_the_shipped_tables() {
+    use freedkii_core::{CreatureSpell, SpellSlot};
+
+    let Some(bytes) = creature_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+
+    // A creature's three cast slots are 24-byte entries at `record+0xDC4`:
+    // the cooldown word at entry `+0x10`, the 1-based `CreatureSpells.kwd`
+    // record at `+0x16` and the minimum level at `+0x17`.
+    let modelled: [(u8, CreatureSpell); 15] = [
+        (1, CreatureSpell::Fireball),
+        (2, CreatureSpell::Firebomb),
+        (3, CreatureSpell::Freeze),
+        (4, CreatureSpell::Lightning),
+        (7, CreatureSpell::GuidedBolt),
+        (10, CreatureSpell::Drain),
+        (11, CreatureSpell::HailStorm),
+        (31, CreatureSpell::DarkAngelHailStorm),
+        (12, CreatureSpell::Arrow),
+        (14, CreatureSpell::HealCreature),
+        (19, CreatureSpell::Disruption),
+        (26, CreatureSpell::SalamanderFireball),
+        (35, CreatureSpell::DarkAngelFirebomb),
+        (38, CreatureSpell::ReaperFireball),
+        (39, CreatureSpell::SalamanderSpit),
+    ];
+
+    let kinds = [
+        (CreatureKind::Imp, "Imp"),
+        (CreatureKind::BileDemon, "Bile Demon"),
+        (CreatureKind::Mistress, "Mistress"),
+        (CreatureKind::Warlock, "Warlock"),
+        (CreatureKind::DarkElf, "Dark Elf"),
+        (CreatureKind::Vampire, "Vampire"),
+        (CreatureKind::Salamander, "Salamander"),
+        (CreatureKind::DarkAngel, "Dark Angel"),
+        (CreatureKind::Horny, "Horny"),
+    ];
+    for (kind, name) in kinds {
+        let index = (0..table.count() as usize)
+            .find(|&index| table.name(index).unwrap().trim() == name)
+            .unwrap_or_else(|| panic!("{name} is a shipped row"));
+        let record = table.record(index).unwrap();
+        let slots: &[SpellSlot] = kind.spell_slots();
+        let mut listed = 0;
+        for entry in 0..3 {
+            let base = 0xDC4 + 24 * entry;
+            let spell_id = record[base + 0x16];
+            let level = record[base + 0x17];
+            let cooldown = u16::from_le_bytes([record[base + 0x10], record[base + 0x11]]);
+            let Some((_, spell)) = modelled.iter().find(|(id, _)| *id == spell_id).copied() else {
+                assert!(
+                    slots.iter().all(|slot| slot.spell.record() != spell_id),
+                    "{name}: unmodelled row {spell_id} is not in the core's slots"
+                );
+                continue;
+            };
+            listed += 1;
+            let slot = slots
+                .iter()
+                .find(|slot| slot.spell == spell)
+                .unwrap_or_else(|| {
+                    panic!("{name}: shipped spell {spell_id} is missing from the core's slots")
+                });
+            assert_eq!(slot.level, level, "{name}: {spell_id} minimum level");
+            if cooldown == 0 {
+                // The Dark Angel's later rows ship 0. The port paces them at
+                // the species' own nonzero value (its first row) instead of
+                // firing every tick, and says so in the slot table.
+                let pace = slots
+                    .iter()
+                    .map(|slot| slot.cooldown)
+                    .find(|&value| value != 0)
+                    .unwrap_or(0);
+                assert_eq!(slot.cooldown, pace, "{name}: {spell_id} shares the species pace");
+            } else {
+                assert_eq!(slot.cooldown, cooldown, "{name}: {spell_id} cooldown");
+            }
+        }
+        assert_eq!(
+            slots.len(),
+            listed,
+            "{name}: the core lists exactly the modelled shipped rows"
+        );
+    }
+}

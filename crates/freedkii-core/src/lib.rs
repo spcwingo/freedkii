@@ -1933,12 +1933,15 @@ const SALAMANDER_SPELLS: &[SpellSlot] = &[
     SpellSlot { spell: CreatureSpell::SalamanderSpit, level: 4, cooldown: 4_382 },
     SpellSlot { spell: CreatureSpell::SalamanderFireball, level: 8, cooldown: 4_382 },
 ];
-// The Dark Angel's shipped rows are Disruption, Hail Storm and Skeleton Army
-// at levels 4, 8 and 10. Skeleton Army has no modelled effect, so a level-10
-// Dark Angel keeps Hail Storm, the last row the port can cast.
+// The Dark Angel's shipped rows are Disruption, `Dark Angel Hail Storm`
+// (record 31, its own row beside the Mistress's record 11) and Skeleton Army at
+// levels 4, 8 and 10. Skeleton Army has no modelled effect, so a level-10 Dark
+// Angel keeps the Hail Storm, the last row the port can cast. The shipped
+// cooldown word is 4505 on the first row and 0 on the other two, so the port
+// gives all three the species' 4505 pace instead of casting every tick.
 const DARK_ANGEL_SPELLS: &[SpellSlot] = &[
     SpellSlot { spell: CreatureSpell::Disruption, level: 4, cooldown: 4_505 },
-    SpellSlot { spell: CreatureSpell::HailStorm, level: 8, cooldown: 4_505 },
+    SpellSlot { spell: CreatureSpell::DarkAngelHailStorm, level: 8, cooldown: 4_505 },
 ];
 // The Vampire's rows are Slow, Drain and Raise Dead at levels 4, 8 and 10.
 // Slow and Raise Dead have no modelled effect, so only Drain is listed.
@@ -1972,6 +1975,8 @@ pub enum CreatureSpell {
     GuidedBolt,
     /// `Mistress Hail Storm`, record 11.
     HailStorm,
+    /// `Dark Angel Hail Storm`, record 31.
+    DarkAngelHailStorm,
     /// `Dark Elf Arrow`, record 12.
     Arrow,
     /// `Warlock Heal Creature`, record 14.
@@ -2000,6 +2005,7 @@ impl CreatureSpell {
             CreatureSpell::Lightning => 4,
             CreatureSpell::GuidedBolt => 7,
             CreatureSpell::HailStorm => 11,
+            CreatureSpell::DarkAngelHailStorm => 31,
             CreatureSpell::Arrow => 12,
             CreatureSpell::HealCreature => 14,
             CreatureSpell::SalamanderFireball => 26,
@@ -2020,6 +2026,7 @@ impl CreatureSpell {
             CreatureSpell::Lightning => "Mistress Lightning",
             CreatureSpell::GuidedBolt => "Dark Elf Guided Bolt",
             CreatureSpell::HailStorm => "Mistress Hail Storm",
+            CreatureSpell::DarkAngelHailStorm => "Dark Angel Hail Storm",
             CreatureSpell::Arrow => "Dark Elf Arrow",
             CreatureSpell::HealCreature => "Warlock Heal Creature",
             CreatureSpell::SalamanderFireball => "Salamander Fireball",
@@ -2038,6 +2045,7 @@ impl CreatureSpell {
             CreatureSpell::Firebomb | CreatureSpell::DarkAngelFirebomb => 600,
             CreatureSpell::Freeze => 10,
             CreatureSpell::HailStorm => 10,
+            CreatureSpell::DarkAngelHailStorm => 12,
             CreatureSpell::Arrow => 300,
             CreatureSpell::HealCreature => 1000,
             CreatureSpell::SalamanderFireball => 225,
@@ -2065,7 +2073,9 @@ impl CreatureSpell {
             | CreatureSpell::Disruption
             | CreatureSpell::ReaperFireball => 50,
             CreatureSpell::Firebomb | CreatureSpell::DarkAngelFirebomb => 250,
-            CreatureSpell::Lightning | CreatureSpell::HailStorm => 25,
+            CreatureSpell::Lightning
+            | CreatureSpell::HailStorm
+            | CreatureSpell::DarkAngelHailStorm => 25,
             CreatureSpell::GuidedBolt | CreatureSpell::Arrow => 100,
             CreatureSpell::Freeze | CreatureSpell::HealCreature => 0,
         }
@@ -18734,6 +18744,7 @@ mod tests {
             CreatureSpell::Lightning,
             CreatureSpell::GuidedBolt,
             CreatureSpell::HailStorm,
+            CreatureSpell::DarkAngelHailStorm,
             CreatureSpell::Arrow,
             CreatureSpell::HealCreature,
             CreatureSpell::SalamanderFireball,
@@ -18755,6 +18766,7 @@ mod tests {
                 (4, "Mistress Lightning", 300),
                 (7, "Dark Elf Guided Bolt", 300),
                 (11, "Mistress Hail Storm", 10),
+                (31, "Dark Angel Hail Storm", 12),
                 (12, "Dark Elf Arrow", 300),
                 (14, "Warlock Heal Creature", 1000),
                 (26, "Salamander Fireball", 225),
@@ -18792,13 +18804,18 @@ mod tests {
             "the shipped Mistress slots, including her level gates"
         );
         // Record 35 is `Dark Angel Firebomb`, but the Dark Angel's shipped
-        // slots name Disruption, Hail Storm and Skeleton Army instead.
-        // Skeleton Army has no modelled effect, so Hail Storm stays last.
+        // slots name Disruption, its own record-31 Hail Storm and Skeleton
+        // Army instead. Skeleton Army has no modelled effect, so its Hail
+        // Storm stays last.
         assert_eq!(
             CreatureKind::DarkAngel.spell_slots(),
             &[
                 SpellSlot { spell: CreatureSpell::Disruption, level: 4, cooldown: 4_505 },
-                SpellSlot { spell: CreatureSpell::HailStorm, level: 8, cooldown: 4_505 }
+                SpellSlot {
+                    spell: CreatureSpell::DarkAngelHailStorm,
+                    level: 8,
+                    cooldown: 4_505
+                }
             ]
         );
         // The Vampire's shipped row at level 8 is Drain; Slow (4) and Raise

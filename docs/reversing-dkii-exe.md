@@ -3455,7 +3455,11 @@ The Imp `[37, 36, 0]`, Bile Demon `[5, 6]`, Dark Elf `[12, 18, 7]`, Vampire
 `[8, 10, 20]`, Salamander `[39, 26]`, Wizard `[25, 27, 28]`, Fairy
 `[34, 15, 21]` and Dark Angel `[19, 31, 22]` triples also name spells that
 fit each species, and the 1-based reading gives the Warlock/Mistress rows the
-same spells the port already assigns them by name.
+same spells the port already assigns them by name. Two rows are easy to
+confuse: the Dark Angel's middle id 31 is its own `Dark Angel Hail Storm`,
+distinct from the Mistress's 11, and the Dark Angel's rows 2 and 3 carry a
+cooldown word of 0 where its first row has 4505 — the port paces all three at
+4505 rather than firing every tick.
 
 What is still unlocated is the instruction that copies `record+0xDC4` into
 `+0x11b4`. `0x55f170` copies many other fields of the same record into the

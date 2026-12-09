@@ -2276,8 +2276,11 @@ no shipped spell. A level-1 Warlock therefore throws Fireball only, a level-2
 Warlock always chooses Heal when it casts (at full health too), and a level-8
 Warlock casts Firebomb instead of Fireball. The chosen slot's own `+0x10`
 cooldown paces the next cast: Warlock 34 ticks (11345 in 12.12), Mistress 7,
-Dark Elf 18, Salamander 13, Dark Angel 14. Imps' shipped rows (Teleport,
-Haste), Skeleton Army and the generically named rows (Gas Cloud, Slow, Drain,
+Dark Elf 18, Salamander 13, Dark Angel 14. The Dark Angel's second row is its
+own `Dark Angel Hail Storm` (record 31), not the Mistress's record 11, and its
+rows 2 and 3 ship a 0 cooldown word; the port gives them the species' 4505 pace
+instead of casting every tick. Imps' shipped rows (Teleport, Haste), Skeleton
+Army and the unmodelled rows (Gas Cloud, Gas Missile, Slow, Raise Dead, Knives,
 ...) are left unassigned rather than invented; the save carries each
 creature's spell timer.
 
