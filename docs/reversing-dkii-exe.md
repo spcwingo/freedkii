@@ -3866,7 +3866,18 @@ running through kind 0x15 (Hero Gate Front End):
 +0x11  u32  unused (zero in every row)
 +0x15  u32  tick
 +0x19  u32  use-action id (0 = none)
++0x1d  u32  second action id (nonzero only for Heart 0x47, Prison 0x72, Torture 0x7f, Temple 0x65)
++0x21  u32  nonzero only for Hatchery 6, Heart 5, Prison 3, Temple 4
++0x25  u32  nonzero for Hatchery 2, Library 3, Training 4, Workshop 5, Guard 6,
+            Torture 7, Temple 8, Casino 9, Prison 22
 ```
+
+The `+0x1d` word equals `+0x19` in each of the four rows where it is set. The
+`+0x25` word runs 2..9 in build order for Hatchery, Library, Training, Workshop,
+Guard, Torture, Temple and Casino and is 22 for the Prison, which reads like a
+slot index rather than a rule. `+0x1d` is read by the getter at `0x4dbe70`,
+which takes a room and looks the row up by its kind byte; `+0x25` has no
+recovered reader yet. Both are recorded as values, not names.
 
 The dispatch code addresses a row as `kind * 0x29 + 0x693d37`, an anchor four
 rows before the first real row (`0x693ddb`). Kinds 0..3 therefore resolve into
