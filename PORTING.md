@@ -2880,6 +2880,22 @@ only casters start at level 1.
     keeps its slot's species. The port's room-to-creature table therefore
     stands in for a pool whose ordering and typing we have not observed.
 
+15. The player's command interface. The port has no multi-creature selection or
+    attack-move. The Keeper reaches its creatures through the Hand (pick up,
+    drop, slap), through dig orders (`World::dig_area`, the tutorial's "tag"),
+    through possession (`World::move_creature` moves the possessed creature one
+    tile) and through the per-creature spell and attack paths. A rival's heart
+    is struck when a Keeper creature stands on or beside one of its heart tiles
+    and its attack comes round, the same path that breaks a blocking door, so a
+    skirmish map is won by taking a creature to the heart — by possessing a
+    soldier and walking it, or by letting the armies meet — rather than by
+    ordering a group across the map. A probe that built rooms and recruited on
+    `Bottleneck` for 20,000 ticks while moving nobody left the rival's heart at
+    its full 1,200 and the Keeper broke, which is that design's expected
+    consequence rather than a fault in the strike. What the original's
+    selection and order interface sends, and which field of the AI's action
+    block it writes, is unrecovered.
+
 ## Milestones
 
 - **M0 (done)** — workspace builds on any Unix; verified WAD reader; verifiable
