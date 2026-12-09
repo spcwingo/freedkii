@@ -598,10 +598,10 @@ Three of the base cases settle shipped behaviour:
   decide, leaving the exact-equality spawn gate and the `-12` variant
   unmodelled. Action 37
   is not the charge writer: `0x4be9d5` only sets or clears the `+0x76` bit
-  0x400 that `FUN_004d1de0` tests. `FUN_004d2250` returns the room's furniture
-  word at `+0x64`, except the Prison and Graveyard, which count through the
-  room's tiles, and the Temple, which returns 2 only while it holds the altar
-  thing (`+0x12b == 0x42`). `FUN_004d1c50(player)` then filters the candidate
+  0x400 that `FUN_004d1de0` tests.   `FUN_004d2250` returns the room's furniture
+  word at `+0x64`, except the Prison (11) and Combat Pit (16), which count
+  through the room's tiles, and the Temple, which returns 2 only while it
+  holds the altar thing (`+0x12b == 0x42`). `FUN_004d1c50(player)` then filters the candidate
   players through the availability rows at `+0x788`.
 * **Type 22** (`Alter Terrain Type`) is the handler at 0x50d278: it compares the
   terrain byte of the tile at `(params[4..5] - 1, params[6..7] - 1)` with

@@ -2858,7 +2858,7 @@ only casters start at level 1.
     This replaces an earlier reading: the 9-byte `0x736d18` table is rebuilt
     scratch, not one record per portal, and the two state words are per player
     colour. `FUN_004d2250` returns the room's furniture word at `+0x64`, except
-    the Prison (11) and Graveyard (14), which count tiles through the level
+    the Prison (11) and Combat Pit (16), which count tiles through the level
     vtable, and the Temple (13), which returns 2 only while it holds the thing
     with `+0x12b == 0x42`. **Decision: per-player weight with a departure block —
     not a permanent gate, and not a bank of ten arrivals.** `FUN_004d1400`
