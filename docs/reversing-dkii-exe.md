@@ -929,8 +929,24 @@ manual's 15.3.1: while possessing, press 7 and click the creature to add it;
 Ctrl+G releases the followers and leaving possession disbands the party. The
 executable's command table at `0x696d4c` registers the click handler
 `0x5083e0` for command `0x1a` (entry id at `0x697194`), whose `ebx == 3`
-branch at `0x508bac` does the add; the port counts the living Keeper creatures
-still in the group and walks them toward the possessed leader.
+branch at `0x508bac` does the add (the id comes from player vtable slot
+`+0x338`, and the branch is taken from the click word's top nibble, not its
+button bit; the other path runs when bit `0x8000000` of that word is set).
+The port counts the living Keeper creatures still in the group and walks them
+toward the possessed leader.
+
+The same handler's other path is the attack command, not a move order: after
+player vtable slot `+0x334` returns a thing id it calls `0x50b3c0` and stores
+the result in `PossessedTargetAttackTime` (`+0x4c5`) together with
+`PossessedTargetTag` (`+0x4c3`), which is the shipped manual's "will attack
+anything that you attack". The player record's `PossessedMovementFlags`
+(`+0x47f`) is only initialised at `0x47ff2b` and read by the debug dump in
+this build; a flat displacement sweep finds no behavioural reader or writer
+for it. Nothing in the player record names a tile a group should walk to, so
+the port's group move order is recorded as a policy rather than a recovery
+(what a ground click on a possessed selection does in the original stays
+unrecovered; the per-creature destination it would have to reach is the
+`MoveTo` state named by the strings at `0x689774`).
 
 ## Verified: the fourth evaluator, an action point's own walk
 

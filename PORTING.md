@@ -2903,7 +2903,12 @@ only casters start at level 1.
     the order exists; it is also that design's expected consequence rather than
     a fault in the strike. What the original's selection and order interface
     sends, and which field of the AI's action block it writes, is still
-    unrecovered.
+    unrecovered. What the click handler does settle is the attack command: its
+    other path stores `PossessedTargetTag` (`player+0x4c3`) and
+    `PossessedTargetAttackTime` (`player+0x4c5`), the manual's "will attack
+    anything that you attack". `PossessedMovementFlags` (`player+0x47f`) is
+    initialised and dumped but has no behavioural reader or writer in this
+    build, and no player field names a group destination.
 
 ## Milestones
 
