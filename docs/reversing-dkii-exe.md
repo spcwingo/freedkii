@@ -1828,13 +1828,20 @@ byte `+0x6b` that selects the sweep is 6 for `Boulder` and 5 for
 `Crate Boulder`, matching the rows' `+0x70`, but under the run map above
 `+0x6b` would come from record `+0xcd`, inside the name area. So the compact
 copier probably reads a different (map/thing) definition than the Objects row
-copy. For completeness, both rows carry **0** at `+0xa0`/`+0xa4`; if that is
-the source, the sweep would be a 0-damage push, and if it is not, the rolling
-object's `Data1` is written somewhere still unfound - `0x4a5af0` never writes
-`+0x13c`/`+0x140`, and the `0x495fd0` it calls with 0x11 only sets the
-`+0x139`/`+0x13d` state words. The port therefore keeps its own 45 crush damage
-and marks it as policy; the 4000 health, 1228-tick roll, sweep radius from
-`+0x140`, and half damage between boulders are the shipped numbers.
+copy. For completeness, both rows carry **0** at `+0xa0`/`+0xa4`.
+
+The object initialiser that the spawner actually reaches, `0x492370` (called
+from `0x4ae5f0` after `0x4add10` builds the object), never writes the sweep's
+fields either. It sets `+0x12c` from the level's object table (`+0x188` by id),
+`+0x40` from definition `+0x104`, `+0x11d` from `+0xfe`, `+0x139` from byte
+`+0x11b`, and calls vtable `+0x8c` with `+0x100`; it also zeroes a dword at
+`+0x13d`. The gap is telling: the object class's own data words appear to be
+`+0x139`/`+0x13d`, three bytes below the `+0x13c`/`+0x140` pair the sweep
+reads, so either the sweep reads a different class or the two layouts are not
+the same one. That discrepancy, not just the missing writer, is what keeps the
+boulder's crush magnitude open. The port therefore keeps its own 45 crush
+damage and marks it as policy; the 4000 health, 1228-tick roll, sweep radius
+from `+0x140`, and half damage between boulders are the shipped numbers.
 
 ## Partly recovered: a shot at runtime, and the one health entry point
 

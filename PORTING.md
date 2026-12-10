@@ -934,7 +934,9 @@ come from the object definition, but the `Objects.kwd` column that reaches
 and the `Boulder` and `Crate Boulder` rows both hold 0 there, but whether the
 compact definition the rolling object reads is that same structure is not
 proven (its `+0x6B` category byte lines up with the rows' `+0x70`, not with
-the run map). So the crush's magnitude is still open: the port keeps 45 as
+the run map), and the object initialiser `0x492370` never writes `+0x13C`
+either (its own data words look like `+0x139`/`+0x13D`). So the crush's
+magnitude is still open: the port keeps 45 as
 its own scale and resolves the trap as one area hit, rather than modelling
 the 4000-health rolling object. The code says so. A guard post has no shot
 (the byte is 0). The
