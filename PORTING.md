@@ -1194,7 +1194,11 @@ a training job at an owned Training Room or Combat Pit; a rival's creature
 ever uses the human Keeper's rooms, and imps take no training job, as the
 human Keeper's imps do not. The needs, bite, rest and experience numbers are
 the human Keeper's own code, applied per owner rather than a recovered rival
-AI table.
+AI table. The engine's own repair step is now placed (`0x476600`): it heals
+`min(missing health, variable 115)` once per cadence for every creature, and
+variable 115 is set by no shipped global record and no shipped level, so that
+tick's shipped amount is zero. The port's three points per rest step remain
+port policy.
 The HUD names each living rival's library step and the map repeats that label
 over the rival's heart.
 

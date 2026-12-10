@@ -9496,6 +9496,14 @@ impl World {
                 {
                     creature.fatigue = creature.fatigue.saturating_sub(4);
                     let max = creature.max_hp();
+                    // Port policy. The engine's own repair step (`0x476600`)
+                    // heals `min(missing health, variable 115)` once per
+                    // cadence and runs for every creature, not only a
+                    // sleeping one; variable 115 ships in no
+                    // `GlobalVariables.kwd` record and in no level's
+                    // `Variables.kld`, so the engine's number is zero. The
+                    // three points a rest step are the port's own choice, not
+                    // a recovered rate.
                     creature.hp = (creature.hp + 3).min(max);
                     if creature.fatigue == 0 {
                         creature.job = Job::Idle;

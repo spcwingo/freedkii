@@ -4374,14 +4374,38 @@ The player object carries the lair and prison totals the job code reads:
 the generic availability query `0x4bc050`, caching the count in `Lair` — a
 claimability check for the job system, not a capacity formula.
 
-### Still open: creatures do not take this path yet
+### Creatures do not take this path, but their regen tick is now placed
 
 Creature rows are 5449 bytes and go through `0x55F170` into a much larger
 definition object, not through the 732-byte converted record above, so the
-creature full-health word and any creature repair rate are still unplaced. The
-port's lair healing stays its own until one of those links closes.
-`*(thing + 0xf6)` itself, though, is no longer open: it is the definition slot,
-and the door rows prove what its `+0x91`/`+0x93` pair means.
+creature full-health word is not read from the small slot.
+`*(thing + 0xf6)` itself is the definition slot, and the door rows prove what
+its `+0x91`/`+0x93` pair means.
+
+### Recovered: the per-second creature repair tick
+
+`0x476600` is the creature's once-per-second repair step. It runs when the
+byte at `+0xaf` differs from the cadence byte `ds:0x6dd618` (the same slot the
+room ticks divide by, shipped 4), stamps the cadence into `+0xaf`, and emits
+the six effect slots 0..5 through `0x473800`, each with the word
+`ds:0x6dd970` as its parameter. It then loads the creature pointer from
+`+0x8`, resolves its level (`+0x402`) and definition (`+0x36f`), computes the
+level-scaled maximum health exactly as `0x4a98b0` does
+(`definition+0x692`, or the percent table at `DAT_006cf048 + 0xe1 + 2*level`
+above level 1), and hands `min(missing health, ds:0x6dd97e)` to
+`0x4a98b0`. So a creature's out-of-combat repair is not a baked constant: it
+is the word in the global slot `0x6dd97e`, capped by the missing health.
+
+`0x6dd970` and `0x6dd97e` are fed by the script-variable setters at
+`0x510e4f` and `0x510ec9`, which are entries **102** and **115** of the
+237-entry setter table at `0x511478`. Neither id appears in
+`GlobalVariables.kwd` (that file's array starts at id 157) and a scan of all
+56 shipped `*Variables.kld` files finds no record 102 or 115 either, so both
+slots keep their zeroed default in every shipped level: the tick runs, emits
+its effects, and heals zero. FreeDKII therefore cannot take a lair repair
+rate from the shipped data, because the data ships none; any per-tick lair
+healing in the port is port policy, and a level that wanted engine-driven
+repair would have to set variable 115.
 
 `0x4dc230` is not a regeneration module, despite what an earlier note here said.
 It is the room dump described above, and `RegenerateHealthCounter %d` and
