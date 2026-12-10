@@ -2159,7 +2159,7 @@ const HORNY_SPELLS: &[SpellSlot] =
 /// A `CreatureSpells.kwd` row whose shipped name names its caster.
 ///
 /// The table has 39 rows and no creature column: the record's own id is the
-/// low byte at `+0xE6`, its mana price the dword at `+0xC8`, and the rows
+/// low byte at `+0xE6`, its power the dword at `+0xC8`, and the rows
 /// whose names begin with a creature's name (`Warlock Fireball`, `Mistress
 /// Freeze`, ...) are that creature's spells. Rows with generic names (`Gas
 /// Cloud`, `Slow`, `Drain`, ...) name no caster in themselves; the creature's
@@ -11718,6 +11718,55 @@ impl World {
                 continue;
             }
 
+            // A spell-casting hero spends its next attack on the first shipped
+            // slot a level-1 creature may use. The slot's power and cooldown
+            // are the shipped ones; the port has no hero level, so the later
+            // rows (Wizard Firebomb, the Archer's Grenade, the Fairy's
+            // Lightning) stay unused. Casting here replaces the basic attack
+            // for that cycle instead of adding to it, and never runs faster
+            // than the hero's normal attack clock.
+            if hero.cooldown == 0 {
+                if let Some(slot) = hero
+                    .kind
+                    .spell_slots()
+                    .iter()
+                    .copied()
+                    .find(|slot| slot.level <= 1)
+                {
+                    let pace = slot.cooldown_ticks().max(ATTACK_COOLDOWN);
+                    // Spell strength rides the hero's own statistics. A retail
+                    // map places heroes at their shipped level, and the
+                    // generated campaign scales the same fields down (or the
+                    // boss up), so the ratio keeps both on one scale without a
+                    // separate level field.
+                    let scale = hero.damage as i64 * 100 / i64::from(hero.kind.damage().max(1));
+                    let power = |base: i32| {
+                        ((i64::from(base) * scale / 100).max(1)) as i32
+                    };
+                    if slot.spell.heals() {
+                        if hero.hp < hero.max_hp {
+                            hero.hp =
+                                (hero.hp + power(slot.spell.heal_amount())).min(hero.max_hp);
+                            hero.cooldown = pace;
+                            continue;
+                        }
+                    } else if slot.spell.damage() > 0 {
+                        let range = hero.kind.range();
+                        let target = creatures.iter().position(|creature| {
+                            creature.hp > 0
+                                && (creature.at.0 - hero.at.0).abs()
+                                    + (creature.at.1 - hero.at.1).abs()
+                                    <= range
+                        });
+                        if let Some(index) = target {
+                            creatures[index].take_damage(power(slot.spell.damage()));
+                            hero.cooldown = pace;
+                            continue;
+                        }
+                    }
+                }
+            }
+
             let adjacent = creatures.iter().position(|creature| {
                 creature.hp > 0
                     && (creature.at.0 - hero.at.0).abs() + (creature.at.1 - hero.at.1).abs() <= 1
@@ -21211,6 +21260,94 @@ mod tests {
             slow: 0,
             sleep: 0,
         }
+    }
+
+    fn spell_hero(kind: HeroKind, at: (i32, i32), hp: i32, max_hp: i32) -> Hero {
+        Hero {
+            id: 900,
+            kind,
+            at,
+            hp,
+            max_hp,
+            boss: false,
+            damage: kind.damage(),
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            slow: 0,
+            sleep: 0,
+        }
+    }
+
+    fn spell_target(world: &mut World, at: (i32, i32), hp: i32) -> usize {
+        let id = world.next_id;
+        world.next_id += 1;
+        let mut target = Creature::new(id, CreatureKind::Imp, at);
+        target.curves = world.curves;
+        target.hp = hp;
+        world.creatures.push(target);
+        world.creatures.len() - 1
+    }
+
+    #[test]
+    fn a_level_one_hero_casts_its_first_shipped_slot_in_place_of_an_attack() {
+        let mut world = world_with_specials(&[]);
+        world.heroes.clear();
+        world.creatures.clear();
+        // Wizard Fireball is 300 at the shipped level-1 row, paced 34 ticks.
+        world
+            .heroes
+            .push(spell_hero(HeroKind::Wizard, (5, 5), 150, 150));
+        let target = spell_target(&mut world, (7, 5), 500);
+        world.step();
+        assert_eq!(
+            world.creatures[target].hp, 200,
+            "the shipped 300 lands instead of the 17-point attack"
+        );
+        assert_eq!(world.heroes[0].cooldown, 34, "the slot's 11345 is 34 ticks");
+
+        // The Elf's Arrow is 225 at 2867 (eight ticks), but the hero's own
+        // attack clock is the floor, so the next cast waits eighteen ticks.
+        world.heroes.clear();
+        world.creatures.clear();
+        world
+            .heroes
+            .push(spell_hero(HeroKind::ElvenArcher, (5, 5), 100, 100));
+        let target = spell_target(&mut world, (7, 5), 500);
+        world.step();
+        assert_eq!(world.creatures[target].hp, 275);
+        assert_eq!(world.heroes[0].cooldown, ATTACK_COOLDOWN);
+    }
+
+    #[test]
+    fn a_monk_mends_itself_and_a_fairy_does_not_cast_an_unopened_row() {
+        let mut world = world_with_specials(&[]);
+        world.heroes.clear();
+        world.creatures.clear();
+        world
+            .heroes
+            .push(spell_hero(HeroKind::Monk, (5, 5), 100, 250));
+        let target = spell_target(&mut world, (7, 5), 500);
+        world.step();
+        assert_eq!(world.heroes[0].hp, 250, "the shipped 1000 is capped at max");
+        assert_eq!(world.creatures[target].hp, 500, "the heal takes the action");
+        assert_eq!(world.heroes[0].cooldown, ATTACK_COOLDOWN);
+
+        // The Fairy's first row opens at level 4, and the port has no hero
+        // level, so it keeps its basic 22-point attack.
+        world.heroes.clear();
+        world.creatures.clear();
+        world
+            .heroes
+            .push(spell_hero(HeroKind::Fairy, (5, 5), 150, 150));
+        let target = spell_target(&mut world, (7, 5), 500);
+        world.step();
+        assert_eq!(world.creatures[target].hp, 478);
+        assert_eq!(world.heroes[0].cooldown, ATTACK_COOLDOWN);
     }
 
     #[test]

@@ -3270,13 +3270,22 @@ only casters start at level 1.
   records at all: scanning every `u16` and `u32` offset of all 44 rows for the
   port's thirteen values finds no match, and no offset carries any monotone
   zero-based sequence for those thirteen kinds, so `CreatureKind::research_tier`
-  stays policy. Heroes fight with their shipped range and damage and now carry
+  stays policy.   Heroes fight with their shipped range and damage and now carry
   their shipped `Creatures.kwd +0xDC4` rows through `HeroKind::spell_slots`,
   with modelled Fireball, Firebomb, arrow, Grenade, heal and Lightning effects.
-  They still do not cast them: the hero AI's casting rules are not recovered.
-  Wiring every caster to fire its row off the slot cooldown wiped out the
-  campaign tests, so the selection rules are load-bearing and stay open rather
-  than guessed. Replace every remaining placeholder constant.
+  A hero now spends its next attack on the first row a level-1 creature may
+  use: Wizard Fireball, Elf Archer Arrow or Monk Heal. The cast uses the row's
+  shipped power and cooldown, at the hero's own attack range, and its cooldown
+  is floored by the normal attack clock so a spell replaces a swing rather
+  than adding one. Spell power rides the hero's `damage` field, which is the
+  shipped level and difficulty scaling for a map-placed hero and the
+  generated campaign's own percentage for a wave hero, so both stay on one
+  scale. The port has no hero level, so the later rows a level-4 or level-8
+  hero would open (Firebomb, Grenade, Guided Bolt, Lightning) and the Fairy's
+  level-4 first row stay unused; the hero AI's own selection rules remain
+  unrecovered. Earlier additive casting of every row wiped out the campaign;
+  this replacement rule keeps every campaign level winnable with the same
+  margin. Replace every remaining placeholder constant.
 - **M4 (partly done)** — creatures have hunger and fatigue, choose eat, sleep
   training and research jobs, can be possessed and moved directly, slapped, picked up
   and dropped with the original's drop-stun; portals attract them from built
