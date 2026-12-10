@@ -8063,8 +8063,8 @@ mod tests {
                 .iter()
                 .filter(|creature| creature.kind == CreatureKind::Imp)
                 .count(),
-            3,
-            "Receive Imps brings its three arrivals"
+            freedkii_core::TEMPLE_RECEIVE_IMPS as usize,
+            "Receive Imps brings variable 188's ten arrivals"
         );
 
         game.world.grid.set(6, 6, Tile::Temple);
