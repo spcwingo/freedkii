@@ -1126,8 +1126,9 @@ mana share on the same one-second tick and cap as the human Keeper. On the
 shipped pay period it pays its own army's `Creatures.kwd` wages from its own
 treasury; a paid army gains heart, a short treasury costs every creature heart
 and a creature whose heart reaches zero abandons the dungeon. Each player
-walks its own portal schedule — past `last + (count^2 + 25) * 4`, the shipped
-`FUN_004d10a0` formula with both settings pinned by the shipped globals —
+walks its own portal schedule — past `last + (count^2 + 25) * 4` engine turns
+(348 port ticks for a bare rival), the shipped `FUN_004d10a0` formula with
+both settings pinned by the shipped globals —
 so its own portals draw the next `Variables.kld` `CREATURE_POOL` row for that
 player, using the same fifteen-for-the-first-portal and five-for-each-further
 allowance as the human's portal. The roster, its cursor and the walk stamp
@@ -2983,9 +2984,11 @@ only casters start at level 1.
     `FUN_004d1080` clears the player's creature counter `+0x4d` and stores the
     game clock (`0x50b3c0`) at `+0x49`. The player update `FUN_004d10a0`
     runs the due path (`0x4d1400(player, 1)`, then restamps `+0x49`) only
-    past `last + (count^2 + slot 3) * slot 19`, where `count` is `+0x4d`
-    and slots 3/19 are game settings (variables 3 and 21, shipped 25 and 4;
-    file record 19 has no setter and ships nowhere): exact equality jumps
+    past `last + (count^2 + slot 3) * slot 19` engine turns, where `count`
+    is `+0x4d` and slots 3/19 are game settings (variables 3 and 21, shipped
+    25 and 4; file record 19 has no setter and ships nowhere). The port
+    counts twelve ticks a second to the engine's four, so it multiplies
+    that wait by three (`TICKS_PER_ENGINE_TURN`); exact equality jumps
     past it (`je 0x4d1114`) to a second block that fires only on exact
     equality twelve ticks earlier (`now == last + (count^2 + base - 3) *
     interval`), calls `0x4d1400(player, 0)` without the `0x4d1220`
@@ -3048,7 +3051,8 @@ only casters start at level 1.
     `Leaving` job, walks to its nearest claimed portal and disappears there,
     and the arrival clock holds for ten ticks (`PORTAL_DEPARTURE_BLOCK`). The
     port now paces each player's walk on the shipped `FUN_004d10a0` schedule
-    (past `last + (count^2 + 25) * 4`, both settings pinned by the shipped globals),
+    (past `last + (count^2 + 25) * 4` engine turns, three port ticks each,
+    both settings pinned by the shipped globals),
     restamping on every past-deadline walk the way `+0x49` does. The cap in front
     of the weight is recovered: a player gets no wheel record once the flagged
     count of its `+0x6` chain reaches `A + (N-1) × B`, where `N` is its

@@ -4713,9 +4713,14 @@ is slot 3 at `0x4d10d3`, interval slot 19 at `0x4d10e3`): `0x4d10f2..0x4d10fb`
 computes `now >= deadline` into `[esp+0xc]` and `je 0x4d1114` skips exact
 equality, so the `0x4d1400(1)` call and the `+0x49 = now` restamp at
 `0x4d1101..0x4d1111` run only when `now` is strictly past the deadline.
+The clock `0x50b3c0` and the stamp `+0x49` are engine turns; the port
+counts twelve ticks a second to the engine's four, so it multiplies the
+whole wait by three (`TICKS_PER_ENGINE_TURN`).
 The second fires only on exact equality at `0x4d1145..0x4d1147` (`sete`):
 `now == last + (count^2 + base - 3) * interval` — twelve ticks before the
-restamp at shipped values — then calls `0x4d1400(0)` and requires a
+restamp at shipped values; the `3` is three engine turns at the session
+pacer's four turns a second, which is twelve port ticks — then calls
+`0x4d1400(0)` and requires a
 nonzero word at `[room+0x19]+0x425`, a `*0x1d8` virtual call on the
 `+0x2d`/`+0x2e` bytes, and `0x44e4c0` before spawning. The flag in
 `0x4d1400` gates the `0x4d1220` attraction refresh: the entry at `0x4d1425`
