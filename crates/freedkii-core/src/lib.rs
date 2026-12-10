@@ -13935,9 +13935,18 @@ fn fire_trap_effect(
             // target's `+0x40` health - the victim's own maximum health, so
             // the crush is lethal. The boulder adds the same amount to its
             // `+0x155` wear and state 17 destroys it once that reaches its
-            // `+0x40` health (4000, the settings global `0x6DD9B2`). The port
-            // resolves the trap on one tile, so only that spawn crush is
-            // modelled: it kills whatever intruder stands on the trap.
+            // `+0x40` health (4000, the settings global `0x6DD9B2`).
+            //
+            // The tick's other two helpers are `0x497E70` and `0x498110`.
+            // The first moves the boulder `+0x151` units per tick (variable
+            // 158 / the game rate 4 = 1228) scaled down to half by the wear,
+            // turns it where `0x44C760` says the cell ahead is blocked, and
+            // shoves things within three tiles by 701 (variable 161)
+            // through `0x4A9E20`. The second wears it on water (health/10),
+            // lava (health/6) and three unnamed cell occupants (health/3).
+            // The port resolves the trap on one tile, so only that spawn
+            // crush is modelled: it kills whatever intruder stands on the
+            // trap.
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
                 hero.hp = 0;
             }

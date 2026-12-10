@@ -942,6 +942,19 @@ The boulder destroys itself once wear reaches its `+0x40` health, so its 4000
 buys it only a few victims. The earlier `+0x13C`/`+0x140` sweep (`0x4A3570`)
 belongs to a different object class and stays unused.
 
+The rest of the tick is two helpers. `0x497E70` moves the boulder 1228 world
+units per tick (variable 158's 4915 over the game rate 4), scaled by variable
+160 (50) so that wear drags it down to half speed at the break; a step crosses
+at most to the next tile centre, `0x4970B0` reports each crossing and one of
+`0x497610`/`0x497440`/`0x4977E0`/`0x497270` turns it, but only where
+`0x44C760` says the cell ahead is blocked - both perpendicular neighbours open
+reverses it, one open turns into it, neither open picks a perpendicular at
+random. After moving it shoves every thing within three tiles by 701 (variable
+161) through `0x4A9E20`, accumulating on the thing's `+0x517`. `0x498110`
+wears it by `health/10` on water, `health/6` on lava and `health/3` on three
+unnamed cell occupants, so 4000 health lasts ten, seven and four ticks
+respectively.
+
 The port resolves a boulder trap on its own tile, which is exactly the spawn
 crush: it kills the intruder standing on the trap and does not model the roll
 or its wear. A trap on a busy corridor therefore kills one intruder per

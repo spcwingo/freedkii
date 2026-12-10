@@ -1994,6 +1994,117 @@ kills the intruder standing on the trap rather than applying a fixed damage
 roll. The roll that follows, with its per-victim wear against 4000, is
 recovered but not modelled because the port has no rolling object.
 
+### Recovered: the boulder's full state-17 tick
+
+`0x4983D0` is three helpers and a break test, in this order:
+
+```text
+0x4983D0(this):
+  0x4979B0(this)        ; crush the thing on the tile ahead
+  0x497E70(this)        ; move, turn at walls, shove nearby things
+  0x498110(this)        ; wear from the ground it is crossing
+  if (this+0x155 >= this+0x40) { vtable+0x20(this); cue 0xF4 }
+  return 1
+```
+
+The numbers are variables in the block at `0x6DD5D8`. `GlobalVariables.kwd`
+(16-byte records: id, value, 8 bytes of padding) carries them at file offset
+`0xC08` onwards:
+
+| var | global | shipped | tick's use |
+| --- | --- | --- | --- |
+| 157 | `0x6DD9B2` | 4000 | the boulder's health |
+| 158 | `0x6DD9B4` | 4915 | roll speed numerator |
+| 159 | `0x6DD9B8` | 50 | not read by the tick |
+| 160 | `0x6DD9B9` | 50 | the wear/speed mix percentage |
+| 161 | `0x6DD9BA` | 701 | proximity shove per tick |
+| 162 | `0x6DD9BC` | 4 | shove radius in tiles |
+
+**The move (`0x497E70`).** It first refreshes the rolling loop: `0x74B100`
+vtable `+0x20` with cue `0x14F`, the definition word `+0x10E` and the position
+at `+0x1A`, and stores the returned handle at `+0x2E`. `+0x151` is the per-tick
+speed the spawner set, variable 158 / `0x6DD618` (4) = 1228 world units. It is
+then scaled by the variable-160 percentage and the wear:
+
+```text
+p = var160 (50), v = this+0x151
+speed = (p*v/100) * (health - wear)/health + (100 - p)*v/100
+      = 614 * (2 - wear/4000)
+```
+
+so 1228 units per tick at full health and 614 at the break - the boulder runs
+at half speed by the time it shatters. The direction lives at `+0x149`/`+0x14D`
+(the object dump labels them `PreferedHorizontalDirection` and
+`PreferedVerticalDirection`), each `+-0x1000` or 0, and a step is
+`speed*dir >> 12`, so `speed` along the one moving axis. `+0xDC` receives the
+same speed times 0.3183 (390 at full health, 195 at the break) for the
+object's animation path; `0x48E89D` compares it, but what it draws is not
+decoded. The constant is `1/pi` to the magic number's error - a ball of radius
+1024 (a quarter tile) has circumference 6434 and 2048 angle units per turn,
+2048/6434 = `1/pi` - which is consistent with a rolling rotation but not
+proven.
+
+**Turning.** At every tile centre on an axis it is moving (low 12 bits of the
+coordinate equal `0x800`), that axis's turn helper runs: `0x497610` for -Y,
+`0x4977E0` for +Y, `0x497270` for -X and `0x497440` for +X. Each one probes
+the cell ahead with `0x44C760` and returns 0 unless that cell is **blocked**
+(`0x44C760` is 1 for a terrain definition with bit 0 set, for the special
+shapes `0xB`/`0x14`, and for a cell holding a class-2 thing whose definition
+`+0xF4` has bit `0x10000`). When it is blocked the helper looks at the two
+perpendicular neighbours:
+
+* both open - reverse along the movement axis (`+0x1000` against the old
+  direction);
+* one open - turn into it, zeroing the old axis and setting the new one to
+  `+-0x1000`;
+* both blocked - pick a perpendicular at random (a `0x19660D` LCG from
+  `[level+0x15A0]`, `+-0x1000`) unless the scratch byte for that axis is
+  nonzero, in which case its signed value is the direction. The scratch bytes
+  are `+0x159` for the X helpers and `+0x15A` for the Y helpers.
+
+Every turn also adds `health/10` to the wear and broadcasts
+`(0x14, 0x32, owner, 0x0A)` through `0x50B3B0` - the bounce.
+
+**Sub-tile stepping.** `0x4970B0(this, &dx, &dy, &code)` advances the
+position in tile-sized pieces. Each axis is clamped so the move cannot pass a
+tile centre without reporting it; a centre crossing sets `code` to 0..3
+(0 = north, 1 = east, 2 = south, 3 = west) and `0x497E70` then calls that
+direction's turn helper and loops with the leftover step. The step always ends
+in `0x4AC0D0(this, &pos)`, which re-registers the object in its new cell. When
+a turn helper reports 1 and the boulder is still alive, cue `0x149` plays at
+the new position.
+
+**The shove.** After the move, the helper resolves the amount
+`health && def+0x104 ? var161*health/def+0x104 : var161`; the `Boulder` row's
+`+0x104` is 0, so it is a flat 701. `0x4A9E20(this, id, 701, var162<<12)` walks
+the cells around the object within `(var162-1)` tiles (3), keeps the things
+`0x4B58C0` accepts that `0x449E70` finds a walk line to, and calls
+`0x45B970(thing, 701, boulderId)` on each. That primitive adds 701 to the
+thing's word `+0x517` and, when the total beats the threshold word `+0x528`,
+stores the boulder's id at `+0x526`. So the roll is a three-tile knock/stun
+accumulator, not health damage. Last, `0x6500D4(dirY, dirX)` turns the
+direction into the 2048-unit angle stored at `+0xF3` and `+0x101`.
+
+**The ground (`0x498110`).** It clears bit 4 of `+0x91`, resolves the cell,
+reads its terrain definition `0x6CD1A0[byte[cell+0xA]]` and tests the flags at
+`+0x17B`:
+
+* **water** (bit 7, `Terrain.kwd` row 4) - `wear += health/10`, cue `0x14B`;
+* **lava** (bit 8, row 5) - `wear += health/6`, cue `0x14C`, cue `0x10E` at a
+  point half a step ahead (its distance clamped up to `0xC00`), and bit 4 of
+  `+0x91` set;
+* otherwise, if the cell's occupant (`0x6D95C8[word[cell+2] & 0xFFF]` through
+  `0x44E4C0`) has class byte `+0x18` equal to 3, `0xD` or `0x10` and
+  `0x44D110(occupant, &pos)` is below `0x1000`, `wear += health/3`;
+* every tick ends with cue `0x110` at the position.
+
+Each branch clamps the new wear to `health`, so the boulder can never carry
+more damage than it has health; the handler's `wear >= health` test then
+retires it on the same tick. With 4000 health the integer divisions give 666,
+400 and 1333, so lava breaks it on the seventh tick (6 x 666 = 3996 is still
+short), water on the tenth (10 x 400 = 4000) and the three unlisted occupants
+on the fourth (3 x 1333 = 3999).
+
 ### Recovered: the creature's debug dump names its timer block
 
 The creature class has the same kind of labelled dump, and it is far richer:
