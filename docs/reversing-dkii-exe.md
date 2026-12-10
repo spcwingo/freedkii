@@ -3448,9 +3448,9 @@ Gems 100 and Reinforced Wall 900; the Dig action and Destroy Walls both arrive
 through this same function.
 
 The `CreatureSpells.kwd` copier `FUN_005608a0` maps each 266-byte record: the
-spell id byte at `+0xE6` (1 to 39), the mana price dword at `+0xC8`, the
+spell id byte at `+0xE6` (1 to 39), the power dword at `+0xC8`, the
 category at `+0xCC`, the buff kind at `+0xEE`, and the shot and impact slots
-near `+0xDA`. The record has no creature field, and no creature list in
+near `+0xDA` (see "A creature spell's number is its own power" below). The record has no creature field, and no creature list in
 `Creatures.kwd` was found; for 27 of the 39 rows the name begins with the
 caster's name. FreeDKII therefore links only the named rows (Warlock, Dark
 Elf, Mistress, Salamander, Dark Angel) and documents its caster policy in
@@ -3540,6 +3540,40 @@ creature:
   (see the flag table above), so a shipped heal carries a shot type just as a
   Fireball does - which is why the port models a heal as a shot whose impact
   delivers the heal.
+
+### A creature spell's number is its own power, not the shot's damage
+
+The shot definition does not decide what a creature spell does. The chain is
+three copies long, and each link is visible in the executable:
+
+1. `FUN_005608a0` copies the `CreatureSpells.kwd` record's `+0xC8` dword to
+   its object's `+0x118` (`0x5609b2`).
+2. The spell-record builder `FUN_004ec440` copies that to the 70-byte spell
+   record's `+0x1F` (`0x4ec62f`), guarded by the row's `+0x34` presence word.
+3. At the cast, `0x490550` writes `[record+0x1f]` and `[record+0x23]` into the
+   spawned shot's `+0x13C` (`Data1`) and `+0x140` (`Data2`) — the store is at
+   `0x490777`, after `0x4ae830` has returned the new shot.
+
+So the shot's own `Data1` (`Shots.kwd +0xB4`), and its `+0x98` damage, are
+overwritten before the impact. What the impact applies is `-Data1`: the generic
+impact path passes the negated field to the health entrance `0x4a33f0`, and the
+effect handlers read the same field as their magnitude — the freeze handler
+multiplies it by the cadence into the freeze timer, and the Drain handler reads
+it as a percentage of the caster's health. The field is therefore the spell's
+effect size: Fireball 300, Firebomb 600, Lightning 300, Guided Bolt 300, Arrow
+300, Salamander Fireball 225, Dark Angel Firebomb 600, Salamander Spit 150,
+Disruption 990, Reaper Fireball 300, Drain 25 (percent), Heal Creature 1000.
+
+Two consequences the port follows:
+
+- a creature spell never deals its `Shots.kwd` row's `+0x98` (50/250/25/100);
+  only the two Hail Storm rows are ambiguous, because their `+0xC8` is 10 and 12
+  while the cloud they spawn fires instant-hit shots whose row carries 25, so
+  the port keeps 25 and says so;
+- `Heal Creature` mends by 1000, clamped at the target's maximum, not to full.
+
+Trap shots are not casts: they carry `+0xB4` = 0, so a trap's effect duration
+must come from somewhere else — unfound at the time of writing.
 
 The dispatcher reads the handler's return in the opposite way one might guess: a
 **nonzero** result keeps the action alive (`0x48e962` jumps to the epilogue),

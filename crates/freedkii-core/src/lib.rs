@@ -2113,8 +2113,22 @@ impl CreatureSpell {
         }
     }
 
-    /// The spell's mana price, the shipped dword at record `+0xC8`.
-    pub fn cost(self) -> u32 {
+    /// The spell's own power, the shipped dword at record `+0xC8`.
+    ///
+    /// The `CreatureSpells.kwd` copier `0x5608a0` copies it to its object's
+    /// `+0x118` (`0x5609b2`), and the spell-record builder `0x4ec440` moves
+    /// that to the 70-byte spell record's `+0x1F` (`0x4ec62f`, guarded by the
+    /// row's presence word at `+0x34`). The cast `0x490550` then writes the
+    /// spell record's `+0x1F`/`+0x23` into the spawned shot's `+0x13C`/`+0x140`
+    /// (`0x490777`), overwriting the shot definition's own `Data1`/`Data2`.
+    /// So a creature spell deals its own number, not the `Shots.kwd` row's
+    /// `+0x98`, and the same number is what the effect handlers read as
+    /// `Data1`: the freeze timer `0x4a5150` multiplies it by the cadence, and
+    /// the drain `0x4a6c30` reads it as a percentage.
+    ///
+    /// The port's economy never charges it, because the original spends
+    /// nothing here: the field is the effect's magnitude, not a price.
+    pub fn power(self) -> u32 {
         match self {
             CreatureSpell::Fireball | CreatureSpell::Lightning | CreatureSpell::GuidedBolt => 300,
             CreatureSpell::Firebomb | CreatureSpell::DarkAngelFirebomb => 600,
@@ -2134,32 +2148,50 @@ impl CreatureSpell {
         }
     }
 
-    /// Damage the matching `Shots.kwd` row carries at `+0x98`.
+    /// Damage the spell's impact deals.
     ///
-    /// The row is chosen by name: Fireball 50, Firebomb 250, Lightning Shot
-    /// 25, Guided Bolt 100, Arrow 100, Hail Storm 25, Salamander Fireball 50,
-    /// Salamander Spit 50, Disruption 50 and Reaper Fireball 50. `Drain` also
-    /// carries 50 there, but slot 35 reads it as a percentage of the caster's
-    /// health rather than as damage (see [`CreatureSpell::drains`]). Freeze
-    /// and Heal are effect spells, not damage.
+    /// A creature spell's shot is stamped with the spell record's power at
+    /// cast time (`0x490777`, see [`CreatureSpell::power`]), and the generic
+    /// impact path passes `-Data1` to `0x4a33f0`, so the amount is the shipped
+    /// `+0xC8` dword: Fireball 300, Firebomb 600, Lightning 300, Guided Bolt
+    /// 300, Arrow 300, Salamander Fireball 225, Dark Angel Firebomb 600,
+    /// Salamander Spit 150, Disruption 990 and Reaper Fireball 300. The two
+    /// Hail Storm rows are the exception: their `+0xC8` is 10 and 12, smaller
+    /// than the 25 their `Shots.kwd` row carries, so the cloud the spell spawns
+    /// is what deals the 25 and the port keeps that row's number. `Drain`
+    /// reads `Data1` as a percentage instead of damage (see
+    /// [`CreatureSpell::drains`]), and Freeze, Heal, the gas clouds and Slow are
+    /// effect spells.
     pub fn damage(self) -> i32 {
         match self {
             CreatureSpell::Fireball
-            | CreatureSpell::SalamanderFireball
-            | CreatureSpell::SalamanderSpit
-            | CreatureSpell::Drain
-            | CreatureSpell::Disruption
-            | CreatureSpell::ReaperFireball => 50,
-            CreatureSpell::Firebomb | CreatureSpell::DarkAngelFirebomb => 250,
-            CreatureSpell::Lightning
-            | CreatureSpell::HailStorm
-            | CreatureSpell::DarkAngelHailStorm => 25,
-            CreatureSpell::GuidedBolt | CreatureSpell::Arrow => 100,
+            | CreatureSpell::Lightning
+            | CreatureSpell::GuidedBolt
+            | CreatureSpell::Arrow
+            | CreatureSpell::ReaperFireball => 300,
+            CreatureSpell::Firebomb | CreatureSpell::DarkAngelFirebomb => 600,
+            CreatureSpell::SalamanderFireball => 225,
+            CreatureSpell::SalamanderSpit => 150,
+            CreatureSpell::Disruption => 990,
+            CreatureSpell::Drain => 25,
+            CreatureSpell::HailStorm | CreatureSpell::DarkAngelHailStorm => 25,
             CreatureSpell::Freeze
             | CreatureSpell::HealCreature
             | CreatureSpell::GasCloud
             | CreatureSpell::GasMissile
             | CreatureSpell::Slow => 0,
+        }
+    }
+
+    /// Health one heal restores: the shipped `+0xC8` power, 1000.
+    ///
+    /// `Warlock Heal Creature` (row 14) and `Monk Heal Creature` (row 32) both
+    /// carry 1000, and the impact's `Modify Health` slot lands it on the target.
+    pub fn heal_amount(self) -> i32 {
+        if self.heals() {
+            self.power() as i32
+        } else {
+            0
         }
     }
 
@@ -2188,9 +2220,10 @@ impl CreatureSpell {
     ///
     /// Slot 35 of the shot-impact table (`0x4a6c30`) is `Drain`: it moves
     /// `Data1` percent of the caster's level-scaled health out of the target
-    /// and into the caster, clamped to what the target still has. The shipped
-    /// `Drain` row carries 50 at `+0x98`, so its [`CreatureSpell::damage`] is a
-    /// percentage here, never a flat amount.
+    /// and into the caster, clamped to what the target still has. `Data1` is the
+    /// spell record's power, so the shipped `Drain` row's `+0xC8` of 25 is the
+    /// percentage; [`CreatureSpell::damage`] reports it as the amount, and it is
+    /// never a flat hit.
     pub fn drains(self) -> bool {
         self == CreatureSpell::Drain
     }
@@ -2199,7 +2232,7 @@ impl CreatureSpell {
     /// level-scaled maximum. Zero for every other spell.
     pub fn drain_percent(self) -> i32 {
         if self.drains() {
-            self.damage()
+            self.power() as i32
         } else {
             0
         }
@@ -9434,12 +9467,13 @@ impl World {
                         }
                     }
                     CastTarget::Creature(id) => {
-                        if let Some((id, _, _, _, max_hp)) = allies
+                        if allies
                             .iter()
-                            .copied()
-                            .find(|ally| ally.0 == id && ally.3 > 0)
+                            .any(|ally| ally.0 == id && ally.3 > 0)
                         {
-                            pending_heals.push((id, max_hp));
+                            // The impact mends by the spell's own power (1000
+                            // for `Warlock Heal Creature`), not to full.
+                            pending_heals.push((id, cast.spell.heal_amount()));
                         }
                     }
                     CastTarget::EnemyCreature(id) => {
@@ -10265,10 +10299,10 @@ impl World {
                 creatures[caster].add_xp(COMBAT_XP);
             }
         }
-        for (id, max_hp) in pending_heals {
+        for (id, amount) in pending_heals {
             if let Some(target) = creatures.iter_mut().find(|creature| creature.id == id) {
                 if target.hp > 0 {
-                    target.hp = max_hp.min(target.max_hp());
+                    target.hp = (target.hp + amount).min(target.max_hp());
                 }
             }
         }
@@ -19891,7 +19925,7 @@ mod tests {
             CreatureSpell::Slow,
         ]
         .iter()
-        .map(|spell| (spell.record(), spell.name(), spell.cost()))
+        .map(|spell| (spell.record(), spell.name(), spell.power()))
         .collect();
         assert_eq!(
             rows,
@@ -19921,13 +19955,19 @@ mod tests {
         assert!(!CreatureSpell::Slow.sleeps());
         assert!(CreatureSpell::Slow.slows());
         assert_eq!(CreatureSpell::GasMissile.damage(), 0, "the gas is an effect");
-        assert_eq!(CreatureSpell::Drain.damage(), 50, "Shots.kwd Drain row");
-        assert_eq!(CreatureSpell::Disruption.damage(), 50);
-        assert_eq!(CreatureSpell::ReaperFireball.damage(), 50);
+        // The cast stamps the spell's `+0xC8` power into the shot, so the
+        // impact deals that number instead of the `Shots.kwd` row's `+0x98`.
+        assert_eq!(CreatureSpell::Fireball.damage(), 300);
+        assert_eq!(CreatureSpell::Firebomb.damage(), 600);
+        assert_eq!(CreatureSpell::Lightning.damage(), 300);
+        assert_eq!(CreatureSpell::Disruption.damage(), 990);
+        assert_eq!(CreatureSpell::ReaperFireball.damage(), 300);
+        assert_eq!(CreatureSpell::HealCreature.heal_amount(), 1000);
+        assert_eq!(CreatureSpell::Fireball.heal_amount(), 0);
         // Slot 35 reads Drain's Data1 as a percentage of the caster's
         // health, not as damage.
         assert!(CreatureSpell::Drain.drains());
-        assert_eq!(CreatureSpell::Drain.drain_percent(), 50);
+        assert_eq!(CreatureSpell::Drain.drain_percent(), 25);
         assert_eq!(CreatureSpell::Disruption.drain_percent(), 0);
         assert!(!CreatureSpell::ReaperFireball.drains());
         assert_eq!(
@@ -20001,8 +20041,8 @@ mod tests {
             id: 500,
             kind: HeroKind::Guard,
             at: (8, 5),
-            hp: 100,
-            max_hp: 100,
+            hp: 1_000,
+            max_hp: 1_000,
             boss: false,
             damage: 0,
             bounty: 0,
@@ -20028,14 +20068,14 @@ mod tests {
         );
         assert_eq!(caster.spell_cooldown, 34, "the slot's cooldown is the wait");
         let before = world.heroes[0].hp;
-        assert_eq!(before, 100 - caster.damage(), "only the melee so far");
+        assert_eq!(before, 1_000 - caster.damage(), "only the melee so far");
         // Action 16 spawns nothing until that wait has run out (`0x490550`).
         for _ in 0..34 {
             world.step();
         }
         assert!(
-            world.heroes[0].hp <= before - 50,
-            "the shot lands after the slot's cooldown and deals 50"
+            world.heroes[0].hp <= before - 300,
+            "the shot lands after the slot's cooldown and deals the spell's 300"
         );
     }
 
@@ -20524,8 +20564,8 @@ mod tests {
             id: 502,
             kind: HeroKind::Guard,
             at: (8, 5),
-            hp: 200,
-            max_hp: 200,
+            hp: 1_000,
+            max_hp: 1_000,
             boss: false,
             damage: 0,
             bounty: 0,
@@ -20555,8 +20595,8 @@ mod tests {
             world.step();
         }
         assert!(
-            world.heroes[0].hp <= before - 50,
-            "Reaper Fireball's Shots.kwd damage is 50"
+            world.heroes[0].hp <= before - 300,
+            "Reaper Fireball stamps the spell's 300, not the shot row's 50"
         );
     }
 
@@ -20607,7 +20647,7 @@ mod tests {
         );
         assert_eq!(caster.spell_cooldown, 9, "2990 in 12.12 is 9 ticks");
         let max_hp = caster.max_hp();
-        let moved = (max_hp * 50 / 100).min(400);
+        let moved = (max_hp * 25 / 100).min(400);
         let hp_before = caster.hp;
         for _ in 0..9 {
             world.step();
@@ -20620,7 +20660,7 @@ mod tests {
         assert_eq!(
             world.heroes[0].hp,
             400 - moved,
-            "Drain moves 50% of the caster's level-scaled health"
+            "Drain moves 25% of the caster's level-scaled health"
         );
         assert_eq!(caster.hp, hp_before + moved, "and it lands on the caster");
     }
@@ -20631,12 +20671,16 @@ mod tests {
         world.creatures.clear();
         let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
         world.creatures[0].hp = 1;
+        // Six tiles keeps the guard out of melee reach: this test is about the
+        // picker, and a scratch would finish a one-health caster. Its health is
+        // high enough that the level-1 Fireball does not kill it either, since a
+        // kill would level the caster up and rescale that one health point.
         world.heroes.push(Hero {
             id: 501,
             kind: HeroKind::Guard,
-            at: (8, 5),
-            hp: 100,
-            max_hp: 100,
+            at: (11, 5),
+            hp: 1_000,
+            max_hp: 1_000,
             boss: false,
             damage: 0,
             bounty: 0,
@@ -20902,12 +20946,12 @@ mod tests {
         // Both guards are six tiles away, so neither is in melee reach and the
         // first one fixes the caster's facing: the strong guard sits 45 degrees
         // off it and is never a candidate, however hard it hits.
-        world.heroes.push(test_hero(601, (11, 5), 200));
-        world.heroes.push(test_hero(602, (8, 8), 300));
+        world.heroes.push(test_hero(601, (11, 5), 1_000));
+        world.heroes.push(test_hero(602, (8, 8), 1_000));
         let melee = world.creatures[0].damage();
         world.step();
-        assert_eq!(world.heroes[0].hp, 200, "the guard ahead is out of melee");
-        assert_eq!(world.heroes[1].hp, 300, "the guard to the side is untouched");
+        assert_eq!(world.heroes[0].hp, 1_000, "the guard ahead is out of melee");
+        assert_eq!(world.heroes[1].hp, 1_000, "the guard to the side is untouched");
         assert!(
             matches!(
                 world.creatures[0].casting,
@@ -20919,13 +20963,13 @@ mod tests {
             world.step();
         }
         assert!(
-            world.heroes[0].hp <= 150,
-            "the guard ahead takes the Fireball's 50"
+            world.heroes[0].hp <= 700,
+            "the guard ahead takes the Fireball's shipped 300"
         );
-        // Whatever melee reaches the other guard, the 50-damage shot never
-        // lands on it: the picker only ever named 601.
+        // Whatever melee reaches the other guard, the shot never lands on it:
+        // the picker only ever named 601.
         assert!(
-            world.heroes[1].hp >= 300 - melee,
+            world.heroes[1].hp >= 1_000 - melee,
             "the strong guard to the side never draws the shot"
         );
     }
@@ -20979,6 +21023,61 @@ mod tests {
             behind.hp, 1,
             "an ally behind the caster is never aimed at"
         );
+    }
+
+    /// The creature `Heal Creature` impact mends by the spell's `+0xC8` power,
+    /// 1000, and the generic impact clamps at the target's maximum. A level-10
+    /// Horny has more than a thousand health, so the difference between "heals
+    /// 1000" and "heals to full" shows.
+    #[test]
+    fn a_creature_heal_restores_its_shipped_thousand() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
+        let ally = world.spawn_creature(CreatureKind::Horny, (7, 5));
+        let caster = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == warlock)
+            .unwrap();
+        world.creatures[caster].xp = XP_PER_LEVEL;
+        world.creatures[caster].spell_cooldown = 0;
+        let ally_index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == ally)
+            .unwrap();
+        // The shipped health row ends at 600 % for level 10, so a Horny has
+        // 3,600 there: far more than one heal.
+        assert!(world.creatures[ally_index].curves.set(1, 10, 600));
+        world.creatures[ally_index].xp = world.creatures[ally_index].curves.total_xp_for(10);
+        assert_eq!(world.creatures[ally_index].level(), 10);
+        let max_hp = world.creatures[ally_index].max_hp();
+        assert!(max_hp > 1_000, "a level-10 Horny outgrows one heal: {max_hp}");
+        world.creatures[ally_index].hp = 1;
+        world.heroes.push(test_hero(605, (9, 5), 100));
+        world.step();
+        assert!(
+            matches!(
+                world.creatures[caster].casting,
+                Some(Cast { spell: CreatureSpell::HealCreature, target: CastTarget::Creature(id) })
+                    if id == ally
+            ),
+            "the wounded ally ahead draws the Heal"
+        );
+        for _ in 0..34 {
+            world.step();
+        }
+        let ally = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == ally)
+            .unwrap();
+        assert_eq!(
+            ally.hp, 1_001,
+            "one heal adds its shipped 1000, not the whole bar"
+        );
+        assert!(ally.hp < max_hp, "and it stays short of full health");
     }
 
     #[test]

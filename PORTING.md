@@ -2312,21 +2312,26 @@ Creature magic now takes each caster's list from its three shipped spell slots:
 Warlock Fireball, Heal Creature and Firebomb (levels 1, 2 and 8); Dark Elf
 Arrow and Guided Bolt (1 and 8); Mistress Lightning, Freeze and Hail Storm (4,
 8 and 10); Salamander Spit and Fireball (4 and 8); Dark Angel Hail Storm (8).
-The slots name 1-based rows of `CreatureSpells.kwd`; their row ids, mana prices
-(`+0xC8`) and the matching `Shots.kwd` damages (`+0x98`: Fireball 50, Firebomb
-250, Lightning and Hail Storm 25, Guided Bolt and Arrow 100, Salamander shots
-50) are shipped values. The Dark Angel no longer gets a Firebomb: its shipped
+The slots name 1-based rows of `CreatureSpells.kwd`, and each row's power
+(`+0xC8`) is what its shot delivers: the cast copies it over the spawned shot's
+`Data1` (`0x490777`), and the generic impact subtracts `Data1`, so the
+`Shots.kwd` row's own `+0x98` never reaches a creature spell. The shipped powers
+are Fireball 300, Firebomb 600, Lightning 300, Guided Bolt 300, Arrow 300,
+Salamander Fireball 225, Salamander Spit 150, Disruption 990, Reaper Fireball
+300, Drain 25 and Heal Creature 1000. The two Hail Storm rows are the exception:
+their `+0xC8` is 10 and 12 while the cloud they spawn fires 25-damage instant
+hits, so the port keeps 25 and records the ambiguity. A creature heal adds its
+1000, clamped at the target's maximum, rather than filling the bar. The Dark Angel no longer gets a Firebomb: its shipped
 slots are Disruption, Hail Storm and Skeleton Army, and only the Hail Storm is
 modelled. Three generically named rows are modelled because the creature slot
-tables themselves name them and each one's damage is a shipped `Shots.kwd`
-value: the Vampire's Drain (record 10, slot level 8, 50), the Dark Angel's
-Disruption (19, level 4, 50) and Horny's Reaper Fireball (38, level 1, 50, 8
-ticks from 2539 in 12.12). Drain is the one recovered effect: slot 35 of the
-shot-impact table moves `Data1` percent of the caster's level-scaled health
-out of the target and into the caster, clamped to what the target still has,
-so its shipped 50 is a percentage, not damage. Disruption and Reaper Fireball
-are solid shots whose `+0xc5` byte is 7, so the collision handler applies
-their 50 damage. Two more shipped rows are modelled as port policy, because
+tables themselves name them: the Vampire's Drain (record 10, slot level 8,
+power 25), the Dark Angel's Disruption (19, level 4, power 990) and Horny's
+Reaper Fireball (38, level 1, power 300, 8 ticks from 2539 in 12.12). Drain is
+the one recovered effect: slot 35 of the shot-impact table moves `Data1`
+percent of the caster's level-scaled health out of the target and into the
+caster, clamped to what the target still has, so its shipped 25 is a
+percentage, not damage. Disruption and Reaper Fireball are solid shots whose
+`+0xc5` byte is 7, so the collision handler applies their power as damage. Two more shipped rows are modelled as port policy, because
 their kind is shipped but their size is not: the Vampire's Slow (record 8,
 level 4) halves the target's walking pace for `SLOW_DURATION` (ten seconds),
 and the Bile Demon's Gas Cloud and Gas Missile (records 5 and 6, levels 4 and
