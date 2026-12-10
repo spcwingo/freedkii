@@ -4579,8 +4579,13 @@ when it is zero, so the first half refreshes every qualifying slot's
 `+0xb5d` to `0xa000` (the `movl $0xa000,0x4(%ecx)` at `0x4d13c0`, slot+4
 from the `0xb59` base) while the second half draws without refreshing.
 The object behind `+0x19`, the `+0x425` flag and the virtual target are
-unrecovered, so the port keeps its single past-deadline (`<=` guard) walk
-with the restamp-first ordering and does not model the twelve-tick split.
+unrecovered, but the branch cannot run anyway: before any of that it tests
+`cmp dword [0x749814], 3` / `jb` at `0x4d11d5`, and an image-wide scan finds
+nine reads of `0x749814` and no write at all. The global is BSS, so it is
+zero in the shipped executable and the twelve-tick-early block is dead there
+(only an external multiplayer module could set it). The port therefore keeps
+its single past-deadline (`<=` guard) walk with the restamp-first ordering; the
+split is not a missing single-player behaviour.
 Below-deadline entry to `0x4d10a0` is unrecovered (an image-wide scan
 finds no direct `E8` caller; the only pointer is at file `0x2917c7`): room
 ticks dispatch through the room-kind table's code pointers, so the caller

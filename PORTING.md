@@ -2946,8 +2946,12 @@ only casters start at level 1.
     with virtual calls at `+0x1d8`/`+0x388` that stay unrecovered. The
     refresh flag is the difference between the two `0x4d1400` calls:
     nonzero runs `0x4d1220` (each qualifying slot's `+0xb5d` back to
-    `0xa000`), zero skips it. The port runs the past-deadline schedule and
-    leaves the twelve-tick-early exact-equality spawn unmodelled.
+    `0xa000`), zero skips it. The early branch itself tests
+    `[0x749814] >= 3` at `0x4d11d5`, and an image-wide scan finds only reads
+    of that global: nothing in `DKII.exe` ever writes it, so it stays zero
+    and the branch cannot run in the shipped single-player executable (it
+    would need a multiplayer module). The port runs the past-deadline
+    schedule and leaves that dead branch unmodelled.
     `FUN_004d1400(player, refresh)`: with a non-zero refresh it first calls
     `0x4d1220`, which writes `0xa000` to a slot's `+0xb5d` for every player
     that passes `FUN_004d1c50` (availability rows at `+0x788`, kinds 0..4

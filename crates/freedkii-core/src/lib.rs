@@ -8399,10 +8399,11 @@ impl World {
         // (`je 0x4d1114`) instead of running `0x4d1400(1)`, so the port
         // waits with `<=` and restamps `+0x49` only on the past-deadline
         // path. A due walk with no portal or a closed gate still advances
-        // the schedule; the twelve-tick-early exact-equality spawn
-        // (`0x4d1400(0)`, `[room+0x19]+0x425` gate, `+0x1d8`/`+0x388`
-        // virtuals) stays unmodelled. A blocked draw holds everything,
-        // departure included.
+        // the schedule. The twelve-tick-early exact-equality branch needs
+        // `[0x749814] >= 3` (`0x4d11d5`) and nothing in the executable writes
+        // that global, so it is dead in single player and stays unmodelled;
+        // its `0x4d1400(0)` call and `[room+0x19]+0x425` gate are recorded in
+        // the docs. A blocked draw holds everything, departure included.
         if self.portal_block > 0 {
             self.portal_block -= 1;
             return;
