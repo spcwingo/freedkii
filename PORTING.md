@@ -455,9 +455,16 @@ per-player position to measure to. Adding one now would leave it unread until
 the broadcast is ported, so the field waits for that mechanism instead of
 being carried in advance.
 
-The port has neither mechanism. Its `fear` field is a tick count set by the
-fear trap, not a dread-versus-threshold comparison, so panic, the threat ladder
-and the remembered source are missing. `+0xF0E` is **health per chicken**: the
+The port now reads the shipped halves of the mechanism: every `Creatures.kwd`
+row's fear (`+0xF10`) and threat (`+0xF12`) through
+`CreatureKind::fear`/`threat` and `HeroKind::fear`/`threat`, and the level
+ladders in `GlobalVariables.kwd` rows 2 and 3 through
+`LevelCurves::fear_percent`/`threat_percent`. It does **not** simulate panic:
+the 17-slot ring, the owner-position distance and the executable's choices
+around `FUN_0045d8f0`/`FUN_0045df40` are still unrecovered, and a port-owned
+substitute (a sense radius plus heart distance) made creatures flee from every
+hero and broke the campaign tests. Its `fear` field therefore remains a tick
+count set by the fear trap, not a dread-versus-threshold comparison. `+0xF0E` is **health per chicken**: the
 definition word `+0x694` that all four eating paths heal by, capped by the
 missing health, and the Prima guide's `Health/Chicken` column (Bile Demon 200,
 Knight 500, Troll 83, zero for the Imp, the Firefly, the undead, Horny and the
@@ -501,6 +508,20 @@ stays open. The port pays each creature this quarter of its row word on every
 training update (`CreatureKind::training_rate`), and keeps the shipped 8
 (variable 179) for the separate digging award. A `.kwd` test pins all thirteen
 Keeper kinds to their `+0xF06` rows.
+
+A sweep of the record's whole stat block leaves four words unread. `+0xF02`
+carries the bit-2 "immune to fear" flag, and no shipped row sets it, so there
+is nothing to apply. `+0xF16` (definition `+0x61a`) is the percentage-shaped
+100..273 column whose role is still open; `+0xF20` is 4096 in every row with no
+recovered reader; `+0xF22` reaches `definition+0x6bf` but its consumer is not
+identified. Everything else the port reads: health `+0xF0C`, health per chicken
+`+0xF0E`, fear `+0xF10`, threat `+0xF12`, damage `+0xF14`, mana contribution
+`+0xF18`, pay `+0xF1C`, gold capacity `+0xF1E`, walk speed `+0xEB4`, hunger step
+`+0xF4E`, the training/research/manufacturing trio `+0xF06`/`+0xF08`/`+0xF0A`,
+the three spell rows at `+0xDC4`, the attack range and the record's name and
+glyph. So no recovered, applicable creature statistic is left on the table;
+the open words are open because their meaning or reader is unknown, not because
+the port skipped a known effect.
 
 The hatchery's chicken timer is recovered and wired to real birds: `FUN_004d2fc0`
 sets room `+0x4d` to game setting slot 18 times the cadence (4),
@@ -3241,10 +3262,13 @@ only casters start at level 1.
   records at all: scanning every `u16` and `u32` offset of all 44 rows for the
   port's thirteen values finds no match, and no offset carries any monotone
   zero-based sequence for those thirteen kinds, so `CreatureKind::research_tier`
-  stays policy. Heroes fight with their shipped range and damage but do not
-  cast their shipped spell rows: the hero AI's casting rules are not
-  recovered, so a Wizard's Fireball and a Monk's Heal stay unused. Replace
-  every remaining placeholder constant.
+  stays policy. Heroes fight with their shipped range and damage and now carry
+  their shipped `Creatures.kwd +0xDC4` rows through `HeroKind::spell_slots`,
+  with modelled Fireball, Firebomb, arrow, Grenade, heal and Lightning effects.
+  They still do not cast them: the hero AI's casting rules are not recovered.
+  Wiring every caster to fire its row off the slot cooldown wiped out the
+  campaign tests, so the selection rules are load-bearing and stay open rather
+  than guessed. Replace every remaining placeholder constant.
 - **M4 (partly done)** — creatures have hunger and fatigue, choose eat, sleep
   training and research jobs, can be possessed and moved directly, slapped, picked up
   and dropped with the original's drop-stun; portals attract them from built

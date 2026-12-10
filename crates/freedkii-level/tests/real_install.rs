@@ -232,6 +232,13 @@ fn shipped_level_curves_drive_the_world() {
     let curves = loaded.level_curves();
     assert_eq!(curves.health_percent(10), 600, "health row 1 at level 10");
     assert_eq!(curves.damage_percent(10), 250, "damage row 5 at level 10");
+    // Rows 2 and 3 are the fear threshold and threat share the panic check
+    // and the threat broadcast read. They share one shipped ladder,
+    // 125 % through 500 %.
+    assert_eq!(curves.fear_percent(2), 125, "fear row 2 at level 2");
+    assert_eq!(curves.fear_percent(10), 500, "fear row 2 at level 10");
+    assert_eq!(curves.threat_percent(2), 125, "threat row 3 at level 2");
+    assert_eq!(curves.threat_percent(10), 500, "threat row 3 at level 10");
     assert_eq!(curves.experience_percent(2), 130, "experience row 13");
     assert_eq!(curves.research_percent(2), 125, "research row 17");
     assert_eq!(

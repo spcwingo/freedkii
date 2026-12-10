@@ -424,26 +424,29 @@ pub const MANA_PER_CLAIMED_PATH_TILE: u32 = 1;
 /// `[stat][value][level]` (288 of them, levels 2..=10), and the level's own
 /// `Variables.kld` may override single cells. The executable writes them
 /// through `0x511972` into the settings grid at `0x6dd6a7 + 2*(stat + 9*level)`
-/// and reads six rows back: health at row 1 (`settings + 0xe1`, `0x407bb5`),
-/// damage at row 5 (`+0x129`, `FUN_00483bc0`), the mana contribution at row
-/// 10 (`+0x6a2`, per-creature tick `0x476600`), the experience threshold at
-/// row 13 (`+0x1b9`, `FUN_004501b0`), the research skill at row 17
-/// (`+0x201`, library tick `0x475ce0`) and the manufacturing rate at row 18
-/// (workshop tick `0x475e50`). The row number is the definition
-/// attribute id of `FUN_0048c7e0`; fear, threat and `+0x69c` have rows too.
-/// Level 1 is special-cased by each reader to the definition's own value, so
-/// only 2..=10 ever consult a cell.
+/// and reads eight rows back: health at row 1 (`settings + 0xe1`, `0x407bb5`),
+/// fear at row 2 (the panic check `FUN_0045df40`), threat at row 3 (the
+/// broadcast `FUN_0045d8f0`), damage at row 5 (`+0x129`, `FUN_00483bc0`), the
+/// mana contribution at row 10 (`+0x6a2`, per-creature tick `0x476600`), the
+/// experience threshold at row 13 (`+0x1b9`, `FUN_004501b0`), the research
+/// skill at row 17 (`+0x201`, library tick `0x475ce0`) and the manufacturing
+/// rate at row 18 (workshop tick `0x475e50`). The row number is the definition
+/// attribute id of `FUN_0048c7e0`. Level 1 is special-cased by each reader to
+/// the definition's own value, so only 2..=10 ever consult a cell.
 ///
 /// The shipped rows are not flat: for levels 2..=10 health rises 125, 150, 175,
 /// 200, 225, 250, 300, 400, 600, damage rises 105, 110, 115, 120, 130, 140,
 /// 150, 180, 250, the experience threshold rises 130, 180, 250, 350, 470,
 /// 600, 720, 850, 1000, the research skill rises 125, 150, 175, 200, 250,
 /// 300, 400, 500, 700 and the manufacturing rate (row 18) repeats that
-/// ladder exactly: 125, 150, 175, 200, 250, 300, 400, 500, 700. Row 10 holds
-/// 100 everywhere except level 4, whose shipped cell is 25.
+/// ladder exactly: 125, 150, 175, 200, 250, 300, 400, 500, 700. Fear and
+/// threat share one ladder, 125, 150, 175, 200, 225, 250, 300, 400, 500. Row
+/// 10 holds 100 everywhere except level 4, whose shipped cell is 25.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LevelCurves {
     health: [u16; MAX_LEVEL as usize + 1],
+    fear: [u16; MAX_LEVEL as usize + 1],
+    threat: [u16; MAX_LEVEL as usize + 1],
     damage: [u16; MAX_LEVEL as usize + 1],
     experience: [u16; MAX_LEVEL as usize + 1],
     research: [u16; MAX_LEVEL as usize + 1],
@@ -456,6 +459,8 @@ impl Default for LevelCurves {
     fn default() -> LevelCurves {
         LevelCurves {
             health: [100; MAX_LEVEL as usize + 1],
+            fear: [100; MAX_LEVEL as usize + 1],
+            threat: [100; MAX_LEVEL as usize + 1],
             damage: [100; MAX_LEVEL as usize + 1],
             experience: [100; MAX_LEVEL as usize + 1],
             research: [100; MAX_LEVEL as usize + 1],
@@ -482,6 +487,8 @@ impl LevelCurves {
         let value = value.clamp(0, u16::MAX as i32) as u16;
         let row = match stat {
             1 => &mut self.health,
+            2 => &mut self.fear,
+            3 => &mut self.threat,
             5 => &mut self.damage,
             6 => &mut self.gold,
             10 => &mut self.mana,
@@ -497,6 +504,24 @@ impl LevelCurves {
     /// Health percentage at `level` (row 1).
     pub fn health_percent(&self, level: u32) -> u32 {
         u32::from(self.health[level.min(MAX_LEVEL) as usize])
+    }
+
+    /// Fear percentage at `level` (row 2, definition `+0x696`).
+    ///
+    /// The panic check `FUN_0045df40` scales the definition's fear by the
+    /// table cell at `+0xf3`, which is row 2. The shipped cells rise 125 %,
+    /// 150 %, 175 %, 200 %, 225 %, 250 %, 300 %, 400 %, 500 % at levels 2..10.
+    pub fn fear_percent(&self, level: u32) -> u32 {
+        u32::from(self.fear[level.min(MAX_LEVEL) as usize])
+    }
+
+    /// Threat percentage at `level` (row 3, definition `+0x698`).
+    ///
+    /// The threat broadcast `FUN_0045d8f0` scales the definition's threat by
+    /// the table cell at `+0x105`, which is row 3; the shipped cells match the
+    /// fear row (125 % through 500 %).
+    pub fn threat_percent(&self, level: u32) -> u32 {
+        u32::from(self.threat[level.min(MAX_LEVEL) as usize])
     }
 
     /// Damage percentage at `level` (row 5).
@@ -568,6 +593,8 @@ impl LevelCurves {
             &self.manufacturing,
             &self.mana,
             &self.gold,
+            &self.fear,
+            &self.threat,
         ] {
             for level in 1..=MAX_LEVEL as usize {
                 out.push_str(&format!(" {}", row[level]));
@@ -594,6 +621,8 @@ impl LevelCurves {
             &mut self.manufacturing,
             &mut self.mana,
             &mut self.gold,
+            &mut self.fear,
+            &mut self.threat,
         ];
         for (row, slot) in rows.into_iter().enumerate() {
             if row * width >= words.len() {
@@ -1710,6 +1739,52 @@ impl CreatureKind {
         }
     }
 
+    /// Fear threshold at level 1, from `Creatures.kwd` `+0xF10`.
+    ///
+    /// The definition fills `+0x696`; the panic check `FUN_0045df40` compares
+    /// the creature's accumulated dread with this value scaled by the level
+    /// curve (row 2). The Imp's 5 is the shipped minimum and the two skeletons'
+    /// 30000 the maximum.
+    pub fn fear(self) -> i32 {
+        match self {
+            CreatureKind::Imp => 5,
+            CreatureKind::Goblin => 50,
+            CreatureKind::Skeleton => 30_000,
+            CreatureKind::Warlock => 50,
+            CreatureKind::DarkElf => 50,
+            CreatureKind::Mistress => 267,
+            CreatureKind::Troll => 50,
+            CreatureKind::Salamander => 113,
+            CreatureKind::Vampire => 267,
+            CreatureKind::BileDemon => 300,
+            CreatureKind::BlackKnight => 533,
+            CreatureKind::DarkAngel => 700,
+            CreatureKind::Horny => 1_400,
+        }
+    }
+
+    /// Threat at level 1, from `Creatures.kwd` `+0xF12`.
+    ///
+    /// The broadcast `FUN_0045d8f0` adds `threat / neighbours` to each nearby
+    /// creature's dread, scaled by the level curve (row 3).
+    pub fn threat(self) -> i32 {
+        match self {
+            CreatureKind::Imp => 2,
+            CreatureKind::Goblin => 37,
+            CreatureKind::Skeleton => 60,
+            CreatureKind::Warlock => 20,
+            CreatureKind::DarkElf => 20,
+            CreatureKind::Mistress => 107,
+            CreatureKind::Troll => 20,
+            CreatureKind::Salamander => 45,
+            CreatureKind::Vampire => 107,
+            CreatureKind::BileDemon => 120,
+            CreatureKind::BlackKnight => 213,
+            CreatureKind::DarkAngel => 280,
+            CreatureKind::Horny => 560,
+        }
+    }
+
     /// Health one chicken restores, in whole hit points.
     ///
     /// All four eating paths heal by definition `+0x694`, which the settings
@@ -2129,6 +2204,22 @@ pub enum CreatureSpell {
     GasMissile,
     /// `Slow`, record 8.
     Slow,
+    /// `Wizard Fireball`, record 25.
+    WizardFireball,
+    /// `Wizard Firebomb 1`, record 27.
+    WizardFirebomb1,
+    /// `Wizard Firebomb 2`, record 28.
+    WizardFirebomb2,
+    /// `Elf Archer Arrow`, record 24.
+    ElfArcherArrow,
+    /// `Elven Archer Guided Bolt`, record 30.
+    ElvenArcherGuidedBolt,
+    /// `Grenade`, record 9.
+    Grenade,
+    /// `Monk Heal Creature`, record 32.
+    MonkHealCreature,
+    /// `Fairy Lightning`, record 34.
+    FairyLightning,
 }
 
 impl CreatureSpell {
@@ -2153,6 +2244,14 @@ impl CreatureSpell {
             CreatureSpell::GasCloud => 5,
             CreatureSpell::GasMissile => 6,
             CreatureSpell::Slow => 8,
+            CreatureSpell::WizardFireball => 25,
+            CreatureSpell::WizardFirebomb1 => 27,
+            CreatureSpell::WizardFirebomb2 => 28,
+            CreatureSpell::ElfArcherArrow => 24,
+            CreatureSpell::ElvenArcherGuidedBolt => 30,
+            CreatureSpell::Grenade => 9,
+            CreatureSpell::MonkHealCreature => 32,
+            CreatureSpell::FairyLightning => 34,
         }
     }
 
@@ -2177,6 +2276,14 @@ impl CreatureSpell {
             CreatureSpell::GasCloud => "Gas Cloud",
             CreatureSpell::GasMissile => "Gas Missile",
             CreatureSpell::Slow => "Slow",
+            CreatureSpell::WizardFireball => "Wizard Fireball",
+            CreatureSpell::WizardFirebomb1 => "Wizard Firebomb 1",
+            CreatureSpell::WizardFirebomb2 => "Wizard Firebomb 2",
+            CreatureSpell::ElfArcherArrow => "Elf Archer Arrow",
+            CreatureSpell::ElvenArcherGuidedBolt => "Elven Archer Guided Bolt",
+            CreatureSpell::Grenade => "Grenade",
+            CreatureSpell::MonkHealCreature => "Monk Heal Creature",
+            CreatureSpell::FairyLightning => "Fairy Lightning",
         }
     }
 
@@ -2212,6 +2319,14 @@ impl CreatureSpell {
             CreatureSpell::GasCloud => 60,
             CreatureSpell::GasMissile => 100,
             CreatureSpell::Slow => 20,
+            CreatureSpell::WizardFireball => 300,
+            CreatureSpell::WizardFirebomb1 => 450,
+            CreatureSpell::WizardFirebomb2 => 600,
+            CreatureSpell::ElfArcherArrow => 225,
+            CreatureSpell::ElvenArcherGuidedBolt => 150,
+            CreatureSpell::Grenade => 60,
+            CreatureSpell::MonkHealCreature => 1_000,
+            CreatureSpell::FairyLightning => 600,
         }
     }
 
@@ -2242,8 +2357,16 @@ impl CreatureSpell {
             CreatureSpell::Disruption => 990,
             CreatureSpell::Drain => 25,
             CreatureSpell::HailStorm | CreatureSpell::DarkAngelHailStorm => 25,
+            CreatureSpell::WizardFireball => 300,
+            CreatureSpell::WizardFirebomb1 => 450,
+            CreatureSpell::WizardFirebomb2 => 600,
+            CreatureSpell::ElfArcherArrow => 225,
+            CreatureSpell::ElvenArcherGuidedBolt => 150,
+            CreatureSpell::Grenade => 60,
+            CreatureSpell::FairyLightning => 600,
             CreatureSpell::Freeze
             | CreatureSpell::HealCreature
+            | CreatureSpell::MonkHealCreature
             | CreatureSpell::GasCloud
             | CreatureSpell::GasMissile
             | CreatureSpell::Slow => 0,
@@ -2264,7 +2387,7 @@ impl CreatureSpell {
 
     /// Whether the spell mends its caster instead of striking a target.
     pub fn heals(self) -> bool {
-        self == CreatureSpell::HealCreature
+        matches!(self, CreatureSpell::HealCreature | CreatureSpell::MonkHealCreature)
     }
 
     /// Whether the spell freezes its target.
@@ -2677,7 +2800,7 @@ pub struct Creature {
     /// Loyalty, 0 to 100. Unpaid paydays drive it down; a creature at zero
     /// morale leaves the dungeon.
     pub morale: u8,
-    /// Ticks left fleeing from a fear trap.
+    /// Ticks left fleeing from a fear trap or from dread.
     pub fear: u32,
     /// Ticks left slowed by a Vampire's Slow. A slowed creature walks at a
     /// quarter pace, the shipped effect's floor.
@@ -2895,6 +3018,24 @@ pub enum HeroKind {
     Chicken,
 }
 
+// The hero rows at `Creatures.kwd +0xDC4`, in shipped order: spell id,
+// minimum level and the 12.12 cooldown. Only the rows the port can carry out
+// are listed; see [`HeroKind::spell_slots`].
+const WIZARD_SPELLS: [SpellSlot; 3] = [
+    SpellSlot { spell: CreatureSpell::WizardFireball, level: 1, cooldown: 11_345 },
+    SpellSlot { spell: CreatureSpell::WizardFirebomb1, level: 4, cooldown: 11_345 },
+    SpellSlot { spell: CreatureSpell::WizardFirebomb2, level: 8, cooldown: 11_345 },
+];
+const ELVEN_ARCHER_SPELLS: [SpellSlot; 3] = [
+    SpellSlot { spell: CreatureSpell::ElfArcherArrow, level: 1, cooldown: 2_867 },
+    SpellSlot { spell: CreatureSpell::ElvenArcherGuidedBolt, level: 4, cooldown: 2_867 },
+    SpellSlot { spell: CreatureSpell::Grenade, level: 8, cooldown: 2_867 },
+];
+const MONK_SPELLS: [SpellSlot; 1] =
+    [SpellSlot { spell: CreatureSpell::MonkHealCreature, level: 1, cooldown: 3_563 }];
+const FAIRY_SPELLS: [SpellSlot; 1] =
+    [SpellSlot { spell: CreatureSpell::FairyLightning, level: 4, cooldown: 4_096 }];
+
 impl HeroKind {
     /// The `Creatures.kwd` record this hero uses.
     ///
@@ -2992,6 +3133,45 @@ impl HeroKind {
         }
     }
 
+    /// Fear threshold at level 1, from the hero's `Creatures.kwd` row at
+    /// `+0xF10`, the same column the Keeper creatures use.
+    pub fn fear(self) -> i32 {
+        match self {
+            HeroKind::Guard => 300,
+            HeroKind::Thief => 113,
+            HeroKind::Dwarf => 50,
+            HeroKind::ElvenArcher => 50,
+            HeroKind::Knight => 533,
+            HeroKind::Monk => 75,
+            HeroKind::Wizard => 75,
+            HeroKind::Fairy => 113,
+            HeroKind::Giant => 400,
+            HeroKind::BlackKnight => 533,
+            HeroKind::Firefly => 19,
+            HeroKind::Rogue => 190,
+            HeroKind::Chicken => 0,
+        }
+    }
+
+    /// Threat at level 1, from the hero's `Creatures.kwd` row at `+0xF12`.
+    pub fn threat(self) -> i32 {
+        match self {
+            HeroKind::Guard => 120,
+            HeroKind::Thief => 45,
+            HeroKind::Dwarf => 20,
+            HeroKind::ElvenArcher => 20,
+            HeroKind::Knight => 213,
+            HeroKind::Monk => 30,
+            HeroKind::Wizard => 30,
+            HeroKind::Fairy => 45,
+            HeroKind::Giant => 160,
+            HeroKind::BlackKnight => 213,
+            HeroKind::Firefly => 8,
+            HeroKind::Rogue => 80,
+            HeroKind::Chicken => 0,
+        }
+    }
+
     /// Attack range in tiles.
     pub fn range(self) -> i32 {
         match self {
@@ -2999,6 +3179,24 @@ impl HeroKind {
             HeroKind::Wizard => 4,
             HeroKind::Fairy | HeroKind::Firefly => 3,
             _ => 1,
+        }
+    }
+
+    /// The hero's three `Creatures.kwd` spell rows at `+0xDC4`.
+    ///
+    /// The engine fills every creature's three rows from this table, heroes
+    /// included. The port keeps only the rows whose effects it models:
+    /// Wizard Fireball/Firebomb, the Elven Archer's arrows and Grenade, the
+    /// Monk's heal and the Fairy's Lightning. The shipped Haste, Armour,
+    /// Invisible, Wind and Teleport rows have no port effect, so they are
+    /// left out rather than cast for nothing.
+    pub fn spell_slots(self) -> &'static [SpellSlot] {
+        match self {
+            HeroKind::Wizard => &WIZARD_SPELLS,
+            HeroKind::ElvenArcher => &ELVEN_ARCHER_SPELLS,
+            HeroKind::Monk => &MONK_SPELLS,
+            HeroKind::Fairy => &FAIRY_SPELLS,
+            _ => &[],
         }
     }
 
@@ -11473,7 +11671,6 @@ impl World {
         let mut doors = std::mem::take(&mut self.doors);
         let mut grid = std::mem::take(&mut self.grid);
         let mut attacked: Vec<u32> = Vec::new();
-
         for hero in heroes.iter_mut() {
             if hero.cooldown > 0 {
                 hero.cooldown -= 1;
@@ -15622,7 +15819,7 @@ mod tests {
         for line in text.lines() {
             if let Some(words) = line.strip_prefix("curves") {
                 let words: Vec<&str> = words.split_whitespace().collect();
-                assert_eq!(words.len(), 70, "seven rows of ten levels");
+                assert_eq!(words.len(), 90, "nine rows of ten levels");
                 legacy.push_str("curves");
                 for word in &words[..30] {
                     legacy.push(' ');
@@ -20238,6 +20435,64 @@ mod tests {
             "11345 in 12.12 is 2.77 s, rounded up to 34 ticks"
         );
         assert_eq!(CreatureKind::Mistress.spell_slots()[0].cooldown_ticks(), 7);
+    }
+
+    #[test]
+    fn heroes_read_their_shipped_spell_rows() {
+        let wizard: Vec<(u8, u8, u16)> = HeroKind::Wizard
+            .spell_slots()
+            .iter()
+            .map(|slot| (slot.spell.record(), slot.level, slot.cooldown))
+            .collect();
+        assert_eq!(
+            wizard,
+            vec![(25, 1, 11_345), (27, 4, 11_345), (28, 8, 11_345)],
+            "Wizard Fireball/Firebomb 1/Firebomb 2"
+        );
+        let archer: Vec<(u8, u8, u16)> = HeroKind::ElvenArcher
+            .spell_slots()
+            .iter()
+            .map(|slot| (slot.spell.record(), slot.level, slot.cooldown))
+            .collect();
+        assert_eq!(
+            archer,
+            vec![(24, 1, 2_867), (30, 4, 2_867), (9, 8, 2_867)],
+            "Elf Archer Arrow/Guided Bolt/Grenade"
+        );
+        assert_eq!(
+            HeroKind::Monk
+                .spell_slots()
+                .iter()
+                .map(|slot| (slot.spell.record(), slot.level, slot.cooldown))
+                .collect::<Vec<_>>(),
+            vec![(32, 1, 3_563)],
+            "the Monk's heal; Haste and Armour have no port effect"
+        );
+        assert_eq!(
+            HeroKind::Fairy
+                .spell_slots()
+                .iter()
+                .map(|slot| (slot.spell.record(), slot.level, slot.cooldown))
+                .collect::<Vec<_>>(),
+            vec![(34, 4, 4_096)],
+            "the Fairy's Lightning; Armour and Wind have no port effect"
+        );
+        assert!(HeroKind::Thief.spell_slots().is_empty());
+        assert!(HeroKind::Rogue.spell_slots().is_empty());
+    }
+
+    #[test]
+    fn shipped_fear_and_threat_values_are_the_records() {
+        assert_eq!(CreatureKind::Imp.fear(), 5);
+        assert_eq!(CreatureKind::Imp.threat(), 2);
+        assert_eq!(CreatureKind::BileDemon.fear(), 300);
+        assert_eq!(CreatureKind::BileDemon.threat(), 120);
+        assert_eq!(CreatureKind::Skeleton.fear(), 30_000);
+        assert_eq!(CreatureKind::Skeleton.threat(), 60);
+        assert_eq!(HeroKind::Guard.fear(), 300);
+        assert_eq!(HeroKind::Guard.threat(), 120);
+        assert_eq!(HeroKind::Firefly.fear(), 19);
+        assert_eq!(HeroKind::Firefly.threat(), 8);
     }
 
     #[test]

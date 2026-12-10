@@ -1349,9 +1349,13 @@ it. The skeletons are the cases a designer would override, and 30000 makes
 them unpanicable by any shipped threat.
 
 All three level-scale through `DAT_006cf048`, a runtime-built structure whose
-bytes are not in the file (`0x6cf048` is set to `0x6dd5d8` from code), so the
-percentage curves stay unknown. The fear check reads the table at `+0xf3`, the
-health path `+0xe1`, and the threat broadcast `+0x105`, one `short` per level.
+bytes are not in the file (`0x6cf048` is set to `0x6dd5d8` from code). The
+cells themselves come from `GlobalVariables.kwd` id 65: row 1 health, row 2
+fear, row 3 threat, written by `0x5006dd`'s loader. The shipped fear and threat
+ladders are identical, 125, 150, 175, 200, 225, 250, 300, 400 and 500 % at
+levels 2..10; the port reads them as `LevelCurves::fear_percent` and
+`threat_percent`. The fear check reads the table at `+0xf3`, the health path
+`+0xe1`, and the threat broadcast `+0x105`, one `short` per level.
 
 `FUN_0045d8f0` is the broadcast. It takes the creature's own threat scaled to
 its level, divides it by the number of occupied slots among `creature+0x4f5`
@@ -2872,9 +2876,9 @@ The row number is the **attribute id** of the definition-attribute setter
 `+0x696` (fear), row 3 `+0x698` (threat), row 5 `+0x69a` (damage), row 13
 `+0x6b5` (experience threshold). That is why the same three rows the port
 models are also the three attributes the game's own scripts could set. FreeDKII
-does not model per-stat fear, threat or `+0x69c` growth: its morale and fear are
-separate simulation state, not definition statistics, so applying those rows
-would need the original's stat model first.
+now reads the shipped per-stat fear and threat rows and the id-65 ladders, but
+does not yet run the stat model or the dread/panic loop, so a creature's own
+`fear` remains the fear-trap clock rather than a definition statistic.
 
 The grant itself scales the same way: `FUN_004501b0` computes the level's
 threshold as `def + 0x6b5` at level 1 and as `def + 0x6b5 * needed / 100`
