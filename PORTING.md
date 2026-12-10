@@ -3228,17 +3228,23 @@ only casters start at level 1.
   truecolour terminal tiles, synthesised audio (now superseded by the shipped
   `.sdt` waves when present), scripted replays, and tests
   that pin the winning, losing and every-level paths.
-- **M1.5 (in progress)** — an original art pack so a shipped build needs no
-  retail artwork: `tools/fal_art.py` generates terrain, room floors, creature,
-  hero, trap, door and prop sprites from generic dark-fantasy prompts, cuts the
-  backdrop out of sprites with a matting model, evens out the lighting of a
-  tile and crops its vignetted border, and records model, prompt, seed and
-  digest per file in `assets/art/manifest.json`. The GUI loads the pack by key
-  and prefers it over the retail mesh or texture, falling back to the retail
-  art and then to the procedural shapes for anything the pack lacks. All 77
-  dungeon assets are generated and committed (~12 MB). The front end's logo,
-  title screen, vignettes, campaign map, panel icons and `.bf4` fonts are still
-  retail art and are the next set.
+- **M1.5 (in progress)** — an original art pack and typeface so a shipped
+  build needs no retail artwork: `tools/fal_art.py` generates terrain, room
+  floors, creature, hero, trap, door and prop sprites, the logo, first screen,
+  menu hall, campaign map, twenty realm vignettes and the build-menu icons from
+  generic dark-fantasy prompts. Sprites are matted by a segmentation model, a
+  tile has its vignetted border cropped, its lighting gradient flattened and
+  its opposite edges faded together so repeats have no seam, and every file's
+  model, prompt, seed and digest is recorded in `assets/art/manifest.json`. All
+  147 assets are generated and committed. `tools/make_font.py` designs the
+  port's own 5×8 pixel face and writes it into the crate as data, scaled 1×, 2×
+  and 3× for the small, label and heading sizes, so no `.bf4` file is needed
+  for printable ASCII; a shipped font is only laid underneath for characters
+  outside that. The GUI loads the pack by key and prefers it over the retail
+  picture, mesh or texture, falling back to the retail art and then to the
+  procedural shapes for anything the pack lacks. Still retail: the heart and
+  portal models, the sound cues and music, and the `.tgq` cutscenes, which need
+  new recordings rather than generated pictures.
 - **M1 (partly done)** — the native isometric GUI (camera pan/zoom, circular
   minimap, four DK2-style tabs, original PNG panel icons, the engine's own
   `MapRock.png`/`Map-BG.PNG` as terrain texture, and `Sprite.WAD`'s own Hand of

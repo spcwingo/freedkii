@@ -37,6 +37,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId};
 
 mod font;
+mod font_face;
 mod movie;
 
 use font::Bf4;
@@ -811,6 +812,11 @@ impl ArtPack {
             ("traps", "trap"),
             ("doors", "door"),
             ("props", "prop"),
+            ("front", "front"),
+            ("icon_room", "icon_room"),
+            ("icon_creature", "icon_creature"),
+            ("icon_spell", "icon_spell"),
+            ("icon_tab", "icon_tab"),
         ] {
             let Ok(entries) = fs::read_dir(root.join(set)) else {
                 continue;
@@ -865,12 +871,111 @@ impl ArtPack {
         self.sprite(key)
     }
 
+    /// The generated panel icon for a build slot, when the pack has one.
+    ///
+    /// Rooms, creatures and spells have their own square icons; the workshop
+    /// reuses the trap and door sprites, which already read at that size.
+    fn icon(&self, mode: Mode, index: usize) -> Option<&Art> {
+        let key = match mode {
+            Mode::Creatures => {
+                let kind = *CreatureKind::ALL.get(index)?;
+                format!("icon_creature.{}", pack_name(creature_key(kind)))
+            }
+            Mode::Rooms => {
+                let room = *RoomKind::ALL.get(index)?;
+                format!("icon_room.{}", pack_name(room_key(room)))
+            }
+            Mode::Spells => {
+                let spell = *Spell::ALL.get(index)?;
+                format!("icon_spell.{}", spell_icon_name(spell))
+            }
+            Mode::Workshop => {
+                return match TrapKind::ALL.get(index) {
+                    Some(trap) => self.sprite(trap_key(*trap)),
+                    None => {
+                        let door = *DoorKind::ALL.get(index - TrapKind::ALL.len())?;
+                        self.sprite(door_key(door))
+                    }
+                };
+            }
+            _ => return None,
+        };
+        self.sprite(&key)
+    }
+
+    /// The generated tab icon for a panel page.
+    fn tab_icon(&self, mode: Mode) -> Option<&Art> {
+        let name = match mode {
+            Mode::Creatures => "creatures",
+            Mode::Rooms => "rooms",
+            Mode::Spells => "spells",
+            Mode::Workshop => "workshop",
+            _ => return None,
+        };
+        self.sprite(&format!("icon_tab.{name}"))
+    }
+
     fn creature_art(&self, kind: CreatureKind) -> Option<&Art> {
         self.sprite(creature_key(kind))
     }
 
     fn hero_art(&self, kind: HeroKind) -> Option<&Art> {
         self.sprite(hero_key(kind))
+    }
+}
+
+/// The pack name of a trap's sprite, which its workshop icon reuses.
+fn trap_key(kind: TrapKind) -> &'static str {
+    match kind {
+        TrapKind::Spike => "trap.spike",
+        TrapKind::Lightning => "trap.lightning",
+        TrapKind::Gas => "trap.gas",
+        TrapKind::Fireburst => "trap.fireburst",
+        TrapKind::Boulder => "trap.boulder",
+        TrapKind::Alarm => "trap.alarm",
+        TrapKind::Sentry => "trap.sentry",
+        TrapKind::Freeze => "trap.freeze",
+        TrapKind::Fear => "trap.fear",
+        TrapKind::Trigger => "trap.trigger",
+        TrapKind::GuardPost => "trap.guard_post",
+    }
+}
+
+/// The pack name of a door's sprite, which its workshop icon reuses.
+fn door_key(kind: DoorKind) -> &'static str {
+    match kind {
+        DoorKind::Wooden => "door.wooden",
+        DoorKind::Steel => "door.steel",
+        DoorKind::Braced => "door.braced",
+        DoorKind::Magic => "door.magic",
+        DoorKind::Secret => "door.secret",
+        DoorKind::Barricade => "door.barricade",
+        DoorKind::HeroBarricade => "door.hero_barricade",
+        DoorKind::HeroPortcullis => "door.hero_portcullis",
+    }
+}
+
+/// The file name inside a pack set, given a whole pack key.
+fn pack_name(key: &str) -> &str {
+    key.split_once('.').map(|(_, name)| name).unwrap_or(key)
+}
+
+/// The pack name of a spell's book icon.
+fn spell_icon_name(spell: Spell) -> &'static str {
+    match spell {
+        Spell::SightOfEvil => "sight_of_evil",
+        Spell::CallToArms => "call_to_arms",
+        Spell::Thunderbolt => "thunderbolt",
+        Spell::OneShotReaper => "one_shot_reaper",
+        Spell::Heal => "heal",
+        Spell::Tremor => "tremor",
+        Spell::Chicken => "chicken",
+        Spell::CreateGold => "create_gold",
+        Spell::Inferno => "inferno",
+        Spell::Turncoat => "turncoat",
+        Spell::SummonHorny => "summon_horny",
+        Spell::Possession => "possession",
+        Spell::CreateImp => "create_imp",
     }
 }
 
@@ -1153,13 +1258,23 @@ impl UiArt {
             .as_ref()
             .map(load_markers)
             .unwrap_or_default();
+        // The port's own face supplies every printable ASCII glyph, so the
+        // interface never needs the retail typefaces; the shipped font is
+        // only laid underneath for anything outside ASCII, such as an accent.
         let load_font = |name: &str| -> Option<Bf4> {
             let path = find_data(&format!("Text/Default/{name}"))?;
             Bf4::parse(&std::fs::read(path).ok()?).ok()
         };
-        let font_heading = load_font("FONT_FRONTEND28.bf4");
-        let font_label = load_font("FONT_FRONTEND20.bf4");
-        let font_small = load_font("FONT_INGAME12.bf4");
+        let own_face = |scale: u8, name: &str| -> Option<Bf4> {
+            let face = font_face::face(scale);
+            Some(match load_font(name) {
+                Some(retail) => retail.overlaid_with(&face),
+                None => face,
+            })
+        };
+        let font_heading = own_face(3, "FONT_FRONTEND28.bf4");
+        let font_label = own_face(2, "FONT_FRONTEND20.bf4");
+        let font_small = own_face(1, "FONT_INGAME12.bf4");
         let sprites = sprite_bytes
             .as_ref()
             .and_then(|bytes| freedkii_wad::Wad::parse(bytes).ok());
@@ -1256,6 +1371,38 @@ impl UiArt {
                 }
             }
             _ => None,
+        }
+    }
+
+    /// Take the front end from the generated pack.
+    ///
+    /// Only what the pack carries is replaced: a partial pack leaves the rest
+    /// of the retail front end in place, so the menu still works.
+    fn apply_pack(&mut self, pack: &ArtPack) {
+        let place = |key: &str, target: &mut Option<Art>| {
+            if let Some(art) = pack.sprite(key) {
+                *target = Some(art.clone());
+            }
+        };
+        place("front.logo", &mut self.logo);
+        place("front.title", &mut self.title_screen);
+        place("front.backdrop", &mut self.backdrop);
+        place("front.menu_floor", &mut self.menu_floor);
+        place("front.campaign_map", &mut self.campaign_map);
+        for level in 1..=20u32 {
+            let key = format!("front.vignette_{level}");
+            let Some(art) = pack.sprite(&key).cloned() else {
+                continue;
+            };
+            let name = level.to_string();
+            match self
+                .vignettes
+                .iter_mut()
+                .find(|(existing, _)| *existing == name)
+            {
+                Some(entry) => entry.1 = art,
+                None => self.vignettes.push((name, art)),
+            }
         }
     }
 }
@@ -2388,6 +2535,14 @@ impl Game {
             )
         });
         let movies = options.movies && options.screenshot.is_none();
+        // The generated pack carries the front end as well as the dungeon, so
+        // it replaces the retail logo, key art, map, vignettes and panel icons
+        // wherever it has them.  Whatever it lacks stays as it was.
+        let pack = ArtPack::load();
+        let mut art = UiArt::load();
+        if let (Some(pack), Some(ui)) = (pack.as_ref(), art.as_mut()) {
+            ui.apply_pack(pack);
+        }
         let mut game = Game {
             world,
             mode: Mode::Creatures,
@@ -2395,8 +2550,8 @@ impl Game {
             creature_index: 0,
             spell_index: 0,
             workshop_index: 0,
-            art: UiArt::load(),
-            pack: ArtPack::load(),
+            art,
+            pack,
             paused: false,
             speed_index: 0,
             sound: options.sound,
@@ -6013,13 +6168,16 @@ impl Game {
                 if selected { [92, 68, 34, 255] } else { PANEL },
             );
             canvas.bevel(rect, if selected { GOLD } else { PANEL_LIGHT }, PANEL_DARK);
-            draw_mode_icon(
-                canvas,
-                *mode,
-                rect.x + rect.w / 2,
-                rect.y + 12,
-                if selected { PARCHMENT } else { DIM },
-            );
+            match self.pack.as_ref().and_then(|pack| pack.tab_icon(*mode)) {
+                Some(art) => canvas.art(art, rect.x + 4, rect.y + 1, rect.w - 8, 22),
+                None => draw_mode_icon(
+                    canvas,
+                    *mode,
+                    rect.x + rect.w / 2,
+                    rect.y + 12,
+                    if selected { PARCHMENT } else { DIM },
+                ),
+            }
             canvas.text_centred(
                 rect.x + rect.w / 2,
                 rect.y + 26,
@@ -6084,7 +6242,12 @@ impl Game {
                 },
             );
             canvas.bevel(rect, if chosen { GOLD } else { PANEL_LIGHT }, PANEL_DARK);
-            if let Some(art) = self.art.as_ref().and_then(|art| art.icon(self.mode, index)) {
+            let icon = self
+                .pack
+                .as_ref()
+                .and_then(|pack| pack.icon(self.mode, index))
+                .or_else(|| self.art.as_ref().and_then(|art| art.icon(self.mode, index)));
+            if let Some(art) = icon {
                 canvas.art(art, rect.x + 4, rect.y + 3, rect.w - 8, 40);
             } else {
                 match self.mode {
@@ -7861,6 +8024,56 @@ mod tests {
         assert!(ArtPack::load_from(&root.join("absent")).is_none());
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The pack lookup reaches the front end and the panel icons, which are
+    /// keyed by set and file name like everything else.
+    #[test]
+    fn the_pack_carries_the_front_end_and_panel_icons() {
+        let root = std::env::temp_dir().join(format!("freedkii-front-pack-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mut frame = Framebuffer::new(8, 8);
+        for pixel in frame.pixels.iter_mut() {
+            *pixel = [200, 30, 30, 255];
+        }
+        for set in ["front", "icon_tab"] {
+            fs::create_dir_all(root.join(set)).unwrap();
+        }
+        fs::write(
+            root.join("front").join("logo.png"),
+            freedkii_render::png_bytes(&frame),
+        )
+        .unwrap();
+        fs::write(
+            root.join("icon_tab").join("rooms.png"),
+            freedkii_render::png_bytes(&frame),
+        )
+        .unwrap();
+
+        let pack = ArtPack::load_from(&root).expect("the pack loads");
+        assert!(pack.sprite("front.logo").is_some());
+        assert!(pack.sprite("front.title").is_none());
+        assert!(pack.tab_icon(Mode::Rooms).is_some());
+        assert!(pack.tab_icon(Mode::Spells).is_none());
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The port's own face covers every printable ASCII character, so the
+    /// interface never depends on a shipped `.bf4` file.
+    #[test]
+    fn the_own_face_draws_every_ascii_glyph() {
+        let face = font_face::face(1);
+        assert_eq!(face.line_height, 8);
+        for code in 32..127u8 {
+            let glyph = face.glyph(code as char).expect("a glyph for every character");
+            assert_eq!(glyph.advance, 6, "one pixel of spacing after every glyph");
+            let inked = glyph.alpha.iter().any(|alpha| *alpha > 0);
+            assert_eq!(inked, code != b' ', "only the space is blank");
+        }
+        let large = font_face::face(3);
+        assert_eq!(large.line_height, 24);
+        assert_eq!(large.glyph('A').unwrap().advance, 18);
     }
 
     #[test]

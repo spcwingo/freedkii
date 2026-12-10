@@ -194,12 +194,138 @@ PROPS = {
     "brazier": "a stone brazier with burning coals",
 }
 
+# The front end: the logo, the first screen, the menu hall, the campaign map and
+# one framed picture per realm.  None of these name the original game.
+FRONT = {
+    "logo": (
+        "an ornate heraldic emblem of a glowing red crystal heart cradled by two "
+        "curved stone horns, dark fantasy game logo crest, centred"
+    ),
+    "title": (
+        "a torch-lit underground stone hall opening onto a great red crystal heart "
+        "on a stepped dais, wide cinematic dark fantasy key art"
+    ),
+    "backdrop": (
+        "the shadowed interior of an underground stone hall, tall archways and "
+        "distant braziers, moody torchlight, dark vignette"
+    ),
+    "menu_floor": (
+        "aerial view looking straight down at a worn flagstone hall floor, "
+        "flat ground filling the entire frame, even diffuse lighting"
+    ),
+    "campaign_map": (
+        "a hand-painted fantasy campaign map on aged parchment seen from above, "
+        "coastlines, forests, mountain ranges, rivers and a few small castle "
+        "markers, no text, no labels, no letters"
+    ),
+}
+
+# Twenty realms, one picture each.  The menu draws `front.vignette_<n>`.
+VIGNETTES = [
+    "a grim castle gatehouse on a windswept cliff at dusk",
+    "a flooded crypt with green water and broken pillars",
+    "a lava-lit forge hall inside a volcano",
+    "a frozen cavern of blue ice and hanging icicles",
+    "a ruined temple overgrown with pale mushrooms",
+    "a bone-strewn battlefield under a red moon",
+    "a sunken cathedral with drifting motes of light",
+    "a dwarven mine shaft with glittering ore veins",
+    "a dark forest of twisted black trees and mist",
+    "a volcano caldera with rivers of fire",
+    "a haunted graveyard with leaning headstones",
+    "a great library of towering dusty shelves",
+    "a desert fortress of sandstone under a burning sky",
+    "a glacial fjord with the wrecks of longships",
+    "a serpent-infested swamp with rotten walkways",
+    "a crystal palace of violet glass spires",
+    "a siege camp of tents and banners at night",
+    "a mountain pass guarded by colossal statues",
+    "a subterranean city of carved stone domes",
+    "a throne room of black marble and crimson banners",
+]
+
+ICON_STYLE = (
+    "hand-painted late-1990s dark fantasy strategy game interface icon, single "
+    "subject, centred, bold simple silhouette, thick dark outline, rich "
+    "saturated palette, isolated on a plain flat neutral background, "
+    "no text, no letters, no border, no frame, no interface"
+)
+
+ICON_ROOMS = {
+    "treasury": "a stack of gold coins beside a locked strongbox",
+    "lair": "a straw pallet with a rough blanket",
+    "training_room": "a wooden practice dummy on a sanded floor",
+    "hatchery": "a clutch of speckled eggs in a mossy nest",
+    "library": "an open book with a quill and inkpot",
+    "guard_room": "a rack of spears behind a red banner",
+    "workshop": "an anvil with a hammer across it",
+    "casino": "a pair of dice and scattered playing cards",
+    "temple": "a stone altar with a burning candle",
+    "prison": "a hanging iron cage with a skull inside",
+    "combat_pit": "two crossed swords over a bloodstain",
+    "graveyard": "a leaning headstone over a fresh grave",
+    "torture_chamber": "an iron rack with chains",
+    "wooden_bridge": "a section of wooden plank bridge",
+    "stone_bridge": "a section of stone block bridge",
+}
+
+ICON_CREATURES = {
+    "imp": "the horned head of a small goblin miner",
+    "goblin": "the snarling head of a green goblin warrior",
+    "skeleton": "the skull of a skeleton warrior in a rusted helm",
+    "warlock": "a hooded warlock's face under a glowing violet hood",
+    "dark_elf": "the pale face of a dark elf archer",
+    "mistress": "a barbed whip coiled around a spiked gauntlet",
+    "troll": "the tusked head of a hulking grey troll",
+    "salamander": "a fire salamander curled with embers",
+    "vampire": "a gaunt vampire's face inside a high collar",
+    "bile_demon": "the horned head of a bloated green demon",
+    "black_knight": "a horned black knight's helm",
+    "dark_angel": "a ragged black wing over a pale blade",
+    "horny": "the horned head of a towering red demon lord",
+}
+
+ICON_SPELLS = {
+    "sight_of_evil": "a single unblinking eye ringed in gold",
+    "call_to_arms": "a raised war horn with a banner",
+    "thunderbolt": "a jagged blue lightning bolt",
+    "one_shot_reaper": "a hooded skull with a scythe",
+    "heal": "a green cross of glowing light",
+    "tremor": "a cracked stone ground splitting apart",
+    "chicken": "a startled white chicken",
+    "create_gold": "a pile of gold coins with a glint",
+    "inferno": "a column of roaring flame",
+    "turncoat": "a mask split between two colours",
+    "summon_horny": "a flaming pentacle with a horned silhouette",
+    "possession": "an eye inside an open hand",
+    "create_imp": "a small horned goblin silhouette",
+}
+
+ICON_TABS = {
+    "creatures": "a horned dragon head",
+    "rooms": "a crenellated castle turret",
+    "spells": "a glowing arcane orb wrapped in runes",
+    "workshop": "a hammer crossed over an anvil",
+}
+
+FRONT_STYLE = (
+    "hand-painted late-1990s dark fantasy game key art, rich saturated palette, "
+    "dramatic torchlight, no text, no letters, no watermark, no interface"
+)
+
 
 def inventory() -> list[dict]:
     """Every asset the pack must contain, in generation order."""
     items: list[dict] = []
 
-    def add(key: str, group: str, kind: str, prompt: str, size: int) -> None:
+    def add(
+        key: str,
+        group: str,
+        kind: str,
+        prompt: str,
+        size: int,
+        source: tuple[int, int] = (SOURCE_SIZE, SOURCE_SIZE),
+    ) -> None:
         items.append(
             {
                 "key": key,
@@ -207,6 +333,7 @@ def inventory() -> list[dict]:
                 "kind": kind,
                 "prompt": prompt,
                 "size": size,
+                "source": source,
             }
         )
 
@@ -239,6 +366,73 @@ def inventory() -> list[dict]:
         add(f"door.{name}", "doors", "sprite", f"{subject}, {PROP_STYLE}", 384)
     for name, subject in PROPS.items():
         add(f"prop.{name}", "props", "sprite", f"{subject}, {PROP_STYLE}", 512)
+
+    # The front end.  Pictures are wide, the logo and the menu floor are not.
+    wide = (1024, 576)
+    for name, subject in FRONT.items():
+        if name == "menu_floor":
+            add(
+                f"front.{name}",
+                "front",
+                "tile",
+                f"{subject}, {TILE_STYLE}",
+                512,
+            )
+        elif name == "logo":
+            add(f"front.{name}", "front", "sprite", f"{subject}, {PROP_STYLE}", 512)
+        else:
+            add(
+                f"front.{name}",
+                "front",
+                "image",
+                f"{subject}, {FRONT_STYLE}",
+                1024,
+                wide,
+            )
+    for index, subject in enumerate(VIGNETTES, start=1):
+        add(
+            f"front.vignette_{index}",
+            "front",
+            "image",
+            f"{subject}, {FRONT_STYLE}",
+            512,
+            wide,
+        )
+
+    # Panel icons: the build menu's rooms, the creature list, the spell book
+    # and the four tabs.  Traps and doors reuse their dungeon sprites.
+    for name, subject in ICON_ROOMS.items():
+        add(
+            f"icon_room.{name}",
+            "icon_room",
+            "sprite",
+            f"an icon of {subject}, {ICON_STYLE}",
+            128,
+        )
+    for name, subject in ICON_CREATURES.items():
+        add(
+            f"icon_creature.{name}",
+            "icon_creature",
+            "sprite",
+            f"an icon of {subject}, {ICON_STYLE}",
+            128,
+        )
+    for name, subject in ICON_SPELLS.items():
+        add(
+            f"icon_spell.{name}",
+            "icon_spell",
+            "sprite",
+            f"an icon of {subject}, {ICON_STYLE}",
+            128,
+        )
+    for name, subject in ICON_TABS.items():
+        add(
+            f"icon_tab.{name}",
+            "icon_tab",
+            "sprite",
+            f"an icon of {subject}, {ICON_STYLE}",
+            96,
+        )
     return items
 
 
@@ -390,6 +584,36 @@ def cutout(image: Image.Image, url: str) -> Image.Image:
     return key_background(image)
 
 
+def wrap_edges(image: Image.Image, band_fraction: float = 0.12) -> Image.Image:
+    """Make opposite edges agree so a repeated tile has no seam.
+
+    The renderer samples a tile with wrapping texture coordinates, so a texel
+    on the left edge is averaged with the right edge.  A generated picture
+    darkens towards its border, which turns that average into a dark line
+    between every pair of tiles; fading each edge into the opposite one
+    removes the line and keeps the detail in the middle.
+    """
+    rgb = np.asarray(image.convert("RGB")).astype(np.float32)
+    height, width, _ = rgb.shape
+    band = max(2, int(min(width, height) * band_fraction))
+    out = rgb.copy()
+    for index in range(band):
+        weight = (band - index) / band
+        for axis, size in ((0, width), (1, height)):
+            near = out[:, index, :] if axis == 0 else out[index, :, :]
+            far = out[:, size - 1 - index, :] if axis == 0 else out[size - 1 - index, :, :]
+            average = (near + far) * 0.5
+            blended_near = near * (1.0 - weight) + average * weight
+            blended_far = far * (1.0 - weight) + average * weight
+            if axis == 0:
+                out[:, index, :] = blended_near
+                out[:, size - 1 - index, :] = blended_far
+            else:
+                out[index, :, :] = blended_near
+                out[size - 1 - index, :, :] = blended_far
+    return Image.fromarray(np.clip(out, 0.0, 255.0).astype(np.uint8))
+
+
 def prepare(image: Image.Image, kind: str, size: int, url: str) -> Image.Image:
     """Turn a generated image into one pack asset.
 
@@ -399,7 +623,10 @@ def prepare(image: Image.Image, kind: str, size: int, url: str) -> Image.Image:
     a symmetric pattern, so tiles keep their own layout.
     """
     if kind == "tile":
-        return fit(flatten_lighting(centre_crop(image, 0.72)), size)
+        surface = flatten_lighting(centre_crop(image, 0.72))
+        return fit(wrap_edges(surface), size)
+    if kind == "image":
+        return fit(image.convert("RGB"), size)
     return fit(trim(cutout(image, url)), size)
 
 
@@ -446,13 +673,15 @@ def _request(url: str, payload: dict | None = None) -> dict:
     raise SystemExit("fal.ai request retries exhausted")
 
 
-def generate_one(model: str, prompt: str, seed: int, size: int) -> tuple[bytes, str]:
+def generate_one(
+    model: str, prompt: str, seed: int, width: int, height: int
+) -> tuple[bytes, str]:
     """Submit one prompt, wait for the queue, return the PNG bytes and URL."""
     submitted = _request(
         f"{QUEUE}/{model}",
         {
             "prompt": prompt,
-            "image_size": {"width": size, "height": size},
+            "image_size": {"width": width, "height": height},
             "num_images": 1,
             "seed": seed,
             "enable_safety_checker": False,
@@ -563,7 +792,8 @@ def command_generate(args: argparse.Namespace) -> int:
         seed = args.seed + index
         print(f"[{index}/{len(items)}] {item['key']}: generating (seed {seed})")
         try:
-            raw, url = generate_one(args.model, item["prompt"], seed, SOURCE_SIZE)
+            width, height = item["source"]
+            raw, url = generate_one(args.model, item["prompt"], seed, width, height)
             image = Image.open(io.BytesIO(raw))
             prepared = prepare(image, item["kind"], item["size"], url)
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -576,7 +806,7 @@ def command_generate(args: argparse.Namespace) -> int:
                 "height": prepared.height,
                 "sha256": digest(target.read_bytes()),
                 "model": args.model,
-                "cutout_model": None if item["kind"] == "tile" else CUTOUT_MODEL,
+                "cutout_model": None if item["kind"] != "sprite" else CUTOUT_MODEL,
                 "prompt": item["prompt"],
                 "seed": seed,
                 "source_url": url,

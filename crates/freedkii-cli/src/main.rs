@@ -33,7 +33,7 @@ usage:
                 [--tiles] [--sound] [--maps DIR]
                                             play the campaign or one map (interactive or scripted)
   freedkii gui [--seed N] [--level N | --map NAME] [--difficulty D] [--mute]
-               [--no-movies] [--shot FILE] [--maps DIR]
+               [--no-movies] [--shot FILE] [--menu] [--maps DIR]
                                             open the native window (no level: main menu)
   freedkii render <out.png> [--seed N] [--level N] [--difficulty D] [--maps DIR]
                                             write a picture of a new dungeon
@@ -373,6 +373,7 @@ fn gui(args: &[String]) -> Result<(), String> {
     let mut sound = true;
     let mut movies = true;
     let mut screenshot = None;
+    let mut force_menu = false;
     let mut maps: Option<PathBuf> = None;
 
     let mut i = 0;
@@ -413,6 +414,10 @@ fn gui(args: &[String]) -> Result<(), String> {
                 screenshot = Some(PathBuf::from(args.get(i + 1).ok_or("--shot needs a path")?));
                 i += 2;
             }
+            "--menu" => {
+                force_menu = true;
+                i += 1;
+            }
             "--maps" => {
                 maps = Some(PathBuf::from(args.get(i + 1).ok_or("--maps needs a path")?));
                 i += 2;
@@ -432,7 +437,7 @@ fn gui(args: &[String]) -> Result<(), String> {
     if level.is_some() && map.is_some() {
         return Err("pass --level or --map, not both".to_string());
     }
-    let menu = level.is_none() && map.is_none() && screenshot.is_none();
+    let menu = force_menu || (level.is_none() && map.is_none() && screenshot.is_none());
     freedkii_gui::run(freedkii_gui::GuiOptions {
         seed,
         level: level.unwrap_or(0),

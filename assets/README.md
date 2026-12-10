@@ -3,28 +3,34 @@
 Everything under `assets/art` is new work generated for this port. No file is
 copied, traced or recoloured from a retail Dungeon Keeper II install, and no
 prompt names Dungeon Keeper, its creatures or its artists. The pack is what a
-shipped build draws the dungeon from, so the game does not need EA's artwork to
-run.
+shipped build draws from, so the game does not need EA's artwork to run.
 
 ## Layout
 
 ```
 assets/art/
-  manifest.json          provenance for every file
-  tiles/<name>.png       terrain and floor textures, 256 px
-  rooms/<name>.png       one floor per room, 256 px
-  creatures/<name>.png   one sprite per creature, 512 px, transparent
-  heroes/<name>.png      one sprite per hero, 512 px, transparent
-  traps/<name>.png       one sprite per trap, 384 px, transparent
-  doors/<name>.png       one sprite per door, 384 px, transparent
-  props/<name>.png       heart, gold pile, portal, torch, brazier
+  manifest.json            provenance for every generated file
+  tiles/<name>.png         terrain and floor textures, 256 px
+  rooms/<name>.png         one floor per room, 256 px
+  creatures/<name>.png     one sprite per creature, 512 px, transparent
+  heroes/<name>.png        one sprite per hero, 512 px, transparent
+  traps/<name>.png         one sprite per trap, 384 px, transparent
+  doors/<name>.png         one sprite per door, 384 px, transparent
+  props/<name>.png         heart, gold pile, portal, torch, brazier
+  front/<name>.png         logo, first screen, menu hall, campaign map
+  front/vignette_<n>.png   one framed picture per realm, numbers 1 to 20
+  icon_room/<name>.png     build-menu icon per room, 128 px
+  icon_creature/<name>.png build-menu icon per creature, 128 px
+  icon_spell/<name>.png    spell-book icon per spell, 128 px
+  icon_tab/<name>.png      the four panel tabs, 96 px
+  font/face.png            a specimen of the typeface, never loaded by the game
 ```
 
 A sprite's key is `<set>.<name>`: `creature.imp`, `tile.rock`,
-`room.treasury`, `trap.spike`, `door.magic`, `prop.heart`. The front end looks
-the key up in `ArtPack` (`crates/freedkii-gui/src/lib.rs`) and prefers it over
-the retail mesh or texture. A key the pack does not carry falls back to the
-retail art, then to the procedural shapes, so a partial pack is still playable.
+`front.logo`, `icon_room.treasury`, `icon_tab.spells`. The front end looks the
+key up in `ArtPack` (`crates/freedkii-gui/src/lib.rs`) and prefers it over the
+retail art. A key the pack does not carry falls back to the retail picture and
+then to the procedural shapes, so a partial pack is still playable.
 
 ## Generating
 
@@ -41,21 +47,28 @@ run continues where it stopped. `--set creatures`, `--only creature.imp` and
 Every file is drawn at 1024 px and then prepared:
 
 * sprites get their backdrop removed by `fal-ai/birefnet/v2` (falling back to
-the offline chroma keyer), are trimmed to the subject and scaled down with
-Lanczos filtering;
+  the offline chroma keyer), are trimmed to the subject and scaled down with
+  Lanczos filtering;
 * tiles lose the vignetted border and have their soft lighting gradient
-flattened so it does not repeat. They are not mirrored: the renderer draws one
-texture across one tile cell, so a tile never has to wrap against a neighbour,
-and mirroring folded scattered room props into a symmetric pattern.
+  flattened so it does not repeat, and their opposite edges are faded into one
+  another so a repeated tile has no seam;
+* wide pictures — the title screen, backdrop, campaign map and vignettes — are
+  drawn at 16:9 and only scaled.
 
 `manifest.json` records the model, prompt, seed, source URL and SHA-256 of every
 asset, so the provenance of the pack can be checked without regenerating it.
 
+## The typeface
+
+`tools/make_font.py` designs the port's own 5×8 pixel face and writes it into
+`crates/freedkii-gui/src/font_face.rs` as data, plus a specimen at
+`assets/art/font/face.png`. The renderer builds the small, label and heading
+sizes by scaling the face 1×, 2× and 3×, so no retail `.bf4` file is needed for
+any printable ASCII character; a shipped font is only laid underneath to cover
+anything outside ASCII. Edit the glyph table in the tool, not the generated
+Rust.
+
 ## What the pack does not cover yet
 
-The in-game dungeon is covered. The front end still reads the retail
-`Frontend.WAD` and `EngineTextures.WAD` for the logo, title screen, button
-frames, level vignettes, campaign map, panel icons and the `.bf4` typefaces,
-and cutscenes still come from the install's `.tgq` files. Those are the next
-art sets: they need their own prompts and, for the fonts, a new bitmap face
-rather than a generated picture.
+Sound cues, music and the `.tgq` cutscenes still come from the install. Those
+need new recordings rather than generated pictures.

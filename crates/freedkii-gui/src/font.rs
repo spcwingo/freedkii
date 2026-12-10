@@ -72,6 +72,73 @@ impl Bf4 {
         })
     }
 
+    /// Build a face out of 1-bit rows, scaled by an integer factor.
+    ///
+    /// Each entry is `(code, rows)`, one byte a row, with the most
+    /// significant of `width` bits as the leftmost pixel.  The face is the
+    /// port's own: it needs no shipped file, so a build with no install still
+    /// draws every label.  The advance is one pixel wider than the glyph.
+    pub fn from_pixel_rows(
+        width: u8,
+        height: u8,
+        scale: u8,
+        rows: &[(u8, [u8; 8])],
+    ) -> Bf4 {
+        let scale = scale.max(1) as usize;
+        let glyph_width = width as usize * scale;
+        let glyph_height = height as usize * scale;
+        let advance = (width as usize + 1) * scale;
+        let mut glyphs: Vec<Option<Glyph>> = vec![None; 256];
+        for (code, bits) in rows {
+            let mut alpha = vec![0u8; glyph_width * glyph_height];
+            for row in 0..height as usize {
+                let value = bits[row];
+                for column in 0..width as usize {
+                    if value & (1 << (width as usize - 1 - column)) == 0 {
+                        continue;
+                    }
+                    for dy in 0..scale {
+                        for dx in 0..scale {
+                            let px = column * scale + dx;
+                            let py = row * scale + dy;
+                            alpha[py * glyph_width + px] = 255;
+                        }
+                    }
+                }
+            }
+            glyphs[*code as usize] = Some(Glyph {
+                width: glyph_width as u16,
+                height: glyph_height as u16,
+                offset_x: 0,
+                offset_y: 0,
+                advance: advance as i16,
+                alpha,
+            });
+        }
+        Bf4 {
+            line_height: glyph_height as i32,
+            glyphs,
+        }
+    }
+
+    /// This font with `top`'s glyphs laid over it.
+    ///
+    /// The port's own face covers printable ASCII, so the shipped font only
+    /// supplies anything outside that range (an accent a level name carries,
+    /// say) instead of being required for the whole interface.
+    pub fn overlaid_with(&self, top: &Bf4) -> Bf4 {
+        let mut glyphs = self.glyphs.clone();
+        for (index, glyph) in top.glyphs.iter().enumerate() {
+            if glyph.is_some() {
+                glyphs[index] = glyph.clone();
+            }
+        }
+        Bf4 {
+            line_height: top.line_height,
+            glyphs,
+        }
+    }
+
     /// The record for one character, falling back to its other case and then
     /// to a question mark like the original's own fallback.
     pub fn glyph(&self, character: char) -> Option<&Glyph> {
