@@ -3949,6 +3949,16 @@ distinct from the Mistress's 11, and the Dark Angel's rows 2 and 3 carry a
 cooldown word of 0 where its first row has 4505 — the port paces all three at
 4505 rather than firing every tick.
 
+Two of those triples name effects the file does not size. The Bile Demon's ids
+5 and 6 are `Gas Cloud` and `Gas Missile`; the Gas Missile's effect word at
+`Shots.kwd +0xae` is row 66 of `Effects.kwd`, whose name is literally
+`Snorring z's`, so its hit is a sleep, and its `Shots.kwd` row carries 0 at
+`+0x98`, so it deals no damage. The Vampire's id 8 is `Slow`, likewise 0
+damage. Neither record holds a duration, and no global or level variable was
+found to supply one, so FreeDKII implements both as ten-second port-policy
+statuses; the gas reuses the stun clock, and Slow gives back the movement tick
+its cooldown just lost. See `PORTING.md`.
+
 What is still unlocated is the instruction that copies `record+0xDC4` into
 `+0x11b4`. `0x55f170` copies many other fields of the same record into the
 block (`+0xf4b`→`+0x133b`, `+0xd3b`→`+0x112b`, `+0xea0`→`+0x1290`,

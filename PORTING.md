@@ -2312,8 +2312,18 @@ shot-impact table moves `Data1` percent of the caster's level-scaled health
 out of the target and into the caster, clamped to what the target still has,
 so its shipped 50 is a percentage, not damage. Disruption and Reaper Fireball
 are solid shots whose `+0xc5` byte is 7, so the collision handler applies
-their 50 damage. Imp Haste/Teleport, the Vampire's Slow and
-Raise Dead, Bile Demon Gas Cloud/Gas Missile, Dark Elf Knives (its
+their 50 damage. Two more shipped rows are modelled as port policy, because
+their kind is shipped but their size is not: the Vampire's Slow (record 8,
+level 4) halves the target's walking pace for `SLOW_DURATION` (ten seconds),
+and the Bile Demon's Gas Cloud and Gas Missile (records 5 and 6, levels 4 and
+8) put the target to sleep for `SLEEP_DURATION` (also ten seconds). The gas is
+shipped as a sleep: the Gas Missile's effect word is row 66 of `Effects.kwd`,
+`Snorring z's`, and a sleeping target neither moves nor fights. Neither
+duration ships anywhere, so both constants are FreeDKII's own scale, like the
+freeze and fear traps'. A slowed creature or hero gives back each movement
+tick its cooldown loses, which halves its pace; a creature's gas sleep rides
+the existing stun clock. Imp Haste/Teleport, the Vampire's
+Raise Dead, Dark Elf Knives (its
 `Shots.kwd` row carries zero damage, so a 0-damage `Knives` would only cost
 the Dark Elf its Arrow) and the Dark Angel's Skeleton Army are left out rather
 than given invented effects. The
@@ -2345,9 +2355,9 @@ Dark Elf 18, Salamander 13, Dark Angel 14. The Dark Angel's second row is its
 own `Dark Angel Hail Storm` (record 31), not the Mistress's record 11, and its
 rows 2 and 3 ship a 0 cooldown word; the port gives them the species' 4505 pace
 instead of casting every tick. Imps' shipped rows (Teleport, Haste), Skeleton
-Army and the unmodelled rows (Gas Cloud, Gas Missile, Slow, Raise Dead, Knives,
-...) are left unassigned rather than invented; the save carries each
-creature's spell timer.
+Army, Raise Dead and Knives are left unassigned rather than invented. The
+save carries each creature's spell timer but not the transient slow and sleep
+timers, so a loaded hero wakes clear-headed.
 
 The executable's cast handler has no target preference of its own: creature
 action ids 16 and 31 both run `0x490550`, which fires at `creature+0x39c`. That

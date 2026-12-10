@@ -171,6 +171,13 @@ pub const DAMAGE_SCALE: i32 = 128;
 pub const FROZEN_DAMAGE_SCALE: i32 = 160;
 /// Ticks an intruder keeps fleeing after a fear trap. FreeDKII's own scale.
 pub const FEAR_DURATION: u32 = 10 * TICKS_PER_SECOND;
+/// Ticks a creature or hero sleeps in Bile Demon gas. The gas is shipped - the
+/// Gas Missile's effect is `Snorring z's` - but its length is FreeDKII's own
+/// scale, like the freeze and fear traps'.
+pub const SLEEP_DURATION: u32 = 10 * TICKS_PER_SECOND;
+/// Ticks a Vampire's Slow halves its target's walking pace. FreeDKII's own
+/// scale; the shipped effect carries no duration.
+pub const SLOW_DURATION: u32 = 10 * TICKS_PER_SECOND;
 /// Tiles from a guard post at which it spots an intruder and rouses the
 /// defenders about it. The manual shows a "sphere of detection" without a
 /// size, so this is FreeDKII's own scale, the guard room's five-tile reach.
@@ -1541,10 +1548,12 @@ impl CreatureKind {
     /// `[1,2,8]` is Fireball, Heal Creature, Firebomb; the Mistress's
     /// `[4,3,11]` at `[4,8,10]` is Lightning, Freeze, Hail Storm. Slots whose
     /// spell the port has no effect for are left out rather than given an
-    /// invented effect, so the Imp (Haste, Teleport), the Vampire's Slow and
-    /// Raise Dead, the Bile Demon (Gas Cloud, Gas Missile), the Dark Elf's
-    /// Knives, the Dark Angel's Skeleton Army and the Elven Archer's arrows do
-    /// not appear. The generic damaging rows Drain, Disruption and Reaper
+    /// invented effect, so the Imp (Haste, Teleport), the Vampire's Raise
+    /// Dead, the Dark Elf's Knives, the Dark Angel's Skeleton Army and the
+    /// Elven Archer's arrows do not appear. The Bile Demon's two gas rows and
+    /// the Vampire's Slow do appear: the gas is shipped as a sleep (`Effects`
+    /// row 66, `Snorring z's`) and Slow as a pace change, with durations that
+    /// are port policy. The generic damaging rows Drain, Disruption and Reaper
     /// Fireball do appear where the shipped table slots them, because each
     /// one's damage is a shipped `Shots.kwd` value. What remains is what the
     /// caster AI can actually cast.
@@ -1554,6 +1563,7 @@ impl CreatureKind {
             CreatureKind::DarkElf => DARK_ELF_SPELLS,
             CreatureKind::Mistress => MISTRESS_SPELLS,
             CreatureKind::Salamander => SALAMANDER_SPELLS,
+            CreatureKind::BileDemon => BILE_DEMON_SPELLS,
             CreatureKind::DarkAngel => DARK_ANGEL_SPELLS,
             CreatureKind::Vampire => VAMPIRE_SPELLS,
             CreatureKind::Horny => HORNY_SPELLS,
@@ -1956,6 +1966,16 @@ const MISTRESS_SPELLS: &[SpellSlot] = &[
     SpellSlot { spell: CreatureSpell::Freeze, level: 8, cooldown: 2_170 },
     SpellSlot { spell: CreatureSpell::HailStorm, level: 10, cooldown: 2_170 },
 ];
+// The Bile Demon's shipped slots are Gas Cloud from level 4 and Gas Missile
+// from level 8 (`Creatures.kwd` slot ids 5 and 6), both paced at 2744 (nine
+// ticks). Both are modelled as its gas: the target sleeps for
+// [`SLEEP_DURATION`] ticks. That is port policy - `Effects.kwd` row 66 is
+// literally `Snorring z's`, so the gas is a sleep, but no shipped file holds
+// its duration.
+const BILE_DEMON_SPELLS: &[SpellSlot] = &[
+    SpellSlot { spell: CreatureSpell::GasCloud, level: 4, cooldown: 2_744 },
+    SpellSlot { spell: CreatureSpell::GasMissile, level: 8, cooldown: 2_744 },
+];
 const SALAMANDER_SPELLS: &[SpellSlot] = &[
     SpellSlot { spell: CreatureSpell::SalamanderSpit, level: 4, cooldown: 4_382 },
     SpellSlot { spell: CreatureSpell::SalamanderFireball, level: 8, cooldown: 4_382 },
@@ -1971,9 +1991,13 @@ const DARK_ANGEL_SPELLS: &[SpellSlot] = &[
     SpellSlot { spell: CreatureSpell::DarkAngelHailStorm, level: 8, cooldown: 4_505 },
 ];
 // The Vampire's rows are Slow, Drain and Raise Dead at levels 4, 8 and 10.
-// Slow and Raise Dead have no modelled effect, so only Drain is listed.
-const VAMPIRE_SPELLS: &[SpellSlot] =
-    &[SpellSlot { spell: CreatureSpell::Drain, level: 8, cooldown: 2_990 }];
+// Slow halves the target's pace for [`SLOW_DURATION`] ticks (port policy, as
+// the shipped effect carries no length); Raise Dead has no modelled effect, so
+// it stays unlisted.
+const VAMPIRE_SPELLS: &[SpellSlot] = &[
+    SpellSlot { spell: CreatureSpell::Slow, level: 4, cooldown: 2_990 },
+    SpellSlot { spell: CreatureSpell::Drain, level: 8, cooldown: 2_990 },
+];
 // Horny carries one row, Reaper Fireball, open from level 1.
 const HORNY_SPELLS: &[SpellSlot] =
     &[SpellSlot { spell: CreatureSpell::ReaperFireball, level: 1, cooldown: 2_539 }];
@@ -2020,6 +2044,12 @@ pub enum CreatureSpell {
     Disruption,
     /// `Reaper Fireball`, record 38.
     ReaperFireball,
+    /// `Gas Cloud`, record 5.
+    GasCloud,
+    /// `Gas Missile`, record 6.
+    GasMissile,
+    /// `Slow`, record 8.
+    Slow,
 }
 
 impl CreatureSpell {
@@ -2041,6 +2071,9 @@ impl CreatureSpell {
             CreatureSpell::Drain => 10,
             CreatureSpell::Disruption => 19,
             CreatureSpell::ReaperFireball => 38,
+            CreatureSpell::GasCloud => 5,
+            CreatureSpell::GasMissile => 6,
+            CreatureSpell::Slow => 8,
         }
     }
 
@@ -2062,6 +2095,9 @@ impl CreatureSpell {
             CreatureSpell::Drain => "Drain",
             CreatureSpell::Disruption => "Disruption",
             CreatureSpell::ReaperFireball => "Reaper Fireball",
+            CreatureSpell::GasCloud => "Gas Cloud",
+            CreatureSpell::GasMissile => "Gas Missile",
+            CreatureSpell::Slow => "Slow",
         }
     }
 
@@ -2080,6 +2116,9 @@ impl CreatureSpell {
             CreatureSpell::Drain => 25,
             CreatureSpell::Disruption => 990,
             CreatureSpell::ReaperFireball => 300,
+            CreatureSpell::GasCloud => 60,
+            CreatureSpell::GasMissile => 100,
+            CreatureSpell::Slow => 20,
         }
     }
 
@@ -2104,7 +2143,11 @@ impl CreatureSpell {
             | CreatureSpell::HailStorm
             | CreatureSpell::DarkAngelHailStorm => 25,
             CreatureSpell::GuidedBolt | CreatureSpell::Arrow => 100,
-            CreatureSpell::Freeze | CreatureSpell::HealCreature => 0,
+            CreatureSpell::Freeze
+            | CreatureSpell::HealCreature
+            | CreatureSpell::GasCloud
+            | CreatureSpell::GasMissile
+            | CreatureSpell::Slow => 0,
         }
     }
 
@@ -2116,6 +2159,17 @@ impl CreatureSpell {
     /// Whether the spell freezes its target for [`FREEZE_DURATION`].
     pub fn freezes(self) -> bool {
         self == CreatureSpell::Freeze
+    }
+
+    /// Whether the spell is Bile Demon sleep gas. `Effects.kwd` row 66, the
+    /// Gas Missile's effect, is `Snorring z's`, so the target sleeps.
+    pub fn sleeps(self) -> bool {
+        matches!(self, CreatureSpell::GasCloud | CreatureSpell::GasMissile)
+    }
+
+    /// Whether the spell is the Vampire's Slow.
+    pub fn slows(self) -> bool {
+        self == CreatureSpell::Slow
     }
 
     /// Whether the spell drains health from its target into its caster.
@@ -2497,6 +2551,9 @@ pub struct Creature {
     pub morale: u8,
     /// Ticks left fleeing from a fear trap.
     pub fear: u32,
+    /// Ticks left slowed by a Vampire's Slow. A slowed creature walks at half
+    /// pace; port policy, like [`SLOW_DURATION`].
+    pub slow: u32,
     /// Gold dropped on it as a treat. It pays its own wage out of this
     /// before the treasury is asked, which is the manual's "paid in
     /// advance" (7.6.2.3).
@@ -2629,6 +2686,7 @@ impl Creature {
             objective: None,
             morale: STARTING_MORALE,
             fear: 0,
+            slow: 0,
             purse: 0,
             sacrificing: false,
         }
@@ -2932,6 +2990,13 @@ pub struct Hero {
     pub frozen: u32,
     /// Ticks left fleeing from a fear trap.
     pub fear: u32,
+    /// Ticks left slowed by a Vampire's Slow spell. A slowed hero takes two
+    /// ticks for every tick of movement cooldown, so it walks at half pace;
+    /// the duration is port policy (the shipped effect carries no length).
+    pub slow: u32,
+    /// Ticks left asleep in a Bile Demon's gas. A sleeping hero neither moves
+    /// nor fights. Port policy, like [`Hero::slow`].
+    pub sleep: u32,
 }
 
 impl Hero {
@@ -5345,6 +5410,8 @@ impl World {
                 poison: 0,
                 frozen: 0,
                 fear: 0,
+                slow: 0,
+                sleep: 0,
             });
             if placed.trigger != 0 {
                 world.hero_trees.insert(id, placed.trigger);
@@ -8583,6 +8650,8 @@ impl World {
                 poison: 0,
                 frozen: 0,
                 fear: 0,
+                slow: 0,
+                sleep: 0,
             });
         }
 
@@ -9222,6 +9291,13 @@ impl World {
         if creature.move_cooldown > 0 {
             creature.move_cooldown -= 1;
         }
+        if creature.slow > 0 {
+            creature.slow -= 1;
+            // Half pace: give back the tick the movement cooldown just lost.
+            if creature.move_cooldown > 0 {
+                creature.move_cooldown += 1;
+            }
+        }
         if creature.stun > 0 {
             creature.stun -= 1;
             return true;
@@ -9251,6 +9327,10 @@ impl World {
                         {
                             if cast.spell.freezes() {
                                 hero.frozen = FREEZE_DURATION;
+                            } else if cast.spell.sleeps() {
+                                hero.sleep = SLEEP_DURATION;
+                            } else if cast.spell.slows() {
+                                hero.slow = SLOW_DURATION;
                             } else if cast.spell.drains() {
                                 // Slot 35 moves `Data1` percent of the caster's
                                 // level-scaled health out of the target and
@@ -10089,6 +10169,15 @@ impl World {
                 creatures[caster].hp = (creatures[caster].hp + moved).min(max);
             } else if spell.freezes() {
                 creatures[target].frozen = FREEZE_DURATION;
+                continue;
+            } else if spell.sleeps() {
+                // The gas puts a creature to sleep: the existing stun clock
+                // skips its turn, and its 255-tick range covers the shipped
+                // ten-second sleep.
+                creatures[target].stun = SLEEP_DURATION.min(255) as u8;
+                continue;
+            } else if spell.slows() {
+                creatures[target].slow = SLOW_DURATION;
                 continue;
             } else {
                 creatures[target].take_damage(spell.damage());
@@ -11157,6 +11246,17 @@ impl World {
             if hero.poison > 0 {
                 hero.poison -= 1;
                 hero.hp -= 2;
+            }
+            if hero.slow > 0 {
+                hero.slow -= 1;
+                // Half pace: give back the tick the cooldown just lost.
+                if hero.move_cooldown > 0 {
+                    hero.move_cooldown += 1;
+                }
+            }
+            if hero.sleep > 0 {
+                hero.sleep -= 1;
+                continue;
             }
             // Frozen heroes cannot move or fight; fearful heroes fall back on
             // their gate.
@@ -13259,6 +13359,8 @@ impl World {
                         hp,
                         xp,
                         kills,
+                        // Slow is transient and not part of the save text.
+                        slow: 0,
                         cooldown,
                         move_cooldown,
                         hunger,
@@ -13459,6 +13561,10 @@ impl World {
                         enraged,
                         poison,
                         frozen,
+                        // Slow and sleep are transient and not in the save
+                        // text, so a loaded hero starts clear-headed.
+                        slow: 0,
+                        sleep: 0,
                         fear,
                     });
                 }
@@ -14716,6 +14822,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         world.script_state.party_members.insert(2, vec![id]);
         world.step();
@@ -15752,6 +15860,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         // The hero walks to the door, then needs its move cooldown to run out
         // before it swings.
@@ -15803,6 +15913,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         world.step();
         assert!(world.gold_piles.is_empty(), "the thief took the pile");
@@ -15927,6 +16039,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         world.traps.push(Trap {
             at: (20, 11),
@@ -16011,6 +16125,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -16047,6 +16163,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         let before = world.creatures[0].at;
         world.step();
@@ -16131,6 +16249,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         world.step();
         assert_eq!(world.creatures[0].cooldown, 0, "no swing at the body");
@@ -16156,6 +16276,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         assert_eq!(
             world.rival_spell_target(7, (5, 5)),
@@ -16183,6 +16305,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         assert_eq!(world.hero_at((5, 5)), None);
         assert_eq!(world.nearest_hero_index(), None);
@@ -16238,6 +16362,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -16281,6 +16407,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         world.creature_attack(id).unwrap();
         assert_eq!(world.creatures[0].xp, 0, "a hit pays nothing");
@@ -16314,6 +16442,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -16345,6 +16475,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         let keeper = weak.keeper_id();
         weak.traps.push(Trap {
@@ -16465,6 +16597,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         world.cast(Spell::Thunderbolt).unwrap();
         assert_eq!(
@@ -16558,6 +16692,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         };
         world.heroes.push(hero(1, (20, 11)));
         world.heroes.push(hero(2, (30, 11)));
@@ -16607,6 +16743,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -16648,6 +16786,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -16702,6 +16842,8 @@ mod tests {
             poison: 0,
             frozen: 11,
             fear: 12,
+            slow: 0,
+            sleep: 0,
         });
         let loaded = World::load_text(&world.save_text()).unwrap();
         assert_eq!(loaded.traps[0].owner, GOOD_PLAYER);
@@ -16747,6 +16889,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         world.step();
         assert!(world.heroes[0].hp < 100);
@@ -16779,6 +16923,8 @@ mod tests {
                 poison: 0,
                 frozen: 0,
                 fear: 0,
+                slow: 0,
+                sleep: 0,
             });
         }
         world.step();
@@ -16812,6 +16958,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         }
     }
 
@@ -16946,6 +17094,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         for _ in 0..400 {
             if world.grid.get(19, 10) != Some(Tile::Door) {
@@ -17532,6 +17682,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
 
         world
@@ -17612,6 +17764,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         world
             .order_possessed_attack(PossessedTarget::Hero(80))
@@ -19548,6 +19702,9 @@ mod tests {
             CreatureSpell::Drain,
             CreatureSpell::Disruption,
             CreatureSpell::ReaperFireball,
+            CreatureSpell::GasCloud,
+            CreatureSpell::GasMissile,
+            CreatureSpell::Slow,
         ]
         .iter()
         .map(|spell| (spell.record(), spell.name(), spell.cost()))
@@ -19570,8 +19727,16 @@ mod tests {
                 (10, "Drain", 25),
                 (19, "Disruption", 990),
                 (38, "Reaper Fireball", 300),
+                (5, "Gas Cloud", 60),
+                (6, "Gas Missile", 100),
+                (8, "Slow", 20),
             ]
         );
+        assert!(CreatureSpell::GasCloud.sleeps());
+        assert!(CreatureSpell::GasMissile.sleeps());
+        assert!(!CreatureSpell::Slow.sleeps());
+        assert!(CreatureSpell::Slow.slows());
+        assert_eq!(CreatureSpell::GasMissile.damage(), 0, "the gas is an effect");
         assert_eq!(CreatureSpell::Drain.damage(), 50, "Shots.kwd Drain row");
         assert_eq!(CreatureSpell::Disruption.damage(), 50);
         assert_eq!(CreatureSpell::ReaperFireball.damage(), 50);
@@ -19613,11 +19778,23 @@ mod tests {
                 }
             ]
         );
-        // The Vampire's shipped row at level 8 is Drain; Slow (4) and Raise
-        // Dead (10) stay unmodelled.
+        // The Vampire's shipped rows are Slow at level 4 and Drain at 8;
+        // Raise Dead (10) stays unmodelled.
         assert_eq!(
             CreatureKind::Vampire.spell_slots(),
-            &[SpellSlot { spell: CreatureSpell::Drain, level: 8, cooldown: 2_990 }]
+            &[
+                SpellSlot { spell: CreatureSpell::Slow, level: 4, cooldown: 2_990 },
+                SpellSlot { spell: CreatureSpell::Drain, level: 8, cooldown: 2_990 }
+            ]
+        );
+        // The Bile Demon's shipped rows are Gas Cloud at level 4 and Gas
+        // Missile at 8, both at 2744.
+        assert_eq!(
+            CreatureKind::BileDemon.spell_slots(),
+            &[
+                SpellSlot { spell: CreatureSpell::GasCloud, level: 4, cooldown: 2_744 },
+                SpellSlot { spell: CreatureSpell::GasMissile, level: 8, cooldown: 2_744 }
+            ]
         );
         assert_eq!(
             CreatureKind::Horny.spell_slots(),
@@ -19651,6 +19828,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         world.step();
         let caster = world
@@ -19673,6 +19852,123 @@ mod tests {
         assert!(
             world.heroes[0].hp <= before - 50,
             "the shot lands after the slot's cooldown and deals 50"
+        );
+    }
+
+    /// The Bile Demon's shipped Gas Cloud slot is a sleep: `Effects.kwd` row
+    /// 66 is `Snorring z's`. The target stops walking for
+    /// [`SLEEP_DURATION`] ticks; the duration is port policy.
+    #[test]
+    fn a_bile_demon_gasses_its_target_to_sleep() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        let demon = world.spawn_creature(CreatureKind::BileDemon, (5, 5));
+        let level_four = world.curves.total_xp_for(4);
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == demon)
+            .unwrap();
+        world.creatures[index].xp = level_four;
+        world.creatures[index].facing = (1, 0);
+        world.heroes.push(Hero {
+            id: 500,
+            kind: HeroKind::Guard,
+            at: (8, 5),
+            hp: 400,
+            max_hp: 400,
+            boss: false,
+            damage: 0,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            slow: 0,
+            sleep: 0,
+        });
+        world.step();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == demon)
+            .unwrap();
+        assert_eq!(
+            caster.casting.map(|cast| cast.spell),
+            Some(CreatureSpell::GasCloud),
+            "a level-4 Bile Demon's first open slot is the Gas Cloud"
+        );
+        let wait = CreatureKind::BileDemon.spell_slots()[0].cooldown_ticks();
+        for _ in 0..=wait {
+            world.step();
+        }
+        assert!(
+            world.heroes[0].sleep > 0,
+            "the gas puts the hero to sleep"
+        );
+        assert_eq!(
+            (world.heroes[0].frozen, world.heroes[0].slow),
+            (0, 0),
+            "sleep is its own status, not a freeze or a slow"
+        );
+    }
+
+    /// The Vampire's level-4 shipped slot is Slow. The hero keeps its tile
+    /// while its move cooldown stops falling: half pace is port policy.
+    #[test]
+    fn a_vampire_slows_its_target_to_half_pace() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        let vampire = world.spawn_creature(CreatureKind::Vampire, (5, 5));
+        let level_four = world.curves.total_xp_for(4);
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == vampire)
+            .unwrap();
+        world.creatures[index].xp = level_four;
+        world.creatures[index].facing = (1, 0);
+        world.heroes.push(Hero {
+            id: 501,
+            kind: HeroKind::Guard,
+            at: (8, 5),
+            hp: 400,
+            max_hp: 400,
+            boss: false,
+            damage: 0,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 10,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            slow: 0,
+            sleep: 0,
+        });
+        world.step();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == vampire)
+            .unwrap();
+        assert_eq!(
+            caster.casting.map(|cast| cast.spell),
+            Some(CreatureSpell::Slow),
+            "a level-4 Vampire's first open slot is Slow"
+        );
+        let wait = CreatureKind::Vampire.spell_slots()[0].cooldown_ticks();
+        for _ in 0..=wait {
+            world.step();
+        }
+        assert!(world.heroes[0].slow > 0, "the hero is slowed");
+        let cooldown = world.heroes[0].move_cooldown;
+        world.step();
+        assert!(
+            world.heroes[0].move_cooldown >= cooldown,
+            "a slowed hero's cooldown does not fall"
         );
     }
 
@@ -20055,6 +20351,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         world.step();
         let caster = world
@@ -20109,6 +20407,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         world.step();
         let caster = world
@@ -20162,6 +20462,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         // Level 1 has only Fireball open, so the last passing row is damage.
         world.step();
@@ -20215,6 +20517,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         }
     }
 
@@ -20677,6 +20981,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         world.hero_trees.insert(id, 10);
         world.gold_piles.push(GoldPile {

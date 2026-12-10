@@ -8155,6 +8155,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         game.possessed_attack_at(hero_at);
         assert_eq!(

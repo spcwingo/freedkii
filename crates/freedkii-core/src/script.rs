@@ -2631,6 +2631,8 @@ impl World {
                 poison: 0,
                 frozen: 0,
                 fear: 0,
+                slow: 0,
+                sleep: 0,
             });
             if member.trigger != 0 {
                 self.hero_trees.insert(id, member.trigger);
@@ -4574,6 +4576,8 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            slow: 0,
+            sleep: 0,
         });
         world.script_state.party_members.insert(1, vec![id]);
         assert!(

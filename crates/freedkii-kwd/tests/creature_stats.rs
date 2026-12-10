@@ -655,12 +655,15 @@ fn keeper_creature_spell_slots_match_the_shipped_tables() {
     // A creature's three cast slots are 24-byte entries at `record+0xDC4`:
     // the cooldown word at entry `+0x10`, the 1-based `CreatureSpells.kwd`
     // record at `+0x16` and the minimum level at `+0x17`.
-    let modelled: [(u8, CreatureSpell); 15] = [
+    let modelled: [(u8, CreatureSpell); 18] = [
         (1, CreatureSpell::Fireball),
         (2, CreatureSpell::Firebomb),
         (3, CreatureSpell::Freeze),
         (4, CreatureSpell::Lightning),
+        (5, CreatureSpell::GasCloud),
+        (6, CreatureSpell::GasMissile),
         (7, CreatureSpell::GuidedBolt),
+        (8, CreatureSpell::Slow),
         (10, CreatureSpell::Drain),
         (11, CreatureSpell::HailStorm),
         (31, CreatureSpell::DarkAngelHailStorm),
