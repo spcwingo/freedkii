@@ -8177,6 +8177,7 @@ mod tests {
         game.world.heroes.push(Hero {
             id: 80,
             kind: HeroKind::Knight,
+            level: 1,
             at: hero_at,
             hp: 1,
             max_hp: 60,

@@ -64,7 +64,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     Creature, CreatureKind, DoorKind, Hero, HeroKind, Outcome, RoomKind, Spell, Tile, TrapKind,
-    World, CAMPAIGN_LEVELS, TICKS_PER_SECOND,
+    World, CAMPAIGN_LEVELS, MAX_LEVEL, TICKS_PER_SECOND,
 };
 
 /// Node tag of a condition.
@@ -2619,6 +2619,7 @@ impl World {
             self.heroes.push(Hero {
                 id,
                 kind: member.kind,
+                level: member.level.clamp(1, MAX_LEVEL),
                 at,
                 hp,
                 max_hp,
@@ -4564,6 +4565,7 @@ mod tests {
         world.heroes.push(Hero {
             id,
             kind: HeroKind::Guard,
+            level: 1,
             at: (4, 4),
             hp: 10,
             max_hp: 10,

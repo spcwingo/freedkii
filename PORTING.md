@@ -3273,17 +3273,19 @@ only casters start at level 1.
   stays policy.   Heroes fight with their shipped range and damage and now carry
   their shipped `Creatures.kwd +0xDC4` rows through `HeroKind::spell_slots`,
   with modelled Fireball, Firebomb, arrow, Grenade, heal and Lightning effects.
-  A hero now spends its next attack on the first row a level-1 creature may
-  use: Wizard Fireball, Elf Archer Arrow or Monk Heal. The cast uses the row's
+  A hero now spends its next attack on the shipped row its level opens, using
+  the engine's own rule: walk the three rows in table order, drop a row whose
+  minimum level is above the caster's, and keep the last row that passes. A
+  level-1 Wizard casts Fireball and a level-4 Wizard Firebomb; a level-4 Fairy
+  opens its only row, Lightning. Map-placed heroes and hero-party records carry
+  their authored level (`PlacedHero::level`, `ScriptHero::level`), which the
+  save keeps; a generated wave hero enters at level 1. The cast uses the row's
   shipped power and cooldown, at the hero's own attack range, and its cooldown
   is floored by the normal attack clock so a spell replaces a swing rather
   than adding one. Spell power rides the hero's `damage` field, which is the
   shipped level and difficulty scaling for a map-placed hero and the
   generated campaign's own percentage for a wave hero, so both stay on one
-  scale. The port has no hero level, so the later rows a level-4 or level-8
-  hero would open (Firebomb, Grenade, Guided Bolt, Lightning) and the Fairy's
-  level-4 first row stay unused; the hero AI's own selection rules remain
-  unrecovered. Earlier additive casting of every row wiped out the campaign;
+  scale. Earlier additive casting of every row wiped out the campaign;
   this replacement rule keeps every campaign level winnable with the same
   margin. Replace every remaining placeholder constant.
 - **M4 (partly done)** — creatures have hunger and fatigue, choose eat, sleep

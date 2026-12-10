@@ -3308,6 +3308,14 @@ pub struct Hero {
     pub id: u32,
     /// Type.
     pub kind: HeroKind,
+    /// Experience level, 1 to [`MAX_LEVEL`].
+    ///
+    /// A level author or a hero-party record supplies it; heroes the port
+    /// generates for a wave enter at level 1. It selects the shipped spell
+    /// slot the hero casts, by the same rule Keeper creatures use: walk the
+    /// three `Creatures.kwd` rows in order, drop a row whose minimum level is
+    /// above the hero's, and keep the last row that passes.
+    pub level: u32,
     /// Tile.
     pub at: (i32, i32),
     /// Current hit points.
@@ -5764,6 +5772,7 @@ impl World {
             world.heroes.push(Hero {
                 id,
                 kind: placed.kind,
+                level: placed.level.clamp(1, MAX_LEVEL),
                 at,
                 hp,
                 max_hp,
@@ -9059,6 +9068,7 @@ impl World {
                 damage = (damage * 3 / 2).max(16);
             }
             self.heroes.push(Hero {
+            level: 1,
                 id,
                 kind,
                 at,
@@ -11718,20 +11728,22 @@ impl World {
                 continue;
             }
 
-            // A spell-casting hero spends its next attack on the first shipped
-            // slot a level-1 creature may use. The slot's power and cooldown
-            // are the shipped ones; the port has no hero level, so the later
-            // rows (Wizard Firebomb, the Archer's Grenade, the Fairy's
-            // Lightning) stay unused. Casting here replaces the basic attack
-            // for that cycle instead of adding to it, and never runs faster
-            // than the hero's normal attack clock.
+            // A spell-casting hero spends its next attack on the shipped slot
+            // its level opens. The engine walks the three rows in table order,
+            // drops a row whose minimum level is above the caster's, and keeps
+            // the last row that passes; the port uses the same rule here, so a
+            // level-4 Wizard casts Firebomb and a level-4 Fairy its Lightning.
+            // Casting replaces the basic attack for that cycle instead of
+            // adding to it, and never runs faster than the hero's normal
+            // attack clock.
             if hero.cooldown == 0 {
                 if let Some(slot) = hero
                     .kind
                     .spell_slots()
                     .iter()
                     .copied()
-                    .find(|slot| slot.level <= 1)
+                    .rev()
+                    .find(|slot| u32::from(slot.level) <= hero.level)
                 {
                     let pace = slot.cooldown_ticks().max(ATTACK_COOLDOWN);
                     // Spell strength rides the hero's own statistics. A retail
@@ -12620,7 +12632,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 53\n");
+        out.push_str("freedkii-save 54\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -12990,7 +13002,7 @@ impl World {
         }
         for hero in &self.heroes {
             out.push_str(&format!(
-                "hero {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "hero {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 hero.id,
                 hero.kind.token(),
                 hero.at.0,
@@ -13005,7 +13017,8 @@ impl World {
                 hero.max_hp,
                 hero.boss as u8,
                 hero.frozen,
-                hero.fear
+                hero.fear,
+                hero.level
             ));
         }
         out.push_str("hero_trees");
@@ -13153,6 +13166,7 @@ impl World {
                 | "freedkii-save 51"
                 | "freedkii-save 52"
                 | "freedkii-save 53"
+                | "freedkii-save 54"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -14040,9 +14054,15 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    // Appended in v54; older saves predate hero levels.
+                    let level = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(1);
                     heroes.push(Hero {
                         id,
                         kind,
+                        level,
                         at,
                         hp,
                         max_hp,
@@ -15304,6 +15324,7 @@ mod tests {
         world.heroes.push(Hero {
             id,
             kind: HeroKind::Guard,
+            level: 1,
             at: world.heart_at,
             hp: 0,
             max_hp: 10,
@@ -15858,6 +15879,16 @@ mod tests {
     }
 
     #[test]
+    fn a_save_keeps_a_heros_level() {
+        let mut world = open_world();
+        let mut hero = spell_hero(HeroKind::Wizard, (5, 5), 150, 150);
+        hero.level = 4;
+        world.heroes.push(hero);
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.heroes[0].level, 4, "the authored level survives");
+    }
+
+    #[test]
     fn a_format_28_save_loads_with_the_research_default() {
         let mut world = open_world();
         assert!(world.curves.set(1, 2, 125));
@@ -16342,6 +16373,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 77,
             kind: HeroKind::Knight,
+            level: 1,
             at: (19, 8),
             hp: 500,
             max_hp: 500,
@@ -16397,6 +16429,7 @@ mod tests {
         world.heroes.push(Hero {
             id,
             kind: HeroKind::Thief,
+            level: 1,
             at: thief_at,
             hp: 100,
             max_hp: 100,
@@ -16523,6 +16556,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 91,
             kind: HeroKind::Knight,
+            level: 1,
             at: (20, 11),
             hp: 500,
             max_hp: 500,
@@ -16609,6 +16643,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 90,
             kind: HeroKind::Knight,
+            level: 1,
             at: (20, 11),
             hp: 500,
             max_hp: 500,
@@ -16647,6 +16682,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 84,
             kind: HeroKind::Knight,
+            level: 1,
             at: (5, 7),
             hp: 500,
             max_hp: 500,
@@ -16741,6 +16777,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 900,
             kind: HeroKind::Guard,
+            level: 1,
             at: (9, 9),
             hp: 100,
             max_hp: 100,
@@ -16795,6 +16832,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 92,
             kind: HeroKind::Knight,
+            level: 1,
             at: (21, 11),
             hp: 0,
             max_hp: 500,
@@ -16822,6 +16860,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 93,
             kind: HeroKind::Knight,
+            level: 1,
             at: (5, 5),
             hp: 0,
             max_hp: 500,
@@ -16851,6 +16890,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 94,
             kind: HeroKind::Knight,
+            level: 1,
             at: (5, 5),
             hp: 0,
             max_hp: 500,
@@ -16908,6 +16948,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 78,
             kind: HeroKind::Knight,
+            level: 1,
             at: (20, 8),
             hp: 500,
             max_hp: 500,
@@ -16953,6 +16994,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 82,
             kind: HeroKind::Knight,
+            level: 1,
             at: (20, 11),
             hp: 500,
             max_hp: 500,
@@ -16988,6 +17030,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 80,
             kind: HeroKind::Knight,
+            level: 1,
             at: (20, 11),
             hp: 500,
             max_hp: 500,
@@ -17021,6 +17064,7 @@ mod tests {
         weak.heroes.push(Hero {
             id: 81,
             kind: HeroKind::Guard,
+            level: 1,
             at: (20, 11),
             hp: 10,
             max_hp: 100,
@@ -17143,6 +17187,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 40,
             kind: HeroKind::Guard,
+            level: 1,
             at: world.heart_at,
             hp: 1000,
             max_hp: 1000,
@@ -17238,6 +17283,7 @@ mod tests {
         let hero = |id, at| Hero {
             id,
             kind: HeroKind::Knight,
+            level: 1,
             at,
             hp: 500,
             max_hp: 500,
@@ -17289,6 +17335,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 82,
             kind: HeroKind::Knight,
+            level: 1,
             at: (20, 11),
             hp: 500,
             max_hp: 500,
@@ -17332,6 +17379,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 83,
             kind: HeroKind::Guard,
+            level: 1,
             at: (20, 11),
             hp: 100,
             max_hp: 100,
@@ -17388,6 +17436,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 70,
             kind: HeroKind::Guard,
+            level: 1,
             at: (20, 8),
             hp: 100,
             max_hp: 100,
@@ -17418,7 +17467,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 53", "freedkii-save 17", 1);
+            .replacen("freedkii-save 54", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -17435,6 +17484,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 99,
             kind: HeroKind::Guard,
+            level: 1,
             at: (20, 6),
             hp: 100,
             max_hp: 100,
@@ -17469,6 +17519,7 @@ mod tests {
             world.heroes.push(Hero {
                 id,
                 kind: HeroKind::Knight,
+                level: 1,
                 at,
                 hp,
                 max_hp: hp,
@@ -17504,6 +17555,7 @@ mod tests {
         Hero {
             id,
             kind: HeroKind::Knight,
+            level: 1,
             at,
             hp,
             max_hp: hp,
@@ -17640,6 +17692,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 98,
             kind: HeroKind::Knight,
+            level: 1,
             at: (19, 8),
             hp: 500,
             max_hp: 500,
@@ -18107,7 +18160,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 53\n"));
+        assert!(saved.starts_with("freedkii-save 54\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -18228,6 +18281,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 80,
             kind: HeroKind::Knight,
+            level: 1,
             at: (21, 12),
             hp: 30,
             max_hp: 30,
@@ -18310,6 +18364,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 80,
             kind: HeroKind::Knight,
+            level: 1,
             at: (30, 18),
             hp: 60,
             max_hp: 60,
@@ -20552,6 +20607,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 500,
             kind: HeroKind::Guard,
+            level: 1,
             at: (8, 5),
             hp: 1_000,
             max_hp: 1_000,
@@ -20610,6 +20666,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 500,
             kind: HeroKind::Guard,
+            level: 1,
             at: (8, 5),
             hp: 400,
             max_hp: 400,
@@ -20669,6 +20726,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 501,
             kind: HeroKind::Guard,
+            level: 1,
             at: (8, 5),
             hp: 400,
             max_hp: 400,
@@ -21075,6 +21133,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 502,
             kind: HeroKind::Guard,
+            level: 1,
             at: (8, 5),
             hp: 1_000,
             max_hp: 1_000,
@@ -21131,6 +21190,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 503,
             kind: HeroKind::Guard,
+            level: 1,
             at: (5, 9),
             hp: 400,
             max_hp: 400,
@@ -21190,6 +21250,7 @@ mod tests {
         world.heroes.push(Hero {
             id: 501,
             kind: HeroKind::Guard,
+            level: 1,
             at: (11, 5),
             hp: 1_000,
             max_hp: 1_000,
@@ -21245,6 +21306,7 @@ mod tests {
         Hero {
             id,
             kind: HeroKind::Guard,
+            level: 1,
             at,
             hp,
             max_hp: hp,
@@ -21266,6 +21328,7 @@ mod tests {
         Hero {
             id: 900,
             kind,
+            level: 1,
             at,
             hp,
             max_hp,
@@ -21337,17 +21400,45 @@ mod tests {
         assert_eq!(world.creatures[target].hp, 500, "the heal takes the action");
         assert_eq!(world.heroes[0].cooldown, ATTACK_COOLDOWN);
 
-        // The Fairy's first row opens at level 4, and the port has no hero
-        // level, so it keeps its basic 22-point attack.
+        // The Fairy's only row opens at level 4, so a level-1 fairy keeps
+        // its basic 22-point attack.
         world.heroes.clear();
         world.creatures.clear();
         world
             .heroes
             .push(spell_hero(HeroKind::Fairy, (5, 5), 150, 150));
-        let target = spell_target(&mut world, (7, 5), 500);
+        let target = spell_target(&mut world, (7, 5), 800);
         world.step();
-        assert_eq!(world.creatures[target].hp, 478);
+        assert_eq!(world.creatures[target].hp, 778);
         assert_eq!(world.heroes[0].cooldown, ATTACK_COOLDOWN);
+
+        // At level 4 the shipped row opens and the same fairy casts its
+        // 600-point Lightning, paced by 4096 (12 ticks) but never faster
+        // than the attack clock.
+        world.heroes[0].level = 4;
+        world.heroes[0].cooldown = 0;
+        world.step();
+        assert_eq!(world.creatures[target].hp, 178);
+        assert_eq!(world.heroes[0].cooldown, ATTACK_COOLDOWN);
+    }
+
+    #[test]
+    fn a_hero_casts_the_last_shipped_slot_its_level_opens() {
+        let mut world = world_with_specials(&[]);
+        world.heroes.clear();
+        world.creatures.clear();
+        // Fireball 300 opens at 1, Firebomb 450 at 4 and 600 at 8; the
+        // engine keeps the last row whose minimum level the caster meets.
+        let mut wizard = spell_hero(HeroKind::Wizard, (5, 5), 150, 150);
+        wizard.level = 4;
+        world.heroes.push(wizard);
+        let target = spell_target(&mut world, (7, 5), 1000);
+        world.step();
+        assert_eq!(world.creatures[target].hp, 550, "level 4 picks Firebomb 450");
+        world.heroes[0].level = 8;
+        world.heroes[0].cooldown = 0;
+        world.step();
+        assert!(world.creatures.is_empty(), "the 600 row removes the imp");
     }
 
     #[test]
@@ -21852,6 +21943,7 @@ mod tests {
         world.heroes.push(Hero {
             id,
             kind: HeroKind::Thief,
+            level: 1,
             at: (10, 10),
             hp: 100,
             max_hp: 100,
