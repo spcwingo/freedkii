@@ -926,25 +926,26 @@ for the sentry's `Cannon Ball`, 12 for the `Freeze Trap Shot`. The boulder,
 fear and trigger rows carry 0; the boulder trap's shot is only a spawner. Its
 impact slot 22 handler `0x4A5AF0` creates `Objects.kwd` row 73 (`Boulder`),
 gives it global 157 (4000) health, a roll duration of global 158 (4915) over
-the game rate 4, and a direction from the tile-arrow tables. The roll's sweep
-(`0x4A3570`) hurts every non-invulnerable thing inside the object's `+0x140`
-radius for `-[+0x13C]` and halves that against another boulder. Both fields
-come from the object definition, but the `Objects.kwd` column that reaches
-`Objects.kwd` copier `0x563920` maps definition `+0x120` to record `+0xA0`,
-and the `Boulder` and `Crate Boulder` rows both hold 0 there, but whether the
-compact definition the rolling object reads is that same structure is not
-proven (its `+0x6B` category byte lines up with the rows' `+0x70`, not with
-the run map), and the object initialiser `0x492370` never writes `+0x13C`
-either - the `+0x139`/`+0x13D` pair it does fill is the level-object class's
-`StateId`/`StateAge`, a state machine, not a damage lane - and the Shots
-copier's `Data1`/`Data2` (record words `+0xB4`..`+0xBA`) are zero for the
-`Boulder` shot row. So the crush's magnitude is still open: the port keeps 45 as
-its own scale and resolves the trap as one area hit, rather than modelling
-the 4000-health rolling object. The object's own trampoline is mapped now -
-`0x495F40` seeds `StateId` from definition `+0x11B` and dispatches through
-20-byte entries at `0x6CFA04` registered at `0x4956F0`, with handler 5 the
-moving one and handler 1 the type-specific effect - but the `+0x11B` source is
-unlocated, so which state a trap boulder runs is still unknown. The code says so. A guard post has no shot
+the game rate 4, and a direction from the tile-arrow tables.
+
+The crush is recovered. The spawner looks up the thing on the impact tile and
+destroys it outright (`0x44C1C0(thing, 3, ..)` then vtable `+0x20`), so a
+boulder landing on something is a kill rather than a damage number. It then
+`SetState(0x11)` at `0x4A5CBE`, putting the object in state 17: `0x495F40`
+dispatches `StateId` through 20-byte entries at `0x6CFA04` (built by
+`0x4956F0`), and handler `0x4983D0` advances and collides it. The collision
+`0x4979B0` damages each thing it meets by `word[thingDefinition+0x91]`, clamped
+to the boulder's remaining health, and adds the same amount to the boulder's
+wear `+0x155`; `0x49BF7D` stores that definition word into a creature's `+0x40`
+at creation, so it is the thing's maximum health and every contact is lethal.
+The boulder destroys itself once wear reaches its `+0x40` health, so its 4000
+buys it only a few victims. The earlier `+0x13C`/`+0x140` sweep (`0x4A3570`)
+belongs to a different object class and stays unused.
+
+The port resolves a boulder trap on its own tile, which is exactly the spawn
+crush: it kills the intruder standing on the trap and does not model the roll
+or its wear. A trap on a busy corridor therefore kills one intruder per
+charge rather than rolling through a line. A guard post has no shot
 (the byte is 0). The
 `freedkii-kwd` `building_costs` test pins every trap's byte and damage to
 the files.

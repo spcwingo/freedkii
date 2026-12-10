@@ -1744,10 +1744,11 @@ The damage column is the shot impact's `Data1` (see the shot map above), so the
 port now takes a trap's damage from the row its record names instead of its own
 scale: spike 50, gas 50, fireburst 50, lightning 25, alarm 5, sentry 50 (the
 cannon ball), freeze 12. The boulder, fear and trigger rows carry 0. For fear
-and trigger that agrees with their effects; the boulder trap's crushing damage
-belongs to the object it rolls - see the boulder section below for the whole
-spawn-and-sweep chain - and the magnitude is still open, so the port keeps its
-own number there and says so. A guard post has no shot at all, and
+and trigger that agrees with their effects; the boulder trap's 0 is correct
+too, because its shot only spawns the rolling object and that object's crush
+is a rule rather than a number - the spawn destroys whatever stands on the
+tile and the roll deals each victim its own health. The boulder section below
+has the whole chain. A guard post has no shot at all, and
 its `+0x20D` byte is 0. The freeze trap's 12 is applied to the blast before its
 shatter-or-freeze choice.
 
@@ -1844,10 +1845,11 @@ them. What is established for the thing class is the definition path:
 fills `+0x13C` from definition `+0x37` and `+0x140` from `+0x3B`, exactly the
 pair the sweep reads. The spawned trap boulder writes `+0x12B`/`+0x12C`
 through the *other* table (`+0x188`) and never touches `+0x13C`, so either the
-spawner's object is not the sweeping class or the crush is applied by its own
-class tick, which is still unrecovered. The port therefore keeps its own 45
-crush damage and marks it as policy; the 4000 health, 1228-tick roll, sweep
-radius from `+0x140`, and half damage between boulders are the shipped numbers.
+spawner's object is not the sweeping class, and it is not: the crush is the
+spawn impact plus the state-17 collision described below, not this sweep. The
+4000 health, 1228-tick roll, sweep radius from `+0x140`, and half damage
+between boulders are shipped numbers; the crush itself is now recovered as
+"victim's own health", so the port no longer carries a 45.
 
 ### Recovered: the level-object class's debug dump names its fields
 
@@ -1899,9 +1901,10 @@ The Shots copier fills `Data1`/`Data2` from the record words at `+0xB4`,
 `+0xB6`, `+0xB8` and `+0xBA` - four `WORD` moves at `0x564A8E`..`0x564AF8`, so
 the definition's `+0x13C` and `+0x140` are each a pair of words. For the `Boulder` row (index 25) all four words are **zero**,
 so if this copier is the one that builds the rolling thing, its sweep is a
-0-damage, single-tile push. The crush has to come from the object row 73 the
-impact handler spawns - whose class is the `StateId`/`StateAge` one above - and
-that class's own damage path is still unfound.
+0-damage, single-tile push. The crush comes instead from the object row 74 the
+impact handler spawns - the `StateId`/`StateAge` class above - whose spawn
+destroys the thing on the tile and whose state-17 collision deals each victim
+its own health; see "the boulder trap's crush" below.
 
 Two practical notes. The initialiser `0x492370` clears bits 3, 4 and 5 of
 `+0x145` and sets bit 0, so those three bits are the carrying/dragging/use
@@ -1928,6 +1931,19 @@ lives past the end of `.data`'s raw image, so it is built at run time by
 | 4 | `0x496670` | 10 | `0x499630` |
 | 5 | `0x496780` | 11 | `0x496EB0` |
 | 6 | `0x498E70` | 12 | `0x496BF0` |
+| 13 | `0x496CA0` | 26 | `0x498940` |
+| 14 | `0x496D00` | 27 | `0x496860` |
+| 15 | `0x496DD0` | 28 | `0x4989A0` |
+| 16 | `0x475660` | 29 | `0x498B10` |
+| 17 | `0x4983D0` | 30 | `0x498BA0` |
+| 18 | `0x498430` | 31 | `0x496810` |
+| 19 | `0x496E90` | 32 | `0x498C30` |
+| 20 | `0x496E10` | 33 | `0x499940` |
+| 21 | `0x49ACB0` | 34 | `0x499A20` |
+| 22 | `0x475660` | 35 | `0x499A90` |
+| 23 | `0x4985F0` | 36 | `0x499B50` |
+| 24 | `0x499110` | 37 | `0x499AE0` |
+| 25 | `0x498720` | 38 | `0x499C30` |
 
 The handlers are interaction code, not a damage table. State 1 (`0x496000`)
 looks up the thing on the object's tile through vtable `+0x1D4`, tests the
@@ -1939,10 +1955,44 @@ moving one - it is the only handler that calls the walk test `0x4AA140`
 (`0x4968F1`). State 9 reads definition byte `+0x113` and the object's `+0x16F`
 counter and plays sound cue `0x110`.
 
-So the trampoline is recovered but the boulder's own path is not: the spawned
-row-73 object starts in whatever state its definition `+0x11B` names, and the
-copier that would fill that byte has not been located, so which handler a
-trap boulder runs - and where it would apply crush damage - remains open.
+The seed byte is not what starts a spawned object. `0x563920` copies the
+`Objects.kwd` row's `+0x20`..`+0x11B` block to definition `+0xA0`..`+0x19B`
+(a flat `+0x80` shift), so definition `+0x11B` is record `+0x9B` - zero in all
+137 rows. A definition whose byte is 0 leaves the dispatcher inert, which is
+fine because the spawner sets the state explicitly through the setter at
+`0x495FD0` (`StateId = arg, StateAge = 0`). The trap boulder's spawner calls
+`SetState(0x11)`, so a trap boulder runs **state 17**.
+
+### Recovered: the boulder trap's crush
+
+The `Boulder` shot's impact handler `0x4A5AF0` creates the `Objects.kwd` row 74
+object at the impact point through `0x4AE5F0`, then looks up the thing standing
+there (vtable `+0x1D8`), resolves it with `0x44C1C0(thing, 3, &out)` and
+destroys it through vtable `+0x20` (`0x4A5B91`..`0x4A5BA7`). So the spawn is an
+outright crush, not a damage number. It then seeds the object's velocity from
+the aim angle through the sine/cosine tables at `0x6B59E8`/`0x6B61E8` scaled
+by 0x1000 (`+0x149`/`+0x14D`), stores a tick-derived value in `+0x151`, zeroes
+`+0x155`, and heals the boulder up to its health with the settings global
+`0x6DD9B2` (`0x4A5BC3`).
+
+State 17's handler `0x4983D0` calls `0x4979B0` (advance and collide),
+`0x497E70` (destroy when health is zero) and `0x498110`, then compares the
+wear word `+0x155` with `+0x40`: once wear reaches health it destroys the
+object and plays sound cue `0xF4`. `0x4979B0` asks the map for the thing on
+the tile ahead, switches on the thing's class word `+0x12`, skips objects whose
+`+0x108` is set, and when the distance is within the step it calls
+`0x4A98B0(thing, -min(word[thingDefinition+0x91], health - wear), thisId)` and
+adds the same amount to `+0x155`. `0x49BF7D` stores `word[def+0x91]` straight
+into a creature's `+0x40` on creation, so that word is the thing's own maximum
+health: every contact is lethal, and the boulder wears down by each victim's
+health out of its 4000. `0x4A98B0` itself is the health primitive
+(`+0x40 += amount`, clamped to the maximum on the heal path), so the negative
+argument is damage and the source id lands in `+0x36`.
+
+The port resolves a boulder trap on its own tile, matching the spawn crush: it
+kills the intruder standing on the trap rather than applying a fixed damage
+roll. The roll that follows, with its per-victim wear against 4000, is
+recovered but not modelled because the port has no rolling object.
 
 ### Recovered: the creature's debug dump names its timer block
 

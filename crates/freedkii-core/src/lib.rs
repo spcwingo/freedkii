@@ -3525,10 +3525,13 @@ impl TrapKind {
     /// Damage the trap's shot carries, from the `Shots.kwd` damage column at
     /// `+0x98` (which the shot copier moves to `Data1`): 50 spike, 25
     /// lightning, 50 gas, 50 fireburst, 5 alarm, 50 cannon ball, 12 freeze.
-    /// The boulder, fear and trigger rows carry 0; the boulder trap's shot only
-    /// spawns the rolling `Boulder` object (handler `0x4A5AF0`), and the
-    /// `Objects.kwd` column behind that object's `+0x13C` crushing damage is
-    /// not yet traced, so its magnitude is the port's own.
+    /// The boulder, fear and trigger rows carry 0. The boulder trap's shot only
+    /// spawns the rolling `Boulder` object (handler `0x4A5AF0`), whose spawn
+    /// impact destroys the thing on the tile and whose roll then damages each
+    /// thing it meets by that thing's own maximum health (`0x4979B0` feeding
+    /// `0x4A98B0`, with `0x49BF7D` proving `+0x91` is the health a thing is
+    /// born with). That crush is a rule, not a scalar, so the damage column
+    /// stays 0.
     pub fn damage(self) -> i32 {
         match self {
             TrapKind::Spike => 50,
@@ -13918,18 +13921,30 @@ fn fire_trap_effect(
         }
         TrapKind::Boulder => {
             // The `Boulder` shot row carries no damage: its impact handler
-            // spawns a rolling `Boulder` object with 4000 health whose sweep
-            // deals `-[object+0x13C]`. The `Objects.kwd` column that feeds that
-            // field is not yet traced, so the magnitude is the port's own, and
-            // the trap still resolves as one area pass instead of a rolling
-            // object.
+            // `0x4A5AF0` creates the `Objects.kwd` row 74 object at the impact
+            // tile (`0x4AE5F0`), looks up the thing standing there
+            // (vtable `+0x1D8`), and destroys it outright through
+            // `0x44C1C0(thing, 3, ..)` and vtable `+0x20` (`0x4A5B91`..
+            // `0x4A5BA7`) before starting the roll. So the spawn is a crush,
+            // not a damage number.
+            //
+            // The roll itself is state 17 (`SetState(0x11)` at `0x4A5CBE`,
+            // handler `0x4983D0`): `0x4979B0` looks at the tile ahead and
+            // `0x4A98B0` damages the thing it meets by
+            // `word[thingDefinition+0x91]`, which `0x49BF7D` stores into the
+            // target's `+0x40` health - the victim's own maximum health, so
+            // the crush is lethal. The boulder adds the same amount to its
+            // `+0x155` wear and state 17 destroys it once that reaches its
+            // `+0x40` health (4000, the settings global `0x6DD9B2`). The port
+            // resolves the trap on one tile, so only that spawn crush is
+            // modelled: it kills whatever intruder stands on the trap.
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.hp -= 45;
+                hero.hp = 0;
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
-                creature.take_damage(45);
+                creature.take_damage(creature.hp);
             }
-            logs.push("A boulder rolls through the ranks.");
+            logs.push("A boulder crashes down and rolls.");
         }
         TrapKind::Alarm => {
             // An alarm alerts the good side, whoever laid it. Its `Alarm`
@@ -16510,6 +16525,45 @@ mod tests {
         });
         world.step();
         assert!(world.heroes[0].hp < 100);
+    }
+
+    #[test]
+    fn a_boulder_trap_crushes_what_stands_on_it() {
+        // The spawned `Boulder` object's impact destroys the thing on the tile
+        // (`0x4A5B91`..`0x4A5BA7`), so a boulder trap is a kill, not a fixed
+        // damage roll - a 400-health knight dies like a 100-health dwarf.
+        let mut world = open_world();
+        world.gold += 5000;
+        world.build(20, 5, 1, 1, RoomKind::Workshop).unwrap();
+        world.place_trap(20, 6, TrapKind::Boulder).unwrap();
+        world.creatures.clear();
+        world.heroes.clear();
+        for (id, at, hp) in [(99u32, (20, 6), 400i32), (100, (20, 7), 400)] {
+            world.heroes.push(Hero {
+                id,
+                kind: HeroKind::Knight,
+                at,
+                hp,
+                max_hp: hp,
+                boss: false,
+                damage: 5,
+                bounty: 10,
+                cooldown: 0,
+                move_cooldown: 999,
+                enraged: 0,
+                poison: 0,
+                frozen: 0,
+                fear: 0,
+            });
+        }
+        world.step();
+        let crushed = world.heroes.iter().find(|hero| hero.id == 99);
+        assert!(
+            crushed.map_or(true, |hero| hero.hp == 0),
+            "the thing on the tile is crushed outright"
+        );
+        let bystander = world.heroes.iter().find(|hero| hero.id == 100).unwrap();
+        assert_eq!(bystander.hp, 400, "the crush is the trap's own tile");
     }
 
     #[test]
