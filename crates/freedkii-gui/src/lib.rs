@@ -24,7 +24,7 @@ use freedkii_audio::Cue;
 use freedkii_core::{
     script::Subject, Crate, Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, GoldPile,
     Hero, HeroKind, Outcome, PlacedSpecial, PlacedSpellbook, PossessedTarget, Prisoner, ResearchTarget, RoomKind,
-    SacrificeOutcome,
+    RollingBoulder, SacrificeOutcome,
     Spell, Tile, Trap, TrapKind, World,
 };
 use freedkii_render::Framebuffer;
@@ -4625,6 +4625,7 @@ impl Game {
             PortalGem(&'a freedkii_core::PortalGem),
             Crate(&'a Crate),
             Trap(&'a Trap),
+            Boulder(&'a RollingBoulder),
             Door(&'a Door),
             Prisoner(&'a Prisoner),
             Chicken(&'a freedkii_core::Chicken),
@@ -4653,6 +4654,9 @@ impl Game {
         }
         for trap in &self.world.traps {
             actors.push((trap.at.0 + trap.at.1, 0, Actor::Trap(trap)));
+        }
+        for boulder in &self.world.rolling_boulders {
+            actors.push((boulder.at.0 + boulder.at.1, 2, Actor::Boulder(boulder)));
         }
         for door in &self.world.doors {
             actors.push((door.at.0 + door.at.1, 1, Actor::Door(door)));
@@ -4751,6 +4755,41 @@ impl Game {
                         ),
                         None => draw_trap(canvas, trap, cx, cy, half_w),
                     }
+                }
+                Actor::Boulder(boulder) => {
+                    // The object walks between tile centres, so its drawn
+                    // position is the tile centre plus the step it has taken
+                    // toward the next tile (`RollingBoulder::step`, 1/4096 of
+                    // a tile per unit).
+                    let (x0, y0) = self.tile_centre(boulder.at.0, boulder.at.1);
+                    let (x1, y1) = self.tile_centre(
+                        boulder.at.0 + boulder.dir.0,
+                        boulder.at.1 + boulder.dir.1,
+                    );
+                    let t = (boulder.step.max(0) as f64 / 4096.0).min(1.0);
+                    let cx = x0 + ((x1 - x0) as f64 * t) as i32;
+                    let cy = y0 + ((y1 - y0) as f64 * t) as i32;
+                    let radius = (half_w as f64 * 0.42) as i32;
+                    let stone = [104, 100, 96, 255];
+                    canvas.ellipse(
+                        cx,
+                        cy + radius / 2,
+                        radius,
+                        radius / 3,
+                        [24, 22, 20, 255],
+                    );
+                    canvas.circle(cx, cy, radius, stone);
+                    canvas.circle(
+                        cx - radius / 3,
+                        cy - radius / 3,
+                        (radius / 3).max(1),
+                        shade(stone, 46),
+                    );
+                    // The wear it has taken out of 4000 darkens the rim.
+                    let wear = (boulder.wear.max(0) as i64 * 360 / boulder.health.max(1) as i64)
+                        .clamp(0, 360) as i32;
+                    let rim = (70 - wear / 6).clamp(0, 255) as u8;
+                    canvas.ring(cx, cy, radius, 1, [rim, 66, 62, 255]);
                 }
                 Actor::Door(door) => {
                     let (cx, cy) = self.tile_centre(door.at.0, door.at.1);

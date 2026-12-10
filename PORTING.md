@@ -966,7 +966,9 @@ and a victim on the trap tile itself leaves no aim, so it starts east); a door
 tile blocks, since the port has no open/closed door state; when no lane at all
 is open the boulder shatters rather than choosing a random perpendicular; and
 the three-tile `+0x517` shove is not modelled because the port has no force
-accumulator.
+accumulator. Both the native window and the PNG/terminal renderer draw the
+boulder at its fixed-point position between tile centres, so the roll is
+visible as it crosses the map.
 
 A guard post has no shot
 (the byte is 0). The

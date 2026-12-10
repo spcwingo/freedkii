@@ -6,7 +6,9 @@
 //! produced on every Unix.
 #![forbid(unsafe_code)]
 
-use freedkii_core::{CreatureKind, Door, Hero, RoomKind, Tile, Trap, World, MAP_HEIGHT, MAP_WIDTH};
+use freedkii_core::{
+    CreatureKind, Door, Hero, RollingBoulder, RoomKind, Tile, Trap, World, MAP_HEIGHT, MAP_WIDTH,
+};
 
 /// Pixels per map tile.
 pub const CELL: usize = 16;
@@ -165,6 +167,16 @@ pub fn render(world: &World) -> Framebuffer {
     }
     for trap in &world.traps {
         draw_trap(&mut frame, trap);
+    }
+    for boulder in &world.rolling_boulders {
+        // The roll walks between tile centres; `step` is the fraction it has
+        // taken toward the tile ahead, in 1/4096 of a tile.
+        let t = (boulder.step as f64 / 4096.0).clamp(0.0, 1.0);
+        let cx = (boulder.at.0 as f64 + boulder.dir.0 as f64 * t) as i32 * CELL as i32 + 8;
+        let cy = (boulder.at.1 as f64 + boulder.dir.1 as f64 * t) as i32 * CELL as i32 + 8;
+        frame.diamond(cx, cy, 5, [104, 100, 96, 255]);
+        frame.outline_diamond(cx, cy, 6, [24, 22, 20, 255]);
+        frame.put(cx - 1, cy - 1, [150, 146, 140, 255]);
     }
     for door in &world.doors {
         draw_door(&mut frame, door);
@@ -481,5 +493,26 @@ mod tests {
             .filter(|p| **p != [0, 0, 0, 255])
             .count();
         assert_eq!(unique, WIDTH * HEIGHT);
+    }
+
+    #[test]
+    fn a_rolling_boulder_is_drawn_on_its_own_tile() {
+        let mut world = World::start(23, 0);
+        world.grid.set(5, 5, Tile::Floor);
+        world.rolling_boulders.push(RollingBoulder {
+            at: (5, 5),
+            dir: (1, 0),
+            step: 0,
+            health: 4000,
+            wear: 0,
+            owner: 1,
+        });
+        let frame = render(&world);
+        let cx = 5 * CELL as i32 + 8;
+        let cy = 5 * CELL as i32 + 8;
+        let pixel = frame.pixels[cy as usize * WIDTH + cx as usize];
+        assert_eq!(pixel, [104, 100, 96, 255], "the stone body");
+        let glint = frame.pixels[(cy as usize - 1) * WIDTH + cx as usize - 1];
+        assert_eq!(glint, [150, 146, 140, 255], "the highlight");
     }
 }
