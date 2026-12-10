@@ -923,9 +923,17 @@ firing routine `0x49E400` spawns that `Shots.kwd` row through `0x4ADC30`.
 The shipped column names each trap's own row, and the port takes the row's
 `+0x98` damage: 50 spike, 25 lightning, 50 gas, 50 fireburst, 5 alarm, 50
 for the sentry's `Cannon Ball`, 12 for the `Freeze Trap Shot`. The boulder,
-fear and trigger rows carry 0; the boulder trap's crushing damage belongs to
-the object it rolls, which is not recovered, so its 45 stays the port's own
-number and is marked as such. A guard post has no shot (the byte is 0). The
+fear and trigger rows carry 0; the boulder trap's shot is only a spawner. Its
+impact slot 22 handler `0x4A5AF0` creates `Objects.kwd` row 73 (`Boulder`),
+gives it global 157 (4000) health, a roll duration of global 158 (4915) over
+the game rate 4, and a direction from the tile-arrow tables. The roll's sweep
+(`0x4A3570`) hurts every non-invulnerable thing inside the object's `+0x140`
+radius for `-[+0x13C]` and halves that against another boulder. Both fields
+come from the object definition, but the `Objects.kwd` column that reaches
+`+0x13C` is not pinned down, so the port keeps 45 crush damage as its own
+scale and still resolves the trap as one area hit, rather than modelling the
+4000-health rolling object; the code says so. A guard post has no shot (the
+byte is 0). The
 `freedkii-kwd` `building_costs` test pins every trap's byte and damage to
 the files.
 

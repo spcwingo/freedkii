@@ -3518,9 +3518,10 @@ impl TrapKind {
     /// Damage the trap's shot carries, from the `Shots.kwd` damage column at
     /// `+0x98` (which the shot copier moves to `Data1`): 50 spike, 25
     /// lightning, 50 gas, 50 fireburst, 5 alarm, 50 cannon ball, 12 freeze.
-    /// The boulder, fear and trigger rows carry 0; the boulder trap's own
-    /// crushing damage is the port's, since the object it rolls is not
-    /// recovered.
+    /// The boulder, fear and trigger rows carry 0; the boulder trap's shot only
+    /// spawns the rolling `Boulder` object (handler `0x4A5AF0`), and the
+    /// `Objects.kwd` column behind that object's `+0x13C` crushing damage is
+    /// not yet traced, so its magnitude is the port's own.
     pub fn damage(self) -> i32 {
         match self {
             TrapKind::Spike => 50,
@@ -13909,9 +13910,12 @@ fn fire_trap_effect(
             logs.push("A fireburst trap detonates.");
         }
         TrapKind::Boulder => {
-            // The `Boulder` shot row carries no damage: the crushing is the
-            // rolling object's, which is not recovered, so the port keeps its
-            // own scale here.
+            // The `Boulder` shot row carries no damage: its impact handler
+            // spawns a rolling `Boulder` object with 4000 health whose sweep
+            // deals `-[object+0x13C]`. The `Objects.kwd` column that feeds that
+            // field is not yet traced, so the magnitude is the port's own, and
+            // the trap still resolves as one area pass instead of a rolling
+            // object.
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
                 hero.hp -= 45;
             }
@@ -19501,6 +19505,102 @@ mod tests {
             caster.casting.map(|cast| cast.target),
             Some(CastTarget::Creature(goblin)),
             "the wounded ally in front of the rival draws its Heal"
+        );
+    }
+
+    /// A long skirmish between the Keeper's army and a rival's exercises the
+    /// shared creature clock, the rival's shipped spells and the combat loops
+    /// for hundreds of steps. The unit tests above pin one step each; this one
+    /// holds the whole exchange together, so a clock ticked twice, a cooldown
+    /// that never runs down or a rival that stops casting cannot pass unnoticed.
+    #[test]
+    fn a_long_skirmish_keeps_both_armies_fighting() {
+        let mut grid = Grid::filled(21, 9, Tile::Floor);
+        grid.set(1, 4, Tile::Heart);
+        grid.set_owner(1, 4, 3);
+        grid.set(19, 4, Tile::Heart);
+        grid.set_owner(19, 4, 4);
+        let roster = |kind, level, at| PlacedCreature {
+            kind,
+            level,
+            at,
+            health_percent: 100,
+            gold: 0,
+            trigger: 0,
+        };
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Fabian".to_string(),
+                personality: 4,
+                gold: 0,
+                mana: 0,
+                heart_at: (19, 4),
+                creatures: vec![
+                    roster(CreatureKind::Warlock, 1, (16, 4)),
+                    roster(CreatureKind::Goblin, 1, (16, 3)),
+                    roster(CreatureKind::Goblin, 1, (16, 5)),
+                ],
+                roster: Vec::new(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(8, 1, Difficulty::Normal, grid, (1, 4), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        world.spawn_creature(CreatureKind::Warlock, (10, 4));
+        world.spawn_creature(CreatureKind::Goblin, (10, 3));
+        let rival_warlock = world
+            .creatures
+            .iter()
+            .find(|creature| creature.owner == 4 && creature.kind == CreatureKind::Warlock)
+            .expect("the rival caster")
+            .id;
+        let fighting = world
+            .creatures
+            .iter()
+            .filter(|creature| creature.owner == 0 || creature.owner == 4)
+            .count();
+        let mut rival_cast = false;
+        let mut keeper_took_damage = false;
+        let mut rival_took_damage = false;
+        for _ in 0..1_500 {
+            world.step();
+            if world
+                .creatures
+                .iter()
+                .find(|creature| creature.id == rival_warlock)
+                .and_then(|creature| creature.casting)
+                .is_some()
+            {
+                rival_cast = true;
+            }
+            for creature in &world.creatures {
+                if creature.owner == 4 && creature.hp < creature.max_hp() {
+                    rival_took_damage = true;
+                }
+                if creature.owner != 4 && creature.hp < creature.max_hp() {
+                    keeper_took_damage = true;
+                }
+                assert!(
+                    creature.hp <= creature.max_hp(),
+                    "a creature healed past its maximum"
+                );
+            }
+        }
+        assert!(rival_cast, "the rival caster uses its shipped spell under fire");
+        assert!(rival_took_damage, "the Keeper's army hurts the rival's");
+        assert!(keeper_took_damage, "the rival's army fights back");
+        let survivors = world
+            .creatures
+            .iter()
+            .filter(|creature| creature.owner == 0 || creature.owner == 4)
+            .count();
+        assert!(
+            survivors < fighting || world.rivals[0].heart_hp < world.rivals[0].heart_max,
+            "the skirmish reaches a decision: a creature falls or the heart is hit"
         );
     }
 

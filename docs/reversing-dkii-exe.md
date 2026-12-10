@@ -1745,8 +1745,9 @@ port now takes a trap's damage from the row its record names instead of its own
 scale: spike 50, gas 50, fireburst 50, lightning 25, alarm 5, sentry 50 (the
 cannon ball), freeze 12. The boulder, fear and trigger rows carry 0. For fear
 and trigger that agrees with their effects; the boulder trap's crushing damage
-belongs to the object it rolls, whose damage is not recovered, so the port
-keeps its own number there and says so. A guard post has no shot at all, and
+belongs to the object it rolls - see the boulder section below for the whole
+spawn-and-sweep chain - and the magnitude is still open, so the port keeps its
+own number there and says so. A guard post has no shot at all, and
 its `+0x20D` byte is 0. The freeze trap's 12 is applied to the blast before its
 shatter-or-freeze choice.
 
@@ -1765,6 +1766,58 @@ to read its `+0xBB` shot and spawns it at the attacker. So the magic door's
 fireball is shot 57, `Door Fireball`, 50 damage. Records 13 to 15 are `Spare
 Door 1` (no shot), `Hero Sentry Trap` (44) and `Hero Alarm Trap` (13), which is
 where the good side's own versions of the same settings live.
+
+## Recovered: the boulder trap's rolling object
+
+The boulder trap's `Boulder` shot (row 26) carries damage 0 because it never
+hurts anything itself: its impact slot is **22**, whose handler is `0x4a5af0`.
+The impact table entry at `0x691056` (stride `0x11`, handler at `+1`) selects it
+for shot rows whose mask `+0x40` bit is set.
+
+The handler copies the shot's position, asks the level's `[+0x200]` whether the
+tile is inside the map, and spawns **`Objects.kwd` id `0x4a`** - row 73,
+`Boulder` - through `0x4ae5f0` with the shot's owner and position. It then
+initialises the new object:
+
+* `+0x155` (distance rolled) is zeroed;
+* `+0x151` (roll duration) is global **158** (`0x6dd9b4`, shipped 4915)
+  divided by the game rate word
+  `0x6dd618` (shipped 4), so 1228 ticks;
+* the boulder is first healed to 0 and then given global **157**
+  (`0x6dd9b2`, shipped 4000) health through `0x4a98b0`, so the trap's boulder
+  has 4000 hit points regardless of its object row's own health column;
+* the roll direction comes from the tile-arrow tables at `0x6b59e8` and
+  `0x6b61e8` (via `0x6500d4`), stored as velocities at `+0x149`/`+0x14d` and
+  sign bytes at `+0x159`/`+0x15a`;
+* `0x495fd0(boulder, 0x11)` starts it, and `0x50b3b0` broadcasts
+  `(0x14, 0x32, owner, 0x0a)`.
+
+The two globals are the dispatcher's variables 157 and 158: the setter table
+base is `0x511478`, index = variable id - 3, so `0x51106e` (index 154) writes
+157 and `0x51107c` (index 155) writes 158. Both shipped rows are 4000 and 4915.
+
+**What the roll hurts.** The object tick calls `0x4a3570` when the definition's
+category byte `+0x6b` is 5 (`0x4a2266`) or 6 (`0x4a1f92`). That sweep walks the
+square around the object using its `+0x140` radius and damages every unhidden
+thing (class 2 with `+0x12 == 0`) whose `+0x444` word is zero - the third of
+the creature timer trio, the `Invulnerable` timer - and whose owner differs
+from the boulder's. The amount is `-[boulder+0x13c]` through `0x4a98b0`.
+A second boulder (class 2, definition byte `+0x12b` equal to `0x4a`) takes half
+that amount, so two rolling boulders wear each other down rather than
+obliterating one another. `0x4a3570` is called with `ecx` = the rolling
+object, and it loads `ebp` from `[edi+0x13c]` where `edi` is that same object.
+
+So the crush magnitude is the boulder object's `+0x13c` (`Data1`), filled by
+the generic thing initialiser `0x4a1d40` from the compact definition's dword
+`+0x37`; `0x4a1d46` fills `+0x140` (`Data2`, the sweep radius) from `+0x3b`.
+The definition copier `0x4a4050` in turn fills those from the KWD-derived
+definition's `+0x120`/`+0x124`. For `Objects.kwd` rows the record column
+behind that definition dword is **not yet pinned down**: the boulder row's
+known fields are `+0x64 = 60`, `+0x68 = 30` and `+0x70 = 6`, and
+`Crate Boulder` (row 35) carries `+0x64 = 4096` and `+0x70 = 5`, none of which
+has been shown to reach `+0x13c`. The port therefore keeps its own 45 crush
+damage and marks it as policy; the 4000 health, 1228-tick roll, radius from
+`+0x140`, and half damage between boulders are the shipped numbers.
 
 ## Partly recovered: a shot at runtime, and the one health entry point
 
