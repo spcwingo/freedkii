@@ -14,9 +14,11 @@ Redist/DIRECTX   DirectX 6.1 redistributables
 Data/            450 MB
 ```
 
-`DKII.exe` and `DKII.icd` are the same size; `icd` is the SafeDisc image and
-`Crack/` contains a replacement executable. FreeDKII does not use either
-binary at runtime — it only uses the data.
+`DKII.exe` and `DKII.icd` are the same size; `icd` is an enciphered copy of the
+same image (identical headers and entry point, every section but `.rsrc`
+different) and `Crack/DKII.exe` is byte-identical to `DKII.exe`, so nothing was
+patched. FreeDKII does not use either binary at runtime — it only uses the
+data.
 
 ## The playable slice
 
@@ -2738,9 +2740,10 @@ only casters start at level 1.
 
    A level file can still override `+0x17b` through the `0x512820` callback, but
    this install's `DK2.vol` is a 0-byte stub, so no level override is observable
-   here, and the retail exe does not run on this machine (Wine 11 aborts it on
-   SafeDisc, `ntoskrnl.exe.ExAllocatePoolWithTagPriority`). The shipped defaults
-   above are what the port models; it keeps its training-room (plus combat-pit)
+   here, and the retail exe runs only to the end of front-end start-up on this
+   machine (see "Running the retail executable" in
+   `docs/reversing-dkii-exe.md`). The shipped defaults above are what the port
+   models; it keeps its training-room (plus combat-pit)
    grant because those two room objects are real XP sources, not because of the
    terrain gate.
 9. Whether the per-level tables carry a real curve. Settled: they do, and the

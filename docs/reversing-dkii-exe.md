@@ -2965,9 +2965,10 @@ so the award is once per creature update rather than on a timer of its own.
 
 A level file can override `+0x17b` through the same `0x512820` callback. This
 install's `DK2.vol` is a 0-byte stub, so no level override is observable here,
-and the retail exe cannot be run on this machine: Wine 11 aborts it on SafeDisc
-(`ntoskrnl.exe.ExAllocatePoolWithTagPriority`). The shipped `Terrain.kwd`
-defaults above are the values a level without overrides runs with.
+and the retail exe runs only as far as the end of front-end start-up here (see
+"Running the retail executable"), so no in-level override was observed. The
+shipped `Terrain.kwd` defaults above are the values a level without overrides
+runs with.
 
 The rule tables are also not opened by name. The loader class around `0x5370a0`
 enumerates `*.kwd` (string at `0x6aa81c`) in the table directory and only
@@ -4866,20 +4867,58 @@ shipped level 1.
 
 ### Running the retail executable
 
-Wine 11.0 gets as far as the executable's own start-up code: its log prints
-`Calculating Julian date for today (...)`, a string in `DKII.exe`, before the
-process dies with
-`Call from 00006FFFFF5A5017 to unimplemented function ntoskrnl.exe.ExAllocatePoolWithTagPriority, aborting`.
-The call is Wine's builtin `ntoskrnl` serving the SafeDisc/C-Dilla driver the
-disc's protection installs (`secdrv.sys`, `clcd32.dll`, `clokspl.exe` ship
-beside the executable); Wine's Debian build carries that pool function as a
-stub. Removing the C-Dilla DLLs and `.TMP`/`.icd` files from a copy of the
-install changes nothing, because the driver is still started, so no game loop
-or `Creatures.kwd` message table ever runs. Emulating just the start-up code is
-not enough either: the data the port still lacks lives in BSS the loader fills
-at run time - `0x6cd5be` (the message/reaction table) and the variable slots at
-`0x6dd970`/`0x6dd97e` (ids 102 and 115) are all past the end of the file, whose
-last byte is at `0x2C9800`, so a static read of `DKII.exe` cannot recover
-them. A retail run needs a Wine build whose `ntoskrnl` implements
-`ExAllocatePoolWithTagPriority` (and the rest of the disc driver's kernel
-surface), which this machine does not have.
+The retail executable does run under Wine 11.0; it needs a healthy prefix, not
+a kernel driver. This was established by accident. The default `~/.wine` prefix
+is broken: *any* process started in it, including `wine cmd /c exit`, dies with
+`Call from 00006FFFFF5A5017 to unimplemented function ntoskrnl.exe.ExAllocatePoolWithTagPriority, aborting`,
+because something registered in that prefix (the C-Dilla/SafeDisc service; its
+`secdrv.sys`, `drvmgt.dll`, `clcd32.dll` and `clokspl.exe` ship beside the
+executable) starts `secdrv.sys`, which needs kernel surface Wine's `ntoskrnl`
+leaves as a stub. The game was never the caller. A fresh 32-bit prefix runs
+`DKII.exe` with no driver at all:
+
+    WINEARCH=win32 WINEPREFIX=$HOME/.wine-dk2clean wineboot -i
+    WINEPREFIX=$HOME/.wine-dk2clean wine DKII.exe -NOMOVIES
+
+and it prints `Calculating Julian date for today (...)`, the Julian date and
+`The moon is ... days old` (all strings in `DKII.exe`) after opening
+`Dungeon Keeper 2\MESSAGE.LOG`, `Data\Frontend.WAD`, the font set and the
+speech banks. `-NOMOVIES`, `-NOFILECHECKSUM`, `-NOCHECKSUM` and `-CDPATH` are
+recognised options, but none of them changes the outcome below.
+
+So the disc is not consulted in-process. `DKII.exe` imports no protection
+entry point (`objdump -p` lists only the ordinary Win32 DLLs, with no
+`DeviceIoControl`, and it never opens `DKII.icd`, `drvmgt.dll` or `secdrv.sys`
+in a `WINEDEBUG=+file` trace). `Crack\DKII.exe` in the install is byte-for-byte
+the same file as `DKII.exe` (both SHA-256
+`93e826a142f677ef5120699feddb0572799d93399167ef1d05ec4b48a8b2a342`), so the
+no-CD release patched nothing: the executable shipped here is already the
+plain, unpacked image. `DKII.icd`, which has the same PE header, section table,
+entry point (`0x00629f50`) and image size, is its encrypted twin - every
+section differs except `.rsrc` (99.6% of `.text`, 0.4% of `.rdata`), which fits
+SafeDisc's habit of keeping an enciphered copy of the executable for its
+integrity check rather than wrapping the shipped image in a loader.
+
+The run still ends early, and this is the current blocker rather than the
+driver. After the front-end has been initialised, the call at `0x54aae0`
+returns zero and `WinMain` takes the quit branch at `0x59b868` (set exit code
+`0xffffffff`, jump `0x59b875`), which ends in `exit(1)` through `0x628ef0`
+reached from `WinMain`'s caller at `0x62a0a6`. Inside `0x54aae0` the first
+`0x6204b0` call fails, and underneath it `0x5cee00` builds a name from the
+string `DKII` (global `0x7487bc`) and gives up when `GetFileAttributesA`
+(`0x65d0d4`) returns `-1`. Force-feeding the success value at `0x59b86d` does
+not rescue the run: the game then faults at `0x6201a4` (`mov 8(%ecx), %edx`)
+because the object the skipped call would have created is null. The missing
+name has not been identified yet; `strace -f -e trace=%file` shows only
+`Data\palette` and `Data\Texture` probes at the end, not the name the
+attribute check used.
+
+Emulating the start-up code by hand is still not an option for the BSS tables.
+The loader fills them at run time: `0x6cd5be` (the message/reaction table) and
+the variable slots at `0x6dd970`/`0x6dd97e` (ids 102 and 115) all lie past the
+end of the file, whose last byte is at `0x2C9800`. They can however be read
+from a live process now. `winedbg DKII.exe` grants breakpoints on absolute
+addresses and gdb-style `x` reads; breaking at the exit wrapper and issuing
+`x/8x 0x6cd5be` shows the reaction table already populated during front-end
+init (`0x90000064 0x00004722 ...`), while `0x6dd970` is still zero there, so
+those two variables are written only once a level is running.
