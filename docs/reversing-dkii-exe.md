@@ -1442,8 +1442,14 @@ return panic_51b >= 3;
 creature is alive and its owner byte at `+0x36e` differs from the byte at
 `0x694de4`, so a creature surrounded by another side's creatures is frightened
 outright rather than by accumulated threat. The `+0x67e` gate keeps species
-that skip the group check (the imp and others with a nonzero byte) on the
-dread-versus-fear comparison alone.
+that skip the group check on the dread-versus-fear comparison alone: the byte
+is `Creatures.kwd` record `+0xF03` (the definition filler `0x55f765` copies
+`+0xF02` and `0x55f783` copies `+0xF03` into settings `+0x12f2`/`+0x12f3`, and
+`0x48b214` lands the latter at definition `+0x67e`). Among the forty-four
+shipped rows **only the Imp carries zero**, so the Imp is the one creature
+frightened outright by a neighbour from another side; every hero and every
+other Keeper creature carries 1, 2, 3 or 4. The attribute word `+0xF02` tops
+out at `0x0402`, so the `0x40000` immunity bit is set in no shipped row.
 
 The check does not run every tick. After the early flag tests the function
 compares the game clock (`0x50b3c0`) with `creature+0x3d6` and jumps to the
@@ -1459,6 +1465,16 @@ only shipped content is 120. Their product is therefore 480 clock units. The clo
 turns; if that reading holds here, a creature's dread is sampled at most once
 every 120 seconds, so a per-tick comparison would panic far too often even if
 the ring and owner position were known.
+
+**Port status.** FreeDKII now samples dread and carries the panic counter.
+The shipped magnitudes are the ones used: `CreatureKind::threat()`/`fear()`
+scaled by the row-3/row-2 level cells, the shipped `+0xF03` group-fear byte,
+and the 480-period check. Two pieces remain port policy and are labelled as
+such in the code: the combat ring is replaced by the nearest hostile things
+inside ten tiles (the same ten the original clamps its distance to), and the
+clock unit is read as one port tick, so the sample runs every 480 ticks
+rather than a proven 120 seconds. Panic 3 sends a creature home on the fear
+trap's own flight branch. Heroes do not yet accumulate dread themselves.
 
 The bit `0x40000` in `definition+0x686` is bit 2 of the attribute word at
 record `+0xF02`, and no shipped creature sets it: the whole table only uses

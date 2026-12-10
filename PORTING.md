@@ -3340,6 +3340,14 @@ only casters start at level 1.
   policy block and its four policy settings are decoded and carried in
   `Player::ai_settings`, but the original's use of them is unread, so spell
   choice, spell pacing and the army-sized room targets are the port's own.
+  Creature dread and panic now run on the recovered arithmetic: the shipped
+  fear and threat columns scaled by the level curves, the `Creatures.kwd`
+  `+0xF03` group-fear byte (zero only for the Imp), and the 480-period sample
+  of `FUN_0045df40`. A creature whose panic reaches 3 runs for its heart on
+  the fear trap's flight branch. Two stand-ins are explicit: the original's
+  combat ring (`+0x4f5` plus the two eight-word lists) is replaced by the
+  nearest hostile things within ten tiles, and the unproven clock unit is
+  read as one tick, so the sample is 480 ticks. Heroes do not feel dread yet.
   Full job priorities, the complete 20-realm map set and real combat pacing
   are still open.
 - **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game

@@ -40,6 +40,28 @@ pub const ATTACK_COOLDOWN: u32 = 18;
 /// row. The real pacing is the untimed attack action and its animation, which
 /// the port does not model, so it keeps a fixed recovery instead.
 pub const CREATURE_ATTACK_COOLDOWN: u32 = 14;
+/// Ticks between dread samples for a creature.
+///
+/// The original stamps `creature+0x3d6` with `now + [0x6dd618] * [0x6dda1c]`
+/// when the thing update sees bit `0x800` of `+0x3e9`, and `FUN_0045df40`
+/// only checks dread when the world clock equals that stamp. The shipped
+/// factors are 4 and 120, so the stamp is 480 clock units. The clock's own
+/// unit is not proven, so the port samples every 480 ticks (40 seconds); it
+/// keeps the shipped *period* and leaves the unit a documented port reading.
+pub const DREAD_PERIOD_TICKS: u64 = 480;
+/// Tiles within which a hostile thing frightens a creature.
+///
+/// The original broadcasts along the creature's combat ring (`+0x4f5` plus
+/// two eight-word lists at `+0x4f7`/`+0x507`), not by proximity. The ring is a
+/// record of who is fighting whom, and the port has no such ring, so this is
+/// the radius of the port's stand-in: a hostile thing within ten tiles pushes
+/// its shipped threat onto the creature. Ten is the original's own clamp on
+/// the dread distance (`FUN_0045d8f0` caps it at 10).
+///
+/// The ring writers are `0x459d10` (append), `0x45d850` (remove) and the
+/// targeting code around `0x45b73a`, which is why the ring is read as combat
+/// relations rather than neighbours.
+pub const DREAD_RADIUS: i32 = 10;
 /// Ticks between a magic door's retaliatory fireballs: the guide's 8 seconds.
 pub const MAGIC_DOOR_RECHARGE: u32 = 8 * TICKS_PER_SECOND;
 /// Ticks between automatic door repairs.
@@ -1785,6 +1807,33 @@ impl CreatureKind {
         }
     }
 
+    /// The shipped group-fear byte, `Creatures.kwd` record `+0xF03`.
+    ///
+    /// The definition filler `0x55f765`/`0x55f783` copies `+0xF02` and
+    /// `+0xF03` into the creature settings block, and `0x48b214` copies the
+    /// latter to definition `+0x67e`. `FUN_0045df40` runs its group check only
+    /// when that byte is zero; among the forty-four shipped rows only the Imp
+    /// carries zero, so only an Imp is frightened outright by another side's
+    /// creature standing beside it. The values below are the shipped bytes,
+    /// kept rather than reduced to a bool so a level override can differ.
+    pub fn group_fear(self) -> u8 {
+        match self {
+            CreatureKind::Imp => 0,
+            CreatureKind::Goblin => 3,
+            CreatureKind::Skeleton => 3,
+            CreatureKind::Warlock => 4,
+            CreatureKind::DarkElf => 4,
+            CreatureKind::Mistress => 1,
+            CreatureKind::Troll => 2,
+            CreatureKind::Salamander => 3,
+            CreatureKind::Vampire => 1,
+            CreatureKind::BileDemon => 2,
+            CreatureKind::BlackKnight => 2,
+            CreatureKind::DarkAngel => 1,
+            CreatureKind::Horny => 1,
+        }
+    }
+
     /// Health one chicken restores, in whole hit points.
     ///
     /// All four eating paths heal by definition `+0x694`, which the settings
@@ -2802,6 +2851,15 @@ pub struct Creature {
     pub morale: u8,
     /// Ticks left fleeing from a fear trap or from dread.
     pub fear: u32,
+    /// Consecutive dread checks this creature has failed, 0 to 3.
+    ///
+    /// `creature+0x51b` in the original. `FUN_0045df40` increments it when the
+    /// creature's sampled dread exceeds its level-scaled fear threshold and
+    /// resets it to zero otherwise, then clamps it: 0 above 5, 3 above 3. A
+    /// creature at 3 is what the rest of the engine treats as scared. The Imp
+    /// alone has the shipped group-fear byte `+0x67e` of zero, so it jumps
+    /// straight to 3 when another side's thing stands next to it.
+    pub panic: u8,
     /// Ticks left slowed by a Vampire's Slow. A slowed creature walks at a
     /// quarter pace, the shipped effect's floor.
     pub slow: u32,
@@ -2844,6 +2902,21 @@ impl Creature {
     /// a level file may override any cell.
     pub fn max_hp_at(&self, level: u32) -> i32 {
         (self.kind.base_hp() * self.curves.health_percent(level) as i32 / 100).max(1)
+    }
+
+    /// The dread this creature must exceed before it panics.
+    ///
+    /// `FUN_0045df40` reads definition `+0x696` at level 1 and multiplies it
+    /// by the level cell at `+0xf3` otherwise; [`Creature::curves`] carries
+    /// both shipped rows, so the same product is available here.
+    pub fn fear_threshold(&self) -> i32 {
+        self.kind.fear() * self.curves.fear_percent(self.level()) as i32 / 100
+    }
+
+    /// The threat this creature broadcasts, scaled to its level by the
+    /// shipped row 3 (`+0x105` in the original's table).
+    pub fn threat(&self) -> i32 {
+        self.kind.threat() * self.curves.threat_percent(self.level()) as i32 / 100
     }
 
     /// Add experience, the way `0x4501b0` does.
@@ -2937,6 +3010,7 @@ impl Creature {
             objective: None,
             morale: STARTING_MORALE,
             fear: 0,
+            panic: 0,
             slow: 0,
             purse: 0,
             sacrificing: false,
@@ -8410,6 +8484,9 @@ impl World {
         self.spawn_wave();
         self.run_hatcheries();
         self.run_workers();
+        if self.tick % DREAD_PERIOD_TICKS == 0 {
+            self.run_dread();
+        }
         self.run_creatures();
         self.run_rivals();
         self.run_heroes();
@@ -9816,6 +9893,88 @@ impl World {
         false
     }
 
+    /// Sample every creature's dread and update its panic counter.
+    ///
+    /// The counters are the recovered ones: `FUN_0045df40` clamps `+0x51b`
+    /// (0 above 5, 3 above 3), resets it to zero when the sampled dread does
+    /// not exceed the level-scaled fear threshold, increments it when it does,
+    /// and forces 3 for a creature whose shipped group-fear byte is zero when
+    /// another side's thing is beside it. A creature at 3 flees for home, the
+    /// same branch a fear trap uses.
+    ///
+    /// What is *not* recovered is the ring the original broadcasts along; the
+    /// port stands in with the nearest hostile things inside [`DREAD_RADIUS`]
+    /// and takes the scariest threat. That keeps the shipped threat, fear and
+    /// level curves as the only magnitudes while leaving the sampling radius
+    /// and the period explicitly port policy.
+    fn run_dread(&mut self) {
+        let keeper = self.keeper_id();
+        let mut samples: Vec<(u32, i32, bool)> = Vec::with_capacity(self.creatures.len());
+        for creature in &self.creatures {
+            if creature.hp <= 0 {
+                continue;
+            }
+            let side = creature_side(creature, keeper);
+            let mut scariest = 0;
+            let mut adjacent_hostile = false;
+            if side != GOOD_PLAYER {
+                for hero in &self.heroes {
+                    if hero.hp <= 0 {
+                        continue;
+                    }
+                    let distance = (hero.at.0 - creature.at.0)
+                        .abs()
+                        .max((hero.at.1 - creature.at.1).abs());
+                    if distance > DREAD_RADIUS {
+                        continue;
+                    }
+                    let threat = hero.kind.threat()
+                        * self.curves.threat_percent(hero.level) as i32
+                        / 100;
+                    scariest = scariest.max(threat);
+                    adjacent_hostile |= distance <= 1;
+                }
+            }
+            for other in &self.creatures {
+                if other.id == creature.id || other.hp <= 0 {
+                    continue;
+                }
+                if creature_side(other, keeper) == side {
+                    continue;
+                }
+                let distance = (other.at.0 - creature.at.0)
+                    .abs()
+                    .max((other.at.1 - creature.at.1).abs());
+                if distance > DREAD_RADIUS {
+                    continue;
+                }
+                scariest = scariest.max(other.threat());
+                adjacent_hostile |= distance <= 1;
+            }
+            samples.push((creature.id, scariest, adjacent_hostile));
+        }
+        for (id, scariest, adjacent_hostile) in samples {
+            let Some(creature) = self.creatures.iter_mut().find(|creature| creature.id == id)
+            else {
+                continue;
+            };
+            if creature.panic > 5 {
+                creature.panic = 0;
+            }
+            if creature.panic > 3 {
+                creature.panic = 3;
+            }
+            if scariest > creature.fear_threshold() {
+                creature.panic += 1;
+            } else {
+                creature.panic = 0;
+            }
+            if creature.kind.group_fear() == 0 && adjacent_hostile {
+                creature.panic = 3;
+            }
+        }
+    }
+
     /// Creatures fight nearby heroes, then see to their own needs. Imps only
     /// fight in self-defence; the rest eat, sleep and train between battles.
     fn run_creatures(&mut self) {
@@ -10138,8 +10297,12 @@ impl World {
                 continue;
             }
             // A feared creature runs for home instead of working or fighting.
-            if creature.fear > 0 {
-                creature.fear -= 1;
+            // Dread panic feeds the same flight: `FUN_0045df40` returns true
+            // at panic 3, and the engine treats that as scared.
+            if creature.fear > 0 || creature.panic >= 3 {
+                if creature.fear > 0 {
+                    creature.fear -= 1;
+                }
                 if creature.move_cooldown == 0 {
                     if let Some(step) =
                         path_step_for(&grid, &doors, keeper, creature.at, self.heart_at)
@@ -12632,7 +12795,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 54\n");
+        out.push_str("freedkii-save 55\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -12895,7 +13058,7 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -12920,7 +13083,8 @@ impl World {
                 creature.trigger,
                 creature.spell_cooldown,
                 creature.facing.0,
-                creature.facing.1
+                creature.facing.1,
+                creature.panic
             ));
         }
         for bird in &self.chickens {
@@ -13167,6 +13331,7 @@ impl World {
                 | "freedkii-save 52"
                 | "freedkii-save 53"
                 | "freedkii-save 54"
+                | "freedkii-save 55"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -13857,6 +14022,11 @@ impl World {
                         (Some(x), Some(y)) if (x, y) != (0, 0) => (x, y),
                         _ => (1, 0),
                     };
+                    // Appended in v55; older saves start with steady nerves.
+                    let panic = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     creatures.push(Creature {
                         id,
                         kind,
@@ -13877,6 +14047,7 @@ impl World {
                         objective,
                         morale,
                         fear,
+                        panic,
                         purse,
                         sacrificing,
                         frozen,
@@ -17467,7 +17638,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 54", "freedkii-save 17", 1);
+            .replacen("freedkii-save 55", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -18160,7 +18331,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 54\n"));
+        assert!(saved.starts_with("freedkii-save 55\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -22947,6 +23118,114 @@ mod tests {
             world.heart_hp,
             world.heroes.len()
         );
+    }
+
+    #[test]
+    fn only_the_imp_has_the_zero_group_fear_byte() {
+        assert_eq!(CreatureKind::Imp.group_fear(), 0);
+        for kind in CreatureKind::ALL {
+            if kind != CreatureKind::Imp {
+                assert_ne!(kind.group_fear(), 0, "{} packs the wrong byte", kind.name());
+            }
+        }
+        // The shipped attribute word's bit 10 would make a creature immune to
+        // fear; no row sets it, so none is born fearless.
+        assert_eq!(CreatureKind::ALL.len(), 13);
+    }
+
+    #[test]
+    fn dread_panics_a_coward_but_not_a_skeleton() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (20, 10));
+        goblin.curves = world.curves;
+        let mut skeleton = Creature::new(2, CreatureKind::Skeleton, (20, 12));
+        skeleton.curves = world.curves;
+        world.creatures.push(goblin);
+        world.creatures.push(skeleton);
+        world.heroes.push(Hero {
+            id: 40,
+            kind: HeroKind::Guard,
+            level: 1,
+            at: (21, 10),
+            hp: 1000,
+            max_hp: 1000,
+            boss: false,
+            damage: 5,
+            bounty: 10,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            slow: 0,
+            sleep: 0,
+        });
+        // A Guard threatens 120; the Goblin's fear is 50 and the Skeleton's
+        // 30000, both the shipped level-1 columns.
+        for expected in 1..=3 {
+            world.run_dread();
+            assert_eq!(world.creatures[0].panic, expected);
+            assert_eq!(world.creatures[1].panic, 0);
+        }
+        assert_eq!(
+            world.creatures[0].fear_threshold(),
+            50,
+            "fear is the shipped column"
+        );
+    }
+
+    #[test]
+    fn an_imp_panics_outright_beside_another_side() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut imp = Creature::new(1, CreatureKind::Imp, (20, 10));
+        imp.curves = world.curves;
+        world.creatures.push(imp);
+        world.heroes.push(Hero {
+            id: 40,
+            kind: HeroKind::Guard,
+            level: 1,
+            at: (21, 10),
+            hp: 1000,
+            max_hp: 1000,
+            boss: false,
+            damage: 5,
+            bounty: 10,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            slow: 0,
+            sleep: 0,
+        });
+        world.run_dread();
+        assert_eq!(world.creatures[0].panic, 3);
+        // Ten tiles away the same Guard still threatens the imp, but the
+        // group override needs a neighbour; the shipped threat alone is below
+        // the shipment's 5 only when the source is another Imp.
+        world.heroes[0].at = (30, 10);
+        world.creatures[0].panic = 0;
+        world.heroes[0].kind = HeroKind::Firefly; // threat 8 > imp fear 5
+        world.run_dread();
+        assert_eq!(world.creatures[0].panic, 1);
+    }
+
+    #[test]
+    fn saves_keep_dread_panic() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.creatures.push(Creature::new(1, CreatureKind::Imp, (5, 5)));
+        world.creatures[0].panic = 2;
+        let text = world.save_text();
+        assert!(text.starts_with("freedkii-save 55\n"));
+        let loaded = World::load_text(&text).expect("reload");
+        assert_eq!(loaded.creatures[0].panic, 2);
     }
 }
 
