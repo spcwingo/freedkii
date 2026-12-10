@@ -437,14 +437,20 @@ leaves the share unchanged and no shipped creature pays the bonus. The port has
 no per-creature mana generation, so the field stays unused.
 
 The executable consumes both fields. `FUN_0045d8f0` broadcasts a creature's
-level-scaled threat to the neighbours in the ring at `creature+0x4f5` and
-`+0x507`: each one gets `threat / occupied_slots` added to its `+0x517` dread,
-and the source's id goes to `+0x526` when its share beats the existing
-`+0x528`. `FUN_0045df40` then compares the creature's accumulated dread at
-`+0x519` with its own level-scaled fear and steps a panic counter at `+0x51b`
-(clamped to 0..3) that the rest of the code reads as scared; a definition flag
-in bit 2 of the attribute word at `+0xF02` makes a creature immune, and no
-shipped creature sets it. Both level curves live in the runtime-built
+level-scaled threat to the occupants of seventeen words — `creature+0x4f5`
+and the two eight-word runs at `+0x4f7` and `+0x507`, the creature's combat
+lists — after decaying its own accumulated dread by
+`max(|dx|,|dy|) / 10` against its owner player record's position pair at
+`+0xb43`. Each occupant `FUN_00449e70` accepts gets
+`threat / occupied_slots` added to its `+0x517` dread, and the source's id
+goes to `+0x526` when its share beats the existing `+0x528`. `FUN_0045df40`
+then compares the creature's accumulated dread at `+0x519` with its own
+level-scaled fear and steps a panic counter at `+0x51b` (clamped to 0..3)
+that the rest of the code reads as scared; a definition flag in bit 2 of the
+attribute word at `+0xF02` makes a creature immune, and no shipped creature
+sets it. A separate scan (`FUN_0045ded0`) sets panic straight to 3 when a
+listed creature belongs to another side, for species whose definition byte
+`+0x67e` is zero. Both level curves live in the runtime-built
 `DAT_006cf048` tables (`+0xf3` fear, `+0x105` threat, `+0xe1` health) and are
 not in the file.
 
@@ -460,8 +466,10 @@ row's fear (`+0xF10`) and threat (`+0xF12`) through
 `CreatureKind::fear`/`threat` and `HeroKind::fear`/`threat`, and the level
 ladders in `GlobalVariables.kwd` rows 2 and 3 through
 `LevelCurves::fear_percent`/`threat_percent`. It does **not** simulate panic:
-the 17-slot ring, the owner-position distance and the executable's choices
-around `FUN_0045d8f0`/`FUN_0045df40` are still unrecovered. The check is also
+the broadcast and check arithmetic is decoded, but what fills the seventeen
+combat-list words and when, and the per-player position at `+0xb43` that the
+decay measures to, are still unrecovered; with no ring population the port
+cannot feed either side. The check is also
 not per tick: `FUN_0045df40` returns early unless the game clock exactly equals
 the creature's `+0x3d6`, a stamp the thing update at `0x475cb3` refreshes to
 `now + [0x6dd618] * [0x6dda1c]`. The first slot is the level cadence word every

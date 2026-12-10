@@ -1434,9 +1434,16 @@ fear = definition->fear;                              /* level 1 */
 fear = levels->pct[level] * definition->fear / 100;   /* other levels */
 if (dread_519 > fear) panic_51b++;
 else                  panic_51b = 0;
-if (definition->byte_67e == 0 && FUN_0045ded0(creature)) panic_51b = 1;
+if (definition->byte_67e == 0 && FUN_0045ded0(creature)) panic_51b = 3;
 return panic_51b >= 3;
 ```
+
+`FUN_0045ded0` walks the same seventeen slots and returns 1 when a listed
+creature is alive and its owner byte at `+0x36e` differs from the byte at
+`0x694de4`, so a creature surrounded by another side's creatures is frightened
+outright rather than by accumulated threat. The `+0x67e` gate keeps species
+that skip the group check (the imp and others with a nonzero byte) on the
+dread-versus-fear comparison alone.
 
 The check does not run every tick. After the early flag tests the function
 compares the game clock (`0x50b3c0`) with `creature+0x3d6` and jumps to the
