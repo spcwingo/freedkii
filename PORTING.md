@@ -3156,7 +3156,8 @@ only casters start at level 1.
   (`TitleScreen\Titlescreen.png`, any key or click), then the shipped hall
   backdrop and logo frame a main menu whose buttons use the front end's own
   `Bigbutton.PNG`/`BigBtonSel.PNG` frames
-  (New Campaign, Level Select, Skirmish Maps, sound and film toggles, Quit), a
+  (New Campaign, Level Select, Skirmish Maps, sound, film and difficulty
+  toggles, Quit), a
   twenty-cell level select built from the frontend's own realm pictures, the
   campaign map: `BackdropMap.png` with each realm's painted shape placed by
   the front end's own `2dFEcrop.txt` offsets and sizes, and a map page listing

@@ -2029,7 +2029,7 @@ fn slot_cancel() -> Rect {
     Rect::new(panel.x + panel.w - 150, panel.y + panel.h - 54, 126, 34)
 }
 
-const MENU_ITEMS: [&str; 8] = [
+const MENU_ITEMS: [&str; 9] = [
     "NEW CAMPAIGN",
     "LOAD GAME",
     "LEVEL SELECT",
@@ -2037,24 +2037,27 @@ const MENU_ITEMS: [&str; 8] = [
     "SKIRMISH MAPS",
     "SOUND",
     "MOVIES",
+    "DIFFICULTY",
     "QUIT",
 ];
 
 /// The text on one main-menu button.
 ///
-/// The two toggles sit at indices 5 and 6, after the five pages, so their
-/// labels have to track the same indices the press handler acts on.
-fn menu_label(index: usize, sound: bool, movies: bool) -> String {
+/// The three settings sit at indices 5, 6 and 7, after the five pages, so
+/// their labels have to track the same indices the press handler acts on.
+fn menu_label(index: usize, sound: bool, movies: bool, difficulty: Difficulty) -> String {
     match index {
         5 => format!("SOUND: {}", if sound { "ON" } else { "OFF" }),
         6 => format!("FILMS: {}", if movies { "ON" } else { "OFF" }),
+        7 => format!("DIFFICULTY: {}", difficulty.name().to_uppercase()),
         _ => MENU_ITEMS.get(index).copied().unwrap_or_default().to_string(),
     }
 }
 
 fn menu_button(index: usize) -> Rect {
-    // Shaped to the front end's own `Bigbutton.PNG` frame, 298x58.
-    Rect::new(64, 236 + index as i32 * 56, 332, 56)
+    // Shaped to the front end's own `Bigbutton.PNG` frame, 298x58. Nine
+    // buttons start higher than the old eight so the last still fits.
+    Rect::new(64, 210 + index as i32 * 56, 332, 56)
 }
 
 fn menu_back() -> Rect {
@@ -2501,6 +2504,18 @@ impl Game {
                             self.movies = !self.movies;
                             self.toast = Some((
                                 format!("Films {}", if self.movies { "on" } else { "off" }),
+                                Instant::now(),
+                            ));
+                        }
+                        7 => {
+                            let next = match self.world.difficulty {
+                                Difficulty::Easy => Difficulty::Normal,
+                                Difficulty::Normal => Difficulty::Hard,
+                                Difficulty::Hard => Difficulty::Easy,
+                            };
+                            self.world.difficulty = next;
+                            self.toast = Some((
+                                format!("Difficulty: {}", next.name()),
                                 Instant::now(),
                             ));
                         }
@@ -4351,7 +4366,12 @@ impl Game {
                         Some(frame) => canvas.art(frame, rect.x, rect.y, rect.w, rect.h),
                         None => canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, GOLD_DARK),
                     }
-                    let text = menu_label(index, self.sound, self.movies);
+                    let text = menu_label(
+                        index,
+                        self.sound,
+                        self.movies,
+                        self.world.difficulty,
+                    );
                     canvas.text_auto_centred(
                         art.and_then(|art| art.font_label.as_ref()),
                         rect.x + rect.w / 2,
@@ -8693,18 +8713,24 @@ mod mesh_tests {
     /// Every main-menu label names the action that button actually performs.
     #[test]
     fn the_main_menu_labels_match_their_buttons() {
-        assert_eq!(menu_label(0, false, false), "NEW CAMPAIGN");
-        assert_eq!(menu_label(1, false, false), "LOAD GAME");
-        assert_eq!(menu_label(2, false, false), "LEVEL SELECT");
-        assert_eq!(menu_label(3, false, false), "CAMPAIGN MAP");
-        assert_eq!(menu_label(4, false, false), "SKIRMISH MAPS");
-        assert_eq!(menu_label(5, false, false), "SOUND: OFF");
-        assert_eq!(menu_label(5, true, false), "SOUND: ON");
-        assert_eq!(menu_label(6, false, false), "FILMS: OFF");
-        assert_eq!(menu_label(6, false, true), "FILMS: ON");
-        assert_eq!(menu_label(7, false, false), "QUIT");
-        // The eight buttons share the left column without overlapping.
-        assert!(menu_button(7).y + menu_button(7).h <= LOGICAL_H);
+        let normal = Difficulty::Normal;
+        assert_eq!(menu_label(0, false, false, normal), "NEW CAMPAIGN");
+        assert_eq!(menu_label(1, false, false, normal), "LOAD GAME");
+        assert_eq!(menu_label(2, false, false, normal), "LEVEL SELECT");
+        assert_eq!(menu_label(3, false, false, normal), "CAMPAIGN MAP");
+        assert_eq!(menu_label(4, false, false, normal), "SKIRMISH MAPS");
+        assert_eq!(menu_label(5, false, false, normal), "SOUND: OFF");
+        assert_eq!(menu_label(5, true, false, normal), "SOUND: ON");
+        assert_eq!(menu_label(6, false, false, normal), "FILMS: OFF");
+        assert_eq!(menu_label(6, false, true, normal), "FILMS: ON");
+        assert_eq!(menu_label(7, false, false, normal), "DIFFICULTY: NORMAL");
+        assert_eq!(menu_label(7, false, false, Difficulty::Hard), "DIFFICULTY: HARD");
+        assert_eq!(menu_label(8, false, false, normal), "QUIT");
+        // The nine buttons share the left column without overlapping.
+        assert!(menu_button(8).y + menu_button(8).h <= LOGICAL_H);
+        for index in 1..MENU_ITEMS.len() {
+            assert!(menu_button(index - 1).y + menu_button(index - 1).h <= menu_button(index).y);
+        }
     }
 
     /// The campaign map places all twenty realms from the front end's table.
@@ -8786,6 +8812,40 @@ mod mesh_tests {
         assert!(!game.menu_active());
         assert_eq!(game.world.level, 4, "the fifth cell opens realm five");
         assert!(game.showing_briefing());
+    }
+
+    /// The menu's difficulty button cycles the setting a new realm starts at.
+    #[test]
+    fn the_front_end_cycles_the_difficulty() {
+        let options = GuiOptions {
+            seed: 3,
+            level: 0,
+            part: 0,
+            map: None,
+            difficulty: Difficulty::Normal,
+            sound: false,
+            screenshot: None,
+            maps: None,
+            movies: false,
+            menu: true,
+        };
+        let mut game = Game::new(&options);
+        game.press(640, 360, Click::Left);
+        let rect = menu_button(7);
+        game.press(rect.x + 4, rect.y + 4, Click::Left);
+        assert_eq!(game.world.difficulty, Difficulty::Hard);
+        assert!(game.menu_active(), "the setting stays in the menu");
+        game.press(rect.x + 4, rect.y + 4, Click::Left);
+        assert_eq!(game.world.difficulty, Difficulty::Easy);
+        game.press(rect.x + 4, rect.y + 4, Click::Left);
+        assert_eq!(game.world.difficulty, Difficulty::Normal);
+
+        // A new campaign reads the setting the menu left behind.
+        game.press(rect.x + 4, rect.y + 4, Click::Left);
+        assert_eq!(game.world.difficulty, Difficulty::Hard);
+        let start = menu_button(0);
+        game.press(start.x + 4, start.y + 4, Click::Left);
+        assert_eq!(game.world.difficulty, Difficulty::Hard);
     }
 
     /// The front end's map page offers every shipped non-campaign map and
