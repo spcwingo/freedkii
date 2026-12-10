@@ -3228,6 +3228,17 @@ only casters start at level 1.
   truecolour terminal tiles, synthesised audio (now superseded by the shipped
   `.sdt` waves when present), scripted replays, and tests
   that pin the winning, losing and every-level paths.
+- **M1.5 (in progress)** — an original art pack so a shipped build needs no
+  retail artwork: `tools/fal_art.py` generates terrain, room floors, creature,
+  hero, trap, door and prop sprites from generic dark-fantasy prompts, keys the
+  backdrop out of sprites, makes tiles seamless, and records model, prompt,
+  seed and digest per file in `assets/art/manifest.json`. The GUI loads the
+  pack by key and prefers it over the retail mesh or texture, falling back to
+  the retail art and then the procedural shapes for anything the pack lacks.
+  The generator and loader are in place; the images themselves are produced by
+  `tools/fal_art.py generate` and are not committed yet. The front end's logo,
+  title screen, vignettes, campaign map, panel icons and `.bf4` fonts are still
+  retail art and are the next set.
 - **M1 (partly done)** — the native isometric GUI (camera pan/zoom, circular
   minimap, four DK2-style tabs, original PNG panel icons, the engine's own
   `MapRock.png`/`Map-BG.PNG` as terrain texture, and `Sprite.WAD`'s own Hand of
@@ -3402,3 +3413,7 @@ FreeDKII contains no Dungeon Keeper II code or assets and does not
 redistribute them. It reads a data directory supplied by the user from their
 own licensed copy. Dungeon Keeper is a trademark of Electronic Arts; the
 original game remains their copyright.
+
+The art under `assets/art` is generated for this port from generic prompts and
+is not derived from the retail artwork; `assets/art/manifest.json` records the
+model, prompt, seed and digest of every file so that claim can be checked.

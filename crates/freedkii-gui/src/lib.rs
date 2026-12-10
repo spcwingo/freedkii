@@ -542,6 +542,15 @@ impl Canvas {
         }
     }
 
+    /// Blit a pack sprite standing on `base_y`, scaled to `height` pixels.
+    fn sprite_standing(&mut self, art: &Art, cx: i32, base_y: i32, height: i32) {
+        if art.width == 0 || art.height == 0 || height <= 0 {
+            return;
+        }
+        let width = ((art.width as f64 * height as f64 / art.height as f64).round() as i32).max(1);
+        self.art_alpha(art, cx - width / 2, base_y - height, width, height);
+    }
+
     /// Blit a decoded original sprite, nearest-neighbour scaled and
     /// alpha-blended so its cut-out edges stay clean.
     fn sprite(&mut self, art: &Art, x: i32, y: i32, scale: i32) {
@@ -757,6 +766,171 @@ fn luminance_mean(pixels: &[[u8; 4]]) -> f64 {
         })
         .sum();
     total / pixels.len() as f64
+}
+
+/// Original art generated for FreeDKII by `tools/fal_art.py`.
+///
+/// The pack is laid out as `assets/art/<set>/<name>.png`, and a sprite's key is
+/// `<set>.<name>` (`creature.imp`, `tile.rock`, `room.treasury`).  Nothing in
+/// it is copied from a retail install, so a shipped build can draw the whole
+/// dungeon from this pack alone.  When the pack is absent the retail and
+/// procedural paths stay in place, which keeps a bare checkout playable.
+#[derive(Clone, Debug, Default)]
+struct ArtPack {
+    sprites: Vec<(String, Art)>,
+}
+
+impl ArtPack {
+    /// Find and load the pack beside the working directory or the executable.
+    fn load() -> Option<ArtPack> {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Ok(cwd) = std::env::current_dir() {
+            roots.push(cwd);
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            let mut dir = exe.parent().map(Path::to_path_buf);
+            for _ in 0..5 {
+                let Some(current) = dir else { break };
+                roots.push(current.clone());
+                dir = current.parent().map(Path::to_path_buf);
+            }
+        }
+        roots
+            .into_iter()
+            .find_map(|root| ArtPack::load_from(&root.join("assets").join("art")))
+    }
+
+    /// Load every PNG under `root`, keyed by its set and file name.
+    fn load_from(root: &Path) -> Option<ArtPack> {
+        let mut sprites = Vec::new();
+        for (set, prefix) in [
+            ("tiles", "tile"),
+            ("rooms", "room"),
+            ("creatures", "creature"),
+            ("heroes", "hero"),
+            ("traps", "trap"),
+            ("doors", "door"),
+            ("props", "prop"),
+        ] {
+            let Ok(entries) = fs::read_dir(root.join(set)) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|extension| extension.to_str()) != Some("png") {
+                    continue;
+                }
+                let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
+                    continue;
+                };
+                let Ok(bytes) = fs::read(&path) else { continue };
+                let Some(art) = Art::decode(&bytes) else { continue };
+                sprites.push((format!("{prefix}.{name}"), art));
+            }
+        }
+        if sprites.is_empty() {
+            None
+        } else {
+            Some(ArtPack { sprites })
+        }
+    }
+
+    fn sprite(&self, key: &str) -> Option<&Art> {
+        self.sprites
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, art)| art)
+    }
+
+    /// The floor or wall texture for a tile, when the pack has one.
+    fn tile_art(&self, tile: Tile) -> Option<&Art> {
+        let key = match tile {
+            Tile::Rock => "tile.rock",
+            Tile::Gold => "tile.gold",
+            Tile::Gems => "tile.gems",
+            Tile::Dirt => "tile.dirt",
+            Tile::Water => "tile.water",
+            Tile::Lava => "tile.lava",
+            Tile::WoodenBridge => "tile.wooden_bridge",
+            Tile::StoneBridge => "tile.stone_bridge",
+            Tile::Floor => "tile.floor",
+            Tile::Door => "tile.door",
+            Tile::Heart => "tile.heart",
+            Tile::HeroGate => "tile.hero_gate",
+            // Portals are drawn from their own mesh, not a floor texture.
+            Tile::Portal | Tile::ClaimedPortal => return None,
+            Tile::ManaVault => "tile.gems",
+            _ => return tile.room().and_then(|room| self.sprite(room_key(room))),
+        };
+        self.sprite(key)
+    }
+
+    fn creature_art(&self, kind: CreatureKind) -> Option<&Art> {
+        self.sprite(creature_key(kind))
+    }
+
+    fn hero_art(&self, kind: HeroKind) -> Option<&Art> {
+        self.sprite(hero_key(kind))
+    }
+}
+
+/// The pack name of a room's floor.
+fn room_key(room: RoomKind) -> &'static str {
+    match room {
+        RoomKind::Treasury => "room.treasury",
+        RoomKind::Lair => "room.lair",
+        RoomKind::TrainingRoom => "room.training_room",
+        RoomKind::Hatchery => "room.hatchery",
+        RoomKind::Library => "room.library",
+        RoomKind::GuardRoom => "room.guard_room",
+        RoomKind::Workshop => "room.workshop",
+        RoomKind::Casino => "room.casino",
+        RoomKind::Temple => "room.temple",
+        RoomKind::Prison => "room.prison",
+        RoomKind::CombatPit => "room.combat_pit",
+        RoomKind::Graveyard => "room.graveyard",
+        RoomKind::TortureChamber => "room.torture_chamber",
+        RoomKind::WoodenBridge => "room.wooden_bridge",
+        RoomKind::StoneBridge => "room.stone_bridge",
+    }
+}
+
+/// The pack name of a creature.
+fn creature_key(kind: CreatureKind) -> &'static str {
+    match kind {
+        CreatureKind::Imp => "creature.imp",
+        CreatureKind::Goblin => "creature.goblin",
+        CreatureKind::Skeleton => "creature.skeleton",
+        CreatureKind::Warlock => "creature.warlock",
+        CreatureKind::DarkElf => "creature.dark_elf",
+        CreatureKind::Mistress => "creature.mistress",
+        CreatureKind::Troll => "creature.troll",
+        CreatureKind::Salamander => "creature.salamander",
+        CreatureKind::Vampire => "creature.vampire",
+        CreatureKind::BileDemon => "creature.bile_demon",
+        CreatureKind::BlackKnight => "creature.black_knight",
+        CreatureKind::DarkAngel => "creature.dark_angel",
+        CreatureKind::Horny => "creature.horny",
+    }
+}
+
+/// The pack name of a hero.
+fn hero_key(kind: HeroKind) -> &'static str {
+    match kind {
+        HeroKind::Guard => "hero.guard",
+        HeroKind::Thief => "hero.thief",
+        HeroKind::Dwarf => "hero.dwarf",
+        HeroKind::ElvenArcher => "hero.elven_archer",
+        HeroKind::Knight => "hero.knight",
+        HeroKind::Monk => "hero.monk",
+        HeroKind::Wizard => "hero.wizard",
+        HeroKind::Fairy => "hero.fairy",
+        HeroKind::Giant => "hero.giant",
+        HeroKind::BlackKnight => "hero.black_knight_hero",
+        HeroKind::Firefly => "hero.firefly",
+        HeroKind::Rogue => "hero.rogue",
+        HeroKind::Chicken => "hero.chicken",
+    }
 }
 
 /// Original DK2 panel art, decoded from the player's own `EngineTextures.WAD`.
@@ -2105,6 +2279,8 @@ pub struct Game {
     spell_index: usize,
     workshop_index: usize,
     art: Option<UiArt>,
+    /// Original art generated for the port, preferred over retail art.
+    pack: Option<ArtPack>,
     paused: bool,
     speed_index: usize,
     sound: bool,
@@ -2220,6 +2396,7 @@ impl Game {
             spell_index: 0,
             workshop_index: 0,
             art: UiArt::load(),
+            pack: ArtPack::load(),
             paused: false,
             speed_index: 0,
             sound: options.sound,
@@ -4924,7 +5101,30 @@ impl Game {
                         .iter()
                         .position(|kind| *kind == creature.kind)
                         .and_then(|index| self.art.as_ref()?.meshes.get(index)?.as_ref());
-                    if let Some(mesh) = mesh {
+                    let sprite = self
+                        .pack
+                        .as_ref()
+                        .and_then(|pack| pack.creature_art(creature.kind));
+                    if let Some(art) = sprite {
+                        canvas.sprite_standing(
+                            art,
+                            cx,
+                            cy + 5 * half_w / 15,
+                            (radius as f64 * 2.6) as i32,
+                        );
+                        if rival {
+                            canvas.ring(cx, cy, radius + 4, 1, [230, 70, 60, 255]);
+                        }
+                        if creature.hp < creature.max_hp() {
+                            let width = 10 * half_w / 15;
+                            let y = cy + 9 * half_w / 15;
+                            let filled = (width * 2) as f64
+                                * (creature.hp as f64 / creature.max_hp().max(1) as f64)
+                                    .clamp(0.0, 1.0);
+                            canvas.rect(cx - width, y, width * 2, 2, [36, 20, 20, 255]);
+                            canvas.rect(cx - width, y, filled as i32, 2, [96, 200, 96, 255]);
+                        }
+                    } else if let Some(mesh) = mesh {
                         draw_mesh(
                             canvas,
                             mesh,
@@ -5027,7 +5227,18 @@ impl Game {
                         }
                         .and_then(|mesh| mesh.as_ref())
                     });
-                    if let Some(mesh) = mesh {
+                    let sprite = self
+                        .pack
+                        .as_ref()
+                        .and_then(|pack| pack.hero_art(hero.kind));
+                    if let Some(art) = sprite {
+                        canvas.sprite_standing(
+                            art,
+                            cx,
+                            cy + 5 * half_w / 15,
+                            (radius as f64 * 2.6) as i32,
+                        );
+                    } else if let Some(mesh) = mesh {
                         draw_mesh(
                             canvas,
                             mesh,
@@ -5304,16 +5515,27 @@ impl Game {
         // Water and lava are drawn from their own colours and patterns; the
         // earth sheet would only muddy them.
         let wet = tile.is_hazard();
-        let texture = self.art.as_ref().and_then(|art| {
-            if wall {
-                art.rock.as_ref()
-            } else if wet {
-                None
-            } else {
-                art.ground.as_ref()
-            }
+        // The generated pack draws one texture per tile; the retail sheets are
+        // sampled in world space so their grain runs across neighbours.
+        let pack_texture = self.pack.as_ref().and_then(|pack| pack.tile_art(tile));
+        let texture = pack_texture.or_else(|| {
+            self.art.as_ref().and_then(|art| {
+                if wall {
+                    art.rock.as_ref()
+                } else if wet {
+                    None
+                } else {
+                    art.ground.as_ref()
+                }
+            })
         });
-        let uv_scale = if wall { 1.0 / 6.0 } else { 1.0 / 2.0 };
+        let uv_scale = if pack_texture.is_some() {
+            1.0
+        } else if wall {
+            1.0 / 6.0
+        } else {
+            1.0 / 2.0
+        };
 
         let top = cy - raised;
         if raised > 3 {
@@ -7611,6 +7833,34 @@ mod tests {
         let mut game = Game::new(&options());
         game.begin_level();
         game
+    }
+
+    /// The generated pack is looked up by key, and a set the pack does not
+    /// carry simply leaves that lookup empty so the fallback stays in place.
+    #[test]
+    fn the_art_pack_loads_sprites_by_key() {
+        let root = std::env::temp_dir().join(format!("freedkii-art-pack-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("creatures")).unwrap();
+        let mut frame = Framebuffer::new(8, 8);
+        for pixel in frame.pixels.iter_mut() {
+            *pixel = [10, 200, 30, 255];
+        }
+        fs::write(
+            root.join("creatures").join("imp.png"),
+            freedkii_render::png_bytes(&frame),
+        )
+        .unwrap();
+
+        let pack = ArtPack::load_from(&root).expect("a pack with one sprite loads");
+        let imp = pack.creature_art(CreatureKind::Imp).expect("imp sprite");
+        assert_eq!((imp.width, imp.height), (8, 8));
+        assert_eq!(imp.pixels[0], [10, 200, 30, 255]);
+        assert!(pack.creature_art(CreatureKind::Goblin).is_none());
+        assert!(pack.tile_art(Tile::Rock).is_none());
+        assert!(ArtPack::load_from(&root.join("absent")).is_none());
+
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
