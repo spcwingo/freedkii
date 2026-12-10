@@ -659,8 +659,17 @@ pub const AI_SETTINGS_LEN: usize = 158;
 /// `+0x4d1` and bits 28..29 of `+0x4b2`. Every scripted player whose AI flag
 /// is set carries one of a handful of tuples, and the tuple tracks the
 /// personality byte at record offset 8, which is the first byte of the same
-/// block. What each setting does to the original's plan is still unrecovered,
-/// so the port carries the values and does not act on them.
+/// block.
+///
+/// Two of the four have a recovered reader. `+0x4ae` bits 17..18 are the
+/// gate at `0x4f59af`: the planner rolls `random % 3` and skips the step when
+/// the roll is below the setting, so the shipped 0/1/2 means 0, 1/3 or 2/3.
+/// `+0x4b2` bits 28..29 drive the switch at `0x4f5221`, whose shipped values
+/// 0 and 1 select different responses to an imprisoned creature (2 and 3 are
+/// handled but ship nowhere). The other two bytes, `+0x4c1` and `+0x4d1`,
+/// are written, folded into the settings checksum at `0x4f85ba` and printed
+/// by the dump, but no shipped instruction branches on either value, so the
+/// port carries them and does not act on them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AiPolicy {
     /// The four shipped bytes, in record order.
@@ -676,6 +685,20 @@ pub struct AiPolicy {
     /// shipped.
     pub imprisoned_creature_action: u8,
 }
+
+/// Length of the AI job-order table inside the 158-byte settings block.
+///
+/// The applier `0x4ed3b0` copies block bytes `0x1b..0x29` into the player's
+/// `+0x4c2..+0x4d0` (`0x4ed497`), and the job chooser `0x4eded0` walks that
+/// table in order, reading each byte as a job id and taking the first job the
+/// player can currently run. The bytes are therefore a 15-entry priority
+/// order, not weights: the campaign default is `1, 2, 3, 4, 6, 7, 8, 9, 10,
+/// 11, 12, 13, 14, 15, 16` (job id 5 omitted), and the shipped files carry
+/// eight distinct permutations over 224 records. What each job id names is
+/// the remaining unknown; the order itself is shipped data.
+pub const AI_JOB_ORDER_LEN: usize = 15;
+/// Offset of [`AI_JOB_ORDER_LEN`] in the settings block.
+pub const AI_JOB_ORDER_OFFSET: usize = 0x1b;
 
 impl AiPolicy {
     /// Decode the four bytes the way the shipped settings applier does.
@@ -729,6 +752,16 @@ impl Player {
     /// Decode the four policy bytes through the shipped settings applier.
     pub const fn ai_policy(&self) -> AiPolicy {
         AiPolicy::from_bytes(self.ai_policy)
+    }
+
+    /// The player's shipped AI job order: job ids from most to least
+    /// preferred, as the job chooser `0x4eded0` walks them.
+    pub fn ai_job_order(&self) -> [u8; AI_JOB_ORDER_LEN] {
+        let mut order = [0u8; AI_JOB_ORDER_LEN];
+        order.copy_from_slice(
+            &self.ai_settings[AI_JOB_ORDER_OFFSET..AI_JOB_ORDER_OFFSET + AI_JOB_ORDER_LEN],
+        );
+        order
     }
 }
 
@@ -994,6 +1027,15 @@ mod tests {
             &[0, 1, 90, 0]
         );
         assert_eq!(file.players[1].ai_settings[0], file.players[1].ai_type);
+        // The applier copies block 0x1b..0x29 into the player's job table, so
+        // it reads back through `ai_job_order` unchanged.
+        content[205 + 8 + AI_JOB_ORDER_OFFSET..205 + 8 + AI_JOB_ORDER_OFFSET + AI_JOB_ORDER_LEN]
+            .copy_from_slice(&[1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+        let file = PlayersFile::parse(&container(PLAYERS, 2, &content)).unwrap();
+        assert_eq!(
+            file.players[1].ai_job_order(),
+            [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        );
     }
 
     #[test]

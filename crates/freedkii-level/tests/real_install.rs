@@ -2637,12 +2637,14 @@ fn shipped_heroes_keep_their_authored_levels() {
     assert!(above_one > 0, "some retail map must place a hero above level 1");
 }
 
-/// The shipped AI settings block and the four policy bytes at its end are
-/// read out verbatim. The block is the 158 bytes the level record applier
-/// copies into the AI object, so its first byte is the personality and its
-/// last four are the policy bytes. What each policy setting changes in the
-/// original's plan stays unrecovered, so this pins the structure, the named
-/// settings and the shipped value families rather than behaviour.
+/// The shipped AI settings block, the four policy bytes at its end and the
+/// 15-entry job order in its middle are read out verbatim. The block is the
+/// 158 bytes the level record applier copies into the AI object, so its first
+/// byte is the personality, its last four are the policy bytes, and bytes
+/// 0x1b..0x29 are the job ids the chooser walks in order. What each job id
+/// names stays unrecovered, so this pins the structure, the named settings,
+/// the shipped value families and the job-order permutations rather than
+/// behaviour.
 #[test]
 fn shipped_players_carry_their_ai_policy_bytes() {
     let Some(dir) = maps_dir() else {
@@ -2652,6 +2654,8 @@ fn shipped_players_carry_their_ai_policy_bytes() {
     let mut players = 0usize;
     let mut policies = 0usize;
     let mut defaults = 0usize;
+    let mut job_orders = std::collections::BTreeSet::new();
+    let mut job_defaults = 0usize;
     for level in 0..20 {
         let Ok(loaded) = load(&dir, level) else {
             continue;
@@ -2673,6 +2677,18 @@ fn shipped_players_carry_their_ai_policy_bytes() {
                 "level {}: the block starts with the personality",
                 level + 1
             );
+            let order = player.ai_job_order();
+            let unique: std::collections::BTreeSet<u8> = order.iter().copied().collect();
+            assert_eq!(unique.len(), 15, "level {}: job order {order:?}", level + 1);
+            assert!(
+                unique.iter().all(|id| (1..=16).contains(id)),
+                "level {}: job ids {order:?}",
+                level + 1
+            );
+            if order == [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] {
+                job_defaults += 1;
+            }
+            job_orders.insert(order);
             let decoded = player.ai_policy();
             assert_eq!(decoded.probability_of_moving_creature_for_research, policy[0] & 3);
             assert_eq!(decoded.special_search_chance, policy[1]);
@@ -2702,7 +2718,16 @@ fn shipped_players_carry_their_ai_policy_bytes() {
             }
         }
     }
-    eprintln!("{players} shipped players, {policies} with a policy, {defaults} at the (0, 1, 90, 0) default");
+    eprintln!(
+        "{players} shipped players, {policies} with a policy, {defaults} at the (0, 1, 90, 0) default, \
+         {} job orders ({job_defaults} at the campaign default)",
+        job_orders.len()
+    );
     assert!(policies > 0, "some retail player must carry a policy");
     assert!(defaults > 0, "the campaign default must appear");
+    assert!(job_defaults > 0, "the campaign job order must appear");
+    assert!(
+        job_orders.len() > 1,
+        "some shipped player must reorder the jobs"
+    );
 }

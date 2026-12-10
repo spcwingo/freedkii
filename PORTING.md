@@ -1176,8 +1176,23 @@ Every shipped tuple has 0/1/2 in the first byte, 0/1 in the second, one of
 0/20/50/90 in the third and 0/1/2 in the fourth; `(0, 1, 90, 0)` is the
 campaign default, and human rows are usually all zero. The tuple tracks the
 personality byte, and `docs/reversing-dkii-exe.md` lists the shipped families.
-What each setting changes in the original's plan is still unrecovered, so the
-port decodes and carries them but the rival AI does not act on them.
+
+The first setting's reader is recovered: `0x4f59af` rolls `random % 3` and
+skips the step when the roll is below the value, so the shipped 0/1/2 means
+0, 1/3 or 2/3. The fourth is the switch at `0x4f5221`: 0 and 2 select
+different responses to an imprisoned creature, 3 is handled, and 1 does
+nothing. The second and third are inert in this build — written, checksummed
+at `0x4f85ba` and printed by the dump, but never branched on. The port
+therefore still decodes and carries all four without acting on them, and the
+comment on `AiPolicy` records which are live.
+
+The block's middle bytes `0x1b..0x29` are also shipped data: a 15-entry AI
+**job order**, copied to the player's `+0x4c2..+0x4d0` by `0x4ed497` and
+walked by the chooser `0x4eded0`, which treats each byte as a job id and takes
+the first one the player can run. The default is
+`1,2,3,4,6,7,8,9,10,11,12,13,14,15,16` (job 5 omitted) and eight distinct
+orders ship. What each job id names is still unread, so `Player::ai_job_order`
+exposes the order and the rival AI does not drive itself from it yet.
 
 The rival AI is FreeDKII's own, not the shipped policy bytes: a rival's
 creatures engage the nearest hero or creature of a Keeper they are not allied

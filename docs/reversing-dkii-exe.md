@@ -4150,15 +4150,43 @@ The block's **first** byte is the personality, which is also the record's
 `ai_type` byte and the value `0x4ed8c0` indexes into the 44-byte profile table
 at `0x65ee48`. The block's **last four** bytes (`+0x9a..+0x9d`) are the four
 bytes FreeDKII calls the AI policy: they sit at record `+0xa2..+0xa5`, exactly
-43 bytes before the end of a 205-byte record, and they are the only part of the
-block whose shipped values vary from player to player. In shipped
-`Players.kld` files the tuple `(0,1,90,0)` is the default (65 rows across the
-campaign and editor maps), and the other tuples correlate with the personality
-byte: 2 carries `(0,1,50,1)`/`(1,1,20,1)`, 4 carries the `(0,1,50,x)` family,
-5 carries `(1,1,20,1)`, 6 carries `(0,0,0,0)` and 8 carries
-`(2,0,0,1)`/`(2,1,20,1)`. What the original's planner does with each value is
-still unread; the port now carries the block, decodes the four names, and
-does not yet act on them.
+43 bytes before the end of a 205-byte record. In shipped `Players.kld` files
+the tuple `(0,1,90,0)` is the default, and the other tuples correlate with the
+personality byte: 2 carries `(0,1,50,1)`/`(1,1,20,1)`, 4 carries the
+`(0,1,50,x)` family, 5 carries `(1,1,20,1)`, 6 carries `(0,0,0,0)` and 8
+carries `(2,0,0,1)`/`(2,1,20,1)`.
+
+Two of the four now have a recovered reader. `+0x4ae` bits 17..18 are the
+gate at `0x4f59af`: `0x4f59a6..0x4f59bc` rolls `random % 3`, shifts the
+setting down 17 and masks it with the same 3, then jumps past the step when
+the roll is below the setting. The shipped 0/1/2 therefore means 0, 1/3 or
+2/3, and the engine's own dump name is
+`ProbabilityOfMovingCreatureForResearch`. `+0x4b2` bits 28..29 are read at
+`0x4f5221` (`shr eax,0x1c; and eax,3`) and drive a three-way switch on what
+happens to an imprisoned creature: 0 jumps to `0x4f5421`, 2 to `0x4f5334`,
+3 falls through to `0x4f5247`, and 1 returns without acting. Shipped rows
+carry only 0 and 1.
+
+The other two bytes, `+0x4c1` `SpecialSearchChance` and `+0x4d1`
+`SpecialFindChance`, are **inert in this build**. They are written by the
+applier, summed into the settings checksum at `0x4f85ba` and printed by the
+dump at `0x4f93c5`, but no shipped instruction branches on either value.
+`+0x4c1` and `+0x4d1` must not be confused with the same offsets in other
+classes: a creature has a word countdown at `+0x4c1` (`0x482f30` decrements
+it), and the creature-chain walk at `0x44f4d4` reads that word.
+
+The block's middle is a **job order**. `0x4ed497` copies block bytes
+`0x1b..0x29` into the player's `+0x4c2..+0x4d0`, and the chooser at
+`0x4eded0` walks those 15 bytes in order: each byte is a job id, `0x4b1610`
+looks the id up in the player's 9-byte job table (`[player+0x5a]`, count at
+`+0x56`, id at `+0x00`, dword at `+0x01`), and the first id that resolves to
+3 and passes the target checks becomes the player's `+0x95` job. The values
+are a permutation of 15 of the ids 1..16, so they are a preference order, not
+weights. The campaign default is `1,2,3,4,6,7,8,9,10,11,12,13,14,15,16`
+(id 5 omitted); across the 224 shipped player rows there are eight distinct
+orders, and `Level17Players.kld` and `level11APlayers.kld` carry variants
+beside the default. What each id names is still unread, so the port decodes
+the order and keeps it as data.
 
 ## Recovered: the `Rooms.kwd` room record
 
