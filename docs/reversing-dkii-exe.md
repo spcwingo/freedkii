@@ -4884,7 +4884,7 @@ and it prints `Calculating Julian date for today (...)`, the Julian date and
 `The moon is ... days old` (all strings in `DKII.exe`) after opening
 `Dungeon Keeper 2\MESSAGE.LOG`, `Data\Frontend.WAD`, the font set and the
 speech banks. `-NOMOVIES`, `-NOFILECHECKSUM`, `-NOCHECKSUM` and `-CDPATH` are
-recognised options, but none of them changes the outcome below.
+recognised options; none of them changes the start-up checks below.
 
 So the disc is not consulted in-process. `DKII.exe` imports no protection
 entry point (`objdump -p` lists only the ordinary Win32 DLLs, with no
@@ -4899,19 +4899,62 @@ section differs except `.rsrc` (99.6% of `.text`, 0.4% of `.rdata`), which fits
 SafeDisc's habit of keeping an enciphered copy of the executable for its
 integrity check rather than wrapping the shipped image in a loader.
 
-The run still ends early, and this is the current blocker rather than the
-driver. After the front-end has been initialised, the call at `0x54aae0`
-returns zero and `WinMain` takes the quit branch at `0x59b868` (set exit code
-`0xffffffff`, jump `0x59b875`), which ends in `exit(1)` through `0x628ef0`
-reached from `WinMain`'s caller at `0x62a0a6`. Inside `0x54aae0` the first
-`0x6204b0` call fails, and underneath it `0x5cee00` builds a name from the
-string `DKII` (global `0x7487bc`) and gives up when `GetFileAttributesA`
-(`0x65d0d4`) returns `-1`. Force-feeding the success value at `0x59b86d` does
-not rescue the run: the game then faults at `0x6201a4` (`mov 8(%ecx), %edx`)
-because the object the skipped call would have created is null. The missing
-name has not been identified yet; `strace -f -e trace=%file` shows only
-`Data\palette` and `Data\Texture` probes at the end, not the name the
-attribute check used.
+The run reaches the front end and stays there. `0x54aae0` is not a `DKII`-file
+check: the settings object at `0x7481a0` holds the HD path at `+0x108`
+(`0x7482a8`) and the buffer at `+0x61c` (`0x7487bc`) is `<HD path>data\Text\`;
+`0x5cee00` joins it and calls `GetFileAttributesA` at `0x5cee2a`, failing on
+`-1`. With a normal launch that directory exists and `0x54aae0` returns 1. The
+earlier "missing file" result came from `winedbg` itself: run as `winedbg
+DKII.exe …` the child's command line is `"DKII.exe" -NOMOVIES`, and the HD-path
+derivation at `0x5538a0` walks back to the last `\` of a quoted command line
+that has none, so the whole tail becomes the HD path
+(`…\DKII.exe" -NOMOVIESdata\Text\`) and the check fails. Pass the full
+`Z:\…\DKII.exe` path to `winedbg` and it passes. (The compiler default
+`D:\DEV\DK2\`, string `0x6b1554`, is only used when the command line is not
+quoted at all.)
+
+The remaining early exit was the settings loader, not the disc. The game keeps
+its configuration in the registry under
+
+    HKCU\software\Bullfrog Productions Ltd\Dungeon Keeper II\Configuration\
+        Video  Sound  Game  Player  Paths  Network
+
+and opens each group with `RegOpenKeyExA(hKey, "Video", 0, 0, &out)` from the
+shared helper at `0x5b01b0`, which pushes `samDesired` `0` at `0x5b01bd`.
+Windows accepts that; Wine 11 answers `STATUS_ACCESS_DENIED` (`c0000022`,
+Win32 error 5) for a relative open with zero desired access, so every group
+failed to load, `Configuration` was never read, and the front end quit six
+seconds after `ddraw` had initialised (`ExitProcess(1)` from `0x62a0ab` via
+the normal `WinMain` return path). `wine reg query` on the same keys works
+because it opens them from the root handle rather than from a just-created
+parent handle.
+
+Two environment-side workarounds make the retail run stay up. Both are Wine
+quirks, neither is a crack, and neither is needed on Windows:
+
+* in a **copy** of the executable, change the single `push 0` at `0x5b01bd` to
+  `push 0x19` (`KEY_QUERY_VALUE|KEY_ENUMERATE_SUB_KEYS|KEY_NOTIFY`). That is
+  file offset `0x1AF5BE`, one byte, `00` → `19`; the retail `DKII.exe` must
+  not be modified in place.
+* give `Configuration\Video` the values the config system reads by name (all
+  `REG_DWORD`): `Screen Width`, `Screen Height`, `Screen Depth`,
+  `Screen Windowed`, `Screen Hardware3D`, `Screen Swap`, `Screen Mode Type`.
+  The names are in the executable's own string table (`0x6b1fd4`…`0x6b2008`).
+  `Sound` uses `MasterVolume`, `MusicVolume`, `SoundEffectVolume`,
+  `SpeechVolume`, `SoundQuality`, `NumberOfVoices`, `QSound`, `Headphones`,
+  `FlipSpeakers`, `EnvironmentalEffects`, `MusicSwitch`, `SpeechSwitch` and
+  `SFXSwtich` (sic, `0x6b1d00`); `Game` uses `ShowIntro`, `NewCampaign`,
+  `GameSpeed`, `Language`, `Use Blood`, `World Tooltips Enabled`,
+  `Message Tabs Enabled`; `Player` uses `Multiplayer Name`,
+  `Multiplayer Game Name`, `ScrollSpeed`, `Mouse Sensitivity`, `Invert Mouse`,
+  `Alternative Scroll`, `Key Table`.
+
+With the settings present the game creates its `Dungeon Keeper II` window, sets
+`800x600x16` fullscreen (`ddraw1_SetDisplayMode`, real window handle
+`0x70062`) and keeps rendering its front end indefinitely (90 s observed,
+window mapped, over 100% CPU). `scripts/run-retail-wine.sh` reproduces it.
+Gameplay proper — a loaded map — has not been driven from the retail binary
+yet, so the BSS tables below still have to come from a level.
 
 Emulating the start-up code by hand is still not an option for the BSS tables.
 The loader fills them at run time: `0x6cd5be` (the message/reaction table) and
