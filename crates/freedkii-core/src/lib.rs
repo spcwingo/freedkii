@@ -4504,12 +4504,12 @@ impl SacrificeRecipe {
 /// port clamps the result to the realm's mana ceiling.
 pub const TEMPLE_MANA_BOOST: u32 = 50_000;
 
-/// Imps a temple `Receive Imps` reward brings.
+/// Imps a `Receive Imps` reward brings.
 ///
-/// The original spawns `DAT_006dd9fa` imps; that global lives in BSS without
-/// an initialiser in the file, so the count is FreeDKII's own policy. The
-/// recovered body levels each arrival four times, which is level 5.
-pub const TEMPLE_RECEIVE_IMPS: u32 = 3;
+/// The body `0x49b810` spawns the byte `DAT_006dd9fa`, which is variable 188
+/// (setter `0x5111be`); `GlobalVariables.kwd` ships it as 10 and no level
+/// overrides it. The body levels each arrival four times, which is level 5.
+pub const TEMPLE_RECEIVE_IMPS: u32 = 10;
 /// Level a `Receive Imps` arrival starts at: one, raised four times.
 pub const TEMPLE_IMP_LEVEL: u8 = 5;
 /// Gold a placed `Increase Gold` special adds, unless the level's variable
@@ -7047,8 +7047,8 @@ impl World {
     ///   mana ceiling.
     /// - 124 Receive Imps spawns [`TEMPLE_RECEIVE_IMPS`] imps at
     ///   [`TEMPLE_IMP_LEVEL`] around the offering, owned by the offering
-    ///   player. The original's count comes from a BSS global, so the number
-    ///   is the port's policy; the four level-ups are recovered.
+    ///   player. The count is variable 188 (shipped 10) and the four level-ups
+    ///   are the body's own.
     fn apply_temple_reward(&mut self, reward: TempleReward, at: (i32, i32), owner: u8) {
         match reward {
             TempleReward::ManaBoost => {
@@ -7258,7 +7258,10 @@ impl World {
             }
             124 => {
                 for _ in 0..TEMPLE_RECEIVE_IMPS {
-                    self.spawn_owned_creature(CreatureKind::Imp, at, keeper);
+                    let id = self.spawn_creature_at(CreatureKind::Imp, at, TEMPLE_IMP_LEVEL);
+                    if let Some(creature) = self.creatures.iter_mut().find(|c| c.id == id) {
+                        creature.owner = keeper;
+                    }
                 }
                 format!("{TEMPLE_RECEIVE_IMPS} imps arrive to serve you.")
             }
@@ -22006,6 +22009,14 @@ mod tests {
                 .filter(|creature| creature.kind == CreatureKind::Imp)
                 .count() as u32,
             TEMPLE_RECEIVE_IMPS
+        );
+        assert!(
+            world
+                .creatures
+                .iter()
+                .filter(|creature| creature.kind == CreatureKind::Imp)
+                .all(|creature| creature.level() == u32::from(TEMPLE_IMP_LEVEL)),
+            "the body raises every arrival four times"
         );
         assert!(world.specials.is_empty());
         assert!(world.use_special_at((6, 5)).is_err());

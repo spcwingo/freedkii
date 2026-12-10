@@ -1236,9 +1236,9 @@ whose slots captured heroes can fill — Receive Imps (124, twice), Mana Boost
 (3 Monk), Make Safe (2 Dwarf + Mistress) and Reveal Map (Firefly + Dark Angel
 + Knight) — in `World::apply_temple_reward`. Firefly and Rogue have their own
 `HeroKind`s. Mana Boost adds the shipped 50000 (variable 28, `DAT_006dd640`,
-set by `0x510b9f`; no level overrides it) and Receive Imps brings three
-level-5 imps (the count `DAT_006dd9fa` is BSS too; the four level-ups are
-recovered). Reveal Map
+set by `0x510b9f`; no level overrides it) and Receive Imps brings ten
+level-5 imps (the count `DAT_006dd9fa` is variable 188, setter `0x5111be`,
+shipped as 10; the four level-ups are recovered). Reveal Map
 is logged and changes nothing, because FreeDKII draws no fog of war; Make Safe
 now repairs the walls beside the Keeper's ground, using the tile wall health
 recovered below.

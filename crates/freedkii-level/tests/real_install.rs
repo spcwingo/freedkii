@@ -373,6 +373,7 @@ fn shipped_special_object_variables_are_the_ones_the_handlers_read() {
     assert_eq!(variables.value(24), Some(3000), "gold a treasury tile takes");
     assert_eq!(variables.value(27), Some(10000), "the Increase Gold budget");
     assert_eq!(variables.value(28), Some(50000), "the Mana Boost amount");
+    assert_eq!(variables.value(188), Some(10), "imps a Receive Imps adds");
 
     let mut tables = 0;
     let mut gold_overrides = 0;
@@ -390,6 +391,7 @@ fn shipped_special_object_variables_are_the_ones_the_handlers_read() {
             gold_overrides += 1;
         }
         assert_eq!(table.value(28), None, "{name} overrides 28");
+        assert_eq!(table.value(188), None, "{name} overrides 188");
         tables += 1;
     }
     assert!(tables > 0, "the maps directory ships level tables");

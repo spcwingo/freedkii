@@ -872,7 +872,7 @@ this port does not have. Increase Gold adds the level's variable-27 budget
 capacity to fill first; the original spends the same budget topping treasury
 rooms up to `tiles × 3000` and the heart to `3000 × 16`. Stun Imps holds the
 enemy imp's stun timer for ten seconds in place of job `0xce`, and Receive Imps reuses the
-temple's three level-5 arrivals. All nine placed `Spell Book` objects
+temple's ten level-5 arrivals (variable 188). All nine placed `Spell Book` objects
 (`Objects.kwd` record 3) are staged where the author painted them, on
 `Hopping` (eight) and `Secret3` (one). Each book's object record carries the
 1-based `KeeperSpells.kwd` row it teaches — the shipped rows are 1 (`Sight Of
@@ -2260,8 +2260,8 @@ their range, pacing and bounty follow the fairy and thief they used to be
 folded into.
 
 The effects are the recovered bodies of `FUN_0049aee0`. Mana Boost adds the
-shipped 50000 (variable 28, `DAT_006dd640`) clamped to the bar; Receive Imps brings three level-5 imps (the count is the port's
-policy, the four recovered level-ups are not); Reveal Map is logged but
+shipped 50000 (variable 28, `DAT_006dd640`) clamped to the bar; Receive Imps brings ten level-5 imps (variable 188 ships 10; the
+four recovered level-ups are the body's); Reveal Map is logged but
 changes nothing, because FreeDKII draws no fog of war, while Make Safe repairs
 the walls beside the Keeper's ground through the same wall health the map
 specials use. The other recovered specials run only from the map-placed
