@@ -138,6 +138,19 @@ pub const MAGIC_DOOR_DAMAGE: i32 = 50;
 pub const SENTRY_COOLDOWN: u32 = TICKS_PER_SECOND;
 /// Damage one sentry bolt deals: the `Cannon Ball` row `Traps.kwd` names at
 /// `+0x20D` carries 50 at `Shots.kwd +0x98`.
+/// The boulder trap's rolling object health: settings variable 157, shipped
+/// 4000 in `editor/GlobalVariables.kwd`.
+pub const BOULDER_HEALTH: i32 = 4000;
+/// World units a full-health boulder covers per tick: variable 158 (4915)
+/// divided by the level cadence `0x6DD618` (4).
+///
+/// `0x497E70` blends this with a straight 614 through variable 160, so the
+/// roll slows to half by the time the wear reaches the health.
+pub const BOULDER_SPEED: i32 = 1228;
+/// World units on one tile side; the boulder's position and step are fixed
+/// point in this unit, matching the engine's 12-bit tile fractions.
+const TILE_UNITS: i32 = 4096;
+
 pub const SENTRY_DAMAGE: i32 = 50;
 /// Tiles a sentry can see, in Manhattan distance.
 pub const SENTRY_RANGE: i32 = 3;
@@ -3808,6 +3821,29 @@ pub struct Trap {
     pub cooldown: u32,
 }
 
+/// A rolling `Boulder` object, the thing a boulder trap spawns.
+///
+/// The spawn impact crushes the thing on the trap tile; after that the object
+/// runs state 17 (`0x4983D0`) every tick: `0x497E70` moves it at the blended
+/// speed and turns it where the tile ahead is blocked, `0x498110` wears it on
+/// the ground it crosses, and the state destroys it once the wear reaches its
+/// health.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RollingBoulder {
+    /// Tile it stands on.
+    pub at: (i32, i32),
+    /// Direction, one of the four axes.
+    pub dir: (i32, i32),
+    /// World units walked into the next tile, 0..TILE_UNITS.
+    pub step: i32,
+    /// Maximum health, variable 157.
+    pub health: i32,
+    /// Wear (state 17's `+0x155`); the boulder breaks at `health`.
+    pub wear: i32,
+    /// The side that laid the trap; the boulder spares it.
+    pub owner: u8,
+}
+
 /// A placed door.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Door {
@@ -4510,6 +4546,8 @@ pub struct World {
     pub rivals: Vec<RivalKeeper>,
     /// Traps.
     pub traps: Vec<Trap>,
+    /// Rolling boulders a boulder trap has spawned.
+    pub rolling_boulders: Vec<RollingBoulder>,
     /// Doors.
     pub doors: Vec<Door>,
     /// Loose gold piles, each waiting for an imp to haul it in.
@@ -5153,6 +5191,7 @@ impl World {
             gem_carriers: std::collections::BTreeSet::new(),
             rivals: Vec::new(),
             traps: Vec::new(),
+            rolling_boulders: Vec::new(),
             doors: Vec::new(),
             gold_piles: Vec::new(),
             portal_gems: Vec::new(),
@@ -7881,6 +7920,7 @@ impl World {
         self.run_rivals();
         self.run_heroes();
         self.run_traps();
+        self.run_boulders();
         self.run_prisoners();
         self.cleanup();
         self.check_outcome();
@@ -11265,6 +11305,7 @@ impl World {
         let mut traps = std::mem::take(&mut self.traps);
         let mut heroes = std::mem::take(&mut self.heroes);
         let mut creatures = std::mem::take(&mut self.creatures);
+        let mut boulders = std::mem::take(&mut self.rolling_boulders);
         let mut logs = Vec::new();
         let mut newly_afraid: Vec<script::Subject> = Vec::new();
         // Traps a trigger has set off, by index in `traps`, and the tile the
@@ -11348,6 +11389,7 @@ impl World {
                 &mut heroes,
                 &mut creatures,
                 &mut newly_afraid,
+                &mut boulders,
                 &mut logs,
             ) {
                 traps[index].charges -= 1;
@@ -11391,6 +11433,7 @@ impl World {
                         &mut heroes,
                         &mut creatures,
                         &mut newly_afraid,
+                        &mut boulders,
                         &mut logs,
                     );
                 }
@@ -11406,11 +11449,142 @@ impl World {
         self.heroes = heroes;
         self.creatures = creatures;
         self.traps = traps;
+        self.rolling_boulders = boulders;
         // Kind 12 is raised on each victim's own tree, now that the lists are
         // back in the world and the actions can address them by id.
         for subject in newly_afraid {
             self.script_raise(subject, 12);
         }
+        for line in logs {
+            self.log(line);
+        }
+    }
+
+    /// Whether a rolling boulder treats `cell` as a wall.
+    ///
+    /// `0x44C760` reports a cell blocked when its terrain carries the first
+    /// flag bit (the impenetrable rock rows), when a door occupies it fully,
+    /// or when a large thing stands there. The port has no door open/closed
+    /// state, so a door tile blocks; rock blocks and the map edge does.
+    /// Water and lava do not: the boulder rolls on and wears instead.
+    fn boulder_cell_blocked(&self, cell: (i32, i32)) -> bool {
+        match self.grid.get(cell.0, cell.1) {
+            Some(Tile::Rock) => true,
+            Some(Tile::Door) => true,
+            Some(_) => false,
+            None => true,
+        }
+    }
+
+    /// One tick of every rolling boulder, the state-17 handler `0x4983D0`.
+    fn run_boulders(&mut self) {
+        if self.rolling_boulders.is_empty() {
+            return;
+        }
+        let keeper = self.keeper_id();
+        let mut boulders = std::mem::take(&mut self.rolling_boulders);
+        let mut logs: Vec<&'static str> = Vec::new();
+        for boulder in boulders.iter_mut() {
+            let health = boulder.health;
+            if health <= 0 {
+                continue;
+            }
+            // `0x498110`: the ground under the boulder wears it every tick.
+            // Water and lava are the shipped `Terrain.kwd` bits; Portal,
+            // Temple and Combat Pit are the room kinds 3, 0xD and 0x10 the
+            // occupant test names (kind = `Rooms.kwd` row + 1). The original
+            // asks for the boulder to be within 0x1000 of that occupant's
+            // shape, which the port cannot express per tile, so any tile of
+            // those rooms wears it.
+            match self.grid.get(boulder.at.0, boulder.at.1) {
+                Some(Tile::Water) => boulder.wear += health / 10,
+                Some(Tile::Lava) => boulder.wear += health / 6,
+                Some(Tile::Portal)
+                | Some(Tile::ClaimedPortal)
+                | Some(Tile::Temple)
+                | Some(Tile::CombatPit) => boulder.wear += health / 3,
+                _ => {}
+            }
+            if boulder.wear >= health {
+                logs.push("A boulder grinds to a halt and shatters.");
+                continue;
+            }
+            // `0x497E70`: speed is variable 158 blended with the wear through
+            // variable 160 (50), so it falls from 1228 to 614 at the break.
+            let speed = BOULDER_SPEED * (2 * health - boulder.wear) / (2 * health);
+            boulder.step += speed;
+            while boulder.step >= TILE_UNITS {
+                boulder.step -= TILE_UNITS;
+                let ahead = (boulder.at.0 + boulder.dir.0, boulder.at.1 + boulder.dir.1);
+                if self.boulder_cell_blocked(ahead) {
+                    // The turn helpers `0x497610`/`0x4977E0`/`0x497270`/
+                    // `0x497440`: both perpendicular cells open reverses the
+                    // boulder, one open turns into it, and neither leaves it
+                    // nowhere to go - the original picks a random
+                    // perpendicular there, while the port shatters it so a
+                    // boulder can never stall forever.
+                    let dir = boulder.dir;
+                    let left = (-dir.1, dir.0);
+                    let right = (dir.1, -dir.0);
+                    let open = |offset: (i32, i32)| {
+                        !self.boulder_cell_blocked((boulder.at.0 + offset.0, boulder.at.1 + offset.1))
+                    };
+                    let (left_open, right_open) = (open(left), open(right));
+                    let behind_open = open((-dir.0, -dir.1));
+                    boulder.dir = if left_open && right_open {
+                        (-dir.0, -dir.1)
+                    } else if left_open {
+                        left
+                    } else if right_open {
+                        right
+                    } else if behind_open {
+                        (-dir.0, -dir.1)
+                    } else {
+                        boulder.wear = health;
+                        logs.push("A boulder shatters against the wall it cannot pass.");
+                        break;
+                    };
+                    // Each turn adds health/10 of wear and shouts
+                    // `(0x14, 0x32, owner, 0x0A)`.
+                    boulder.wear += health / 10;
+                    if boulder.wear >= health {
+                        logs.push("A boulder grinds to a halt and shatters.");
+                        break;
+                    }
+                    continue;
+                }
+                boulder.at = ahead;
+                // `0x4979B0`: the thing on the tile is hit for its own maximum
+                // health (`def+0x91`), which is why a contact is lethal, and
+                // the boulder wears by the same amount.
+                if boulder.owner != GOOD_PLAYER {
+                    for hero in self
+                        .heroes
+                        .iter_mut()
+                        .filter(|hero| hero.hp > 0 && hero.at == ahead)
+                    {
+                        let hit = hero.max_hp.min((health - boulder.wear).max(0));
+                        hero.hp = (hero.hp - hit).max(0);
+                        boulder.wear += hit;
+                    }
+                }
+                for creature in self.creatures.iter_mut().filter(|creature| {
+                    creature.hp > 0
+                        && creature.at == ahead
+                        && creature_side(creature, keeper) != boulder.owner
+                }) {
+                    let hit = creature.max_hp().min((health - boulder.wear).max(0));
+                    creature.take_damage(hit);
+                    boulder.wear += hit;
+                }
+                if boulder.wear >= health {
+                    logs.push("A boulder shatters against what it struck.");
+                    break;
+                }
+            }
+        }
+        boulders.retain(|boulder| boulder.wear < boulder.health);
+        self.rolling_boulders = boulders;
         for line in logs {
             self.log(line);
         }
@@ -13530,6 +13704,7 @@ impl World {
             free_imp_interval: FREE_IMP_INTERVAL,
             training_max_level: TRAINING_ROOM_MAX_LEVEL,
             script: None,
+            rolling_boulders: Vec::new(),
             script_state: script::ScriptState {
                 flags: script_flags,
                 timers: script_timers,
@@ -13865,6 +14040,7 @@ fn fire_trap_effect(
     heroes: &mut Vec<Hero>,
     creatures: &mut Vec<Creature>,
     newly_afraid: &mut Vec<script::Subject>,
+    boulders: &mut Vec<RollingBoulder>,
     logs: &mut Vec<&'static str>,
 ) -> bool {
     let radius = kind.radius();
@@ -13928,25 +14104,54 @@ fn fire_trap_effect(
             // `0x4A5BA7`) before starting the roll. So the spawn is a crush,
             // not a damage number.
             //
-            // The roll itself is state 17 (`SetState(0x11)` at `0x4A5CBE`,
-            // handler `0x4983D0`): `0x4979B0` looks at the tile ahead and
-            // `0x4A98B0` damages the thing it meets by
-            // `word[thingDefinition+0x91]`, which `0x49BF7D` stores into the
-            // target's `+0x40` health - the victim's own maximum health, so
-            // the crush is lethal. The boulder adds the same amount to its
-            // `+0x155` wear and state 17 destroys it once that reaches its
-            // `+0x40` health (4000, the settings global `0x6DD9B2`).
+            // The roll is state 17 (`SetState(0x11)` at `0x4A5CBE`, handler
+            // `0x4983D0`), which the port now runs as a [`RollingBoulder`]:
+            // `0x497E70` walks it at variable 158 / the cadence (1228 units,
+            // slowing to half as it wears), `0x44C760` tells it when the cell
+            // ahead is blocked, `0x4979B0` kills what it reaches for the
+            // victim's own maximum health, `0x498110` wears it on water
+            // (health/10), lava (health/6) and the centre of a Portal, Temple
+            // or Combat Pit (health/3), and the state shatters it at 4000
+            // (variable 157).
             //
-            // The tick's other two helpers are `0x497E70` and `0x498110`.
-            // The first moves the boulder `+0x151` units per tick (variable
-            // 158 / the game rate 4 = 1228) scaled down to half by the wear,
-            // turns it where `0x44C760` says the cell ahead is blocked, and
-            // shoves things within three tiles by 701 (variable 161)
-            // through `0x4A9E20`. The second wears it on water (health/10),
-            // lava (health/6) and three unnamed cell occupants (health/3).
-            // The port resolves the trap on one tile, so only that spawn
-            // crush is modelled: it kills whatever intruder stands on the
-            // trap.
+            // The spawner aimed the shot from the trap at its victim, and the
+            // aim angle became the object's velocity (`+0x149`/`+0x14D`), so
+            // the roll starts toward the intruder the trap caught. The port
+            // keeps four directions, not the engine's eight, and rounds that
+            // aim to the dominant axis.
+            let target = heroes
+                .iter()
+                .filter(|hero| foe_hero(hero))
+                .map(|hero| hero.at)
+                .chain(
+                    creatures
+                        .iter()
+                        .filter(|creature| foe_creature(creature))
+                        .map(|creature| creature.at),
+                )
+                .next();
+            let dir = match target {
+                Some(target) if target != at => {
+                    let dx = target.0 - at.0;
+                    let dy = target.1 - at.1;
+                    if dx.abs() >= dy.abs() {
+                        (dx.signum(), 0)
+                    } else {
+                        (0, dy.signum())
+                    }
+                }
+                // The victim was on the trap tile itself, so the shot had no
+                // angle; roll east and let the cell tests turn the boulder.
+                _ => (1, 0),
+            };
+            boulders.push(RollingBoulder {
+                at,
+                dir,
+                step: 0,
+                health: BOULDER_HEALTH,
+                wear: 0,
+                owner,
+            });
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
                 hero.hp = 0;
             }
@@ -15873,6 +16078,7 @@ mod tests {
             None
         );
         let mut afraid = Vec::new();
+        let mut boulders = Vec::new();
         let mut logs = Vec::new();
         let fired = fire_trap_effect(
             TrapKind::Spike,
@@ -15882,6 +16088,7 @@ mod tests {
             &mut world.heroes,
             &mut world.creatures,
             &mut afraid,
+            &mut boulders,
             &mut logs,
         );
         assert!(!fired, "a corpse does not spend a charge");
@@ -16573,6 +16780,117 @@ mod tests {
         );
         let bystander = world.heroes.iter().find(|hero| hero.id == 100).unwrap();
         assert_eq!(bystander.hp, 400, "the crush is the trap's own tile");
+        assert_eq!(world.rolling_boulders.len(), 1, "the spawn starts a roll");
+        // The victim was on the trap tile, so the shot had no angle and the
+        // boulder falls back to rolling east.
+        assert_eq!(world.rolling_boulders[0].dir, (1, 0));
+    }
+
+    /// A hero that stands still, so a boulder test is not racing its walk.
+    fn statue(id: u32, at: (i32, i32), hp: i32) -> Hero {
+        Hero {
+            id,
+            kind: HeroKind::Knight,
+            at,
+            hp,
+            max_hp: hp,
+            boss: false,
+            damage: 5,
+            bounty: 0,
+            cooldown: 999,
+            move_cooldown: 999,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+        }
+    }
+
+    #[test]
+    fn a_rolling_boulder_crushes_for_the_victims_own_health() {
+        // `0x4979B0` damages the thing it reaches by `def+0x91`, the victim's
+        // own maximum health, and wears the boulder by the same amount. At
+        // 1228 units a tick the boulder needs four ticks to cross a tile.
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.heroes.push(statue(99, (21, 6), 400));
+        world.rolling_boulders.push(RollingBoulder {
+            at: (20, 6),
+            dir: (1, 0),
+            step: 0,
+            health: BOULDER_HEALTH,
+            wear: 0,
+            owner: world.keeper_id(),
+        });
+        for _ in 0..4 {
+            world.step();
+        }
+        let victim = world.heroes.iter().find(|hero| hero.id == 99);
+        assert!(
+            victim.map_or(true, |hero| hero.hp == 0),
+            "the thing the boulder reaches is crushed"
+        );
+        let boulder = &world.rolling_boulders[0];
+        assert_eq!(boulder.at, (21, 6));
+        assert_eq!(boulder.wear, 400, "wear is the victim's maximum health");
+    }
+
+    #[test]
+    fn a_rolling_boulder_wears_away_in_lava() {
+        // `0x498110` adds health/6 on lava every tick; 4000/6 = 666, so the
+        // seventh tick takes the wear past 4000 and the boulder breaks.
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        for x in 20..24 {
+            world.grid.set(x, 6, Tile::Lava);
+        }
+        world.rolling_boulders.push(RollingBoulder {
+            at: (20, 6),
+            dir: (1, 0),
+            step: 0,
+            health: BOULDER_HEALTH,
+            wear: 0,
+            owner: world.keeper_id(),
+        });
+        for _ in 0..6 {
+            world.step();
+        }
+        assert_eq!(world.rolling_boulders.len(), 1, "still rolling after six");
+        assert_eq!(world.rolling_boulders[0].wear, 3996);
+        world.step();
+        assert!(world.rolling_boulders.is_empty(), "the seventh tick breaks it");
+    }
+
+    #[test]
+    fn a_rolling_boulder_turns_when_rock_blocks_it() {
+        // `0x44C760` reports the rock cell ahead blocked; with both
+        // perpendicular cells open `0x497E70` reverses, and the turn costs
+        // health/10 of wear.
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.grid.set(21, 6, Tile::Rock);
+        world.rolling_boulders.push(RollingBoulder {
+            at: (20, 6),
+            dir: (1, 0),
+            step: 0,
+            health: BOULDER_HEALTH,
+            wear: 0,
+            owner: world.keeper_id(),
+        });
+        for _ in 0..4 {
+            world.step();
+        }
+        let boulder = &world.rolling_boulders[0];
+        assert_eq!(
+            boulder.at,
+            (20, 6),
+            "the boulder does not enter the rock"
+        );
+        assert_eq!(boulder.dir, (-1, 0), "both sides open, so it reverses");
+        assert_eq!(boulder.wear, BOULDER_HEALTH / 10);
     }
 
     #[test]

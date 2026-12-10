@@ -951,14 +951,24 @@ at most to the next tile centre, `0x4970B0` reports each crossing and one of
 reverses it, one open turns into it, neither open picks a perpendicular at
 random. After moving it shoves every thing within three tiles by 701 (variable
 161) through `0x4A9E20`, accumulating on the thing's `+0x517`. `0x498110`
-wears it by `health/10` on water, `health/6` on lava and `health/3` on three
-unnamed cell occupants, so 4000 health lasts ten, seven and four ticks
-respectively.
+wears it by `health/10` on water, `health/6` on lava and `health/3` at the
+centre of a Portal, Temple or Combat Pit (the occupant classes 3, `0xD` and
+`0x10`; a room's kind is its `Rooms.kwd` row + 1), so 4000 health lasts ten,
+seven and four ticks respectively.
 
 The port resolves a boulder trap on its own tile, which is exactly the spawn
-crush: it kills the intruder standing on the trap and does not model the roll
-or its wear. A trap on a busy corridor therefore kills one intruder per
-charge rather than rolling through a line. A guard post has no shot
+crush, and then models the roll as `RollingBoulder` in `World::run_boulders`:
+1228 units a tick slowing with the wear, the victim's own maximum health on
+contact, ground wear on water/lava/those three room kinds, and the break at
+4000. Four choices are the port's own, and the code says so: the roll uses
+four directions instead of eight (the spawn aim rounds to the dominant axis,
+and a victim on the trap tile itself leaves no aim, so it starts east); a door
+tile blocks, since the port has no open/closed door state; when no lane at all
+is open the boulder shatters rather than choosing a random perpendicular; and
+the three-tile `+0x517` shove is not modelled because the port has no force
+accumulator.
+
+A guard post has no shot
 (the byte is 0). The
 `freedkii-kwd` `building_costs` test pins every trap's byte and damage to
 the files.

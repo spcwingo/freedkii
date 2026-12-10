@@ -1991,8 +1991,16 @@ argument is damage and the source id lands in `+0x36`.
 
 The port resolves a boulder trap on its own tile, matching the spawn crush: it
 kills the intruder standing on the trap rather than applying a fixed damage
-roll. The roll that follows, with its per-victim wear against 4000, is
-recovered but not modelled because the port has no rolling object.
+roll. The roll that follows is modelled by `RollingBoulder` and
+`World::run_boulders`, with the rules recovered below. Four port policies
+stand in for engine machinery the port does not have, and are called out as
+such in the code: the roll uses four directions instead of the original's
+eight, so the spawner's aim rounds to the dominant axis (a victim standing on
+the trap tile leaves no angle, so it rolls east); a door tile blocks the
+boulder, because the port has no door open/closed state; when no lane at all
+is open the boulder shatters instead of picking a random perpendicular; and
+the three-tile `+0x517` shove is not modelled, because the port has no force
+accumulator on its things.
 
 ### Recovered: the boulder's full state-17 tick
 
@@ -2037,12 +2045,17 @@ at half speed by the time it shatters. The direction lives at `+0x149`/`+0x14D`
 (the object dump labels them `PreferedHorizontalDirection` and
 `PreferedVerticalDirection`), each `+-0x1000` or 0, and a step is
 `speed*dir >> 12`, so `speed` along the one moving axis. `+0xDC` receives the
-same speed times 0.3183 (390 at full health, 195 at the break) for the
-object's animation path; `0x48E89D` compares it, but what it draws is not
-decoded. The constant is `1/pi` to the magic number's error - a ball of radius
-1024 (a quarter tile) has circumference 6434 and 2048 angle units per turn,
-2048/6434 = `1/pi` - which is consistent with a rolling rotation but not
-proven.
+same blended speed times 0.31831 (`0xA2F96525`, `sar 0xd`: speed/pi, 390 at
+full health and 195 at the break). That is the roll increment in 1/4096 of a
+turn for a sphere whose radius is 2048 units - half a tile: one tile of travel
+is 2*pi*2048 = 12868 units of arc, and 4096/12868 = 1/pi turns. The writers
+agree on that unit: `0x498940` (and `0x49895F` when `+0x13D` is 1) stores
+`0xA00` for small objects striding a quarter tile, and `0x49CB22`/`0x49CBDB`
+store computed speeds for two creature classes. No dword reader of a level
+object's `+0xDC` exists in the image - the only 16-bit `+0xDC` readers belong
+to other classes (`0x4C7C8A`..`0x4CBE52`, `0x560938`) and to definition and
+save loading (`0x562008`, `0x567A9C`) - so the value is carried for the
+animation layer and its consumer is not in this executable.
 
 **Turning.** At every tile centre on an axis it is moving (low 12 bits of the
 coordinate equal `0x800`), that axis's turn helper runs: `0x497610` for -Y,
@@ -2095,15 +2108,24 @@ reads its terrain definition `0x6CD1A0[byte[cell+0xA]]` and tests the flags at
   `+0x91` set;
 * otherwise, if the cell's occupant (`0x6D95C8[word[cell+2] & 0xFFF]` through
   `0x44E4C0`) has class byte `+0x18` equal to 3, `0xD` or `0x10` and
-  `0x44D110(occupant, &pos)` is below `0x1000`, `wear += health/3`;
+  `0x44D110(occupant, &pos)` is below `0x1000`, `wear += health/3`.
+
+Those three classes are **Portal**, **Temple** and **Combat Pit**. A room's
+kind byte is its `Rooms.kwd` row + 1 (verified across the 23 rows: row 2 is
+Portal = 3, row 12 is Temple = 0xD, row 15 is Combat Pit = 0x10, alongside
+the furniture gate's Wooden Bridge 8, Guard Room 9, Workshop 10 and so on), so
+the wear happens only at those rooms' centre tiles - `0x44D110` requires the
+boulder to be below `0x1000` units from the occupant's shape. The port has no
+per-tile room object, so `run_boulders` wears on any tile of those rooms
+instead of only the centre, and says so.
 * every tick ends with cue `0x110` at the position.
 
 Each branch clamps the new wear to `health`, so the boulder can never carry
 more damage than it has health; the handler's `wear >= health` test then
 retires it on the same tick. With 4000 health the integer divisions give 666,
 400 and 1333, so lava breaks it on the seventh tick (6 x 666 = 3996 is still
-short), water on the tenth (10 x 400 = 4000) and the three unlisted occupants
-on the fourth (3 x 1333 = 3999).
+short), water on the tenth (10 x 400 = 4000) and a Portal, Temple or Combat
+Pit centre tile on the fourth (3 x 1333 = 3999).
 
 ### Recovered: the creature's debug dump names its timer block
 
