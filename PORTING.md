@@ -3145,8 +3145,11 @@ only casters start at level 1.
   damage, room costs and Keeper spell mana costs are recovered from the `.kwd`
   records and used by the core; a researcher's rate now comes from the
   record's `+0xF08` skill, while research tiers, room effects and movement
-  speed are still FreeDKII's own. Replace every remaining placeholder
-  constant.
+  speed are still FreeDKII's own. Research tiers are not in the creature
+  records at all: scanning every `u16` and `u32` offset of all 44 rows for the
+  port's thirteen values finds no match, and no offset carries any monotone
+  zero-based sequence for those thirteen kinds, so `CreatureKind::research_tier`
+  stays policy. Replace every remaining placeholder constant.
 - **M4 (partly done)** — creatures have hunger and fatigue, choose eat, sleep
   training and research jobs, can be possessed and moved directly, slapped, picked up
   and dropped with the original's drop-stun; portals attract them from built
