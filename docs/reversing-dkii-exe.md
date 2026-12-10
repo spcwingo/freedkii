@@ -4808,6 +4808,23 @@ sign is fixed and these calls subtract. But the shipped column is 100, 115,
 hit points is not supported. The port keeps its lair rule, applies nothing
 from this field, and records the located calls rather than guessing.
 
+## Recovered: the creature reaction table behind `+0x25D`
+
+The id at `creature+0x25d` is the id of the message object embedded at
+`creature+0x24d`: `0x471c10` is the poster, and it stores its id argument into
+`+0x10` of that object (`0x471e5e`) after stamping the tick at `+0x18` and
+clearing `+0x1c`/`+0x44`. The id indexes a 25-byte-row table at `0x6cd5be`
+(`id*25`, the same `id*5*5` the reader uses), and entry 0 is the only row the
+executable initialises statically: `0x4768c3`..`0x47691d` writes a small header
+at `0x6cd5b0` and row 0 (`byte 0 = 0x64`, `0x6cd5be`). The rest of the rows sit
+in `.bss` and are filled at run time, which is why no id can be named from the
+image: the reader at `0x471c5b` compares row byte 0 with another row's, treats
+byte 1 as a kind (`3` and `0x17` have special cases there and at `0x471341`,
+`0x4720da`, `0x4cef26`), and looks the kind up in a second, 0x40-byte-row table
+at `0x689c34`/`0x689c14` that holds the handler pointers. The four ids the
+trap-damage predicate answers for (`0xce`, `0xfc`, `0xfd`, `0xfe`) are rows of
+that table, not thing kinds, and nothing in the shipped files carries the rows.
+
 ## Still open
 
 Condition 39's good-creature kind byte is compared with the good creature's
