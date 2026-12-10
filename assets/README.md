@@ -17,7 +17,8 @@ assets/art/
   traps/<name>.png         one sprite per trap, 384 px, transparent
   doors/<name>.png         one sprite per door, 384 px, transparent
   props/<name>.png         heart, gold pile, portal, torch, brazier
-  front/<name>.png         logo, first screen, menu hall, campaign map
+  front/<name>.png         logo, first screen, menu hall, campaign map,
+                           menu button plates (plain and selected)
   front/vignette_<n>.png   one framed picture per realm, numbers 1 to 20
   icon_room/<name>.png     build-menu icon per room, 128 px
   icon_creature/<name>.png build-menu icon per creature, 128 px
@@ -70,5 +71,11 @@ Rust.
 
 ## What the pack does not cover yet
 
-Sound cues, music and the `.tgq` cutscenes still come from the install. Those
-need new recordings rather than generated pictures.
+Sound and the `.tgq` cutscenes are not part of the pack; they need new
+recordings rather than generated pictures. `freedkii-audio` already covers the
+gap for sound: `Library` plays the install's `.sdt` bank when one is present,
+and `wav`/`write_bank` synthesise a deterministic wave for each of the nine
+cues (`dig`, `mined`, `build`, `summon`, `cast`, `herofell`, `trap`, `victory`,
+`defeat`) so the game has sound with no install and no sample library. Replacing
+those with recorded cues means writing the nine files and pointing the cue
+lookup at them; the music and the briefing films have no such stand-in yet.

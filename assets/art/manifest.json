@@ -286,6 +286,32 @@
       "source_url": "https://v3b.fal.media/files/b/0ab5ea28/02_3Zd9fhuXSBdFW_QZTd.jpg",
       "width": 1024
     },
+    "front.button": {
+      "cutout_model": null,
+      "height": 85,
+      "kind": "image",
+      "model": "fal-ai/flux/dev",
+      "path": "assets/art/front/button.png",
+      "prompt": "an ornate dark bronze and stone blank nameplate plaque, rectangular with a deep carved border, completely empty flat centre, no lettering, no inscription, no emblem, front view, straight on, hand-painted late-1990s dark fantasy game key art, rich saturated palette, dramatic torchlight, no text, no letters, no watermark, no interface",
+      "seed": 1001,
+      "set": "front",
+      "sha256": "96186797be218bcf4a79b35b5fd8fc2acc5bbde647b7a0b23cc5557d5a3193aa",
+      "source_url": "https://v3b.fal.media/files/b/0ab5eac2/g6m4ccLQ9bLfhaVfzbC3u.jpg",
+      "width": 512
+    },
+    "front.button_selected": {
+      "cutout_model": null,
+      "height": 85,
+      "kind": "image",
+      "model": "fal-ai/flux/dev",
+      "path": "assets/art/front/button_selected.png",
+      "prompt": "an ornate dark bronze and stone blank nameplate plaque lit with gold, rectangular with a deep carved border, completely empty flat centre, no lettering, no inscription, no emblem, front view, straight on, hand-painted late-1990s dark fantasy game key art, rich saturated palette, dramatic torchlight, no text, no letters, no watermark, no interface",
+      "seed": 1002,
+      "set": "front",
+      "sha256": "36f96793ff85016ce5cb2e61d67db53529fed3a9791dee12ab56b6e6875bb13b",
+      "source_url": "https://v3b.fal.media/files/b/0ab5eac2/EVfsZWdT2mfHnX_D1Hbw0.jpg",
+      "width": 512
+    },
     "front.campaign_map": {
       "cutout_model": null,
       "height": 576,
@@ -314,16 +340,16 @@
     },
     "front.menu_floor": {
       "cutout_model": null,
-      "height": 512,
-      "kind": "tile",
+      "height": 576,
+      "kind": "image",
       "model": "fal-ai/flux/dev",
       "path": "assets/art/front/menu_floor.png",
-      "prompt": "aerial view looking straight down at a worn flagstone hall floor, flat ground filling the entire frame, even diffuse lighting, flat ground filling the entire frame, no walls, no horizon, no perspective, even diffuse lighting, seamless repeating texture, no text, no border, no interface",
-      "seed": 1004,
+      "prompt": "aerial view looking straight down at a worn flagstone hall floor, flat ground filling the entire frame, even diffuse lighting, hand-painted late-1990s dark fantasy game key art, rich saturated palette, dramatic torchlight, no text, no letters, no watermark, no interface",
+      "seed": 1001,
       "set": "front",
-      "sha256": "024b51cb1202bd8d0482ba3d15b4a70c30a08b04409e1c9f10bc8f08e1e6daeb",
-      "source_url": "https://v3b.fal.media/files/b/0ab5ea29/imPnvcYk74gjAU4lQz4VC.jpg",
-      "width": 512
+      "sha256": "69d6eef27fcb46bae5cc2df40435b15fb1cec0e8a9dfa760afe001c61d05948f",
+      "source_url": "https://v3b.fal.media/files/b/0ab5eab3/BEO6utOrQ-5tBYrH4KoLZ.jpg",
+      "width": 1024
     },
     "front.title": {
       "cutout_model": null,
@@ -1683,11 +1709,11 @@
       "kind": "tile",
       "model": "fal-ai/flux/dev",
       "path": "assets/art/tiles/heart.png",
-      "prompt": "aerial view looking straight down at dark ritual flagstones with a faint red rune circle, flat ground filling the entire frame, no walls, no horizon, no perspective, even diffuse lighting, seamless repeating texture, no text, no border, no interface",
-      "seed": 1008,
+      "prompt": "aerial view looking straight down at dark grey ritual flagstones with a faint engraved red rune circle, subtle, low contrast, flat ground filling the entire frame, no walls, no horizon, no perspective, even diffuse lighting, seamless repeating texture, no text, no border, no interface",
+      "seed": 1001,
       "set": "tiles",
-      "sha256": "46de8503d7fdc82f58d67fc97537667734c3e3cc31fd73b7e0e3065bad9aba64",
-      "source_url": "https://v3b.fal.media/files/b/0ab5ea62/84xjJli-3Yw8L7bLB8Vkx.jpg",
+      "sha256": "767ad5c1f600150dd262b683d164eeef0e1df9056e6d9e9b6a1a9053d1c54ca9",
+      "source_url": "https://v3b.fal.media/files/b/0ab5eaab/MomXbNNjjYmlsaT7qbcn_.jpg",
       "width": 256
     },
     "tile.hero_gate": {

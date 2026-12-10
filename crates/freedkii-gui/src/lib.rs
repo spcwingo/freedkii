@@ -1389,6 +1389,8 @@ impl UiArt {
         place("front.backdrop", &mut self.backdrop);
         place("front.menu_floor", &mut self.menu_floor);
         place("front.campaign_map", &mut self.campaign_map);
+        place("front.button", &mut self.big_button);
+        place("front.button_selected", &mut self.big_button_sel);
         for level in 1..=20u32 {
             let key = format!("front.vignette_{level}");
             let Some(art) = pack.sprite(&key).cloned() else {
@@ -5428,31 +5430,45 @@ impl Game {
                 }
                 Actor::Heart => {
                     let (cx, cy) = self.tile_centre(self.world.heart_at.0, self.world.heart_at.1);
-                    // The chamber's own stone: the round plug the heart stands
-                    // on, then the arch behind it, then the beating heart.
-                    if let Some(art) = self.art.as_ref() {
-                        if let Some(plug) = art.heart_plug.as_ref() {
-                            draw_static(
-                                canvas,
-                                plug,
-                                cx,
-                                cy + half_h,
-                                [140, 116, 108, 255],
-                                half_w as f64 * 0.85,
-                            );
+                    // The pack's heart is the whole chamber on one sprite, so
+                    // it replaces the plug, the arch and the beating diamond
+                    // together.  Without the pack the shipped matching meshes
+                    // and the procedural heart still draw.
+                    match self
+                        .pack
+                        .as_ref()
+                        .and_then(|pack| pack.sprite("prop.heart"))
+                    {
+                        Some(art) => {
+                            let height = (half_w as f64 * 4.2) as i32;
+                            canvas.sprite_standing(art, cx, cy + half_h, height);
                         }
-                        if let Some(arch) = art.heart_arch.as_ref() {
-                            draw_static(
-                                canvas,
-                                arch,
-                                cx,
-                                cy + half_h,
-                                [168, 138, 128, 255],
-                                half_w as f64 * 2.4,
-                            );
+                        None => {
+                            if let Some(art) = self.art.as_ref() {
+                                if let Some(plug) = art.heart_plug.as_ref() {
+                                    draw_static(
+                                        canvas,
+                                        plug,
+                                        cx,
+                                        cy + half_h,
+                                        [140, 116, 108, 255],
+                                        half_w as f64 * 0.85,
+                                    );
+                                }
+                                if let Some(arch) = art.heart_arch.as_ref() {
+                                    draw_static(
+                                        canvas,
+                                        arch,
+                                        cx,
+                                        cy + half_h,
+                                        [168, 138, 128, 255],
+                                        half_w as f64 * 2.4,
+                                    );
+                                }
+                            }
+                            draw_heart(canvas, cx, cy, self.world.tick, half_w);
                         }
                     }
-                    draw_heart(canvas, cx, cy, self.world.tick, half_w);
                     if self
                         .world
                         .objective_kind(Subject::Player(self.world.keeper_id()))
@@ -5886,21 +5902,30 @@ impl Game {
                 } else {
                     [226, 132, 246, 255]
                 };
-                let mesh = self.art.as_ref().and_then(|art| art.portal.as_ref());
-                match mesh {
-                    Some(mesh) => draw_static(
-                        canvas,
-                        mesh,
-                        cx,
-                        cy + half_h,
-                        colour,
-                        (half_w * 4) as f64,
-                    ),
-                    None => {
-                        canvas.outline_diamond(cx, top, half_w - 2, half_h - 1, colour);
-                        canvas.ring(cx, top, 6, 2, colour);
-                        canvas.ring(cx, top, 3, 1, shade(colour, 38));
-                        canvas.put(cx, top, [250, 240, 255, 255]);
+                let sprite = self
+                    .pack
+                    .as_ref()
+                    .and_then(|pack| pack.sprite("prop.portal"));
+                if let Some(art) = sprite {
+                    let height = (half_w as f64 * 2.6) as i32;
+                    canvas.sprite_standing(art, cx, cy + half_h, height);
+                } else {
+                    let mesh = self.art.as_ref().and_then(|art| art.portal.as_ref());
+                    match mesh {
+                        Some(mesh) => draw_static(
+                            canvas,
+                            mesh,
+                            cx,
+                            cy + half_h,
+                            colour,
+                            (half_w * 4) as f64,
+                        ),
+                        None => {
+                            canvas.outline_diamond(cx, top, half_w - 2, half_h - 1, colour);
+                            canvas.ring(cx, top, 6, 2, colour);
+                            canvas.ring(cx, top, 3, 1, shade(colour, 38));
+                            canvas.put(cx, top, [250, 240, 255, 255]);
+                        }
                     }
                 }
             }
@@ -8074,6 +8099,37 @@ mod tests {
         let large = font_face::face(3);
         assert_eq!(large.line_height, 24);
         assert_eq!(large.glyph('A').unwrap().advance, 18);
+    }
+
+    /// Every front-end page draws its own content, so a page whose art or
+    /// layout broke shows up here rather than as a blank screen.
+    #[test]
+    fn every_menu_page_draws_its_content() {
+        let mut game = Game::new(&options());
+        for page in [MenuPage::Main, MenuPage::Levels, MenuPage::Map] {
+            game.menu = Some(Menu {
+                page,
+                maps: Vec::new(),
+            });
+            let canvas = game.draw();
+            let inked = canvas
+                .pixels
+                .iter()
+                .filter(|pixel| pixel[0] as u32 + pixel[1] as u32 + pixel[2] as u32 > 30)
+                .count();
+            assert!(inked > 200_000, "{page:?} draws its art, not a blank screen");
+            if let Ok(dir) = std::env::var("FREEDKII_DUMP_MENUS") {
+                let frame = Framebuffer {
+                    width: canvas.width as usize,
+                    height: canvas.height as usize,
+                    pixels: canvas.pixels.clone(),
+                };
+                let _ = fs::write(
+                    std::path::Path::new(&dir).join(format!("{page:?}.png")),
+                    freedkii_render::png_bytes(&frame),
+                );
+            }
+        }
     }
 
     #[test]

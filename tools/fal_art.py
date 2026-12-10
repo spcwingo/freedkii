@@ -104,7 +104,8 @@ TILES = {
     "floor": "worn grey cobblestone paving",
     "gold": "gold ore veins running through dark rock",
     "gems": "a cluster of glowing blue crystals embedded in dark rock",
-    "heart": "dark ritual flagstones with a faint red rune circle",
+    "heart": "dark grey ritual flagstones with a faint engraved red rune circle, "
+    "subtle, low contrast",
     "hero_gate": "an ornate stone threshold with violet light",
     "wooden_bridge": "a wooden plank bridge deck with iron nails",
     "stone_bridge": "a stone block bridge deck with mortar joints",
@@ -212,6 +213,16 @@ FRONT = {
     "menu_floor": (
         "aerial view looking straight down at a worn flagstone hall floor, "
         "flat ground filling the entire frame, even diffuse lighting"
+    ),
+    "button": (
+        "an ornate dark bronze and stone blank nameplate plaque, rectangular "
+        "with a deep carved border, completely empty flat centre, no lettering, "
+        "no inscription, no emblem, front view, straight on"
+    ),
+    "button_selected": (
+        "an ornate dark bronze and stone blank nameplate plaque lit with gold, "
+        "rectangular with a deep carved border, completely empty flat centre, "
+        "no lettering, no inscription, no emblem, front view, straight on"
     ),
     "campaign_map": (
         "a hand-painted fantasy campaign map on aged parchment seen from above, "
@@ -370,13 +381,19 @@ def inventory() -> list[dict]:
     # The front end.  Pictures are wide, the logo and the menu floor are not.
     wide = (1024, 576)
     for name, subject in FRONT.items():
+        if name in ("button", "button_selected"):
+            # Written below at the button's own shape, not the screen's.
+            continue
         if name == "menu_floor":
+            # Drawn full screen, so it has to share the screen's shape; a
+            # square picture would be letterboxed with black bars.
             add(
                 f"front.{name}",
                 "front",
-                "tile",
-                f"{subject}, {TILE_STYLE}",
-                512,
+                "image",
+                f"{subject}, {FRONT_STYLE}",
+                1024,
+                wide,
             )
         elif name == "logo":
             add(f"front.{name}", "front", "sprite", f"{subject}, {PROP_STYLE}", 512)
@@ -389,6 +406,17 @@ def inventory() -> list[dict]:
                 1024,
                 wide,
             )
+    for name in ("button", "button_selected"):
+        add(
+            f"front.{name}",
+            "front",
+            "image",
+            f"{FRONT[name]}, {FRONT_STYLE}",
+            512,
+            # The menu draws a button at 332x56, so the picture has to share
+            # that shape or the renderer pads it with bars.
+            (768, 128),
+        )
     for index, subject in enumerate(VIGNETTES, start=1):
         add(
             f"front.vignette_{index}",
