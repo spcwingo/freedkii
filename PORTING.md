@@ -3230,13 +3230,13 @@ only casters start at level 1.
   that pin the winning, losing and every-level paths.
 - **M1.5 (in progress)** — an original art pack so a shipped build needs no
   retail artwork: `tools/fal_art.py` generates terrain, room floors, creature,
-  hero, trap, door and prop sprites from generic dark-fantasy prompts, keys the
-  backdrop out of sprites, makes tiles seamless, and records model, prompt,
-  seed and digest per file in `assets/art/manifest.json`. The GUI loads the
-  pack by key and prefers it over the retail mesh or texture, falling back to
-  the retail art and then the procedural shapes for anything the pack lacks.
-  The generator and loader are in place; the images themselves are produced by
-  `tools/fal_art.py generate` and are not committed yet. The front end's logo,
+  hero, trap, door and prop sprites from generic dark-fantasy prompts, cuts the
+  backdrop out of sprites with a matting model, evens out the lighting of a
+  tile and crops its vignetted border, and records model, prompt, seed and
+  digest per file in `assets/art/manifest.json`. The GUI loads the pack by key
+  and prefers it over the retail mesh or texture, falling back to the retail
+  art and then to the procedural shapes for anything the pack lacks. All 77
+  dungeon assets are generated and committed (~12 MB). The front end's logo,
   title screen, vignettes, campaign map, panel icons and `.bf4` fonts are still
   retail art and are the next set.
 - **M1 (partly done)** — the native isometric GUI (camera pan/zoom, circular

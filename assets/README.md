@@ -11,8 +11,8 @@ run.
 ```
 assets/art/
   manifest.json          provenance for every file
-  tiles/<name>.png       terrain and floor textures, 256 px, seamless
-  rooms/<name>.png       one floor per room, 256 px, seamless
+  tiles/<name>.png       terrain and floor textures, 256 px
+  rooms/<name>.png       one floor per room, 256 px
   creatures/<name>.png   one sprite per creature, 512 px, transparent
   heroes/<name>.png      one sprite per hero, 512 px, transparent
   traps/<name>.png       one sprite per trap, 384 px, transparent
@@ -36,15 +36,17 @@ python3 tools/fal_art.py generate
 
 `generate` is resumable: it skips files that already exist, so an interrupted
 run continues where it stopped. `--set creatures`, `--only creature.imp` and
-`--force` narrow or repeat work. `--model` defaults to `fal-ai/flux/schnell`;
-`fal-ai/flux/dev` gives cleaner sprites at a higher price.
+`--force` narrow or repeat work. `--model` defaults to `fal-ai/flux/dev`.
 
-Each file is written at twice its final size, then:
+Every file is drawn at 1024 px and then prepared:
 
-* sprites are keyed against the flat magenta backdrop, trimmed to the subject
-  and scaled down with Lanczos filtering;
-* tiles are mirrored into a 2×2 block and cropped back to the centre, which
-  makes them repeat without a seam.
+* sprites get their backdrop removed by `fal-ai/birefnet/v2` (falling back to
+the offline chroma keyer), are trimmed to the subject and scaled down with
+Lanczos filtering;
+* tiles lose the vignetted border and have their soft lighting gradient
+flattened so it does not repeat. They are not mirrored: the renderer draws one
+texture across one tile cell, so a tile never has to wrap against a neighbour,
+and mirroring folded scattered room props into a symmetric pattern.
 
 `manifest.json` records the model, prompt, seed, source URL and SHA-256 of every
 asset, so the provenance of the pack can be checked without regenerating it.

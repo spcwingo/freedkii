@@ -3,10 +3,10 @@
 
 The port must never ship artwork copied from a retail Dungeon Keeper II
 install.  This tool draws every visual asset from scratch: it asks a text to
-image model for a generic dark-fantasy subject, keys the flat backdrop out of
-creature and prop sprites, and records the model, prompt, seed and digest of
-every file in ``assets/art/manifest.json`` so the provenance of the pack is
-auditable.
+image model for a generic dark-fantasy subject, cuts the backdrop out of
+creature and prop sprites with a segmentation model, and records the model,
+prompt, seed and digest of every file in ``assets/art/manifest.json`` so the
+provenance of the pack is auditable.
 
 Nothing here reads the retail install, and no prompt names Dungeon Keeper, its
 creatures or its artists.  The subjects are described generically ("a small
@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import sys
@@ -38,15 +39,20 @@ from collections import deque
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "assets" / "art"
 MANIFEST = OUT / "manifest.json"
 
 QUEUE = "https://queue.fal.run"
-DEFAULT_MODEL = "fal-ai/flux/schnell"
+DEFAULT_MODEL = "fal-ai/flux/dev"
+CUTOUT_MODEL = "fal-ai/birefnet/v2"
 MANIFEST_VERSION = 1
+
+# Every image is drawn at this size and scaled down, so the final asset keeps
+# detail that a native 256 px render would lose.
+SOURCE_SIZE = 1024
 
 # A flat, saturated backdrop is the one colour a hand-painted fantasy subject
 # is unlikely to contain, so it keys cleanly.  The keyer samples the actual
@@ -57,14 +63,33 @@ SPRITE_STYLE = (
     "hand-painted late-1990s dark fantasy strategy game sprite, single subject, "
     "full body, three-quarter view, centred, strong readable silhouette, "
     "warm rim light, rich saturated palette, crisp edges, "
-    "isolated on a flat solid magenta background, no shadow, no ground plane, "
+    "isolated on a plain flat neutral background, no shadow, no ground plane, "
     "no text, no border, no interface"
 )
 
-TILE_STYLE = (
-    "hand-painted dark fantasy dungeon texture, seamless tileable, "
-    "top-down orthographic, even diffuse lighting, no vignette, "
+# Props are objects, not characters.  Reusing the sprite style made the model
+# add a figure holding the object, so props get their own wording.
+PROP_STYLE = (
+    "hand-painted late-1990s dark fantasy strategy game prop, single object, "
+    "centred, strong readable silhouette, warm rim light, rich saturated "
+    "palette, crisp edges, isolated on a plain flat neutral background, "
+    "no character, no person, no creature, no shadow, no ground plane, "
     "no text, no border, no interface"
+)
+
+# "Top-down" and "seamless texture" alone make the model paint a wall.  Framing
+# the subject as ground seen from directly above is what produces a floor.
+TILE_STYLE = (
+    "flat ground filling the entire frame, no walls, no horizon, no perspective, "
+    "even diffuse lighting, seamless repeating texture, "
+    "no text, no border, no interface"
+)
+
+# A room tile has to show its furniture after the bordered 72% of the frame is
+# cropped away, so the feature is asked for in the middle.
+ROOM_STYLE = (
+    TILE_STYLE + ", the room's main feature centred in the middle of the frame, "
+    "evenly spaced around it"
 )
 
 # ---------------------------------------------------------------------------
@@ -72,36 +97,36 @@ TILE_STYLE = (
 # ---------------------------------------------------------------------------
 
 TILES = {
-    "rock": "bare dark slate bedrock, chisel marks, cold blue-grey stone",
-    "dirt": "packed cave earth, small stones and roots, warm brown",
-    "water": "deep dark underground water, faint ripples, teal reflections",
-    "lava": "molten lava, glowing orange cracks between black crust",
-    "floor": "worn flagstone dungeon floor, grey stone slabs",
+    "rock": "bare dark slate bedrock with chisel marks, cold blue-grey stone",
+    "dirt": "packed cave earth with small pebbles and thin roots, warm brown, evenly lit",
+    "water": "deep dark underground water with faint ripples, teal reflections",
+    "lava": "molten lava with glowing orange cracks between black crust",
+    "floor": "worn grey cobblestone paving",
     "gold": "gold ore veins running through dark rock",
-    "gems": "cluster of glowing blue crystals in dark rock",
+    "gems": "a cluster of glowing blue crystals embedded in dark rock",
     "heart": "dark ritual flagstones with a faint red rune circle",
-    "hero_gate": "ornate stone archway threshold with violet light",
-    "wooden_bridge": "wooden plank bridge deck, iron nails, top-down",
-    "stone_bridge": "stone block bridge deck, mortar joints, top-down",
-    "door": "wooden dungeon doorway threshold, iron studs, top-down",
+    "hero_gate": "an ornate stone threshold with violet light",
+    "wooden_bridge": "a wooden plank bridge deck with iron nails",
+    "stone_bridge": "a stone block bridge deck with mortar joints",
+    "door": "a wooden doorway threshold with iron studs",
 }
 
 ROOMS = {
-    "treasury": "stone floor strewn with gold coins and a strongbox",
-    "lair": "stone floor with straw bedding and a rough blanket",
-    "training_room": "sanded training pit with scuffed stone",
-    "hatchery": "mossy stone floor with fungus and eggs",
-    "library": "stone floor with scattered parchment and ink stains",
-    "guard_room": "stone floor with a red banner and weapon rack",
-    "workshop": "stone floor with an anvil, hammer and metal scraps",
-    "casino": "stone floor with a gambling table, cards and dice",
-    "temple": "stone floor with a low altar, candles and incense",
-    "prison": "stone floor with iron cage bars and chains",
+    "treasury": "a stone floor strewn with gold coins and a strongbox",
+    "lair": "a stone floor with straw bedding and a rough blanket",
+    "training_room": "a sanded training pit with scuffed sand and a wooden practice dummy",
+    "hatchery": "a mossy stone floor with fungus and eggs",
+    "library": "a stone floor with scattered parchment sheets, open books and ink stains",
+    "guard_room": "a stone floor with a red banner and a weapon rack",
+    "workshop": "a stone floor with an anvil, a hammer and metal scraps",
+    "casino": "a stone floor with a gambling table, cards and dice",
+    "temple": "a stone floor with a low altar, candles and incense",
+    "prison": "a stone floor ringed with iron cage bars and hanging chains",
     "combat_pit": "bloodstained sand arena floor",
     "graveyard": "dark soil with gravestones and bone fragments",
-    "torture_chamber": "stone floor with chains, a rack and iron tools",
-    "wooden_bridge": "wooden plank bridge deck, iron nails, top-down",
-    "stone_bridge": "stone block bridge deck, mortar joints, top-down",
+    "torture_chamber": "a stone floor with an iron rack in the middle, chains and iron tools around it",
+    "wooden_bridge": "a wooden plank bridge deck with iron nails",
+    "stone_bridge": "a stone block bridge deck with mortar joints",
 }
 
 CREATURES = {
@@ -146,7 +171,7 @@ TRAPS = {
     "sentry": "a floor sentry trap, a mounted crossbow on a pivot",
     "freeze": "a floor frost trap, a blue crystal vent with ice shards",
     "fear": "a floor fear trap, a skull idol radiating purple mist",
-    "trigger": "a floor trigger plate, a simple rune-marked pressure pad",
+    "trigger": "a floor trigger plate, a worn carved stone pressure pad with a circular groove",
     "guard_post": "a guard post, a spear rack and a warning horn",
 }
 
@@ -154,11 +179,11 @@ DOORS = {
     "wooden": "a heavy wooden door with iron bands",
     "steel": "a riveted steel door",
     "braced": "a reinforced wooden door with cross braces",
-    "magic": "a stone door carved with glowing blue runes",
+    "magic": "a stone door set with a glowing blue circular sigil and embedded crystals",
     "secret": "a stone door disguised as a plain wall section",
-    "barricade": "a spiked wooden barricade",
-    "hero_barricade": "a palisade barricade with white banners",
-    "hero_portcullis": "an iron portcullis with a white banner",
+    "barricade": "a barricade of sharpened wooden stakes lashed together",
+    "hero_barricade": "a barricade of sharpened wooden stakes lashed together with white banners",
+    "hero_portcullis": "a heavy iron portcullis gate of thick vertical and horizontal bars with a white banner",
 }
 
 PROPS = {
@@ -186,19 +211,34 @@ def inventory() -> list[dict]:
         )
 
     for name, subject in TILES.items():
-        add(f"tile.{name}", "tiles", "tile", f"{subject}, {TILE_STYLE}", 256)
+        add(
+            f"tile.{name}",
+            "tiles",
+            "tile",
+            f"aerial view looking straight down at {subject}, {TILE_STYLE}",
+            256,
+        )
     for name, subject in ROOMS.items():
-        add(f"room.{name}", "rooms", "tile", f"{subject}, {TILE_STYLE}", 256)
+        add(
+            f"room.{name}",
+            "rooms",
+            "tile",
+            f"aerial view looking straight down at {subject}, {ROOM_STYLE}",
+            256,
+        )
     for name, subject in CREATURES.items():
         add(f"creature.{name}", "creatures", "sprite", f"{subject}, {SPRITE_STYLE}", 512)
     for name, subject in HEROES.items():
         add(f"hero.{name}", "heroes", "sprite", f"{subject}, {SPRITE_STYLE}", 512)
+    # Traps and doors are floor hardware, not characters.  The sprite style's
+    # "full body, three-quarter view" made the model put a robed figure on the
+    # trigger plate, so both sets use the prop wording.
     for name, subject in TRAPS.items():
-        add(f"trap.{name}", "traps", "sprite", f"{subject}, {SPRITE_STYLE}", 384)
+        add(f"trap.{name}", "traps", "sprite", f"{subject}, {PROP_STYLE}", 384)
     for name, subject in DOORS.items():
-        add(f"door.{name}", "doors", "sprite", f"{subject}, {SPRITE_STYLE}", 384)
+        add(f"door.{name}", "doors", "sprite", f"{subject}, {PROP_STYLE}", 384)
     for name, subject in PROPS.items():
-        add(f"prop.{name}", "props", "sprite", f"{subject}, {SPRITE_STYLE}", 512)
+        add(f"prop.{name}", "props", "sprite", f"{subject}, {PROP_STYLE}", 512)
     return items
 
 
@@ -299,28 +339,68 @@ def fit(image: Image.Image, size: int) -> Image.Image:
     return image.resize(target, Image.LANCZOS)
 
 
-def make_tileable(image: Image.Image) -> Image.Image:
-    """Mirror the image into a 2x2 block and keep the centre.
+def centre_crop(image: Image.Image, fraction: float) -> Image.Image:
+    """Keep the middle ``fraction`` of the image.
 
-    The result repeats without a visible seam in either axis.  It costs half
-    the resolution, which is why tiles are generated at twice their final size.
+    Generated textures are darkened towards their edges.  Mirroring the whole
+    frame folds those corners into the middle of the tile, which reads as a
+    dark cross, so the vignetted border is dropped before tiling.
     """
     image = image.convert("RGB")
-    width, height = image.size
-    block = Image.new("RGB", (width * 2, height * 2))
-    block.paste(image, (0, 0))
-    block.paste(image.transpose(Image.FLIP_LEFT_RIGHT), (width, 0))
-    block.paste(image.transpose(Image.FLIP_TOP_BOTTOM), (0, height))
-    block.paste(image.transpose(Image.ROTATE_180), (width, height))
-    left = width // 2
-    top = height // 2
-    return block.crop((left, top, left + width, top + height))
+    side = int(min(image.size) * fraction)
+    left = (image.width - side) // 2
+    top = (image.height - side) // 2
+    return image.crop((left, top, left + side, top + side))
 
 
-def prepare(image: Image.Image, kind: str, size: int) -> Image.Image:
+def flatten_lighting(image: Image.Image, radius_fraction: float = 0.3) -> Image.Image:
+    """Even out the low-frequency lighting of a texture.
+
+    Dividing by a heavily blurred copy of the luminance removes the soft
+    gradient a text to image model paints over a texture, leaving the surface
+    detail.  Without this the gradient repeats with the tile.
+    """
+    rgb = np.asarray(image.convert("RGB")).astype(np.float32)
+    luminance = rgb.mean(axis=2)
+    blurred = np.asarray(
+        Image.fromarray(luminance.astype(np.uint8)).filter(
+            ImageFilter.GaussianBlur(image.width * radius_fraction)
+        )
+    ).astype(np.float32)
+    blurred = np.maximum(blurred, 8.0)
+    gain = luminance.mean() / blurred
+    return Image.fromarray(np.clip(rgb * gain[..., None], 0.0, 255.0).astype(np.uint8))
+
+
+def cutout(image: Image.Image, url: str) -> Image.Image:
+    """Remove the backdrop with a segmentation model.
+
+    The keyer below only works on a genuinely flat backdrop, and the model
+    often paints a soft gradient instead.  A matting model handles that, so it
+    is tried first and the keyer is kept as the offline fallback.
+    """
+    try:
+        result = _request(f"https://fal.run/{CUTOUT_MODEL}", {"image_url": url})
+        cut_url = (result.get("image") or {}).get("url")
+        if cut_url:
+            with urllib.request.urlopen(cut_url, timeout=120) as response:
+                return Image.open(io.BytesIO(response.read())).convert("RGBA")
+    except (Exception, SystemExit):  # noqa: BLE001 - fall back to keying
+        pass
+    return key_background(image)
+
+
+def prepare(image: Image.Image, kind: str, size: int, url: str) -> Image.Image:
+    """Turn a generated image into one pack asset.
+
+    The renderer maps a single texture across one isometric tile cell, so a
+    tile never has to wrap against its neighbour.  Mirroring the source to make
+    it seamless only halved its resolution and folded scattered room props into
+    a symmetric pattern, so tiles keep their own layout.
+    """
     if kind == "tile":
-        return fit(make_tileable(image), size)
-    return fit(trim(key_background(image)), size)
+        return fit(flatten_lighting(centre_crop(image, 0.72)), size)
+    return fit(trim(cutout(image, url)), size)
 
 
 # ---------------------------------------------------------------------------
@@ -328,26 +408,42 @@ def prepare(image: Image.Image, kind: str, size: int) -> Image.Image:
 # ---------------------------------------------------------------------------
 
 
+# fal.ai occasionally answers a submission with a spurious "user is locked"
+# 403 while the account is in credit, so those are retried like a 5xx.
+RETRY_STATUS = {403, 429, 500, 502, 503, 504}
+REQUEST_ATTEMPTS = 5
+
+
 def _request(url: str, payload: dict | None = None) -> dict:
     key = os.environ.get("FAL_KEY") or os.environ.get("FAL_API_KEY")
     if not key:
         raise SystemExit("FAL_KEY is not set; export it before generating art")
     data = None if payload is None else json.dumps(payload).encode()
-    request = urllib.request.Request(
-        url,
-        data=data,
-        headers={
-            "Authorization": f"Key {key}",
-            "Content-Type": "application/json",
-        },
-        method="GET" if payload is None else "POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=120) as response:
-            return json.loads(response.read().decode())
-    except urllib.error.HTTPError as error:
-        body = error.read().decode(errors="replace")
-        raise SystemExit(f"fal.ai {error.code}: {body}") from error
+    for attempt in range(REQUEST_ATTEMPTS):
+        request = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                "Authorization": f"Key {key}",
+                "Content-Type": "application/json",
+            },
+            method="GET" if payload is None else "POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                return json.loads(response.read().decode())
+        except urllib.error.HTTPError as error:
+            body = error.read().decode(errors="replace")
+            if error.code in RETRY_STATUS and attempt + 1 < REQUEST_ATTEMPTS:
+                time.sleep(2**attempt)
+                continue
+            raise SystemExit(f"fal.ai {error.code}: {body}") from error
+        except (urllib.error.URLError, TimeoutError) as error:
+            if attempt + 1 < REQUEST_ATTEMPTS:
+                time.sleep(2**attempt)
+                continue
+            raise SystemExit(f"fal.ai request failed: {error}") from error
+    raise SystemExit("fal.ai request retries exhausted")
 
 
 def generate_one(model: str, prompt: str, seed: int, size: int) -> tuple[bytes, str]:
@@ -448,6 +544,8 @@ def command_generate(args: argparse.Namespace) -> int:
         items = [item for item in items if item["key"] in wanted]
     if not items:
         raise SystemExit("no assets selected")
+    if not (os.environ.get("FAL_KEY") or os.environ.get("FAL_API_KEY")):
+        raise SystemExit("FAL_KEY is not set; export it before generating art")
 
     manifest = load_manifest()
     if args.dry_run:
@@ -465,9 +563,9 @@ def command_generate(args: argparse.Namespace) -> int:
         seed = args.seed + index
         print(f"[{index}/{len(items)}] {item['key']}: generating (seed {seed})")
         try:
-            raw, url = generate_one(args.model, item["prompt"], seed, item["size"] * 2)
-            image = Image.open(__import__("io").BytesIO(raw))
-            prepared = prepare(image, item["kind"], item["size"])
+            raw, url = generate_one(args.model, item["prompt"], seed, SOURCE_SIZE)
+            image = Image.open(io.BytesIO(raw))
+            prepared = prepare(image, item["kind"], item["size"], url)
             target.parent.mkdir(parents=True, exist_ok=True)
             prepared.save(target, "PNG", optimize=True)
             manifest["assets"][item["key"]] = {
@@ -478,6 +576,7 @@ def command_generate(args: argparse.Namespace) -> int:
                 "height": prepared.height,
                 "sha256": digest(target.read_bytes()),
                 "model": args.model,
+                "cutout_model": None if item["kind"] == "tile" else CUTOUT_MODEL,
                 "prompt": item["prompt"],
                 "seed": seed,
                 "source_url": url,
@@ -516,17 +615,19 @@ def command_selftest(args: argparse.Namespace) -> int:
     trimmed = trim(keyed)
     assert trimmed.width < 128 and trimmed.height < 128, "trim should crop"
 
-    tile = Image.new("RGB", (64, 64))
-    for y in range(64):
-        for x in range(64):
-            tile.putpixel((x, y), (x * 4, y * 4, 90))
-    tiled = make_tileable(tile)
-    assert tiled.size == (64, 64)
-    left = [tiled.getpixel((0, y)) for y in range(64)]
-    right = [tiled.getpixel((63, y)) for y in range(64)]
-    assert left == right, "mirrored tile must wrap horizontally"
+    cropped = centre_crop(Image.new("RGB", (100, 100), (10, 20, 30)), 0.5)
+    assert cropped.size == (50, 50), "centre crop should keep the middle half"
 
-    print("selftest: keying, trimming and tiling behave")
+    # A dark border must be lifted towards the centre brightness.
+    vignette = Image.new("RGB", (128, 128), (200, 200, 200))
+    for y in range(128):
+        for x in range(128):
+            if x < 8 or y < 8 or x > 119 or y > 119:
+                vignette.putpixel((x, y), (60, 60, 60))
+    evened = np.asarray(flatten_lighting(vignette)).astype(np.float32).mean(axis=2)
+    assert evened[0, 0] > 60, "flattening should brighten the dark border"
+
+    print("selftest: keying, trimming, cropping and flattening behave")
     return 0
 
 
