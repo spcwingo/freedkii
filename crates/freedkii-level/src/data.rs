@@ -656,6 +656,13 @@ pub struct Player {
     pub is_ai: bool,
     /// Computer personality.
     pub ai_type: u8,
+    /// The four AI policy bytes 43 bytes before the end of the record, kept
+    /// exactly as shipped. The campaign's default is `(0, 1, 90, 0)`; every
+    /// shipped tuple has 0/1/2 in the first byte, 0/1 in the second, one of
+    /// 0/20/50/90 in the third, and 0/1/2 in the fourth, while non-AI rows
+    /// are all zero. Which setting each byte is has not been recovered, so
+    /// the port carries them as data and its rival AI does not read them.
+    pub ai_policy: [u8; 4],
     /// The player's trigger chain, the `Players.kld` record's word 39 bytes
     /// before its end. The original copies it into the player's slot in the
     /// 24-chain table at `Level+0x30b0`; zero means the player has none.
@@ -707,6 +714,12 @@ impl PlayersFile {
                 starting_mana: u32_opt(record, stride - 59).unwrap_or(0),
                 is_ai: u32_opt(record, 4).unwrap_or(0) != 0,
                 ai_type: record.get(8).copied().unwrap_or(0),
+                ai_policy: [
+                    record[stride - 43],
+                    record[stride - 42],
+                    record[stride - 41],
+                    record[stride - 40],
+                ],
                 trigger: u16_at(record, stride - 39).unwrap_or(0),
             });
         }
@@ -887,6 +900,7 @@ mod tests {
         // Player 1, an AI named Malachai.
         content[205..209].copy_from_slice(&3000u32.to_le_bytes());
         content[205 + 4..205 + 8].copy_from_slice(&1u32.to_le_bytes());
+        content[205 + 205 - 43..205 + 205 - 39].copy_from_slice(&[0, 1, 90, 0]);
         content[205 + 205 - 37] = 1;
         content[205 + 205 - 32..205 + 205 - 24].copy_from_slice(b"Malachai");
         let file = PlayersFile::parse(&container(PLAYERS, 2, &content)).unwrap();
@@ -896,6 +910,7 @@ mod tests {
         assert_eq!(human.starting_gold, 16000);
         assert_eq!(human.trigger, 1);
         assert!(file.players[1].is_ai);
+        assert_eq!(file.players[1].ai_policy, [0, 1, 90, 0]);
     }
 
     #[test]

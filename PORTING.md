@@ -1126,6 +1126,8 @@ The fields used are fixed from the start and the end of the record:
 +0x04  u32  is AI
 +0x08  u8   AI personality
 -59    u32  starting mana
+-43    u8[4] AI policy bytes
+-39    u16  trigger id
 -37    i8   player id
 -32    char name[32]
 ```
@@ -1149,6 +1151,12 @@ ownership byte, and its army is every Keeper creature `Things.kld` gives the
 player, at the authored tile and experience level. Fourteen campaign factions
 are staged this way — level 10 is Asmodeus with ten creatures, level 13
 Malleus with 43, level 18 Nemesis, Fabian and Faust.
+
+The four policy bytes are carried but not interpreted. Every shipped tuple
+has 0/1/2 in the first byte, 0/1 in the second, one of 0/20/50/90 in the
+third and 0/1/2 in the fourth; `(0, 1, 90, 0)` is the campaign default, and
+human rows are usually all zero. Which AI setting each byte is has not been
+recovered, so the rival AI does not read them.
 
 The rival AI is FreeDKII's own, not the shipped policy bytes: a rival's
 creatures engage the nearest hero or creature of a Keeper they are not allied

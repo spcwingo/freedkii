@@ -2595,3 +2595,94 @@ fn every_shipped_map_survives_its_first_seconds() {
         }
     }
 }
+
+/// Hero levels are authored in `Things.kld`; the world keeps them so the
+/// shipped `Creatures.kwd` spell rows can open (a level-4 Fairy casts).
+#[test]
+fn shipped_heroes_keep_their_authored_levels() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let mut above_one = 0usize;
+    let mut checked = 0usize;
+    for level in 0..20 {
+        let Ok(loaded) = load(&dir, level) else {
+            continue;
+        };
+        let scenario = loaded.scenario();
+        let world = loaded
+            .to_world(level + 1, 1, Difficulty::Normal)
+            .unwrap_or_else(|error| panic!("level {}: {error}", level + 1));
+        assert_eq!(
+            scenario.heroes.len(),
+            world.heroes.len(),
+            "level {}: every authored hero reaches the world",
+            level + 1
+        );
+        for (placed, hero) in scenario.heroes.iter().zip(&world.heroes) {
+            assert_eq!(
+                hero.level,
+                placed.level.clamp(1, freedkii_core::MAX_LEVEL),
+                "level {}: the authored level survives",
+                level + 1
+            );
+            checked += 1;
+            if hero.level > 1 {
+                above_one += 1;
+            }
+        }
+    }
+    eprintln!("checked {checked} authored heroes, {above_one} above level 1");
+    assert!(above_one > 0, "some retail map must place a hero above level 1");
+}
+
+/// The four AI policy bytes every `Players.kld` record carries are read out
+/// verbatim. Their setting meaning is unrecovered, so this only pins the
+/// shipped value families and the reader's offsets.
+#[test]
+fn shipped_players_carry_their_ai_policy_bytes() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let mut players = 0usize;
+    let mut policies = 0usize;
+    let mut defaults = 0usize;
+    for level in 0..20 {
+        let Ok(loaded) = load(&dir, level) else {
+            continue;
+        };
+        let Some(file) = loaded.players.as_ref() else {
+            continue;
+        };
+        for player in &file.players {
+            let policy = player.ai_policy;
+            assert!(
+                policy[0] <= 2 && policy[1] <= 1,
+                "level {}: shipped policy head {policy:?}",
+                level + 1
+            );
+            assert!(
+                matches!(policy[2], 0 | 20 | 50 | 90),
+                "level {}: shipped policy share {policy:?}",
+                level + 1
+            );
+            assert!(
+                policy[3] <= 2,
+                "level {}: shipped policy tail {policy:?}",
+                level + 1
+            );
+            players += 1;
+            if policy != [0, 0, 0, 0] {
+                policies += 1;
+            }
+            if policy == [0, 1, 90, 0] {
+                defaults += 1;
+            }
+        }
+    }
+    eprintln!("{players} shipped players, {policies} with a policy, {defaults} at the (0, 1, 90, 0) default");
+    assert!(policies > 0, "some retail player must carry a policy");
+    assert!(defaults > 0, "the campaign default must appear");
+}
