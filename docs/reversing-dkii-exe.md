@@ -1835,13 +1835,189 @@ from `0x4ae5f0` after `0x4add10` builds the object), never writes the sweep's
 fields either. It sets `+0x12c` from the level's object table (`+0x188` by id),
 `+0x40` from definition `+0x104`, `+0x11d` from `+0xfe`, `+0x139` from byte
 `+0x11b`, and calls vtable `+0x8c` with `+0x100`; it also zeroes a dword at
-`+0x13d`. The gap is telling: the object class's own data words appear to be
-`+0x139`/`+0x13d`, three bytes below the `+0x13c`/`+0x140` pair the sweep
-reads, so either the sweep reads a different class or the two layouts are not
-the same one. That discrepancy, not just the missing writer, is what keeps the
-boulder's crush magnitude open. The port therefore keeps its own 45 crush
-damage and marks it as policy; the 4000 health, 1228-tick roll, sweep radius
-from `+0x140`, and half damage between boulders are the shipped numbers.
+`+0x13d`. Those two writes are not obviously damage lanes: one debug dump of
+this family names `+0x139`/`+0x13D` `StateId`/`StateAge` (see the next section),
+while a second dump reads `Data1` from `+0x13C` and `Data2` from `+0x140`
+(`0x4A2B20`/`0x4A2B39`). The pairs overlap by one byte, so either the class
+stores them in a union or the two dumps belong to related classes with
+different layouts; that is unresolved. What is established is the definition
+path: `0x4A1C60` resolves an id byte `+0x123` through level vtable `+0x1B0`
+and fills `+0x13C` from definition `+0x37` and `+0x140` from `+0x3B`, exactly
+the pair the sweep reads. The spawned trap boulder writes `+0x12B`/`+0x12C`
+through the *other* table (`+0x188`) and never touches `+0x13C`, so either the
+spawner's object is not the sweeping class or the crush is applied by its own
+class tick, which is still unrecovered. The port therefore keeps its own 45
+crush damage and marks it as policy; the 4000 health, 1228-tick roll, sweep
+radius from `+0x140`, and half damage between boulders are the shipped numbers.
+
+### Recovered: the level-object class's debug dump names its fields
+
+The object class built by `0x492370` has a debug dump whose label pushes run
+from `0x49444C` to `0x4947B2`; it prints its members through `0x550F00`, a
+`sprintf`-style call taking format, then value, into the global buffer
+`0x746D48`. The format strings sit in
+`.data`, so they can be read straight out of the file once the section's raw
+address is known: `VA - 0x402600` for `.data` (`.rdata` is `- 0x402400`,
+`.text` is `- 0x400C00`; the three sections have different deltas because
+`.data` and `.rdata` are page-padded). Each format names the field pushed just
+before it:
+
+| field | offset | format string |
+| --- | --- | --- |
+| `AutoPlaced` | `+0x132` | `0x690AD4` |
+| `TriggerRootRepeatCount` | `+0x136` | `0x68EF48` |
+| `RoomId` | `+0x137` | `0x68FE58` |
+| `StateId` | `+0x139` | `0x690AC4` |
+| `StateAge` | `+0x13D` | `0x690AB0` |
+| `WhoGetsThisFromADrop` | `+0x141` | `0x690A90` |
+| `TriggerRoot` | `+0x143` | `0x68F6AC` |
+| `EnableDeathEffect` | `+0x145` bit 0 | `0x690A74` |
+| `InHand` | `+0x145` bit 4 | `0x68FD20` |
+| `BeingDragged`, `BeingCarried`, `InUse`, `Possessed` | further `+0x145` bits | `0x68FDEC`, `0x690A5C`, `0x690A4C`, `0x68FC6C` |
+| `Union Data:` | `+0x149` | `0x690A38` |
+| `XRotation` | `+0x14D` (word, `Gold` branch) | `0x69099C` |
+
+Inside the `+0x149` union the dump switches on `TypeId`: the `Gold:` branch
+prints `GoldHeld` from `+0x149` and `XRotation` from the word at `+0x14D`; the
+`Coop:` branch (type `0x23`) prints `FreeRange` from `+0x149`; the `Chicken:`
+branch (type `0x09`) prints `FreeRange` `+0x149`, `PeckingTimer` `+0x14D`,
+`StayThere` `+0x151` and `ScatterGameTicks` as the byte at `+0x155`; `Rat:` and
+`CallToArms:` have their own branches. There are also `Tick`, `EffectCounter`,
+`Destroyed`, `Direction` and `Possessed` prints. So the `+0x139` values seen
+elsewhere (`9`, `0xA`, `0xD`, `0x10`) are states, not damage.
+
+A second dump, `0x4A2AC0`, prints the same object family with different labels:
+`TypeId` from `+0x123`, the definition pointer at `+0x12C`, the triple
+`+0x130`/`+0x134`/`+0x138`, then `Data1` from `+0x13C` and `Data2` from
+`+0x140` (formats `0x690E80` and `0x690E70`). That is exactly the pair the
+boulder sweep reads. But `StateId` is read as a dword at `+0x139`, one byte
+before `Data1`, so the two dumps cannot both describe distinct live members of
+one layout: either the fields are a union written for different object types,
+or the dumps belong to a base class and a subclass. Which it is, and therefore
+which object actually owns `+0x13C` during a boulder roll, stays open.
+
+Two practical notes. The initialiser `0x492370` clears bits 3, 4 and 5 of
+`+0x145` and sets bit 0, so those three bits are the carrying/dragging/use
+flags the dump calls `BeingDragged`, `BeingCarried` and `InHand`; which is
+which is not yet pinned. And the dump is the cheapest way to name an
+unlabelled structure in this executable: search for `push 0x6xxxxx` feeding a
+formatting call, then map the VA through the section raw address.
+
+### Recovered: the creature's debug dump names its timer block
+
+The creature class has the same kind of labelled dump, and it is far richer:
+`0x488C03` onwards prints some ninety members through `0x550F00`. The labels
+map one-to-one onto offsets, which gives names to a block that had only been
+partially decoded:
+
+| offset | name |
+| --- | --- |
+| `+0x405` | `CreatedAtMapY` |
+| `+0x407` | `KillsInCombatPit` |
+| `+0x408` | `GoodJob` |
+| `+0x40C` | `GoodAttackPlayerId` |
+| `+0x40E` | `GoodJobData` |
+| `+0x412` | `GoodTimeDelay` |
+| `+0x416` | `PartyId` |
+| `+0x417` | `WanderRadius` |
+| `+0x418` | `TriggerRoot` |
+| `+0x426` | `TimeLastUsedMelee` |
+| `+0x42A` | `RebelDelay` |
+| `+0x42E` | `RebelTag` |
+| `+0x430` | `RebelPos` |
+| `+0x434` | `NumberOfFollowers` |
+| `+0x438` | `AlarmPosition` |
+| `+0x43C` | `TrapTagId` |
+| `+0x43E` | `DurationUntilAttemptingAnotherTrapDisarm` |
+| `+0x442` | `ArmourTimer` |
+| `+0x444` | `InvulnerableTimer` |
+| `+0x446` | `FreezeTimer` |
+| `+0x448` | `ConcealedTimer` |
+| `+0x44A` | `ChickenTimer` |
+| `+0x44C` | `ScapegoatTimer` |
+| `+0x44E` | `InvisibleTimer` |
+| `+0x450` | `ObedientTimer` |
+| `+0x452` | `TurncoatTimer` |
+| `+0x454` | `TurncoatPlayer` |
+| `+0x456` | `AngrySpecialTimer` |
+| `+0x458` | `SpeedChangeTimer` |
+| `+0x45A` | `CreatureAlertTimer` |
+| `+0x45C` | `OnFireCounter` |
+| `+0x45E` | `OnFirePlayerId` |
+| `+0x460` | `LastDroppedCounter` |
+| `+0x462` | `Flags` |
+| `+0x463` | `PaymentNeeded` |
+| `+0x467` | `PaymentAttempts` |
+| `+0x46B` | `NBloodFootprints` |
+| `+0x46C` | `NWaterFootprints` |
+| `+0x46D` | `FlyingHeightModifier` |
+| `+0x46F` | `MoveFromWorkCounter` |
+| `+0x471` | `FollowingPossessedDelay` |
+| `+0x475` | `PossessedCreatureFollowing` |
+| `+0x477` | `FollowingPossessedPos` |
+| `+0x47B` | `PossessedNumberOfFollowers` |
+| `+0x47F` | `PossessedMovementFlags` |
+| `+0x480` | `ThrownDirection` |
+| `+0x482` | `DamageFromWallHit` |
+| `+0x486` | `WallHitFlipIt` |
+| `+0x48A` | `OldForceVelocity` |
+| `+0x496` | `SneakingAs` |
+| `+0x498` | `SkeletonCreationTime` |
+| `+0x49A` | `HypnotisedCreature` |
+| `+0x49C` | `HypnotisedPrevOwner` |
+| `+0x4A6` | `CountDownStartTick` |
+| `+0x4AE` | `LastSlapTick` |
+| `+0x4B2` | `PickupTick` |
+| `+0x4B6` | `LastReactionTime` |
+| `+0x4BA` | `LastReactionTarget` |
+| `+0x4BC` | `HornyTick` |
+| `+0x4C0` | `CurrentElectrocuteArtDescriptorIndex` |
+| `+0x4C1` | `DrunkenTimer` |
+| `+0x4C3` | `PossessedTargetTag` |
+| `+0x4C5` | `PossessedTargetAttackTime` |
+| `+0x4C9` | `SuckedByInferno` |
+| `+0x4CA` | `WorkFasterTimer` |
+| `+0x4CC` | `AttackCreatureHits` |
+| `+0x4CE` | `NHypnotisedAttacks` |
+| `+0x4D0` | `SpeedBlurTimer` |
+| `+0x4D2` | `Scale` |
+| `+0x4D6` | `LightningTimer` |
+| `+0x4D8` | `LastHelloTime` |
+| `+0x4DC` | `ReaperTimer` |
+| `+0x4DE` | `PortalGeneratedFromId` |
+
+`AttackCreatureHits` and `TimeLastUsedMelee` settle that the offsets are combat
+state, not animation scratch, and `PossessedTargetAttackTime` is the possessed
+player's own click-to-attack clock.
+
+### Recovered: the melee gate reads a timestamp, not a table cooldown
+
+With the name in hand the gate is easy to read. `0x484EF0` returns **1**
+(ready) when `[creature+0x426]` is zero; otherwise it computes
+`(0x48CC60(creature) << 12)` and divides it by the value `0x436980` derives from
+`+0x3AE`/`+0x3B2` (that helper returns a pointer to the factor), adds the
+quotient to `TimeLastUsedMelee`, and compares the sum against the world clock
+from `0x50B3C0`: the function returns 0 while the sum is still ahead of the
+clock and 1 once the clock has passed it. The strike itself stamps the clock at
+`0x45F43A` (`[ecx+0x426] = 0x50B3C0()`), so the field is exactly the time of the
+last blow.
+
+`0x48CC60` is the delay. It starts from the creature's `+0x5C6`, scales it by
+two session settings (`0x6CF048+0x3E5` bit `0x80`, `+0x3E9` bit `0x08`, the
+`+0x351` word and the `+0x460` byte) and returns the scaled value. `+0x5C6` is
+filled at `0x48B57C` from the definition's `+0x12E8`, but only when the
+definition's `+0x1B4` is non-null, and `+0x12E8` is **zero in all 44 shipped
+`Creatures.kwd` rows** (the same is true of `+0x10E9`; `+0x12DC` is 107 for the
+Dark Elf, Black Knight and their uniques). So the shipped tables carry no melee
+delay at all, and a creature with no script override is ready as soon as its
+clock passes the last blow - the visible pacing has to come from the attack
+action and its animation, not from a cooldown datum.
+
+The port keeps its own 14-tick `CREATURE_ATTACK_COOLDOWN` as the stand-in for
+that untimed action cycle: dropping it to zero would let every creature strike
+on every tick, which is certainly not what the animation-bound original does.
+What is now ruled out is that the port's number is a *wrong reading* of a
+shipped value; there is no shipped value to read.
 
 ## Partly recovered: a shot at runtime, and the one health entry point
 

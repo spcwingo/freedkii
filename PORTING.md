@@ -935,7 +935,8 @@ and the `Boulder` and `Crate Boulder` rows both hold 0 there, but whether the
 compact definition the rolling object reads is that same structure is not
 proven (its `+0x6B` category byte lines up with the rows' `+0x70`, not with
 the run map), and the object initialiser `0x492370` never writes `+0x13C`
-either (its own data words look like `+0x139`/`+0x13D`). So the crush's
+either - the `+0x139`/`+0x13D` pair it does fill is the level-object class's
+`StateId`/`StateAge`, a state machine, not a damage lane. So the crush's
 magnitude is still open: the port keeps 45 as
 its own scale and resolves the trap as one area hit, rather than modelling
 the 4000-health rolling object. The code says so. A guard post has no shot
@@ -2352,8 +2353,17 @@ through the same picker when it sees an intruder out of melee reach, and it
 runs the same rows out of combat so a wounded ally in front of it draws Heal.
 Facing an intruder is the port's field AI, not a recovered priority; the
 spell, its damage and its cooldown are the shipped table's. The rest of the rival's
-field policy (target choice, melee cadence) is still the AI work listed under
-M4.
+field policy (target choice) is still the AI work listed under M4.
+
+Melee cadence is no longer an open read of shipped data. The original's gate
+`0x484EF0` compares the world clock with `Creatures +0x426` (`TimeLastUsedMelee`,
+stamped at `0x45F43A`) plus a delay from `0x48CC60`, and that delay's base
+`+0x5C6` comes from a definition field `+0x12E8` that is zero in all 44 shipped
+rows. The original therefore has no table-driven melee cooldown: the pacing
+comes from the untimed attack action and its animation. The port's 14-tick
+`CREATURE_ATTACK_COOLDOWN` is the stand-in for that action cycle, now labelled
+as such rather than as a guess at a shipped number; setting it to zero would
+let every creature strike every tick.
 
 The cone is read per level. `GlobalVariables.kwd` record 187 is the global (the
 shipped 45), and a level's own `Variables.kld` overrides it like every other

@@ -32,6 +32,13 @@ pub const WAVE_INTERVAL: u64 = 400;
 /// Ticks between hero attacks.
 pub const ATTACK_COOLDOWN: u32 = 18;
 /// Ticks between creature attacks; creatures strike faster than heroes.
+///
+/// This is a stand-in, not a shipped number. The original's melee gate
+/// (`0x484EF0`) allows a blow once the world clock passes
+/// `TimeLastUsedMelee` (`+0x426`) plus a delay built from `+0x5C6`, and that
+/// field comes from `Creatures.kwd` `+0x12E8`, which is zero in every shipped
+/// row. The real pacing is the untimed attack action and its animation, which
+/// the port does not model, so it keeps a fixed recovery instead.
 pub const CREATURE_ATTACK_COOLDOWN: u32 = 14;
 /// Ticks between a magic door's retaliatory fireballs: the guide's 8 seconds.
 pub const MAGIC_DOOR_RECHARGE: u32 = 8 * TICKS_PER_SECOND;
