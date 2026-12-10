@@ -10,14 +10,21 @@
 #   2. The per-group settings the game reads by name are written into the
 #      prefix's registry (only when Configuration\Video is still empty).
 #
+# The game is started inside a Wine virtual desktop. Its front end asks for
+# 800x600x16 exclusive fullscreen and grabs the display; under Wine that can
+# take over (and on one machine hard-lock) the X session. Inside a virtual
+# desktop the mode change is emulated within an ordinary X window instead.
+#
 # The game directory defaults to the parent of this repository; set DK2_DIR to
-# override it, and WINEPREFIX to use a different prefix.
+# override it, WINEPREFIX to use a different prefix, and DK2_DESKTOP to change
+# (or empty it to disable) the virtual desktop, e.g. DK2_DESKTOP='dk2,800x600'.
 set -eu
 
 usage() {
 	printf 'usage: %s [game arguments...]\n' "${0##*/}" >&2
 	printf '  DK2_DIR    install directory holding DKII.exe (default: repo parent)\n' >&2
 	printf '  WINEPREFIX Wine prefix (default: %s)\n' "$HOME/.wine-dk2clean" >&2
+	printf '  DK2_DESKTOP Wine virtual desktop (default: dk2,1024x768; empty to disable)\n' >&2
 	printf '  defaults to no arguments but -NOMOVIES\n' >&2
 	exit 2
 }
@@ -41,6 +48,7 @@ video_key='HKCU\software\Bullfrog Productions Ltd\Dungeon Keeper II\Configuratio
 
 WINEPREFIX=${WINEPREFIX:-$HOME/.wine-dk2clean}
 export WINEPREFIX
+DK2_DESKTOP=${DK2_DESKTOP-dk2,1024x768}
 
 # The patch site is `push 0` / `push 0` in RegOpenKeyExA's argument setup; only
 # the first of the pair is changed. Refuse anything that does not look like it.
@@ -73,6 +81,13 @@ fi
 
 if [ $# -eq 0 ]; then
 	set -- -NOMOVIES
+fi
+
+if [ -n "$DK2_DESKTOP" ]; then
+	# explorer.exe receives a plain argument list, so hand it a Windows path.
+	win_path=$(winepath -w "$patched")
+	printf 'running %s %s in virtual desktop %s\n' "$win_path" "$*" "$DK2_DESKTOP" >&2
+	exec wine explorer /desktop="$DK2_DESKTOP" "$win_path" "$@"
 fi
 
 printf 'running %s %s\n' "$patched" "$*" >&2

@@ -4952,7 +4952,17 @@ quirks, neither is a crack, and neither is needed on Windows:
 With the settings present the game creates its `Dungeon Keeper II` window, sets
 `800x600x16` fullscreen (`ddraw1_SetDisplayMode`, real window handle
 `0x70062`) and keeps rendering its front end indefinitely (90 s observed,
-window mapped, over 100% CPU). `scripts/run-retail-wine.sh` reproduces it.
+window mapped, over 100% CPU).
+
+That fullscreen mode is not safe to run directly on a workstation: it grabs
+the display, and on the development machine it once locked the X session hard
+enough to need a server restart. `scripts/run-retail-wine.sh` therefore starts
+the game inside a Wine virtual desktop (`wine explorer /desktop=dk2,1024x768
+...`, override with `DK2_DESKTOP`, empty to disable). The mode change is then
+emulated inside an ordinary X window: the front end comes up as a 640x480
+`Dungeon Keeper II` child window of the `dk2 - Wine Desktop` window and runs
+at over 100% CPU indefinitely. The script reproduces it end to end.
+
 Gameplay proper — a loaded map — has not been driven from the retail binary
 yet, so the BSS tables below still have to come from a level.
 
@@ -4960,8 +4970,12 @@ Emulating the start-up code by hand is still not an option for the BSS tables.
 The loader fills them at run time: `0x6cd5be` (the message/reaction table) and
 the variable slots at `0x6dd970`/`0x6dd97e` (ids 102 and 115) all lie past the
 end of the file, whose last byte is at `0x2C9800`. They can however be read
-from a live process now. `winedbg DKII.exe` grants breakpoints on absolute
-addresses and gdb-style `x` reads; breaking at the exit wrapper and issuing
-`x/8x 0x6cd5be` shows the reaction table already populated during front-end
-init (`0x90000064 0x00004722 ...`), while `0x6dd970` is still zero there, so
-those two variables are written only once a level is running.
+from a live process now, and no debugger is needed: the game is an ordinary
+Linux process, so `/proc/<pid>/mem` serves the same window. Reading
+`0x6cd5be` from a front-end process gives `64 00 00 90 22 47 00 00 ...` — the
+reaction table is already populated during front-end init — while `0x6dd970`
+still holds front-end data, so those two variables are written only once a
+level is running. (Reading the same addresses with `winedbg DKII.exe` and
+gdb-style `x/8x` works too, until a breakpoint is set past display init, at
+which point winedbg itself faults with `c0000005`; `/proc/<pid>/mem` avoids
+that entirely.)
