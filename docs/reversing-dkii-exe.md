@@ -1460,21 +1460,24 @@ writes `0x475cb3`'s `now + [0x6dd618] * [0x6dda1c]`, so the stamp arms one
 check and the cleared bit prevents another stamp until something sets it
 again. `0x6dd618` is setting slot 19, the level cadence word every shipped
 level loads as 4 at `0x5123d8`; `0x6dda1c` is fed by file record 203, whose
-only shipped content is 120. Their product is therefore 480 clock units. The clock is the one
-`FUN_004d10a0` schedules portal walks in, which the port treats as engine
-turns; if that reading holds here, a creature's dread is sampled at most once
-every 120 seconds, so a per-tick comparison would panic far too often even if
-the ring and owner position were known.
+only shipped content is 120. Their product is therefore 480 clock units. The
+clock is the one `FUN_004d10a0` schedules portal walks in, which the code
+above establishes as engine turns, so the period is 480 engine turns: 120
+seconds at four turns a second. The port converts at three ticks an engine
+turn and samples every 1440 ticks. A per-tick comparison would panic far too
+often even if the ring and owner position were known.
 
 **Port status.** FreeDKII now samples dread and carries the panic counter.
 The shipped magnitudes are the ones used: `CreatureKind::threat()`/`fear()`
 scaled by the row-3/row-2 level cells, the shipped `+0xF03` group-fear byte,
-and the 480-period check. Two pieces remain port policy and are labelled as
-such in the code: the combat ring is replaced by the nearest hostile things
-inside ten tiles (the same ten the original clamps its distance to), and the
-clock unit is read as one port tick, so the sample runs every 480 ticks
-rather than a proven 120 seconds. Panic 3 sends a creature home on the fear
-trap's own flight branch. Heroes do not yet accumulate dread themselves.
+and the 480-engine-turn check (1440 port ticks). One piece remains port
+policy and is labelled as such in the code: the combat ring is replaced by
+the nearest hostile things inside ten tiles (the same ten the original clamps
+its distance to). Panic 3 sends a creature home on the fear trap's own flight
+branch. Heroes carry the same counter: they are creature things in the
+original, keep their shipped `+0xF10` fear and `+0xF03` byte, sample the
+Keeper and neutral things around them, and fall back on their gate at panic 3
+the way a fear trap already makes them do.
 
 The bit `0x40000` in `definition+0x686` is bit 2 of the attribute word at
 record `+0xF02`, and no shipped creature sets it: the whole table only uses

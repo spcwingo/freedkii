@@ -2632,6 +2632,7 @@ impl World {
                 poison: 0,
                 frozen: 0,
                 fear: 0,
+                panic: 0,
                 slow: 0,
                 sleep: 0,
             });
@@ -4578,6 +4579,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });

@@ -40,15 +40,20 @@ pub const ATTACK_COOLDOWN: u32 = 18;
 /// row. The real pacing is the untimed attack action and its animation, which
 /// the port does not model, so it keeps a fixed recovery instead.
 pub const CREATURE_ATTACK_COOLDOWN: u32 = 14;
-/// Ticks between dread samples for a creature.
+/// Engine turns between dread samples for a creature.
 ///
 /// The original stamps `creature+0x3d6` with `now + [0x6dd618] * [0x6dda1c]`
 /// when the thing update sees bit `0x800` of `+0x3e9`, and `FUN_0045df40`
 /// only checks dread when the world clock equals that stamp. The shipped
-/// factors are 4 and 120, so the stamp is 480 clock units. The clock's own
-/// unit is not proven, so the port samples every 480 ticks (40 seconds); it
-/// keeps the shipped *period* and leaves the unit a documented port reading.
-pub const DREAD_PERIOD_TICKS: u64 = 480;
+/// factors are 4 (setting slot 19) and 120 (file record 203), so the stamp is
+/// 480 clock units. The clock is `0x50b3c0`, which is the same engine-turn
+/// clock the portal walk schedules on, so the period is 480 engine turns —
+/// 120 seconds at the session pacer's four turns a second.
+pub const DREAD_PERIOD_TURNS: u64 = 480;
+/// Ticks between dread samples for a creature: 480 engine turns at three port
+/// ticks each. The rounding of the engine's turn clock to the port's twelve
+/// ticks a second is already carried by [`TICKS_PER_ENGINE_TURN`].
+pub const DREAD_PERIOD_TICKS: u64 = DREAD_PERIOD_TURNS * TICKS_PER_ENGINE_TURN as u64;
 /// Tiles within which a hostile thing frightens a creature.
 ///
 /// The original broadcasts along the creature's combat ring (`+0x4f5` plus
@@ -3227,6 +3232,30 @@ impl HeroKind {
         }
     }
 
+    /// The shipped group-fear byte, `Creatures.kwd` record `+0xF03`.
+    ///
+    /// The same byte the Keeper creatures read. Every shipped hero row is
+    /// non-zero (1 to 4), so no hero skips the dread-versus-fear comparison
+    /// the way the Imp does.
+    pub fn group_fear(self) -> u8 {
+        match self {
+            HeroKind::Firefly => 3,
+            HeroKind::Knight => 2,
+            HeroKind::Dwarf => 3,
+            HeroKind::Giant => 2,
+            HeroKind::Wizard => 4,
+            HeroKind::ElvenArcher => 4,
+            HeroKind::Thief => 3,
+            HeroKind::Monk => 3,
+            HeroKind::Fairy => 3,
+            HeroKind::BlackKnight => 2,
+            HeroKind::Rogue => 3,
+            HeroKind::Guard => 2,
+            // The Chicken spell's form is not a `Creatures.kwd` record.
+            HeroKind::Chicken => 1,
+        }
+    }
+
     /// Threat at level 1, from the hero's `Creatures.kwd` row at `+0xF12`.
     pub fn threat(self) -> i32 {
         match self {
@@ -3414,6 +3443,15 @@ pub struct Hero {
     pub frozen: u32,
     /// Ticks left fleeing from a fear trap.
     pub fear: u32,
+    /// Consecutive dread checks this hero has failed, 0 to 3.
+    ///
+    /// Heroes are creature things in the original: a Dwarf on a retail map
+    /// occupies a slot in the same 448-entry creature table as a Keeper
+    /// creature, and `FUN_0045df40` reads `+0x51b` from whatever thing it is
+    /// handed. The port keeps heroes in their own list, so the same recovered
+    /// counter lives here. At 3 the hero falls back on its gate, the branch a
+    /// fear trap already uses for it.
+    pub panic: u8,
     /// Ticks left slowed by a Vampire's Slow spell. A slowed hero walks at a
     /// quarter pace, the shipped effect's floor.
     pub slow: u32,
@@ -3423,6 +3461,14 @@ pub struct Hero {
 }
 
 impl Hero {
+    /// The dread this hero must exceed before it panics.
+    ///
+    /// Same arithmetic as [`Creature::fear_threshold`]: definition `+0x696`
+    /// (`Creatures.kwd` `+0xF10`) times the row-2 cell for the hero's level.
+    pub fn fear_threshold(&self, curves: &LevelCurves) -> i32 {
+        self.kind.fear() * curves.fear_percent(self.level) as i32 / 100
+    }
+
     fn damage_now(&self) -> i32 {
         self.damage + if self.enraged > 0 { 2 } else { 0 }
     }
@@ -5859,6 +5905,7 @@ impl World {
                 poison: 0,
                 frozen: 0,
                 fear: 0,
+                panic: 0,
                 slow: 0,
                 sleep: 0,
             });
@@ -9160,6 +9207,7 @@ impl World {
                 poison: 0,
                 frozen: 0,
                 fear: 0,
+                panic: 0,
                 slow: 0,
                 sleep: 0,
             });
@@ -9893,7 +9941,8 @@ impl World {
         false
     }
 
-    /// Sample every creature's dread and update its panic counter.
+    /// Sample every creature's and hero's dread and update its panic
+    /// counter.
     ///
     /// The counters are the recovered ones: `FUN_0045df40` clamps `+0x51b`
     /// (0 above 5, 3 above 3), resets it to zero when the sampled dread does
@@ -9902,11 +9951,14 @@ impl World {
     /// another side's thing is beside it. A creature at 3 flees for home, the
     /// same branch a fear trap uses.
     ///
+    /// Heroes are the same creature things in the original and carry the same
+    /// `+0x51b`; they sample the Keeper and neutral creatures around them.
+    ///
     /// What is *not* recovered is the ring the original broadcasts along; the
     /// port stands in with the nearest hostile things inside [`DREAD_RADIUS`]
     /// and takes the scariest threat. That keeps the shipped threat, fear and
     /// level curves as the only magnitudes while leaving the sampling radius
-    /// and the period explicitly port policy.
+    /// explicitly port policy.
     fn run_dread(&mut self) {
         let keeper = self.keeper_id();
         let mut samples: Vec<(u32, i32, bool)> = Vec::with_capacity(self.creatures.len());
@@ -9953,6 +10005,28 @@ impl World {
             }
             samples.push((creature.id, scariest, adjacent_hostile));
         }
+        let mut hero_samples: Vec<(u32, i32, bool)> = Vec::with_capacity(self.heroes.len());
+        for hero in &self.heroes {
+            if hero.hp <= 0 {
+                continue;
+            }
+            let mut scariest = 0;
+            let mut adjacent_hostile = false;
+            for other in &self.creatures {
+                if other.hp <= 0 || creature_side(other, keeper) == GOOD_PLAYER {
+                    continue;
+                }
+                let distance = (other.at.0 - hero.at.0)
+                    .abs()
+                    .max((other.at.1 - hero.at.1).abs());
+                if distance > DREAD_RADIUS {
+                    continue;
+                }
+                scariest = scariest.max(other.threat());
+                adjacent_hostile |= distance <= 1;
+            }
+            hero_samples.push((hero.id, scariest, adjacent_hostile));
+        }
         for (id, scariest, adjacent_hostile) in samples {
             let Some(creature) = self.creatures.iter_mut().find(|creature| creature.id == id)
             else {
@@ -9971,6 +10045,25 @@ impl World {
             }
             if creature.kind.group_fear() == 0 && adjacent_hostile {
                 creature.panic = 3;
+            }
+        }
+        for (id, scariest, adjacent_hostile) in hero_samples {
+            let Some(hero) = self.heroes.iter_mut().find(|hero| hero.id == id) else {
+                continue;
+            };
+            if hero.panic > 5 {
+                hero.panic = 0;
+            }
+            if hero.panic > 3 {
+                hero.panic = 3;
+            }
+            if scariest > hero.fear_threshold(&self.curves) {
+                hero.panic += 1;
+            } else {
+                hero.panic = 0;
+            }
+            if hero.kind.group_fear() == 0 && adjacent_hostile {
+                hero.panic = 3;
             }
         }
     }
@@ -11878,8 +11971,10 @@ impl World {
                 hero.frozen -= 1;
                 continue;
             }
-            if hero.fear > 0 {
-                hero.fear -= 1;
+            if hero.fear > 0 || hero.panic >= 3 {
+                if hero.fear > 0 {
+                    hero.fear -= 1;
+                }
                 if hero.move_cooldown == 0 {
                     if let Some(step) =
                         path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, self.gate_at)
@@ -12795,7 +12890,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 55\n");
+        out.push_str("freedkii-save 56\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -13166,7 +13261,7 @@ impl World {
         }
         for hero in &self.heroes {
             out.push_str(&format!(
-                "hero {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "hero {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 hero.id,
                 hero.kind.token(),
                 hero.at.0,
@@ -13182,7 +13277,8 @@ impl World {
                 hero.boss as u8,
                 hero.frozen,
                 hero.fear,
-                hero.level
+                hero.level,
+                hero.panic
             ));
         }
         out.push_str("hero_trees");
@@ -13332,6 +13428,7 @@ impl World {
                 | "freedkii-save 53"
                 | "freedkii-save 54"
                 | "freedkii-save 55"
+                | "freedkii-save 56"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -14230,6 +14327,11 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(1);
+                    // Appended in v56; older saves start with steady nerves.
+                    let panic = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     heroes.push(Hero {
                         id,
                         kind,
@@ -14250,6 +14352,7 @@ impl World {
                         slow: 0,
                         sleep: 0,
                         fear,
+                        panic,
                     });
                 }
                 "hero_trees" => {
@@ -15508,6 +15611,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -16557,6 +16661,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -16613,6 +16718,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -16740,6 +16846,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -16827,6 +16934,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -16866,6 +16974,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -16961,6 +17070,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -17016,6 +17126,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -17044,6 +17155,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -17074,6 +17186,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -17132,6 +17245,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -17178,6 +17292,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -17214,6 +17329,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -17248,6 +17364,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -17371,6 +17488,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -17467,6 +17585,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         };
@@ -17519,6 +17638,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -17563,6 +17683,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -17620,6 +17741,7 @@ mod tests {
             poison: 0,
             frozen: 11,
             fear: 12,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -17638,7 +17760,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 55", "freedkii-save 17", 1);
+            .replacen("freedkii-save 56", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -17668,6 +17790,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -17703,6 +17826,7 @@ mod tests {
                 poison: 0,
                 frozen: 0,
                 fear: 0,
+                panic: 0,
                 slow: 0,
                 sleep: 0,
             });
@@ -17739,6 +17863,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         }
@@ -17876,6 +18001,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -18331,7 +18457,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 55\n"));
+        assert!(saved.starts_with("freedkii-save 56\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -18465,6 +18591,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -18548,6 +18675,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -20791,6 +20919,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -20850,6 +20979,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -20910,6 +21040,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -21317,6 +21448,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -21374,6 +21506,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -21434,6 +21567,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -21490,6 +21624,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         }
@@ -21512,6 +21647,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         }
@@ -22127,6 +22263,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -23134,6 +23271,14 @@ mod tests {
     }
 
     #[test]
+    fn dread_samples_once_every_120_seconds() {
+        // 480 engine turns at the shipped four turns a second.
+        assert_eq!(DREAD_PERIOD_TURNS, 480);
+        assert_eq!(DREAD_PERIOD_TICKS, 1440);
+        assert_eq!(DREAD_PERIOD_TICKS / TICKS_PER_SECOND as u64, 120);
+    }
+
+    #[test]
     fn dread_panics_a_coward_but_not_a_skeleton() {
         let mut world = open_world();
         world.creatures.clear();
@@ -23160,6 +23305,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -23201,6 +23347,7 @@ mod tests {
             poison: 0,
             frozen: 0,
             fear: 0,
+            panic: 0,
             slow: 0,
             sleep: 0,
         });
@@ -23217,15 +23364,77 @@ mod tests {
     }
 
     #[test]
+    fn dread_panics_a_hero_too() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        // A Horny threatens 560, above the Dwarf's shipped fear of 50.
+        let mut horny = Creature::new(1, CreatureKind::Horny, (20, 10));
+        horny.curves = world.curves;
+        world.creatures.push(horny);
+        world.heroes.push(Hero {
+            id: 40,
+            kind: HeroKind::Dwarf,
+            level: 1,
+            at: (21, 10),
+            hp: 1000,
+            max_hp: 1000,
+            boss: false,
+            damage: 5,
+            bounty: 10,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            panic: 0,
+            slow: 0,
+            sleep: 0,
+        });
+        assert_eq!(world.heroes[0].fear_threshold(&world.curves), 50);
+        for expected in 1..=3 {
+            world.run_dread();
+            assert_eq!(world.heroes[0].panic, expected);
+        }
+        // With the threat gone the counter clears on the next sample.
+        world.creatures.clear();
+        world.run_dread();
+        assert_eq!(world.heroes[0].panic, 0);
+    }
+
+    #[test]
     fn saves_keep_dread_panic() {
         let mut world = open_world();
         world.creatures.clear();
         world.creatures.push(Creature::new(1, CreatureKind::Imp, (5, 5)));
         world.creatures[0].panic = 2;
+        world.heroes.clear();
+        world.heroes.push(Hero {
+            id: 40,
+            kind: HeroKind::Dwarf,
+            level: 1,
+            at: (8, 5),
+            hp: 100,
+            max_hp: 100,
+            boss: false,
+            damage: 5,
+            bounty: 10,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            panic: 2,
+            slow: 0,
+            sleep: 0,
+        });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 55\n"));
+        assert!(text.starts_with("freedkii-save 56\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
+        assert_eq!(loaded.heroes[0].panic, 2);
     }
 }
 
