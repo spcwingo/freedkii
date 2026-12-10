@@ -22,7 +22,8 @@ campaign layouts — with its heart chamber, built rooms, seams and corridors.
 You are the Keeper. You begin with imps, a pair of warlocks, gold, mana and a
 dungeon heart. Carve rooms out of the rock, summon the creatures of the
 underworld, lay traps and hang doors, and hold the heart against every wave of
-heroes the surface sends at you. There are **twenty levels**, one for each
+heroes the surface sends at you. Hero wizards, elven archers and monks spend
+their attacks on their shipped spell rows: fireballs, arrows and healing. There are **twenty levels**, one for each
 Portal Gem. Claim the portal hidden in the rock, attract minions by building
 the rooms they want, then kill the realm's guardian so Horny can seize the
 Gem. Winning a level opens the next, and your surviving army follows you down.
