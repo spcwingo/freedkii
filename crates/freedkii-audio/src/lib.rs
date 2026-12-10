@@ -1,11 +1,11 @@
 //! FreeDKII's audio front end.
 //!
-//! The game's own waves are read from the install's `.sdt` banks (see
-//! [`sdt`]) and decoded with FFmpeg when it is present. The bank name and the
-//! stored wave name for every cue are listed in [`Cue::source`]. When the
-//! install or FFmpeg is missing, a cue falls back to the deterministic
-//! synthesised WAV it has always used, so the game never requires audio code
-//! or game data to run.
+//! The port's own cues and music are synthesised here, so the game sounds the
+//! same on a machine with no install and needs no sample library. The install's
+//! `.sdt` banks (see [`sdt`]) can still be read and decoded with FFmpeg, and
+//! `FREEDKII_RETAIL_AUDIO` switches the cues over to them when that is wanted;
+//! the bank name and stored wave name for every cue are listed in
+//! [`Cue::source`].
 //!
 //! The project ships no third-party audio code. Playback is delegated to
 //! whichever common command-line player is installed (`paplay`, `aplay`,
@@ -23,6 +23,10 @@ use std::sync::OnceLock;
 
 /// Sample rate of every generated cue.
 pub const SAMPLE_RATE: u32 = 22_050;
+
+/// Bumped whenever the synthesised cues change, so a cached wave from an
+/// earlier build is not played in place of the new one.
+const BANK_REVISION: u32 = 2;
 
 /// A game sound.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -78,7 +82,7 @@ impl Cue {
 
     /// Cue length in milliseconds.
     pub fn duration_ms(self) -> u32 {
-        self.notes().iter().map(|note| note.ms).sum()
+        self.length_ms()
     }
 
     /// The shipped bank and entry this cue plays, when the install is present.
@@ -106,90 +110,187 @@ impl Cue {
         })
     }
 
-    fn notes(self) -> Vec<Note> {
+    /// How long the synthesised cue lasts, in milliseconds.
+    ///
+    /// This is the length of the wave [`wav`] returns, so a caller that wants
+    /// to know when a cue is over does not have to decode it.
+    pub fn length_ms(self) -> u32 {
         match self {
-            Cue::Dig => vec![Note::square(150, 55), Note::square(120, 55)],
-            Cue::Mined => vec![Note::square(880, 35), Note::square(1_180, 35)],
-            Cue::Build => vec![
-                Note::square(220, 60),
-                Note::square(330, 60),
-                Note::square(440, 80),
-            ],
-            Cue::Summon => vec![
-                Note::triangle(300, 70),
-                Note::triangle(450, 70),
-                Note::triangle(600, 90),
-            ],
-            Cue::Cast => vec![
-                Note::triangle(700, 45),
-                Note::triangle(900, 45),
-                Note::triangle(1_200, 70),
-            ],
-            Cue::HeroFell => vec![
-                Note::square(300, 60),
-                Note::square(200, 60),
-                Note::square(120, 90),
-            ],
-            Cue::Trap => vec![Note::noise(140), Note::square(90, 70)],
-            Cue::Victory => vec![
-                Note::square(523, 130),
-                Note::square(659, 130),
-                Note::square(784, 130),
-                Note::square(1_047, 220),
-            ],
-            Cue::Defeat => vec![
-                Note::triangle(392, 180),
-                Note::triangle(330, 180),
-                Note::triangle(262, 180),
-                Note::triangle(196, 260),
-            ],
+            Cue::Dig => 220,
+            Cue::Mined => 230,
+            Cue::Build => 320,
+            Cue::Summon => 900,
+            Cue::Cast => 640,
+            Cue::HeroFell => 950,
+            Cue::Trap => 260,
+            Cue::Victory => 1_500,
+            Cue::Defeat => 1_800,
         }
     }
 }
 
+/// The shape of a tone's waveform.
 #[derive(Clone, Copy)]
-struct Note {
-    frequency: u32,
-    ms: u32,
-    wave: Wave,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Wave {
-    Square,
+enum Shape {
+    Sine,
     Triangle,
-    Noise,
+    Saw,
 }
 
-impl Note {
-    const fn square(frequency: u32, ms: u32) -> Note {
-        Note {
-            frequency,
-            ms,
-            wave: Wave::Square,
+impl Shape {
+    /// The waveform's value at one phase, in `-1..=1`.
+    fn at(self, phase: f64) -> f64 {
+        let p = phase.fract();
+        match self {
+            Shape::Sine => (p * std::f64::consts::TAU).sin(),
+            Shape::Triangle => 4.0 * (p - 0.5).abs() - 1.0,
+            Shape::Saw => 2.0 * p - 1.0,
+        }
+    }
+}
+
+/// A one-pole filter, used to give noise a body instead of a hiss.
+struct OnePole {
+    coefficient: f64,
+    state: f64,
+}
+
+impl OnePole {
+    fn low_pass(cutoff: f64) -> OnePole {
+        let coefficient = 1.0 - (-std::f64::consts::TAU * cutoff / SAMPLE_RATE as f64).exp();
+        OnePole {
+            coefficient: coefficient.clamp(0.0, 1.0),
+            state: 0.0,
         }
     }
 
-    const fn triangle(frequency: u32, ms: u32) -> Note {
-        Note {
-            frequency,
-            ms,
-            wave: Wave::Triangle,
+    fn low(&mut self, input: f64) -> f64 {
+        self.state += self.coefficient * (input - self.state);
+        self.state
+    }
+
+    fn high(&mut self, input: f64) -> f64 {
+        input - self.low(input)
+    }
+}
+
+/// A mono mixdown that cues are built up in, layer by layer.
+struct Mixer {
+    samples: Vec<f64>,
+    noise: u32,
+}
+
+impl Mixer {
+    fn new(ms: u32) -> Mixer {
+        let count = sample_count(ms);
+        Mixer {
+            samples: vec![0.0; count],
+            noise: 0x2545_F491,
         }
     }
 
-    const fn noise(ms: u32) -> Note {
-        Note {
-            frequency: 0,
-            ms,
-            wave: Wave::Noise,
+    /// A new deterministic white sample.
+    fn noise(&mut self) -> f64 {
+        self.noise ^= self.noise << 13;
+        self.noise ^= self.noise >> 17;
+        self.noise ^= self.noise << 5;
+        (self.noise as f64 / u32::MAX as f64) * 2.0 - 1.0
+    }
+
+    /// Add a tone that glides from one frequency to another and decays.
+    ///
+    /// The attack is five milliseconds long, so a layer never starts with the
+    /// click a hard-edged wave would.
+    fn tone(&mut self, start_ms: u32, length_ms: u32, from: f64, to: f64, amp: f64, decay: f64, shape: Shape) {
+        let start = sample_count(start_ms);
+        let count = sample_count(length_ms);
+        let attack = sample_count(5).max(1) as f64;
+        let mut phase = 0.0;
+        for index in 0..count {
+            let Some(slot) = self.samples.get_mut(start + index) else {
+                break;
+            };
+            let progress = index as f64 / count.max(1) as f64;
+            let frequency = from * (to / from).powf(progress);
+            phase += frequency / SAMPLE_RATE as f64;
+            let envelope = (index as f64 / attack).min(1.0) * (-decay * progress).exp();
+            *slot += shape.at(phase) * envelope * amp;
         }
     }
+
+    /// Add a band of noise whose brightness falls or rises over its length.
+    fn noise_band(&mut self, start_ms: u32, length_ms: u32, amp: f64, from: f64, to: f64, decay: f64) {
+        let start = sample_count(start_ms);
+        let count = sample_count(length_ms);
+        let attack = sample_count(3).max(1) as f64;
+        let mut filter = OnePole::low_pass(from);
+        for index in 0..count {
+            let white = self.noise();
+            let Some(slot) = self.samples.get_mut(start + index) else {
+                break;
+            };
+            let progress = index as f64 / count.max(1) as f64;
+            filter.coefficient =
+                (1.0 - (-std::f64::consts::TAU * (from + (to - from) * progress) / SAMPLE_RATE as f64).exp())
+                    .clamp(0.0, 1.0);
+            let sample = filter.low(white);
+            let envelope = (index as f64 / attack).min(1.0) * (-decay * progress).exp();
+            *slot += sample * envelope * amp;
+        }
+    }
+
+    /// A single very short transient: the tick of stone on stone.
+    fn tick(&mut self, at_ms: u32, amp: f64) {
+        let start = sample_count(at_ms);
+        let count = sample_count(4);
+        let mut filter = OnePole::low_pass(6_000.0);
+        for index in 0..count {
+            let white = self.noise();
+            let Some(slot) = self.samples.get_mut(start + index) else {
+                break;
+            };
+            let progress = index as f64 / count.max(1) as f64;
+            *slot += filter.high(white) * (1.0 - progress) * amp;
+        }
+    }
+
+    /// Scale the mix into the 16-bit range without letting it clip.
+    ///
+    /// The first and last few milliseconds are faded, because a layer that is
+    /// still sounding when the cue ends would be cut off mid-waveform and
+    /// that discontinuity is heard as a click.
+    fn finish(self) -> Vec<i16> {
+        let peak = self
+            .samples
+            .iter()
+            .fold(0.0f64, |peak, sample| peak.max(sample.abs()));
+        let gain = if peak > 0.0 { 0.88 / peak } else { 1.0 };
+        let length = self.samples.len();
+        let fade_in = sample_count(3).max(1);
+        let fade_out = sample_count(40).max(1);
+        self.samples
+            .iter()
+            .enumerate()
+            .map(|(index, sample)| {
+                let rise = (index as f64 / fade_in as f64).min(1.0);
+                let fall = ((length - index) as f64 / fade_out as f64).min(1.0);
+                ((sample * gain * rise * fall).tanh() * i16::MAX as f64) as i16
+            })
+            .collect()
+    }
+}
+
+fn sample_count(ms: u32) -> usize {
+    (ms as u64 * SAMPLE_RATE as u64 / 1_000) as usize
 }
 
 /// Synthesise a cue as a complete WAV file.
 pub fn wav(cue: Cue) -> Vec<u8> {
-    let samples = synthesise(cue);
+    wav_bytes(&synthesise(cue))
+}
+
+/// Wrap mono 16-bit samples in a WAV header.
+fn wav_bytes(samples: &[i16]) -> Vec<u8> {
     let mut out = Vec::with_capacity(44 + samples.len() * 2);
     let data_bytes = (samples.len() * 2) as u32;
     out.extend_from_slice(b"RIFF");
@@ -211,43 +312,275 @@ pub fn wav(cue: Cue) -> Vec<u8> {
     out
 }
 
+/// Build a cue out of a few layers: a transient, a body and a tail.
+///
+/// Each cue is a short piece of sound design rather than a run of beeps, so
+/// the game has an original bank that sounds like effects and needs no
+/// installed sample library.
 fn synthesise(cue: Cue) -> Vec<i16> {
-    let mut samples = Vec::new();
-    let mut phase = 0.0f64;
-    let mut noise_state = 0x2545_F491u32;
-    for note in cue.notes() {
-        let count = (note.ms as u64 * SAMPLE_RATE as u64 / 1000) as usize;
-        for index in 0..count {
-            let t = index as f64 / SAMPLE_RATE as f64;
-            let progress = index as f64 / count.max(1) as f64;
-            let envelope = (progress * 8.0).min(1.0) * (1.0 - progress).max(0.0);
-            let value = match note.wave {
-                Wave::Square => {
-                    phase += note.frequency as f64 / SAMPLE_RATE as f64;
-                    if phase.fract() < 0.5 {
-                        1.0
-                    } else {
-                        -1.0
-                    }
-                }
-                Wave::Triangle => {
-                    phase += note.frequency as f64 / SAMPLE_RATE as f64;
-                    let p = phase.fract();
-                    (4.0 * (p - 0.5).abs() - 1.0) * -1.0
-                }
-                Wave::Noise => {
-                    noise_state ^= noise_state << 13;
-                    noise_state ^= noise_state >> 17;
-                    noise_state ^= noise_state << 5;
-                    (noise_state as f64 / u32::MAX as f64) * 2.0 - 1.0
-                }
-            };
-            let vibrato = 1.0 + 0.004 * (t * 2.0 * std::f64::consts::PI * 6.0).sin();
-            let sample = value * envelope * vibrato * 0.28;
-            samples.push((sample * i16::MAX as f64) as i16);
+    let mut mix = Mixer::new(cue.length_ms());
+    match cue {
+        // A shovel biting into earth: a damp noise burst over a falling thud.
+        Cue::Dig => {
+            mix.tick(0, 0.5);
+            mix.noise_band(0, 150, 0.9, 1_800.0, 600.0, 5.0);
+            mix.tone(0, 190, 95.0, 55.0, 0.55, 4.0, Shape::Sine);
+        }
+        // A pick ringing off a seam: two metallic partials over a small thud.
+        Cue::Mined => {
+            mix.tick(0, 0.45);
+            mix.tone(0, 190, 1_320.0, 1_290.0, 0.3, 7.0, Shape::Sine);
+            mix.tone(4, 150, 1_980.0, 1_940.0, 0.18, 9.0, Shape::Sine);
+            mix.tone(0, 120, 120.0, 80.0, 0.3, 5.0, Shape::Sine);
+        }
+        // Three hammer blows setting a tile, each with its own knock.
+        Cue::Build => {
+            for (index, at) in [0u32, 120, 230].into_iter().enumerate() {
+                let amp = 0.9 - index as f64 * 0.15;
+                mix.tick(at, 0.5 * amp);
+                mix.noise_band(at, 60, amp, 2_600.0, 900.0, 6.0);
+                mix.tone(at, 90, 185.0, 120.0, 0.4 * amp, 6.0, Shape::Sine);
+            }
+        }
+        // A creature answering: a chord rising out of a swell, ending on a ping.
+        Cue::Summon => {
+            mix.tone(0, 780, 220.0, 440.0, 0.3, 1.6, Shape::Sine);
+            mix.tone(0, 780, 330.0, 660.0, 0.2, 1.8, Shape::Sine);
+            mix.tone(40, 760, 440.0, 880.0, 0.1, 2.2, Shape::Triangle);
+            mix.noise_band(0, 820, 0.12, 900.0, 5_000.0, 1.2);
+            mix.tone(660, 220, 1_760.0, 1_720.0, 0.22, 8.0, Shape::Sine);
+        }
+        // A spell leaving the hand: a whoosh swept up, then a bright tick.
+        Cue::Cast => {
+            mix.noise_band(0, 520, 0.55, 400.0, 4_200.0, 2.4);
+            mix.tone(0, 500, 300.0, 900.0, 0.22, 3.0, Shape::Sine);
+            mix.tone(20, 480, 452.0, 1_350.0, 0.1, 3.4, Shape::Triangle);
+            mix.tick(430, 0.4);
+        }
+        // A hero going down: a falling tone with a closing filter, then impact.
+        Cue::HeroFell => {
+            mix.tone(0, 800, 330.0, 72.0, 0.32, 1.8, Shape::Saw);
+            mix.tone(0, 800, 165.0, 48.0, 0.16, 1.6, Shape::Sine);
+            mix.noise_band(0, 800, 0.14, 1_200.0, 220.0, 2.6);
+            mix.tone(740, 200, 74.0, 44.0, 0.5, 7.0, Shape::Sine);
+        }
+        // A trap springing: a hard click and a short metallic ring.
+        Cue::Trap => {
+            mix.tick(0, 0.8);
+            mix.tone(0, 170, 2_350.0, 2_300.0, 0.28, 8.0, Shape::Sine);
+            mix.tone(6, 130, 3_400.0, 3_320.0, 0.16, 10.0, Shape::Sine);
+            mix.tone(0, 120, 96.0, 62.0, 0.35, 6.0, Shape::Sine);
+        }
+        // A realm won: a four-note fanfare over a held fifth, ringing out.
+        Cue::Victory => {
+            mix.tone(0, 800, 130.0, 130.0, 0.16, 1.0, Shape::Sine);
+            mix.tone(0, 760, 196.0, 196.0, 0.12, 1.2, Shape::Sine);
+            for (index, frequency) in [523.0, 659.0, 784.0, 1_046.0].into_iter().enumerate() {
+                let at = index as u32 * 140;
+                mix.tone(at, 300, frequency, frequency, 0.26, 3.2, Shape::Triangle);
+                mix.tone(at, 240, frequency * 2.0, frequency * 2.0, 0.08, 5.0, Shape::Sine);
+            }
+            mix.tone(560, 880, 1_568.0, 1_560.0, 0.2, 2.0, Shape::Triangle);
+            mix.noise_band(560, 900, 0.06, 2_000.0, 7_000.0, 1.4);
+        }
+        // The heart falling: a low, slow descent that will not resolve.
+        Cue::Defeat => {
+            mix.tone(0, 1_700, 98.0, 66.0, 0.36, 0.9, Shape::Sine);
+            mix.tone(0, 1_700, 147.0, 104.0, 0.22, 1.0, Shape::Triangle);
+            mix.tone(60, 1_640, 196.0, 139.0, 0.12, 1.3, Shape::Sine);
+            mix.noise_band(0, 1_700, 0.12, 320.0, 140.0, 1.0);
+            mix.tone(1_320, 460, 62.0, 40.0, 0.4, 3.0, Shape::Sine);
         }
     }
-    samples
+    mix.finish()
+}
+
+/// The two background tracks the port plays: one for the front end, one for a
+/// dungeon.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Track {
+    /// The slow, open chord cycle heard on the menus.
+    Menu,
+    /// The lower, slower cycle heard while a level is running.
+    Dungeon,
+}
+
+impl Track {
+    /// File stem and command-line name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Track::Menu => "menu",
+            Track::Dungeon => "dungeon",
+        }
+    }
+
+    /// The loop's length, in milliseconds.
+    pub fn length_ms(self) -> u32 {
+        match self {
+            Track::Menu => 19_200,
+            Track::Dungeon => 12_000,
+        }
+    }
+
+    /// The loop as a complete WAV file, ready to hand to a player.
+    pub fn wav(self) -> Vec<u8> {
+        wav_bytes(&synthesise_music(self))
+    }
+}
+
+/// The chord each bar is built on, in A minor, as a root frequency.
+const PROGRESSION: [f64; 4] = [110.0, 87.31, 130.81, 98.0];
+
+/// Build a track as a repeating chord cycle: a pad, a bass note and, on the
+/// menu, a bell. Every layer is damped before the bar is over, so the loop
+/// point falls in near silence and repeats without a seam.
+fn synthesise_music(track: Track) -> Vec<i16> {
+    let mut mix = Mixer::new(track.length_ms());
+    let (bars, bar_ms) = match track {
+        Track::Menu => (8u32, 2_400u32),
+        Track::Dungeon => (6, 2_000),
+    };
+    for bar in 0..bars {
+        let root = PROGRESSION[bar as usize % PROGRESSION.len()];
+        let at = bar * bar_ms;
+        let swell = bar_ms - 200;
+        // The pad: root, fifth and octave, each slightly detuned so the
+        // chord breathes instead of beating like one organ stop.
+        for (index, (ratio, amp)) in [(1.0, 0.16), (1.5, 0.11), (2.0, 0.07)].into_iter().enumerate() {
+            let detune = 1.0 + (index as f64 - 1.0) * 0.0015;
+            mix.tone(at, swell, root * ratio * detune, root * ratio * detune, amp, 1.4, Shape::Sine);
+            mix.tone(at, swell, root * ratio * detune * 2.0, root * ratio * detune * 2.0, amp * 0.25, 2.2, Shape::Triangle);
+        }
+        // The bass follows the chord an octave down, on every other bar, so
+        // the cycle has a pulse without a drum kit.
+        if bar % 2 == 0 {
+            mix.tone(at, bar_ms - 150, root / 2.0, root / 2.0 * 1.01, 0.3, 1.1, Shape::Sine);
+        }
+        match track {
+            Track::Menu => {
+                // A bell on the offbeat of the second half of the bar.
+                let bell = root * 4.0;
+                mix.tone(at + bar_ms / 2, 900, bell, bell, 0.12, 5.0, Shape::Sine);
+                mix.tone(at + bar_ms / 2, 700, bell * 1.5, bell * 1.5, 0.05, 7.0, Shape::Sine);
+            }
+            Track::Dungeon => {
+                // A distant tap, and a slow noise swell so the dungeon is not
+                // a bare chord.
+                mix.tick(at + bar_ms / 2, 0.12);
+                mix.noise_band(at, bar_ms - 300, 0.05, 240.0, 900.0, 1.0);
+            }
+        }
+    }
+    finish_loop(mix)
+}
+
+/// Normalise a loop without fading its ends, which would be heard on every
+/// repeat.
+fn finish_loop(mix: Mixer) -> Vec<i16> {
+    let peak = mix
+        .samples
+        .iter()
+        .fold(0.0f64, |peak, sample| peak.max(sample.abs()));
+    let gain = if peak > 0.0 { 0.5 / peak } else { 1.0 };
+    mix.samples
+        .iter()
+        .map(|sample| ((sample * gain).tanh() * i16::MAX as f64) as i16)
+        .collect()
+}
+
+/// A track playing on a loop.
+///
+/// The loop is a separate thread because each pass is a fresh player process:
+/// the thread waits for one to finish and starts the next. Dropping the handle
+/// stops it.
+#[derive(Debug)]
+pub struct Music {
+    track: Track,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Music {
+    /// Which track this is.
+    pub fn track(&self) -> Track {
+        self.track
+    }
+
+    /// Stop the loop and wait for the player to be gone.
+    pub fn stop(&mut self) {
+        self.stop
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for Music {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Start a track looping. Returns `None` when no player is installed, because
+/// then there is nothing to loop.
+pub fn play_music(track: Track) -> Option<Music> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let dir = std::env::temp_dir().join("freedkii-music");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{}-{BANK_REVISION}.wav", track.name()));
+    if !path.exists() {
+        std::fs::write(&path, track.wav()).ok()?;
+    }
+    // Spawn once here so a machine with no player does not get a thread that
+    // does nothing.
+    let mut first = spawn_player(&path)?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread = {
+        let stop = Arc::clone(&stop);
+        let path = path.clone();
+        let full_pass = std::time::Duration::from_millis(track.length_ms() as u64);
+        std::thread::spawn(move || {
+            loop {
+                let started = std::time::Instant::now();
+                // Wait for this pass to end, checking for a stop as we go so
+                // the music stops promptly rather than at the loop point.
+                loop {
+                    match first.try_wait() {
+                        Ok(Some(_)) => break,
+                        Ok(None) => {}
+                        Err(_) => return,
+                    }
+                    if stop.load(Ordering::Relaxed) {
+                        let _ = first.kill();
+                        let _ = first.wait();
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                }
+                // A player that gives up long before the file ends (no sound
+                // server, for instance) would otherwise be restarted as fast
+                // as it exits, so stop instead of spinning.
+                if started.elapsed() < full_pass / 2 {
+                    return;
+                }
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                match spawn_player(&path) {
+                    Some(child) => first = child,
+                    None => return,
+                }
+            }
+        })
+    };
+    Some(Music {
+        track,
+        stop,
+        thread: Some(thread),
+    })
 }
 
 /// Write every cue as a WAV into `directory` (created if needed).
@@ -380,14 +713,15 @@ fn library() -> Option<&'static Library> {
         .as_ref()
 }
 
-/// Play a cue. The install's own wave is used when the data and FFmpeg are
-/// available; otherwise the synthesised cue stands in. Returns false when no
-/// player is installed; the game never fails because audio is unavailable.
+/// Play a cue. The port's own cue is the default, so the game sounds the same
+/// with or without an install; set `FREEDKII_RETAIL_AUDIO` to hear the shipped
+/// bank instead. Returns false when no player is installed; the game never
+/// fails because audio is unavailable.
 pub fn play(cue: Cue) -> bool {
-    if play_shipped(cue) {
+    if std::env::var_os("FREEDKII_RETAIL_AUDIO").is_some() && play_shipped(cue) {
         return true;
     }
-    play_synth(cue)
+    play_synth(cue) || play_shipped(cue)
 }
 
 /// Play one recording from a level's speech bank, addressed exactly as the
@@ -450,7 +784,9 @@ fn play_synth(cue: Cue) -> bool {
     if std::fs::create_dir_all(&dir).is_err() {
         return false;
     }
-    let path = dir.join(format!("{}.wav", cue.name()));
+    // The revision keeps a wave written by an older build from being played
+    // after the synthesis changes.
+    let path = dir.join(format!("{}-{BANK_REVISION}.wav", cue.name()));
     if !path.exists() && std::fs::write(&path, wav(cue)).is_err() {
         return false;
     }
@@ -494,9 +830,21 @@ impl Drop for Playback {
     }
 }
 
+/// The players we know how to drive, with the flags that make each one quiet
+/// and non-interactive, in order of preference.
+const PLAYERS: [(&str, &[&str]); 6] = [
+    ("paplay", &[]),
+    ("pw-play", &[]),
+    ("aplay", &["-q"]),
+    ("ffplay", &["-nodisp", "-autoexit", "-loglevel", "quiet"]),
+    ("afplay", &[]),
+    ("play", &["-q"]),
+];
+
 fn spawn_player(path: &Path) -> Option<Child> {
-    for player in ["paplay", "aplay", "afplay", "play"] {
+    for (player, flags) in PLAYERS {
         let spawned = Command::new(player)
+            .args(flags)
             .arg(path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -536,12 +884,29 @@ mod tests {
                 .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
                 .collect();
             assert!(samples.iter().any(|sample| sample.abs() > 1_000));
-            let expected: u64 = cue
-                .notes()
-                .iter()
-                .map(|note| note.ms as u64 * SAMPLE_RATE as u64 / 1000)
-                .sum();
+            let expected = cue.length_ms() as u64 * SAMPLE_RATE as u64 / 1_000;
             assert_eq!(samples.len() as u64, expected);
+            assert_eq!(cue.duration_ms(), cue.length_ms());
+        }
+    }
+
+    #[test]
+    fn music_loops_are_the_length_they_claim() {
+        for track in [Track::Menu, Track::Dungeon] {
+            let bytes = track.wav();
+            let data = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]);
+            assert_eq!(data as usize, bytes.len() - 44);
+            let samples: Vec<i16> = bytes[44..]
+                .chunks_exact(2)
+                .map(|pair| i16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            assert_eq!(samples.len() as u64, track.length_ms() as u64 * SAMPLE_RATE as u64 / 1_000);
+            assert!(samples.iter().any(|sample| sample.abs() > 2_000), "{} is silent", track.name());
+            // The loop point is only inaudible if the ends have decayed, so
+            // neither end may be sounding.
+            for edge in [samples[0], samples[samples.len() - 1]] {
+                assert!(edge.abs() < 400, "{} clicks at the loop point", track.name());
+            }
         }
     }
 

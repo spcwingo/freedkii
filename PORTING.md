@@ -3242,11 +3242,13 @@ only casters start at level 1.
   for printable ASCII; a shipped font is only laid underneath for characters
   outside that. The GUI loads the pack by key and prefers it over the retail
   picture, mesh or texture, falling back to the retail art and then to the
-  procedural shapes for anything the pack lacks. Sound is already original when
-  the install is absent — `freedkii-audio` synthesises a wave for each of its
-  nine cues — and only prefers the shipped `.sdt` bank while one is present; the
-  music and the `.tgq` cutscenes have no stand-in and still come from the
-  install, as they need new recordings rather than generated pictures.
+  procedural shapes for anything the pack lacks. Sound and music are original
+  too: `freedkii-audio` synthesises each of its nine cues and both loops, the
+  front end's and the dungeon's, and plays those by default, so a build with no
+  install still has sound; the shipped `.sdt` banks are read only when
+  `FREEDKII_RETAIL_AUDIO` asks for them. What still comes from the install is
+  the `.tgq` cutscenes and the speech recorded for each level, which need new
+  recordings rather than generated sound.
 - **M1 (partly done)** — the native isometric GUI (camera pan/zoom, circular
   minimap, four DK2-style tabs, original PNG panel icons, the engine's own
   `MapRock.png`/`Map-BG.PNG` as terrain texture, and `Sprite.WAD`'s own Hand of

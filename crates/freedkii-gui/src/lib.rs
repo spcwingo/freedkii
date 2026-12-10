@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use font8x8::{UnicodeFonts, BASIC_FONTS};
-use freedkii_audio::Cue;
+use freedkii_audio::{Cue, Music, Track};
 use freedkii_core::{
     script::Subject, Crate, Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, GoldPile,
     Hero, HeroKind, Outcome, PlacedSpecial, PlacedSpellbook, PossessedTarget, Prisoner, ResearchTarget, RoomKind,
@@ -7705,6 +7705,11 @@ struct App {
     /// Whether Ctrl is held, for the original's Ctrl+G release.
     control: bool,
     shown_level: u32,
+    /// The track playing, if any.
+    music: Option<Music>,
+    /// The track that could not be started, so a machine with no player is
+    /// not asked for one sixty times a second.
+    music_failed: Option<Track>,
     fatal: Option<String>,
 }
 
@@ -7721,8 +7726,35 @@ impl App {
             pan_last: None,
             control: false,
             shown_level: options.level,
+            music: None,
+            music_failed: None,
             fatal: None,
         }
+    }
+
+    /// Keep one track playing: the front end's while a menu is up, a level's
+    /// while the dungeon runs, and nothing when SOUND is off.
+    fn sync_music(&mut self) {
+        let wanted = if !self.game.sound {
+            None
+        } else if self.game.menu.is_some() {
+            Some(Track::Menu)
+        } else {
+            Some(Track::Dungeon)
+        };
+        if self.music.as_ref().map(Music::track) == wanted {
+            return;
+        }
+        self.music = None;
+        let Some(track) = wanted else {
+            self.music_failed = None;
+            return;
+        };
+        if self.music_failed == Some(track) {
+            return;
+        }
+        self.music = freedkii_audio::play_music(track);
+        self.music_failed = if self.music.is_none() { Some(track) } else { None };
     }
 
     fn logical_cursor(&self) -> Option<(i32, i32)> {
@@ -7975,6 +8007,7 @@ impl ApplicationHandler for App {
         let dt = now.duration_since(self.last_frame).as_secs_f64();
         self.last_frame = now;
         self.game.update(dt);
+        self.sync_music();
         if self.game.quit_requested() {
             event_loop.exit();
             return;
