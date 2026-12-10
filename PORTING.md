@@ -2321,7 +2321,10 @@ Salamander Fireball 225, Salamander Spit 150, Disruption 990, Reaper Fireball
 300, Drain 25 and Heal Creature 1000. The two Hail Storm rows are the exception:
 their `+0xC8` is 10 and 12 while the cloud they spawn fires 25-damage instant
 hits, so the port keeps 25 and records the ambiguity. A creature heal adds its
-1000, clamped at the target's maximum, rather than filling the bar. The Dark Angel no longer gets a Firebomb: its shipped
+1000, clamped at the target's maximum, rather than filling the bar, and a
+creature Freeze holds its target for `power × cadence` turns: the Mistress's 10
+is 40 turns, ten game seconds, instead of a flat port value. The freeze *trap*'s
+duration has no shipped source yet and keeps its own ten seconds. The Dark Angel no longer gets a Firebomb: its shipped
 slots are Disruption, Hail Storm and Skeleton Army, and only the Hail Storm is
 modelled. Three generically named rows are modelled because the creature slot
 tables themselves name them: the Vampire's Drain (record 10, slot level 8,

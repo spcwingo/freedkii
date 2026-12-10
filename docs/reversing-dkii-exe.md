@@ -3570,7 +3570,10 @@ Two consequences the port follows:
   only the two Hail Storm rows are ambiguous, because their `+0xC8` is 10 and 12
   while the cloud they spawn fires instant-hit shots whose row carries 25, so
   the port keeps 25 and says so;
-- `Heal Creature` mends by 1000, clamped at the target's maximum, not to full.
+- `Heal Creature` mends by 1000, clamped at the target's maximum, not to full;
+- `Freeze` multiplies its power by the cadence (`ds:0x6dd618`, 4) into the
+  creature's freeze timer, so the Mistress's 10 is 40 turns — ten game seconds
+  at four turns a second — and the Fairy row's 15 would be fifteen.
 
 Trap shots are not casts: they carry `+0xB4` = 0, so a trap's effect duration
 must come from somewhere else — unfound at the time of writing.

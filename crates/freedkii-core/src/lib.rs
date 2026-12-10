@@ -157,8 +157,9 @@ pub const SENTRY_RANGE: i32 = 3;
 /// Tiles a freeze or fear trap reaches, in Manhattan distance. The manual
 /// gives only "within range"; one tile makes the 3x3 blast its blast.
 pub const AREA_TRAP_RADIUS: i32 = 1;
-/// Ticks an intruder stays frozen. FreeDKII's own scale, like the trap
-/// damages; the shipped records carry no duration.
+/// Ticks a freeze *trap* holds an intruder. FreeDKII's own scale, like the
+/// trap damages; the trap records carry no duration. A creature's Freeze spell
+/// does have one and uses [`CreatureSpell::freeze_ticks`].
 pub const FREEZE_DURATION: u32 = 10 * TICKS_PER_SECOND;
 /// A creature at or below this percent of its health shatters when the icy
 /// blast catches it, as the manual describes.
@@ -2200,9 +2201,25 @@ impl CreatureSpell {
         self == CreatureSpell::HealCreature
     }
 
-    /// Whether the spell freezes its target for [`FREEZE_DURATION`].
+    /// Whether the spell freezes its target.
     pub fn freezes(self) -> bool {
         self == CreatureSpell::Freeze
+    }
+
+    /// Ticks a freeze holds its target.
+    ///
+    /// The freeze handler `0x4a5150` multiplies the shot's `Data1` by the
+    /// level cadence (`ds:0x6dd618`, shipped 4) and stores the product in the
+    /// creature's freeze timer, so a creature cast freezes for the spell's own
+    /// power in turns: Mistress Freeze's 10 is 40 turns, ten game seconds at
+    /// the cadence (the Fairy row the port does not cast carries 15). On the
+    /// port's clock that is [`CreatureSpell::power`] seconds.
+    pub fn freeze_ticks(self) -> u32 {
+        if self.freezes() {
+            self.power() * TICKS_PER_SECOND
+        } else {
+            0
+        }
     }
 
     /// Whether the spell is Bile Demon sleep gas. `Effects.kwd` row 66, the
@@ -9437,7 +9454,7 @@ impl World {
                             .find(|hero| hero.id == id && hero.hp > 0)
                         {
                             if cast.spell.freezes() {
-                                hero.frozen = FREEZE_DURATION;
+                                hero.frozen = cast.spell.freeze_ticks();
                             } else if cast.spell.sleeps() {
                                 hero.sleep = SLEEP_DURATION;
                             } else if cast.spell.slows() {
@@ -10280,7 +10297,7 @@ impl World {
                 creatures[target].hp -= moved;
                 creatures[caster].hp = (creatures[caster].hp + moved).min(max);
             } else if spell.freezes() {
-                creatures[target].frozen = FREEZE_DURATION;
+                creatures[target].frozen = spell.freeze_ticks();
                 continue;
             } else if spell.sleeps() {
                 // The gas puts a creature to sleep: the existing stun clock
@@ -19964,6 +19981,10 @@ mod tests {
         assert_eq!(CreatureSpell::ReaperFireball.damage(), 300);
         assert_eq!(CreatureSpell::HealCreature.heal_amount(), 1000);
         assert_eq!(CreatureSpell::Fireball.heal_amount(), 0);
+        // The freeze handler multiplies the power by the cadence: 10 * 4 turns
+        // is ten game seconds.
+        assert_eq!(CreatureSpell::Freeze.freeze_ticks(), 10 * TICKS_PER_SECOND);
+        assert_eq!(CreatureSpell::Fireball.freeze_ticks(), 0);
         // Slot 35 reads Drain's Data1 as a percentage of the caster's
         // health, not as damage.
         assert!(CreatureSpell::Drain.drains());
