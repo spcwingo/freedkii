@@ -5162,6 +5162,28 @@ marker and the mission briefing's tick, after which `Warcrey - Smilesville`
 loads and runs. So gameplay proper is now driven from the retail binary as
 well as the front end.
 
+Two details matter when driving it with `xdotool`. First, the front end
+tracks a pointer move immediately, but a 1 ms synthetic click is ignored even
+when the item is highlighted: hold the button for about half a second
+(`xdotool mousedown 1; sleep 0.6; xdotool mouseup 1`). Second, the game's
+confirmation and briefing screens put the **cancel X on the left** and the
+**accept tick on the right**, which is easy to read backwards.
+
+Running fullscreen straight on a workstation has twice hard-locked the X
+session, so do not do it. `scripts/run-retail-wine.sh` already wraps the game
+in a Wine virtual desktop for that reason, and now has a strictly private
+mode:
+
+    DK2_HEADLESS=1 scripts/run-retail-wine.sh -NOMOVIES
+
+That starts `weston --backend=headless-backend.so --xwayland` on a private
+display, exports it, runs the game inside a 640x480 Wine virtual desktop there
+(the virtual desktop is required because Xwayland's root is 24 bpp and the
+game asks for 16 bpp), and kills weston when the game exits. Nothing appears
+on the caller's desktop and no pointer or mode change can escape. Capture with
+`import -display <the display the script prints>` or `ffmpeg -f x11grab`. This
+is the safe way to drive the retail binary from an agent session.
+
 Emulating the start-up code by hand is still not an option for the BSS tables.
 The loader fills them at run time: `0x6cd5be` (the message/reaction table) and
 the variable slots at `0x6dd970`/`0x6dd97e` (ids 102 and 115) all lie past the
