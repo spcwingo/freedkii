@@ -867,9 +867,11 @@ player's own ground up to its terrain maximum, Destroy Walls brings down every
 Reinforced Wall outside the player's ground. Kill Creatures takes the creature
 standing on the clicked object's tile; it kills a rival's creature and spares
 the player's own. Locate Hidden Land marks its map overlay, which
-this port does not have. Increase Gold adds the port's own 1,000 gold (the shipped
-gold-per-tile global is runtime BSS), Stun Imps holds the enemy imp's stun
-timer for ten seconds in place of job `0xce`, and Receive Imps reuses the
+this port does not have. Increase Gold adds the level's variable-27 budget
+(10000 shipped, 50000 in Level17) in one go, since the port has no treasury
+capacity to fill first; the original spends the same budget topping treasury
+rooms up to `tiles × 3000` and the heart to `3000 × 16`. Stun Imps holds the
+enemy imp's stun timer for ten seconds in place of job `0xce`, and Receive Imps reuses the
 temple's three level-5 arrivals. All nine placed `Spell Book` objects
 (`Objects.kwd` record 3) are staged where the author painted them, on
 `Hopping` (eight) and `Secret3` (one). Each book's object record carries the
@@ -1197,11 +1199,12 @@ a training job at an owned Training Room or Combat Pit; a rival's creature
 ever uses the human Keeper's rooms, and imps take no training job, as the
 human Keeper's imps do not. The needs, bite, rest and experience numbers are
 the human Keeper's own code, applied per owner rather than a recovered rival
-AI table. The engine's own repair step is now placed (`0x476600`): it heals
-`min(missing health, variable 115)` once per cadence for every creature, and
-variable 115 is set by no shipped global record and no shipped level, so that
-tick's shipped amount is zero. The port's three points per rest step remain
-port policy.
+AI table. The engine's own repair step is now placed (`0x476600`): a five-call
+cycle heals `min(missing health, variable 115)`, which the shipped global
+table sets to 33 and no level overrides. Only the step's call rate is
+unmeasured (the port reads it as once per second, so a repair lands every
+five seconds), and the 33 points are the shipped amount; the port's ceiling
+of the creature's maximum health is its own.
 The HUD names each living rival's library step and the map repeats that label
 over the rival's heart.
 
@@ -2257,8 +2260,7 @@ their range, pacing and bounty follow the fairy and thief they used to be
 folded into.
 
 The effects are the recovered bodies of `FUN_0049aee0`. Mana Boost adds the
-port's own 1,000 mana (the original's `DAT_006dd640` is runtime BSS) clamped to
-the bar; Receive Imps brings three level-5 imps (the count is the port's
+shipped 50000 (variable 28, `DAT_006dd640`) clamped to the bar; Receive Imps brings three level-5 imps (the count is the port's
 policy, the four recovered level-ups are not); Reveal Map is logged but
 changes nothing, because FreeDKII draws no fog of war, while Make Safe repairs
 the walls beside the Keeper's ground through the same wall health the map

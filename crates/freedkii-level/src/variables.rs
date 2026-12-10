@@ -84,6 +84,19 @@ pub mod id {
     /// flag-clear path instead works through `0x436980` and setting slot 9
     /// (`0x6dd5e8`), which has no setter and is always zero.
     pub const IMPASSABLE_ROUTE_REPLACEMENT: u16 = 22;
+    /// Budget of the `Increase Gold` special. Global 10000; `Level17`
+    /// overrides it to 50000.
+    ///
+    /// Setter `0x510b92` (table entry 24, variable id 27) stores the dword at
+    /// `0x6dd63c`; the special's body `0x49b5a0` loads it, spends it filling
+    /// treasury rooms and the heart, and hands any remainder to the player.
+    pub const SPECIAL_OBJECT_GOLD: u16 = 27;
+    /// Mana the `Mana Boost` special adds. Global 50000, overridden nowhere.
+    ///
+    /// Setter `0x510b9f` (table entry 25, variable id 28) stores the dword at
+    /// `0x6dd640`; the special's body `0x49affd` adds it to the player's
+    /// mana (`+0xff2`).
+    pub const SPECIAL_OBJECT_MANA: u16 = 28;
     /// The hatchery's laying base, in setting-slot ticks. Global 25.
     ///
     /// The variable-to-setting routing shifts in the upper block: the

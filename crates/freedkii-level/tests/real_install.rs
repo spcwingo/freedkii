@@ -358,6 +358,44 @@ fn shipped_mana_variables_are_the_ones_the_tick_reads() {
     assert!(tables > 0, "the maps directory ships level tables");
 }
 
+/// The `Increase Gold` and `Mana Boost` specials read two shipped globals:
+/// 27 is the gold budget (10000) and 28 the mana the boost adds (50000). No
+/// level table overrides either, so the core's constants are the values the
+/// game runs with.
+#[test]
+fn shipped_special_object_variables_are_the_ones_the_handlers_read() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let loaded = load(&dir, 0).expect("level 1");
+    let variables = loaded.variables.as_ref().expect("variables table");
+    assert_eq!(variables.value(24), Some(3000), "gold a treasury tile takes");
+    assert_eq!(variables.value(27), Some(10000), "the Increase Gold budget");
+    assert_eq!(variables.value(28), Some(50000), "the Mana Boost amount");
+
+    let mut tables = 0;
+    let mut gold_overrides = 0;
+    for entry in std::fs::read_dir(&dir).expect("read maps").flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !name.ends_with("variables.kld") {
+            continue;
+        }
+        let bytes = std::fs::read(entry.path()).expect("read variables");
+        let table = freedkii_level::VariablesFile::parse(&bytes).expect("parse variables");
+        assert_eq!(table.value(24), None, "{name} overrides 24");
+        if let Some(budget) = table.value(27) {
+            assert_eq!(budget, 50_000, "{name} raises the gold budget");
+            assert!(name.starts_with("level17"), "only Level17 raises it: {name}");
+            gold_overrides += 1;
+        }
+        assert_eq!(table.value(28), None, "{name} overrides 28");
+        tables += 1;
+    }
+    assert!(tables > 0, "the maps directory ships level tables");
+    assert_eq!(gold_overrides, 1, "exactly one level raises the gold budget");
+}
+
 /// The training room's two rules are shipped globals as well: 126 caps the
 /// room at level 4 and 179 pays 8 experience a tick. No level table overrides
 /// either, so the core's constants are the values the game runs with.

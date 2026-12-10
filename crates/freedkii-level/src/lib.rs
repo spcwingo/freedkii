@@ -78,7 +78,7 @@ use freedkii_core::{
     PortalGem,
     ResearchStep as WorldResearchStep,
     ResearchTarget, RoomKind, SacrificeItem, SacrificeRecipe, Scenario, Spell, Tile, TrapKind, World,
-    MANA_MAX, PAYDAY_INTERVAL, TICKS_PER_SECOND,
+    MANA_MAX, PAYDAY_INTERVAL, SPECIAL_GOLD, TICKS_PER_SECOND,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -1190,6 +1190,14 @@ impl LoadedLevel {
                 .map(|seconds| seconds as u64 * TICKS_PER_SECOND as u64)
                 .unwrap_or(PAYDAY_INTERVAL);
             world.configure(mana_max, payday);
+            // The `Increase Gold` special's budget is variable 27; `Level17`
+            // raises the shipped 10000 to 50000.
+            let special_gold = variables
+                .value(variables::id::SPECIAL_OBJECT_GOLD)
+                .filter(|value| *value > 0)
+                .map(|value| value as u32)
+                .unwrap_or(SPECIAL_GOLD);
+            world.configure_special_gold(special_gold);
             // The original keeps a dungeon supplied with imps even when its
             // level file places none: minimum imps, then one every few
             // seconds until that minimum is met.

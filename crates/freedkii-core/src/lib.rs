@@ -4496,13 +4496,13 @@ impl SacrificeRecipe {
     }
 }
 
-/// Mana a temple `Mana Boost` reward adds.
+/// Mana a `Mana Boost` reward or special object restores.
 ///
-/// The original's effect reads the runtime global `DAT_006dd640`, which lives
-/// in BSS without an initialiser in the file, so the amount is FreeDKII's own
-/// policy, not a recovered constant. It is clamped to
-/// the realm's mana ceiling when granted.
-pub const TEMPLE_MANA_BOOST: u32 = 1_000;
+/// The special's body `0x49affd` adds the global `DAT_006dd640` to the
+/// player's mana (`+0xff2`). That global is variable 28 (setter `0x510b9f`),
+/// which `GlobalVariables.kwd` ships as 50000 and no level overrides. The
+/// port clamps the result to the realm's mana ceiling.
+pub const TEMPLE_MANA_BOOST: u32 = 50_000;
 
 /// Imps a temple `Receive Imps` reward brings.
 ///
@@ -4512,13 +4512,16 @@ pub const TEMPLE_MANA_BOOST: u32 = 1_000;
 pub const TEMPLE_RECEIVE_IMPS: u32 = 3;
 /// Level a `Receive Imps` arrival starts at: one, raised four times.
 pub const TEMPLE_IMP_LEVEL: u8 = 5;
-/// Gold a placed `Increase Gold` special adds.
+/// Gold a placed `Increase Gold` special adds, unless the level's variable
+/// 27 overrides it.
 ///
-/// The original fills the user's Treasuries and heart, counting treasury
-/// tiles times the gold-per-tile global `DAT_006dd630` (unknown, BSS). FreeDKII
-/// has no treasury capacity model, so the special adds this fixed amount and
-/// says so in the log; the number is the port's policy.
-pub const SPECIAL_GOLD: u32 = 1_000;
+/// The special's body `0x49b5a0` holds a budget of `DAT_006dd63c` and spends
+/// it topping up each treasury room (tiles times the gold-per-tile global
+/// `DAT_006dd62c`) and the heart (`0x6dd630 << 4`), handing any leftover
+/// straight to the player. `DAT_006dd63c` is variable 27 (setter `0x510b92`),
+/// shipped as 10000; `Level17` overrides it to 50000. FreeDKII has no treasury
+/// capacity model, so it adds the whole budget in one go.
+pub const SPECIAL_GOLD: u32 = 10_000;
 /// Ticks a placed `Stun Imps` special leaves every enemy imp jobless.
 ///
 /// The original gives the imp job `0xce`; the port has no that job, so it
@@ -4690,6 +4693,8 @@ pub struct World {
     pub mana_max: u32,
     /// Ticks between paydays, from the level's variables.
     pub payday_interval: u64,
+    /// Gold a placed `Increase Gold` special adds, variable 27.
+    pub special_gold: u32,
     /// Imps the free-imp rule keeps in the dungeon.
     pub imp_minimum: u32,
     /// Ticks between free imps while below [`World::imp_minimum`].
@@ -5386,6 +5391,7 @@ impl World {
                 .min(MANA_MAX),
             mana_max: MANA_MAX,
             payday_interval: PAYDAY_INTERVAL,
+            special_gold: SPECIAL_GOLD,
             imp_minimum: MINIMUM_IMPS,
             free_imp_interval: FREE_IMP_INTERVAL,
             training_max_level: TRAINING_ROOM_MAX_LEVEL,
@@ -7221,8 +7227,8 @@ impl World {
                 }
             }
             121 => {
-                self.gold = self.gold.saturating_add(SPECIAL_GOLD);
-                format!("{SPECIAL_GOLD} gold is added to your treasury.")
+                self.gold = self.gold.saturating_add(self.special_gold);
+                format!("{} gold is added to your treasury.", self.special_gold)
             }
             122 => {
                 let cap = self.mana_max.max(self.mana);
@@ -8270,6 +8276,11 @@ impl World {
     ///
     /// The shipped global is [`SPELL_TARGET_CONE`]; a level's `Variables.kld`
     /// overrides variable 187, and two shipped maps set it to zero.
+    /// Set the `Increase Gold` budget from variable 27.
+    pub fn configure_special_gold(&mut self, gold: u32) {
+        self.special_gold = gold;
+    }
+
     pub fn configure_spell_cone(&mut self, cone: i32) {
         self.spell_cone = cone.clamp(0, 360);
     }
@@ -12380,6 +12391,7 @@ impl World {
         out.push_str(&format!("mana {}\n", self.mana));
         out.push_str(&format!("mana_max {}\n", self.mana_max));
         out.push_str(&format!("payday {}\n", self.payday_interval));
+        out.push_str(&format!("special_gold {}\n", self.special_gold));
         out.push_str(&format!("spell_cone {}\n", self.spell_cone));
         out.push_str("flags");
         for flag in self.script_state.flags {
@@ -12920,6 +12932,7 @@ impl World {
         let mut mana = STARTING_MANA;
         let mut mana_max = MANA_MAX;
         let mut payday_interval = PAYDAY_INTERVAL;
+        let mut special_gold = SPECIAL_GOLD;
         let mut spell_cone = SPELL_TARGET_CONE;
         let mut portal_walk_base = PORTAL_WALK_BASE;
         let mut portal_walk_interval = PORTAL_WALK_INTERVAL;
@@ -13095,6 +13108,7 @@ impl World {
                 "mana" => mana = take_num(&mut parts, key)?,
                 "mana_max" => mana_max = take_num(&mut parts, key)?,
                 "payday" => payday_interval = take_num(&mut parts, key)? as u64,
+                "special_gold" => special_gold = take_num(&mut parts, key)?,
                 // Appended in v50; older saves keep the shipped cone.
                 "spell_cone" => spell_cone = (take_num(&mut parts, key)? as i32).clamp(0, 360),
                 "flags" => {
@@ -14044,6 +14058,7 @@ impl World {
             mana,
             mana_max,
             payday_interval,
+            special_gold,
             spell_cone,
             imp_minimum: MINIMUM_IMPS,
             free_imp_interval: FREE_IMP_INTERVAL,

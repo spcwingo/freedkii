@@ -1235,9 +1235,10 @@ FreeDKII pays all five Temple recipes whose rewards are these specials and
 whose slots captured heroes can fill — Receive Imps (124, twice), Mana Boost
 (3 Monk), Make Safe (2 Dwarf + Mistress) and Reveal Map (Firefly + Dark Angel
 + Knight) — in `World::apply_temple_reward`. Firefly and Rogue have their own
-`HeroKind`s. Mana Boost adds the port's own 1,000 (the original's
-`DAT_006dd640` is runtime BSS) and Receive Imps brings three level-5 imps (the
-count `DAT_006dd9fa` is BSS too; the four level-ups are recovered). Reveal Map
+`HeroKind`s. Mana Boost adds the shipped 50000 (variable 28, `DAT_006dd640`,
+set by `0x510b9f`; no level overrides it) and Receive Imps brings three
+level-5 imps (the count `DAT_006dd9fa` is BSS too; the four level-ups are
+recovered). Reveal Map
 is logged and changes nothing, because FreeDKII draws no fog of war; Make Safe
 now repairs the walls beside the Keeper's ground, using the tile wall health
 recovered below.
@@ -1250,9 +1251,11 @@ by `FUN_0044bab0`; Make Safe repairs the eight neighbours of owned ground and
 Destroy Walls collapses every Reinforced Wall outside it. Kill Creatures takes
 the creature standing on the object's tile, kills a rival's and spares the
 player's, and Locate Hidden Land marks a map overlay the port does not have;
-the latter is consumed with a log line. Increase Gold adds the port's own 1,000 (the shipped gold-per-tile
-global is BSS), and Stun Imps uses a ten-second stun timer in place of the
-unrecovered job `0xce`. The dword immediates stored to `+0x139` in the
+the latter is consumed with a log line. Increase Gold spends variable 27's
+budget (`0x6dd63c`, shipped 10000; Level17 raises it to 50000) filling the
+player's treasury rooms and heart, handing any remainder over; the port adds
+the whole budget, since it has no treasury capacity. Stun Imps uses a
+ten-second stun timer in place of the unrecovered job `0xce`. The dword immediates stored to `+0x139` in the
 `0x496xxx`–`0x499xxx` creature-AI region are `0, 3, 6, 9, 0xd, 0xe, 0xf,
 0x10, 0x13, 0x20, 0x26` (an image-wide `movl imm, 0x139(reg)` scan;
 `0xce`/`0xd3` arrive via register, and other structs reuse the offset
