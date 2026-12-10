@@ -157,10 +157,13 @@ pub const SENTRY_RANGE: i32 = 3;
 /// Tiles a freeze or fear trap reaches, in Manhattan distance. The manual
 /// gives only "within range"; one tile makes the 3x3 blast its blast.
 pub const AREA_TRAP_RADIUS: i32 = 1;
-/// Ticks a freeze *trap* holds an intruder. FreeDKII's own scale, like the
-/// trap damages; the trap records carry no duration. A creature's Freeze spell
-/// does have one and uses [`CreatureSpell::freeze_ticks`].
-pub const FREEZE_DURATION: u32 = 10 * TICKS_PER_SECOND;
+/// Ticks a freeze *trap* holds an intruder: the trap's `Freeze Trap Shot` row
+/// carries 12 in the damage column, the trap fire routine (`0x49F000`) writes
+/// the trap definition's `+0x7C` into the shot's `Data1`, and the freeze impact
+/// (`0x4A5150`) multiplies `Data1` by the level cadence (four turns a second),
+/// so twelve game seconds — the same 12 the trap's blast damage uses. A
+/// creature's Freeze spell uses [`CreatureSpell::freeze_ticks`] instead.
+pub const FREEZE_DURATION: u32 = 12 * TICKS_PER_SECOND;
 /// A creature at or below this percent of its health shatters when the icy
 /// blast catches it, as the manual describes.
 pub const FREEZE_SHATTER_PERCENT: i32 = 25;
@@ -19985,6 +19988,10 @@ mod tests {
         // is ten game seconds.
         assert_eq!(CreatureSpell::Freeze.freeze_ticks(), 10 * TICKS_PER_SECOND);
         assert_eq!(CreatureSpell::Fireball.freeze_ticks(), 0);
+        // The trap's shot carries the same 12 as its blast damage, so the trap
+        // holds an intruder for twelve seconds.
+        assert_eq!(FREEZE_DURATION, TrapKind::Freeze.damage() as u32 * TICKS_PER_SECOND);
+        assert_eq!(FREEZE_DURATION, 12 * TICKS_PER_SECOND);
         // Slot 35 reads Drain's Data1 as a percentage of the caster's
         // health, not as damage.
         assert!(CreatureSpell::Drain.drains());

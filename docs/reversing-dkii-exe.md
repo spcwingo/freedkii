@@ -3575,6 +3575,20 @@ Two consequences the port follows:
   creature's freeze timer, so the Mistress's 10 is 40 turns — ten game seconds
   at four turns a second — and the Fairy row's 15 would be fifteen.
 
+The same handler freezes for a *trap*. Its path reads `Data1` off the shot
+(`[shot+0x13C]`, `0x4A5150`), and the trap fire routine `0x49F000` overwrites
+that field from the trap definition after it spawns the shot: `[def+0x7C]` to
+`[shot+0x13C]` and `[def+0x80]` to `[shot+0x140]` (`0x49F142`..`0x49F15B`). So a
+trap's shot carries no data of its own — `Shots.kwd` `+0xB4`, the column the
+shared shot constructor `0x4A1C60` copies into `Data1`, is zero on all eleven
+trap rows — and the freeze lasts the value the trap definition holds there. The
+`Freeze Trap Shot` row's damage column is **12** and that is the number the port
+uses for the blast and for the freeze, so the trap holds an intruder for 48
+turns, twelve game seconds. Where the definition's `+0x7C` is filled is not yet
+traced past the definition copier (`0x565C25`.. copies its source block's
+`+0x38` to `+0x7C`); the port takes the number from the shot row the trap
+names, which is the only shipped column that carries it.
+
 Trap shots are not casts: they carry `+0xB4` = 0, so a trap's effect duration
 must come from somewhere else — unfound at the time of writing.
 
