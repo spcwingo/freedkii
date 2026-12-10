@@ -1811,12 +1811,29 @@ So the crush magnitude is the boulder object's `+0x13c` (`Data1`), filled by
 the generic thing initialiser `0x4a1d40` from the compact definition's dword
 `+0x37`; `0x4a1d46` fills `+0x140` (`Data2`, the sweep radius) from `+0x3b`.
 The definition copier `0x4a4050` in turn fills those from the KWD-derived
-definition's `+0x120`/`+0x124`. For `Objects.kwd` rows the record column
-behind that definition dword is **not yet pinned down**: the boulder row's
-known fields are `+0x64 = 60`, `+0x68 = 30` and `+0x70 = 6`, and
-`Crate Boulder` (row 35) carries `+0x64 = 4096` and `+0x70 = 5`, none of which
-has been shown to reach `+0x13c`. The port therefore keeps its own 45 crush
-damage and marks it as policy; the 4000 health, 1228-tick roll, radius from
+definition's `+0x120`/`+0x124`.
+
+The `Objects.kwd` copier is `0x563920`, registered for the 894-byte (`0x37e`)
+stride at `0x563d20`. It copies five 0x15-dword runs in full: record `+0x20` to
+definition `+0xa0`, `+0x74` to `+0xf4`, `+0xc8` to `+0x148`, `+0x11c` to
+`+0x19c` and `+0x170` to `+0x1f0`, plus a 32-byte name at `+0x80`, a six-dword
+block at `+0x314`, four repeated 0x15-dword blocks from `+0x1c4`/`+0x218`/
+`+0x26c`/`+0x2c0`, and the scalars at `+0x32c`-`+0x35d`. The run starting at
+record `+0x74` is the one that reaches definition `+0x120`, so if the compact
+definition read by `0x4a4050` is this one, `+0x120` is record `+0xa0` and
+`+0x124` is record `+0xa4`.
+
+That link is not proven, and one observation argues against it: the compact
+byte `+0x6b` that selects the sweep is 6 for `Boulder` and 5 for
+`Crate Boulder`, matching the rows' `+0x70`, but under the run map above
+`+0x6b` would come from record `+0xcd`, inside the name area. So the compact
+copier probably reads a different (map/thing) definition than the Objects row
+copy. For completeness, both rows carry **0** at `+0xa0`/`+0xa4`; if that is
+the source, the sweep would be a 0-damage push, and if it is not, the rolling
+object's `Data1` is written somewhere still unfound - `0x4a5af0` never writes
+`+0x13c`/`+0x140`, and the `0x495fd0` it calls with 0x11 only sets the
+`+0x139`/`+0x13d` state words. The port therefore keeps its own 45 crush damage
+and marks it as policy; the 4000 health, 1228-tick roll, sweep radius from
 `+0x140`, and half damage between boulders are the shipped numbers.
 
 ## Partly recovered: a shot at runtime, and the one health entry point

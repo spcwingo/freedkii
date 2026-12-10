@@ -930,10 +930,14 @@ the game rate 4, and a direction from the tile-arrow tables. The roll's sweep
 (`0x4A3570`) hurts every non-invulnerable thing inside the object's `+0x140`
 radius for `-[+0x13C]` and halves that against another boulder. Both fields
 come from the object definition, but the `Objects.kwd` column that reaches
-`+0x13C` is not pinned down, so the port keeps 45 crush damage as its own
-scale and still resolves the trap as one area hit, rather than modelling the
-4000-health rolling object; the code says so. A guard post has no shot (the
-byte is 0). The
+`Objects.kwd` copier `0x563920` maps definition `+0x120` to record `+0xA0`,
+and the `Boulder` and `Crate Boulder` rows both hold 0 there, but whether the
+compact definition the rolling object reads is that same structure is not
+proven (its `+0x6B` category byte lines up with the rows' `+0x70`, not with
+the run map). So the crush's magnitude is still open: the port keeps 45 as
+its own scale and resolves the trap as one area hit, rather than modelling
+the 4000-health rolling object. The code says so. A guard post has no shot
+(the byte is 0). The
 `freedkii-kwd` `building_costs` test pins every trap's byte and damage to
 the files.
 
