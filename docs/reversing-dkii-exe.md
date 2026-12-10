@@ -1382,7 +1382,15 @@ a per-side word at `+0x19e`). So the ring records who is fighting whom; it is
 not the candidate scorer. That scorer is the routine at `0x45b180`, which
 scores things by squared 12.12 distance and definition fields such as `+0x77b`
 and `+0x77f`, writes the chosen id to `+0x4f5` and links the pair. Its full
-scoring is not recovered, and the port does not invent one. When the share
+scoring is not recovered, and the port does not invent one.
+
+The port keeps an eight-slot list per attacker in `World::combat_links`. It
+fills that list with the opponent its proximity pick engages, then follows the
+recovered scan order: a live linked enemy still within aggro is preferred over
+a fresh nearest pick, for both heroes and rival Keeper creatures. Two lists
+become one, the reciprocal unlink is implicit in the alive checks, and the
+population rule is port policy because `0x45b180` is unread. The list is not
+saved, like a cast in flight, so a load starts a fresh engagement. When the share
 exceeds the occupant's `+0x528` the creature also writes its own id into the
 occupant's `+0x526`, so a creature keeps the id of the scariest thing that has
 been near it. The same function

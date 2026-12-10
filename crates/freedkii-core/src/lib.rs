@@ -67,13 +67,29 @@ pub const DREAD_PERIOD_TICKS: u64 = DREAD_PERIOD_TURNS * TICKS_PER_ENGINE_TURN a
 /// free slot of an eight-word list (`+0x4f7`, or `+0x507` for a non-zero
 /// selector), `0x45d850` unlinks the reciprocal entry, and the attack pass at
 /// `0x480772` scans those slots in order. The candidate scorer that decides
-/// which id to link is at `0x45b180` and is not fully recovered, so the port
-/// still chooses by proximity and does not fake a ring.
+/// which id to link is at `0x45b180` and is not fully recovered; the port
+/// therefore fills its list when it engages by proximity, then prefers a live
+/// linked enemy over a fresh pick. The scan order is recovered, the population
+/// rule is port policy.
 pub const DREAD_RADIUS: i32 = 10;
 /// Slots in each of the original's two combat lists (`.data` `+0x4f7` and
 /// `+0x507` on a creature). Both are arrays of 16-bit thing ids, zero meaning
 /// empty.
 pub const COMBAT_LINK_SLOTS: usize = 8;
+
+/// One entry of the port's combat list: the thing the attacker is fighting.
+///
+/// The original stores a bare 16-bit id and resolves it through the global
+/// thing table; the port keeps separate hero and creature id spaces, so the
+/// kind travels with the id. Links are rebuilt during play and are not part
+/// of a save, like a cast in flight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CombatTarget {
+    /// A hero id.
+    Hero(u32),
+    /// A Keeper creature id.
+    Creature(u32),
+}
 /// Ticks between a magic door's retaliatory fireballs: the guide's 8 seconds.
 pub const MAGIC_DOOR_RECHARGE: u32 = 8 * TICKS_PER_SECOND;
 /// Ticks between automatic door repairs.
@@ -5080,6 +5096,17 @@ pub struct World {
     pub grid: Grid,
     /// Creatures.
     pub creatures: Vec<Creature>,
+    /// The attacker's combat list: up to [`COMBAT_LINK_SLOTS`] opponents, in
+    /// the order they were engaged.
+    ///
+    /// This is the port's half of the recovered ring: the original keeps two
+    /// eight-word lists and its attack pass (`0x480772`) walks them in order,
+    /// taking the first live id. What the original uses to *choose* an id is
+    /// the unrecovered scorer at `0x45b180`, so the port fills the list with
+    /// the opponent it picks by proximity and then prefers a live entry over
+    /// a fresh pick. That keeps an engagement stable the way the ring does,
+    /// without claiming the original's population rule. Not saved.
+    pub combat_links: BTreeMap<u32, [Option<CombatTarget>; COMBAT_LINK_SLOTS]>,
     /// The Keeper's selected creature group, in selection order.
     ///
     /// The original keeps a per-player set (`player+0x24d`) plus a cached
@@ -5706,6 +5733,7 @@ impl World {
             .wrapping_add(level as u64)
             | 1);
         let mut world = World {
+            combat_links: BTreeMap::new(),
             level,
             level_code: None,
             map_name: None,
@@ -9742,6 +9770,21 @@ impl World {
     /// creature can cast whether or not a hero is in sight. Its beneficial
     /// arm inverts the friend/foe test and walks the caster's own side; its
     /// hostile arm keeps heroes and enemy Keeper creatures alike.
+    /// Add `target` to `attacker`'s combat list unless it is already there.
+    ///
+    /// Mirrors `0x459d10`: the first empty slot takes the pair, and a full
+    /// list drops the new opponent. The port fills a list as it engages, not
+    /// from the original's unrecovered scorer.
+    fn link_combat(&mut self, attacker: u32, target: CombatTarget) {
+        let links = self.combat_links.entry(attacker).or_insert([None; COMBAT_LINK_SLOTS]);
+        if links.contains(&Some(target)) {
+            return;
+        }
+        if let Some(slot) = links.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(target);
+        }
+    }
+
     fn cast_creature_spell(
         &self,
         creature: &mut Creature,
@@ -10529,7 +10572,50 @@ impl World {
             }
 
             let mut fighting = directed;
-            if let Some(index) = nearest_hero(&self.heroes, creature.at) {
+            // The original's attack pass walks the combat list in order and
+            // takes the first live entry (`0x480772`). The port fills that
+            // list with the opponents it engages, so a live linked hero wins
+            // over a fresh nearest pick while it is still within aggro.
+            let mut hero_target = nearest_hero(&self.heroes, creature.at);
+            if let Some((linked, distance)) = self
+                .combat_links
+                .get(&creature.id)
+                .map(|links| {
+                    links
+                        .iter()
+                        .flatten()
+                        .filter_map(|link| match *link {
+                            CombatTarget::Hero(id) => self
+                                .heroes
+                                .iter()
+                                .position(|hero| hero.id == id && hero.hp > 0),
+                            CombatTarget::Creature(_) => None,
+                        })
+                        .map(|index| {
+                            (
+                                index,
+                                (self.heroes[index].at.0 - creature.at.0).abs()
+                                    + (self.heroes[index].at.1 - creature.at.1).abs(),
+                            )
+                        })
+                        .next()
+                })
+                .flatten()
+            {
+                let heart_distance = (self.heart_at.0 - self.heroes[linked].at.0).abs()
+                    + (self.heart_at.1 - self.heroes[linked].at.1).abs();
+                let aggro = if creature.kind == CreatureKind::Imp {
+                    1
+                } else if heart_distance <= 8 {
+                    12
+                } else {
+                    6
+                };
+                if distance <= aggro {
+                    hero_target = Some(linked);
+                }
+            }
+            if let Some(index) = hero_target {
                 let target = self.heroes[index].at;
                 let distance = (target.0 - creature.at.0).abs() + (target.1 - creature.at.1).abs();
                 let heart_distance =
@@ -10551,6 +10637,8 @@ impl World {
                 if distance <= aggro || alerted {
                     fighting = true;
                     creature.job = Job::Fight;
+                    let hero_id = self.heroes[index].id;
+                    self.link_combat(creature.id, CombatTarget::Hero(hero_id));
                     // The engine walks the caster's three shipped rows and
                     // keeps the last that passes: the row names a spell and the
                     // caster's level has opened it (`+0x17`). Its third test,
@@ -10637,24 +10725,55 @@ impl World {
             // nearest one in reach, or close on it the way an intruding hero
             // is closed on. Imps do not pick that fight.
             if !fighting {
-                if let Some((id, target, distance)) = rival_units
-                    .iter()
-                    // A Keeper's own creatures are its allies, not its enemies.
-                    .filter(|(_, _, owner)| *owner != creature.owner)
-                    .map(|(id, at, _)| {
-                        (
-                            *id,
-                            *at,
-                            (at.0 - creature.at.0).abs() + (at.1 - creature.at.1).abs(),
-                        )
+                // Prefer a live creature already on this attacker's combat
+                // list, then fall back to the nearest enemy.
+                let linked = self
+                    .combat_links
+                    .get(&creature.id)
+                    .map(|links| {
+                        links
+                            .iter()
+                            .flatten()
+                            .filter_map(|link| match *link {
+                                CombatTarget::Creature(id) => rival_units
+                                    .iter()
+                                    .find(|(unit, _, owner)| {
+                                        *unit == id && *owner != creature.owner
+                                    })
+                                    .map(|(id, at, _)| {
+                                        (
+                                            *id,
+                                            *at,
+                                            (at.0 - creature.at.0).abs()
+                                                + (at.1 - creature.at.1).abs(),
+                                        )
+                                    }),
+                                CombatTarget::Hero(_) => None,
+                            })
+                            .next()
                     })
-                    .min_by_key(|(_, _, distance)| *distance)
-                {
+                    .flatten();
+                let enemy = linked.or_else(|| {
+                    rival_units
+                        .iter()
+                        // A Keeper's own creatures are its allies, not its enemies.
+                        .filter(|(_, _, owner)| *owner != creature.owner)
+                        .map(|(id, at, _)| {
+                            (
+                                *id,
+                                *at,
+                                (at.0 - creature.at.0).abs() + (at.1 - creature.at.1).abs(),
+                            )
+                        })
+                        .min_by_key(|(_, _, distance)| *distance)
+                });
+                if let Some((id, target, distance)) = enemy {
                     if distance <= creature.kind.range() {
                         if creature.cooldown == 0 {
                             rival_hits.push((id, creature.damage()));
                             creature.cooldown = CREATURE_ATTACK_COOLDOWN;
                         }
+                        self.link_combat(creature.id, CombatTarget::Creature(id));
                         fighting = true;
                         creature.job = Job::Fight;
                     } else if distance <= 6
@@ -10669,6 +10788,7 @@ impl World {
                         } else {
                             break_blocking_door(creature, &mut grid, &mut doors, keeper, target);
                         }
+                        self.link_combat(creature.id, CombatTarget::Creature(id));
                         fighting = true;
                         creature.job = Job::Fight;
                     }
@@ -14595,6 +14715,7 @@ impl World {
             }
         }
         let mut world = World {
+            combat_links: BTreeMap::new(),
             level,
             level_code,
             map_name,
@@ -21546,6 +21667,28 @@ mod tests {
             "Drain moves 25% of the caster's level-scaled health"
         );
         assert_eq!(caster.hp, hp_before + moved, "and it lands on the caster");
+    }
+
+    #[test]
+    fn combat_links_take_the_first_free_slot() {
+        let mut world = world_with_specials(&[]);
+        world.link_combat(7, CombatTarget::Hero(11));
+        world.link_combat(7, CombatTarget::Hero(11));
+        world.link_combat(7, CombatTarget::Creature(3));
+        let links = world.combat_links[&7];
+        assert_eq!(links[0], Some(CombatTarget::Hero(11)));
+        assert_eq!(links[1], Some(CombatTarget::Creature(3)));
+        assert_eq!(links[2], None, "a duplicate takes no slot");
+        for id in 0..COMBAT_LINK_SLOTS as u32 {
+            world.link_combat(8, CombatTarget::Creature(100 + id));
+        }
+        world.link_combat(8, CombatTarget::Creature(999));
+        let full = world.combat_links[&8];
+        assert!(full.iter().all(|slot| slot.is_some()));
+        assert!(
+            !full.contains(&Some(CombatTarget::Creature(999))),
+            "a full list drops the new opponent"
+        );
     }
 
     #[test]

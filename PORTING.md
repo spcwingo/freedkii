@@ -3366,15 +3366,18 @@ only casters start at level 1.
   fear trap's flight branch. Heroes carry the same panic counter and shipped
   fear/group-fear bytes, and fall back on their gate at panic 3. One stand-in
   is explicit: the original's combat ring (`+0x4f5` plus the two eight-word
-  lists) is replaced by the nearest hostile things within ten tiles. The ring
+  lists) is approximated by an eight-slot engagement list filled by proximity.
+  The ring
   itself is now recovered structurally — `0x459d10` appends an id to the
   first free slot of the `+0x4f7` or `+0x507` list, `0x45d850` unlinks the
   reciprocal entry, and `0x480772` scans the slots in order to count attacks —
   but the candidate scorer at `0x45b180` that decides which id to link is not
-  fully decoded, so the port keeps its proximity choice rather than inventing
-  a ring population rule. Full job priorities are now decoded as data
-  (`Player::ai_job_order`, `AI_JOB_NAMES`), the complete 20-realm map set and
-  real combat pacing are still open.
+  fully decoded. The port keeps one eight-slot list per attacker, fills it
+  with the opponent its proximity pick engages, and then follows the recovered
+  scan order: a live linked enemy in aggro wins over a fresh pick. The
+  population rule stays port policy and the list is not saved. Full job
+  priorities are now decoded as data (`Player::ai_job_order`, `AI_JOB_NAMES`),
+  the complete 20-realm map set and real combat pacing are still open.
 - **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game
   cues play the shipped MPEG waves through FFmpeg. The `.tgq` films in
   `Data/Movies` now play too: FFmpeg's `ea` demuxer and `tqi` decoder stream
