@@ -43,7 +43,7 @@ What is implemented and verified:
 - a 40x24 map per level, generated deterministically from the seed and level:
   a starting hall, an L-shaped corridor to the gate and six diggable seams;
 - digging, mining (40 gold per tile, 130 for gems) and claiming;
-- 15 room records (13 rooms plus wooden and stone bridges), all with real effects: port-policy casino income, lair healing,
+- 15 room records (13 rooms plus wooden and stone bridges), all with real effects: port-policy casino income,
   training and combat pits, hatchery food capacity and starvation, library
   research by a researcher creature, guard-room damage bonus, workshop-gated
   traps and workshop-manufactured doors, temple
@@ -52,7 +52,8 @@ What is implemented and verified:
 - 13 creature types with distinct hit points, damage, range, speed, mana cost
   and research tier; shipped health/damage/pay values; experience and levelling
   to 10; a claimed portal that attracts them according to the rooms built, and
-  drop-stun for every non-imp;
+  drop-stun for every non-imp; the original's self-repair, 33 health every five
+  seconds per creature (global variable 115) and no lair requirement;
 - a Portal Gem guardian in the last wave of every realm, with Horny claiming
   the Gem on the guardian's death; twenty realms named in the original order;
 - 11 Keeper spells, including single-target, area, transformation, conversion

@@ -4216,9 +4216,10 @@ it leaves one clear consumer, `0x4de3e0`, and that one is presentation: the room
 info panel formats its description strings from the type record at
 `*(room + 0x19)`, switching on the room kind byte at `+0x18` and reading `+0x44e`,
 `+0x43c` and `+0x448` for the numbers it displays. No room effect is claimed as
-recovered; a lair healing rate, a casino yield and a workshop rate are still
-open, and are presumably reached from the room tick rather than through these
-display fields.
+recovered from these display fields; a casino yield and a workshop rate are
+still open, and are presumably reached from the room tick instead. Creature
+repair, which this note once expected to find here as a lair rate, turned out
+not to be a room effect at all (see "Recovered: the creature repair tick").
 
 ## Recovered: what a thing's definition slot holds
 
@@ -4405,30 +4406,43 @@ creature full-health word is not read from the small slot.
 `*(thing + 0xf6)` itself is the definition slot, and the door rows prove what
 its `+0x91`/`+0x93` pair means.
 
-### Recovered: the per-second creature repair tick
+### Recovered: the creature repair tick
 
-`0x476600` is the creature's once-per-second repair step. It runs when the
-byte at `+0xaf` differs from the cadence byte `ds:0x6dd618` (the same slot the
-room ticks divide by, shipped 4), stamps the cadence into `+0xaf`, and emits
-the six effect slots 0..5 through `0x473800`, each with the word
-`ds:0x6dd970` as its parameter. It then loads the creature pointer from
-`+0x8`, resolves its level (`+0x402`) and definition (`+0x36f`), computes the
-level-scaled maximum health exactly as `0x4a98b0` does
-(`definition+0x692`, or the percent table at `DAT_006cf048 + 0xe1 + 2*level`
-above level 1), and hands `min(missing health, ds:0x6dd97e)` to
-`0x4a98b0`. So a creature's out-of-combat repair is not a baked constant: it
-is the word in the global slot `0x6dd97e`, capped by the missing health.
+`0x476600` is the creature's repair step, registered on the creature object's
+tick. Its gate is the byte `+0xaf`: `0x47682b` decrements it on every call,
+and the step only does its work when the byte has reached zero. When it runs
+it stamps the cadence byte `ds:0x6dd618` (the same slot the room ticks divide
+by, shipped 4) back into `+0xaf`, emits the six effect slots 0..5 through
+`0x473800`, each with the word `ds:0x6dd970` as its parameter, and then loads
+the creature pointer from `+0x8`, resolves its level (`+0x402`) and definition
+(`+0x36f`), computes the level-scaled maximum health exactly as `0x4a98b0`
+does (`definition+0x692`, or the percent table at
+`DAT_006cf048 + 0xe1 + 2*level` above level 1), and hands
+`min(missing health, ds:0x6dd97e)` to `0x4a98b0`.
+So a creature's repair is the word in the global slot `0x6dd97e`, capped by
+the missing health, on a five-call cycle: heal, then four decrements. That
+step's call rate is the one part not measured directly — the earlier note
+called it once per second and the port keeps that reading, which makes a
+repair land every five seconds.
 
 `0x6dd970` and `0x6dd97e` are fed by the script-variable setters at
-`0x510e4f` and `0x510ec9`, which are entries **102** and **115** of the
-237-entry setter table at `0x511478`. Neither id appears in
-`GlobalVariables.kwd` (that file's array starts at id 157) and a scan of all
-56 shipped `*Variables.kld` files finds no record 102 or 115 either, so both
-slots keep their zeroed default in every shipped level: the tick runs, emits
-its effects, and heals zero. FreeDKII therefore cannot take a lair repair
-rate from the shipped data, because the data ships none; any per-tick lair
-healing in the port is port policy, and a level that wanted engine-driven
-repair would have to set variable 115.
+`0x510e4f` and `0x510ec9`, entries **99** and **112** of the 237-entry setter
+table at `0x511478`; the dispatcher indexes that table by variable id minus
+three, so those setter entries are variables **102** and **115**, not the
+entry numbers. Both ids *are* in `GlobalVariables.kwd`: record 102 ships
+`-275` and record 115 ships `33`, and a scan of all 56 shipped
+`*Variables.kld` files finds neither id, so every shipped level rides the
+global pair. An earlier note here claimed the ids were absent and that the
+slots therefore stayed zero; that was a misread of the table layout, and it
+is contradicted both by the file and by the running game, where
+`0x6dd97e` reads `0x0021` (33) and `0x6dd970` reads `0xfeed` (-275) in the
+front end and in level 1 alike. So a creature below its maximum regains 33
+health every fifth tick, anywhere: the step never touches the creature's room
+(`+0x3b8`), so a lair neither gates the repair nor scales it, and because the
+step is registered on the creature object itself, rival creatures repair too.
+The six effect elements the same step emits carry -275 as their parameter.
+The core applies the 33 as `CREATURE_REPAIR_HEALTH` in `World::step`'s income
+pass and the earlier lair-count top-up is gone.
 
 `0x4dc230` is not a regeneration module, despite what an earlier note here said.
 It is the room dump described above, and `RegenerateHealthCounter %d` and
@@ -4828,8 +4842,9 @@ pass `+0x694` and refill health (`0x45476e` is one), so the health entrance's
 sign is fixed and these calls subtract. But the shipped column is 100, 115,
 125, 158, 182, 240 and 273 — a percentage-shaped set — beside a damage column
 (`+0xF14`) of 30..1600 and health (`+0xF0C`) of 500..8000, so reading it as
-hit points is not supported. The port keeps its lair rule, applies nothing
-from this field, and records the located calls rather than guessing.
+hit points is not supported. The port applies nothing from this field and
+records the located calls rather than guessing; creature repair comes from the
+separate `0x476600` step instead.
 
 ## Recovered: the creature reaction table behind `+0x25D`
 

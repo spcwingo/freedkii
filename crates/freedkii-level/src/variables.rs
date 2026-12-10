@@ -155,6 +155,19 @@ pub mod id {
     /// at `0x4767de` only when the creature's `+0x3e9` bit 4
     /// (`HasBeenConverted`) is set.
     pub const CONVERTED_CREATURE_MANA_GAIN_PERCENTAGE: u16 = 112;
+    /// Health a creature regains per repair tick. Global 33, overridden
+    /// nowhere.
+    ///
+    /// Setter `0x510ec9` (table entry 112, variable id 115) stores the word at
+    /// `0x6dd97e`; the per-creature repair step `0x476600` reads it at
+    /// `0x4766ef` and hands `min(missing health, word)` to `0x4a98b0`. The
+    /// gate byte `+0xaf` makes that every fifth tick. The step never looks at
+    /// a room, so this is not lair healing.
+    pub const CREATURE_REPAIR_HEALTH: u16 = 115;
+    /// Parameter of the six effect elements the same repair step emits. Global
+    /// -275, overridden nowhere. Setter `0x510e4f` (table entry 99, variable id
+    /// 102) stores the word at `0x6dd970`.
+    pub const CREATURE_REPAIR_EFFECT: u16 = 102;
     /// The original's full mana bar. Global 200000.
     pub const MAXIMUM_MANA_THRESHOLD: u16 = 222;
     /// Cap on a player's gross mana income for one iteration of the mana

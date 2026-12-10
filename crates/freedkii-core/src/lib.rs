@@ -242,6 +242,18 @@ pub const MANA_MAX: u32 = 200_000;
 /// Simulation ticks per second, matching the twelve updates the engine runs
 /// for every game second (the GUI countdown and all timed rules use it).
 pub const TICKS_PER_SECOND: u32 = 12;
+/// Health a creature regains on one repair tick, from `GlobalVariables.kwd`
+/// record 115. The original's repair step `0x476600` heals
+/// `min(missing health, ds:0x6dd97e)` through `0x4a98b0`, and that word is
+/// variable 115's slot (setter `0x510ec9`). Every shipped `*Variables.kld`
+/// leaves the record at the global 33, so no level overrides it.
+pub const CREATURE_REPAIR_HEALTH: i32 = 33;
+/// Ticks between creature repair ticks. The step's gate is the byte `+0xaf`:
+/// when it is zero the step heals and stamps `ds:0x6dd618` (4, the room tick's
+/// cadence) into it, and `0x47682b` decrements it on each later call. A repair
+/// therefore lands every fifth call of the per-creature tick, which the
+/// scheduler runs once per game second.
+pub const CREATURE_REPAIR_INTERVAL_TICKS: u64 = 5 * TICKS_PER_SECOND as u64;
 /// Highest creature level.
 pub const MAX_LEVEL: u32 = 10;
 /// Shipped value of the training room's cap,
@@ -8421,20 +8433,18 @@ impl World {
         // is filled from `Creatures.kwd` `+0xF16`, a percentage-shaped
         // 100..273 across the 44 shipped rows beside a 30..1600 damage column
         // and 500..8000 health, so its role is not settled and the port
-        // applies nothing from it. The lair top-up below stays the port's own
-        // rule rather than a claim about the original.
-        if self.tick % 20 == 0 {
-            let lairs = self.room_count(RoomKind::Lair) as i32;
-            if lairs > 0 {
-                let heal = 2 + lairs / 2;
-                for creature in &mut self.creatures {
-                    if creature.is_rival(keeper) {
-                        continue;
-                    }
-                    let max = creature.max_hp();
-                    if creature.hp < max {
-                        creature.hp = (creature.hp + heal).min(max);
-                    }
+        // applies nothing from it. Creature repair is not a lair effect: the
+        // per-creature step `0x476600` runs its gate, emits six effect
+        // elements with the parameter from variable 102 (-275), and heals
+        // `min(missing health, ds:0x6dd97e)` without ever reading the
+        // creature's room, so the shipped 33 arrives wherever the creature is
+        // and a lair neither gates it nor scales it. Every creature object
+        // carries the step, so rivals repair as well.
+        if self.tick % CREATURE_REPAIR_INTERVAL_TICKS == 0 {
+            for creature in &mut self.creatures {
+                let max = creature.max_hp();
+                if creature.hp < max {
+                    creature.hp = (creature.hp + CREATURE_REPAIR_HEALTH).min(max);
                 }
             }
         }
@@ -19683,6 +19693,50 @@ mod tests {
             ..Scenario::default()
         };
         World::from_scenario(0, 5, Difficulty::Normal, grid, (2, 2), (0, 0), scenario)
+    }
+
+    #[test]
+    fn creatures_repair_33_health_every_fifth_second_anywhere() {
+        // `0x476600` heals `min(missing, 33)` and stamps its gate with the
+        // cadence 4, which `0x47682b` then decrements; no room is consulted,
+        // so a world with no lair at all still repairs.
+        let mut world = world_with_specials(&[]);
+        assert_eq!(world.room_count(RoomKind::Lair), 0);
+        let id = world.next_id;
+        world.next_id += 1;
+        let mut goblin = Creature::new(id, CreatureKind::Goblin, (5, 5));
+        goblin.curves = world.curves;
+        world.creatures.push(goblin);
+        // A 40-point gap leaves room for one full 33-point repair.
+        let max = world.creatures[0].max_hp();
+        world.creatures[0].hp = max - 40;
+
+        let mut repairs = Vec::new();
+        for _ in 0..6 * TICKS_PER_SECOND {
+            let before = world.creatures[0].hp;
+            world.step();
+            let after = world.creatures[0].hp;
+            if after != before {
+                repairs.push(after - before);
+            }
+        }
+        assert_eq!(
+            repairs,
+            vec![CREATURE_REPAIR_HEALTH],
+            "one repair in six seconds, of the shipped 33"
+        );
+
+        // The heal is capped by the missing health, never by the variable.
+        world.creatures[0].hp = world.creatures[0].max_hp() - 10;
+        let mut healed = 0;
+        for _ in 0..6 * TICKS_PER_SECOND {
+            let before = world.creatures[0].hp;
+            world.step();
+            if world.creatures[0].hp != before {
+                healed = world.creatures[0].hp - before;
+            }
+        }
+        assert_eq!(healed, 10, "a 10-health gap closes completely");
     }
 
     #[test]
