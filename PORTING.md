@@ -3241,7 +3241,10 @@ only casters start at level 1.
   records at all: scanning every `u16` and `u32` offset of all 44 rows for the
   port's thirteen values finds no match, and no offset carries any monotone
   zero-based sequence for those thirteen kinds, so `CreatureKind::research_tier`
-  stays policy. Replace every remaining placeholder constant.
+  stays policy. Heroes fight with their shipped range and damage but do not
+  cast their shipped spell rows: the hero AI's casting rules are not
+  recovered, so a Wizard's Fireball and a Monk's Heal stay unused. Replace
+  every remaining placeholder constant.
 - **M4 (partly done)** — creatures have hunger and fatigue, choose eat, sleep
   training and research jobs, can be possessed and moved directly, slapped, picked up
   and dropped with the original's drop-stun; portals attract them from built
