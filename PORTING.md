@@ -3221,8 +3221,15 @@ only casters start at level 1.
 - **M3 (partly done)** — creature health, damage and pay, hero health and
   damage, room costs and Keeper spell mana costs are recovered from the `.kwd`
   records and used by the core; a researcher's rate now comes from the
-  record's `+0xF08` skill, while research tiers, room effects and movement
-  speed are still FreeDKII's own. Research tiers are not in the creature
+  record's `+0xF08` skill. Movement speed is now shipped too: the record
+  copier `0x48A150` divides `Creatures.kwd` `+0xEB4` by the cadence and stores
+  it at definition `+0x5B4`, the pace `0x485010` restores when a speed change
+  ends, and every creature and hero kind walks at its row's value through
+  `walk_speed`. A tile is 4096 of the same 12.12 units and the simulation runs
+  four turns a second (the session pacer's `1000 / session[+8]` with the
+  shipped 4), so a turn is three port ticks and the Imp's 1884 is seven ticks
+  a tile, a Bile Demon's 409 thirty. Research tiers and room effects are
+  still FreeDKII's own. Research tiers are not in the creature
   records at all: scanning every `u16` and `u32` offset of all 44 rows for the
   port's thirteen values finds no match, and no offset carries any monotone
   zero-based sequence for those thirteen kinds, so `CreatureKind::research_tier`

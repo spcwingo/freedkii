@@ -254,6 +254,21 @@ the recovered structures belong.
   field with the definition. No movement timer reads it, so move pacing is
   unchanged: the port walks in four directions and carries no facing for a
   turn rate to act on.
+
+The walk speed is a separate field. The record copier `0x48A150` loads
+`Creatures.kwd` `+0xEB4` from the settings block (`+0x12A4`, presence flag
+`+0x104`), divides by the cadence `[0x6CF048]+0x40` (`0x48A304`), masks the low
+16 bits and stores the quotient at definition `+0x5B4` (`0x48A30B`), with a
+floor of one for a nonzero row (`0x48A31D`). That is the value the speed
+handler `0x485010` reads as the creature's base pace and restores when
+`SpeedChangeTimer` runs out (`0x486280`), and the Freeze debuff leaves it
+alone. The same block fills `+0x5B8` from `+0x12A8` (`0x48A32D`) and `+0x5BC`
+from `+0x12AC`; the `Alter Speed` action asks the renderer for all three, but
+the second and third are not read by any movement path found so far. In 12.12
+units a tile is 4096, so a row's quotient is also its turns per tile: the Imp's
+1884 is 2.17, the Black Knight's 512 eight. With the session's four turns a
+second (`1000 / session[+8]`, constructor `0x519B5F`) that is 0.54 s a tile for
+an Imp and 2 s for a Black Knight.
 * **The import table** (12 DLLs, 229 imports): `weanetr.dll` (a sealed
   `MLDPlay` DirectPlay wrapper), `KERNEL32`, `USER32`, `ADVAPI32`, `ole32`,
   `DDRAW`, `WINMM`, `QMIXER` (FMOD's mixer), `WSOCK32` (ordinals only),

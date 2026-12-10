@@ -151,6 +151,27 @@ pub const BOULDER_SPEED: i32 = 1228;
 /// point in this unit, matching the engine's 12-bit tile fractions.
 const TILE_UNITS: i32 = 4096;
 
+/// Port ticks in one engine turn.
+///
+/// The session pacer asks for `1000 / session[+8]` milliseconds a turn and the
+/// session constructor writes 4 (`0x519B5F`), so the simulation turns four
+/// times a second; the room and effect timers treat one cadence of four turns
+/// as a second the same way. [`TICKS_PER_SECOND`] is twelve, so one turn is
+/// three port ticks.
+pub const TICKS_PER_ENGINE_TURN: u32 = TICKS_PER_SECOND / 4;
+
+/// Port ticks a thing needs to cross one tile at a 12.12 units-per-turn walk.
+///
+/// `TILE_UNITS / speed` turns, converted at [`TICKS_PER_ENGINE_TURN`] and
+/// rounded to the nearest tick, with a standing thing never below one.
+fn ticks_per_tile(speed: u32) -> u32 {
+    if speed == 0 {
+        return 1;
+    }
+    let numerator = TILE_UNITS as u64 * TICKS_PER_ENGINE_TURN as u64;
+    ((numerator + u64::from(speed) / 2) / u64::from(speed)).max(1) as u32
+}
+
 pub const SENTRY_DAMAGE: i32 = 50;
 /// Tiles a sentry can see, in Manhattan distance.
 pub const SENTRY_RANGE: i32 = 3;
@@ -1601,14 +1622,40 @@ impl CreatureKind {
         }
     }
 
-    /// Ticks per tile of movement.
-    pub fn move_cooldown(self) -> u32 {
+    /// The shipped walk speed, the definition word `+0x5B4`.
+    ///
+    /// The record copier `0x48A150` fills it from `Creatures.kwd` `+0xEB4`:
+    /// it divides the row's dword by the level cadence (`0x48A304`) and keeps
+    /// the low 16 bits, so the value is 12.12 tile units per engine turn. The
+    /// freeze and speed handlers read the same field as the creature's base
+    /// pace (`0x485010` restores it when a speed change ends), and the Imp's
+    /// 1884 is 2.17 turns a tile.
+    pub fn walk_speed(self) -> u32 {
         match self {
-            CreatureKind::Imp => 6,
-            CreatureKind::Goblin | CreatureKind::Skeleton | CreatureKind::DarkElf => 8,
-            CreatureKind::BileDemon => 12,
-            _ => 9,
+            CreatureKind::Imp => 1884,
+            CreatureKind::BileDemon => 409,
+            CreatureKind::Mistress
+            | CreatureKind::DarkElf
+            | CreatureKind::Goblin
+            | CreatureKind::Vampire
+            | CreatureKind::Skeleton
+            | CreatureKind::DarkAngel => 716,
+            CreatureKind::Warlock
+            | CreatureKind::Troll
+            | CreatureKind::Salamander => 614,
+            CreatureKind::BlackKnight => 512,
+            CreatureKind::Horny => 819,
         }
+    }
+
+    /// Ticks per tile of movement, from the shipped walk speed.
+    ///
+    /// A tile is [`TILE_UNITS`] of the same 12.12 units, so the engine needs
+    /// `4096 / speed` turns for one; one turn is a quarter of a game second,
+    /// or [`TICKS_PER_ENGINE_TURN`] port ticks. The quotient is rounded to the
+    /// nearest tick, so the Imp's 1884 is 6.5 and the port walks it in 7.
+    pub fn move_cooldown(self) -> u32 {
+        ticks_per_tile(self.walk_speed())
     }
 
     /// Mana cost to summon.
@@ -2953,13 +3000,29 @@ impl HeroKind {
         }
     }
 
-    /// Ticks per tile of movement.
-    pub fn move_cooldown(self) -> u32 {
+    /// The shipped walk speed, `Creatures.kwd` `+0xEB4` divided by the
+    /// cadence, the same field a Keeper creature walks by.
+    pub fn walk_speed(self) -> u32 {
         match self {
-            HeroKind::Thief | HeroKind::Fairy | HeroKind::Firefly | HeroKind::Rogue => 4,
-            HeroKind::Giant => 9,
-            _ => 6,
+            HeroKind::Chicken => 1884,
+            HeroKind::Guard => 512,
+            HeroKind::Thief => 614,
+            HeroKind::Dwarf => 921,
+            HeroKind::ElvenArcher => 716,
+            HeroKind::Knight => 512,
+            HeroKind::Monk => 614,
+            HeroKind::Wizard => 614,
+            HeroKind::Fairy => 819,
+            HeroKind::Giant => 512,
+            HeroKind::BlackKnight => 512,
+            HeroKind::Firefly => 1146,
+            HeroKind::Rogue => 716,
         }
+    }
+
+    /// Ticks per tile of movement, from the shipped walk speed.
+    pub fn move_cooldown(self) -> u32 {
+        ticks_per_tile(self.walk_speed())
     }
 
     /// Gold awarded when this hero falls.
@@ -16025,9 +16088,11 @@ mod tests {
             slow: 0,
             sleep: 0,
         });
-        // The hero walks to the door, then needs its move cooldown to run out
-        // before it swings.
-        for _ in 0..8 {
+        // The hero walks two tiles to the door at the Knight's shipped 24
+        // ticks a tile, then needs its move cooldown to run out before it
+        // swings. Sixty ticks is one blow and one retaliation, still inside
+        // the door's eight-second recharge.
+        for _ in 0..60 {
             world.step();
         }
         assert_eq!(world.heroes[0].hp, 500 - MAGIC_DOOR_DAMAGE);
@@ -19948,6 +20013,25 @@ mod tests {
         }
         assert_eq!(wall_max_for_code(0), 0);
         assert_eq!(wall_max_for_code(39), 0);
+    }
+
+    #[test]
+    fn movement_uses_the_shipped_walk_speeds() {
+        // `Creatures.kwd` +0xEB4 divided by the cadence, the definition's
+        // +0x5B4: 12.12 units per engine turn. A tile is 4096 units and a turn
+        // is three port ticks, so the Imp's 1884 is 6.5 ticks a tile.
+        assert_eq!(CreatureKind::Imp.walk_speed(), 7536 / 4);
+        assert_eq!(CreatureKind::BileDemon.walk_speed(), 1638 / 4);
+        assert_eq!(CreatureKind::Horny.walk_speed(), 3276 / 4);
+        assert_eq!(CreatureKind::Imp.move_cooldown(), 7);
+        assert_eq!(CreatureKind::Warlock.move_cooldown(), 20);
+        assert_eq!(CreatureKind::BileDemon.move_cooldown(), 30);
+        assert_eq!(HeroKind::Knight.move_cooldown(), 24);
+        assert_eq!(HeroKind::Firefly.move_cooldown(), 11);
+        assert_eq!(HeroKind::Dwarf.move_cooldown(), 13);
+        assert_eq!(TICKS_PER_ENGINE_TURN, 3);
+        assert_eq!(ticks_per_tile(0), 1, "a still thing still has a clock");
+        assert_eq!(ticks_per_tile(TILE_UNITS as u32), TICKS_PER_ENGINE_TURN);
     }
 
     #[test]
