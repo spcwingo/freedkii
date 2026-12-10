@@ -940,7 +940,11 @@ either - the `+0x139`/`+0x13D` pair it does fill is the level-object class's
 copier's `Data1`/`Data2` (record words `+0xB4`..`+0xBA`) are zero for the
 `Boulder` shot row. So the crush's magnitude is still open: the port keeps 45 as
 its own scale and resolves the trap as one area hit, rather than modelling
-the 4000-health rolling object. The code says so. A guard post has no shot
+the 4000-health rolling object. The object's own trampoline is mapped now -
+`0x495F40` seeds `StateId` from definition `+0x11B` and dispatches through
+20-byte entries at `0x6CFA04` registered at `0x4956F0`, with handler 5 the
+moving one and handler 1 the type-specific effect - but the `+0x11B` source is
+unlocated, so which state a trap boulder runs is still unknown. The code says so. A guard post has no shot
 (the byte is 0). The
 `freedkii-kwd` `building_costs` test pins every trap's byte and damage to
 the files.

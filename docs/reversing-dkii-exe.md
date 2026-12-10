@@ -1910,6 +1910,40 @@ which is not yet pinned. And the dump is the cheapest way to name an
 unlabelled structure in this executable: search for `push 0x6xxxxx` feeding a
 formatting call, then map the VA through the section raw address.
 
+### Recovered: the level object's state machine
+
+The `StateId`/`StateAge` pair drives a dispatcher at `0x495F40`. With state 0
+the routine seeds the object from its definition - `StateId = byte[def+0x11B]`,
+`StateAge = 0` - and returns. Otherwise it increments `StateAge`, indexes a
+20-byte entry table at `0x6CFA04` by `StateId`, and calls
+`entry->fn(ecx = this + entry->offset, entry->arg0, entry->arg1)`. The table
+lives past the end of `.data`'s raw image, so it is built at run time by
+`0x4956F0`, which writes entry `k` as `{fn, 0, 0, k}`:
+
+| state | handler | state | handler |
+| --- | --- | --- | --- |
+| 1 | `0x496000` | 7 | `0x6172D0` (shared no-op) |
+| 2 | `0x6172D0` | 8 | `0x4993F0` |
+| 3 | `0x4965C0` | 9 | `0x496AA0` |
+| 4 | `0x496670` | 10 | `0x499630` |
+| 5 | `0x496780` | 11 | `0x496EB0` |
+| 6 | `0x498E70` | 12 | `0x496BF0` |
+
+The handlers are interaction code, not a damage table. State 1 (`0x496000`)
+looks up the thing on the object's tile through vtable `+0x1D4`, tests the
+definition's `+0xF4` bits, and branches on the object's type byte `+0x12B`
+(1..3, 9); for a creature target it can call `0x486820` with
+`-[target+0x463]`. State 3 (`0x4965C0`) does the same with bit `0x80` of
+`+0xF4`; state 4 (`0x496670`) uses bit `0x40`. State 5 (`0x496780`) is the
+moving one - it is the only handler that calls the walk test `0x4AA140`
+(`0x4968F1`). State 9 reads definition byte `+0x113` and the object's `+0x16F`
+counter and plays sound cue `0x110`.
+
+So the trampoline is recovered but the boulder's own path is not: the spawned
+row-73 object starts in whatever state its definition `+0x11B` names, and the
+copier that would fill that byte has not been located, so which handler a
+trap boulder runs - and where it would apply crush damage - remains open.
+
 ### Recovered: the creature's debug dump names its timer block
 
 The creature class has the same kind of labelled dump, and it is far richer:
