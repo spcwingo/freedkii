@@ -950,10 +950,11 @@ raises 54, the angry threshold raises 11 (payday shortfalls, the Make Unhappy
 special 126), stun raises 15 (special 123), portal departures and rival
 abandonments raise 63, and a prison capture raises 7 on the hero. No
 condition in 3..16 is polled from the level's counters any more, matching
-`0x491c78` and `0x50c7d9`. Kinds 8, 9, 13 and 14 have no source in the port's
-simulation yet — no torture-chamber event on a placed thing, conversion,
-theft or leaving by another route — so they stay unraised; 11, 14 and 15 have
-no shipped node at all. Condition 73 is not one of them: the middle layer's case `0x4be58b`
+`0x491c78` and `0x50c7d9`. Conversion raises 9 on the skeleton a prisoner
+becomes, and theft raises 13 on the thief. Kinds 8 and 14 have no source in
+the port's simulation yet — no torture event on a placed thing and no leaving
+route other than the sacked 63 — so they stay unraised; 11, 14 and 15 have no
+shipped node at all. Condition 73 is not one of them: the middle layer's case `0x4be58b`
 reads the player's grouped-creature counter (see the dispatch table above),
 so it is state, not a raised event. The counter is the dword at `player+0x47b`:
 the add sites `0x508bac`/`0x50ac8f` test the low byte of `0x6dda58` (variable

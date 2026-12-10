@@ -2934,10 +2934,11 @@ only casters start at level 1.
     the Stun Imps special (123) raises 15 on each imp it freezes; a creature
     that walks into the portal raises 63, as does a rival's creature
     abandoned for unpaid wages; and a hero dragged into the prison raises 7
-    on its own tree. Kinds 9, 13 and 14 stay unraised because the simulation
-    has no convert, theft or leaving-by-another-route event of its own; 8 has
-    no placed thing to raise it on because the torture chamber acts on a
-    prisoner record. `0x50d860`
+    on its own tree. A prisoner that breaks raises 9 on the skeleton it
+    becomes, and a thief that lifts gold raises 13 on its own tree. Kinds 8
+    and 14 stay unraised: the torture chamber acts on a prisoner record with
+    no thing to raise on, and the port has no leaving route other than the
+    sacked 63. `0x50d860`
     is a different mechanism: it enables the node a map tile names when the
     tile is placed or cleared (`0x50dff5`, `0x50e38e`, `0x500f02`,
     `0x500f1d`), not an event push.
