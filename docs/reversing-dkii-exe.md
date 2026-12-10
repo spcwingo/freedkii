@@ -4863,6 +4863,19 @@ at `0x689c34`/`0x689c14` that holds the handler pointers. The four ids the
 trap-damage predicate answers for (`0xce`, `0xfc`, `0xfd`, `0xfe`) are rows of
 that table, not thing kinds, and nothing in the shipped files carries the rows.
 
+Reading the table out of the running process fills in the rest. All 256 rows
+are already populated at the front end, before any level loads, and level 1
+leaves them unchanged, so the rows are start-up state rather than level data.
+Row `n` sits at `0x6cd5be + 25*n`, and its layout is `u8 byte0; u8 kind;
+u8 byte2; u32 handler at +3; twelve zero bytes; u32 row index + 1 at +19;
+u16 at +23`. Every handler is a code address (244 distinct ones across the
+256 rows), the index at +19 always equals the row number plus one, and the
+trailing word is 2599 on 44 rows and otherwise takes values up to 2675 — the
+shape of an index into a text or speech table rather than a pointer. Row 0
+reads `64 00 00 90 22 47 00 ...`, the header and first row the initialiser at
+`0x4768c3` writes. No row name can be taken from the image because none of
+this is stored as data: the fields are built by start-up code.
+
 ## Still open
 
 Condition 39's good-creature kind byte is compared with the good creature's
@@ -4914,7 +4927,8 @@ section differs except `.rsrc` (99.6% of `.text`, 0.4% of `.rdata`), which fits
 SafeDisc's habit of keeping an enciphered copy of the executable for its
 integrity check rather than wrapping the shipped image in a loader.
 
-The run reaches the front end and stays there. `0x54aae0` is not a `DKII`-file
+The run reaches the front end, holds it, and can be driven from there into a
+level. `0x54aae0` is not a `DKII`-file
 check: the settings object at `0x7481a0` holds the HD path at `+0x108`
 (`0x7482a8`) and the buffer at `+0x61c` (`0x7487bc`) is `<HD path>data\Text\`;
 `0x5cee00` joins it and calls `GetFileAttributesA` at `0x5cee2a`, failing on
@@ -4978,19 +4992,27 @@ emulated inside an ordinary X window: the front end comes up as a 640x480
 `Dungeon Keeper II` child window of the `dk2 - Wine Desktop` window and runs
 at over 100% CPU indefinitely. The script reproduces it end to end.
 
-Gameplay proper — a loaded map — has not been driven from the retail binary
-yet, so the BSS tables below still have to come from a level.
+The front end does not respond to synthetic X input until the game is started
+with `-NOINTMOUSE`. With the default mouse path `xdotool mousemove` and `click`
+land on the right pixels and nothing happens; with the switch the front end
+follows the pointer normally. From there a level is reachable by hand: Single
+Player Game, New Campaign, the confirmation tick, the campaign map's first
+marker and the mission briefing's tick, after which `Warcrey - Smilesville`
+loads and runs. So gameplay proper is now driven from the retail binary as
+well as the front end.
 
 Emulating the start-up code by hand is still not an option for the BSS tables.
 The loader fills them at run time: `0x6cd5be` (the message/reaction table) and
 the variable slots at `0x6dd970`/`0x6dd97e` (ids 102 and 115) all lie past the
 end of the file, whose last byte is at `0x2C9800`. They can however be read
-from a live process now, and no debugger is needed: the game is an ordinary
-Linux process, so `/proc/<pid>/mem` serves the same window. Reading
-`0x6cd5be` from a front-end process gives `64 00 00 90 22 47 00 00 ...` — the
-reaction table is already populated during front-end init — while `0x6dd970`
-still holds front-end data, so those two variables are written only once a
-level is running. (Reading the same addresses with `winedbg DKII.exe` and
-gdb-style `x/8x` works too, until a breakpoint is set past display init, at
-which point winedbg itself faults with `c0000005`; `/proc/<pid>/mem` avoids
-that entirely.)
+from a live process, and no debugger is needed: the game is an ordinary Linux
+process, so `/proc/<pid>/mem` serves the same window, and a snapshot of
+`0x6c0200`..`0x7a6000` every few seconds makes the front end and the in-level
+state directly comparable. Reading `0x6cd5be` from a front-end process gives
+`64 00 00 90 22 47 00 00 ...`: the reaction table is already complete there,
+and it is unchanged in level 1. The two variable slots are filled at start-up
+as well, and hold `-275` (`0x6dd970`) and `33` (`0x6dd97e`) in both states, so
+a level load changes neither. Debuggers are the weak channel here — `winedbg`
+faults with `c0000005` once a breakpoint is set past display init, and `gdb`
+attaches and sets both software and hardware breakpoints at game addresses but
+never observes a hit — so `/proc/<pid>/mem` is what this note relies on.

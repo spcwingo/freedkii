@@ -2741,9 +2741,10 @@ only casters start at level 1.
 
    A level file can still override `+0x17b` through the `0x512820` callback, but
    this install's `DK2.vol` is a 0-byte stub, so no level override is observable
-   here, and the retail exe now reaches and holds its front end on this machine
-   but no level has been driven from it (see "Running the retail executable" in
-   `docs/reversing-dkii-exe.md`). The shipped defaults above are what the port
+   here. The retail exe now reaches and holds its front end on this machine,
+   and level 1 has been driven from it (started with `-NOINTMOUSE`, which the
+   front end needs before it accepts synthetic input); see "Running the retail
+   executable" in `docs/reversing-dkii-exe.md`. The shipped defaults above are what the port
    models; it keeps its training-room (plus combat-pit)
    grant because those two room objects are real XP sources, not because of the
    terrain gate.
