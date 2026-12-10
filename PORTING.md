@@ -461,7 +461,15 @@ row's fear (`+0xF10`) and threat (`+0xF12`) through
 ladders in `GlobalVariables.kwd` rows 2 and 3 through
 `LevelCurves::fear_percent`/`threat_percent`. It does **not** simulate panic:
 the 17-slot ring, the owner-position distance and the executable's choices
-around `FUN_0045d8f0`/`FUN_0045df40` are still unrecovered, and a port-owned
+around `FUN_0045d8f0`/`FUN_0045df40` are still unrecovered. The check is also
+not per tick: `FUN_0045df40` returns early unless the game clock exactly equals
+the creature's `+0x3d6`, a stamp the thing update at `0x475cb3` refreshes to
+`now + [0x6dd618] * [0x6dda1c]`. The first slot is the level cadence word every
+shipped level loads as 4; the second is fed by file record 203, shipped as 120.
+The stamp therefore advances 480 clock units, which in the portal-walk schedule
+are engine turns. Re-checking dread
+every tick would therefore be wrong independently of the ring and owner
+position. A port-owned
 substitute (a sense radius plus heart distance) made creatures flee from every
 hero and broke the campaign tests. Its `fear` field therefore remains a tick
 count set by the fear trap, not a dread-versus-threshold comparison. `+0xF0E` is **health per chicken**: the

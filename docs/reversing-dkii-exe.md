@@ -1438,6 +1438,21 @@ if (definition->byte_67e == 0 && FUN_0045ded0(creature)) panic_51b = 1;
 return panic_51b >= 3;
 ```
 
+The check does not run every tick. After the early flag tests the function
+compares the game clock (`0x50b3c0`) with `creature+0x3d6` and jumps to the
+reset-and-return-false tail unless the two are exactly equal
+(`0x45df98`..`0x45dfa6`). The thing update `0x475c70` is what restamps that
+word: when bit `0x800` of the thing's `+0x3e9` is set it clears the bit and
+writes `0x475cb3`'s `now + [0x6dd618] * [0x6dda1c]`, so the stamp arms one
+check and the cleared bit prevents another stamp until something sets it
+again. `0x6dd618` is setting slot 19, the level cadence word every shipped
+level loads as 4 at `0x5123d8`; `0x6dda1c` is fed by file record 203, whose
+only shipped content is 120. Their product is therefore 480 clock units. The clock is the one
+`FUN_004d10a0` schedules portal walks in, which the port treats as engine
+turns; if that reading holds here, a creature's dread is sampled at most once
+every 120 seconds, so a per-tick comparison would panic far too often even if
+the ring and owner position were known.
+
 The bit `0x40000` in `definition+0x686` is bit 2 of the attribute word at
 record `+0xF02`, and no shipped creature sets it: the whole table only uses
 bits 0, 1, 8, 9 and 10 of that word, so no shipped creature is born fearless.
