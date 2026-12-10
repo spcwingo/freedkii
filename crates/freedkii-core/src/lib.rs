@@ -63,10 +63,17 @@ pub const DREAD_PERIOD_TICKS: u64 = DREAD_PERIOD_TURNS * TICKS_PER_ENGINE_TURN a
 /// its shipped threat onto the creature. Ten is the original's own clamp on
 /// the dread distance (`FUN_0045d8f0` caps it at 10).
 ///
-/// The ring writers are `0x459d10` (append), `0x45d850` (remove) and the
-/// targeting code around `0x45b73a`, which is why the ring is read as combat
-/// relations rather than neighbours.
+/// The ring itself is recovered: `0x459d10` appends a 16-bit id to the first
+/// free slot of an eight-word list (`+0x4f7`, or `+0x507` for a non-zero
+/// selector), `0x45d850` unlinks the reciprocal entry, and the attack pass at
+/// `0x480772` scans those slots in order. The candidate scorer that decides
+/// which id to link is at `0x45b180` and is not fully recovered, so the port
+/// still chooses by proximity and does not fake a ring.
 pub const DREAD_RADIUS: i32 = 10;
+/// Slots in each of the original's two combat lists (`.data` `+0x4f7` and
+/// `+0x507` on a creature). Both are arrays of 16-bit thing ids, zero meaning
+/// empty.
+pub const COMBAT_LINK_SLOTS: usize = 8;
 /// Ticks between a magic door's retaliatory fireballs: the guide's 8 seconds.
 pub const MAGIC_DOOR_RECHARGE: u32 = 8 * TICKS_PER_SECOND;
 /// Ticks between automatic door repairs.

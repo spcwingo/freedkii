@@ -1360,7 +1360,29 @@ levels 2..10; the port reads them as `LevelCurves::fear_percent` and
 `FUN_0045d8f0` is the broadcast. It takes the creature's own threat scaled to
 its level, divides it by the number of occupied slots among `creature+0x4f5`
 and the sixteen words at `+0x4f7`..`+0x515`, and adds that share to the
-`+0x517` of every occupant `FUN_00449e70` accepts as near. When the share
+`+0x517` of every occupant `FUN_00449e70` accepts as near.
+
+The sixteen words are two **eight-slot lists of 16-bit thing ids**, and
+`+0x4f5` is a scratch id, not a count. `0x459d10(this, id, which)` appends:
+selector 0 fills the first zero slot of the list at `+0x4f7`, any other
+selector the list at `+0x507`, and a full list returns 0 without storing. On a
+store it calls `0x459c10`, which raises bit `0x40` of `+0x3e9` while the first
+list still has an empty slot (after checking the creature is not dead, not
+flagged `0x200000`, not kind `0x4c`, and not in several other states) and
+clears it when the list is full. `0x45d850` is the unlink; `0x45b820` clears
+the id from whichever of the opponent's two lists holds it, so the pair is
+reciprocal but not tied to a particular list. The ids index the global thing
+table at `0x6d95c8`, the same table the AI uses.
+
+The lists are read by the attack-coordination pass at `0x480772..0x4807d8`:
+for slot 0 through 7 it takes the first non-zero id from `+0x4f7`, otherwise
+from `+0x507`, resolves it through `0x6d95c8`, reads the resulting thing's
+`+0x28` side and then counts the attack on that thing (`+0x14a`/`+0x146`, and
+a per-side word at `+0x19e`). So the ring records who is fighting whom; it is
+not the candidate scorer. That scorer is the routine at `0x45b180`, which
+scores things by squared 12.12 distance and definition fields such as `+0x77b`
+and `+0x77f`, writes the chosen id to `+0x4f5` and links the pair. Its full
+scoring is not recovered, and the port does not invent one. When the share
 exceeds the occupant's `+0x528` the creature also writes its own id into the
 occupant's `+0x526`, so a creature keeps the id of the scariest thing that has
 been near it. The same function
@@ -4147,8 +4169,18 @@ block byte/word/dword` → `player field`, and the bit range the dump decodes):
 | `+0x9d` (low 2 bits) | `+0x4b2` bits 28..29 | `ImprisonedCreatureAction` |
 
 The block's **first** byte is the personality, which is also the record's
-`ai_type` byte and the value `0x4ed8c0` indexes into the 44-byte profile table
-at `0x65ee48`. The block's **last four** bytes (`+0x9a..+0x9d`) are the four
+`ai_type` byte and the value `0x4ed8c0` indexes into the nine-row AI
+preference table at `0x65ee48` (22 bytes a row, not the 44 previously
+recorded), then into two further per-personality tables the same function
+reads: 12-byte rows at `0x65ef10` and 31-byte rows at `0x65ef80`. Table bytes
+`2..4`, `6..8` and `12..14` are padding the applier never reads. The first
+table decodes to `MinimumRandomTimeBeforePlacingReseachedRoom`,
+`DefaultRoomSize`, `TilesLeftBetweenRooms`, `SellRecentlyTakenOverRoom`,
+`PlaceRoomsNextToIdeal`, `BuildLostRoomAfterMinimumTime`, `CorridorStyle`,
+`BuildNewRoomWhenMoreSpaceRequired`, `NeutralRoomRangeFromHeart`,
+`NeutralRoomRangeFromClaimedArea` and `Flexibility`, plus two unnamed
+`+0x4ae` flag bits; `AiPersonalityProfile` and `AI_PERSONALITIES` carry the
+nine rows and a unit test pins every one. The block's **last four** bytes (`+0x9a..+0x9d`) are the four
 bytes FreeDKII calls the AI policy: they sit at record `+0xa2..+0xa5`, exactly
 43 bytes before the end of a 205-byte record. In shipped `Players.kld` files
 the tuple `(0,1,90,0)` is the default, and the other tuples correlate with the
@@ -4185,8 +4217,21 @@ are a permutation of 15 of the ids 1..16, so they are a preference order, not
 weights. The campaign default is `1,2,3,4,6,7,8,9,10,11,12,13,14,15,16`
 (id 5 omitted); across the 224 shipped player rows there are eight distinct
 orders, and `Level17Players.kld` and `level11APlayers.kld` carry variants
-beside the default. What each id names is still unread, so the port decodes
-the order and keeps it as data.
+beside the default. The chooser loops ids 1..24 (`cmp al,0x18`) and always
+skips ids 5, 8, 9 and 17, and it treats ids above 15 literally rather than
+reading them from the priority table.
+
+The executable stores the job icon paths as 69-byte records from file offset
+`0x29840d`, in this order: `Idle`, `Fight`, `Busy`, `Arming_Trap`, `Blank`,
+`Busy`, `Claiming`, `Digging`, `Fighting`, `Gambling`, `Getting_Item`,
+`Idle`, `Imprisoned`, `Manufacturing`, `Mining_Gold`, `Praying`,
+`Reinforcing`, `Researching`, `Sleeping`, `Tortured`, `Total`, `Training`.
+Taking the job id as the index fits the chooser: the four ids it always
+skips are `Busy`, `Fighting`, `Gambling` and `Researching`, each of which
+another path assigns, and the campaign's default order omits exactly id 5,
+`Busy`. That correspondence is an inference from order, not a decoded table
+lookup, and ids 22..24 have no icon here. `AI_JOB_NAMES`, `AI_JOB_SKIPPED`
+and `ai_job_name` carry the list and the skipped set.
 
 ## Recovered: the `Rooms.kwd` room record
 

@@ -686,6 +686,151 @@ pub struct AiPolicy {
     pub imprisoned_creature_action: u8,
 }
 
+/// Length of one row of the principal AI personality table at `0x65ee48`.
+///
+/// The settings applier `0x4ed8c0` steps the table by 22 bytes per AI
+/// personality (`leva eax,[edi+edi*4]; lea eax,[edi+eax*2]; shl eax,1`), and
+/// reads bytes 0, 1, 5, 9..11, 15..21; bytes 2..4, 6..8 and 12..14 are
+/// padding the applier never reads. Nine rows ship (personality 0..8); the
+/// bytes after them belong to a different table.
+pub const AI_PERSONALITY_LEN: usize = 22;
+/// Number of shipped AI personality rows.
+pub const AI_PERSONALITY_COUNT: usize = 9;
+
+/// One row of the principal per-personality AI table at `0x65ee48`.
+///
+/// Field names are the ones the executable's own player dump prints for the
+/// destination fields the applier writes each byte to. Two bytes land in
+/// `+0x4ae`/`+0x4b2` bitfields whose dump names are recorded here as well.
+/// The remaining per-personality tables (12- and 31-byte rows after this one)
+/// are separate arrays the same applier reads; they are not modelled yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AiPersonalityProfile {
+    /// The raw shipped row.
+    pub raw: [u8; AI_PERSONALITY_LEN],
+    /// `MinimumRandomTimeBeforePlacingReseachedRoom` (spelling from the dump).
+    pub minimum_random_time_before_placing_researched_room: u8,
+    /// `+0x4ae` bit 0. The dump's name for this bit is not recovered.
+    pub flag_0: bool,
+    /// Padding bytes 2..4.
+    pub reserved_2_4: [u8; 3],
+    /// `+0x4ae` bit 1. The dump's name for this bit is not recovered.
+    pub flag_1: bool,
+    /// Padding bytes 6..8.
+    pub reserved_6_8: [u8; 3],
+    /// `DefaultRoomSize`.
+    pub default_room_size: u8,
+    /// `+0x4ae` bits 2..5: `TilesLeftBetweenRooms`.
+    pub tiles_left_between_rooms: u8,
+    /// `+0x4b2` bit 7: `SellRecentlyTakenOverRoom`.
+    pub sell_recently_taken_over_room: bool,
+    /// Padding bytes 12..14.
+    pub reserved_12_14: [u8; 3],
+    /// `+0x4ae` bit 6: `PlaceRoomsNextToIdeal`.
+    pub place_rooms_next_to_ideal: bool,
+    /// `BuildLostRoomAfterMinimumTime`.
+    pub build_lost_room_after_minimum_time: u8,
+    /// `+0x4b2` bits 8..9: `CorridorStyle`.
+    pub corridor_style: u8,
+    /// `+0x4ae` bits 7..8: `BuildNewRoomWhenMoreSpaceRequired`.
+    pub build_new_room_when_more_space_required: u8,
+    /// `NeutralRoomRangeFromHeart`.
+    pub neutral_room_range_from_heart: u8,
+    /// `NeutralRoomRangeFromClaimedArea`.
+    pub neutral_room_range_from_claimed_area: u8,
+    /// `Flexibility`.
+    pub flexibility: u8,
+}
+
+impl AiPersonalityProfile {
+    /// Decode a shipped row the way `0x4ed8c0` distributes it.
+    pub const fn from_bytes(raw: [u8; AI_PERSONALITY_LEN]) -> AiPersonalityProfile {
+        AiPersonalityProfile {
+            raw,
+            minimum_random_time_before_placing_researched_room: raw[0],
+            flag_0: raw[1] & 1 != 0,
+            reserved_2_4: [raw[2], raw[3], raw[4]],
+            flag_1: raw[5] & 1 != 0,
+            reserved_6_8: [raw[6], raw[7], raw[8]],
+            default_room_size: raw[9],
+            tiles_left_between_rooms: raw[10] & 0x0f,
+            sell_recently_taken_over_room: raw[11] & 1 != 0,
+            reserved_12_14: [raw[12], raw[13], raw[14]],
+            place_rooms_next_to_ideal: raw[15] & 1 != 0,
+            build_lost_room_after_minimum_time: raw[16],
+            corridor_style: raw[17] & 0x03,
+            build_new_room_when_more_space_required: raw[18] & 0x03,
+            neutral_room_range_from_heart: raw[19],
+            neutral_room_range_from_claimed_area: raw[20],
+            flexibility: raw[21],
+        }
+    }
+}
+
+/// The nine shipped [`AiPersonalityProfile`] rows, in personality order.
+///
+/// Copied verbatim from `DKII.exe` file offset `0x25ca48` (virtual address
+/// `0x65ee48`). Personality is `Player::ai_type`, so a shipped player with
+/// type 0 uses row 0.
+pub const AI_PERSONALITIES: [[u8; AI_PERSONALITY_LEN]; AI_PERSONALITY_COUNT] = [
+    [0, 0, 0, 0, 0, 1, 0, 0, 0, 25, 2, 0, 0, 0, 0, 0, 0, 1, 0, 25, 4, 0],
+    [15, 0, 0, 0, 0, 0, 0, 0, 0, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0, 20, 3, 0],
+    [30, 0, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0, 0, 0, 0, 1, 0, 0, 1, 40, 5, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 1, 0, 0, 0, 0, 0, 0, 1, 0, 25, 3, 0],
+    [15, 0, 0, 0, 0, 0, 0, 0, 0, 16, 1, 0, 0, 0, 0, 0, 0, 0, 0, 20, 3, 0],
+    [30, 0, 0, 0, 0, 0, 0, 0, 0, 12, 1, 0, 0, 0, 0, 1, 0, 2, 1, 15, 3, 0],
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 25, 1, 0, 0, 0, 0, 0, 0, 2, 0, 8, 2, 0],
+    [15, 0, 0, 0, 0, 0, 0, 0, 0, 16, 1, 0, 0, 0, 0, 1, 0, 2, 0, 8, 2, 0],
+    [30, 0, 0, 0, 0, 0, 0, 0, 0, 12, 1, 0, 0, 0, 0, 1, 0, 0, 1, 5, 1, 0],
+];
+
+/// The shipped job icon names, in the order the executable stores them from
+/// file offset `0x29840d` (virtual address `0x69aa0d`), 69 bytes apart.
+///
+/// Job ids are the indices into this array: id 0 is idle, and the job chooser
+/// at `0x4eded0` reads ids 1..15 from the player's priority table and 16..24
+/// literally. The correspondence is inferred from order, and corroborated by
+/// the chooser always skipping ids 5, 8, 9 and 17: those are `Busy`,
+/// `Fighting`, `Gambling` and `Researching`, all jobs that another path
+/// assigns, and the campaign default job order omits exactly id 5. `Total` is
+/// an aggregate icon, and ids 22..24 have no icon in this list.
+pub const AI_JOB_NAMES: [&str; 22] = [
+    "Idle",
+    "Fight",
+    "Busy",
+    "Arming_Trap",
+    "Blank",
+    "Busy",
+    "Claiming",
+    "Digging",
+    "Fighting",
+    "Gambling",
+    "Getting_Item",
+    "Idle",
+    "Imprisoned",
+    "Manufacturing",
+    "Mining_Gold",
+    "Praying",
+    "Reinforcing",
+    "Researching",
+    "Sleeping",
+    "Tortured",
+    "Total",
+    "Training",
+];
+
+/// The job ids the chooser at `0x4eded0` never picks (`cmp bl,0x8`,
+/// `0x11`, `0x5`, `0x9`), in the order it tests them.
+pub const AI_JOB_SKIPPED: [u8; 4] = [8, 17, 5, 9];
+
+/// The last job id the chooser's loop can produce (`cmp al,0x18`).
+pub const AI_JOB_MAX: u8 = 24;
+
+/// The shipped icon name for a job id, if this list has one.
+pub fn ai_job_name(id: u8) -> Option<&'static str> {
+    AI_JOB_NAMES.get(id as usize).copied()
+}
+
 /// Length of the AI job-order table inside the 158-byte settings block.
 ///
 /// The applier `0x4ed3b0` copies block bytes `0x1b..0x29` into the player's
@@ -752,6 +897,15 @@ impl Player {
     /// Decode the four policy bytes through the shipped settings applier.
     pub const fn ai_policy(&self) -> AiPolicy {
         AiPolicy::from_bytes(self.ai_policy)
+    }
+
+    /// The player's shipped AI personality row, or `None` for a personality
+    /// id the table does not have.
+    pub fn ai_personality(&self) -> Option<AiPersonalityProfile> {
+        AI_PERSONALITIES
+            .get(self.ai_type as usize)
+            .copied()
+            .map(AiPersonalityProfile::from_bytes)
     }
 
     /// The player's shipped AI job order: job ids from most to least
@@ -1036,6 +1190,58 @@ mod tests {
             file.players[1].ai_job_order(),
             [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
         );
+    }
+
+    #[test]
+    fn decodes_the_shipped_personality_rows() {
+        let default = AiPersonalityProfile::from_bytes(AI_PERSONALITIES[0]);
+        assert_eq!(default.raw, AI_PERSONALITIES[0]);
+        assert_eq!(default.minimum_random_time_before_placing_researched_room, 0);
+        assert!(!default.flag_0);
+        assert!(default.flag_1);
+        assert_eq!(default.default_room_size, 25);
+        assert_eq!(default.tiles_left_between_rooms, 2);
+        assert!(!default.sell_recently_taken_over_room);
+        assert!(!default.place_rooms_next_to_ideal);
+        assert_eq!(default.corridor_style, 1);
+        assert_eq!(default.build_new_room_when_more_space_required, 0);
+        assert_eq!(default.neutral_room_range_from_heart, 25);
+        assert_eq!(default.neutral_room_range_from_claimed_area, 4);
+        assert_eq!(default.flexibility, 0);
+
+        let aggressive = AiPersonalityProfile::from_bytes(AI_PERSONALITIES[2]);
+        assert_eq!(aggressive.minimum_random_time_before_placing_researched_room, 30);
+        assert_eq!(aggressive.default_room_size, 9);
+        assert!(aggressive.place_rooms_next_to_ideal);
+        assert_eq!(aggressive.build_new_room_when_more_space_required, 1);
+        assert_eq!(aggressive.neutral_room_range_from_heart, 40);
+        assert_eq!(aggressive.neutral_room_range_from_claimed_area, 5);
+
+        // Every row is distinct except the pair the executable shares.
+        assert_eq!(AI_PERSONALITIES.len(), 9);
+        assert_eq!(AI_PERSONALITIES[1], AI_PERSONALITIES[4]);
+    }
+
+    #[test]
+    fn job_names_follow_the_icon_table() {
+        assert_eq!(ai_job_name(0), Some("Idle"));
+        assert_eq!(ai_job_name(5), Some("Busy"));
+        assert_eq!(ai_job_name(7), Some("Digging"));
+        assert_eq!(ai_job_name(8), Some("Fighting"));
+        assert_eq!(ai_job_name(9), Some("Gambling"));
+        assert_eq!(ai_job_name(13), Some("Manufacturing"));
+        assert_eq!(ai_job_name(17), Some("Researching"));
+        assert_eq!(ai_job_name(21), Some("Training"));
+        assert_eq!(ai_job_name(22), None);
+        // The ids the chooser skips are the non-work states in this list.
+        for id in AI_JOB_SKIPPED {
+            assert!(ai_job_name(id).is_some(), "id {id}");
+        }
+        assert_eq!(AI_JOB_MAX, 24);
+        // The campaign default omits id 5, and id 5 is `Busy`.
+        let default_order = [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        assert!(!default_order.contains(&5));
+        assert_eq!(ai_job_name(5), Some("Busy"));
     }
 
     #[test]

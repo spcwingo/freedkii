@@ -1191,8 +1191,11 @@ The block's middle bytes `0x1b..0x29` are also shipped data: a 15-entry AI
 walked by the chooser `0x4eded0`, which treats each byte as a job id and takes
 the first one the player can run. The default is
 `1,2,3,4,6,7,8,9,10,11,12,13,14,15,16` (job 5 omitted) and eight distinct
-orders ship. What each job id names is still unread, so `Player::ai_job_order`
-exposes the order and the rival AI does not drive itself from it yet.
+orders ship. The engine also stores its job icon names in order, and taking the
+job id as the index fits the chooser's fixed skips (5 `Busy`, 8 `Fighting`,
+9 `Gambling`, 17 `Researching`) and the default order's missing id 5;
+`AI_JOB_NAMES`/`ai_job_name` carry that inferred mapping. The rival AI does
+not drive itself from the order yet.
 
 The rival AI is FreeDKII's own, not the shipped policy bytes: a rival's
 creatures engage the nearest hero or creature of a Keeper they are not allied
@@ -3363,9 +3366,15 @@ only casters start at level 1.
   fear trap's flight branch. Heroes carry the same panic counter and shipped
   fear/group-fear bytes, and fall back on their gate at panic 3. One stand-in
   is explicit: the original's combat ring (`+0x4f5` plus the two eight-word
-  lists) is replaced by the nearest hostile things within ten tiles.
-  Full job priorities, the complete 20-realm map set and real combat pacing
-  are still open.
+  lists) is replaced by the nearest hostile things within ten tiles. The ring
+  itself is now recovered structurally — `0x459d10` appends an id to the
+  first free slot of the `+0x4f7` or `+0x507` list, `0x45d850` unlinks the
+  reciprocal entry, and `0x480772` scans the slots in order to count attacks —
+  but the candidate scorer at `0x45b180` that decides which id to link is not
+  fully decoded, so the port keeps its proximity choice rather than inventing
+  a ring population rule. Full job priorities are now decoded as data
+  (`Player::ai_job_order`, `AI_JOB_NAMES`), the complete 20-realm map set and
+  real combat pacing are still open.
 - **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game
   cues play the shipped MPEG waves through FFmpeg. The `.tgq` films in
   `Data/Movies` now play too: FFmpeg's `ea` demuxer and `tqi` decoder stream
