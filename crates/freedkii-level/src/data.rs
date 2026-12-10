@@ -640,6 +640,56 @@ fn decode(kind: u32, body: &[u8]) -> Thing {
     }
 }
 
+/// Length of the computer player's AI settings block in a `Players.kld`
+/// record.
+///
+/// The level record applier `0x512d00` copies 0x27 dwords and one word
+/// (158 bytes) from the record's offset 8 into the player's AI object and
+/// hands that block to the settings applier `0x4ed3b0`, which reads source
+/// offsets 0x00 through 0x9d. The block therefore ends exactly 158 bytes
+/// later, at record offset 0xa6, where the trigger id begins.
+pub const AI_SETTINGS_LEN: usize = 158;
+
+/// The four AI policy bytes at the end of a player's shipped AI settings
+/// block, decoded through the settings applier `0x4ed3b0`.
+///
+/// The applier reads the block's last four bytes (0x9a..0x9d) into four
+/// settings, and the debug dump at `0x4f8e00` names those settings at the
+/// destination offsets: bits 17..18 of `+0x4ae`, byte `+0x4c1`, byte
+/// `+0x4d1` and bits 28..29 of `+0x4b2`. Every scripted player whose AI flag
+/// is set carries one of a handful of tuples, and the tuple tracks the
+/// personality byte at record offset 8, which is the first byte of the same
+/// block. What each setting does to the original's plan is still unrecovered,
+/// so the port carries the values and does not act on them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AiPolicy {
+    /// The four shipped bytes, in record order.
+    pub raw: [u8; 4],
+    /// `ProbabilityOfMovingCreatureForResearch` (block byte `0x9a`, low two
+    /// bits); 0..=2 in every shipped row.
+    pub probability_of_moving_creature_for_research: u8,
+    /// `SpecialSearchChance` (block byte `0x9b`); 0 or 1 shipped.
+    pub special_search_chance: u8,
+    /// `SpecialFindChance` (block byte `0x9c`); 0, 20, 50 or 90 shipped.
+    pub special_find_chance: u8,
+    /// `ImprisonedCreatureAction` (block byte `0x9d`, low two bits); 0..=2
+    /// shipped.
+    pub imprisoned_creature_action: u8,
+}
+
+impl AiPolicy {
+    /// Decode the four bytes the way the shipped settings applier does.
+    pub const fn from_bytes(raw: [u8; 4]) -> AiPolicy {
+        AiPolicy {
+            raw,
+            probability_of_moving_creature_for_research: raw[0] & 3,
+            special_search_chance: raw[1],
+            special_find_chance: raw[2],
+            imprisoned_creature_action: raw[3] & 3,
+        }
+    }
+}
+
 /// One player's setup, from `Players.kld`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Player {
@@ -660,13 +710,26 @@ pub struct Player {
     /// exactly as shipped. The campaign's default is `(0, 1, 90, 0)`; every
     /// shipped tuple has 0/1/2 in the first byte, 0/1 in the second, one of
     /// 0/20/50/90 in the third, and 0/1/2 in the fourth, while non-AI rows
-    /// are all zero. Which setting each byte is has not been recovered, so
-    /// the port carries them as data and its rival AI does not read them.
+    /// are all zero. See [`AiPolicy`] for the settings they name.
     pub ai_policy: [u8; 4],
+    /// The whole shipped AI settings block, record offsets 8..166, kept
+    /// byte for byte. Its first byte is [`Player::ai_type`] and its last four
+    /// are [`Player::ai_policy`]. The shipped applier `0x4ed3b0` maps the
+    /// rest to named fields (room style, trap and door preferences, spell
+    /// preferences, threat ratios and so on); the port carries it as data
+    /// for a future AI.
+    pub ai_settings: [u8; AI_SETTINGS_LEN],
     /// The player's trigger chain, the `Players.kld` record's word 39 bytes
     /// before its end. The original copies it into the player's slot in the
     /// 24-chain table at `Level+0x30b0`; zero means the player has none.
     pub trigger: u16,
+}
+
+impl Player {
+    /// Decode the four policy bytes through the shipped settings applier.
+    pub const fn ai_policy(&self) -> AiPolicy {
+        AiPolicy::from_bytes(self.ai_policy)
+    }
 }
 
 /// Every player in a `Players.kld`.
@@ -703,6 +766,10 @@ impl PlayersFile {
                 .unwrap_or(32);
             let name =
                 String::from_utf8_lossy(&record[stride - 32..stride - 32 + name_end]).into_owned();
+            let mut ai_settings = [0u8; AI_SETTINGS_LEN];
+            if let Some(block) = record.get(8..8 + AI_SETTINGS_LEN) {
+                ai_settings.copy_from_slice(block);
+            }
             players.push(Player {
                 id: record[stride - 37] as i8,
                 name,
@@ -720,11 +787,13 @@ impl PlayersFile {
                     record[stride - 41],
                     record[stride - 40],
                 ],
+                ai_settings,
                 trigger: u16_at(record, stride - 39).unwrap_or(0),
             });
         }
         Ok(PlayersFile { players })
     }
+
 
     /// The human Keeper.
     ///
@@ -911,6 +980,20 @@ mod tests {
         assert_eq!(human.trigger, 1);
         assert!(file.players[1].is_ai);
         assert_eq!(file.players[1].ai_policy, [0, 1, 90, 0]);
+        let policy = file.players[1].ai_policy();
+        assert_eq!(policy.raw, [0, 1, 90, 0]);
+        assert_eq!(policy.probability_of_moving_creature_for_research, 0);
+        assert_eq!(policy.special_search_chance, 1);
+        assert_eq!(policy.special_find_chance, 90);
+        assert_eq!(policy.imprisoned_creature_action, 0);
+        // The block runs from record 8 to 166, so its last four bytes are
+        // the policy bytes, and its first byte is the AI personality.
+        assert_eq!(file.players[1].ai_settings.len(), AI_SETTINGS_LEN);
+        assert_eq!(
+            &file.players[1].ai_settings[AI_SETTINGS_LEN - 4..],
+            &[0, 1, 90, 0]
+        );
+        assert_eq!(file.players[1].ai_settings[0], file.players[1].ai_type);
     }
 
     #[test]

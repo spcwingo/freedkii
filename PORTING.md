@@ -1124,9 +1124,10 @@ The fields used are fixed from the start and the end of the record:
 ```text
 +0x00  i32  starting gold
 +0x04  u32  is AI
-+0x08  u8   AI personality
++0x08  u8   AI personality (first byte of the AI settings block)
++0x09  u8[157] rest of the shipped AI settings block
 -59    u32  starting mana
--43    u8[4] AI policy bytes
+-43    u8[4] AI policy bytes (the block's last four bytes)
 -39    u16  trigger id
 -37    i8   player id
 -32    char name[32]
@@ -1152,11 +1153,31 @@ player, at the authored tile and experience level. Fourteen campaign factions
 are staged this way — level 10 is Asmodeus with ten creatures, level 13
 Malleus with 43, level 18 Nemesis, Fabian and Faust.
 
-The four policy bytes are carried but not interpreted. Every shipped tuple
-has 0/1/2 in the first byte, 0/1 in the second, one of 0/20/50/90 in the
-third and 0/1/2 in the fourth; `(0, 1, 90, 0)` is the campaign default, and
-human rows are usually all zero. Which AI setting each byte is has not been
-recovered, so the rival AI does not read them.
+The AI settings block is the 158 bytes at record offsets 8..166. The level's
+player applier `0x512d00` copies it into the computer player and calls the
+settings applier `0x4ed3b0`, which reads block offsets `0x00..0x9d` and maps
+them to the named fields the debug dump at `0x4f8e00` prints (room style, trap
+and door preferences, spell preferences, tendency money and speed, threat and
+mana ratios and so on). `freedkii-level` carries the whole block as
+`Player::ai_settings`; its first byte is the personality (also `ai_type`).
+
+The block's last four bytes are the four policy bytes at record `-43..-40`.
+The shipped applier reads them as four settings, and the debug dump names
+them at their destinations:
+
+```text
+block +0x9a & 3  -> +0x4ae bits 17..18  ProbabilityOfMovingCreatureForResearch
+block +0x9b      -> +0x4c1             SpecialSearchChance
+block +0x9c      -> +0x4d1             SpecialFindChance
+block +0x9d & 3  -> +0x4b2 bits 28..29  ImprisonedCreatureAction
+```
+
+Every shipped tuple has 0/1/2 in the first byte, 0/1 in the second, one of
+0/20/50/90 in the third and 0/1/2 in the fourth; `(0, 1, 90, 0)` is the
+campaign default, and human rows are usually all zero. The tuple tracks the
+personality byte, and `docs/reversing-dkii-exe.md` lists the shipped families.
+What each setting changes in the original's plan is still unrecovered, so the
+port decodes and carries them but the rival AI does not act on them.
 
 The rival AI is FreeDKII's own, not the shipped policy bytes: a rival's
 creatures engage the nearest hero or creature of a Keeper they are not allied
@@ -3316,8 +3337,9 @@ only casters start at level 1.
   with the army they hold, and cast Keeper spells from their own mana at the
   shipped costs, keep their own per-player availability rows, and research
   their own `RESEARCH_ORDER` steps in their own libraries. The shipped AI
-  policy bytes are still not modelled, so spell choice, spell pacing and the
-  army-sized room targets are the port's own.
+  policy block and its four policy settings are decoded and carried in
+  `Player::ai_settings`, but the original's use of them is unread, so spell
+  choice, spell pacing and the army-sized room targets are the port's own.
   Full job priorities, the complete 20-realm map set and real combat pacing
   are still open.
 - **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game

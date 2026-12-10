@@ -4099,6 +4099,48 @@ The AI settings dump at `0x4f91c1..0x4f94f8` (`esi+0x4b2` bits `0x17..0x19`
 `SpellPreference`, `0x1a..0x1b` `UseKeeperSpells`) belongs to the
 computer-player controller and is unrelated to this per-creature choice.
 
+## Recovered: the `Players.kld` AI settings block and its policy bytes
+
+Every `Players.kld` record carries a 158-byte computer-player settings block
+at record offset **8**. The level's player applier `0x512d00` reads starting
+gold from record `+0` and the AI flag from `+4`; when the flag is set it calls
+`0x4b22b0` on the player object, copies `0x27` dwords plus one word (158
+bytes) from record `+8` to a stack buffer, and calls `0x4b22d0`, which forwards
+the block to `0x4ed3b0`. That applier reads block offsets `0x00..0x9d`, so the
+block ends exactly where the record's trigger id begins at `+0xa6`. The same
+applier function's field list is dumped by `0x4f8dxx..0x4f9591`, which prints
+source and destination side by side.
+
+Some of the mappings `0x4ed3b0` makes, with the dump's own names (`source
+block byte/word/dword` → `player field`, and the bit range the dump decodes):
+
+| block | player field | name |
+|---|---|---|
+| `+0x01` | `+0x4df` | `TendancySpeed` |
+| `+0x02` | `+0x4e0` | `Openness` |
+| `+0x66` (word) | `+0x4e1` | `GoldValue` |
+| `+0x58` (word) | `+0x4e3` | `ManaValue` |
+| `+0x86` (word) | `+0x4ab` | `TendancyMoney` |
+| `+0x90` | `+0x4be` | `TilesPerImpRatio` |
+| `+0x9a` (low 2 bits) | `+0x4ae` bits 17..18 | `ProbabilityOfMovingCreatureForResearch` |
+| `+0x9b` | `+0x4c1` | `SpecialSearchChance` |
+| `+0x9c` | `+0x4d1` | `SpecialFindChance` |
+| `+0x9d` (low 2 bits) | `+0x4b2` bits 28..29 | `ImprisonedCreatureAction` |
+
+The block's **first** byte is the personality, which is also the record's
+`ai_type` byte and the value `0x4ed8c0` indexes into the 44-byte profile table
+at `0x65ee48`. The block's **last four** bytes (`+0x9a..+0x9d`) are the four
+bytes FreeDKII calls the AI policy: they sit at record `+0xa2..+0xa5`, exactly
+43 bytes before the end of a 205-byte record, and they are the only part of the
+block whose shipped values vary from player to player. In shipped
+`Players.kld` files the tuple `(0,1,90,0)` is the default (65 rows across the
+campaign and editor maps), and the other tuples correlate with the personality
+byte: 2 carries `(0,1,50,1)`/`(1,1,20,1)`, 4 carries the `(0,1,50,x)` family,
+5 carries `(1,1,20,1)`, 6 carries `(0,0,0,0)` and 8 carries
+`(2,0,0,1)`/`(2,1,20,1)`. What the original's planner does with each value is
+still unread; the port now carries the block, decodes the four names, and
+does not yet act on them.
+
 ## Recovered: the `Rooms.kwd` room record
 
 `Data/editor/Rooms.kwd` is a 56-byte header followed by 23 records of 1055

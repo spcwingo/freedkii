@@ -2637,9 +2637,12 @@ fn shipped_heroes_keep_their_authored_levels() {
     assert!(above_one > 0, "some retail map must place a hero above level 1");
 }
 
-/// The four AI policy bytes every `Players.kld` record carries are read out
-/// verbatim. Their setting meaning is unrecovered, so this only pins the
-/// shipped value families and the reader's offsets.
+/// The shipped AI settings block and the four policy bytes at its end are
+/// read out verbatim. The block is the 158 bytes the level record applier
+/// copies into the AI object, so its first byte is the personality and its
+/// last four are the policy bytes. What each policy setting changes in the
+/// original's plan stays unrecovered, so this pins the structure, the named
+/// settings and the shipped value families rather than behaviour.
 #[test]
 fn shipped_players_carry_their_ai_policy_bytes() {
     let Some(dir) = maps_dir() else {
@@ -2658,6 +2661,23 @@ fn shipped_players_carry_their_ai_policy_bytes() {
         };
         for player in &file.players {
             let policy = player.ai_policy;
+            assert_eq!(player.ai_settings.len(), 158);
+            assert_eq!(
+                &player.ai_settings[154..],
+                &policy,
+                "level {}: the block ends with the policy bytes",
+                level + 1
+            );
+            assert_eq!(
+                player.ai_settings[0], player.ai_type,
+                "level {}: the block starts with the personality",
+                level + 1
+            );
+            let decoded = player.ai_policy();
+            assert_eq!(decoded.probability_of_moving_creature_for_research, policy[0] & 3);
+            assert_eq!(decoded.special_search_chance, policy[1]);
+            assert_eq!(decoded.special_find_chance, policy[2]);
+            assert_eq!(decoded.imprisoned_creature_action, policy[3] & 3);
             assert!(
                 policy[0] <= 2 && policy[1] <= 1,
                 "level {}: shipped policy head {policy:?}",
