@@ -2336,17 +2336,24 @@ the one recovered effect: slot 35 of the shot-impact table moves `Data1`
 percent of the caster's level-scaled health out of the target and into the
 caster, clamped to what the target still has, so its shipped 25 is a
 percentage, not damage. Disruption and Reaper Fireball are solid shots whose
-`+0xc5` byte is 7, so the collision handler applies their power as damage. Two more shipped rows are modelled as port policy, because
-their kind is shipped but their size is not: the Vampire's Slow (record 8,
-level 4) halves the target's walking pace for `SLOW_DURATION` (ten seconds),
-and the Bile Demon's Gas Cloud and Gas Missile (records 5 and 6, levels 4 and
-8) put the target to sleep for `SLEEP_DURATION` (also ten seconds). The gas is
-shipped as a sleep: the Gas Missile's effect word is row 66 of `Effects.kwd`,
-`Snorring z's`, and a sleeping target neither moves nor fights. Neither
-duration ships anywhere, so both constants are FreeDKII's own scale, like the
-freeze and fear traps'. A slowed creature or hero gives back each movement
-tick its cooldown loses, which halves its pace; a creature's gas sleep rides
-the existing stun clock. Imp Haste/Teleport, the Vampire's
+`+0xc5` byte is 7, so the collision handler applies their power as damage.
+The Vampire's Slow (record 8, level 4) is recovered too: slot 4 of the impact
+table (`0x4A4F40`) calls `0x485010`, which uses the shot's `Data1` as a
+percentage of the target's current speed and as the timer's length in game
+seconds, clamps the result up to a quarter of the definition's base speed
+(`def+0x5B4 >> 2`) and down to four tiles, and stores it in `SpeedChangeTimer`
+(`+0x458`); that timer counts down once a tick and restores the base speed at
+zero (`0x48625D`). The spell's shipped power is 20, so the target walks at a
+quarter pace for twenty seconds, and a second cast landing while the timer is
+still running does nothing. The port moves at one tick in four while the timer
+runs. One shipped row is still modelled as port policy, because its kind is
+shipped but its size is not: the Bile Demon's Gas Cloud and Gas Missile
+(records 5 and 6, levels 4 and 8) put the target to sleep for `SLEEP_DURATION`
+(ten seconds). The gas is shipped as a sleep: the Gas Missile's effect word is
+row 66 of `Effects.kwd`, `Snorring z's`, and a sleeping target neither moves
+nor fights. That duration ships nowhere, so the constant is FreeDKII's own
+scale, like the freeze and fear traps'. A creature's gas sleep rides the
+existing stun clock. Imp Haste/Teleport, the Vampire's
 Raise Dead, Dark Elf Knives (its
 `Shots.kwd` row carries zero damage, so a 0-damage `Knives` would only cost
 the Dark Elf its Arrow) and the Dark Angel's Skeleton Army are left out rather

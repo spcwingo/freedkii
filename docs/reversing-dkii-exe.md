@@ -2321,7 +2321,25 @@ health itself — it resolves the hit at the target's position (`0x4abb90`) and
 marks the shot (`+0x14c`), leaving the follow-up row it names to apply the
 effect. Slot 35 (`0x4a6c30`) is `Drain`: it moves `Data1` percent of the
 caster's level-scaled health out of the target and into the caster, clamped to
-what the target still has. The `freedkii-kwd` test
+what the target still has. The handler registration at `0x4A4160` writes each
+handler's slot id as a separate byte, `index + 1` of its 0x11-byte table row at
+`0x690EE0`, which settles the ids: row 3 is `0x4A4A80` (slot 3), row 4
+`0x4A4F40` (4), row 5 `0x4A5000` (5), row 10 `0x4A50B0` (10), row 11
+`0x4A5100` (11) and row 12 `0x4A5050` (12).
+
+Slot 4 (`0x4A4F40`) is `Increase/Decrease Speed`: it passes the shot's `Data1`
+and `Data2` to `0x485010`, which uses only `Data1` — as `speed * Data1 / 100`
+and as a timer of `Data1 * cadence` — clamps the new speed up to
+`def+0x5B4 >> 2` and down to `cadence << 12` (16384, four tiles a tick), and
+stores it at `+0x458`; there it counts
+down once a tick and the base speed returns at zero (`0x48625D`). The
+`Increase Speed` and `Descrease Speed` `Shots.kwd` rows both name slot 4, so
+the spell's own power decides which way the speed moves. Slot 5 (`0x4A5000`)
+sets `ArmourTimer` (`+0x442`) straight from `Data1`; slot 10 (`0x4A50B0`) sets
+the invulnerability word `+0x444` to `Data1 * cadence`; slot 11 (`0x4A5100`)
+plays the freeze effect and calls `0x4850A0` with `Data1 * cadence`, which
+stores that word in `FreezeTimer` (`+0x446`); slot 12 (`0x4A5050`) plays sound
+id `0x29` and notifies the player. The `freedkii-kwd` test
 `the_impact_handler_slot_names_the_effect` pins the `+0xc7` slots, the `+0xa0`
 masks and the six unselected slots.
 

@@ -179,9 +179,22 @@ pub const FEAR_DURATION: u32 = 10 * TICKS_PER_SECOND;
 /// Gas Missile's effect is `Snorring z's` - but its length is FreeDKII's own
 /// scale, like the freeze and fear traps'.
 pub const SLEEP_DURATION: u32 = 10 * TICKS_PER_SECOND;
-/// Ticks a Vampire's Slow halves its target's walking pace. FreeDKII's own
-/// scale; the shipped effect carries no duration.
-pub const SLOW_DURATION: u32 = 10 * TICKS_PER_SECOND;
+/// Ticks a Vampire's Slow holds its target at quarter pace.
+///
+/// The speed handler `0x4A4F40` (slot 4 of the impact table) passes the shot's
+/// `Data1` to `0x485010`, which uses it twice: as a percentage of the target's
+/// current speed, `speed * Data1 / 100`, and as the timer's length,
+/// `Data1 * cadence`. The result is clamped up to a quarter of the definition's
+/// base speed (`def+0x5B4 >> 2`) and down to `cadence << 12` (16384, four
+/// tiles a tick), and stored in
+/// `SpeedChangeTimer` (`+0x458`), which counts down once a tick and restores
+/// the base speed at zero (`0x48625D`). Slow's shipped power is 20, so the
+/// percentage lands on the quarter floor and the target walks at a quarter
+/// pace for twenty game seconds.
+pub const SLOW_DURATION: u32 = 20 * TICKS_PER_SECOND;
+/// Ticks of a slowed creature's movement clock that only advance one tick in
+/// four, the quarter pace [`SLOW_DURATION`] describes.
+pub const SLOW_TICKS_PER_STEP: u32 = 4;
 /// Tiles from a guard post at which it spots an intruder and rouses the
 /// defenders about it. The manual shows a "sphere of detection" without a
 /// size, so this is FreeDKII's own scale, the guard room's five-tile reach.
@@ -1568,8 +1581,9 @@ impl CreatureKind {
     /// Dead, the Dark Elf's Knives, the Dark Angel's Skeleton Army and the
     /// Elven Archer's arrows do not appear. The Bile Demon's two gas rows and
     /// the Vampire's Slow do appear: the gas is shipped as a sleep (`Effects`
-    /// row 66, `Snorring z's`) and Slow as a pace change, with durations that
-    /// are port policy. The generic damaging rows Drain, Disruption and Reaper
+    /// row 66, `Snorring z's`) and Slow as a pace change whose shipped power
+    /// carries both its percentage and its duration. The gas sleep's length is
+    /// still port policy. The generic damaging rows Drain, Disruption and Reaper
     /// Fireball do appear where the shipped table slots them, because each
     /// one's damage is a shipped `Shots.kwd` value. What remains is what the
     /// caster AI can actually cast.
@@ -2007,9 +2021,9 @@ const DARK_ANGEL_SPELLS: &[SpellSlot] = &[
     SpellSlot { spell: CreatureSpell::DarkAngelHailStorm, level: 8, cooldown: 4_505 },
 ];
 // The Vampire's rows are Slow, Drain and Raise Dead at levels 4, 8 and 10.
-// Slow halves the target's pace for [`SLOW_DURATION`] ticks (port policy, as
-// the shipped effect carries no length); Raise Dead has no modelled effect, so
-// it stays unlisted.
+// Slow holds the target at a quarter pace for [`SLOW_DURATION`] ticks: the
+// shipped effect's own 20 power is both its percentage and its duration, and
+// the engine clamps the percentage up to a quarter of the base speed.
 const VAMPIRE_SPELLS: &[SpellSlot] = &[
     SpellSlot { spell: CreatureSpell::Slow, level: 4, cooldown: 2_990 },
     SpellSlot { spell: CreatureSpell::Drain, level: 8, cooldown: 2_990 },
@@ -2616,8 +2630,8 @@ pub struct Creature {
     pub morale: u8,
     /// Ticks left fleeing from a fear trap.
     pub fear: u32,
-    /// Ticks left slowed by a Vampire's Slow. A slowed creature walks at half
-    /// pace; port policy, like [`SLOW_DURATION`].
+    /// Ticks left slowed by a Vampire's Slow. A slowed creature walks at a
+    /// quarter pace, the shipped effect's floor.
     pub slow: u32,
     /// Gold dropped on it as a treat. It pays its own wage out of this
     /// before the treasury is asked, which is the manual's "paid in
@@ -3055,9 +3069,8 @@ pub struct Hero {
     pub frozen: u32,
     /// Ticks left fleeing from a fear trap.
     pub fear: u32,
-    /// Ticks left slowed by a Vampire's Slow spell. A slowed hero takes two
-    /// ticks for every tick of movement cooldown, so it walks at half pace;
-    /// the duration is port policy (the shipped effect carries no length).
+    /// Ticks left slowed by a Vampire's Slow spell. A slowed hero walks at a
+    /// quarter pace, the shipped effect's floor.
     pub slow: u32,
     /// Ticks left asleep in a Bile Demon's gas. A sleeping hero neither moves
     /// nor fights. Port policy, like [`Hero::slow`].
@@ -9424,8 +9437,11 @@ impl World {
         }
         if creature.slow > 0 {
             creature.slow -= 1;
-            // Half pace: give back the tick the movement cooldown just lost.
-            if creature.move_cooldown > 0 {
+            // Quarter pace: the shipped Slow clamps the target to a quarter of
+            // its base speed, so its movement clock only advances one tick in
+            // four.
+            let elapsed = SLOW_DURATION - creature.slow;
+            if creature.move_cooldown > 0 && elapsed % SLOW_TICKS_PER_STEP != 0 {
                 creature.move_cooldown += 1;
             }
         }
@@ -9461,7 +9477,13 @@ impl World {
                             } else if cast.spell.sleeps() {
                                 hero.sleep = SLEEP_DURATION;
                             } else if cast.spell.slows() {
-                                hero.slow = SLOW_DURATION;
+                                // The speed handler refuses while
+                                // `SpeedChangeTimer` is nonzero, so a cast
+                                // landing on a target that is still slowed does
+                                // nothing.
+                                if hero.slow == 0 {
+                                    hero.slow = SLOW_DURATION;
+                                }
                             } else if cast.spell.drains() {
                                 // Slot 35 moves `Data1` percent of the caster's
                                 // level-scaled health out of the target and
@@ -10309,7 +10331,12 @@ impl World {
                 creatures[target].stun = SLEEP_DURATION.min(255) as u8;
                 continue;
             } else if spell.slows() {
-                creatures[target].slow = SLOW_DURATION;
+                // The speed handler refuses while `SpeedChangeTimer` is
+                // nonzero, so a cast landing on a target that is still slowed
+                // does nothing.
+                if creatures[target].slow == 0 {
+                    creatures[target].slow = SLOW_DURATION;
+                }
                 continue;
             } else {
                 creatures[target].take_damage(spell.damage());
@@ -11381,8 +11408,11 @@ impl World {
             }
             if hero.slow > 0 {
                 hero.slow -= 1;
-                // Half pace: give back the tick the cooldown just lost.
-                if hero.move_cooldown > 0 {
+                // Quarter pace: the shipped Slow clamps the target to a quarter
+                // of its base speed, so its movement clock only advances one
+                // tick in four.
+                let elapsed = SLOW_DURATION - hero.slow;
+                if hero.move_cooldown > 0 && elapsed % SLOW_TICKS_PER_STEP != 0 {
                     hero.move_cooldown += 1;
                 }
             }
@@ -19992,6 +20022,12 @@ mod tests {
         // holds an intruder for twelve seconds.
         assert_eq!(FREEZE_DURATION, TrapKind::Freeze.damage() as u32 * TICKS_PER_SECOND);
         assert_eq!(FREEZE_DURATION, 12 * TICKS_PER_SECOND);
+        // Slot 4's speed handler `0x4A4F40` -> `0x485010` uses Slow's power
+        // twice: as a percentage of the current speed, clamped up to a quarter
+        // of the definition's base speed, and as the timer's length.
+        assert_eq!(CreatureSpell::Slow.power(), 20);
+        assert_eq!(SLOW_DURATION, 20 * TICKS_PER_SECOND);
+        assert_eq!(SLOW_TICKS_PER_STEP, 4);
         // Slot 35 reads Drain's Data1 as a percentage of the caster's
         // health, not as damage.
         assert!(CreatureSpell::Drain.drains());
