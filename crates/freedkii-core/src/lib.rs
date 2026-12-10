@@ -27,8 +27,9 @@ use std::collections::{BTreeMap, VecDeque};
 pub const MAP_WIDTH: i32 = 40;
 /// Map height in tiles.
 pub const MAP_HEIGHT: i32 = 24;
-/// Ticks between hero waves.
-pub const WAVE_INTERVAL: u64 = 400;
+/// Ticks between hero waves in the first realm, before the level scaling in
+/// [`World::wave_interval`].
+pub const WAVE_INTERVAL: u64 = 1_500;
 /// Ticks between hero attacks.
 pub const ATTACK_COOLDOWN: u32 = 18;
 /// Ticks between creature attacks; creatures strike faster than heroes.
@@ -9189,8 +9190,28 @@ impl World {
         15 + 5 * (portals - 1)
     }
 
+    /// Whether the realm's heroes are invading.
+    ///
+    /// The original releases each party from a map script; the port stands in
+    /// for that by holding every placed hero at its post until the first wave
+    /// is called, so a player has time to dig, build and summon before the
+    /// garrison moves.
+    pub fn heroes_on_the_march(&self) -> bool {
+        self.waves_spawned > 0
+    }
+
+    /// Ticks between hero waves in this realm.
+    ///
+    /// The original's wave clock lives in each map's scripts rather than in a
+    /// shared table, so this spacing is port policy: the early realms leave a
+    /// player time to dig, build and summon before the first invasion, and the
+    /// pace tightens as the campaign goes on.
+    pub fn wave_interval(&self) -> u64 {
+        WAVE_INTERVAL.saturating_sub(self.level as u64 * 50).max(700)
+    }
+
     fn spawn_wave(&mut self) {
-        if self.tick % WAVE_INTERVAL != 0 || self.waves_spawned >= self.waves_total {
+        if self.tick % self.wave_interval() != 0 || self.waves_spawned >= self.waves_total {
             return;
         }
         self.waves_spawned += 1;
@@ -12239,6 +12260,15 @@ impl World {
                         }
                     }
                 }
+            }
+
+            // Placed heroes hold their posts until the realm calls its first
+            // wave. The original releases each party from a map script, and
+            // without that stand-in the whole garrison storms the heart on the
+            // opening tick. They still fight anything that comes within reach,
+            // because the attack checks above run first.
+            if !self.heroes_on_the_march() {
+                continue;
             }
 
             let heart_distance =
@@ -16799,6 +16829,9 @@ mod tests {
         // ticks a tile, then needs its move cooldown to run out before it
         // swings. Sixty ticks is one blow and one retaliation, still inside
         // the door's eight-second recharge.
+        // A placed hero holds its post until the realm calls a wave, so call
+        // one; this test is about the door, not the march.
+        world.waves_spawned = 1;
         for _ in 0..60 {
             world.step();
         }
@@ -18135,6 +18168,8 @@ mod tests {
             slow: 0,
             sleep: 0,
         });
+        // The hero will only march on the door once a wave is called.
+        world.waves_spawned = 1;
         for _ in 0..400 {
             if world.grid.get(19, 10) != Some(Tile::Door) {
                 break;
@@ -22490,7 +22525,7 @@ mod tests {
         world.waves_total = 1;
         world.waves_spawned = 0;
         world.heroes.clear();
-        world.tick = WAVE_INTERVAL - 1;
+        world.tick = world.wave_interval() - 1;
         world.step();
         let boss = world
             .heroes
