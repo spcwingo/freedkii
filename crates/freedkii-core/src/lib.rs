@@ -66,11 +66,12 @@ pub const DREAD_PERIOD_TICKS: u64 = DREAD_PERIOD_TURNS * TICKS_PER_ENGINE_TURN a
 /// The ring itself is recovered: `0x459d10` appends a 16-bit id to the first
 /// free slot of an eight-word list (`+0x4f7`, or `+0x507` for a non-zero
 /// selector), `0x45d850` unlinks the reciprocal entry, and the attack pass at
-/// `0x480772` scans those slots in order. The candidate scorer that decides
-/// which id to link is at `0x45b180` and is not fully recovered; the port
-/// therefore fills its list when it engages by proximity, then prefers a live
-/// linked enemy over a fresh pick. The scan order is recovered, the population
-/// rule is port policy.
+/// `0x480772` scans those slots in order. Which id gets linked is decided by
+/// one of five category target-finders dispatched on definition `+0x67e`; the
+/// `+0x67e == 4` member at `0x45b180` is only partly decoded, so the port fills
+/// its list when it engages by proximity, then prefers a live linked enemy
+/// over a fresh pick. The scan order is recovered, the population rule is port
+/// policy.
 pub const DREAD_RADIUS: i32 = 10;
 /// Slots in each of the original's two combat lists (`.data` `+0x4f7` and
 /// `+0x507` on a creature). Both are arrays of 16-bit thing ids, zero meaning
@@ -5102,9 +5103,10 @@ pub struct World {
     /// This is the port's half of the recovered ring: the original keeps two
     /// eight-word lists and its attack pass (`0x480772`) walks them in order,
     /// taking the first live id. What the original uses to *choose* an id is
-    /// the unrecovered scorer at `0x45b180`, so the port fills the list with
-    /// the opponent it picks by proximity and then prefers a live entry over
-    /// a fresh pick. That keeps an engagement stable the way the ring does,
+    /// one of the five category target-finders dispatched on definition
+    /// `+0x67e`, only partly decoded, so the port fills the list with the
+    /// opponent it picks by proximity and then prefers a live entry over a
+    /// fresh pick. That keeps an engagement stable the way the ring does,
     /// without claiming the original's population rule. Not saved.
     pub combat_links: BTreeMap<u32, [Option<CombatTarget>; COMBAT_LINK_SLOTS]>,
     /// The Keeper's selected creature group, in selection order.

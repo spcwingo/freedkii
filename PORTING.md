@@ -3371,8 +3371,9 @@ only casters start at level 1.
   itself is now recovered structurally — `0x459d10` appends an id to the
   first free slot of the `+0x4f7` or `+0x507` list, `0x45d850` unlinks the
   reciprocal entry, and `0x480772` scans the slots in order to count attacks —
-  but the candidate scorer at `0x45b180` that decides which id to link is not
-  fully decoded. The port keeps one eight-slot list per attacker, fills it
+  but which id gets linked is decided by one of five category target-finders
+  dispatched on definition `+0x67e`, and the `+0x67e == 4` member `0x45b180`
+  is only partly decoded. The port keeps one eight-slot list per attacker, fills it
   with the opponent its proximity pick engages, and then follows the recovered
   scan order: a live linked enemy in aggro wins over a fresh pick. The
   population rule stays port policy and the list is not saved. Full job

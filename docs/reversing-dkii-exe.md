@@ -1379,10 +1379,37 @@ for slot 0 through 7 it takes the first non-zero id from `+0x4f7`, otherwise
 from `+0x507`, resolves it through `0x6d95c8`, reads the resulting thing's
 `+0x28` side and then counts the attack on that thing (`+0x14a`/`+0x146`, and
 a per-side word at `+0x19e`). So the ring records who is fighting whom; it is
-not the candidate scorer. That scorer is the routine at `0x45b180`, which
-scores things by squared 12.12 distance and definition fields such as `+0x77b`
-and `+0x77f`, writes the chosen id to `+0x4f5` and links the pair. Its full
-scoring is not recovered, and the port does not invent one.
+not the candidate scorer.
+
+The target search is a family, not one routine. A caller at `0x45c9ee`
+switches on the creature definition's `+0x67e` byte (the group-fear category,
+0 through 4) and calls `0x45a4b0`, `0x45a880`, `0x45ab90`, `0x45ae60` or
+`0x45b180` with the creature and a distance. Each returns a 16-bit thing id,
+and `0xea60` (60000) means no target. The fifth, `0x45b180`, is the one that
+touches the ring field.
+
+What `0x45b180` verifiably does: it reads the caller's definition at `+0x36f`
+and owner at `+0x2a`, walks the owner's list headed at `+0x1001` through each
+thing's `+0x6` link, and rejects a candidate when
+
+- `0x4b58c0` rejects it against the caller's war/alliance word;
+- `0x48c0d0(definition)` equals the class byte at `0x694de4`, in the branch
+  that already knows the caller is more than 13 tiles from its owner's tile;
+- its owner id is not the player word at `0x6dd5d4`;
+- its squared 12.12 distance exceeds a radius built from definition
+  `+0x77b` squared (`+0x77f` squared for a second, later test); when the
+  caller's `+0x36e` byte equals `0x694de4` that radius is forced to `0x1000`,
+  one tile;
+- it fails the `0x449e70` line-of-sight call;
+- its `+0x4f5` is neither zero nor the caller's own id, or bit `0x40` of its
+  `+0x3e9` is clear (the empty-ring flag `0x459c10` maintains);
+
+then writes the candidate id into the caller's `+0x4f5` and calls `0x45fe30`.
+`0x45fe30` again tests owner words `0x6dd5d0`/`0x6dd5d4` and consults the
+chosen thing's `+0x12` and its owner's `+0x36` list, so the post-write step is
+not a plain link either. What the five category variants mean, and why the
+candidate's own `+0x4f5` must be empty or equal to the caller, are not
+established; the port therefore does not implement this as a rule.
 
 The port keeps an eight-slot list per attacker in `World::combat_links`. It
 fills that list with the opponent its proximity pick engages, then follows the
