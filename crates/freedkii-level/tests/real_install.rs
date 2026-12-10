@@ -1641,6 +1641,80 @@ fn every_shipped_realm_steps_cleanly() {
 }
 
 #[test]
+fn every_shipped_skirmish_map_steps_cleanly() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let names: Vec<String> = freedkii_level::map_names(&dir)
+        .into_iter()
+        .filter(|name| !name.to_ascii_lowercase().starts_with("level"))
+        .collect();
+    assert!(names.len() >= 30, "only {} skirmish maps listed", names.len());
+    for name in &names {
+        let loaded = load_named(&dir, name).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let mut world = loaded
+            .to_map_world(7, Difficulty::Normal)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        for _ in 0..60 * freedkii_core::TICKS_PER_SECOND {
+            world.step();
+        }
+        assert!(
+            world.mana <= world.mana_max,
+            "{name}: mana {} over {}",
+            world.mana,
+            world.mana_max
+        );
+        assert!(
+            world.heart_hp >= 0 && world.heart_hp <= world.heart_max,
+            "{name}: heart {} of {} out of range",
+            world.heart_hp,
+            world.heart_max
+        );
+        for hero in &world.heroes {
+            assert!(
+                hero.hp > 0 && hero.hp <= hero.max_hp,
+                "{name}: a {} has {} of {} hit points",
+                hero.kind.name(),
+                hero.hp,
+                hero.max_hp
+            );
+        }
+        for creature in &world.creatures {
+            assert!(
+                creature.hp > 0 && creature.hp <= creature.max_hp(),
+                "{name}: a {} has {} of {} hit points",
+                creature.kind.name(),
+                creature.hp,
+                creature.max_hp()
+            );
+            assert!(
+                (1..=10).contains(&creature.level()),
+                "{name}: a {} is level {}",
+                creature.kind.name(),
+                creature.level()
+            );
+        }
+        for trap in &world.traps {
+            assert!(
+                (0..=7).contains(&trap.owner),
+                "{name}: a {} trap belongs to player {}",
+                trap.kind.name(),
+                trap.owner
+            );
+        }
+        for door in &world.doors {
+            assert!(
+                (0..=7).contains(&door.owner),
+                "{name}: a {} door belongs to player {}",
+                door.kind.name(),
+                door.owner
+            );
+        }
+    }
+}
+
+#[test]
 fn the_campaign_uses_only_the_action_kinds_the_core_accounts_for() {
     let Some(dir) = maps_dir() else {
         eprintln!("skipping: set DK2_DATA to the Data directory");
