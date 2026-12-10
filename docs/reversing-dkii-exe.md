@@ -1835,15 +1835,14 @@ from `0x4ae5f0` after `0x4add10` builds the object), never writes the sweep's
 fields either. It sets `+0x12c` from the level's object table (`+0x188` by id),
 `+0x40` from definition `+0x104`, `+0x11d` from `+0xfe`, `+0x139` from byte
 `+0x11b`, and calls vtable `+0x8c` with `+0x100`; it also zeroes a dword at
-`+0x13d`. Those two writes are not obviously damage lanes: one debug dump of
-this family names `+0x139`/`+0x13D` `StateId`/`StateAge` (see the next section),
-while a second dump reads `Data1` from `+0x13C` and `Data2` from `+0x140`
-(`0x4A2B20`/`0x4A2B39`). The pairs overlap by one byte, so either the class
-stores them in a union or the two dumps belong to related classes with
-different layouts; that is unresolved. What is established is the definition
-path: `0x4A1C60` resolves an id byte `+0x123` through level vtable `+0x1B0`
-and fills `+0x13C` from definition `+0x37` and `+0x140` from `+0x3B`, exactly
-the pair the sweep reads. The spawned trap boulder writes `+0x12B`/`+0x12C`
+`+0x13d`. Those two writes are not damage lanes: the class's debug dump names
+them `StateId`/`StateAge` (see below), so this is the level-object class. The
+sweep's `+0x13C`/`+0x140` pair belongs to a different class - the thing dump
+`0x4A2AC0` calls them `Data1`/`Data2` and prints `Age`/`TargetPosition` around
+them. What is established for the thing class is the definition path:
+`0x4A1C60` resolves an id byte `+0x123` through level vtable `+0x1B0` and
+fills `+0x13C` from definition `+0x37` and `+0x140` from `+0x3B`, exactly the
+pair the sweep reads. The spawned trap boulder writes `+0x12B`/`+0x12C`
 through the *other* table (`+0x188`) and never touches `+0x13C`, so either the
 spawner's object is not the sweeping class or the crush is applied by its own
 class tick, which is still unrecovered. The port therefore keeps its own 45
@@ -1886,15 +1885,23 @@ branch (type `0x09`) prints `FreeRange` `+0x149`, `PeckingTimer` `+0x14D`,
 `Destroyed`, `Direction` and `Possessed` prints. So the `+0x139` values seen
 elsewhere (`9`, `0xA`, `0xD`, `0x10`) are states, not damage.
 
-A second dump, `0x4A2AC0`, prints the same object family with different labels:
-`TypeId` from `+0x123`, the definition pointer at `+0x12C`, the triple
-`+0x130`/`+0x134`/`+0x138`, then `Data1` from `+0x13C` and `Data2` from
-`+0x140` (formats `0x690E80` and `0x690E70`). That is exactly the pair the
-boulder sweep reads. But `StateId` is read as a dword at `+0x139`, one byte
-before `Data1`, so the two dumps cannot both describe distinct live members of
-one layout: either the fields are a union written for different object types,
-or the dumps belong to a base class and a subclass. Which it is, and therefore
-which object actually owns `+0x13C` during a boulder roll, stays open.
+A second dump, `0x4A2AC0`, turns out to be a **different class**, and its labels
+are the projectile/thing set: `TypeId` from `+0x123`, `Age` from `+0x12C`,
+`TargetPosition` from `+0x130`/`+0x134`/`+0x138`, `Data1` from `+0x13C`,
+`Data2` from `+0x140`, `CastByThingId` from `+0x144`, `TargetThing` from
+`+0x146`, `ProcessedAtStart` from `+0x148` and `ForceCollision` from `+0x14C`.
+That is exactly the pair the boulder sweep reads, so the sweep belongs to this
+thing class, not to the level-object class the earlier dump describes. The
+apparent `+0x139`/`+0x13C` overlap is therefore not an overlap at all: they are
+two classes whose members happen to sit near each other.
+
+The Shots copier fills `Data1`/`Data2` from the record words at `+0xB4`,
+`+0xB6`, `+0xB8` and `+0xBA` - four `WORD` moves at `0x564A8E`..`0x564AF8`, so
+the definition's `+0x13C` and `+0x140` are each a pair of words. For the `Boulder` row (index 25) all four words are **zero**,
+so if this copier is the one that builds the rolling thing, its sweep is a
+0-damage, single-tile push. The crush has to come from the object row 73 the
+impact handler spawns - whose class is the `StateId`/`StateAge` one above - and
+that class's own damage path is still unfound.
 
 Two practical notes. The initialiser `0x492370` clears bits 3, 4 and 5 of
 `+0x145` and sets bit 0, so those three bits are the carrying/dragging/use
