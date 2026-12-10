@@ -7,7 +7,7 @@
 #![forbid(unsafe_code)]
 
 use freedkii_core::{
-    CreatureKind, Door, Hero, RollingBoulder, RoomKind, Tile, Trap, World, MAP_HEIGHT, MAP_WIDTH,
+    CreatureKind, Door, Hero, RoomKind, Tile, Trap, World, MAP_HEIGHT, MAP_WIDTH,
 };
 
 /// Pixels per map tile.
@@ -454,6 +454,7 @@ fn zlib_stored(data: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use freedkii_core::RollingBoulder;
 
     #[test]
     fn png_has_signature_and_expected_size() {

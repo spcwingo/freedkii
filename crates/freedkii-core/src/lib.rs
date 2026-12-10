@@ -3273,11 +3273,15 @@ pub enum Spell {
     Turncoat,
     /// Summons the Horned Reaper.
     SummonHorny,
+    /// Takes direct control of one of your creatures.
+    Possession,
+    /// Calls a new Imp into being.
+    CreateImp,
 }
 
 impl Spell {
     /// Every spell, in menu order.
-    pub const ALL: [Spell; 11] = [
+    pub const ALL: [Spell; 13] = [
         Spell::SightOfEvil,
         Spell::CallToArms,
         Spell::Thunderbolt,
@@ -3289,6 +3293,8 @@ impl Spell {
         Spell::Inferno,
         Spell::Turncoat,
         Spell::SummonHorny,
+        Spell::Possession,
+        Spell::CreateImp,
     ];
 
     /// Mana cost, as shipped.
@@ -3296,7 +3302,8 @@ impl Spell {
     /// These are `KeeperSpells.kwd` record offset `0x011C` (`i32`) for the
     /// spells the original sells: Sight of Evil 5000, Call to Arms 10000,
     /// Thunderbolt 6000, Heal 5000, Chicken 10000, Create Gold 15000,
-    /// Tremor 30000, Turncoat 20000, Inferno 50000 and Summon Horny 100000.
+    /// Tremor 30000, Turncoat 20000, Inferno 50000, Summon Horny 100000,
+    /// Possession 500 and Create Imp 1500.
     /// `OneShotReaper` is priced 0 in the table because the original never
     /// offers it; FreeDKII keeps it playable at 5000 rather than free.
     pub fn cost(self) -> u32 {
@@ -3312,18 +3319,20 @@ impl Spell {
             Spell::Inferno => 50_000,
             Spell::Turncoat => 20_000,
             Spell::SummonHorny => 100_000,
+            Spell::Possession => 500,
+            Spell::CreateImp => 1_500,
         }
     }
 
     /// The spell a `KeeperSpells.kwd` record names.
     ///
-    /// The ids are the table's own order, not the menu's. Records 2 and 4
-    /// are Possession and Create Imp, which FreeDKII does not model, so they
-    /// answer `None`.
+    /// The ids are the table's own order, not the menu's.
     pub fn from_kwd_index(index: u8) -> Option<Spell> {
         Some(match index {
             1 => Spell::SightOfEvil,
+            2 => Spell::Possession,
             3 => Spell::CallToArms,
+            4 => Spell::CreateImp,
             5 => Spell::SummonHorny,
             6 => Spell::Thunderbolt,
             7 => Spell::Turncoat,
@@ -3344,7 +3353,9 @@ impl Spell {
             | Spell::CallToArms
             | Spell::Thunderbolt
             | Spell::Heal
-            | Spell::CreateGold => 0,
+            | Spell::CreateGold
+            | Spell::Possession
+            | Spell::CreateImp => 0,
             Spell::Chicken => 30,
             Spell::OneShotReaper => 40,
             Spell::Tremor => 60,
@@ -3368,6 +3379,8 @@ impl Spell {
             Spell::Inferno => "inferno",
             Spell::Turncoat => "turncoat",
             Spell::SummonHorny => "summon horny",
+            Spell::Possession => "possession",
+            Spell::CreateImp => "create imp",
         }
     }
 
@@ -3376,7 +3389,9 @@ impl Spell {
     pub fn kwd_index(self) -> u8 {
         match self {
             Spell::SightOfEvil => 1,
+            Spell::Possession => 2,
             Spell::CallToArms => 3,
+            Spell::CreateImp => 4,
             Spell::SummonHorny => 5,
             Spell::Thunderbolt => 6,
             Spell::Turncoat => 7,
@@ -3403,6 +3418,8 @@ impl Spell {
             Spell::Inferno => "inferno",
             Spell::Turncoat => "turncoat",
             Spell::SummonHorny => "summonhorny",
+            Spell::Possession => "possession",
+            Spell::CreateImp => "createimp",
         }
     }
 
@@ -3417,6 +3434,8 @@ impl Spell {
             Spell::Tremor => "5 damage to every hero",
             Spell::Chicken => "turn the nearest hero into a chicken",
             Spell::CreateGold => "conjure a 300-gold pile",
+            Spell::Possession => "take control of one of your creatures",
+            Spell::CreateImp => "summon a new imp",
             Spell::Inferno => "100 damage to every hero",
             Spell::Turncoat => "the nearest hero joins you",
             Spell::SummonHorny => "summon the Horned Reaper",
@@ -6929,9 +6948,9 @@ impl World {
     /// Read the spell book lying on `at`.
     ///
     /// The book's editor field names a 1-based `KeeperSpells.kwd` row; the
-    /// port makes that spell available. A row the port does not model (record
-    /// 2 `Possession`) is still consumed and says so, matching the specials'
-    /// click policy rather than inventing an effect.
+    /// port makes that spell available. All thirteen shipped rows are
+    /// modelled, so the `None` arm only answers a book whose field names no
+    /// row.
     pub fn use_spellbook_at(&mut self, at: (i32, i32)) -> Result<String, String> {
         let Some(index) = self.spellbooks.iter().position(|book| book.at == at) else {
             return Err("There is no spell book on that tile.".to_string());
@@ -7716,8 +7735,9 @@ impl World {
     ///
     /// `Thunderbolt` and `OneShotReaper` strike the hero standing on `at`,
     /// `Chicken` and `Turncoat` transform it, `Heal` mends the player's
-    /// creature there, and `Create Gold` drops its pile on the tile. A spell
-    /// that takes no target ignores `at`.
+    /// creature there, `Possession` takes it, `Create Imp` calls a worker onto
+    /// the tile, and `Create Gold` drops its pile on it. A spell that takes
+    /// no target ignores `at`.
     pub fn cast_at(&mut self, spell: Spell, at: (i32, i32)) -> Result<(), String> {
         // Gold needs open floor to land on. The aimed spells report the thing
         // they cannot find (`no hero stands on ...`) rather than the tile.
@@ -7752,6 +7772,54 @@ impl World {
 
         match spell {
             Spell::SummonHorny => return self.summon(CreatureKind::Horny),
+            Spell::Possession => {
+                // The spell's own record is `KeeperSpells.kwd` row 2, priced
+                // 500. A click names one of your creatures; a bare cast is
+                // refused, as Heal's is, because the hand must name the thing
+                // it takes.
+                let Some(at) = target else {
+                    return Err(
+                        "Possession takes one creature: cast it on the creature's tile"
+                            .to_string(),
+                    );
+                };
+                let keeper = self.keeper_id();
+                let Some(index) = self
+                    .creatures
+                    .iter()
+                    .position(|creature| creature.at == at && !creature.is_rival(keeper))
+                else {
+                    return Err(format!("no creature of yours stands on {}, {}", at.0, at.1));
+                };
+                self.mana -= spell.cost();
+                let id = self.creatures[index].id;
+                // `note_possession` also counts the spell for the script's
+                // cast condition; the shared tail below already does that, so
+                // the field is set here instead of counting twice.
+                self.possessed = Some(id);
+            }
+            Spell::CreateImp => {
+                // `KeeperSpells.kwd` row 4 is priced 1500. The manual's
+                // Create Imp calls a worker into being where the hand points;
+                // a bare cast keeps the port's beside-the-heart stand-in. No
+                // shipped row says whether the tile must be claimed, so any
+                // free walkable tile is accepted and that is port policy.
+                let at = match target {
+                    Some(at) => at,
+                    None => self.free_spot(self.heart_at),
+                };
+                if self.grid.get(at.0, at.1).map(Tile::is_walkable) != Some(true) {
+                    return Err(format!("no floor to call an imp onto at {}, {}", at.0, at.1));
+                }
+                if self.creatures.iter().any(|creature| creature.at == at)
+                    || self.heroes.iter().any(|hero| hero.at == at)
+                {
+                    return Err(format!("the tile at {}, {} is taken", at.0, at.1));
+                }
+                self.mana -= spell.cost();
+                self.spawn_creature_at(CreatureKind::Imp, at, 1);
+                self.log(format!("An imp answers the call at {}, {}.", at.0, at.1));
+            }
             Spell::CreateGold => {
                 // The manual (10.2.11): the spell "dumps a pile of wealth in
                 // the spot where it is cast", which the Hand or an imp then
@@ -16223,6 +16291,68 @@ mod tests {
     }
 
     #[test]
+    fn create_imp_costs_its_shipped_mana_and_places_an_imp() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.heroes.clear();
+        world.mana = 10_000;
+        let at = (6, 6);
+        world
+            .cast_at(Spell::CreateImp, at)
+            .expect("open floor takes the imp");
+        assert_eq!(world.mana, 8_500, "KeeperSpells.kwd row 4 prices it 1500");
+        assert!(
+            world
+                .creatures
+                .iter()
+                .any(|creature| creature.at == at && creature.kind == CreatureKind::Imp),
+            "the imp stands where the spell was cast"
+        );
+        // The spell needs a free tile: a hero's tile is refused before mana is
+        // spent.
+        world.heroes.push(Hero {
+            id: 900,
+            kind: HeroKind::Guard,
+            at: (9, 9),
+            hp: 100,
+            max_hp: 100,
+            boss: false,
+            damage: 1,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            slow: 0,
+            sleep: 0,
+        });
+        let spent = world.mana;
+        assert!(world.cast_at(Spell::CreateImp, (9, 9)).is_err());
+        assert_eq!(world.mana, spent, "a refused cast spends nothing");
+    }
+
+    #[test]
+    fn possession_costs_its_shipped_mana_and_takes_the_creature() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.heroes.clear();
+        world.mana = 5_000;
+        let id = world.spawn_creature(CreatureKind::Goblin, (6, 6));
+        world
+            .cast_at(Spell::Possession, (6, 6))
+            .expect("the goblin is yours to take");
+        assert_eq!(world.mana, 4_500, "KeeperSpells.kwd row 2 prices it 500");
+        assert_eq!(world.possessed_creature(), Some(id));
+        // A tile with no creature of yours is refused, and the possession it
+        // already has stays.
+        assert!(world.cast_at(Spell::Possession, (9, 9)).is_err());
+        assert_eq!(world.mana, 4_500);
+        assert_eq!(world.possessed_creature(), Some(id));
+    }
+
+    #[test]
     fn a_creature_ignores_a_dead_hero() {
         // A body can stand on the field until cleanup. A defender must walk to
         // a real intruder instead of swinging at the corpse.
@@ -21566,10 +21696,8 @@ mod tests {
         assert!(world.use_spellbook_at((5, 5)).is_err(), "the book is spent");
 
         let message = world.use_spellbook_at((6, 5)).unwrap();
-        assert!(
-            message.contains("does not model"),
-            "record 2 Possession is consumed with a message: {message}"
-        );
+        assert!(message.contains("possession"), "record 2 is Possession: {message}");
+        assert!(world.spell_available(Spell::Possession));
 
         world.spellbooks.push(PlacedSpellbook {
             at: (9, 5),

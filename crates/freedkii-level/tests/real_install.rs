@@ -1323,16 +1323,22 @@ fn the_library_orders_only_what_the_realm_marks_researchable() {
         "level 1 has no library research"
     );
 
-    // Level 2 leaves spells 4 and 6 researchable. The order lists 4 first,
-    // but that record has no `Spell` in this port, so Thunderbolt is the
-    // single step the library can actually study; both cost the shipped 1000.
+    // Level 2 leaves spells 4 and 6 researchable. Record 4 is Create Imp and
+    // record 6 Thunderbolt, both modelled now, so the library studies them in
+    // the order the level lists them, both at the shipped 1000.
     assert_eq!(
         world(1).research_order,
-        vec![ResearchStep {
-            target: ResearchTarget::Spell(Spell::Thunderbolt),
-            points: 1000,
-        }],
-        "level 2's library researches Thunderbolt"
+        vec![
+            ResearchStep {
+                target: ResearchTarget::Spell(Spell::CreateImp),
+                points: 1000,
+            },
+            ResearchStep {
+                target: ResearchTarget::Spell(Spell::Thunderbolt),
+                points: 1000,
+            },
+        ],
+        "level 2's library researches Create Imp then Thunderbolt"
     );
 }
 

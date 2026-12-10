@@ -3072,6 +3072,18 @@ any creature. A second branch of the same handler, taken when the shot's
 health instead. `OneShotReaper`'s targeted pair is 0 because the row is
 unfinished and the original never offers the spell.
 
+Two rows carry no damage because they name creature effects, not shots.
+`Possession` (record 2) names shot 32, `Possess Creature`, whose `+0x98` is 0
+and whose effect word at `+0xae` is 102; `Create Imp` (record 4) names shot 2,
+`Create Creature`, also 0 damage, and its targeted pair at `+0x114` is
+`(1, 4)`. Both records are priced like the rest (500 and 1500 at `+0x11C`),
+and the shipped level availability tables grant them: row 2 appears in 91
+player records and row 4 in 100. The port casts both without a shot, at the
+shipped prices. Possession takes the creature on the clicked tile; Create Imp
+puts an Imp on the clicked free floor tile, or beside the heart on a bare
+cast. No record states the imp's placement rules or whether the tile must be
+claimed, so those are port policy, as is the cast naming a bare tile at all.
+
 ## Verified: the creature's runtime fields, from its own dump
 
 `FUN_00488270` (`0x488270`..`0x4894fa`, 4747 bytes) is the executable's own
@@ -4851,3 +4863,23 @@ claims path, portals, rooms and doors. A record naming an owner on terrain
 the loader excludes from slabs will still differ from the original.
 Everything else in the action point walk is implemented and tested against the
 shipped level 1.
+
+### Running the retail executable
+
+Wine 11.0 gets as far as the executable's own start-up code: its log prints
+`Calculating Julian date for today (...)`, a string in `DKII.exe`, before the
+process dies with
+`Call from 00006FFFFF5A5017 to unimplemented function ntoskrnl.exe.ExAllocatePoolWithTagPriority, aborting`.
+The call is Wine's builtin `ntoskrnl` serving the SafeDisc/C-Dilla driver the
+disc's protection installs (`secdrv.sys`, `clcd32.dll`, `clokspl.exe` ship
+beside the executable); Wine's Debian build carries that pool function as a
+stub. Removing the C-Dilla DLLs and `.TMP`/`.icd` files from a copy of the
+install changes nothing, because the driver is still started, so no game loop
+or `Creatures.kwd` message table ever runs. Emulating just the start-up code is
+not enough either: the data the port still lacks lives in BSS the loader fills
+at run time - `0x6cd5be` (the message/reaction table) and the variable slots at
+`0x6dd970`/`0x6dd97e` (ids 102 and 115) are all past the end of the file, whose
+last byte is at `0x2C9800`, so a static read of `DKII.exe` cannot recover
+them. A retail run needs a Wine build whose `ntoskrnl` implements
+`ExAllocatePoolWithTagPriority` (and the rest of the disc driver's kernel
+surface), which this machine does not have.

@@ -873,9 +873,8 @@ temple's three level-5 arrivals. All nine placed `Spell Book` objects
 1-based `KeeperSpells.kwd` row it teaches — the shipped rows are 1 (`Sight Of
 Evil`), 2 (`Possession`), 6 (`Thunderbolt`), 9 (`Inferno`) and 11 (`Chicken`).
 A Hand click makes that spell available and removes the book, the same click
-policy the other pickups follow. Row 2 `Possession` is not a spell this port
-models, so its book is consumed with a message instead of inventing a rule;
-the other four teach the spell as `KeeperSpells.kwd` names it. The original
+policy the other pickups follow; every row the books name is modelled now,
+`Possession` included. The original
 picks books up through the hand and marks them learned without a magnitude of
 their own, so no invented cost or rule is added.
 
@@ -909,7 +908,7 @@ shipped table agrees row for row: the `u16` at `Traps.kwd +0x1F2` holds
 exactly those numbers, and `Doors.kwd`'s `u16` price at `0x22E` holds 500,
 1500, 1000, 6000, 3000, 400 and 1500 for the eight door rows.
 `freedkii-kwd`'s `building_costs` test pins every room, trap and door row
-against the files, and `spell_costs` pins the eleven keeper spells to
+against the files, and `spell_costs` pins the thirteen keeper spells to
 `KeeperSpells.kwd +0x11C`, so the shop's prices are the shipped ones and
 cannot drift.
 A sentry sees three tiles (Manhattan), fires one bolt at the nearest
@@ -1257,6 +1256,18 @@ spot where it is cast", which the Hand or an imp then banks, so it leaves a
 the tile and the pile lands there; a bare cast leaves it beside the heart,
 FreeDKII's stand-in for a click it was not given. Repeated casts merge into the
 pile already there and the imps haul it in.
+
+The other two rows the port used to leave out are now castable at their
+shipped prices. **Possession** (row 2, 500 mana) names one of your creatures by
+clicking its tile and takes direct control of it, the same state the GUI's own
+possess command sets; a bare cast is refused because the hand must name the
+creature. **Create Imp** (row 4, 1500 mana) calls a new Imp onto the clicked
+tile, or beside the heart on a bare cast, and refuses a tile that is not
+walkable or already holds a creature or hero. No shipped record says whether
+that tile must be claimed, so accepting any free walkable tile is port policy.
+Both spells are subject to the realm's `AVAILABILITY` rows like any other
+Keeper spell; the shipped levels grant row 2 in 91 player records and row 4 in
+100.
 
 The Hand of Evil carries gold as well as creatures. Manual 3.7.1.1 says the
 Hand picks up and drops objects, 10.2.11 says a Create Gold pile is grabbed
@@ -3099,7 +3110,7 @@ only casters start at level 1.
 - **M0.5 (done)** — a complete playable game: a twenty-level campaign with a
   guardian-held Portal Gem in every realm, digging and mining, gold and mana
   economies, claimable portals and room-based creature attraction, 13 rooms and
-  two buildable bridges, 13 creatures, 11 spells, traps, doors, prisoners, levelling, save/load,
+  two buildable bridges, 13 creatures, 13 spells, traps, doors, prisoners, levelling, save/load,
   difficulty, scoring, army carry-over, a native isometric GUI, a PNG renderer,
   truecolour terminal tiles, synthesised audio (now superseded by the shipped
   `.sdt` waves when present), scripted replays, and tests

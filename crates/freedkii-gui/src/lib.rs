@@ -6763,6 +6763,20 @@ fn draw_spell_icon(canvas: &mut Canvas, spell: Spell, cx: i32, cy: i32) {
             canvas.line(cx + 5, cy + 6, cx + 8, cy - 6, [230, 210, 180, 255]);
             canvas.diamond(cx, cy + 2, 4, 5, RED);
         }
+        Spell::Possession => {
+            // An eye over a creature: the Keeper looking through its servant.
+            canvas.outline_diamond(cx, cy, 8, 5, colour);
+            canvas.circle(cx, cy, 3, colour);
+            canvas.put(cx, cy, [24, 18, 18, 255]);
+        }
+        Spell::CreateImp => {
+            // A small horned worker silhouette.
+            canvas.circle(cx, cy - 3, 4, PARCHMENT);
+            canvas.line(cx - 5, cy + 6, cx, cy + 1, PARCHMENT);
+            canvas.line(cx + 5, cy + 6, cx, cy + 1, PARCHMENT);
+            canvas.put(cx - 2, cy - 4, [24, 18, 18, 255]);
+            canvas.put(cx + 2, cy - 4, [24, 18, 18, 255]);
+        }
     }
 }
 
