@@ -175,15 +175,21 @@ Two wave rules were retuned against level 7, both port policy:
   A knight has 400 hit points and 30 damage against a goblin's 150 and 10, and
   at the old thresholds level 7 opened with knights on wave one.
 
-Together they moved level 7's scripted run from a loss at wave three (~6 900
-ticks) to a loss at wave six (~10 500). Level 7 is still the one retail realm
-the script loses, and the gap is now creature strength rather than the economy
-or the pacing: the opening banks money and holds the heart through three waves
-(see `level_seven_banks_a_real_opening` in the level crate's install tests),
-but the goblins a bare start can field cannot trade with the garrison. Closing
-that needs creature progression or a level-specific starting force, not another
-wave number. The map, its players and its things all parse, and the same script
-wins levels 1–6 and 8–12.
+Level 7 is winnable, and `level_seven_can_be_won` in the level crate's install
+tests is the playthrough that wins it: 16 001 ticks, all ten waves, the guardian
+and its Portal Gem, the heart untouched. An earlier round of playtests called
+the realm unwinnable, and that was wrong in a way worth recording. Its script
+mined exactly the two seams beside the heart, spent most of the run digging a
+solid-rock block below it, never cast a spell and summoned goblins alone, so it
+lost at wave six with a full mana bar. Level 7 authors no starting gold, but it
+puts twenty-five giants and wizards on the map and gives the Keeper Thunderbolt,
+a 200 000-mana pool and a 6 000-mana Warlock that needs no research. Working the
+seams the heart and its shaft touch and the gold the north corridor reaches,
+building a training room and putting every spare point of mana into warlocks
+and Thunderbolt holds the heart and takes the guardian at wave ten. Nothing
+about the realm needed a creature-progression rule or a starting force, and
+neither was added. The map, its players and its things all parse, and the same
+script wins levels 1–6 and 8–12.
 
 A hero with no road to the heart now breaks the rock in its way
 (`hero_route_step`), which is the port's stand-in for the original's heroes

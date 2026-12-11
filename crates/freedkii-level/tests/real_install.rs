@@ -4,8 +4,8 @@
 //! print a skip line and return; they never pass silently.
 
 use freedkii_core::{
-    CreatureKind, Difficulty, DoorKind, ResearchStep, ResearchTarget, RoomKind, SacrificeRecipe,
-    Spell, TempleReward, Tile, World,
+    CreatureKind, Difficulty, DoorKind, Outcome, ResearchStep, ResearchTarget, RoomKind,
+    SacrificeRecipe, Spell, TempleReward, Tile, World,
 };
 use freedkii_level::{load, load_named, LevelMap, Thing, TriggersFile};
 use std::collections::VecDeque;
@@ -2736,9 +2736,10 @@ fn shipped_players_carry_their_ai_policy_bytes() {
 /// Level 7 is the realm that authors no starting gold at all and whose cavern
 /// touches two seams. This is the port's scripted opening on it: work the two
 /// seams, dig ground out below the heart for rooms, and spend what is banked.
-/// It does not try to win — the clan it can field is still smaller than the
-/// garrison — but it pins the opening the realm needs: an economy that pays for
-/// rooms, and a heart still standing when the second wave has come.
+/// It stops short of the invasion, pinning the opening the realm needs: an
+/// economy that pays for rooms, and a heart still standing when the second
+/// wave has come. The realm itself is winnable; see
+/// `level_seven_can_be_won`.
 #[test]
 fn level_seven_banks_a_real_opening() {
     let Some(dir) = maps_dir() else {
@@ -2800,6 +2801,99 @@ fn level_seven_banks_a_real_opening() {
         world.creatures.len(),
         world.heroes.len(),
         world.waves_spawned,
+        world.heart_hp
+    );
+}
+
+/// Level 7 can be won, and this is the playthrough that does it.
+///
+/// The realm authors no starting gold, four imps, a sealed heart chamber and a
+/// garrison of twenty-five giants and wizards, so the opening has to be paid
+/// for out of the seams the heart touches and the gold the north corridor
+/// holds. The realm's own rules then supply the army: its Keeper has
+/// Thunderbolt, its mana pool is 200000, and a Warlock is a 6000-mana summon
+/// that the Keeper can call without research. The earlier scripted opening lost
+/// because it mined exactly two tiles, spent the run digging a solid-rock block,
+/// never cast a spell and summoned goblins alone — not because the realm was
+/// unwinnable. With the seams worked, a training room up and every spare point
+/// of mana going into warlocks and Thunderbolt, the heart holds and the
+/// guardian falls at wave ten.
+#[test]
+fn level_seven_can_be_won() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let level = load(&dir, 6).expect("level 7");
+    let mut world = level
+        .to_world(6, 1, Difficulty::Normal)
+        .expect("level 7 world");
+    assert_eq!(world.gold, 0, "level 7 authors no starting gold");
+
+    // The seams the heart and its shaft touch, and the gold the north corridor
+    // reaches; then a block under the heart for rooms.
+    let seams = [
+        (2, 14),
+        (8, 15),
+        (6, 7),
+        (6, 5),
+        (7, 5),
+        (8, 5),
+        (9, 5),
+        (14, 3),
+        (14, 2),
+        (15, 2),
+        (15, 3),
+        (16, 3),
+        (17, 3),
+    ];
+    let block: Vec<(i32, i32)> = (18..22)
+        .flat_map(|y| (1..6).map(move |x| (x, y)))
+        .collect();
+    let order = |world: &mut World| {
+        for (x, y) in seams.iter().chain(block.iter()) {
+            let _ = world.dig(*x, *y);
+        }
+        let _ = world.build(1, 18, 2, 2, RoomKind::Treasury);
+        let _ = world.build(1, 20, 2, 2, RoomKind::Lair);
+        let _ = world.build(3, 18, 2, 2, RoomKind::Hatchery);
+        let _ = world.build(3, 20, 2, 2, RoomKind::TrainingRoom);
+        let _ = world.summon(CreatureKind::Warlock);
+    };
+    order(&mut world);
+
+    let mut ticks = 0;
+    while ticks < 20_000 && world.outcome.is_none() {
+        world.step();
+        ticks += 1;
+        if ticks % 200 == 0 {
+            order(&mut world);
+            if ticks >= 800 {
+                let _ = world.cast(Spell::Thunderbolt);
+                let _ = world.cast(Spell::Thunderbolt);
+            }
+        }
+    }
+
+    assert_eq!(
+        world.outcome,
+        Some(Outcome::Victory),
+        "level 7 ended without a win after {ticks} ticks ({} waves, heart {})",
+        world.waves_spawned,
+        world.heart_hp
+    );
+    assert!(
+        world.gem_claimed,
+        "the win should be the guardian's Portal Gem"
+    );
+    assert_eq!(world.waves_spawned, world.waves_total, "the last wave came");
+    assert!(world.heart_hp > 0, "the heart survived the campaign");
+    eprintln!(
+        "level 7 won: {} ticks, {} waves, {} creatures, {} gold mined, heart {}",
+        ticks,
+        world.waves_spawned,
+        world.creatures.len(),
+        world.gold_mined,
         world.heart_hp
     );
 }
