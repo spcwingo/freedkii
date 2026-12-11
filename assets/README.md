@@ -79,8 +79,18 @@ synthesis stays deterministic and free. `Cue::wav` builds each of the nine cues
 looping tracks, `menu` and `dungeon`, from a chord cycle whose layers are damped
 before the bar ends so the repeat has no seam. Both are played by default; the
 install's `.sdt` banks are only used when `FREEDKII_RETAIL_AUDIO` is set.
-`freedkii sound DIR` writes every cue to a directory if you want to listen to
-them without starting the game.
+`freedkii sound DIR` writes every cue and both loops to a directory if you want
+to listen to them without starting the game.
+
+The set is mixed by loudness rather than by peak, because a peak-normalised
+bank is uneven in practice — the same peak is heard as much louder on a dense
+chord than on a single knock. Each cue is brought to 0.12 RMS and then held
+under a 0.95 peak ceiling, which leaves the nine within 2 dB of each other
+(`dig` at -18.9 dBFS, `build` at -20.5), and the loops go to 0.06 RMS, about
+4 dB under the quietest cue, so an effect is heard over the music. These are
+measurements of the rendered WAVs, not listening tests: nothing in this repo
+has been judged by ear, and a change of taste should start from that
+measurement rather than from the numbers here.
 
 ## What the pack does not cover yet
 

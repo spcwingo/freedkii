@@ -1311,6 +1311,11 @@ fn render_command(args: &[String]) -> Result<(), String> {
 fn sound_command(dir: &str) -> Result<(), String> {
     let files = freedkii_audio::write_bank(Path::new(dir)).map_err(|e| format!("{dir}: {e}"))?;
     println!("Wrote {} WAV cues to {dir}.", files.len());
+    for track in [freedkii_audio::Track::Menu, freedkii_audio::Track::Dungeon] {
+        let path = Path::new(dir).join(format!("music-{}.wav", track.name()));
+        fs::write(&path, track.wav()).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
+    println!("Wrote the two music loops to {dir}.");
     Ok(())
 }
 

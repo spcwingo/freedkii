@@ -260,11 +260,7 @@ impl Mixer {
     /// still sounding when the cue ends would be cut off mid-waveform and
     /// that discontinuity is heard as a click.
     fn finish(self) -> Vec<i16> {
-        let peak = self
-            .samples
-            .iter()
-            .fold(0.0f64, |peak, sample| peak.max(sample.abs()));
-        let gain = if peak > 0.0 { 0.88 / peak } else { 1.0 };
+        let gain = loudness_gain(&self.samples, CUE_RMS, CUE_PEAK);
         let length = self.samples.len();
         let fade_in = sample_count(3).max(1);
         let fade_out = sample_count(40).max(1);
@@ -282,6 +278,36 @@ impl Mixer {
 
 fn sample_count(ms: u32) -> usize {
     (ms as u64 * SAMPLE_RATE as u64 / 1_000) as usize
+}
+
+/// Loudness every cue is mixed to, as a fraction of full scale RMS.
+///
+/// A peak-normalised set is uneven in practice: a dense chord and a single
+/// knock can share a peak while one is heard as much louder. Mixing to RMS
+/// instead keeps the effects at a similar level, and the peak ceiling stops a
+/// transient from clipping.
+const CUE_RMS: f64 = 0.12;
+/// Peak ceiling for a cue after the loudness mix.
+const CUE_PEAK: f64 = 0.95;
+/// Loudness the music loops are mixed to: below the cues, so an effect is
+/// heard over it rather than beside it.
+const MUSIC_RMS: f64 = 0.06;
+/// Peak ceiling for a loop after the loudness mix.
+const MUSIC_PEAK: f64 = 0.6;
+
+/// The gain that brings `samples` to `target_rms` without passing `ceiling`.
+fn loudness_gain(samples: &[f64], target_rms: f64, ceiling: f64) -> f64 {
+    if samples.is_empty() {
+        return 1.0;
+    }
+    let sum: f64 = samples.iter().map(|sample| sample * sample).sum();
+    let rms = (sum / samples.len() as f64).sqrt();
+    let peak = samples
+        .iter()
+        .fold(0.0f64, |peak, sample| peak.max(sample.abs()));
+    let by_loudness = if rms > 1e-9 { target_rms / rms } else { 1.0 };
+    let by_peak = if peak > 1e-9 { ceiling / peak } else { 1.0 };
+    by_loudness.min(by_peak)
 }
 
 /// Synthesise a cue as a complete WAV file.
@@ -477,11 +503,7 @@ fn synthesise_music(track: Track) -> Vec<i16> {
 /// Normalise a loop without fading its ends, which would be heard on every
 /// repeat.
 fn finish_loop(mix: Mixer) -> Vec<i16> {
-    let peak = mix
-        .samples
-        .iter()
-        .fold(0.0f64, |peak, sample| peak.max(sample.abs()));
-    let gain = if peak > 0.0 { 0.5 / peak } else { 1.0 };
+    let gain = loudness_gain(&mix.samples, MUSIC_RMS, MUSIC_PEAK);
     mix.samples
         .iter()
         .map(|sample| ((sample * gain).tanh() * i16::MAX as f64) as i16)
