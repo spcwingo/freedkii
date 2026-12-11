@@ -170,8 +170,14 @@ Adler-32); there is no image crate.
 
 ```sh
 freedkii sound out/cues      # write the nine fallback WAV cues
+freedkii sound out/cues --play  # write them, then play each one for a hear check
 freedkii play --sound        # play events as they happen
 ```
+
+The `--play` run walks the bank one file at a time and leaves
+`out/cues/hear-check.md`, a checklist naming the shipped bank and entry each
+cue stands in for. The port mixes by measurement and cannot judge a sound by
+ear, so that checklist is the only listening test there is.
 
 When the retail data is found, each event plays the game's own wave from the
 `.sdt` banks under `Data/Sound/Sfx/Global`: the dig, mined, build, summon, cast,
@@ -551,7 +557,7 @@ maps are not modelled |
 | `.kld` `Variables` layer and `GlobalVariables.kwd` | **working** — every shipped scalar, pool, availability, research, sacrifice, stat and alliance record; mana ceiling, pay period and the library's research order and costs now drive the game |
 | `.kld` `Triggers` layer | **working** — decoded and interpreted: flags, timers, time, gold, mana, room and creature counts, action-point conditions, creature- and hero-owned trees, creature attacked/killed/captured/dropped events, Keeper spell casts, GUI palette presses, objectives, speeches, hero parties, creature orders, room availability, portals, terrain, time limits, win/lose, 2 `Create Portal Gem`, 29 `Make Hungry`, 35 `Remove From Map`, 20 `Attach Portal Gem`, 21 `Force First Person`, 18 `Set Alliance`, 30 `Show Health Flower`, 38 `Set Widescreen Mode`, 42 `Make Objective`, 43 `Zoom To`, 50 `Set Slaps Limit` |
 | `Data/Text` string tables | **working** — `BFST` tables decoded through the shipped `MBToUni.dat` glyph map; level objectives and speech subtitles are the original English |
-| Install high-score table | **working** — `Data/Settings/HiScores.dat` is read and rewritten in the original ten 76-byte rows (score, UTF-16 name, map code), and a won realm is offered to it |
+| Install high-score table | **working** — `Data/Settings/HiScores.dat` is read in its original ten 76-byte rows (score, UTF-16 name, map code); a won realm is offered to the port's own table under `$XDG_DATA_HOME/freedkii`, so the install is never written |
 | Native GUI | working — campaign realms and named maps (`--map`), a front-end skirmish/secret map picker, original-style status strip, cropped isometric view, camera pan/zoom, circular minimap, four DK2-style tabs, original PNG creature/room/trap/door icons with procedural fallback, the shipped level picture and DK2 logo on each briefing, mouse build/summon/cast/trap/door/sell/dig (the Dig card names the hovered wall and its remaining shipped health, and a damaged wall under the picks shows that health on the map), wages and morale in the details card, portal and Portal Gem objective, loose map-placed Portal Gems, scripted objective markers, the script's widescreen view, creature needs/jobs, possession, pickup/drop, drop-stun and slapping, possessed-group selection with teal follower rings and an armed group-select banner, right-click group orders, speed, a six-slot save/load window, quicksave, and each boulder trap's rolling object drawn between tile centres as it travels |
 | Other renderers | working — 640×384 PNG and truecolour terminal tiles |
 | Audio | working — the shipped `.sdt` waves and `.tgq` film soundtracks decoded with FFmpeg, synthesised cues as fallback |

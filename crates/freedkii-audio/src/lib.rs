@@ -859,6 +859,16 @@ pub struct Playback {
 }
 
 impl Playback {
+    /// Wait for the player to finish on its own.
+    ///
+    /// The hear check walks a directory one file at a time, so it needs the
+    /// player to be done before the next one starts.
+    pub fn wait(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.wait();
+        }
+    }
+
     /// Stop the player now.
     pub fn stop(&mut self) {
         if let Some(mut child) = self.child.take() {

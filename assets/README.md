@@ -92,6 +92,17 @@ measurements of the rendered WAVs, not listening tests: nothing in this repo
 has been judged by ear, and a change of taste should start from that
 measurement rather than from the numbers here.
 
+### The hear check
+
+`freedkii sound DIR --play` writes the bank and then plays it back one file at
+a time, printing a line per cue with the shipped bank and entry it stands in
+for, and leaves `DIR/hear-check.md` as a checklist. That is the step this repo
+cannot do for itself: the mix above is measured, and the only way to know a cue
+sounds like a dig rather than a knock is for a person to listen. Run it with
+the speakers on, tick what is right, and write what is wrong beside the rest;
+a cue that fails is a change to `Cue::wav` and its numbers, not to the
+checklist.
+
 The loops deserve one exception. Their chords sit at A2–C3 with the bass an
 octave lower, so 95% of their energy was under 250 Hz: audible on a speaker
 that moves air, gone on a laptop. Each bar now carries the same chord two and

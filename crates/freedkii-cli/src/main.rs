@@ -119,7 +119,10 @@ fn run(args: &[String]) -> Result<(), String> {
         Some("maps") => maps_command(&args[1..]),
         Some("render") => render_command(&args[1..]),
         Some("hiscores") => hiscores_command(&args[1..]),
-        Some("sound") => sound_command(args.get(1).ok_or("sound needs an output directory")?),
+        Some("sound") => sound_command(
+            args.get(1).ok_or("sound needs an output directory")?,
+            args.iter().any(|arg| arg == "--play"),
+        ),
         Some("inspect") => inspect(Path::new(
             args.get(1).ok_or("inspect needs a data directory")?,
         )),
@@ -566,8 +569,13 @@ fn hiscores_command(args: &[String]) -> Result<(), String> {
     let dir = maps
         .or_else(freedkii_level::autodetect)
         .ok_or("no install found; pass --maps DIR")?;
-    let path = freedkii_level::hiscores_path(&dir)
+    let shipped = freedkii_level::hiscores_path(&dir)
         .ok_or_else(|| format!("no Settings/HiScores.dat beside {}", dir.display()))?;
+    // A won realm is written to the port's own table, so that is the one to
+    // show when it exists; the install's file is only ever read.
+    let path = freedkii_level::user_hiscores_path()
+        .filter(|ours| ours.is_file())
+        .unwrap_or(shipped);
     let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let rows = freedkii_core::hiscores::parse(&bytes);
     println!("{}", path.display());
@@ -1314,7 +1322,7 @@ fn render_command(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-fn sound_command(dir: &str) -> Result<(), String> {
+fn sound_command(dir: &str, play: bool) -> Result<(), String> {
     let files = freedkii_audio::write_bank(Path::new(dir)).map_err(|e| format!("{dir}: {e}"))?;
     println!("Wrote {} WAV cues to {dir}.", files.len());
     for track in [freedkii_audio::Track::Menu, freedkii_audio::Track::Dungeon] {
@@ -1322,6 +1330,70 @@ fn sound_command(dir: &str) -> Result<(), String> {
         fs::write(&path, track.wav()).map_err(|e| format!("{}: {e}", path.display()))?;
     }
     println!("Wrote the two music loops to {dir}.");
+    if play {
+        hear_check(Path::new(dir))?;
+    }
+    Ok(())
+}
+
+/// Walk the written bank one file at a time and print what to listen for.
+///
+/// The port mixes by measurement, not by ear: nothing here can tell whether a
+/// cue sounds like the game. This is the step that puts the files in front of
+/// a person, one at a time, with the shipped bank and entry each cue stands in
+/// for, and leaves a checklist behind for the notes.
+fn hear_check(dir: &Path) -> Result<(), String> {
+    let mut notes = String::from(
+        "# Hear check\n\nOne line per file. Tick a box when the sound is right; \
+         write what is wrong beside it. The port cannot judge this itself.\n\n",
+    );
+    let mut played = 0usize;
+
+    for cue in freedkii_audio::Cue::ALL {
+        let path = dir.join(format!("{}.wav", cue.name()));
+        let source = cue
+            .source()
+            .map(|(bank, entry)| format!("{bank} {entry}"))
+            .unwrap_or_else(|| "synthesised".to_string());
+        println!(
+            "[ ] {:<9} {:>4} ms  stands in for {source}",
+            cue.name(),
+            cue.length_ms()
+        );
+        notes.push_str(&format!(
+            "- [ ] `{}` ({} ms) — stands in for {source}\n",
+            cue.name(),
+            cue.length_ms()
+        ));
+        if let Some(mut playback) = freedkii_audio::play_wave(&path) {
+            playback.wait();
+            played += 1;
+        }
+    }
+
+    for track in [freedkii_audio::Track::Menu, freedkii_audio::Track::Dungeon] {
+        let path = dir.join(format!("music-{}.wav", track.name()));
+        println!("[ ] music-{:<9} loops; the cue mix must sit on top of it", track.name());
+        notes.push_str(&format!(
+            "- [ ] `music-{}` — the loop must not drown the cues\n",
+            track.name()
+        ));
+        if let Some(mut playback) = freedkii_audio::play_wave(&path) {
+            playback.wait();
+            played += 1;
+        }
+    }
+
+    let notes_path = dir.join("hear-check.md");
+    fs::write(&notes_path, notes).map_err(|e| format!("{}: {e}", notes_path.display()))?;
+    if played == 0 {
+        println!(
+            "No audio player found (tried {}); the files are in {} for another player.",
+            "paplay, pw-play, aplay, ffplay, afplay, play",
+            dir.display()
+        );
+    }
+    println!("Checklist written to {}.", notes_path.display());
     Ok(())
 }
 
