@@ -124,7 +124,7 @@ legend: i imp  g goblin  s skeleton  w warlock  e dark elf  m mistress  t troll
         a salamander  v vampire  b bile demon  k black knight  n dark angel  Z Horny
         W hero  c chicken  ! trap  H heart  G gate  $ gold  * gems
   Wave 3 of 5: 5 heroes (guard, thief, dwarf, elven archer)!
-  Imps mine gold at (6, 4) for 40 gold.
+  Imps mine gold at (6, 4) for 100 gold.
   A warlock joins your dungeon.
   Thunderbolt hits a dwarf for 200.
 ```

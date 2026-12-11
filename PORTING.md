@@ -42,7 +42,7 @@ What is implemented and verified:
 
 - a 40x24 map per level, generated deterministically from the seed and level:
   a starting hall, an L-shaped corridor to the gate and six diggable seams;
-- digging, mining (40 gold per tile, 130 for gems) and claiming;
+- digging, mining (100 gold per tile, 250 for gems) and claiming;
 - 15 room records (13 rooms plus wooden and stone bridges), all with real effects: port-policy casino income,
   training and combat pits, hatchery food capacity and starvation, library
   research by a researcher creature, guard-room damage bonus, workshop-gated
@@ -150,21 +150,44 @@ tests that pin the digging rate (`digging_wears_a_wall_down_before_it_opens`,
 expected turn counts from it, so a later recovery of the real per-swing amount
 moves them with the constant.
 
-Level 7 is still the one retail realm the scripted playthroughs lose. Its map
-authors 87 gold tiles, but the player's cavern reaches only two of them, and
-its portal allowance caps the army well under the forty heroes wave four
-brings. That is a balance gap in the port, not a decoding one: the map, its
-players and its things all parse, and the same script wins levels 1–6 and 8–12.
+A seam pays 100 gold and a gem tile 250, up from the port's first 40 and 130.
+A shipped treasury tile costs 200 (`Rooms.kwd`), so at forty a seam a Keeper
+needed five seams for one room tile. Level 7 authors no starting gold at all
+and its cavern touches two seams, which paid 80: not one room tile, let alone
+the library that opens the stronger creatures. Two seams to the room tile is
+the pace the rest of the campaign is balanced at, and it is a port number, not
+a recovered one.
+
+A realm that starts with an empty purse also gets `FIRST_WAVE_GRACE` (3 600
+ticks) before its first wave, because a Keeper with no gold has to mine before
+they can raise a treasury, a lair or a hatchery. The grace is unconditional for
+wave one: the port has no map scripts to say when heroes attack, and level 7's
+first wave at 1 150 ticks arrived with the first seam still half open. Every
+generated campaign level still wins its harness with the grace in place.
+
+Level 7 is still the one retail realm the scripted playthroughs lose, and the
+gap is now the army rather than the economy: with the corridor north of the
+heart opened and its seams worked, a scripted run banks 940 gold by tick 5 920
+and holds the heart through wave two, but twelve creatures — the portal
+allowance at that point — cannot stop the thirty heroes wave three brings. The
+map, its players and its things all parse, and the same script wins levels 1–6
+and 8–12.
 
 A hero with no road to the heart now breaks the rock in its way
 (`hero_tunnel_step`), which is the port's stand-in for the original's heroes
-tunnelling into a sealed dungeon. It only runs when the ordinary path fails and
-no door is near, so it costs nothing in an open realm; it exists because a
-Keeper could otherwise wall the gate off and every wave would stand still for
-ever — level 10 ended its last wave with 187 heroes alive on the gate and the
-heart untouched. Those heroes still take thousands of ticks per tile at their
-shipped damage, so a completely sealed realm stalls for a very long time rather
-than instantly; that rate is part of the open question above.
+tunnelling into a sealed dungeon. It runs when neither the heart nor the
+nearest door can be walked to, so it costs nothing in an open realm; it exists
+because a Keeper could otherwise wall the gate off and every wave would stand
+still for ever. It works at `DIG_WORK_SCALE` too, so a sealed realm is invaded
+inside a wave rather than an afternoon.
+
+The door leg needed the same fall-through. Level 10's heroes could see a door
+they could not reach and stopped at the water's edge: the walk tried the heart,
+then the door, and if the door was unreachable the hero simply stood. With the
+fall-through in place the same run resolves — the heart falls at wave four
+instead of standing untouched for 20 000 ticks with 187 heroes alive. Heroes
+still do not swim: water and lava are the one terrain `hero_tunnel_step`
+refuses, so a moat is a real wall to them.
 
 ## Verified: DWFB archive format
 

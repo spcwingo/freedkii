@@ -31,6 +31,14 @@ pub const MAP_HEIGHT: i32 = 24;
 /// [`World::wave_interval`].
 pub const WAVE_INTERVAL: u64 = 1_500;
 
+/// Ticks of quiet a realm with no gold at all gets before its first wave.
+///
+/// Port policy, standing in for the map scripts that decide when heroes
+/// attack. A Keeper whose map authors no gold (level 7 does exactly that) has
+/// to mine seams before they can raise a treasury or a lair, and a wave at
+/// 1 150 ticks arrived with the first seam still half open.
+pub const FIRST_WAVE_GRACE: u64 = 3_600;
+
 // Ticks between hero attacks.
 pub const ATTACK_COOLDOWN: u32 = 18;
 /// How much wall work one swing does, as a multiple of the creature's damage.
@@ -324,9 +332,17 @@ pub const CREATURE_MOVE_COOLDOWN: u32 = 8;
 /// Ticks a hero needs per tile of movement.
 pub const HERO_MOVE_COOLDOWN: u32 = 6;
 /// Gold produced by mining one gold tile.
-pub const GOLD_PER_TILE: u32 = 40;
-/// Gold produced by mining one gem tile.
-pub const GEMS_PER_TILE: u32 = 130;
+///
+/// Port policy. A shipped treasury tile costs 200 (`Rooms.kwd`), and at the
+/// first value the port used, forty gold a seam, a Keeper needed five seams
+/// for one room tile: level 7, whose map authors no starting gold and only
+/// two seams its cavern touches, could never afford a treasury, let alone the
+/// library that opens the stronger creatures. A hundred puts two seams to the
+/// room tile, which is the pace the original's own gold is worth playing at.
+pub const GOLD_PER_TILE: u32 = 100;
+/// Gold produced by mining one gem tile: a seam's worth and a half again, the
+/// ratio the port has always used (130:40 -> 250:100).
+pub const GEMS_PER_TILE: u32 = 250;
 /// Ticks between a computer Keeper's room decisions: one tile every five
 /// seconds at the port's twelve ticks a second.
 pub const RIVAL_BUILD_INTERVAL: u64 = 60;
@@ -1590,7 +1606,10 @@ fn hero_tunnel_step(
     };
     for next in candidates {
         match grid.get(next.0, next.1) {
-            None | Some(Tile::Heart) => continue,
+            // A hero does not swim: water and lava are the one thing it will
+            // not walk over, so a moat is a real wall to it. Level 10's heroes
+            // stop at the water's edge for exactly this reason.
+            None | Some(Tile::Heart) | Some(Tile::Water) | Some(Tile::Lava) => continue,
             Some(Tile::Rock) => {
                 if !grid.weaken_wall(next.0, next.1, damage.max(1)).unwrap_or(true) {
                     // The rock holds; this turn is spent on it.
@@ -9357,6 +9376,15 @@ impl World {
     }
 
     fn spawn_wave(&mut self) {
+        // A Keeper with an empty purse has to mine seams before they can put
+        // up a treasury, a lair or a hatchery. Level 7 authors no starting
+        // gold at all, and its first wave used to arrive at tick 1150 with the
+        // first seam still half open. A realm like that gets the opening quiet
+        // the original's map scripts would have given it, capped so a Keeper
+        // who banks nothing is not safe for ever.
+        if self.waves_spawned == 0 && self.tick < FIRST_WAVE_GRACE {
+            return;
+        }
         if self.tick % self.wave_interval() != 0 || self.waves_spawned >= self.waves_total {
             return;
         }
@@ -12442,42 +12470,62 @@ impl World {
             }
 
             if hero.move_cooldown == 0 {
+                // The road to the heart first, then the nearest door of the
+                // Keeper's, and only when neither can be walked does the hero
+                // break its own way in. The door leg has to fall through as
+                // well: level 10 has doors the heroes can see and cannot
+                // reach, and a hero that stopped at "there is a door" stood
+                // at the water's edge for 17 000 ticks with the heart
+                // untouched while 187 of them queued behind.
+                let mut moved = false;
                 if let Some(step) =
                     path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, self.heart_at)
                 {
                     hero.at = step;
                     hero.move_cooldown = hero.kind.move_cooldown();
-                } else if let Some(index) = nearest_door_index(&doors, hero.at, GOOD_PLAYER) {
-                    let door_at = doors[index].at;
-                    let distance = (door_at.0 - hero.at.0).abs() + (door_at.1 - hero.at.1).abs();
-                    if distance <= 1 {
-                        if hero.cooldown == 0 {
-                            doors[index].hp -= hero.damage_now().max(5);
-                            hero.cooldown = ATTACK_COOLDOWN;
-                            if doors[index].kind == DoorKind::Magic && doors[index].retaliate == 0 {
-                                hero.hp -= MAGIC_DOOR_DAMAGE;
-                                doors[index].retaliate = MAGIC_DOOR_RECHARGE;
+                    moved = true;
+                }
+                if !moved {
+                    if let Some(index) = nearest_door_index(&doors, hero.at, GOOD_PLAYER) {
+                        let door_at = doors[index].at;
+                        let distance =
+                            (door_at.0 - hero.at.0).abs() + (door_at.1 - hero.at.1).abs();
+                        if distance <= 1 {
+                            if hero.cooldown == 0 {
+                                doors[index].hp -= hero.damage_now().max(5);
+                                hero.cooldown = ATTACK_COOLDOWN;
+                                if doors[index].kind == DoorKind::Magic
+                                    && doors[index].retaliate == 0
+                                {
+                                    hero.hp -= MAGIC_DOOR_DAMAGE;
+                                    doors[index].retaliate = MAGIC_DOOR_RECHARGE;
+                                }
+                                if doors[index].hp <= 0 {
+                                    grid.set(door_at.0, door_at.1, Tile::Floor);
+                                    self.log("A door splinters.");
+                                }
                             }
-                            if doors[index].hp <= 0 {
-                                grid.set(door_at.0, door_at.1, Tile::Floor);
-                                self.log("A door splinters.");
-                            }
+                            moved = true;
+                        } else if let Some(step) =
+                            path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, door_at)
+                        {
+                            hero.at = step;
+                            hero.move_cooldown = hero.kind.move_cooldown();
+                            moved = true;
                         }
-                    } else if let Some(step) =
-                        path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, door_at)
-                    {
-                        hero.at = step;
-                        hero.move_cooldown = hero.kind.move_cooldown();
                     }
-                } else if hero.move_cooldown == 0 {
+                }
+                if !moved {
                     // No road and no door: the hero breaks the rock in its
                     // way. A Keeper who walls the gate off would otherwise
-                    // stall the realm forever — level 10 ended with 187
-                    // heroes alive on the gate tile, the heart untouched and
-                    // nothing happening at all. The original's heroes tunnel
-                    // into a sealed dungeon; this is the port's stand-in for
-                    // that, and it only runs when the ordinary path fails.
-                    let damage = hero.damage_now().max(5) as u16;
+                    // stall the realm forever. The original's heroes tunnel
+                    // into a sealed dungeon, so this is the port's stand-in,
+                    // and it only runs when the ordinary path fails. It uses
+                    // the same [`DIG_WORK_SCALE`] the imps do, or a hero would
+                    // spend an hour on one tile and the realm would stall all
+                    // the same.
+                    let damage = (hero.damage_now().max(5) as u32 * u32::from(DIG_WORK_SCALE))
+                        .min(u32::from(u16::MAX)) as u16;
                     if let Some(at) =
                         hero_tunnel_step(&mut grid, hero.at, self.heart_at, damage)
                     {
@@ -18492,17 +18540,96 @@ mod tests {
             (3, 5),
             "the hero tunnels out instead of holding its post"
         );
+
+        // And it gets all the way: the tunnel is worked at the imps' rate, so
+        // a sealed realm is invaded inside a wave rather than an afternoon.
+        let mut ticks = 0;
+        while world.heart_hp == 3_900 && ticks < 6_000 {
+            world.step();
+            ticks += 1;
+        }
+        assert!(
+            world.heart_hp < 3_900,
+            "the hero reaches the heart; it stood {ticks} ticks in the rock"
+        );
+    }
+
+    #[test]
+    fn a_hero_with_an_unreachable_door_still_breaks_the_wall() {
+        // Level 10's heroes could see a door they could not walk to and stood
+        // at the water's edge for 17 000 ticks: the door leg of the walk had
+        // no fall-through, so the tunnel never started. A door behind rock is
+        // the same case in miniature.
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.heroes.clear();
+        world.imp_minimum = 0;
+        world.free_imp_interval = u64::MAX;
+        world.campaign = false;
+        world.waves_total = 1;
+        world.waves_spawned = 1;
+        world.heart_at = (10, 5);
+        for y in 0..10 {
+            for x in 0..20 {
+                if (x, y) != (3, 5) && (x, y) != world.heart_at {
+                    world.grid.set(x, y, Tile::Rock);
+                }
+            }
+        }
+        world.grid.set(3, 5, Tile::Floor);
+        // A door of the Keeper's, walled off from the hero's pocket.
+        world.doors.push(Door {
+            at: (18, 8),
+            kind: DoorKind::Wooden,
+            owner: 1,
+            hp: 100,
+            retaliate: 0,
+        });
+        world.grid.set(18, 8, Tile::Door);
+        let id = world.next_id;
+        world.next_id += 1;
+        world.heroes.push(Hero {
+            id,
+            kind: HeroKind::Knight,
+            level: 1,
+            at: (3, 5),
+            hp: 100,
+            max_hp: 100,
+            boss: false,
+            damage: 20,
+            bounty: 10,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            panic: 0,
+            slow: 0,
+            sleep: 0,
+        });
+        let mut ticks = 0;
+        while world.heart_hp == 3_900 && ticks < 8_000 {
+            world.step();
+            ticks += 1;
+        }
+        assert!(
+            world.heart_hp < 3_900,
+            "the hero tunnels past the unreachable door; it stood {ticks} ticks"
+        );
     }
 
     #[test]
     fn ignore_the_gate_and_lose() {
         let mut world = World::campaign(5);
         // No creatures at all: a player who never fights back cannot kill the
-        // boss wave, so the gate is only a delay before the heart falls.
+        // boss wave, so the gate is only a delay before the heart falls. The
+        // first wave waits out `FIRST_WAVE_GRACE`, so the run is longer than
+        // the ten waves alone would need.
         world.creatures.clear();
         world.imp_minimum = 0;
         world.free_imp_interval = u64::MAX;
-        for _ in 0..6_000 {
+        for _ in 0..9_000 {
             world.step();
             if world.outcome.is_some() {
                 break;
@@ -19427,9 +19554,11 @@ mod tests {
     fn difficulty_makes_heroes_tougher() {
         let mut easy = World::start_with(23, 0, Difficulty::Easy);
         easy.waves_total = 1;
+        easy.tick = FIRST_WAVE_GRACE.div_ceil(easy.wave_interval()) * easy.wave_interval();
         easy.spawn_wave();
         let mut hard = World::start_with(23, 0, Difficulty::Hard);
         hard.waves_total = 1;
+        hard.tick = FIRST_WAVE_GRACE.div_ceil(hard.wave_interval()) * hard.wave_interval();
         hard.spawn_wave();
 
         let easy_hp: i32 = easy.heroes.iter().map(|hero| hero.hp).sum();
@@ -22809,7 +22938,9 @@ mod tests {
         world.waves_total = 1;
         world.waves_spawned = 0;
         world.heroes.clear();
-        world.tick = world.wave_interval() - 1;
+        // The first wave waits out `FIRST_WAVE_GRACE`, so it lands on the
+        // first interval boundary at or after it.
+        world.tick = FIRST_WAVE_GRACE.div_ceil(world.wave_interval()) * world.wave_interval() - 1;
         world.step();
         let boss = world
             .heroes
