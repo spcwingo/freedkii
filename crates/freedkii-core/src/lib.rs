@@ -30,8 +30,33 @@ pub const MAP_HEIGHT: i32 = 24;
 /// Ticks between hero waves in the first realm, before the level scaling in
 /// [`World::wave_interval`].
 pub const WAVE_INTERVAL: u64 = 1_500;
-/// Ticks between hero attacks.
+
+// Ticks between hero attacks.
 pub const ATTACK_COOLDOWN: u32 = 18;
+/// How much wall work one swing does, as a multiple of the creature's damage.
+///
+/// Port policy. The executable's own per-hit wall amount is still open (see
+/// `PORTING.md`), and with nothing but the creature's combat damage a plain
+/// rock tile stands for about 88 seconds under one imp. A realm that starts
+/// with no gold and no rooms (level 7's authored state) then cannot open the
+/// couple of tiles it needs to raise a treasury before the first wave and is
+/// lost without a fight. Eight puts a rock tile at roughly ten seconds for one
+/// imp, the speed the manual's imps work at, and four imps clear a seam in
+/// seconds.
+pub const DIG_WORK_SCALE: u16 = 8;
+
+/// Drop one finished dig order, leaving the others queued.
+fn clear_dig_order(orders: &mut Vec<(i32, i32)>, at: (i32, i32)) {
+    if let Some(index) = orders.iter().position(|order| *order == at) {
+        orders.remove(index);
+    }
+}
+
+    /// The wall work one ordered swing delivers.
+    fn dig_work(creature: &Creature) -> u16 {
+    (creature.damage().max(1) as u16).saturating_mul(DIG_WORK_SCALE)
+}
+
 /// Ticks a summoned creature takes to answer before another can be called.
 ///
 /// Port policy. The original's creatures come through the portal rather than
@@ -1538,6 +1563,51 @@ pub fn burrow_step(
         }
     }
     (from, false)
+}
+
+/// One greedy step a hero with no road takes toward the heart.
+///
+/// [`burrow_step`] refuses to walk onto a heart or a hero gate, which is right
+/// for an imp but wrong for the heroes standing on the gate: it is the gate's
+/// own tiles that surround them, so they stood there for ever. This walks onto
+/// anything that is not rock or the heart, and breaks the rock in the way
+/// otherwise.
+fn hero_tunnel_step(
+    grid: &mut Grid,
+    from: (i32, i32),
+    to: (i32, i32),
+    damage: u16,
+) -> Option<(i32, i32)> {
+    if from == to {
+        return None;
+    }
+    let dx = (to.0 - from.0).signum();
+    let dy = (to.1 - from.1).signum();
+    let candidates = if (to.0 - from.0).abs() >= (to.1 - from.1).abs() {
+        [(from.0 + dx, from.1), (from.0, from.1 + dy)]
+    } else {
+        [(from.0, from.1 + dy), (from.0 + dx, from.1)]
+    };
+    for next in candidates {
+        match grid.get(next.0, next.1) {
+            None | Some(Tile::Heart) => continue,
+            Some(Tile::Rock) => {
+                if !grid.weaken_wall(next.0, next.1, damage.max(1)).unwrap_or(true) {
+                    // The rock holds; this turn is spent on it.
+                    return None;
+                }
+                let open = terrain_collapse(grid.terrain_code(next.0, next.1)).unwrap_or(Tile::Dirt);
+                grid.set(next.0, next.1, open);
+                if open == Tile::Rock {
+                    grid.set_terrain_code(next.0, next.1, 2);
+                    return None;
+                }
+                return Some(next);
+            }
+            Some(_) => return Some(next),
+        }
+    }
+    None
 }
 
 /// The creature types available to the Keeper. Names are the shipped DK2
@@ -9604,7 +9674,7 @@ impl World {
                         // open. Gold and gems are only paid on collapse, as
                         // before.
                         Some(tile @ (Tile::Rock | Tile::Gold | Tile::Gems)) => {
-                            let damage = creature.damage().max(1) as u16;
+                            let damage = dig_work(creature);
                             let collapsed = grid
                                 .weaken_wall(target.0, target.1, damage)
                                 .unwrap_or(true);
@@ -9629,7 +9699,7 @@ impl World {
                             if open == Tile::Rock {
                                 grid.set_terrain_code(target.0, target.1, 2);
                             } else {
-                                self.dig_orders.remove(0);
+                                clear_dig_order(&mut self.dig_orders, target);
                             }
                             if breach {
                                 self.script_state.walls_breached =
@@ -9667,17 +9737,17 @@ impl World {
                         Some(Tile::Portal) => {
                             grid.set(target.0, target.1, Tile::ClaimedPortal);
                             grid.set_owner(target.0, target.1, keeper);
-                            self.dig_orders.remove(0);
+                            clear_dig_order(&mut self.dig_orders, target);
                             claimed.push(creature.id);
                             self.log("An imp claims a portal. Creatures may now answer your call.");
                             self.event(GameEvent::Build);
                         }
                         _ => {
-                            self.dig_orders.remove(0);
+                            clear_dig_order(&mut self.dig_orders, target);
                         }
                     }
                     } else {
-                        let damage = creature.damage().max(1) as u16;
+                        let damage = dig_work(creature);
                         let (at, breached) =
                             burrow_step(&mut grid, creature.at, target, side, damage);
                         creature.at = at;
@@ -9763,7 +9833,7 @@ impl World {
                         }
                         creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                     } else if creature.move_cooldown == 0 {
-                        let damage = creature.damage().max(1) as u16;
+                        let damage = dig_work(creature);
                         let (at, breached) =
                             burrow_step(&mut grid, creature.at, target, side, damage);
                         creature.at = at;
@@ -9799,7 +9869,7 @@ impl World {
             };
             if let Some(target) = haul {
                 if creature.move_cooldown == 0 {
-                    let damage = creature.damage().max(1) as u16;
+                    let damage = dig_work(creature);
                     let (at, breached) = burrow_step(&mut grid, creature.at, target, side, damage);
                     creature.at = at;
                     if breached {
@@ -9838,7 +9908,7 @@ impl World {
             }
             if let Some(dirt) = grid.find_nearest(creature.at, Tile::Dirt) {
                 if creature.move_cooldown == 0 {
-                    let damage = creature.damage().max(1) as u16;
+                    let damage = dig_work(creature);
                     let (at, breached) = burrow_step(&mut grid, creature.at, dirt, side, damage);
                     creature.at = at;
                     if breached {
@@ -12398,6 +12468,23 @@ impl World {
                     {
                         hero.at = step;
                         hero.move_cooldown = hero.kind.move_cooldown();
+                    }
+                } else if hero.move_cooldown == 0 {
+                    // No road and no door: the hero breaks the rock in its
+                    // way. A Keeper who walls the gate off would otherwise
+                    // stall the realm forever — level 10 ended with 187
+                    // heroes alive on the gate tile, the heart untouched and
+                    // nothing happening at all. The original's heroes tunnel
+                    // into a sealed dungeon; this is the port's stand-in for
+                    // that, and it only runs when the ordinary path fails.
+                    let damage = hero.damage_now().max(5) as u16;
+                    if let Some(at) =
+                        hero_tunnel_step(&mut grid, hero.at, self.heart_at, damage)
+                    {
+                        hero.at = at;
+                        hero.move_cooldown = hero.kind.move_cooldown();
+                    } else {
+                        hero.cooldown = ATTACK_COOLDOWN;
                     }
                 }
             }
@@ -18346,6 +18433,68 @@ mod tests {
     }
 
     #[test]
+    fn a_hero_with_no_road_breaks_the_wall() {
+        // A Keeper who seals the gate would otherwise be invincible: the wave
+        // still arrives, but no path to the heart exists and no door is near,
+        // so a hero needs something else to do. It swings at the rock toward
+        // the heart.
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.heroes.clear();
+        world.imp_minimum = 0;
+        world.free_imp_interval = u64::MAX;
+        world.campaign = false;
+        world.waves_total = 1;
+        // A wave has been called, so the placed heroes are released.
+        world.waves_spawned = 1;
+        world.heart_at = (10, 5);
+        for y in 0..10 {
+            for x in 0..20 {
+                if (x, y) != (3, 5) && (x, y) != world.heart_at {
+                    world.grid.set(x, y, Tile::Rock);
+                }
+            }
+        }
+        world.grid.set(3, 5, Tile::Floor);
+        let id = world.next_id;
+        world.next_id += 1;
+        world.heroes.push(Hero {
+            id,
+            kind: HeroKind::Knight,
+            level: 1,
+            at: (3, 5),
+            hp: 100,
+            max_hp: 100,
+            boss: false,
+            damage: 20,
+            bounty: 10,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            panic: 0,
+            slow: 0,
+            sleep: 0,
+        });
+        // A reinforced row sheds its facing and leaves rock behind, so the
+        // tile is not simply opened: what matters is that the hero works its
+        // way out of the pocket instead of standing there for ever.
+        for _ in 0..2_000 {
+            world.step();
+            if world.heroes[0].at != (3, 5) {
+                break;
+            }
+        }
+        assert_ne!(
+            world.heroes[0].at,
+            (3, 5),
+            "the hero tunnels out instead of holding its post"
+        );
+    }
+
+    #[test]
     fn ignore_the_gate_and_lose() {
         let mut world = World::campaign(5);
         // No creatures at all: a player who never fights back cannot kill the
@@ -20854,9 +21003,11 @@ mod tests {
 
         world.step();
         assert_eq!(world.grid.get(6, 5), Some(Tile::Rock));
-        assert_eq!(world.grid.wall(6, 5), Some(660 - 3));
-        // 660 health at three a swing is 220 work turns of eight ticks.
-        for _ in 0..1_800 {
+        let swing = 3 * DIG_WORK_SCALE;
+        assert_eq!(world.grid.wall(6, 5), Some(660 - swing));
+        // 660 health at `swing` a turn, one turn every eight ticks.
+        let turns = 660 / swing as u32;
+        for _ in 0..(turns - 1) * CREATURE_MOVE_COOLDOWN {
             world.step();
         }
         assert!(matches!(
@@ -22414,8 +22565,10 @@ mod tests {
         world.creatures.push(imp);
         world.dig_orders.push((5, 5));
 
-        // 900 health at three a swing, one swing per eight-tick turn: 300
-        // turns (2,400 ticks), then the facing comes off.
+        // 900 health at `3 * DIG_WORK_SCALE` a swing, one swing per eight-tick
+        // turn, then the facing comes off.
+        let swing = 3 * DIG_WORK_SCALE as u32;
+        let turns = 900u32.div_ceil(swing);
         let mut ticks = 0;
         while world.grid.terrain_code(5, 5) == 9 && ticks < 4_000 {
             world.step();
@@ -22424,9 +22577,12 @@ mod tests {
         assert_eq!(world.grid.get(5, 5), Some(Tile::Rock));
         assert_eq!(world.grid.terrain_code(5, 5), 2, "the row's collapse is Rock");
         assert_eq!(world.grid.wall(5, 5), Some(660));
+        // The imp is already beside the wall, so the first swing lands at once
+        // and each later one a movement turn after the last.
         assert!(
-            (2_390..=2_400).contains(&ticks),
-            "900 health at three a swing is 300 eight-tick turns, took {ticks}"
+            ((turns - 1) * CREATURE_MOVE_COOLDOWN + 1..=turns * CREATURE_MOVE_COOLDOWN)
+                .contains(&ticks),
+            "900 health at {swing} a swing is {turns} eight-tick turns, took {ticks}"
         );
         assert_eq!(
             world.dig_orders.first().copied(),
@@ -22434,15 +22590,14 @@ mod tests {
             "the order is not finished while rock remains"
         );
 
-        // The bare rock's 660 at the same rate is 220 more turns, 1,760
-        // ticks.
+        // The bare rock's 660 at the same rate is `660 / swing` more turns.
         let mut more = 0;
         while world.grid.get(5, 5) == Some(Tile::Rock) && more < 2_400 {
             world.step();
             more += 1;
         }
         assert_ne!(world.grid.get(5, 5), Some(Tile::Rock));
-        assert!(more >= 1_750, "the window took {more} ticks");
+        assert_eq!(more, 660u32.div_ceil(swing) * CREATURE_MOVE_COOLDOWN);
         assert!(world.dig_orders.is_empty());
     }
 
@@ -22475,12 +22630,14 @@ mod tests {
             Some(Tile::Rock),
             "one swing does not open a rock wall"
         );
-        assert_eq!(world.grid.wall(5, 5), Some(660 - 3));
+        let swing = 3 * DIG_WORK_SCALE;
+        assert_eq!(world.grid.wall(5, 5), Some(660 - swing));
         assert_eq!(world.script_state.walls_breached, 0);
 
         // A travelling imp swings once per movement turn (eight ticks), so
-        // 660 health at three a blow needs 220 turns: about 1760 ticks.
-        for _ in 0..1_900 {
+        // 660 health at `swing` a blow needs `660 / swing` turns.
+        let ticks = (660 / swing as u32) * CREATURE_MOVE_COOLDOWN + 8;
+        for _ in 0..ticks {
             world.step();
         }
         assert_ne!(world.grid.get(5, 5), Some(Tile::Rock));

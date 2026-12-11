@@ -129,6 +129,43 @@ player short of the twenty fighters the levels need. The shipped income
 room for a drain that still permits a realm-sized army, so the army is limited
 by time and by the portal, not by a running bill.
 
+### Port policy on digging
+
+How much wall one imp swing takes off is still open: `PORTING.md`'s wall
+section recovers the tile health (660 for rock and gold, 900 for a reinforced
+row) but not the amount the executable subtracts per swing. The port used the
+creature's own melee damage, which is the shipped `+0x69a` value, and that made
+a plain rock tile stand for about 88 seconds under one imp. Level 7's authored
+start is a heart, three portals and no gold and no rooms at all, so the player
+has to open seams before they can raise a treasury; at that rate the first
+wave arrived before the first seam had paid, and the realm was lost without a
+fight.
+
+`DIG_WORK_SCALE` multiplies the swing by eight, which puts a rock tile at about
+ten seconds for one imp and a few seconds for a working party. The multiplier
+is the port's own number, chosen so a bare start can dig itself out, and the
+tests that pin the digging rate (`digging_wears_a_wall_down_before_it_opens`,
+`a_dug_reinforced_wall_collapses_into_rock_first`,
+`a_travelling_imp_wears_a_wall_down_and_counts_the_breach`) now derive their
+expected turn counts from it, so a later recovery of the real per-swing amount
+moves them with the constant.
+
+Level 7 is still the one retail realm the scripted playthroughs lose. Its map
+authors 87 gold tiles, but the player's cavern reaches only two of them, and
+its portal allowance caps the army well under the forty heroes wave four
+brings. That is a balance gap in the port, not a decoding one: the map, its
+players and its things all parse, and the same script wins levels 1–6 and 8–12.
+
+A hero with no road to the heart now breaks the rock in its way
+(`hero_tunnel_step`), which is the port's stand-in for the original's heroes
+tunnelling into a sealed dungeon. It only runs when the ordinary path fails and
+no door is near, so it costs nothing in an open realm; it exists because a
+Keeper could otherwise wall the gate off and every wave would stand still for
+ever — level 10 ended its last wave with 187 heroes alive on the gate and the
+heart untouched. Those heroes still take thousands of ticks per tile at their
+shipped damage, so a completely sealed realm stalls for a very long time rather
+than instantly; that rate is part of the open question above.
+
 ## Verified: DWFB archive format
 
 Five archives: `Paths.WAD` (80 entries), `Sprite.WAD` (24),
@@ -2320,10 +2357,20 @@ from the level number.
 
 The shipped table round-trips byte for byte, which is the test that pins the
 layout. FreeDKII lists it with `freedkii hiscores`, and a won realm is offered
-to it: the row enters above the first lower score, equal scores keep the older
-row first, the table is cut back to ten rows and the file is rewritten whole.
+to a table of the port's own: the row enters above the first lower score, equal
+scores keep the older row first, and the list is cut back to ten rows.
+
 The name written is `Player`, the campaign's own name for the human Keeper in
 `Players.kld`; the original asks for one in the frontend instead.
+
+The install's file is never written. A rebuilt table goes to
+`$FREE_DKII_SCORES`, else `$XDG_DATA_HOME/freedkii/hiscores.dat`, else
+`~/.local/share/freedkii/hiscores.dat`, seeded from the shipped rows so the
+list reads the same. That is a change from the port's first behaviour, which
+rewrote `Data/Settings/HiScores.dat` in place: a playthrough then edits the
+player's install, and this one overwrote two of the original's rows (51205 and
+49785 in place of 40000 and 20000) before it was caught. The install is the
+player's; the port keeps its own records.
 
 ## Recovered: the temple's sacrifice recipes
 
