@@ -1155,9 +1155,15 @@ fn print_creatures(world: &World) {
         .iter()
         .filter(|creature| !creature.is_rival(keeper))
         .collect();
+    let allowance = world.portal_allowance();
     println!(
-        "Your creatures ({}), food capacity {}:",
+        "Your creatures ({}{}), food capacity {}:",
         mine.len(),
+        if allowance > 0 {
+            format!("/{allowance} your portals support")
+        } else {
+            String::new()
+        },
         2 + world.room_count(RoomKind::Hatchery) * 2
     );
     for creature in mine {

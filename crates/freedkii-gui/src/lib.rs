@@ -1998,6 +1998,20 @@ fn load_camera_path(id: u8) -> Option<freedkii_wad::kcs::CameraPath> {
     freedkii_wad::kcs::CameraPath::parse(wad.data(index).ok()?).ok()
 }
 
+/// The army count as the status strip shows it: `12/15` when the portals set
+/// a ceiling, plain `12` before a portal is claimed and there is none.
+fn army_line(world: &freedkii_core::World) -> String {
+    army_label(world.army_size(), world.portal_allowance())
+}
+
+fn army_label(army: usize, allowance: usize) -> String {
+    if allowance == 0 {
+        army.to_string()
+    } else {
+        format!("{army}/{allowance}")
+    }
+}
+
 fn fit(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
@@ -6657,7 +6671,7 @@ impl Game {
             630,
             &format!(
                 "ARMY {}  HEROES {}  HUNGRY {}  TIRED {}",
-                self.world.creatures.len(),
+                army_line(&self.world),
                 self.world.heroes.len(),
                 self.world
                     .creatures
@@ -8054,6 +8068,15 @@ mod tests {
         let mut game = Game::new(&options());
         game.begin_level();
         game
+    }
+
+    /// The status strip shows the army against what the portals support, so
+    /// the ceiling a summon is refused at is visible before the refusal.
+    #[test]
+    fn the_army_line_shows_the_portal_ceiling() {
+        assert_eq!(army_label(7, 0), "7", "no portal claims no ceiling");
+        assert_eq!(army_label(7, 15), "7/15");
+        assert_eq!(army_label(15, 15), "15/15");
     }
 
     /// The generated pack is looked up by key, and a set the pack does not
