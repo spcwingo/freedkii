@@ -1470,6 +1470,14 @@ Create Gold 15000 and OneShotReaper 0. The core therefore keeps mana on the
 original's 0..200000 bar (`MAXIMUM_MANA_THRESHOLD` in the variables), and a
 level's `startMana` replaces the difficulty default.
 
+The shipped cast path has no per-spell cooldown. `CPlayer::CastSpell`
+(`DKII.exe` 0x4b2a40) checks only that the spell is offered and that the mana
+bar can pay its `+0x11C` price (`0x4b79f0` is `cost <= player+0x82`), then
+deducts it; no session-clock or timer field is read. What paces a Keeper is
+the mana bar's own income, and the port adds no cast delay because the
+original has none. See "Verified: a Keeper cast is gated by mana only" in
+`docs/reversing-dkii-exe.md`.
+
 Create Gold follows manual 10.2.11: the spell "dumps a pile of wealth in the
 spot where it is cast", which the Hand or an imp then banks, so it leaves a
 300-gold pile on the ground instead of crediting the treasury. A cast names
@@ -2841,6 +2849,28 @@ killing blow is FreeDKII policy, not shipped behaviour. It exists so campaign
 creatures can reach their shipped spell slots without a training room, and
 `every_campaign_level_is_winnable` now relies on it at the early levels whose
 only casters start at level 1.
+
+### What the shipped realms do under that same player
+
+`every_campaign_level_is_winnable` plays the port's generated campaign. The
+twenty maps in a retail install are a different set, so `retail_sweep` in the
+level crate's install tests plays those too with the same adaptive player:
+dig every seam, keep one of each room near the heart, buy a mixed army, strike
+the first hero with Keeper spells, heal the worst-wounded creature and send the
+army at the intruders. The test is `#[ignore]`d because it runs about twenty
+minutes; set `DK2_DATA` and run it with `--ignored`.
+
+Its recorded baseline (seed 23, Normal) is ten victories — levels 1, 2, 3, 4,
+5, 6, 8, 9, 12 and 18 — and ten defeats — levels 7, 10, 11, 13, 14, 15, 16, 17,
+19 and 20 — every one decided inside 20 000 ticks. Level 7's win is the
+tailored `level_seven_can_be_won` in the same test file, not this sweep. The
+defeats are a record of what one generic strategy can do on the shipped wave
+sizes, not a claim that those realms are unwinnable: the strategy ran out of
+army before the Gem. Two of the victories are earlier than their last wave
+(level 5 at wave 4 of 9, level 6 at wave 0 of 10) because a placed hero marked
+as the realm's boss carried the Gem and the player reached it; the campaign
+ends on the Gem, so that is the objective rule doing its job, not a wave that
+was skipped.
 
 ## Open questions
 

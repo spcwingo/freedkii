@@ -1302,6 +1302,21 @@ port. The same routine scales `+0x144`, `+0x150` and `+0x189` by
 `DAT_006dd618` (the level's `+0x1182` word, 4 in every shipped level) before
 storing them, which is why those three are fractions rather than counts.
 
+### Verified: a Keeper cast is gated by mana only
+
+`CPlayer::CastSpell` (`0x4b2a40`) has no recharge or cooldown check. It asks the
+session vtable `+0x10c` whether the spell is offered, copies the runtime
+spell's `+0x58` cost, then calls `0x4b79f0` with that cost. `0x4b79f0` is just
+a comparison: a zero cost is always affordable, otherwise it compares the cost
+with the player's mana at `+0x82` and returns whether the bar can pay
+(`cmp eax, [ecx+0x82]; setle`). Only after that does the cast subtract the cost
+through `0x4b7c90`, which clamps `player+0x82` to `[0, player+0xfee]`. Nothing
+in the function reads the session clock or a per-spell timer: the record's
+`+0xdc` word is the flags word the definition copier ORs into `+0x154`, not a
+recharge. What paces a Keeper is therefore the mana bar itself, filled by the
+claimed mana supply and creatures and capped at `MAXIMUM_MANA_THRESHOLD`; the
+port models exactly that and adds no cast delay.
+
 ## Recovered: how a creature steps toward a tile
 
 The creature think function `FUN_0046dc00` keeps its own countdown at
