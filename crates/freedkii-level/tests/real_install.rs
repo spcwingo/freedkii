@@ -2732,3 +2732,74 @@ fn shipped_players_carry_their_ai_policy_bytes() {
         "some shipped player must reorder the jobs"
     );
 }
+
+/// Level 7 is the realm that authors no starting gold at all and whose cavern
+/// touches two seams. This is the port's scripted opening on it: work the two
+/// seams, dig ground out below the heart for rooms, and spend what is banked.
+/// It does not try to win — the clan it can field is still smaller than the
+/// garrison — but it pins the opening the realm needs: an economy that pays for
+/// rooms, and a heart still standing when the second wave has come.
+#[test]
+fn level_seven_banks_a_real_opening() {
+    let Some(dir) = maps_dir() else {
+        eprintln!("skipping: set DK2_DATA to the Data directory");
+        return;
+    };
+    let level = load(&dir, 6).expect("level 7");
+    let mut world = level
+        .to_world(6, 1, Difficulty::Normal)
+        .expect("level 7 world");
+    assert_eq!(world.gold, 0, "level 7 authors no starting gold");
+    assert_eq!(world.heart_hp, 3_000, "level 7's heart");
+
+    // The two seams the cavern touches, and a block below the heart for
+    // rooms. An order that no longer needs digging is refused, which is fine:
+    // the script re-issues them as the ground changes.
+    let seams = [(2, 14), (8, 15)];
+    let rooms: Vec<(i32, i32)> = (18..23)
+        .flat_map(|y| (1..10).map(move |x| (x, y)))
+        .collect();
+    let order = |world: &mut World| {
+        for (x, y) in seams.iter().chain(rooms.iter()) {
+            let _ = world.dig(*x, *y);
+        }
+    };
+    order(&mut world);
+
+    let mut ticks = 0;
+    while ticks < 6_000 {
+        world.step();
+        ticks += 1;
+        let _ = world.build(1, 18, 2, 2, RoomKind::Treasury);
+        let _ = world.build(3, 18, 2, 2, RoomKind::Lair);
+        let _ = world.summon(CreatureKind::Goblin);
+        if ticks % 250 == 0 {
+            order(&mut world);
+        }
+    }
+
+    assert!(
+        world.gold_mined >= 200,
+        "the seams paid {} gold; a treasury tile costs 200",
+        world.gold_mined
+    );
+    assert!(
+        world.waves_spawned >= 2,
+        "the opening should outlast a wave; {} came",
+        world.waves_spawned
+    );
+    assert!(
+        world.heart_hp > 0,
+        "the heart fell inside the opening ({ticks} ticks, {} waves)",
+        world.waves_spawned
+    );
+    eprintln!(
+        "level 7 opening: {} gold, {} mined, {} creatures, {} heroes, {} waves, heart {}",
+        world.gold,
+        world.gold_mined,
+        world.creatures.len(),
+        world.heroes.len(),
+        world.waves_spawned,
+        world.heart_hp
+    );
+}

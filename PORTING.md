@@ -165,28 +165,48 @@ wave one: the port has no map scripts to say when heroes attack, and level 7's
 first wave at 1 150 ticks arrived with the first seam still half open. Every
 generated campaign level still wins its harness with the grace in place.
 
-Level 7 is still the one retail realm the scripted playthroughs lose, and the
-gap is now the army rather than the economy: with the corridor north of the
-heart opened and its seams worked, a scripted run banks 940 gold by tick 5 920
-and holds the heart through wave two, but twelve creatures — the portal
-allowance at that point — cannot stop the thirty heroes wave three brings. The
-map, its players and its things all parse, and the same script wins levels 1–6
-and 8–12.
+Two wave rules were retuned against level 7, both port policy:
+
+- The posted garrison is released on a squared curve, `places * wave^2 / total^2`,
+  not a straight split. A straight split put eight of level 7's twenty-five
+  posted heroes on wave three, on top of the wave.
+- Hero tiers arrive later: elven archers at progress 6, knights and monks at 16,
+  wizards and fairies at 24, giants and black knights at 30 (was 4, 10, 18, 26).
+  A knight has 400 hit points and 30 damage against a goblin's 150 and 10, and
+  at the old thresholds level 7 opened with knights on wave one.
+
+Together they moved level 7's scripted run from a loss at wave three (~6 900
+ticks) to a loss at wave six (~10 500). Level 7 is still the one retail realm
+the script loses, and the gap is now creature strength rather than the economy
+or the pacing: the opening banks money and holds the heart through three waves
+(see `level_seven_banks_a_real_opening` in the level crate's install tests),
+but the goblins a bare start can field cannot trade with the garrison. Closing
+that needs creature progression or a level-specific starting force, not another
+wave number. The map, its players and its things all parse, and the same script
+wins levels 1–6 and 8–12.
 
 A hero with no road to the heart now breaks the rock in its way
-(`hero_tunnel_step`), which is the port's stand-in for the original's heroes
+(`hero_route_step`), which is the port's stand-in for the original's heroes
 tunnelling into a sealed dungeon. It runs when neither the heart nor the
 nearest door can be walked to, so it costs nothing in an open realm; it exists
 because a Keeper could otherwise wall the gate off and every wave would stand
 still for ever. It works at `DIG_WORK_SCALE` too, so a sealed realm is invaded
 inside a wave rather than an afternoon.
 
+The route is a shortest-work field to the heart (`hero_dig_field`), not a
+greedy step: walking costs a tile, a wall six, a door three, and water and lava
+are impassable. A greedy step could not get around a moat — level 10's heroes
+walked to the water's edge and stopped — while the field routes them along the
+shore and through the rock beyond it. It is built the first time a hero needs
+it and reused, because walls only ever come down; it is derived state and is
+not part of the save.
+
 The door leg needed the same fall-through. Level 10's heroes could see a door
 they could not reach and stopped at the water's edge: the walk tried the heart,
 then the door, and if the door was unreachable the hero simply stood. With the
 fall-through in place the same run resolves — the heart falls at wave four
 instead of standing untouched for 20 000 ticks with 187 heroes alive. Heroes
-still do not swim: water and lava are the one terrain `hero_tunnel_step`
+still do not swim: water and lava are the one terrain the route
 refuses, so a moat is a real wall to them.
 
 ## Verified: DWFB archive format

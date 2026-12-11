@@ -21,7 +21,8 @@
 pub mod hiscores;
 pub mod script;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 
 /// Map width in tiles.
 pub const MAP_WIDTH: i32 = 40;
@@ -1581,52 +1582,99 @@ pub fn burrow_step(
     (from, false)
 }
 
-/// One greedy step a hero with no road takes toward the heart.
+/// Cost of stepping into a walkable tile on a hero's dig route.
+const DIG_STEP_COST: u32 = 1;
+/// Cost of a wall on a hero's dig route: roughly the swings one tile takes at
+/// the heroes' digging rate.
+const DIG_WALL_COST: u32 = 6;
+/// Cost of a closed door on a hero's dig route: fewer swings than a wall, but
+/// the door leg of the walk handles it first when it is reachable.
+const DIG_DOOR_COST: u32 = 3;
+
+/// Distance, in tiles of work, from every tile to `target` over ground a hero
+/// can dig through.
 ///
-/// [`burrow_step`] refuses to walk onto a heart or a hero gate, which is right
-/// for an imp but wrong for the heroes standing on the gate: it is the gate's
-/// own tiles that surround them, so they stood there for ever. This walks onto
-/// anything that is not rock or the heart, and breaks the rock in the way
-/// otherwise.
-fn hero_tunnel_step(
-    grid: &mut Grid,
-    from: (i32, i32),
-    to: (i32, i32),
-    damage: u16,
-) -> Option<(i32, i32)> {
-    if from == to {
-        return None;
+/// Water and lava are impassable — a hero does not swim — so a route around a
+/// moat has to be found, which greedy stepping cannot do. Walls are passable
+/// at [`DIG_WALL_COST`], because a hero with no road breaks its way in. Tiles
+/// are costed on entry, and the target itself costs nothing.
+fn hero_dig_field(grid: &Grid, target: (i32, i32)) -> Vec<u32> {
+    let width = grid.width();
+    let height = grid.height();
+    let total = (width * height) as usize;
+    let mut dist = vec![u32::MAX; total];
+    if grid.get(target.0, target.1).is_none() {
+        return dist;
     }
-    let dx = (to.0 - from.0).signum();
-    let dy = (to.1 - from.1).signum();
-    let candidates = if (to.0 - from.0).abs() >= (to.1 - from.1).abs() {
-        [(from.0 + dx, from.1), (from.0, from.1 + dy)]
-    } else {
-        [(from.0, from.1 + dy), (from.0 + dx, from.1)]
-    };
-    for next in candidates {
-        match grid.get(next.0, next.1) {
-            // A hero does not swim: water and lava are the one thing it will
-            // not walk over, so a moat is a real wall to it. Level 10's heroes
-            // stop at the water's edge for exactly this reason.
-            None | Some(Tile::Heart) | Some(Tile::Water) | Some(Tile::Lava) => continue,
-            Some(Tile::Rock) => {
-                if !grid.weaken_wall(next.0, next.1, damage.max(1)).unwrap_or(true) {
-                    // The rock holds; this turn is spent on it.
-                    return None;
-                }
-                let open = terrain_collapse(grid.terrain_code(next.0, next.1)).unwrap_or(Tile::Dirt);
-                grid.set(next.0, next.1, open);
-                if open == Tile::Rock {
-                    grid.set_terrain_code(next.0, next.1, 2);
-                    return None;
-                }
-                return Some(next);
+    let index = |at: (i32, i32)| (at.1 * width + at.0) as usize;
+    dist[index(target)] = 0;
+    let mut queue: BinaryHeap<Reverse<(u32, (i32, i32))>> = BinaryHeap::new();
+    queue.push(Reverse((0, target)));
+    while let Some(Reverse((cost, at))) = queue.pop() {
+        if cost > dist[index(at)] {
+            continue;
+        }
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let next = (at.0 + dx, at.1 + dy);
+            let Some(tile) = grid.get(next.0, next.1) else {
+                continue;
+            };
+            let step = match tile {
+                Tile::Water | Tile::Lava => continue,
+                Tile::Rock | Tile::Gold | Tile::Gems => DIG_WALL_COST,
+                Tile::Door => DIG_DOOR_COST,
+                _ => DIG_STEP_COST,
+            };
+            let total_cost = cost.saturating_add(step);
+            if total_cost < dist[index(next)] {
+                dist[index(next)] = total_cost;
+                queue.push(Reverse((total_cost, next)));
             }
-            Some(_) => return Some(next),
         }
     }
-    None
+    dist
+}
+
+/// One step along a hero's dig route: the neighbour the field marks as closest
+/// to the heart. A wall on the way is broken at `damage` and the step is taken
+/// once it opens.
+fn hero_route_step(
+    grid: &mut Grid,
+    field: &[u32],
+    from: (i32, i32),
+    damage: u16,
+) -> Option<(i32, i32)> {
+    let width = grid.width();
+    let index = |at: (i32, i32)| (at.1 * width + at.0) as usize;
+    let here = field.get(index(from)).copied().unwrap_or(u32::MAX);
+    let mut best: Option<((i32, i32), u32)> = None;
+    for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+        let next = (from.0 + dx, from.1 + dy);
+        let Some(&cost) = field.get(index(next)) else {
+            continue;
+        };
+        match grid.get(next.0, next.1) {
+            None | Some(Tile::Water) | Some(Tile::Lava) => continue,
+            _ => {}
+        }
+        if cost < here && best.map_or(true, |(_, best_cost)| cost < best_cost) {
+            best = Some((next, cost));
+        }
+    }
+    let (next, _) = best?;
+    if grid.get(next.0, next.1) == Some(Tile::Rock) {
+        if !grid.weaken_wall(next.0, next.1, damage.max(1)).unwrap_or(true) {
+            // The rock holds; this turn is spent on it.
+            return None;
+        }
+        let open = terrain_collapse(grid.terrain_code(next.0, next.1)).unwrap_or(Tile::Dirt);
+        grid.set(next.0, next.1, open);
+        if open == Tile::Rock {
+            grid.set_terrain_code(next.0, next.1, 2);
+            return None;
+        }
+    }
+    Some(next)
 }
 
 /// The creature types available to the Keeper. Names are the shipped DK2
@@ -5280,6 +5328,13 @@ pub struct World {
     pub placed_heroes: u32,
     /// Ticks until the next summon may be called.
     pub summon_cooldown: u32,
+    /// The heroes' dig route to the heart: the cost, in tiles of work, of
+    /// reaching the heart from every tile a hero could dig its way from.
+    ///
+    /// Worked out the first time a hero has no road, then reused: walls only
+    /// come down, so a route through them stays good. It is derived state, not
+    /// part of the save — a reloaded game works it out again when it needs it.
+    pub hero_dig_field: Option<Vec<u32>>,
     /// Recent events, newest last.
     pub log: Vec<String>,
     /// Set once the game ends.
@@ -5858,6 +5913,7 @@ impl World {
                 .unwrap_or_else(|| difficulty.start_mana() + level * 10)
                 .min(MANA_MAX),
             mana_max: MANA_MAX,
+            hero_dig_field: None,
             payday_interval: PAYDAY_INTERVAL,
             special_gold: SPECIAL_GOLD,
             imp_minimum: MINIMUM_IMPS,
@@ -9361,7 +9417,15 @@ impl World {
             return true;
         }
         let total = self.waves_total.max(1) as usize;
-        let released = (placed * self.waves_spawned as usize + total - 1) / total;
+        // The garrison is released on a squared curve, not a straight one: the
+        // first waves bring a handful of the posted heroes and the last few
+        // bring the rest. A straight split gave level 7 eight of its twenty-five
+        // posted heroes on wave three, on top of the wave, against a Keeper
+        // whose portal allowance at that point was a dozen creatures — the
+        // realm was lost at wave three every run. This stands in for the map
+        // scripts that decide a posted hero's moment.
+        let wave = self.waves_spawned as usize;
+        let released = (placed * wave * wave + total * total - 1) / (total * total);
         index < released.max(1)
     }
 
@@ -12260,6 +12324,10 @@ impl World {
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut doors = std::mem::take(&mut self.doors);
         let mut grid = std::mem::take(&mut self.grid);
+        // The heroes' dig route, worked out once and reused: walls only ever
+        // come down, so a route through them stays good. A hero that needs it
+        // walks to the neighbour the field marks closest to the heart.
+        let mut dig_field = self.hero_dig_field.take();
         let mut attacked: Vec<u32> = Vec::new();
         for (index, hero) in heroes.iter_mut().enumerate() {
             if hero.cooldown > 0 {
@@ -12526,9 +12594,9 @@ impl World {
                     // the same.
                     let damage = (hero.damage_now().max(5) as u32 * u32::from(DIG_WORK_SCALE))
                         .min(u32::from(u16::MAX)) as u16;
-                    if let Some(at) =
-                        hero_tunnel_step(&mut grid, hero.at, self.heart_at, damage)
-                    {
+                    let field = dig_field
+                        .get_or_insert_with(|| hero_dig_field(&grid, self.heart_at));
+                    if let Some(at) = hero_route_step(&mut grid, field, hero.at, damage) {
                         hero.at = at;
                         hero.move_cooldown = hero.kind.move_cooldown();
                     } else {
@@ -12543,6 +12611,7 @@ impl World {
         self.doors = doors;
         self.heroes = heroes;
         self.creatures = creatures;
+        self.hero_dig_field = dig_field;
         // Kind 6 is raised on the creature a hero struck, once the taken
         // lists are back in the world.
         for id in attacked {
@@ -14987,6 +15056,7 @@ impl World {
         }
         let mut world = World {
             combat_links: BTreeMap::new(),
+            hero_dig_field: None,
             level,
             level_code,
             map_name,
@@ -15699,18 +15769,24 @@ fn wave_roster(level: u32, wave: u32, total: u32) -> String {
 fn hero_pool(level: u32, wave: u32, total: u32) -> Vec<HeroKind> {
     let progress = level + wave * 2 + total.saturating_sub(wave) / 2;
     let mut pool = vec![HeroKind::Guard, HeroKind::Thief, HeroKind::Dwarf];
-    if progress >= 4 {
+    // The thresholds are the port's own ramp, standing in for the map scripts
+    // that decide which heroes a realm sends. A knight (400 hp, 30 damage)
+    // against a goblin (150 hp, 10 damage) is a fight the Keeper cannot win,
+    // and at the first thresholds level 7 opened with knights on wave one: its
+    // scripted runs lost at wave three whatever the economy did. Knights and
+    // monks now arrive once the campaign has taught the player to answer them.
+    if progress >= 6 {
         pool.push(HeroKind::ElvenArcher);
     }
-    if progress >= 10 {
+    if progress >= 16 {
         pool.push(HeroKind::Knight);
         pool.push(HeroKind::Monk);
     }
-    if progress >= 18 {
+    if progress >= 24 {
         pool.push(HeroKind::Wizard);
         pool.push(HeroKind::Fairy);
     }
-    if progress >= 26 {
+    if progress >= 30 {
         pool.push(HeroKind::Giant);
         pool.push(HeroKind::BlackKnight);
     }
