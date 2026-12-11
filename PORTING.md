@@ -105,6 +105,22 @@ three are the port's own, not the original's:
   bound what the portal draws; the port applies the same ceiling to creatures
   the player calls, so an army is sized by the map rather than by the bank.
 
+Two things a retail map's own data made plain during the level 6–8 playthroughs:
+
+- **Hero parties are staged, not placed.** `Things.kld` records a party and its
+  members at the origin, and the editor places the group when a trigger spawns
+  it. Flattening the members into the starting garrison dropped 49 of level
+  6's 77 heroes on the map corner, inert but counted. `good_creatures()` now
+  returns only the creatures the map actually places; parties arrive through
+  `spawn_party` from their action point.
+- **A rival's rubble does not win a realm.** The campaign's goal is its Portal
+  Gem, so `rivals_fallen` now only ends a skirmish map. Level 8 used to declare
+  itself won at tick 957 because a rival's heart had been chewed down while
+  nine hero waves were still unspent; a campaign realm still ends on the Gem.
+- The Lord of the Land and the Portal Gem's carrier hold their keep until the
+  realm's last wave. They are its prize, and one walked into the dungeon with
+  the Gem on wave one of level 6.
+
 A per-creature *upkeep* drain on the mana bar was tried and taken back out: at
 a fiftieth of a creature's cost per second it stalled an army at about seven
 creatures, and even at a three-hundredth it left the campaign's own scripted

@@ -8251,11 +8251,7 @@ impl World {
         // stops at that allowance; a summon has to as well, or the army a
         // player can call is bounded only by their mana bar.
         let allowance = self.portal_allowance();
-        let army = self
-            .creatures
-            .iter()
-            .filter(|creature| !creature.is_rival(self.keeper_id()))
-            .count();
+        let army = self.army_size();
         if allowance > 0 && army >= allowance {
             return Err(format!(
                 "your portals support {} creatures and you have {}",
@@ -9224,7 +9220,10 @@ impl World {
     /// The original compares the allowance with the player's things that have
     /// bit 2 of `+0x3e5` set (`0x4d14ec`-`0x4d153d`). The core has no such
     /// flag and its `run_portal` compares every non-rival creature.
-    fn portal_allowance(&self) -> usize {
+    ///
+    /// A dungeon with no portal has no allowance to report, so this returns
+    /// zero and the callers only enforce a ceiling above zero.
+    pub fn portal_allowance(&self) -> usize {
         let portals = self
             .room_list()
             .iter()
@@ -9234,6 +9233,15 @@ impl World {
             return 0;
         }
         15 + 5 * (portals - 1)
+    }
+
+    /// How many creatures the Keeper has, which is what the portal allowance
+    /// is compared with.
+    pub fn army_size(&self) -> usize {
+        self.creatures
+            .iter()
+            .filter(|creature| !creature.is_rival(self.keeper_id()))
+            .count()
     }
 
     /// Whether the realm's heroes are invading.
@@ -12336,6 +12344,19 @@ impl World {
             // storms the heart on the opening tick. They still fight anything
             // that comes within reach, because the attack checks above run
             // first.
+            // The Lord of the Land and whoever carries the Portal Gem are
+            // the realm's prize and wait for its last wave. The original
+            // keeps both in the hero dungeon behind a script; without this a
+            // placed knight walked into the dungeon with the Gem on wave one,
+            // and level 6 was over at tick 1805 with nine waves unspent.
+            if self.waves_spawned < self.waves_total
+                && (hero.boss
+                    || self
+                        .gem_carriers
+                        .contains(&script::Subject::Creature(hero.id)))
+            {
+                continue;
+            }
             if !self.hero_released(index) {
                 continue;
             }
@@ -12885,7 +12906,13 @@ impl World {
             self.outcome = Some(Outcome::Defeat);
             self.event(GameEvent::Defeat);
             self.log("Your dungeon heart is destroyed. Defeat.");
-        } else if rivals_fallen {
+        } else if rivals_fallen && !self.campaign {
+            // Razing the last rival's heart ends a skirmish map, where the
+            // Keepers are the whole contest. A campaign realm's goal is its
+            // Portal Gem: the hero waves keep coming whether or not a rival
+            // falls, and playtests showed a realm declaring itself won at
+            // tick 957 because a rival's heart had been chewed down while the
+            // player's own objective was untouched.
             self.outcome = Some(Outcome::Victory);
             self.score = self.score.saturating_add(1000 * (self.level + 1));
             self.event(GameEvent::Victory);
@@ -20346,7 +20373,8 @@ mod tests {
             ..Scenario::default()
         };
         let mut world =
-            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario)
+                .as_skirmish("Rivals");
         world.configure_imps(0, 100_000);
         world.rivals[0].heart_hp = 1;
         world.spawn_creature(CreatureKind::Imp, (6, 3));
