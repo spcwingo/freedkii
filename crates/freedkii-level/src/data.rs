@@ -490,25 +490,22 @@ impl ThingsFile {
     }
 
     /// The good creatures, including party members.
+    /// The good creatures the map places on the floor, one thing each.
+    ///
+    /// A hero party is *not* flattened into this list. Its members carry
+    /// positions of `(0, 0)` — the editor records the party and its members at
+    /// the origin and places the group when a trigger spawns it — so flattening
+    /// them dropped the whole party on the map's corner as inert heroes. Level
+    /// 6 put 49 of its 77 heroes there. Parties are staged separately (see
+    /// `Script::parties`) and arrive through `spawn_party`.
     pub fn good_creatures(&self) -> Vec<GoodCreatureThing> {
-        let mut out = Vec::new();
-        for thing in &self.things {
-            match thing {
-                Thing::GoodCreature(good) => out.push(*good),
-                Thing::HeroParty { members, .. } => {
-                    for member in members {
-                        out.push(GoodCreatureThing {
-                            creature: *member,
-                            objective_player: 0,
-                            objective: 0,
-                            party_id: 255,
-                        });
-                    }
-                }
-                _ => {}
-            }
-        }
-        out
+        self.things
+            .iter()
+            .filter_map(|thing| match thing {
+                Thing::GoodCreature(good) => Some(*good),
+                _ => None,
+            })
+            .collect()
     }
 }
 

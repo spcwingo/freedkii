@@ -805,10 +805,11 @@ fn retail_levels_bring_their_own_starting_state() {
     );
     // The manual's Hero Bounty: heroes "carry far more cash on them". These
     // are the `Things.kld` gold fields: 4393 on the good-creature records and
-    // 7797 on the hero-party members, who are placed heroes too.
+    // 7797 on the hero-party members. Parties are staged separately and arrive
+    // from a trigger, so their purses are added below rather than to this.
     assert_eq!(
-        hero_purses, 12_190,
-        "the first maps' heroes carry 4393 good and 7797 party gold"
+        hero_purses, 4_393,
+        "the first maps' placed heroes carry 4393 good gold"
     );
     assert_eq!(
         party_purses, 7_797,
