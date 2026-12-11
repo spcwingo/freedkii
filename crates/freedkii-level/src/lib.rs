@@ -1453,8 +1453,12 @@ pub fn hiscores_path(maps: &Path) -> Option<PathBuf> {
 /// Returns the place the score took, counting from one, or `None` when the
 /// table was not beaten or the install ships no table to write.
 pub fn record_score(maps: &Path, score: u32, name: &str, code: &str) -> Option<usize> {
-    let path = hiscores_path(maps)?;
-    let bytes = std::fs::read(&path).ok()?;
+    // The shipped table is read, never written: it is the original's file and
+    // the install belongs to the player. New rows go to a table of the port's
+    // own, seeded from the shipped one so the list reads the same.
+    let seed = std::fs::read(hiscores_path(maps)?).ok()?;
+    let path = user_hiscores_path()?;
+    let bytes = std::fs::read(&path).unwrap_or(seed);
     let mut rows = freedkii_core::hiscores::parse(&bytes);
     let row = freedkii_core::hiscores::HighScore {
         score,
@@ -1463,8 +1467,30 @@ pub fn record_score(maps: &Path, score: u32, name: &str, code: &str) -> Option<u
     };
     let place = freedkii_core::hiscores::offer(&mut rows, row)? + 1;
     let encoded = freedkii_core::hiscores::encode(&rows);
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).ok()?;
+    }
     std::fs::write(&path, encoded).ok()?;
     Some(place)
+}
+
+/// The port's own high-score table, beside the user's data rather than in the
+/// install.
+///
+/// `FREE_DKII_SCORES` names the file outright (the tests and a portable run
+/// use it); otherwise it is `$XDG_DATA_HOME/freedkii/hiscores.dat` or
+/// `~/.local/share/freedkii/hiscores.dat`.
+pub fn user_hiscores_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("FREE_DKII_SCORES") {
+        if !path.is_empty() {
+            return Some(PathBuf::from(path));
+        }
+    }
+    let data = match std::env::var_os("XDG_DATA_HOME") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from(std::env::var_os("HOME")?).join(".local").join("share"),
+    };
+    Some(data.join("freedkii").join("hiscores.dat"))
 }
 
 /// Find the map file for 0-based campaign level `level`.
@@ -1901,8 +1927,10 @@ mod tests {
     }
 
     #[test]
-    fn a_won_realm_enters_the_installs_table() {
+    fn a_won_realm_enters_the_port_table_not_the_installs() {
         let root = std::env::temp_dir().join(format!("freedkii-hiscores-{}", std::process::id()));
+        let ours = root.join("user-hiscores.dat");
+        std::env::set_var("FREE_DKII_SCORES", &ours);
         let maps = root.join("Data").join("editor").join("maps");
         let settings = root.join("Data").join("Settings");
         std::fs::create_dir_all(&maps).expect("create maps");
@@ -1918,18 +1946,24 @@ mod tests {
         std::fs::write(settings.join("HiScores.dat"), &table).expect("write table");
 
         assert_eq!(record_score(&maps, 1_000, "Player", "11c"), Some(1));
-        let bytes = std::fs::read(settings.join("HiScores.dat")).expect("read table");
+        let bytes = std::fs::read(&ours).expect("read the port's table");
         let rows = freedkii_core::hiscores::parse(&bytes);
         assert_eq!(rows[0].name, "Player");
         assert_eq!(rows[0].level, "11c");
         assert_eq!(rows[1].score, 100);
+        assert_eq!(
+            std::fs::read(settings.join("HiScores.dat")).expect("read table"),
+            table,
+            "the install's own table is left exactly as it shipped"
+        );
 
         // A score below the table's lowest changes nothing.
         assert_eq!(record_score(&maps, 5, "Player", "2"), None);
         assert_eq!(
-            std::fs::read(settings.join("HiScores.dat")).expect("read table"),
+            std::fs::read(&ours).expect("read the port's table"),
             bytes
         );
+        std::env::remove_var("FREE_DKII_SCORES");
         std::fs::remove_dir_all(&root).ok();
     }
 
