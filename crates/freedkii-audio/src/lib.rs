@@ -477,10 +477,32 @@ fn synthesise_music(track: Track) -> Vec<i16> {
             mix.tone(at, swell, root * ratio * detune, root * ratio * detune, amp, 1.4, Shape::Sine);
             mix.tone(at, swell, root * ratio * detune * 2.0, root * ratio * detune * 2.0, amp * 0.25, 2.2, Shape::Triangle);
         }
+        // A quiet layer two octaves up. The pad alone has almost all of its
+        // energy below 250 Hz, which is felt on a good speaker and lost on a
+        // small one; this puts the chord's own notes in the band a laptop
+        // reproduces, without adding a melody the cycle did not have.
+        mix.tone(
+            at,
+            swell,
+            root * 4.0,
+            root * 4.0,
+            0.10,
+            2.0,
+            Shape::Sine,
+        );
+        mix.tone(
+            at,
+            swell,
+            root * 6.0,
+            root * 6.0,
+            0.05,
+            2.6,
+            Shape::Triangle,
+        );
         // The bass follows the chord an octave down, on every other bar, so
         // the cycle has a pulse without a drum kit.
         if bar % 2 == 0 {
-            mix.tone(at, bar_ms - 150, root / 2.0, root / 2.0 * 1.01, 0.3, 1.1, Shape::Sine);
+            mix.tone(at, bar_ms - 150, root / 2.0, root / 2.0 * 1.01, 0.22, 1.1, Shape::Sine);
         }
         match track {
             Track::Menu => {

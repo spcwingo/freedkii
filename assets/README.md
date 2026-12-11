@@ -92,6 +92,14 @@ measurements of the rendered WAVs, not listening tests: nothing in this repo
 has been judged by ear, and a change of taste should start from that
 measurement rather than from the numbers here.
 
+The loops deserve one exception. Their chords sit at A2–C3 with the bass an
+octave lower, so 95% of their energy was under 250 Hz: audible on a speaker
+that moves air, gone on a laptop. Each bar now carries the same chord two and
+three octaves up at 0.10 and 0.05 amplitude and the bass is a little softer,
+which moves the top of that band to 440 Hz and the centroid to about 980 Hz
+for the dungeon and 360 Hz for the menu, without adding a melody the cycle did
+not have.
+
 ## What the pack does not cover yet
 
 The `.tgq` cutscenes and the speech recorded for each level are not covered;
