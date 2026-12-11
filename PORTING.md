@@ -86,6 +86,33 @@ Difficulty is pinned by tests, not by intent:
 That keeps the campaign from silently regressing into an auto-win or an
 unwinnable wall.
 
+### Port policy on the army
+
+Three things stand in for map scripts and timing the port cannot read, and all
+three are the port's own, not the original's:
+
+- **The garrison is released in slices.** A retail realm places its heroes as
+  parties and releases each from a trigger tree; the port holds them at their
+  posts until the first wave, then frees an equal slice of the placed heroes
+  per wave (`World::hero_released`). Without it, level 3's thirty-three placed
+  heroes marched on the opening tick and took a 1800-point heart to zero inside
+  a minute.
+- **Summons are paced.** A called creature takes 90 ticks (7.5 seconds) to
+  arrive before another can be called (`SUMMON_INTERVAL`), so a full mana bar
+  cannot be spent in one instant.
+- **A summon respects the portal allowance.** Global variables 73 and 177 —
+  fifteen creatures for the first portal, five for each further one — already
+  bound what the portal draws; the port applies the same ceiling to creatures
+  the player calls, so an army is sized by the map rather than by the bank.
+
+A per-creature *upkeep* drain on the mana bar was tried and taken back out: at
+a fiftieth of a creature's cost per second it stalled an army at about seven
+creatures, and even at a three-hundredth it left the campaign's own scripted
+player short of the twenty fighters the levels need. The shipped income
+(250 a second per creature, capped at 500) and the summon prices do not leave
+room for a drain that still permits a realm-sized army, so the army is limited
+by time and by the portal, not by a running bill.
+
 ## Verified: DWFB archive format
 
 Five archives: `Paths.WAD` (80 entries), `Sprite.WAD` (24),

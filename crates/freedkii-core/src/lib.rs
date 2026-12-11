@@ -32,6 +32,15 @@ pub const MAP_HEIGHT: i32 = 24;
 pub const WAVE_INTERVAL: u64 = 1_500;
 /// Ticks between hero attacks.
 pub const ATTACK_COOLDOWN: u32 = 18;
+/// Ticks a summoned creature takes to answer before another can be called.
+///
+/// Port policy. The original's creatures come through the portal rather than
+/// appearing on the heart tile, but the arrival timing lives in the map
+/// scripts the port cannot run. Without a gate, a player holding a full mana
+/// bar can drop the whole army on one tile in a second; with it, an army has
+/// to be raised over the level, which is what the mana bar was going to buy
+/// anyway.
+pub const SUMMON_INTERVAL: u32 = 90;
 /// Ticks between creature attacks; creatures strike faster than heroes.
 ///
 /// This is a stand-in, not a shipped number. The original's melee gate
@@ -5176,6 +5185,12 @@ pub struct World {
     pub waves_spawned: u32,
     /// Waves this level sends in total.
     pub waves_total: u32,
+    /// How many of the heroes at the front of [`World::heroes`] the realm
+    /// placed, rather than a wave spawning. Counted when the scenario loads,
+    /// and the split the garrison is released by.
+    pub placed_heroes: u32,
+    /// Ticks until the next summon may be called.
+    pub summon_cooldown: u32,
     /// Recent events, newest last.
     pub log: Vec<String>,
     /// Set once the game ends.
@@ -5804,6 +5819,8 @@ impl World {
             spell_cone: SPELL_TARGET_CONE,
             waves_spawned: 0,
             waves_total: (5 + level).min(10),
+            placed_heroes: 0,
+            summon_cooldown: 0,
             log: Vec::new(),
             outcome: None,
             campaign_complete: false,
@@ -5951,6 +5968,9 @@ impl World {
                 world.hero_trees.insert(id, placed.trigger);
             }
         }
+        // Everything the realm placed is in front of anything a wave adds, so
+        // this count is what splits the garrison from the waves that follow.
+        world.placed_heroes = world.heroes.len() as u32;
 
         // The level author's doors and traps stand on the floor tiles they
         // were painted over, each keeping the player that owns it. A door
@@ -6061,6 +6081,8 @@ impl World {
         self.campaign = false;
         self.waves_spawned = 0;
         self.waves_total = 0;
+        self.placed_heroes = 0;
+        self.summon_cooldown = 0;
         if self
             .log
             .first()
@@ -8200,6 +8222,12 @@ impl World {
 
     /// Summon a creature at the heart.
     pub fn summon(&mut self, kind: CreatureKind) -> Result<(), String> {
+        if self.summon_cooldown > 0 {
+            return Err(format!(
+                "a creature is still on its way ({} ticks)",
+                self.summon_cooldown
+            ));
+        }
         if kind == CreatureKind::Horny
             && self.creatures.iter().any(|c| c.kind == CreatureKind::Horny)
         {
@@ -8218,6 +8246,22 @@ impl World {
                 return Err(format!("{}s need a {}", kind.name(), room.name()));
             }
         }
+        // Variables 73 and 177: one portal supports fifteen creatures and
+        // every further portal five more. The draw from the portal already
+        // stops at that allowance; a summon has to as well, or the army a
+        // player can call is bounded only by their mana bar.
+        let allowance = self.portal_allowance();
+        let army = self
+            .creatures
+            .iter()
+            .filter(|creature| !creature.is_rival(self.keeper_id()))
+            .count();
+        if allowance > 0 && army >= allowance {
+            return Err(format!(
+                "your portals support {} creatures and you have {}",
+                allowance, army
+            ));
+        }
         if self.mana < kind.mana_cost() {
             return Err(format!(
                 "{} costs {} mana, you have {}",
@@ -8227,6 +8271,7 @@ impl World {
             ));
         }
         self.mana -= kind.mana_cost();
+        self.summon_cooldown = SUMMON_INTERVAL;
         self.spawn_creature(kind, self.heart_at);
         // Create Imp and Summon Horny are Keeper spells in the original's
         // table; the Creature palette calls this same path.
@@ -8555,6 +8600,7 @@ impl World {
         for trap in &mut self.traps {
             trap.cooldown = trap.cooldown.saturating_sub(1);
         }
+        self.summon_cooldown = self.summon_cooldown.saturating_sub(1);
         self.run_script();
 
         self.income();
@@ -9198,6 +9244,28 @@ impl World {
     /// garrison moves.
     pub fn heroes_on_the_march(&self) -> bool {
         self.waves_spawned > 0
+    }
+
+    /// Whether the hero at `index` is released to march yet.
+    ///
+    /// A retail map places its garrison as parties that its scripts release in
+    /// sequence, and the port does not run those trees for movement, so the
+    /// whole garrison used to set off at once — thirty-odd heroes against the
+    /// handful a player can field by the first wave. This stands in for the
+    /// scripts by releasing the placed heroes in equal slices, one slice per
+    /// wave, in the order the realm lists them. A hero a wave spawns itself is
+    /// behind the placed ones and always marches.
+    pub fn hero_released(&self, index: usize) -> bool {
+        if self.waves_spawned == 0 {
+            return false;
+        }
+        let placed = self.placed_heroes as usize;
+        if index >= placed {
+            return true;
+        }
+        let total = self.waves_total.max(1) as usize;
+        let released = (placed * self.waves_spawned as usize + total - 1) / total;
+        index < released.max(1)
     }
 
     /// Ticks between hero waves in this realm.
@@ -12087,7 +12155,7 @@ impl World {
         let mut doors = std::mem::take(&mut self.doors);
         let mut grid = std::mem::take(&mut self.grid);
         let mut attacked: Vec<u32> = Vec::new();
-        for hero in heroes.iter_mut() {
+        for (index, hero) in heroes.iter_mut().enumerate() {
             if hero.cooldown > 0 {
                 hero.cooldown -= 1;
             }
@@ -12262,12 +12330,13 @@ impl World {
                 }
             }
 
-            // Placed heroes hold their posts until the realm calls its first
-            // wave. The original releases each party from a map script, and
-            // without that stand-in the whole garrison storms the heart on the
-            // opening tick. They still fight anything that comes within reach,
-            // because the attack checks above run first.
-            if !self.heroes_on_the_march() {
+            // Placed heroes hold their posts until the realm calls the wave
+            // their slice is released with. The original releases each party
+            // from a map script, and without that stand-in the whole garrison
+            // storms the heart on the opening tick. They still fight anything
+            // that comes within reach, because the attack checks above run
+            // first.
+            if !self.hero_released(index) {
                 continue;
             }
 
@@ -13230,6 +13299,8 @@ impl World {
             "waves {} {}\n",
             self.waves_spawned, self.waves_total
         ));
+        out.push_str(&format!("placed_heroes {}\n", self.placed_heroes));
+        out.push_str(&format!("summon_cooldown {}\n", self.summon_cooldown));
         out.push_str(&format!("heroes_slain {}\n", self.heroes_slain));
         out.push_str(&format!("gem_claimed {}\n", self.gem_claimed as u8));
         out.push_str(&format!("boss_slain {}\n", self.boss_slain as u8));
@@ -13672,6 +13743,8 @@ impl World {
         let mut heart_hp = HEART_HP;
         let mut heart_max = HEART_HP;
         let (mut waves_spawned, mut waves_total) = (0u32, 5u32);
+        let mut placed_heroes = 0u32;
+        let mut summon_cooldown = 0u32;
         let mut heroes_slain = 0u32;
         let mut gem_claimed = false;
         let mut boss_slain = false;
@@ -14018,6 +14091,10 @@ impl World {
                     waves_spawned = take_num(&mut parts, key)?;
                     waves_total = take_num(&mut parts, key)?;
                 }
+                // Appended after v56; a save without it releases every hero
+                // as it always did.
+                "placed_heroes" => placed_heroes = take_num(&mut parts, key)?,
+                "summon_cooldown" => summon_cooldown = take_num(&mut parts, key)?,
                 "heroes_slain" => heroes_slain = take_num(&mut parts, key)?,
                 "gem_claimed" => gem_claimed = take_num(&mut parts, key)? != 0,
                 "boss_slain" => boss_slain = take_num(&mut parts, key)? != 0,
@@ -14835,6 +14912,8 @@ impl World {
             curves,
             waves_spawned,
             waves_total,
+            placed_heroes,
+            summon_cooldown,
             log: vec!["Game resumed.".to_string()],
             outcome,
             campaign_complete,
@@ -18177,6 +18256,26 @@ mod tests {
             world.step();
         }
         assert_eq!(world.grid.get(19, 10), Some(Tile::Floor));
+    }
+
+    #[test]
+    fn summons_are_paced_but_not_blocked_forever() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.mana = 1_000_000;
+        world.summon(CreatureKind::Imp).expect("the first imp answers");
+        let err = world
+            .summon(CreatureKind::Imp)
+            .expect_err("the next has to wait for the portal");
+        assert!(err.contains("on its way"), "{err}");
+
+        for _ in 0..SUMMON_INTERVAL {
+            world.step();
+        }
+        world
+            .summon(CreatureKind::Imp)
+            .expect("once the walk is over the next one answers");
     }
 
     #[test]
