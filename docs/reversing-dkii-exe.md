@@ -3209,6 +3209,27 @@ the amount into both `Data1` (`+0x13c`) and `Data2` (`+0x140`), so what
 Thunderbolt is therefore 200 thrown at a creature and 150 on a bare cast;
 Tremor and Inferno are cast on the floor and use 5 and 100.
 
+**The targeting rule.** `FUN_004b2a40` delegates the target test to the
+session's spell-validation table (`0x6e6e80`, 0x11-byte rows built by
+`0x50b3c0`), indexed by the runtime spell's byte `+0x76`. The callbacks read
+there — among them `0x50b730`, `0x50b860`, `0x50b8c0`, `0x50b900`,
+`0x50b9f0` and `0x50baa0` — test that the named thing exists, is of a
+permitted kind, and passes an ownership test: the hostile casters require
+another, non-neutral player (`0x50b730`, `0x50b860`, `0x50baa0`), while the
+beneficial ones require the caster's own creature. **No callback tests distance,
+line of sight, tile visibility or fog.** A keeper spell is therefore limited
+by what the Hand can name and by the spell's own target category, not by a
+range or a rendered-tile test; the floor-cast spells take the clicked tile.
+The untargeted column is a real cast, not a legality path: it is the 150/5/100
+tier of the same shot.
+
+Tremor's impact handler (`0x4a6230`, slot 27 of the table at `0x690ee0`)
+and Inferno's (`0x4a6550`, slot 30) both read the shot thing's own position
+(`+0x1a`) and run the area walk at `0x4a9e20` around it; neither walks the
+world's hero list. The port's world-wide Tremor/Inferno damage is therefore
+a port policy, recorded as a deviation, until the area radius and its
+per-target damage split are recovered.
+
 `FUN_004a33f0` only ever calls `FUN_004a98b0(-amount, ...)`, so a positive
 amount cannot heal through the damage path. The cast refuses instead: when
 the shot's category byte (`+0x6C`; record `+0xC6`, 3 for `Modify Health`) is 3

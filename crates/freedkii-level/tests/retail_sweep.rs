@@ -4,13 +4,14 @@
 //! The realm is decided by its Portal Gem. Several realms attach the Gem to a
 //! placed boss at start and seal that boss behind hero gates and rock; the
 //! army holds at the heart, so it never reaches those chambers. Keeper damage
-//! spells still do: the port draws no fog of war, and Tremor and Inferno hit
-//! every hero in the realm, so mana alone can claim such a Gem before its
-//! wave. A victory here is therefore not the same as clearing every wave, and
-//! a defeat records the generic strategy's limits rather than an unwinnable
-//! map. Set `DK2_DATA` to the game's `Data` directory and run with `--ignored`;
-//! the sweep takes about twenty minutes and exists to record a baseline, not
-//! to gate the ordinary suite.
+//! spells still do: the port draws no fog of war, and its Tremor and Inferno
+//! are world-wide (a stated port policy; the original runs those handlers
+//! from the shot's landing point), so mana alone can claim such a Gem before
+//! its wave. A victory here is therefore not the same as clearing every wave,
+//! and a defeat records the generic strategy's limits rather than an
+//! unwinnable map. Set `DK2_DATA` to the game's `Data` directory and run with
+//! `--ignored`; the sweep takes about twenty-five minutes and exists to record
+//! a baseline, not to gate the ordinary suite.
 
 use freedkii_core::{CreatureKind, Difficulty, Outcome, RoomKind, Spell, Tile, World};
 use freedkii_level::load;
@@ -22,11 +23,20 @@ fn maps_dir() -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
-fn build_one_near_heart(world: &mut World, room: RoomKind) -> bool {
+/// Build a rectangular room on the nearest block of free floor.
+///
+/// The old harness laid every room as a single tile, which counts as one
+/// room but gives no room its area effect. A player digs a room out as a
+/// block, so this searches the map for `w`x`h` floor whose top-left corner is
+/// closest to the heart and builds the whole block at once.
+fn build_block_near_heart(world: &mut World, room: RoomKind, w: i32, h: i32) -> bool {
     let mut best: Option<((i32, i32), i32)> = None;
-    for y in 0..freedkii_core::MAP_HEIGHT {
-        for x in 0..freedkii_core::MAP_WIDTH {
-            if world.grid.get(x, y) != Some(Tile::Floor) {
+    for y in 0..=freedkii_core::MAP_HEIGHT - h {
+        for x in 0..=freedkii_core::MAP_WIDTH - w {
+            let free = (y..y + h).all(|ty| {
+                (x..x + w).all(|tx| world.grid.get(tx, ty) == Some(Tile::Floor))
+            });
+            if !free {
                 continue;
             }
             let distance = (x - world.heart_at.0).abs() + (y - world.heart_at.1).abs();
@@ -37,7 +47,7 @@ fn build_one_near_heart(world: &mut World, room: RoomKind) -> bool {
         }
     }
     match best {
-        Some((at, _)) => world.build(at.0, at.1, 1, 1, room).is_ok(),
+        Some((at, _)) => world.build(at.0, at.1, w, h, room).is_ok(),
         None => false,
     }
 }
@@ -60,16 +70,20 @@ fn every_retail_realm_reaches_a_decisive_outcome() {
             .flat_map(|y| (0..freedkii_core::MAP_WIDTH).map(move |x| (x, y)))
             .filter(|&(x, y)| matches!(world.grid.get(x, y), Some(Tile::Gold) | Some(Tile::Gems)))
             .collect();
+        // Room, how many, and the block size a player would dig. Training
+        // and guard rooms are in the plan because the old harness left them
+        // out while still expecting an army to hold the heart.
         let plan = [
-            (RoomKind::Treasury, 10),
-            (RoomKind::Hatchery, 4),
-            (RoomKind::Lair, 4),
-            (RoomKind::Library, 6),
-            (RoomKind::GuardRoom, 2),
-            (RoomKind::Workshop, 1),
-            (RoomKind::Prison, 1),
-            (RoomKind::Temple, 1),
-            (RoomKind::Graveyard, 2),
+            (RoomKind::Treasury, 3, 4, 3),
+            (RoomKind::Hatchery, 2, 3, 2),
+            (RoomKind::Lair, 2, 3, 2),
+            (RoomKind::Library, 2, 3, 2),
+            (RoomKind::TrainingRoom, 2, 3, 2),
+            (RoomKind::GuardRoom, 2, 2, 2),
+            (RoomKind::Workshop, 1, 2, 2),
+            (RoomKind::Prison, 1, 2, 2),
+            (RoomKind::Temple, 1, 2, 2),
+            (RoomKind::Graveyard, 1, 2, 2),
         ];
         let mut ticks = 0;
         while ticks < 20_000 && world.outcome.is_none() {
@@ -77,11 +91,11 @@ fn every_retail_realm_reaches_a_decisive_outcome() {
                 for &(x, y) in &seams {
                     let _ = world.dig(x, y);
                 }
-                for (room, want) in plan {
+                for (room, want, w, h) in plan {
                     let mut guard = 0;
                     while world.room_count(room) < want && guard < want * 4 {
                         guard += 1;
-                        if !build_one_near_heart(&mut world, room) {
+                        if !build_block_near_heart(&mut world, room, w, h) {
                             break;
                         }
                     }

@@ -2139,6 +2139,34 @@ fn fit(text: &str, max: usize) -> String {
     out
 }
 
+/// Split a palette name over two lines when one line would truncate it.
+///
+/// A 52-pixel slot fits about eight characters, so a spaced name such as
+/// `BLACK KNIGHT` becomes `BLACK` / `KNIGHT` and keeps every letter. A single
+/// long word has no break to take and stays on one fitted line.
+fn palette_lines(name: &str) -> Vec<String> {
+    if name.chars().count() <= 8 {
+        return vec![name.to_string()];
+    }
+    let words: Vec<&str> = name.split_whitespace().collect();
+    if words.len() >= 2 {
+        let mut best: Option<(usize, Vec<String>)> = None;
+        for split in 1..words.len() {
+            let left = words[..split].join(" ");
+            let right = words[split..].join(" ");
+            let width = left.chars().count().max(right.chars().count());
+            let lines = vec![fit(&left, 8), fit(&right, 8)];
+            if best.as_ref().map(|(known, _)| width < *known).unwrap_or(true) {
+                best = Some((width, lines));
+            }
+        }
+        if let Some((_, lines)) = best {
+            return lines;
+        }
+    }
+    vec![fit(name, 7)]
+}
+
 /// Break `text` into lines of at most `width` characters on spaces.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
@@ -4891,7 +4919,7 @@ impl Game {
                         rect.y + 12,
                         &fit_width(label_font, &text, rect.w - 24),
                         2,
-                        PARCHMENT,
+                        [252, 242, 218, 255],
                     );
                 }
                 canvas.text_auto_centred(
@@ -6522,6 +6550,8 @@ impl Game {
         for index in 0..self.palette_len() {
             let rect = palette_rect(index);
             let chosen = selected_index == Some(index);
+            let lines = palette_lines(&names[index]);
+            let two_lines = lines.len() == 2;
             // An object the realm has not opened yet stays visible but
             // greyed, so the player can see it exists without being able to
             // build or cast it.
@@ -6547,7 +6577,8 @@ impl Game {
                 .and_then(|pack| pack.icon(self.mode, index))
                 .or_else(|| self.art.as_ref().and_then(|art| art.icon(self.mode, index)));
             if let Some(art) = icon {
-                canvas.art(art, rect.x + 4, rect.y + 3, rect.w - 8, 40);
+                let height = if two_lines { 30 } else { 40 };
+                canvas.art(art, rect.x + 4, rect.y + 2, rect.w - 8, height);
             } else {
                 match self.mode {
                     Mode::Rooms => draw_room_icon(
@@ -6585,20 +6616,25 @@ impl Game {
                     _ => {}
                 }
             }
-            canvas.text_auto_centred(
-                font,
-                rect.x + rect.w / 2,
-                rect.y + 45,
-                &fit(&names[index], 7),
-                1,
-                if chosen {
-                    [255, 236, 190, 255]
-                } else if open {
-                    DIM
-                } else {
-                    [108, 78, 72, 255]
-                },
-            );
+            let label_colour = if chosen {
+                [255, 236, 190, 255]
+            } else if open {
+                DIM
+            } else {
+                [108, 78, 72, 255]
+            };
+            let first = if two_lines { rect.y + 33 } else { rect.y + 45 };
+            for (line, text) in lines.iter().enumerate() {
+                let y = first + line as i32 * 9;
+                canvas.text_auto_centred(
+                    font,
+                    rect.x + rect.w / 2,
+                    y,
+                    text,
+                    1,
+                    label_colour,
+                );
+            }
             // A researchable slot carries the library's progress along its
             // bottom edge, like the original's studying icon.
             if let Some(position) = self
@@ -8381,6 +8417,16 @@ mod tests {
         let mut game = Game::new(&options());
         game.begin_level();
         game
+    }
+
+    #[test]
+    fn spaced_palette_names_use_both_lines() {
+        assert_eq!(palette_lines("IMP"), vec!["IMP"]);
+        assert_eq!(palette_lines("SKELETON"), vec!["SKELETON"]);
+        assert_eq!(palette_lines("BLACK KNIGHT"), vec!["BLACK", "KNIGHT"]);
+        assert_eq!(palette_lines("TRAINING ROOM"), vec!["TRAINING", "ROOM"]);
+        // A single long word has no space to break on and still truncates.
+        assert_eq!(palette_lines("SALAMANDER"), vec!["SALAM.."]);
     }
 
     /// The status strip shows the army against what the portals support, so

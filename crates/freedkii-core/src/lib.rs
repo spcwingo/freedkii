@@ -4068,7 +4068,7 @@ impl Spell {
         match self {
             Spell::SightOfEvil => "scout the next wave",
             Spell::CallToArms => "pull every creature to the heart",
-            Spell::Thunderbolt => "200 damage to the nearest hero",
+            Spell::Thunderbolt => "200 damage to a clicked hero, 150 otherwise",
             Spell::OneShotReaper => "99 damage to the nearest hero",
             Spell::Heal => "restore your creatures' health",
             Spell::Tremor => "5 damage to every hero",
@@ -8554,12 +8554,22 @@ impl World {
                 // thing was clicked: +0x4B/+0x4C (record +0x114) with a target,
                 // +0x42/+0x43 (record +0xD0) without. Thunderbolt is 200 against
                 // a creature, 150 on a bare cast; a click names one, while a
-                // bare cast keeps the port's nearest-hero stand-in and its 200
-                // rather than a floor impact it cannot place. OneShotReaper's
+                // bare cast keeps the port's nearest-hero stand-in and reads
+                // the untargeted 150 rather than a floor impact it cannot
+                // place. OneShotReaper's
                 // targeted column is 0 because its row is
                 // unfinished and the original never offers it, so the port
                 // keeps its own 99 rather than a spell that misses.
-                let damage = if spell == Spell::Thunderbolt { 200 } else { 99 };
+                // `0x4b1b00` chooses the pair by whether the click named a
+                // thing: 200 at a creature (`+0x114`), 150 on a bare cast
+                // (`+0xD0`). The bare cast still needs a place for the shot to
+                // land, so the port keeps its nearest-hero stand-in but now
+                // reads the untargeted number.
+                let damage = if spell == Spell::Thunderbolt {
+                    if target.is_some() { 200 } else { 150 }
+                } else {
+                    99
+                };
                 self.heroes[index].hp -= damage;
                 self.log(format!(
                     "{} hits a {} for {damage}.",
@@ -17972,10 +17982,15 @@ mod tests {
             slow: 0,
             sleep: 0,
         });
-        world.cast(Spell::Thunderbolt).unwrap();
+        world.cast_at(Spell::Thunderbolt, world.heart_at).unwrap();
         assert_eq!(
             world.heroes[0].hp, 800,
             "a targeted cast reads the spell's +0x114 pair, not +0xD0"
+        );
+        world.cast(Spell::Thunderbolt).unwrap();
+        assert_eq!(
+            world.heroes[0].hp, 650,
+            "a bare cast reads the untargeted +0xD0 pair and deals 150"
         );
     }
 

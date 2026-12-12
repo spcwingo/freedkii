@@ -35,8 +35,11 @@ heroes' own health and damage (their `Creatures.kwd` rows `0x0F0C`/`0x0F14`,
 for example Guard 3000/40 and Rogue 1650/40); wave pacing, room effects and
 research tiers remain FreeDKII's own. `Heal` names the one creature it is cast on, as in the original, and
 `Thunderbolt`, `Chicken`, `Turncoat` and `Create Gold` act on the clicked tile
-too; the whole-dungeon spells (Tremor, Inferno, Call to Arms) keep their own
-area.
+too, and Thunderbolt now uses the shipped pair (200 at a clicked creature, 150
+on a bare cast). The whole-dungeon spells (Tremor, Inferno, Call to Arms) keep
+their own area as a port policy: the original's Tremor and Inferno handlers
+(`0x4a6230`, `0x4a6550`) run their area walk from the shot's landing point,
+not from the world's hero list, and the radius is not yet recovered.
 
 What is implemented and verified:
 
@@ -2855,16 +2858,18 @@ only casters start at level 1.
 `every_campaign_level_is_winnable` plays the port's generated campaign. The
 twenty maps in a retail install are a different set, so `retail_sweep` in the
 level crate's install tests plays those too with the same adaptive player:
-dig every seam, keep one of each room near the heart, buy a mixed army, heal
-the worst-wounded creature, hold the army at the heart and strike intruders
-only when they come within reach, and keep casting Keeper spells at the first
-hero. The test is `#[ignore]`d because it runs about twenty minutes; set
-`DK2_DATA` and run it with `--ignored`.
+dig every seam, build the rooms as rectangular blocks near the heart (including
+the Training and Guard Rooms the older one-tile harness left out), buy a mixed
+army, heal the worst-wounded creature, hold the army at the heart and strike
+intruders only when they come within reach, and keep casting Keeper spells at
+the first hero. The test is `#[ignore]`d because it runs about twenty-five
+minutes; set `DK2_DATA` and run it with `--ignored`.
 
-Its recorded baseline (seed 23, Normal) is ten victories — levels 1, 2, 3, 4,
-5, 6, 8, 9, 12 and 18 — and ten defeats — levels 7, 10, 11, 13, 14, 15, 16, 17,
-19 and 20 — every one decided inside 20 000 ticks. Level 7's win is the
-tailored `level_seven_can_be_won` in the same test file, not this sweep. The
+Its recorded baseline (seed 23, Normal) is twelve victories — levels 1, 2, 3,
+4, 5, 6, 7, 8, 9, 12, 14 and 18 — and eight defeats — levels 10, 11, 13, 15,
+16, 17, 19 and 20 — every one decided inside 20 000 ticks. The block-built
+rooms turned levels 7 and 14 around: both now clear all ten waves (level 7 at
+tick 14 481 with 93 creatures left, level 14 at tick 11 977 with 45). The
 defeats are a record of what one generic strategy can do on the shipped wave
 sizes, not a claim that those realms are unwinnable: the strategy ran out of
 army before the Gem. Two of the victories are earlier than their last wave
@@ -2874,10 +2879,12 @@ realm start; the boss sits behind hero gates and rock, so the army never
 reaches the chamber. The early win comes from the Keeper's global damage
 spells: FreeDKII intentionally draws no fog of war, and its Tremor and Inferno
 records damage every hero in the realm, so enough mana kills the guardian
-through the wall. That is the port's full-visibility policy acting on a shipped
-objective rule, not a level rule that skipped a wave. Reproducing whatever
-sight or area test the original's spell hand applies would need a recovered
-targeting rule; the port does not invent one.
+through the wall. The validation rule is now recovered: the original's
+validation callbacks test target kind and ownership but never distance or
+sight, so a spell may name anything the Hand can click; what the port has not
+reproduced is the handlers' area walk, which starts at the shot's landing
+point. Until that radius is recovered, the world-wide damage is a stated port
+deviation, not a level rule that skipped a wave.
 
 ## Open questions
 
