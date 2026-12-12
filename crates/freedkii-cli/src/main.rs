@@ -64,8 +64,8 @@ commands:
   trap KIND X Y              place a trap (needs a workshop)
   door KIND X Y              place a door (needs a workshop)
   summon KIND                summon a creature at the heart
-  cast SPELL [X Y]           cast a Keeper spell; heal and the strikes name the
-                             tile they act on, creategold drops its pile there
+  cast SPELL [X Y]           cast a Keeper spell; heal, the strikes, creategold,
+                             calltoarms, tremor and inferno name the tile they act on
   wait [N]                   advance N ticks (default 1)
   map / status               redraw the map / show the status line
   rooms / creatures          list your rooms and your creatures

@@ -34,9 +34,11 @@ record fields" below), as are room costs, Keeper spell mana costs and the
 heroes' own health and damage (their `Creatures.kwd` rows `0x0F0C`/`0x0F14`,
 for example Guard 3000/40 and Rogue 1650/40); wave pacing, room effects and
 research tiers remain FreeDKII's own. `Heal` names the one creature it is cast on, as in the original, and
-`Thunderbolt`, `Chicken`, `Turncoat` and `Create Gold` act on the clicked tile
+`Thunderbolt`, `Chicken`, `Turncoat`, `Create Gold` and `Call to Arms` act on the clicked tile
 too, and Thunderbolt now uses the shipped pair (200 at a clicked creature, 150
-on a bare cast). The whole-dungeon spells (Tremor, Inferno, Call to Arms) keep
+on a bare cast). A bare `Call to Arms` keeps the port's beside-the-heart stand-in;
+the rally destination is unrecovered, so both the click point and the bare-heart
+fallback are port policy. The whole-dungeon spells (Tremor, Inferno) keep
 their own area as a port policy: the original's Tremor and Inferno handlers
 (`0x4a6230`, `0x4a6550`) run their area walk from the shot's landing point,
 not from the world's hero list. Inferno's radius is now recovered (its tier

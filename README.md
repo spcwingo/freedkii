@@ -200,7 +200,7 @@ handed to the first installed player among `paplay`, `aplay`, `afplay` and
 | `trap KIND X Y` | place a trap; needs a workshop |
 | `door KIND X Y` | hang a door; needs a workshop and the points its workers banked |
 | `summon KIND` | summon a creature at the heart |
-| `cast SPELL [X Y]` | cast a Keeper spell; `heal`, the strikes and `creategold` name the tile they act on |
+| `cast SPELL [X Y]` | cast a Keeper spell; `heal`, the strikes, `creategold`, `calltoarms`, `tremor` and `inferno` name the tile they act on |
 | `wait [N]` | advance N ticks (default 1) |
 | `rooms`, `creatures` | list rooms, costs, creatures and prisoners |
 | `save FILE`, `load FILE` | write or read a save |
@@ -271,7 +271,7 @@ banks nothing. The rate is the creature's shipped skill (`Creatures.kwd`
 Spells: `sightofevil`, `calltoarms`, `thunderbolt`, `heal`, `chicken`,
 `oneshotreaper`, `tremor`, `creategold`, `inferno`, `turncoat`, `summonhorny`.
 `heal` names one creature (cast it on the creature's tile), and
-`thunderbolt`, `chicken`, `turncoat` and `creategold` act on the tile they are
+`thunderbolt`, `chicken`, `turncoat`, `creategold`, `calltoarms`, `tremor` and `inferno` act on the tile they are
 cast on; a bare cast keeps FreeDKII's nearest-hero / beside-the-heart stand-in.
 Traps: `spike`, `lightning`, `gas`, `fireburst`, `boulder`, `alarm`,
 `sentry`, `freeze`, `fear`, `trigger`, `guardpost`.

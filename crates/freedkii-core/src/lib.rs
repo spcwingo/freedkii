@@ -4067,7 +4067,7 @@ impl Spell {
     pub fn effect(self) -> &'static str {
         match self {
             Spell::SightOfEvil => "scout the next wave",
-            Spell::CallToArms => "pull every creature to the heart",
+            Spell::CallToArms => "pull every creature to the clicked tile (heart when bare)",
             Spell::Thunderbolt => "200 damage to a clicked hero, 150 otherwise",
             Spell::OneShotReaper => "99 damage to the nearest hero",
             Spell::Heal => "restore your creatures' health",
@@ -8440,8 +8440,9 @@ impl World {
     /// `Thunderbolt` and `OneShotReaper` strike the hero standing on `at`,
     /// `Chicken` and `Turncoat` transform it, `Heal` mends the player's
     /// creature there, `Possession` takes it, `Create Imp` calls a worker onto
-    /// the tile, and `Create Gold` drops its pile on it. A spell that takes
-    /// no target ignores `at`.
+    /// the tile, `Create Gold` drops its pile on it, `Call to Arms` rallies
+    /// creatures to it, and `Tremor`/`Inferno` centre their landing point on
+    /// it. A spell that takes no target ignores `at`.
     pub fn cast_at(&mut self, spell: Spell, at: (i32, i32)) -> Result<(), String> {
         // Gold needs open floor to land on. The aimed spells report the thing
         // they cannot find (`no hero stands on ...`) rather than the tile.
@@ -8738,13 +8739,24 @@ impl World {
                 ));
             }
             Spell::CallToArms => {
+                // A click names the rally point; a bare cast keeps the
+                // port's beside-the-heart stand-in. The original's rally
+                // destination is unrecovered, so both the click point and
+                // the bare-heart fallback are port policy.
+                let rally = target.unwrap_or(self.heart_at);
                 self.mana -= spell.cost();
-                let heart = self.heart_at;
                 for index in 0..self.creatures.len() {
-                    let at = self.free_spot(heart);
+                    let at = self.free_spot(rally);
                     self.creatures[index].at = at;
                 }
-                self.log("Your creatures converge on the heart.");
+                if target.is_some() {
+                    self.log(format!(
+                        "Your creatures converge on {}, {}.",
+                        rally.0, rally.1
+                    ));
+                } else {
+                    self.log("Your creatures converge on the heart.");
+                }
             }
             Spell::SightOfEvil => {
                 self.mana -= spell.cost();
