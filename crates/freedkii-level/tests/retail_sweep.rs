@@ -4,9 +4,10 @@
 //! The realm is decided by its Portal Gem. Several realms attach the Gem to a
 //! placed boss at start and seal that boss behind hero gates and rock; the
 //! army holds at the heart, so it never reaches those chambers. Keeper damage
-//! spells still do: the port draws no fog of war, and its Tremor and Inferno
-//! are world-wide (a stated port policy; the original runs those handlers
-//! from the shot's landing point), so mana alone can claim such a Gem before
+//! spells still do: the port draws no fog of war, and its Inferno lands on the
+//! clicked tile with a recovered radius (the tier amount in tiles, covering
+//! the whole map) while its Tremor deals no health damage, as shipped (see
+//! `docs/TREMOR_INFERNO_NOTES.md`). So mana alone can claim such a Gem before
 //! its wave. A victory here is therefore not the same as clearing every wave,
 //! and a defeat records the generic strategy's limits rather than an
 //! unwinnable map. Set `DK2_DATA` to the game's `Data` directory and run with

@@ -3901,13 +3901,13 @@ pub enum Spell {
     OneShotReaper,
     /// Heals every creature.
     Heal,
-    /// Shakes the dungeon, hurting every hero.
+    /// Shakes the ground near the landing point; deals no health damage.
     Tremor,
     /// Turns the nearest hero into a chicken.
     Chicken,
     /// Conjures gold from mana.
     CreateGold,
-    /// Burns every hero on the map.
+    /// Sears heroes around the landing point.
     Inferno,
     /// Turns the nearest hero to your side.
     Turncoat,
@@ -4071,12 +4071,12 @@ impl Spell {
             Spell::Thunderbolt => "200 damage to a clicked hero, 150 otherwise",
             Spell::OneShotReaper => "99 damage to the nearest hero",
             Spell::Heal => "restore your creatures' health",
-            Spell::Tremor => "5 damage to every hero",
+            Spell::Tremor => "shakes heroes near the landing point",
             Spell::Chicken => "turn the nearest hero into a chicken",
             Spell::CreateGold => "conjure a 300-gold pile",
             Spell::Possession => "take control of one of your creatures",
             Spell::CreateImp => "summon a new imp",
-            Spell::Inferno => "100 damage to every hero",
+            Spell::Inferno => "sears heroes around the landing point",
             Spell::Turncoat => "the nearest hero joins you",
             Spell::SummonHorny => "summon the Horned Reaper",
         }
@@ -8613,17 +8613,93 @@ impl World {
                 self.log(format!("The {name} is healed."));
             }
             Spell::Tremor | Spell::Inferno => {
-                if self.heroes.is_empty() {
-                    return Err("there is no hero to strike".to_string());
-                }
+                // The original casts both on the floor: `FUN_004b2a40`
+                // spawns the shot at the clicked tile's position, and the
+                // handlers (`0x4a6230`, `0x4a6550`) work from the shot
+                // thing's own position (`+0x1a`), never from the hero list.
+                // A click therefore centres the cast on the clicked tile.
+                // A bare cast has no tile, so the port keeps its
+                // nearest-hero centre stand-in, as it does for Thunderbolt;
+                // that centre is port policy, not a recovered rule.
+                let centre = match target {
+                    Some(at) => at,
+                    None => {
+                        let index = self
+                            .nearest_hero_index()
+                            .ok_or_else(|| "there is no hero to strike".to_string())?;
+                        self.heroes[index].at
+                    }
+                };
                 self.mana -= spell.cost();
-                // Tremor's 5 is the spell's own amount (its shot's column
-                // says 64); Inferno's 100 agrees in both.
-                let damage = if spell == Spell::Tremor { 5 } else { 100 };
-                for hero in &mut self.heroes {
-                    hero.hp -= damage;
+                if spell == Spell::Inferno {
+                    // Inferno's handler runs two passes. The first is the
+                    // shared area walk (`0x4a9e20`), whose split share lands
+                    // on the dread accumulator (`+0x517`, via `0x45b970`),
+                    // not on health; its amount is the definition word at
+                    // `+0x52` (compact `+0x51`, record `+0xC4`), which is 0
+                    // for shot 15, so that pass deals no health damage.
+                    // The second is Inferno's own tile loop: it walks the
+                    // square of `Data2` (`+0x140`) tiles around the landing
+                    // point (clamped to the map) and calls `0x4a98b0` with
+                    // `-Data1` on every qualifying thing inside its scaled
+                    // radius. `FUN_004b2a40` writes the chosen amount into
+                    // both `Data1` and `Data2`, so the tier amount is both
+                    // the damage and the radius: 100 tiles on a bare cast,
+                    // 125 when the click names a thing (`KeeperSpells.kwd`
+                    // `+0xD0`/`+0x114`), which covers the whole 40x24 map
+                    // either way. The loop's filters are still simplified:
+                    // it tests only a hidden flag (`+0x12`) and the
+                    // definition flag byte at `+0x686` (bit `0x20` set with
+                    // bit `0x2000` clear skips), which the port reads as
+                    // every living hero; there is no line-of-sight test in
+                    // this pass, and the port has none either.
+                    let damage = if target.is_some() { 125 } else { 100 };
+                    let radius = damage;
+                    let mut struck = 0;
+                    for hero in &mut self.heroes {
+                        if hero.hp <= 0 {
+                            continue;
+                        }
+                        let dx = hero.at.0 - centre.0;
+                        let dy = hero.at.1 - centre.1;
+                        if dx.abs() <= radius
+                            && dy.abs() <= radius
+                            && dx * dx + dy * dy <= radius * radius
+                        {
+                            hero.hp -= damage;
+                            struck += 1;
+                        }
+                    }
+                    self.log(format!(
+                        "{} sears the landing point for {damage}, striking {struck} hero{}!",
+                        spell.name(),
+                        if struck == 1 { "" } else { "es" }
+                    ));
+                } else {
+                    // Tremor's handler does no health damage at all. It
+                    // calls only the shared area walk with a literal radius
+                    // of 2 and the same definition amount word (`+0x52`,
+                    // shot 24 record `+0xC4` = 0), then spawns its effect
+                    // through `0x5047f0`. The walk adds `amount / count`
+                    // to each in-radius thing's dread accumulator
+                    // (`FUN_0045b970` writes `+0x517`); with the shipped 0
+                    // that share is 0, so as shipped Tremor neither wounds
+                    // nor frightens through this path. (The radius argument
+                    // is also passed raw where `0x4a9e20` expects a 12.12
+                    // value, so the walk's first pass counts nothing.) The
+                    // port does not model the `+0x517` accumulator on
+                    // heroes -- its dread is a sampled panic counter -- so
+                    // Tremor spends its mana and shakes the landing point
+                    // without subtracting health. Its `5`/`7` tier pair
+                    // reaches only the effect spawn's cadence/size
+                    // arguments, which the port does not model either.
+                    self.log(format!(
+                        "{} shakes the ground at {}, {}!",
+                        spell.name(),
+                        centre.0,
+                        centre.1
+                    ));
                 }
-                self.log(format!("{} shakes the dungeon for {damage}!", spell.name()));
             }
             Spell::Chicken => {
                 let index = match target {

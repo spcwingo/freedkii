@@ -39,7 +39,10 @@ too, and Thunderbolt now uses the shipped pair (200 at a clicked creature, 150
 on a bare cast). The whole-dungeon spells (Tremor, Inferno, Call to Arms) keep
 their own area as a port policy: the original's Tremor and Inferno handlers
 (`0x4a6230`, `0x4a6550`) run their area walk from the shot's landing point,
-not from the world's hero list, and the radius is not yet recovered.
+not from the world's hero list. Inferno's radius is now recovered (its tier
+amount doubles as the radius in tiles, which covers the whole 40x24 map),
+while Tremor's walk is inert as shipped and deals no health damage; see
+`docs/TREMOR_INFERNO_NOTES.md`.
 
 What is implemented and verified:
 
@@ -2877,14 +2880,21 @@ army before the Gem. Two of the victories are earlier than their last wave
 carrier is the placed boss, and the `Attach Portal Gem` action names it at
 realm start; the boss sits behind hero gates and rock, so the army never
 reaches the chamber. The early win comes from the Keeper's global damage
-spells: FreeDKII intentionally draws no fog of war, and its Tremor and Inferno
-records damage every hero in the realm, so enough mana kills the guardian
-through the wall. The validation rule is now recovered: the original's
-validation callbacks test target kind and ownership but never distance or
-sight, so a spell may name anything the Hand can click; what the port has not
-reproduced is the handlers' area walk, which starts at the shot's landing
-point. Until that radius is recovered, the world-wide damage is a stated port
-deviation, not a level rule that skipped a wave.
+spells: FreeDKII intentionally draws no fog of war. Its Inferno now lands on
+the clicked tile and sears heroes within its recovered radius — the tier
+amount in tiles (100 bare, 125 when the click names a thing), which covers
+the whole 40x24 map, so enough mana still kills the guardian through the
+wall; its Tremor deals no health damage at all, as shipped (see
+`docs/TREMOR_INFERNO_NOTES.md`). The validation rule is now recovered: the
+original's validation callbacks test target kind and ownership but never
+distance or sight, so a spell may name anything the Hand can click, and the
+handlers' area walk starting at the shot's landing point is now modelled:
+an aimed cast centres on the clicked tile, Inferno at the recovered radius,
+Tremor with no health damage. Two stand-ins remain stated port policy, not
+recovered rules: a bare cast (no tile) centres on the nearest hero, and
+Inferno's filter reads every living hero at that radius. The world-wide
+damage those levels relied on is gone for Tremor and deliberately kept,
+now as a recovered radius, for Inferno.
 
 ## Open questions
 
