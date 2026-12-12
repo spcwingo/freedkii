@@ -1668,13 +1668,13 @@
       "cutout_model": null,
       "height": 256,
       "kind": "tile",
-      "model": "fal-ai/flux/dev",
+      "model": "codebuff/generate-image",
       "path": "assets/art/tiles/floor.png",
-      "prompt": "aerial view looking straight down at worn grey cobblestone paving, flat ground filling the entire frame, no walls, no horizon, no perspective, even diffuse lighting, seamless repeating texture, no text, no border, no interface",
-      "seed": 1005,
+      "prompt": "seamless tileable dark stone flagstone floor texture, viewed straight down, hand-painted late-1990s dark fantasy strategy game, rough-hewn rectangular slabs of varying size, deep dark joints, subtle moss in cracks, scattered wear and small chips, muted warm brown-grey palette, even soft ambient light, no objects, no shadows, no text, no border, fills the whole frame edge to edge",
+      "seed": null,
       "set": "tiles",
-      "sha256": "4da604a832adeac9f4585b2ecb878f5f1503a8fccfa63f54f47d3d59567e3553",
-      "source_url": "https://v3b.fal.media/files/b/0ab5ea61/pNMHFAZz26LYgxrLLnoC5.jpg",
+      "sha256": "ac295a50a81bcb29147a1760a6d79b6bd0c4d3556589622be1667cd2f28134d5",
+      "source_url": "https://www.codebuff.com/api/v1/generate-image/86f9a563-711b-4a77-b076-92d298bf9fb6.jpg",
       "width": 256
     },
     "tile.gems": {

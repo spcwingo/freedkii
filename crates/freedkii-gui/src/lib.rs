@@ -194,18 +194,112 @@ impl Canvas {
         }
     }
 
+    /// Fill a rectangle with a vertical gradient from `top` to `bottom`.
+    fn vgrad(&mut self, x: i32, y: i32, w: i32, h: i32, top: [u8; 4], bottom: [u8; 4]) {
+        let span = (h - 1).max(1) as f64;
+        for row in 0..h {
+            let t = row as f64 / span;
+            let mix = |a: u8, b: u8| (a as f64 * (1.0 - t) + b as f64 * t).round() as u8;
+            let colour = [
+                mix(top[0], bottom[0]),
+                mix(top[1], bottom[1]),
+                mix(top[2], bottom[2]),
+                mix(top[3], bottom[3]),
+            ];
+            self.rect(x, y + row, w, 1, colour);
+        }
+    }
+
+    /// Blend a solid triangle, for soft shadows that let the floor show
+    /// through rather than cutting a flat hole in it.
+    fn blend_triangle(&mut self, points: [(i32, i32); 3], colour: [u8; 4], alpha: u8) {
+        let [(x0, y0), (x1, y1), (x2, y2)] = points;
+        let min_y = y0.min(y1).min(y2).max(0);
+        let max_y = y0.max(y1).max(y2).min(self.height - 1);
+        let edges = [(x0, y0, x1, y1), (x1, y1, x2, y2), (x2, y2, x0, y0)];
+        for y in min_y..=max_y {
+            let mut left = i32::MAX;
+            let mut right = i32::MIN;
+            for (xa, ya, xb, yb) in edges {
+                if ya == yb {
+                    if ya != y {
+                        continue;
+                    }
+                    left = left.min(xa).min(xb);
+                    right = right.max(xa).max(xb);
+                } else if (ya <= y && y <= yb) || (yb <= y && y <= ya) {
+                    let t = (y - ya) as f64 / (yb - ya) as f64;
+                    let x = xa as f64 + (xb - xa) as f64 * t;
+                    left = left.min(x.floor() as i32);
+                    right = right.max(x.ceil() as i32);
+                }
+            }
+            if left <= right {
+                for x in left.max(0)..=right.min(self.width - 1) {
+                    self.blend(x, y, colour, alpha);
+                }
+            }
+        }
+    }
+
+    /// A soft shadow gradient along the top or bottom of the viewport.
+    fn shade_band(&mut self, top: bool, y: i32, height: i32, colour: [u8; 4], strength: f64) {
+        for row in 0..height {
+            let t = row as f64 / (height - 1).max(1) as f64;
+            let alpha = ((1.0 - t) * strength).clamp(0.0, 1.0) * 255.0;
+            let py = if top { y + row } else { y + height - 1 - row };
+            for x in 0..self.width {
+                self.blend(x, py, colour, alpha as u8);
+            }
+        }
+    }
+
+    /// Centred text with an offset shadow, so a bright plate never swallows
+    /// the label sitting on it.
+    fn text_auto_centred_shadow(
+        &mut self,
+        font: Option<&Bf4>,
+        cx: i32,
+        y: i32,
+        text: &str,
+        fallback_scale: i32,
+        colour: [u8; 4],
+    ) {
+        for (dx, dy) in [(-1, 0), (1, 0), (0, -1), (0, 1), (2, 2)] {
+            self.text_auto_centred(
+                font,
+                cx + dx,
+                y + dy,
+                text,
+                fallback_scale,
+                [12, 8, 6, 235],
+            );
+        }
+        self.text_auto_centred(font, cx, y, text, fallback_scale, colour);
+    }
+
+    /// Right-aligned [`Canvas::text_auto`].
+    fn text_auto_right(
+        &mut self,
+        font: Option<&Bf4>,
+        right: i32,
+        y: i32,
+        text: &str,
+        fallback_scale: i32,
+        colour: [u8; 4],
+    ) {
+        let width = match font {
+            Some(font) => font.measure(text, 1),
+            None => text.chars().count() as i32 * 8 * fallback_scale.max(1),
+        };
+        self.text_auto(font, right - width, y, text, fallback_scale, colour);
+    }
+
     fn frame_rect(&mut self, x: i32, y: i32, w: i32, h: i32, thickness: i32, colour: [u8; 4]) {
         self.rect(x, y, w, thickness, colour);
         self.rect(x, y + h - thickness, w, thickness, colour);
         self.rect(x, y, thickness, h, colour);
         self.rect(x + w - thickness, y, thickness, h, colour);
-    }
-
-    fn bevel(&mut self, rect: Rect, light: [u8; 4], dark: [u8; 4]) {
-        self.rect(rect.x, rect.y, rect.w, 2, light);
-        self.rect(rect.x, rect.y, 2, rect.h, light);
-        self.rect(rect.x, rect.y + rect.h - 2, rect.w, 2, dark);
-        self.rect(rect.x + rect.w - 2, rect.y, 2, rect.h, dark);
     }
 
     fn hline(&mut self, x0: i32, x1: i32, y: i32, colour: [u8; 4]) {
@@ -2012,6 +2106,30 @@ fn army_label(army: usize, allowance: usize) -> String {
     }
 }
 
+/// Fit a line to a pixel width using the same face that will draw it.
+fn fit_width(font: Option<&Bf4>, text: &str, max_px: i32) -> String {
+    let Some(font) = font else {
+        return fit(text, (max_px / 8).max(1) as usize);
+    };
+    if font.measure(text, 1) <= max_px {
+        return text.to_string();
+    }
+    let mut out = String::new();
+    for character in text.chars() {
+        let mut candidate = out.clone();
+        candidate.push(character);
+        if font.measure(&format!("{candidate}.."), 1) > max_px {
+            break;
+        }
+        out = candidate;
+    }
+    while out.ends_with(' ') {
+        out.pop();
+    }
+    out.push_str("..");
+    out
+}
+
 fn fit(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_string();
@@ -2161,6 +2279,51 @@ impl Rect {
     fn contains(self, x: i32, y: i32) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }
+}
+
+/// A raised stone-and-brass plaque: the interface's standard plate.
+fn draw_plaque(canvas: &mut Canvas, rect: Rect, lit: bool) {
+    let (top, bottom) = if lit {
+        ([86, 66, 42, 255], [58, 43, 28, 255])
+    } else {
+        ([54, 44, 35, 255], [33, 26, 21, 255])
+    };
+    canvas.rect(rect.x + 1, rect.y + 1, rect.w, rect.h, [8, 6, 5, 255]);
+    canvas.vgrad(rect.x, rect.y, rect.w, rect.h, top, bottom);
+    // A crack of light along the top and left, shadow along the bottom.
+    canvas.rect(rect.x, rect.y, rect.w, 1, if lit { GOLD } else { [94, 76, 58, 255] });
+    canvas.rect(rect.x, rect.y, 1, rect.h, if lit { [122, 98, 62, 255] } else { [74, 60, 46, 255] });
+    canvas.rect(rect.x, rect.y + rect.h - 1, rect.w, 1, [16, 12, 10, 255]);
+    canvas.rect(rect.x + rect.w - 1, rect.y, 1, rect.h, [20, 15, 12, 255]);
+    canvas.rect(rect.x + 1, rect.y + 1, rect.w - 2, 1, [110, 88, 62, 255]);
+    canvas.frame_rect(rect.x + 2, rect.y + 2, rect.w - 4, rect.h - 4, 1, [30, 23, 18, 255]);
+    for (dx, dy) in [(4, 4), (rect.w - 5, 4), (4, rect.h - 5), (rect.w - 5, rect.h - 5)] {
+        draw_rivet(canvas, rect.x + dx, rect.y + dy);
+    }
+}
+
+/// A brass rivet with a dark seat and a single specular dot.
+fn draw_rivet(canvas: &mut Canvas, x: i32, y: i32) {
+    canvas.rect(x - 1, y - 1, 3, 3, [34, 26, 19, 255]);
+    canvas.put(x, y, [150, 120, 74, 255]);
+    canvas.put(x, y - 1, [206, 172, 108, 255]);
+}
+
+/// A sunken recess for a palette slot or a readout cell.
+fn draw_recess(canvas: &mut Canvas, rect: Rect, tone: [u8; 4]) {
+    canvas.rect(rect.x, rect.y, rect.w, rect.h, [12, 9, 7, 255]);
+    canvas.vgrad(
+        rect.x + 1,
+        rect.y + 1,
+        rect.w - 2,
+        rect.h - 2,
+        [18, 14, 11, 255],
+        tone,
+    );
+    canvas.rect(rect.x, rect.y, rect.w, 1, [8, 6, 5, 255]);
+    canvas.rect(rect.x, rect.y, 1, rect.h, [8, 6, 5, 255]);
+    canvas.rect(rect.x + 1, rect.y + rect.h - 1, rect.w - 1, 1, [78, 62, 46, 255]);
+    canvas.rect(rect.x + rect.w - 1, rect.y + 1, 1, rect.h - 1, [58, 46, 34, 255]);
 }
 
 fn mode_rect(index: usize) -> Rect {
@@ -2578,7 +2741,7 @@ impl Game {
             carried: None,
             cam_x,
             cam_y,
-            zoom: 1,
+            zoom: 2,
             accumulator: 0.0,
             toast,
             temple_panel: None,
@@ -4472,6 +4635,13 @@ impl Game {
             return canvas;
         }
         self.draw_world(&mut canvas);
+        // The heart's red glow spills into the chamber around it.
+        let (heart_x, heart_y) = self.tile_centre(self.world.heart_at.0, self.world.heart_at.1);
+        canvas.light(heart_x, heart_y - 12, 150, [255, 128, 96, 255], 0.10);
+        // Darken the top and bottom of the view so the dungeon sits inside
+        // the interface instead of running flat into it.
+        canvas.shade_band(true, self.view_top(), 44, [5, 4, 9, 255], 0.42);
+        canvas.shade_band(false, self.view_bottom() - 52, 52, [5, 4, 9, 255], 0.42);
         // The script's widescreen view (action 38) gives the realm the whole
         // window: the interface strips make way for it.
         if !self.widescreen() {
@@ -4672,14 +4842,8 @@ impl Game {
             if let Some(title) = art.and_then(|art| art.title_screen.as_ref()) {
                 canvas.art(title, 0, 0, LOGICAL_W, LOGICAL_H);
             }
-            canvas.text_auto_centred(
-                art.and_then(|art| art.font_label.as_ref()),
-                VIEW_CX,
-                LOGICAL_H - 54,
-                "PRESS ANY KEY",
-                2,
-                PARCHMENT,
-            );
+            let font = art.and_then(|art| art.font_label.as_ref());
+            canvas.text_auto_centred_shadow(font, VIEW_CX, LOGICAL_H - 54, "PRESS ANY KEY", 2, PARCHMENT);
             return;
         }
         if let Some(floor) = art.and_then(|art| art.menu_floor.as_ref()) {
@@ -4720,11 +4884,12 @@ impl Game {
                         self.movies,
                         self.world.difficulty,
                     );
-                    canvas.text_auto_centred(
-                        art.and_then(|art| art.font_label.as_ref()),
+                    let label_font = art.and_then(|art| art.font_label.as_ref());
+                    canvas.text_auto_centred_shadow(
+                        label_font,
                         rect.x + rect.w / 2,
-                        rect.y + 11,
-                        &text,
+                        rect.y + 12,
+                        &fit_width(label_font, &text, rect.w - 24),
                         2,
                         PARCHMENT,
                     );
@@ -4742,14 +4907,8 @@ impl Game {
                 if let Some(logo) = art.and_then(|art| art.logo.as_ref()) {
                     canvas.art(logo, VIEW_CX - 200, 14, 400, 150);
                 }
-                canvas.text_auto_centred(
-                    art.and_then(|art| art.font_heading.as_ref()),
-                    VIEW_CX,
-                    158,
-                    "CHOOSE A REALM",
-                    2,
-                    GOLD,
-                );
+                let heading = art.and_then(|art| art.font_label.as_ref());
+                canvas.text_auto_centred_shadow(heading, VIEW_CX, 158, "CHOOSE A REALM", 2, GOLD);
                 for level in 0..20u32 {
                     let rect = menu_cell(level);
                     canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
@@ -4774,10 +4933,15 @@ impl Game {
                 }
                 for (level, marker, rect) in art.map(|art| art.markers.as_slice()).unwrap_or(&[]) {
                     canvas.art_alpha(marker, rect.x, rect.y, rect.w, rect.h);
-                    canvas.text_auto_centred(
+                    let cx = rect.x + rect.w / 2;
+                    let cy = rect.y + rect.h / 2 + 1;
+                    canvas.circle(cx, cy, 12, [14, 10, 8, 225]);
+                    canvas.ring(cx, cy, 12, 2, GOLD_DARK);
+                    canvas.ring(cx - 1, cy - 1, 10, 1, [162, 128, 72, 255]);
+                    canvas.text_auto_centred_shadow(
                         art.and_then(|art| art.font_label.as_ref()),
-                        rect.x + rect.w / 2,
-                        rect.y + rect.h / 2 - 10,
+                        cx,
+                        cy - 8,
                         &format!("{level}"),
                         2,
                         FLASH,
@@ -4788,14 +4952,8 @@ impl Game {
                 if let Some(logo) = art.and_then(|art| art.logo.as_ref()) {
                     canvas.art(logo, VIEW_CX - 200, 14, 400, 150);
                 }
-                canvas.text_auto_centred(
-                    art.and_then(|art| art.font_heading.as_ref()),
-                    VIEW_CX,
-                    158,
-                    "CHOOSE A MAP",
-                    2,
-                    GOLD,
-                );
+                let heading = art.and_then(|art| art.font_label.as_ref());
+                canvas.text_auto_centred_shadow(heading, VIEW_CX, 158, "CHOOSE A MAP", 2, GOLD);
                 let maps = self
                     .menu
                     .as_ref()
@@ -4817,18 +4975,11 @@ impl Game {
                         .pointer
                         .map(|(x, y)| rect.contains(x, y))
                         .unwrap_or(false);
-                    canvas.rect(
-                        rect.x,
-                        rect.y,
-                        rect.w,
-                        rect.h,
-                        if hovered { PANEL_LIGHT } else { PANEL_DARK },
-                    );
-                    canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 1, GOLD_DARK);
-                    canvas.text_auto_centred(
+                    draw_plaque(canvas, rect, hovered);
+                    canvas.text_auto_centred_shadow(
                         art.and_then(|art| art.font_small.as_ref()),
                         rect.x + rect.w / 2,
-                        rect.y + 12,
+                        rect.y + 15,
                         &name.to_uppercase(),
                         1,
                         PARCHMENT,
@@ -4847,9 +4998,8 @@ impl Game {
         }
         if page != Some(MenuPage::Main) && page != Some(MenuPage::Title) {
             let rect = menu_back();
-            canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
-            canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 2, GOLD_DARK);
-            canvas.text_auto_centred(
+            draw_plaque(canvas, rect, true);
+            canvas.text_auto_centred_shadow(
                 art.and_then(|art| art.font_label.as_ref()),
                 rect.x + rect.w / 2,
                 rect.y + 9,
@@ -5689,7 +5839,10 @@ impl Game {
     fn draw_tile(&self, canvas: &mut Canvas, x: i32, y: i32, tile: Tile, cx: i32, cy: i32) {
         let (half_w, half_h) = self.half_size();
         let base = base_colour(tile);
-        let grain = (hash(x, y) % 13) as i32 - 6;
+        // Patches of two-by-two tiles catch the same light, which breaks up
+        // the tile-to-tile repetition, and a fine grain sits on top of it.
+        let patch = (hash(x / 2, y / 2) % 9) as i32 - 4;
+        let grain = (hash(x, y) % 9) as i32 - 4 + patch;
         let top_colour = shade(base, grain);
         let raised = self.tile_height(tile);
 
@@ -5714,8 +5867,14 @@ impl Game {
                 }
             })
         });
-        let uv_scale = if pack_texture.is_some() {
+        // Room textures are whole pictures and belong to one tile; rock and
+        // ground textures run across the map so their slabs never repeat on a
+        // tile-by-tile grid.
+        let per_tile = pack_texture.is_some() && tile.room().is_some();
+        let uv_scale = if per_tile {
             1.0
+        } else if pack_texture.is_some() {
+            0.5
         } else if wall {
             1.0 / 6.0
         } else {
@@ -5739,25 +5898,37 @@ impl Game {
             match texture {
                 Some(tex) => {
                     let height = raised as f64;
-                    let uvl = face_uv(
-                        [
-                            (x as f64 - 0.5, y as f64 + 0.5, 0.0),
-                            (x as f64 + 0.5, y as f64 + 0.5, 0.0),
-                            (x as f64 + 0.5, y as f64 + 0.5, -height),
-                            (x as f64 - 0.5, y as f64 + 0.5, -height),
-                        ],
-                        uv_scale,
-                    );
+                    let (uvl, uvr) = if per_tile {
+                        // A generated texture is drawn once per tile, so it
+                        // starts at the tile's own corner instead of sampling
+                        // world space and folding its middle at the seam.
+                        (
+                            [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
+                            [(0.0, 1.0), (1.0, 1.0), (1.0, 0.0), (0.0, 0.0)],
+                        )
+                    } else {
+                        (
+                            face_uv(
+                                [
+                                    (x as f64 - 0.5, y as f64 + 0.5, 0.0),
+                                    (x as f64 + 0.5, y as f64 + 0.5, 0.0),
+                                    (x as f64 + 0.5, y as f64 + 0.5, -height),
+                                    (x as f64 - 0.5, y as f64 + 0.5, -height),
+                                ],
+                                uv_scale,
+                            ),
+                            face_uv(
+                                [
+                                    (x as f64 + 0.5, y as f64 + 0.5, 0.0),
+                                    (x as f64 + 0.5, y as f64 - 0.5, 0.0),
+                                    (x as f64 + 0.5, y as f64 - 0.5, -height),
+                                    (x as f64 + 0.5, y as f64 + 0.5, -height),
+                                ],
+                                uv_scale,
+                            ),
+                        )
+                    };
                     canvas.textured_quad(&left_face, &uvl, tex, top_colour, -38);
-                    let uvr = face_uv(
-                        [
-                            (x as f64 + 0.5, y as f64 + 0.5, 0.0),
-                            (x as f64 + 0.5, y as f64 - 0.5, 0.0),
-                            (x as f64 + 0.5, y as f64 - 0.5, -height),
-                            (x as f64 + 0.5, y as f64 + 0.5, -height),
-                        ],
-                        uv_scale,
-                    );
                     canvas.textured_quad(&right_face, &uvr, tex, top_colour, -22);
                 }
                 None => {
@@ -5794,15 +5965,19 @@ impl Game {
         ];
         match texture {
             Some(tex) => {
-                let uv = face_uv(
-                    [
-                        (x as f64 - 0.5, y as f64 + 0.5, 0.0),
-                        (x as f64 - 0.5, y as f64 - 0.5, 0.0),
-                        (x as f64 + 0.5, y as f64 - 0.5, 0.0),
-                        (x as f64 + 0.5, y as f64 + 0.5, 0.0),
-                    ],
-                    uv_scale,
-                );
+                let uv = if per_tile {
+                    [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]
+                } else {
+                    face_uv(
+                        [
+                            (x as f64 - 0.5, y as f64 + 0.5, 0.0),
+                            (x as f64 - 0.5, y as f64 - 0.5, 0.0),
+                            (x as f64 + 0.5, y as f64 - 0.5, 0.0),
+                            (x as f64 + 0.5, y as f64 + 0.5, 0.0),
+                        ],
+                        uv_scale,
+                    )
+                };
                 canvas.textured_quad(&top_quad, &uv, tex, top_colour, 0);
             }
             None => {
@@ -5820,6 +5995,50 @@ impl Game {
         canvas.line(cx, top - half_h, cx + half_w, top, shade(top_colour, 18));
         canvas.line(cx - half_w, top, cx, top + half_h, shade(top_colour, -18));
         canvas.line(cx, top + half_h, cx + half_w, top, shade(top_colour, -24));
+        if !wall {
+            // One flagstone to a tile: a cut joint inside the tile edge keeps
+            // the floor reading as laid stone instead of a stretched texture.
+            canvas.outline_diamond(cx, top, half_w - 2, half_h - 1, shade(top_colour, -26));
+            canvas.outline_diamond(cx, top, half_w - 3, half_h - 2, shade(top_colour, 10));
+            let chips = hash(x * 5 + 1, y * 3 + 7) % 11;
+            if chips == 0 {
+                canvas.rect(cx - half_w / 4, top, 3, 1, shade(top_colour, -34));
+                canvas.put(cx - half_w / 4 + 1, top + 1, shade(top_colour, -18));
+            } else if chips == 1 {
+                canvas.circle(cx + half_w / 3, top + 1, 2, shade(top_colour, -30));
+                canvas.put(cx + half_w / 3 - 1, top, shade(top_colour, 14));
+            }
+        }
+
+        // A raised neighbour to the east or south catches the light and
+        // throws a soft band across the floor in front of it. Without this a
+        // tunnel reads as a flat pattern rather than a space under stone.
+        if !matches!(tile, Tile::Rock | Tile::Gold | Tile::Gems) {
+            let wall_at = |dx: i32, dy: i32| {
+                matches!(
+                    self.world.grid.get(x + dx, y + dy),
+                    Some(Tile::Rock) | Some(Tile::Gold) | Some(Tile::Gems)
+                ) && self.tile_height(self.world.grid.get(x + dx, y + dy).unwrap_or(Tile::Rock)) > 2
+            };
+            let band = (half_w / 3).max(4);
+            let shadow = [4, 3, 7, 255];
+            if wall_at(1, 0) {
+                let a = (cx + half_w, top);
+                let b = (cx + half_w - band, top);
+                let c = (cx - band / 2, top + half_h);
+                let d = (cx, top + half_h);
+                canvas.blend_triangle([a, b, c], shadow, 110);
+                canvas.blend_triangle([a, c, d], shadow, 110);
+            }
+            if wall_at(0, 1) {
+                let a = (cx - half_w, top);
+                let b = (cx - half_w + band, top);
+                let c = (cx + band / 2, top + half_h);
+                let d = (cx, top + half_h);
+                canvas.blend_triangle([a, b, c], shadow, 110);
+                canvas.blend_triangle([a, c, d], shadow, 110);
+            }
+        }
 
         match tile {
             Tile::Gold | Tile::Gems => {
@@ -6089,45 +6308,60 @@ impl Game {
     }
 
     fn draw_top(&self, canvas: &mut Canvas) {
-        canvas.rect(0, 0, LOGICAL_W, TOP_H, [30, 24, 20, 255]);
-        canvas.rect(0, TOP_H - 2, LOGICAL_W, 2, GOLD_DARK);
+        let font = self.art.as_ref().and_then(|art| art.font_small.as_ref());
 
-        // Heart orb.
+        // A band of dressed stone under a brass rail.
+        canvas.vgrad(0, 0, LOGICAL_W, TOP_H, [43, 34, 26, 255], [20, 15, 12, 255]);
+        canvas.rect(0, 0, LOGICAL_W, 1, [9, 7, 5, 255]);
+        for index in 0..14 {
+            let x = 30 + index * 96;
+            canvas.rect(x, 1, 1, TOP_H - 4, [31, 24, 19, 255]);
+            canvas.rect(x + 1, 1, 1, TOP_H - 4, [50, 40, 31, 255]);
+        }
+        canvas.rect(0, TOP_H - 4, LOGICAL_W, 1, [86, 68, 46, 255]);
+        canvas.rect(0, TOP_H - 3, LOGICAL_W, 2, GOLD_DARK);
+        canvas.rect(0, TOP_H - 1, LOGICAL_W, 1, [10, 8, 6, 255]);
+
+        // Heart orb, in its own recessed cell.
+        draw_recess(canvas, Rect::new(8, 5, 120, 37), [32, 20, 18, 255]);
         let fraction = (self.world.heart_hp.max(0) as f64 / self.world.heart_max.max(1) as f64)
             .clamp(0.0, 1.0);
-        canvas.circle(28, 24, 17, [86, 24, 22, 255]);
-        canvas.circle(28, 24, 13, [42, 16, 16, 255]);
+        canvas.circle(29, 24, 16, [40, 10, 10, 255]);
+        canvas.ring(29, 24, 16, 2, [96, 24, 22, 255]);
         canvas.circle(
-            28 - 3,
-            24 - 3,
-            9,
-            [150 + (fraction * 80.0) as u8, 42, 38, 255],
+            29,
+            24,
+            12,
+            [110 + (fraction * 110.0) as u8, 26, 26, 255],
         );
-        canvas.circle(24, 20, 4, [226, 120, 110, 255]);
-        canvas.ring(28, 24, 17, 2, GOLD_DARK);
-        canvas.text(
+        canvas.circle(26, 21, 8, [150 + (fraction * 80.0) as u8, 50, 44, 255]);
+        canvas.circle(24, 19, 3, [246, 170, 150, 255]);
+        canvas.ring(29, 24, 17, 1, GOLD_DARK);
+        canvas.text_auto(
+            font,
             50,
-            9,
+            7,
             &format!("{}/{}", self.world.heart_hp.max(0), self.world.heart_max),
             1,
             PARCHMENT,
         );
-        canvas.text(50, 23, "HEART", 1, DIM);
+        canvas.text_auto(font, 50, 21, "HEART", 1, DIM);
 
         let resource = |canvas: &mut Canvas, x: i32, value: String, label: &str, kind: u8| {
-            draw_resource_icon(canvas, x + 7, 16, kind);
-            canvas.text(x + 20, 9, &value, 1, PARCHMENT);
-            canvas.text(x + 20, 23, label, 1, DIM);
+            draw_recess(canvas, Rect::new(x, 5, 104, 37), [26, 21, 17, 255]);
+            draw_resource_icon(canvas, x + 20, 24, kind);
+            canvas.text_auto(font, x + 36, 7, &value, 1, PARCHMENT);
+            canvas.text_auto(font, x + 36, 21, label, 1, DIM);
         };
-        resource(canvas, 150, self.world.gold.to_string(), "GOLD", 0);
-        resource(canvas, 258, self.world.mana.to_string(), "MANA", 1);
-        resource(canvas, 366, self.world.research.to_string(), "RESEARCH", 2);
-        resource(canvas, 474, self.world.score.to_string(), "SCORE", 3);
+        resource(canvas, 138, self.world.gold.to_string(), "GOLD", 0);
+        resource(canvas, 248, self.world.mana.to_string(), "MANA", 1);
+        resource(canvas, 358, self.world.research.to_string(), "RESEARCH", 2);
+        resource(canvas, 468, self.world.score.to_string(), "SCORE", 3);
 
         // What the computer Keepers' libraries are working on, beside the
         // human Keeper's own research total.
         if let Some(line) = self.rival_study_line() {
-            canvas.text(150, 37, &fit(&line, 100), 1, DIM);
+            canvas.text_auto(font, 584, TOP_H / 2 - 6, &fit(&line, 28), 1, DIM);
         }
 
         let message = if self.group_select {
@@ -6140,19 +6374,23 @@ impl Game {
                 .or_else(|| self.world.log.last().cloned())
                 .unwrap_or_else(|| "Your dungeon awaits.".to_string())
         };
-        canvas.text_centred(
-            780,
-            20,
-            &fit(&message, 48),
+        canvas.text_auto_centred(
+            font,
+            850,
+            17,
+            &fit(&message, 38),
             1,
-            if self.toast.is_some() { RED } else { PARCHMENT },
+            if self.toast.is_some() { [238, 128, 112, 255] } else { PARCHMENT },
         );
+        canvas.rect(584, 34, 532, 1, [58, 46, 34, 255]);
 
-        canvas.text(
-            1010,
-            9,
+        let right = 1222;
+        canvas.text_auto_right(
+            font,
+            right,
+            5,
             &format!(
-                "LEVEL {}/{}  GEMS {}/{}",
+                "LEVEL {}/{}   GEMS {}/{}",
                 self.world.level + 1,
                 freedkii_core::CAMPAIGN_LEVELS,
                 self.world.portal_gems(),
@@ -6161,30 +6399,54 @@ impl Game {
             1,
             PARCHMENT,
         );
-        canvas.text(
-            1010,
-            23,
+        canvas.text_auto_right(
+            font,
+            right,
+            19,
             &self.world.realm_name().to_ascii_uppercase(),
             1,
-            DIM,
+            [196, 168, 120, 255],
         );
-
         if let Some(left) = self.world.slaps_left() {
-            canvas.text(1010, 37, &format!("SLAPS {left}"), 1, GOLD);
+            canvas.text_auto_right(font, right, 33, &format!("SLAPS LEFT {left}"), 1, GOLD);
         }
 
-        let rect = Rect::new(1232, 6, 36, 36);
-        canvas.rect(rect.x, rect.y, rect.w, rect.h, PANEL_DARK);
-        canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 1, GOLD_DARK);
-        draw_mode_icon(canvas, self.mode, rect.x + 18, rect.y + 16, GOLD);
+        let rect = Rect::new(1234, 6, 40, 36);
+        draw_plaque(canvas, rect, false);
+        draw_mode_icon(canvas, self.mode, rect.x + 20, rect.y + 17, GOLD);
     }
 
     fn draw_bar(&self, canvas: &mut Canvas) {
+        let font = self.art.as_ref().and_then(|art| art.font_small.as_ref());
         let y = TOP_H + VIEW_H;
-        canvas.rect(0, y, LOGICAL_W, BOTTOM_H, [34, 27, 22, 255]);
-        canvas.rect(0, y, LOGICAL_W, 2, GOLD_DARK);
-        canvas.rect(0, y + 2, LOGICAL_W, 1, [64, 50, 40, 255]);
-
+        // Cavern wall behind the controls, lit from above.
+        canvas.vgrad(0, y, LOGICAL_W, BOTTOM_H, [48, 38, 29, 255], [22, 17, 13, 255]);
+        canvas.rect(0, y, LOGICAL_W, 1, [110, 88, 58, 255]);
+        canvas.rect(0, y + 1, LOGICAL_W, 2, GOLD_DARK);
+        canvas.rect(0, y + 3, LOGICAL_W, 2, [12, 9, 7, 255]);
+        // Rough courses of stone, kept faint so they texture the bar rather
+        // than compete with the icons on it.
+        let mut row = 0;
+        let mut by = y + 16;
+        while by < y + BOTTOM_H {
+            canvas.rect(0, by, LOGICAL_W, 1, [30, 23, 18, 255]);
+            let offset = (row % 2) * 34;
+            let mut bx = -offset;
+            while bx < LOGICAL_W {
+                canvas.rect(bx, by - 12, 1, 12, [28, 22, 17, 255]);
+                bx += 68;
+            }
+            by += 14;
+            row += 1;
+        }
+        // The minimap sits in a carved alcove.
+        let map = minimap_rect();
+        canvas.circle(
+            map.x + map.w / 2,
+            map.y + map.h / 2,
+            map.w / 2 + 6,
+            [12, 9, 7, 255],
+        );
         self.draw_minimap(canvas);
 
         // A button the script flashed pulses, so the player can find the tab
@@ -6199,27 +6461,24 @@ impl Game {
         for (index, mode) in Mode::TABS.iter().enumerate() {
             let rect = mode_rect(index);
             let selected = self.mode == *mode;
-            canvas.rect(
-                rect.x,
-                rect.y,
-                rect.w,
-                rect.h,
-                if selected { [92, 68, 34, 255] } else { PANEL },
-            );
-            canvas.bevel(rect, if selected { GOLD } else { PANEL_LIGHT }, PANEL_DARK);
+            draw_plaque(canvas, rect, selected);
+            if selected {
+                canvas.frame_rect(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2, 1, GOLD_DARK);
+            }
             match self.pack.as_ref().and_then(|pack| pack.tab_icon(*mode)) {
-                Some(art) => canvas.art(art, rect.x + 4, rect.y + 1, rect.w - 8, 22),
+                Some(art) => canvas.art(art, rect.x + 6, rect.y + 1, 24, 22),
                 None => draw_mode_icon(
                     canvas,
                     *mode,
-                    rect.x + rect.w / 2,
+                    rect.x + 17,
                     rect.y + 12,
                     if selected { PARCHMENT } else { DIM },
                 ),
             }
-            canvas.text_centred(
-                rect.x + rect.w / 2,
-                rect.y + 26,
+            canvas.text_auto(
+                font,
+                rect.x + 32,
+                rect.y + 5,
                 mode.name(),
                 1,
                 if selected { PARCHMENT } else { DIM },
@@ -6267,20 +6526,21 @@ impl Game {
             // greyed, so the player can see it exists without being able to
             // build or cast it.
             let open = self.palette_open(index);
-            canvas.rect(
-                rect.x,
-                rect.y,
-                rect.w,
-                rect.h,
+            draw_recess(
+                canvas,
+                rect,
                 if chosen {
-                    [92, 68, 34, 255]
+                    [74, 54, 28, 255]
                 } else if open {
-                    PANEL
+                    [34, 27, 21, 255]
                 } else {
-                    [30, 25, 22, 255]
+                    [22, 18, 15, 255]
                 },
             );
-            canvas.bevel(rect, if chosen { GOLD } else { PANEL_LIGHT }, PANEL_DARK);
+            if chosen {
+                canvas.frame_rect(rect.x, rect.y, rect.w, rect.h, 1, GOLD);
+                canvas.frame_rect(rect.x + 1, rect.y + 1, rect.w - 2, rect.h - 2, 1, GOLD_DARK);
+            }
             let icon = self
                 .pack
                 .as_ref()
@@ -6325,17 +6585,18 @@ impl Game {
                     _ => {}
                 }
             }
-            canvas.text_centred(
+            canvas.text_auto_centred(
+                font,
                 rect.x + rect.w / 2,
-                rect.y + 47,
-                &fit(&names[index], 6),
+                rect.y + 45,
+                &fit(&names[index], 7),
                 1,
                 if chosen {
-                    PARCHMENT
+                    [255, 236, 190, 255]
                 } else if open {
                     DIM
                 } else {
-                    [110, 80, 74, 255]
+                    [108, 78, 72, 255]
                 },
             );
             // A researchable slot carries the library's progress along its
@@ -6363,15 +6624,15 @@ impl Game {
         self.draw_details(canvas);
 
         let control = |canvas: &mut Canvas, rect: Rect, label: &str, active: bool| {
-            canvas.rect(
-                rect.x,
-                rect.y,
-                rect.w,
-                rect.h,
-                if active { [92, 68, 34, 255] } else { PANEL },
+            draw_plaque(canvas, rect, active);
+            canvas.text_auto_centred(
+                font,
+                rect.x + rect.w / 2,
+                rect.y + rect.h / 2 - 6,
+                label,
+                1,
+                PARCHMENT,
             );
-            canvas.bevel(rect, if active { GOLD } else { PANEL_LIGHT }, PANEL_DARK);
-            canvas.text_centred(rect.x + rect.w / 2, rect.y + 11, label, 1, PARCHMENT);
         };
         control(
             canvas,
@@ -6465,24 +6726,25 @@ impl Game {
     }
 
     fn draw_details(&self, canvas: &mut Canvas) {
+        let font = self.art.as_ref().and_then(|art| art.font_small.as_ref());
+        draw_plaque(canvas, Rect::new(938, 592, 334, 78), false);
         if let Some(carried) = &self.carried {
             match carried {
                 Carried::Creature(creature) => {
-                    canvas.text(
+                    canvas.text_auto(
+                        font,
                         950,
                         598,
-                        &fit(
-                            &format!(
+                        &fit_width(font, &format!(
                                 "CARRYING {}  LV {}",
                                 creature.kind.name().to_ascii_uppercase(),
                                 creature.level()
-                            ),
-                            39,
-                        ),
+                            ), 314),
                         1,
                         GOLD,
                     );
-                    canvas.text(
+                    canvas.text_auto(
+                        font,
                         950,
                         614,
                         &format!(
@@ -6497,7 +6759,8 @@ impl Game {
                     );
                 }
                 Carried::Prisoner(prisoner) => {
-                    canvas.text(
+                    canvas.text_auto(
+                        font,
                         950,
                         598,
                         &format!(
@@ -6507,15 +6770,25 @@ impl Game {
                         1,
                         GOLD,
                     );
-                    canvas.text(950, 614, "DROP IT IN THE TEMPLE TO OFFER IT", 1, DIM);
+                    canvas.text_auto(
+                        font,
+                        950, 614, "DROP IT IN THE TEMPLE TO OFFER IT", 1, DIM);
                 }
                 Carried::Gold(amount) => {
-                    canvas.text(950, 598, &format!("CARRYING {amount} GOLD"), 1, GOLD);
-                    canvas.text(950, 614, "THE HAND OF EVIL HOLDS A PILE", 1, DIM);
+                    canvas.text_auto(
+                        font,
+                        950, 598, &format!("CARRYING {amount} GOLD"), 1, GOLD);
+                    canvas.text_auto(
+                        font,
+                        950, 614, "THE HAND OF EVIL HOLDS A PILE", 1, DIM);
                 }
             }
-            canvas.text(950, 632, "CLICK A FLOOR TILE TO DROP", 1, DIM);
-            canvas.text(950, 648, "H OR CLICK TO DROP", 1, DIM);
+            canvas.text_auto(
+                        font,
+                        950, 632, "CLICK A FLOOR TILE TO DROP", 1, DIM);
+            canvas.text_auto(
+                        font,
+                        950, 648, "H OR CLICK TO DROP", 1, DIM);
             return;
         }
         if let Some(id) = self.possessed {
@@ -6525,22 +6798,21 @@ impl Game {
                 .iter()
                 .find(|creature| creature.id == id)
             {
-                canvas.text(
-                    950,
+                canvas.text_auto(
+                        font,
+                        950,
                     598,
-                    &fit(
-                        &format!(
+                    &fit_width(font, &format!(
                             "POSSESSING {}  LV {}",
                             creature.kind.name().to_ascii_uppercase(),
                             creature.level()
-                        ),
-                        39,
-                    ),
+                        ), 314),
                     1,
                     GOLD,
                 );
-                canvas.text(
-                    950,
+                canvas.text_auto(
+                        font,
+                        950,
                     614,
                     &format!(
                         "{} HP  {}  HUNGER {}  FATIGUE {}",
@@ -6552,8 +6824,12 @@ impl Game {
                     1,
                     PARCHMENT,
                 );
-                canvas.text(950, 632, "WASD MOVE   CLICK ATTACK", 1, DIM);
-                canvas.text(950, 648, "V OR ESC RELEASE", 1, DIM);
+                canvas.text_auto(
+                        font,
+                        950, 632, "WASD MOVE   CLICK ATTACK", 1, DIM);
+                canvas.text_auto(
+                        font,
+                        950, 648, "V OR ESC RELEASE", 1, DIM);
                 return;
             }
         }
@@ -6664,12 +6940,17 @@ impl Game {
                 "Half the build cost is returned.".to_string(),
             ),
         };
-        canvas.text(950, 598, &fit(&title, 39), 1, GOLD);
-        canvas.text(950, 614, &fit(&detail, 39), 1, PARCHMENT);
-        canvas.text(
-            950,
+        canvas.text_auto(
+                        font,
+                        950, 598, &fit_width(font, &title, 314), 1, GOLD);
+        canvas.text_auto(
+                        font,
+                        950, 614, &fit_width(font, &detail, 314), 1, PARCHMENT);
+        canvas.text_auto(
+                        font,
+                        950,
             630,
-            &format!(
+            &fit_width(font, &format!(
                 "ARMY {}  HEROES {}  HUNGRY {}  TIRED {}",
                 army_line(&self.world),
                 self.world.heroes.len(),
@@ -6683,14 +6964,15 @@ impl Game {
                     .iter()
                     .filter(|creature| creature.fatigue >= freedkii_core::FATIGUE_LIMIT)
                     .count()
-            ),
+            ), 314),
             1,
             DIM,
         );
-        canvas.text(
-            950,
+        canvas.text_auto(
+                        font,
+                        950,
             643,
-            &format!(
+            &fit_width(font, &format!(
                 "WAGES {}  PAYDAY IN {}s  MORALE {}",
                 self.world.wages_due(),
                 self.world.payday_in() / freedkii_core::TICKS_PER_SECOND as u64,
@@ -6700,7 +6982,7 @@ impl Game {
                     .map(|creature| creature.morale as u32)
                     .min()
                     .unwrap_or(100)
-            ),
+            ), 314),
             1,
             if self.world.wages_due() > self.world.gold {
                 RED
@@ -6709,19 +6991,41 @@ impl Game {
             },
         );
         let objective = self.world.objective();
-        canvas.text(950, 656, &fit(&objective, 39), 1, GOLD);
+        canvas.text_auto(
+                        font,
+                        950, 656, &fit_width(font, &objective, 314), 1, GOLD);
     }
 
     fn draw_minimap(&self, canvas: &mut Canvas) {
+        let font = self.art.as_ref().and_then(|art| art.font_small.as_ref());
         let (cx, cy) = minimap_centre();
-        canvas.circle(cx, cy, 56, [14, 10, 8, 255]);
-        canvas.circle(cx, cy, 52, [24, 19, 16, 255]);
+        // A brass compass case around a dark glass well.
+        canvas.circle(cx, cy, 60, [8, 6, 5, 255]);
+        canvas.ring(cx, cy, 59, 2, [120, 94, 56, 255]);
+        canvas.ring(cx, cy, 57, 1, GOLD_DARK);
+        canvas.circle(cx, cy + 1, 54, [18, 14, 11, 255]);
+        canvas.circle(cx, cy, 52, [26, 20, 16, 255]);
+        for tick in 0..8 {
+            let angle = tick as f64 * std::f64::consts::PI / 4.0;
+            let (sin, cos) = angle.sin_cos();
+            let long = tick % 2 == 0;
+            let inner = if long { 48.0 } else { 50.0 };
+            let x0 = cx + (cos * inner) as i32;
+            let y0 = cy + (sin * inner) as i32;
+            let x1 = cx + (cos * 53.0) as i32;
+            let y1 = cy + (sin * 53.0) as i32;
+            canvas.line(x0, y0, x1, y1, if long { GOLD } else { [96, 76, 50, 255] });
+        }
 
         let map_w = 96.0;
         let map_h = 62.0;
         let origin_x = cx as f64 - map_w / 2.0;
         let origin_y = cy as f64 - map_h / 2.0;
         let (grid_w, grid_h) = (self.map_w(), self.map_h());
+        // Size a tile swatch so neighbouring swatches meet; otherwise the
+        // dark well shows through as stripes across the map.
+        let swatch_w = (map_w / grid_w as f64).ceil() as i32;
+        let swatch_h = (map_h / grid_h as f64).ceil() as i32;
         for y in 0..grid_h {
             for x in 0..grid_w {
                 let tile = self.world.grid.get(x, y).unwrap_or(Tile::Rock);
@@ -6732,8 +7036,8 @@ impl Game {
                 if dx * dx + dy * dy > 46.0 * 46.0 {
                     continue;
                 }
-                let colour = shade(base_colour(tile), 10);
-                canvas.rect(px as i32, py as i32, 3, 3, colour);
+                let colour = shade(base_colour(tile), 6);
+                canvas.rect(px as i32, py as i32, swatch_w, swatch_h, colour);
             }
         }
         for creature in &self.world.creatures {
@@ -6756,8 +7060,17 @@ impl Game {
         let hy = origin_y + self.world.heart_at.1 as f64 / grid_h as f64 * map_h;
         canvas.rect(hx as i32 - 1, hy as i32 - 1, 4, 4, [248, 96, 82, 255]);
 
-        canvas.ring(cx, cy, 57, 2, GOLD_DARK);
-        canvas.text(cx - 3, cy - 52, "N", 1, GOLD);
+        // Where the window is looking, so panning has a frame of reference
+        // on the compass.
+        let view_x = origin_x + self.cam_x / grid_w as f64 * map_w;
+        let view_y = origin_y + self.cam_y / grid_h as f64 * map_h;
+        canvas.outline_diamond(view_x as i32, view_y as i32, 5, 3, [236, 214, 158, 255]);
+        canvas.put(view_x as i32, view_y as i32, [250, 238, 200, 255]);
+
+        canvas.text_auto_centred(font, cx, cy - 53, "N", 1, GOLD);
+        canvas.text_auto_centred(font, cx, cy + 42, "S", 1, [110, 88, 58, 255]);
+        canvas.text_auto_centred(font, cx - 46, cy - 6, "W", 1, [110, 88, 58, 255]);
+        canvas.text_auto_centred(font, cx + 46, cy - 6, "E", 1, [110, 88, 58, 255]);
     }
 
     /// The opening briefing: the shipped `<LEVEL>_BRIEFING.str` table over a
@@ -8366,23 +8679,21 @@ mod tests {
         let normal = game.draw();
         let pixel =
             |frame: &Canvas, x: i32, y: i32| frame.pixels[(y * LOGICAL_W + x) as usize];
-        assert_ne!(pixel(&normal, 4, 4), VOID, "the status strip is drawn");
-        assert_ne!(
-            pixel(&normal, 4, LOGICAL_H - 4),
-            VOID,
-            "the command bar is drawn"
-        );
+        let top = pixel(&normal, 4, 4);
+        let bottom = pixel(&normal, 4, LOGICAL_H - 4);
+        assert_ne!(top, VOID, "the status strip is drawn");
+        assert_ne!(bottom, VOID, "the command bar is drawn");
 
         game.world.script_state.widescreen = true;
         let wide = game.draw();
         assert_ne!(
             pixel(&wide, 4, 4),
-            [30, 24, 20, 255],
+            top,
             "the status strip makes way"
         );
         assert_ne!(
             pixel(&wide, 4, LOGICAL_H - 4),
-            [34, 27, 22, 255],
+            bottom,
             "the command bar makes way"
         );
         // The view now reaches the top of the window.
@@ -8449,13 +8760,16 @@ mod tests {
     #[test]
     fn a_scripted_slaps_limit_is_shown() {
         let mut game = game();
+        let before = game.draw();
         game.world.script_state.slap_limit = 2;
-        let frame = game.draw();
-        let drawn = (37..45).any(|y| {
-            (1010..1080)
-                .any(|x| frame.pixels[(y * LOGICAL_W + x) as usize] != [30, 24, 20, 255])
+        let after = game.draw();
+        let changed = (5..45).any(|y| {
+            (1000..1220).any(|x| {
+                let at = (y * LOGICAL_W + x) as usize;
+                before.pixels[at] != after.pixels[at]
+            })
         });
-        assert!(drawn, "the remaining slaps are drawn in the status strip");
+        assert!(changed, "the remaining slaps are drawn in the status strip");
     }
 
     #[test]

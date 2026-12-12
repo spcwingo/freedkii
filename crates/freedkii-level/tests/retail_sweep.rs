@@ -1,11 +1,16 @@
 //! A long, opt-in sweep that plays every shipped realm with the same adaptive
 //! player the generated-campaign test uses, and prints what happened.
 //!
-//! The realm is decided by its Portal Gem, and the generic player kills the
-//! Gem's carrier whenever it can reach it, so a victory here is not the same
-//! as clearing every wave. Set `DK2_DATA` to the game's `Data` directory and
-//! run with `--ignored`; the sweep takes about twenty minutes and exists to
-//! record a baseline, not to gate the ordinary suite.
+//! The realm is decided by its Portal Gem. Several realms attach the Gem to a
+//! placed boss at start and seal that boss behind hero gates and rock; the
+//! army holds at the heart, so it never reaches those chambers. Keeper damage
+//! spells still do: the port draws no fog of war, and Tremor and Inferno hit
+//! every hero in the realm, so mana alone can claim such a Gem before its
+//! wave. A victory here is therefore not the same as clearing every wave, and
+//! a defeat records the generic strategy's limits rather than an unwinnable
+//! map. Set `DK2_DATA` to the game's `Data` directory and run with `--ignored`;
+//! the sweep takes about twenty minutes and exists to record a baseline, not
+//! to gate the ordinary suite.
 
 use freedkii_core::{CreatureKind, Difficulty, Outcome, RoomKind, Spell, Tile, World};
 use freedkii_level::load;

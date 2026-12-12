@@ -2855,10 +2855,11 @@ only casters start at level 1.
 `every_campaign_level_is_winnable` plays the port's generated campaign. The
 twenty maps in a retail install are a different set, so `retail_sweep` in the
 level crate's install tests plays those too with the same adaptive player:
-dig every seam, keep one of each room near the heart, buy a mixed army, strike
-the first hero with Keeper spells, heal the worst-wounded creature and send the
-army at the intruders. The test is `#[ignore]`d because it runs about twenty
-minutes; set `DK2_DATA` and run it with `--ignored`.
+dig every seam, keep one of each room near the heart, buy a mixed army, heal
+the worst-wounded creature, hold the army at the heart and strike intruders
+only when they come within reach, and keep casting Keeper spells at the first
+hero. The test is `#[ignore]`d because it runs about twenty minutes; set
+`DK2_DATA` and run it with `--ignored`.
 
 Its recorded baseline (seed 23, Normal) is ten victories — levels 1, 2, 3, 4,
 5, 6, 8, 9, 12 and 18 — and ten defeats — levels 7, 10, 11, 13, 14, 15, 16, 17,
@@ -2867,10 +2868,16 @@ tailored `level_seven_can_be_won` in the same test file, not this sweep. The
 defeats are a record of what one generic strategy can do on the shipped wave
 sizes, not a claim that those realms are unwinnable: the strategy ran out of
 army before the Gem. Two of the victories are earlier than their last wave
-(level 5 at wave 4 of 9, level 6 at wave 0 of 10) because a placed hero marked
-as the realm's boss carried the Gem and the player reached it; the campaign
-ends on the Gem, so that is the objective rule doing its job, not a wave that
-was skipped.
+(level 5 at wave 4 of 9, level 6 at wave 0 of 10). In both the Gem's scripted
+carrier is the placed boss, and the `Attach Portal Gem` action names it at
+realm start; the boss sits behind hero gates and rock, so the army never
+reaches the chamber. The early win comes from the Keeper's global damage
+spells: FreeDKII intentionally draws no fog of war, and its Tremor and Inferno
+records damage every hero in the realm, so enough mana kills the guardian
+through the wall. That is the port's full-visibility policy acting on a shipped
+objective rule, not a level rule that skipped a wave. Reproducing whatever
+sight or area test the original's spell hand applies would need a recovered
+targeting rule; the port does not invent one.
 
 ## Open questions
 
