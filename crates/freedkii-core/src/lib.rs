@@ -198,9 +198,9 @@ pub const CHICKEN_CAP_PER_SIDE: u32 = 12;
 
 /// The walk scheduler's flat base, game setting slot 3 (`0x6dd5d8`).
 ///
-/// `FUN_004d10a0` fires a player's portal walk when the level clock reaches
-/// `last_walk + (count^2 + base) * interval`, where `count` is the player's
-/// `+0x4d` creature count. Slot 3 is entry 0 of the setter table (variable
+/// `FUN_004d10a0` fires a portal room's walk when the level clock reaches
+/// `stamp + (admitted^2 + base) * interval`, where `admitted` is the room's
+/// own `+0x4d` admission count. Slot 3 is entry 0 of the setter table (variable
 /// id 3, no shift), the shipped `GlobalVariables.kwd` record carries 25,
 /// and five shipped levels retune it (level 1's 18, `Secret1`'s 10000).
 pub const PORTAL_WALK_BASE: u32 = 25;
@@ -5354,19 +5354,15 @@ pub struct World {
     pub portal_arrivals: u32,
     /// Ticks left on the draw block a departure sets (`0x4510e0`).
     pub portal_block: u32,
-    /// The level clock the Keeper's portal walk last fired on: the port's
-    /// `+0x49` stamp. `FUN_004d10a0` restamps it whenever the walk is due;
-    /// the arrival checks that follow run after the stamp, so a due walk
-    /// with no portal or a closed gate still advances the schedule.
-    ///
-    /// The original keeps the stamp, and the counted admissions the wait is
-    /// squared on, on each portal room thing (`+0x49`, `+0x4d`: `0x4d1a31`
-    /// bumps the count after `0x4d1de0` builds a creature, and `0x4d1080`
-    /// clears both when the room is set up), so a second portal walks on its
-    /// own record. The port keeps one stamp per side and squares the side's
-    /// creature count instead; the banked stamp rides in the save's
-    /// `portal_walk_at` line.
-    pub last_portal_walk: u64,
+    /// Each claimed portal room's walk record, keyed by the room's first
+    /// tile in scan order. `FUN_004d10a0` keeps the stamp and the counted
+    /// admissions on the portal room thing itself (`+0x49`, `+0x4d`:
+    /// `0x4d1080` clears both when the room is set up and `0x4d1a31` bumps
+    /// the count after `0x4d1de0` builds a creature through it), so every
+    /// portal walks on its own schedule and squares only its own admissions.
+    /// A room that goes away takes its record with it; the records ride in
+    /// the save's `portal_walks` line.
+    pub portal_walks: BTreeMap<(i32, i32), PortalWalk>,
     /// The level's walk base (`+ setting slot 3`): `GlobalVariables.kwd`
     /// record 3, 25 shipped, overridden by five levels (level 1 uses 18,
     /// `Secret1` 10000 — its portal never walks). The loader adopts the
@@ -5460,6 +5456,21 @@ pub struct PlacedKeeper {
     pub roster: Vec<CreatureKind>,
 }
 
+/// One portal room's walk record.
+///
+/// The original keeps both words on the room thing: `0x4d1080` clears them
+/// when the room is set up, `0x4d10a0` restamps `+0x49` whenever a walk is
+/// due, and `0x4d1a31` bumps the admitted count `+0x4d` after `0x4d1de0`
+/// builds a creature through that room. The wait is squared on the room's
+/// own admissions, so two portals of one Keeper walk independently.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PortalWalk {
+    /// The level clock the room's walk last fired on (`+0x49`).
+    pub stamp: u64,
+    /// Creatures this room has admitted (`+0x4d`).
+    pub admitted: u32,
+}
+
 /// A computer Keeper in the running game.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RivalKeeper {
@@ -5487,9 +5498,9 @@ pub struct RivalKeeper {
     pub roster: Vec<CreatureKind>,
     /// How many of [`RivalKeeper::roster`] its portal has already drawn.
     pub roster_next: usize,
-    /// The level clock this rival's portal walk last fired on (see
-    /// [`World::last_portal_walk`]).
-    pub last_portal_walk: u64,
+    /// This rival's portal walk records, keyed like the Keeper's (see
+    /// [`World::portal_walks`]).
+    pub portal_walks: BTreeMap<(i32, i32), PortalWalk>,
     /// The rooms its own `AVAILABILITY` rows open.
     pub available_rooms: Vec<RoomKind>,
     /// The spells its own rows offer.
@@ -5987,7 +5998,7 @@ impl World {
             boss_slain: false,
             portal_arrivals: 0,
             portal_block: 0,
-            last_portal_walk: 0,
+            portal_walks: BTreeMap::new(),
             portal_walk_base: PORTAL_WALK_BASE,
             portal_walk_interval: PORTAL_WALK_INTERVAL,
             chickens: Vec::new(),
@@ -6033,7 +6044,7 @@ impl World {
                 heart_max: heart_hp,
                 roster: placed.roster.clone(),
                 roster_next: 0,
-            last_portal_walk: 0,
+                portal_walks: BTreeMap::new(),
                 // Until the level loader applies the realm's per-player
                 // availability, a rival starts with everything open, the same
                 // defaults the world itself carries.
@@ -9319,10 +9330,11 @@ impl World {
     /// `0x4d1400` is that refresh gate: nonzero runs `0x4d1220` (each of
     /// the 44 slots' `+0xb5d` back to `0xa000`), zero skips it. Slots 3
     /// and 19 ship as 25 and 4 (variable 3, and the level cadence the loader
-    /// copies into slot 19; file record 19 has no setter and ships nowhere). The port runs the reached-deadline
-    /// schedule per player and lets the draw that follows decide, as the
-    /// original does after the stamp, leaving the twelve-tick-early
-    /// exact-equality spawn unmodelled. A player
+    /// copies into slot 19; file record 19 has no setter and ships nowhere).
+    /// The port runs the reached-deadline schedule per portal room, on that
+    /// room's own `+0x49` stamp and `+0x4d` admissions, and lets the draw
+    /// that follows decide, as the original does after the stamp, leaving
+    /// the twelve-tick-early exact-equality spawn unmodelled. A player
     /// is capped before the wheel: once its flagged creature count reaches
     /// `15 + 5 * (portals - 1)` (variables 73 and 177 at `0x6dd93c`) it gets
     /// no record and cannot be picked, while every extra portal raises the
@@ -9353,13 +9365,13 @@ impl World {
     /// pooled. No draw or portal instruction chooses a creature type.
     fn run_portal(&mut self) {
         // A departure holds the draw for ten passes. `FUN_004d10a0` fires a
-        // player's walk at `last + (count^2 + PORTAL_WALK_BASE) *
+        // room's walk at `stamp + (admitted^2 + PORTAL_WALK_BASE) *
         // PORTAL_WALK_INTERVAL` and on every later tick: `cmp`/`sbb ecx,ecx`/
         // `inc ecx` (`0x4d10f2`) turns the compare into "now >= deadline",
         // and `je 0x4d1114` skips the charge only while that flag is clear,
         // i.e. while the tick is early. The deadline tick itself charges and
-        // restamps `+0x49` (`0x4d1106`, `0x4d1111`). A due walk with no portal
-        // or a closed gate still advances the schedule. The second half's
+        // restamps `+0x49` (`0x4d1106`, `0x4d1111`). A due walk through a
+        // closed gate still advances that room's schedule. The second half's
         // twelve-tick-early spawn needs `[0x749814] >= 3` (`0x4d11d5`); that
         // cell sits in zero-filled .data and nothing in the image writes it,
         // so the branch is dead and stays unmodelled; its `0x4d1400(0)` call
@@ -9370,32 +9382,54 @@ impl World {
             return;
         }
         let keeper = self.keeper_id();
+        let rooms = keeper_portal_rooms(&self.grid, keeper);
+        // A room that is gone takes its `+0x49`/`+0x4d` record with it.
+        self.portal_walks.retain(|at, _| rooms.contains(at));
+        for portal in rooms {
+            let due = {
+                let walk = self.portal_walks.entry(portal).or_default();
+                let admitted = u64::from(walk.admitted);
+                let wait = (admitted * admitted + u64::from(self.portal_walk_base))
+                    * u64::from(self.portal_walk_interval)
+                    * u64::from(TICKS_PER_ENGINE_TURN);
+                if self.tick < walk.stamp + wait {
+                    false
+                } else {
+                    walk.stamp = self.tick;
+                    true
+                }
+            };
+            if !due {
+                continue;
+            }
+            if self.attempt_portal_draw(portal) {
+                if let Some(walk) = self.portal_walks.get_mut(&portal) {
+                    walk.admitted = walk.admitted.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    /// One due portal room's draw. Returns whether the room admitted a
+    /// creature, which is what bumps its `+0x4d` count.
+    fn attempt_portal_draw(&mut self, portal: (i32, i32)) -> bool {
+        let keeper = self.keeper_id();
         let army = self
             .creatures
             .iter()
             .filter(|creature| !creature.is_rival(keeper))
-            .count() as u64;
-        let wait = (army * army + self.portal_walk_base as u64)
-            * self.portal_walk_interval as u64
-            * TICKS_PER_ENGINE_TURN as u64;
-        if self.tick < self.last_portal_walk + wait {
-            return;
-        }
-        self.last_portal_walk = self.tick;
-        let Some(portal) = nearest_owned_portal(&self.grid, self.heart_at, keeper) else {
-            return;
-        };
+            .count();
         // `FUN_004d1de0` creates the arriving creature only while the player's
         // `+0x76` bit 0x400 is set (`0x4d1deb`); action 37 (`Set Portal
         // Status`) is the switch. A scripted Generate Creature still works
         // through a closed portal because `FUN_004d1d30` forces the bit around
         // its own spawn.
         if !self.script_state.portal_status {
-            return;
+            return false;
         }
         let allowance = self.portal_allowance();
-        if allowance == 0 || army as usize >= allowance {
-            return;
+        if allowance == 0 || army >= allowance {
+            return false;
         }
 
         // A level with `CREATURE_POOL` rows names the portal's roster itself;
@@ -9404,13 +9438,13 @@ impl World {
         // slots and its free list pops the newest, so the exact order depends
         // on the slot-creation order, which is not recovered.
         let roster_kind = match self.portal_roster.as_mut() {
-            Some(roster) if roster.is_empty() => return,
+            Some(roster) if roster.is_empty() => return false,
             Some(roster) => Some(roster.remove(0)),
             None => None,
         };
         if let Some(kind) = roster_kind {
             self.summon_through_portal(kind, portal);
-            return;
+            return true;
         }
 
         let mut pool = vec![CreatureKind::Goblin, CreatureKind::Goblin];
@@ -9451,10 +9485,12 @@ impl World {
         // alone, which is what its tutorial brings.
         pool.retain(|kind| self.available_creatures.contains(kind));
         if pool.is_empty() {
-            return;
+            return false;
         }
+
         let kind = pool[self.rng.range(0, pool.len() as i32 - 1) as usize];
         self.summon_through_portal(kind, portal);
+        true
     }
 
     /// Place one arriving creature and record the arrival.
@@ -11488,54 +11524,67 @@ impl World {
                 }
             }
         }
-        // Portal walks are per player in the original (`FUN_004d10a0` keeps
-        // each player's own `+0x49` stamp), so each rival runs the same
-        // `last + (count^2 + base) * interval` schedule as the Keeper.
+        // Portal walks are per room in the original (`FUN_004d10a0` keeps
+        // each room's own `+0x49`/`+0x4d`), so every rival portal runs the
+        // same `stamp + (admitted^2 + base) * interval` schedule as the
+        // Keeper's.
         for index in 0..self.rivals.len() {
             let id = self.rivals[index].id;
             if !self.rivals[index].alive() {
                 continue;
             }
-            let living = self
-                .creatures
-                .iter()
-                .filter(|creature| creature.owner == id && creature.hp > 0)
-                .count();
-            let wait =
-                (living as u64 * living as u64 + self.portal_walk_base as u64)
-                    * self.portal_walk_interval as u64
-                    * TICKS_PER_ENGINE_TURN as u64;
-            if self.tick < self.rivals[index].last_portal_walk + wait {
-                continue;
+            let rooms = rival_portal_rooms(&self.grid, id);
+            self.rivals[index]
+                .portal_walks
+                .retain(|at, _| rooms.contains(at));
+            for portal in rooms {
+                let due = {
+                    let walk = self.rivals[index].portal_walks.entry(portal).or_default();
+                    let admitted = u64::from(walk.admitted);
+                    let wait = (admitted * admitted + u64::from(self.portal_walk_base))
+                        * u64::from(self.portal_walk_interval)
+                        * u64::from(TICKS_PER_ENGINE_TURN);
+                    if self.tick < walk.stamp + wait {
+                        false
+                    } else {
+                        walk.stamp = self.tick;
+                        true
+                    }
+                };
+                if !due {
+                    continue;
+                }
+                let living = self
+                    .creatures
+                    .iter()
+                    .filter(|creature| creature.owner == id && creature.hp > 0)
+                    .count();
+                let allowance = rival_portal_allowance(&self.grid, id);
+                if allowance == 0 || living >= allowance {
+                    continue;
+                }
+                let next = self.rivals[index].roster_next;
+                let Some(&kind) = self.rivals[index].roster.get(next) else {
+                    continue;
+                };
+                self.rivals[index].roster_next += 1;
+                let at = self.free_spot(portal);
+                let creature_id = self.next_id;
+                self.next_id += 1;
+                let mut creature = Creature::new(creature_id, kind, at);
+                creature.owner = id;
+                creature.curves = self.curves;
+                self.creatures.push(creature);
+                let name = self.rivals[index].name.clone();
+                self.log(format!(
+                    "A {} emerges from {}'s portal.",
+                    kind.name(),
+                    name
+                ));
+                if let Some(walk) = self.rivals[index].portal_walks.get_mut(&portal) {
+                    walk.admitted = walk.admitted.saturating_add(1);
+                }
             }
-            self.rivals[index].last_portal_walk = self.tick;
-            let Some(portal) = rival_portal(&self.grid, self.rivals[index].heart_at, id) else {
-                continue;
-            };
-            let allowance = rival_portal_allowance(&self.grid, id);
-            if allowance == 0 {
-                continue;
-            }
-            if living >= allowance {
-                continue;
-            }
-            let next = self.rivals[index].roster_next;
-            let Some(&kind) = self.rivals[index].roster.get(next) else {
-                continue;
-            };
-            self.rivals[index].roster_next += 1;
-            let at = self.free_spot(portal);
-            let creature_id = self.next_id;
-            self.next_id += 1;
-            let mut creature = Creature::new(creature_id, kind, at);
-            creature.owner = id;
-            creature.curves = self.curves;
-            self.creatures.push(creature);
-            self.log(format!(
-                "A {} emerges from {}'s portal.",
-                kind.name(),
-                self.rivals[index].name
-            ));
         }
     }
 
@@ -13375,6 +13424,12 @@ impl World {
             mix(*side as u64);
             mix(*stamp);
         }
+        for (at, walk) in &self.portal_walks {
+            mix(at.0 as u64);
+            mix(at.1 as u64);
+            mix(walk.stamp);
+            mix(walk.admitted as u64);
+        }
         for rival in &self.rivals {
             mix(rival.id as u64);
             mix(rival.gold as u64);
@@ -13388,6 +13443,12 @@ impl World {
             mix(rival.roster.len() as u64);
             for kind in &rival.roster {
                 mix(*kind as u64);
+            }
+            for (at, walk) in &rival.portal_walks {
+                mix(at.0 as u64);
+                mix(at.1 as u64);
+                mix(walk.stamp);
+                mix(walk.admitted as u64);
             }
         }
         for hero in &self.heroes {
@@ -13464,7 +13525,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 56\n");
+        out.push_str("freedkii-save 57\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -13652,7 +13713,14 @@ impl World {
         out.push_str(&format!("boss_slain {}\n", self.boss_slain as u8));
         out.push_str(&format!("portal_arrivals {}\n", self.portal_arrivals));
         out.push_str(&format!("portal_block {}\n", self.portal_block));
-        out.push_str(&format!("portal_walk_at {}\n", self.last_portal_walk));
+        out.push_str("portal_walks");
+        for (at, walk) in &self.portal_walks {
+            out.push_str(&format!(
+                " {}:{}:{}:{}",
+                at.0, at.1, walk.stamp, walk.admitted
+            ));
+        }
+        out.push('\n');
                     out.push_str(&format!(
                 "portal_schedule {} {}\n",
                 self.portal_walk_base, self.portal_walk_interval
@@ -13792,6 +13860,16 @@ impl World {
             out.push_str(&format!("rival_roster {} {}", rival.id, rival.roster_next));
             for kind in &rival.roster {
                 out.push_str(&format!(" {}", kind.token()));
+            }
+            out.push('\n');
+        }
+        for rival in &self.rivals {
+            out.push_str(&format!("rival_portal_walks {}", rival.id));
+            for (at, walk) in &rival.portal_walks {
+                out.push_str(&format!(
+                    " {}:{}:{}:{}",
+                    at.0, at.1, walk.stamp, walk.admitted
+                ));
             }
             out.push('\n');
         }
@@ -14005,6 +14083,7 @@ impl World {
                 | "freedkii-save 54"
                 | "freedkii-save 55"
                 | "freedkii-save 56"
+                | "freedkii-save 57"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -14095,7 +14174,15 @@ impl World {
         let mut gem_claimed = false;
         let mut boss_slain = false;
         let mut portal_arrivals = 0u32;
-        let mut last_portal_walk = 0u64;
+        // Saves before format 57 kept one walk stamp per side and no
+        // admission count; it seeds every portal room's record on load.
+        let mut legacy_portal_walk: Option<u64> = None;
+        let mut portal_walks: std::collections::BTreeMap<(i32, i32), PortalWalk> =
+            Default::default();
+        let mut rival_portal_walks: std::collections::BTreeMap<
+            u8,
+            std::collections::BTreeMap<(i32, i32), PortalWalk>,
+        > = Default::default();
         let mut portal_block = 0u32;
         let mut next_id = 1u32;
         let mut rng_state = 1u64;
@@ -14446,7 +14533,26 @@ impl World {
                 "boss_slain" => boss_slain = take_num(&mut parts, key)? != 0,
                 "portal_arrivals" => portal_arrivals = take_num(&mut parts, key)?,
                 "portal_block" => portal_block = take_num(&mut parts, key)?,
-                "portal_walk_at" => last_portal_walk = take_num(&mut parts, key)? as u64,
+                "portal_walk_at" => {
+                    legacy_portal_walk = Some(take_num(&mut parts, key)? as u64);
+                }
+                "portal_walks" => {
+                    for token in parts {
+                        let (at, walk) = parse_portal_walk(token)
+                            .ok_or("portal_walks: expected x:y:stamp:admitted")?;
+                        portal_walks.insert(at, walk);
+                    }
+                }
+                "rival_portal_walks" => {
+                    let id = take_num(&mut parts, key)? as u8;
+                    let mut walks = std::collections::BTreeMap::new();
+                    for token in parts {
+                        let (at, walk) = parse_portal_walk(token)
+                            .ok_or("rival_portal_walks: expected x:y:stamp:admitted")?;
+                        walks.insert(at, walk);
+                    }
+                    rival_portal_walks.insert(id, walks);
+                }
                 "portal_schedule" => {
                     portal_walk_base = take_num(&mut parts, key).unwrap_or(PORTAL_WALK_BASE);
                     portal_walk_interval = take_num(&mut parts, key)
@@ -14770,7 +14876,7 @@ impl World {
                         heart_max,
                         roster: Vec::new(),
                         roster_next: 0,
-            last_portal_walk: 0,
+                        portal_walks: BTreeMap::new(),
                         // Format 49 fills these from their own lines below;
                         // the post-load pass gives older saves the Keeper's
                         // lists back.
@@ -15137,9 +15243,6 @@ impl World {
             if let Some(rival) = rivals.iter_mut().find(|rival| rival.id == id) {
                 rival.roster = roster;
                 rival.roster_next = next.min(rival.roster.len());
-                if let Some(walk) = rival_walks.remove(&id) {
-                    rival.last_portal_walk = walk;
-                }
             }
         }
         let bridge_under = bridges.unwrap_or_default();
@@ -15268,7 +15371,7 @@ impl World {
             boss_slain,
             portal_arrivals,
             portal_block,
-            last_portal_walk,
+            portal_walks,
             portal_walk_base,
             portal_walk_interval,
             chickens,
@@ -15285,6 +15388,39 @@ impl World {
             next_id,
             rng: Rng(rng_state),
         };
+        // Format 57 stores each room's walk record. Older saves kept one
+        // stamp per side, so it seeds every room that side holds; their
+        // admissions were never written and start at zero.
+        let keeper = world.keeper_id();
+        if let Some(stamp) = legacy_portal_walk {
+            let rooms = keeper_portal_rooms(&world.grid, keeper);
+            for room in rooms {
+                world.portal_walks.insert(
+                    room,
+                    PortalWalk {
+                        stamp,
+                        admitted: 0,
+                    },
+                );
+            }
+        }
+        for rival in &mut world.rivals {
+            if let Some(stamp) = rival_walks.remove(&rival.id) {
+                let rooms = rival_portal_rooms(&world.grid, rival.id);
+                for room in rooms {
+                    rival.portal_walks.insert(
+                        room,
+                        PortalWalk {
+                            stamp,
+                            admitted: 0,
+                        },
+                    );
+                }
+            }
+            if let Some(walks) = rival_portal_walks.remove(&rival.id) {
+                rival.portal_walks.extend(walks);
+            }
+        }
         // Rival availability arrived in format 49. Older saves had one shared
         // list per realm, so their rivals take the Keeper's lists back.
         let keeper_rooms = world.available_rooms.clone();
@@ -15336,6 +15472,19 @@ fn take_num<'a>(parts: &mut impl Iterator<Item = &'a str>, key: &str) -> Result<
         .ok_or_else(|| format!("{key}: missing value"))?
         .parse()
         .map_err(|_| format!("{key}: bad number"))
+}
+
+/// Parse one `x:y:stamp:admitted` portal walk token.
+fn parse_portal_walk(token: &str) -> Option<((i32, i32), PortalWalk)> {
+    let mut fields = token.split(':');
+    let x = fields.next()?.parse().ok()?;
+    let y = fields.next()?.parse().ok()?;
+    let stamp = fields.next()?.parse().ok()?;
+    let admitted = fields.next()?.parse().ok()?;
+    if fields.next().is_some() {
+        return None;
+    }
+    Some(((x, y), PortalWalk { stamp, admitted }))
 }
 
 /// Move a creature one step and turn it to face that step.
@@ -15758,25 +15907,44 @@ fn rival_portal(grid: &Grid, from: (i32, i32), owner: u8) -> Option<(i32, i32)> 
     best.map(|(_, at)| at)
 }
 
-/// The creature allowance of `owner`'s portals: fifteen for the first and
-/// five for each further one, the shipped variables 73 and 177.
+/// Each claimed portal room the human Keeper holds, one entry per connected
+/// group of tiles, named by its first tile in scan order.
 ///
-/// A portal room is several adjacent portal tiles, and the original counts
-/// portal things, not slabs, so one connected group is one portal.
-fn rival_portal_allowance(grid: &Grid, owner: u8) -> usize {
-    let mut seen = vec![false; (grid.width() * grid.height()) as usize];
-    let index = |x: i32, y: i32| (y * grid.width() + x) as usize;
-    let is_portal = |x: i32, y: i32| {
+/// `FUN_004d10a0` runs once per portal room, so that is the unit which keeps
+/// a walk record. A portal with no owner belongs to the human Keeper, the way
+/// generated maps and saves before ownership read.
+fn keeper_portal_rooms(grid: &Grid, owner: u8) -> Vec<(i32, i32)> {
+    portal_rooms(grid, |x, y| {
+        if grid.get(x, y) != Some(Tile::ClaimedPortal) {
+            return false;
+        }
+        let portal_owner = grid.owner(x, y);
+        portal_owner == 0 || portal_owner == owner
+    })
+}
+
+/// Each portal room `owner` holds, claimed or still raw, one entry per
+/// connected group of tiles.
+fn rival_portal_rooms(grid: &Grid, owner: u8) -> Vec<(i32, i32)> {
+    portal_rooms(grid, |x, y| {
         matches!(grid.get(x, y), Some(Tile::Portal | Tile::ClaimedPortal))
             && grid.owner(x, y) == owner
-    };
-    let mut portals = 0usize;
+    })
+}
+
+/// One tile per connected group of tiles the predicate accepts: its first in
+/// scan order. The original counts portal things, not slabs, so a group of
+/// adjacent portal tiles is one room.
+fn portal_rooms(grid: &Grid, is_portal: impl Fn(i32, i32) -> bool) -> Vec<(i32, i32)> {
+    let mut seen = vec![false; (grid.width() * grid.height()) as usize];
+    let index = |x: i32, y: i32| (y * grid.width() + x) as usize;
+    let mut rooms = Vec::new();
     for y in 0..grid.height() {
         for x in 0..grid.width() {
             if !is_portal(x, y) || seen[index(x, y)] {
                 continue;
             }
-            portals += 1;
+            rooms.push((x, y));
             let mut stack = vec![(x, y)];
             seen[index(x, y)] = true;
             while let Some((cx, cy)) = stack.pop() {
@@ -15793,6 +15961,16 @@ fn rival_portal_allowance(grid: &Grid, owner: u8) -> usize {
             }
         }
     }
+    rooms
+}
+
+/// The creature allowance of `owner`'s portals: fifteen for the first and
+/// five for each further one, the shipped variables 73 and 177.
+///
+/// A portal room is several adjacent portal tiles, and the original counts
+/// portal things, not slabs, so one connected group is one portal.
+fn rival_portal_allowance(grid: &Grid, owner: u8) -> usize {
+    let portals = rival_portal_rooms(grid, owner).len();
     if portals == 0 {
         0
     } else {
@@ -18360,7 +18538,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 56", "freedkii-save 17", 1);
+            .replacen("freedkii-save 57", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -19220,7 +19398,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 56\n"));
+        assert!(saved.starts_with("freedkii-save 57\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -19808,30 +19986,30 @@ mod tests {
         world.configure_imps(0, 100_000);
         let portal = (world.heart_at.0 + 3, world.heart_at.1);
         world.grid.set(portal.0, portal.1, Tile::Portal);
-        // A bare walk's deadline is `(0 + 25) * 4 = 100` engine turns, or 300
+        // A bare room's deadline is `(0 + 25) * 4 = 100` engine turns, or 300
         // port ticks, and the deadline tick itself fires: `cmp`/`sbb ecx,ecx`/
         // `inc ecx` at `0x4d10f2` makes the `je 0x4d1114` mean "still early".
-        // Tick 300 restamps `+0x49`; the unclaimed portal stays silent, so the
-        // next deadline is 600.
+        // A raw portal is no room of the Keeper's, so it keeps no `+0x49`
+        // record and walks nothing.
         world.tick = 298;
         world.step();
         assert_eq!(world.portal_arrivals, 0, "unclaimed portals stay silent");
-        assert_eq!(world.last_portal_walk, 0, "tick 299 is short of the deadline");
-        world.tick = 299;
-        world.step();
-        assert_eq!(world.portal_arrivals, 0, "unclaimed portals stay silent");
-        assert_eq!(world.last_portal_walk, 300);
+        assert!(
+            world.portal_walks.is_empty(),
+            "an unclaimed portal is no room and keeps no walk record"
+        );
 
         world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
-        // Deadline 600 draws on its own tick.
-        world.tick = 598;
+        world.tick = 299;
         world.step();
-        assert_eq!(world.portal_arrivals, 0, "tick 599 is short of 600");
-        assert_eq!(world.last_portal_walk, 300);
-        world.tick = 599;
-        world.step();
-        assert_eq!(world.portal_arrivals, 1);
-        assert_eq!(world.last_portal_walk, 600);
+        assert_eq!(world.portal_arrivals, 1, "the bare walk fires at 300");
+        assert_eq!(
+            world.portal_walks.get(&portal),
+            Some(&PortalWalk {
+                stamp: 300,
+                admitted: 1,
+            })
+        );
         assert!(world
             .creatures
             .iter()
@@ -19839,28 +20017,89 @@ mod tests {
 
         // `FUN_004d1de0` bails out while the player's portal flag is clear, so
         // action 37's close silences the portal; reopening it resumes the
-        // attraction. One arrival stretches the wait to `(1 + 25) * 4 =
-        // 104` engine turns, 312 port ticks, so past the 600 stamp the
-        // deadline is 912: the closed gate restamps on its own tick and the
-        // count holds.
+        // attraction. One admission stretches the wait to `(1 + 25) * 4 =
+        // 104` engine turns, 312 port ticks, so past the 300 stamp the
+        // deadline is 612: the closed gate restamps on its own tick and the
+        // room's count holds.
+        world.tick = 610;
+        world.step();
+        assert_eq!(world.portal_arrivals, 1, "tick 611 is short of 612");
+        assert_eq!(world.portal_walks.get(&portal).map(|walk| walk.stamp), Some(300));
+
         world.script_state.portal_status = false;
-        world.tick = 911;
+        world.tick = 611;
         world.step();
         assert_eq!(world.portal_arrivals, 1, "a closed portal draws nothing");
-        assert_eq!(world.last_portal_walk, 912);
+        assert_eq!(
+            world.portal_walks.get(&portal),
+            Some(&PortalWalk {
+                stamp: 612,
+                admitted: 1,
+            })
+        );
 
         world.script_state.portal_status = true;
-        world.tick = 1222;
+        world.tick = 922;
         world.step();
-        assert_eq!(world.portal_arrivals, 1, "tick 1223 is short of 1224");
-        world.tick = 1223;
+        assert_eq!(world.portal_arrivals, 1, "tick 923 is short of 924");
+        world.tick = 923;
         world.step();
         assert_eq!(world.portal_arrivals, 2, "the reopened portal draws again");
     }
 
-    /// The walk scheduler fires at `last + (count^2 + 25) * 4` engine turns,
-    /// three port ticks each: bare at 300, then `(1 + 25) * 4 = 104` turns,
-    /// 312 ticks, once the first arrival counts. The deadline tick fires.
+    /// Every portal room keeps its own `+0x49` stamp and `+0x4d` admissions,
+    /// so a second portal starts its own bare schedule when it is built.
+    #[test]
+    fn each_portal_room_walks_on_its_own_stamp() {
+        let mut world = World::start(5, 0);
+        world.creatures.clear();
+        world.configure_imps(0, 100_000);
+        let first = (world.heart_at.0 + 3, world.heart_at.1);
+        let second = (world.heart_at.0 - 3, world.heart_at.1);
+        world.grid.set(first.0, first.1, Tile::ClaimedPortal);
+        world.tick = 299;
+        world.step();
+        assert_eq!(world.portal_arrivals, 1);
+        assert_eq!(
+            world.portal_walks.get(&first),
+            Some(&PortalWalk {
+                stamp: 300,
+                admitted: 1,
+            })
+        );
+
+        // The second room appears with both words cleared, so its first
+        // deadline is the bare 300 ticks after the clock, not the first
+        // room's 612.
+        world.grid.set(second.0, second.1, Tile::ClaimedPortal);
+        world.tick = 399;
+        world.step();
+        assert_eq!(world.portal_arrivals, 2, "the new room walks at once");
+        assert_eq!(
+            world.portal_walks.get(&second),
+            Some(&PortalWalk {
+                stamp: 400,
+                admitted: 1,
+            })
+        );
+
+        world.tick = 611;
+        world.step();
+        assert_eq!(world.portal_arrivals, 3, "the first room's 612 arrives");
+        assert_eq!(world.portal_walks.get(&first).map(|walk| walk.stamp), Some(612));
+        assert_eq!(world.portal_walks.get(&second).map(|walk| walk.admitted), Some(1));
+
+        world.tick = 711;
+        world.step();
+        assert_eq!(world.portal_arrivals, 4, "the second room's 712 arrives");
+        assert_eq!(world.portal_walks.get(&second).map(|walk| walk.stamp), Some(712));
+        assert_eq!(world.portal_walks.get(&first).map(|walk| walk.admitted), Some(2));
+    }
+
+    /// A room's walk scheduler fires at `stamp + (admitted^2 + 25) * 4`
+    /// engine turns, three port ticks each: bare at 300, then `(1 + 25) * 4`
+    /// turns, 312 ticks, once its first admission counts. The deadline tick
+    /// fires.
     #[test]
     fn portal_walks_follow_the_shipped_schedule() {
         let mut world = World::start(5, 0);
@@ -19871,23 +20110,44 @@ mod tests {
         world.tick = 298;
         world.step();
         assert_eq!(world.portal_arrivals, 0, "tick 299 is short of the deadline");
-        assert_eq!(world.last_portal_walk, 0);
+        assert_eq!(
+            world.portal_walks.get(&portal),
+            Some(&PortalWalk {
+                stamp: 0,
+                admitted: 0,
+            })
+        );
         world.tick = 299;
         world.step();
         assert_eq!(world.portal_arrivals, 1, "the bare walk fires at 300");
-        assert_eq!(world.last_portal_walk, 300);
+        assert_eq!(
+            world.portal_walks.get(&portal),
+            Some(&PortalWalk {
+                stamp: 300,
+                admitted: 1,
+            })
+        );
 
         world.tick = 610;
         world.step();
         assert_eq!(world.portal_arrivals, 1, "tick 611 is short of 612");
-        assert_eq!(world.last_portal_walk, 300);
+        assert_eq!(world.portal_walks.get(&portal).map(|walk| walk.stamp), Some(300));
         world.tick = 611;
         world.step();
         assert_eq!(world.portal_arrivals, 2, "the stretched walk lands at 612");
+        assert_eq!(
+            world.portal_walks.get(&portal),
+            Some(&PortalWalk {
+                stamp: 612,
+                admitted: 2,
+            })
+        );
     }
 
-    /// Each rival keeps its own `+0x49` stamp, so two rivals with different
-    /// armies walk on different ticks whatever the Keeper's schedule does.
+    /// Each portal room keeps its own `+0x49` stamp and `+0x4d` admissions,
+    /// so two rivals' portals walk on their own schedules whatever the Keeper
+    /// or each other does. A placed creature is not an admission: only a
+    /// creature the room drew bumps its count.
     #[test]
     fn rivals_walk_their_own_schedule() {
         let mut grid = Grid::filled(14, 12, Tile::Floor);
@@ -19909,7 +20169,7 @@ mod tests {
                     mana: 0,
                     heart_at: (5, 3),
                     creatures: Vec::new(),
-                    roster: vec![CreatureKind::Goblin],
+                    roster: vec![CreatureKind::Goblin, CreatureKind::Goblin],
                 },
                 PlacedKeeper {
                     id: 5,
@@ -19926,7 +20186,7 @@ mod tests {
                         gold: 0,
                         trigger: 0,
                     }],
-                    roster: vec![CreatureKind::Skeleton],
+                    roster: Vec::new(),
                 },
             ],
             ..Scenario::default()
@@ -19936,25 +20196,63 @@ mod tests {
         world.configure_imps(0, 100_000);
         world.tick = 300;
         world.step();
-        let bare = world.rivals.iter().find(|rival| rival.id == 4).expect("Morgana");
+        let morgana = world.rivals.iter().find(|rival| rival.id == 4).expect("Morgana");
         assert_eq!(
-            bare.last_portal_walk, 301,
+            morgana.portal_walks.get(&(8, 3)),
+            Some(&PortalWalk {
+                stamp: 301,
+                admitted: 1,
+            }),
             "the bare rival walks past `(0 + 25) * 4 * 3` ticks"
         );
-        let staffed = world.rivals.iter().find(|rival| rival.id == 5).expect("Gormagon");
+        let gormagon = world.rivals.iter().find(|rival| rival.id == 5).expect("Gormagon");
         assert_eq!(
-            staffed.last_portal_walk, 0,
-            "its one Troll stretches the wait to `(1 + 25) * 4 * 3`"
+            gormagon.portal_walks.get(&(8, 9)),
+            Some(&PortalWalk {
+                stamp: 301,
+                admitted: 0,
+            }),
+            "its placed Troll is no admission, and its empty roster draws nothing"
+        );
+        assert_eq!(
+            world
+                .creatures
+                .iter()
+                .filter(|creature| creature.owner == 4 && creature.kind == CreatureKind::Goblin)
+                .count(),
+            1
         );
 
-        world.tick = 312;
+        // Gormagon's room stays bare, so its next deadline is 601; Morgana's
+        // one admission stretches hers to `301 + (1 + 25) * 4 * 3 = 613`.
+        world.tick = 600;
         world.step();
-        let staffed = world.rivals.iter().find(|rival| rival.id == 5).expect("Gormagon");
-        assert_eq!(staffed.last_portal_walk, 313);
-        assert!(world
-            .creatures
-            .iter()
-            .any(|creature| creature.owner == 5 && creature.kind == CreatureKind::Skeleton));
+        let gormagon = world.rivals.iter().find(|rival| rival.id == 5).expect("Gormagon");
+        assert_eq!(
+            gormagon.portal_walks.get(&(8, 9)).map(|walk| walk.stamp),
+            Some(601)
+        );
+        let morgana = world.rivals.iter().find(|rival| rival.id == 4).expect("Morgana");
+        assert_eq!(
+            morgana.portal_walks.get(&(8, 3)).map(|walk| walk.stamp),
+            Some(301)
+        );
+
+        world.tick = 612;
+        world.step();
+        let morgana = world.rivals.iter().find(|rival| rival.id == 4).expect("Morgana");
+        assert_eq!(
+            morgana.portal_walks.get(&(8, 3)),
+            Some(&PortalWalk {
+                stamp: 613,
+                admitted: 2,
+            })
+        );
+        let gormagon = world.rivals.iter().find(|rival| rival.id == 5).expect("Gormagon");
+        assert_eq!(
+            gormagon.portal_walks.get(&(8, 9)).map(|walk| walk.admitted),
+            Some(0)
+        );
     }
 
     /// One portal supports fifteen creatures and every additional portal adds
@@ -19987,12 +20285,25 @@ mod tests {
         {
             world.spawn_creature(CreatureKind::Goblin, portal);
         }
+        // The room is due at tick 1000 and restamps there even though the
+        // allowance turns its draw away; it admits nothing, so its next bare
+        // deadline is 1300.
         world.tick = 999;
         world.step();
         assert_eq!(world.portal_arrivals, 0, "a full portal draws nothing");
+        assert_eq!(
+            world.portal_walks.get(&portal),
+            Some(&PortalWalk {
+                stamp: 1000,
+                admitted: 0,
+            })
+        );
 
         world.creatures.clear();
-        world.tick = 1099;
+        world.tick = 1298;
+        world.step();
+        assert_eq!(world.portal_arrivals, 0, "tick 1299 is short of 1300");
+        world.tick = 1299;
         world.step();
         assert_eq!(world.portal_arrivals, 1, "space in the army draws again");
     }
@@ -20887,7 +21198,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
-            last_portal_walk: 0,
+            portal_walks: BTreeMap::new(),
             available_rooms: vec![RoomKind::Treasury],
             available_spells: Vec::new(),
             available_traps: Vec::new(),
@@ -20944,7 +21255,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
-            last_portal_walk: 0,
+            portal_walks: BTreeMap::new(),
             available_rooms: Vec::new(),
             available_spells: vec![Spell::Heal],
             available_traps: Vec::new(),
@@ -20993,7 +21304,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
-            last_portal_walk: 0,
+            portal_walks: BTreeMap::new(),
             available_rooms: vec![RoomKind::Library],
             available_spells: Vec::new(),
             available_traps: Vec::new(),
@@ -21048,7 +21359,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
-            last_portal_walk: 0,
+            portal_walks: BTreeMap::new(),
             available_rooms: vec![RoomKind::Library],
             available_spells: Vec::new(),
             available_traps: Vec::new(),
@@ -21088,7 +21399,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
-            last_portal_walk: 0,
+            portal_walks: BTreeMap::new(),
             available_rooms: Vec::new(),
             available_spells: Vec::new(),
             available_traps: Vec::new(),
@@ -21136,7 +21447,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
-            last_portal_walk: 0,
+            portal_walks: BTreeMap::new(),
             available_rooms: Vec::new(),
             available_spells: Vec::new(),
             available_traps: Vec::new(),
@@ -21181,7 +21492,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
-            last_portal_walk: 0,
+            portal_walks: BTreeMap::new(),
             available_rooms: Vec::new(),
             available_spells: Vec::new(),
             available_traps: Vec::new(),
@@ -21223,7 +21534,7 @@ mod tests {
             heart_max: 900,
             roster: Vec::new(),
             roster_next: 0,
-            last_portal_walk: 0,
+            portal_walks: BTreeMap::new(),
             available_rooms: Vec::new(),
             available_spells: Vec::new(),
             available_traps: Vec::new(),
@@ -23082,7 +23393,7 @@ mod tests {
             heart_max: 900,
             roster: vec![CreatureKind::Troll, CreatureKind::Skeleton],
             roster_next: 1,
-            last_portal_walk: 0,
+            portal_walks: BTreeMap::new(),
             available_rooms: vec![RoomKind::Lair, RoomKind::Library],
             available_spells: vec![Spell::Heal],
             available_traps: vec![TrapKind::Spike],
@@ -24221,7 +24532,7 @@ mod tests {
             sleep: 0,
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 56\n"));
+        assert!(text.starts_with("freedkii-save 57\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);

@@ -3298,9 +3298,12 @@ now as a recovered radius, for Inferno.
     and whose `0x4d` grows by one at `0x4d1a31` each time `0x4d1de0` builds an
     arriving creature. The walk therefore throttles each portal on its own
     admissions, and two portals of one side run independent schedules. The
-    port keeps one stamp per side and squares the side's creature count; that
-    stays a labelled approximation because the stamp is banked in the save
-    (`portal_walk_at`) and mirrored by the GUI. The tick `FUN_004d10a0`
+    port keeps that state per room: `World::portal_walks` and each
+    `RivalKeeper::portal_walks` hold a `PortalWalk { stamp, admitted }` per
+    connected portal group, a room that disappears drops its record, and the
+    save writes the records as `portal_walks` / `rival_portal_walks` lines
+    (`portal_walk_at` from older saves seeds every room of its side). The
+    tick `FUN_004d10a0`
     runs the due path (`0x4d1400(player, 1)`, then restamps `+0x49`) from
     the tick where the clock reaches `last + (count^2 + slot 3) * slot 19`
     engine turns and on every later one, where `count` is `+0x4d` and slots

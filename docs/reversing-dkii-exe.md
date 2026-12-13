@@ -4988,9 +4988,12 @@ when the room is set up, and `0x4d1a31` increments `+0x4d` on the room
 right after `0x4d1de0` returns a built creature (`0x4d1d8f` does the same
 for a player thing). So a portal throttles itself on how many it has
 admitted, and two portals of one side keep separate schedules. The port
-squares the side's creature count against one stamp per side; that
-approximation is labelled in `PORTING.md` because the stamp is banked in
-the save file.
+models exactly that: `World::portal_walks` and each rival's copy hold one
+`PortalWalk { stamp, admitted }` per connected portal room, keyed by the
+room's first tile in scan order, and a room that goes away takes its
+record with it. A save stores them as `portal_walks` and
+`rival_portal_walks` lines; older saves' single `portal_walk_at` stamp
+seeds every room with no admission count.
 The second fires only on exact equality at `0x4d1145..0x4d1147` (`sete`):
 `now == last + (count^2 + base - 3) * interval` — twelve ticks before the
 restamp at shipped values; the `3` is three engine turns at the session
