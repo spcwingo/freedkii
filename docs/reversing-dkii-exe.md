@@ -2777,17 +2777,21 @@ cast action waits on: at `0x48e811` it takes `now`, subtracts
 `creature+0x3a4`, and clears the action block once the difference is greater
 than `entry[+0x1b]` (`0x48e826`). It then calls `entry[+0x00]` with
 `ecx = creature + entry[+0x04]` (`0x48e83c`) and keeps the action when the
-handler returns nonzero. The untimed path switches on `entry[+0x15] == 3`
-(`0x48e858`) and `entry[+0x14] == 0` (`0x48e895`), which is what those two
-fields are for.
+handler returns nonzero. The untimed path switches on `entry[+0x15] == 3` (`0x48e858`): a handler
+that returns 0 sets bit 0 of `creature+0x3ac`, and bit 1 then needs
+`entry[+0x14]` nonzero *and* either `creature+0xdc == 0` or the `+0x3ad`
+countdown (`0x48e895` region). Only with both bits set does the action
+block clear, which is what those two fields are for: `+0x15` selects the
+tile-work path, `+0x14` arms its finish.
 
 Each of the nine follows the same two-step shape, and the second step is what
 sets the rate. It calls `FUN_0044c860()` first - the `+0x17b` bit 0 / bit 1 test
 recovered above, whose decompilation is literally those two masks over
 `DAT_006cd1a0[creature[+0x0a]] + 0x17b` - and only then passes the settings word
 to `0x4501b0`. After granting it tests the same predicate again and **returns
-0**, which the dispatcher reads as "this action is finished": it zeroes the
-creature's action block at `+0x38c..+0x3ad`. So the grant is **one per action
+0** while the tile is still diggable, which sets bit 0 of `+0x3ac`; the block
+(and the creature's pay) only resets once the animation gate sets bit 1 and
+both bits clear `+0x38c..+0x3ad`. So the grant is **one per action
 cycle**, not one per tick: the AI has to re-establish the action before the
 creature is paid again. Any fixed tick interval is therefore a stand-in for how
 often the original re-issues the action, not for the grant itself.
@@ -5391,18 +5395,23 @@ callers span the dig/mine/claim family (`0x464d75`, `0x464de4`, `0x48ebed`,
 The dig step proper is `0x48eb10`, action-table entry 1 (the table at
 `0x6cf088` holds 29-byte entries, installed by `0x48ce30`: entry 1 holds
 `0x48eb10`, entry 9 the wall step `0x490890`). It gates on the tile being
-diggable, picks a signed power by ownership — slot 16 (`0x6dd60c`, file
-record 9, shipped -130) when the tile owner matches the side word, slot 8
-(`0x6dd5ec`, record 8, -5000) for the neutral case, slot 17 (`0x6dd610`,
-record 10, -8) for an enemy tile — lifts it to 12.12, scales it through
-`0x42f650` (`*out = (*this * *factor) >> 12`) with a per-call factor summed
-by `0x436980` (`*out = *a + *b`) from creature state, charges the result
-shifted back down, and pays experience through `0x4501b0` (variable 179's
-word, shipped 8). The `+0x36e == 1` mode splits the scaling path (that arm
-multiplies triple slot 16 instead); possessed creatures (`+0x3e4` 0x80)
-take their power from `0x48cc60`, a level-table-scaled fixed-point
-computation, not melee damage. The no-XP wall step `0x490890` charges slot
-17 directly with no scaling at all.
+diggable, pays experience (variable 179's word, shipped 8) before the mode
+split, then picks a signed power by ownership: slot 16 (`0x6dd60c`, file
+record 9, shipped -130) when the tile-owner word equals `creature+0x28`,
+slot 8 (`0x6dd5ec`, record 8, -5000) when it equals the side word
+`0x6dd5d0`, slot 17 (`0x6dd610`, record 10, -8) otherwise. (An earlier
+reading of this document tied slot 16 to the side word; the branch compares
+with `creature+0x28` first and the side word second. Both cells' gameplay
+identities stay open — the design-coherent reading is own tile / neutral
+ground / enemy tile, but the port does not assert it.) The lift is 12.12:
+the slot is shifted `<< 12`, scaled once through `0x42f650`
+(`*out = (*this * *factor) >> 12`) with a per-call factor summed by
+`0x436980` from creature state, and charged shifted back down. The `+0x36e
+== 1` arm (TypeId, see below) multiplies the other way: three times slot 16
+lifted `<< 13`, i.e. six times the normal path, with no ownership split.
+Possessed creatures (`+0x3e5` 0x80) take their power from `0x48cc60` (see
+below), not melee damage. The no-XP wall step `0x490890` charges slot 17
+directly with no scaling at all.
 
 The low setter chain is sixteen verified 13-byte dword-writers covering
 slots 4..17 in order (`0x510924` writes slot 4 `0x6dd5dc`, through
@@ -5422,11 +5431,119 @@ no-op gap (entries 1..14, variables 4..17) and keeps the file variables
 dense over the slots — but the `Level+0x1ed4` fill is unrecovered, so this
 stays inference, not fact.
 
-Open, in one place: the side-word (`0x6dd5d0`) identity, the per-call
-factor's creature fields, the action re-fire rate, the `+0x36e` mode byte,
-the action-9 identity, the file-side routing of records 23+, the slot-25
-writer, and the `Level+0x1ed4` table fill. The port's melee-damage-based
-swing matches none of the three power paths, possessed included, so
-replacing `DIG_WORK_SCALE` means routing the shipped slot powers through
-the fixed-point step once the factor and rate are recovered — not
-re-tuning the constant.
+Open, in one place: the side-word (`0x6dd5d0`) identity, `creature+0x28`
+identity, the possessed factor's runtime source (below), the action-9
+purpose, the file-side routing of records 23+ (the registrar's key list is
+recovered, the `0x510900`-family appliers behind it are not all decoded),
+and the slot-25 writer. The `Level+0x1ed4` table fill is now mechanism, not
+inference (below). The port's melee-damage-based swing matches none of the
+three power paths, possessed included, so replacing `DIG_WORK_SCALE` means
+routing the shipped slot powers through the fixed-point step with the
+factor and the animation-paced re-fire below — not re-tuning the constant.
+
+The per-call factor is `WorkModifier + WorkEnhancement`. `0x436980` adds
+`[creature+0x3ae]` (`WorkModifier`, the name the shipped thing dump prints)
+and `[creature+0x3b2]` (`WorkEnhancement`); the other writers of `+0x3ae`
+are the level-up gain (definition `+0x797`, filled from `Creatures.kwd` row
+`+0xCF2`, which is 0 in all 44 shipped rows) and the Imp-only branch of the
+dig step itself, and the constructor `0x47f730` initialises `+0x3ae = 0xCCC`
+and `+0x3b2 = 0`. The campaign factor is therefore the constant 0xCCC
+(3276, about 0.8 in 12.12), and one unpossessed swing lands
+`slot * 0xCCC >> 12` (arithmetic, floor): own-tile -104, neutral -4000,
+enemy -7, non-TypeId-1 arm -624. Against rock/gold 660, gems 100 and
+reinforced 900, neutral rock breaks in one swing and an enemy reinforced
+wall takes 129 — the original's dig pacing is animation-bound for open
+ground and damage-bound for walls, which is why the port cannot take the
+per-swing amounts without the re-fire gate below. Mine (slot 7, -300)
+lands -240 a swing, repair (record 6, +125) +99. The `+0x36e` byte is
+`TypeId` in the same dump; value 1 selects the ownership-split arm, and
+the constructor calls an extra initialiser (`0x4b7db0`) for exactly that
+value, consistent with 1 being the Imp — but the callee is unidentified, so
+the Imp reading stays inference.
+
+The re-fire rate is the dispatcher's untimed path, now read verbatim. Entry
+`+0x1b` is the duration: all nine paying actions carry 0, and a nonzero
+byte takes the timed path (`now - creature+0x3a4 <= duration`, else the
+action block clears). Duration 0 with type (`+0x15`, int) 3 runs the tile-
+work path: the handler runs until it returns 0, which sets bit 0 of
+`creature+0x3ac`; bit 1 then needs the flag byte at `+0x14` nonzero *and*
+either `creature+0xdc == 0` or the `+0x3ad` countdown (paced by `+0xf0`
+bits 1-2, reloaded to 0xff); only with both bits does the action block
+(`+0x38c..+0x3ad`) clear and the AI re-issue. One handler run is one full-
+power swing plus one XP grant; the cycle end is gated on the animation
+state (`+0xdc`) or its countdown, not on a tick count. (An earlier reading
+of this document said the path tests `+0x14 == 0` and clears the block on
+the handler's 0 return; the verbatim logic is flag-*nonzero* arms bit 1,
+and the clear needs both bits.) The dig handler itself returns 0 while
+`0x44c860` still holds and nonzero once the tile is no longer diggable,
+setting `+0xf0` bit 3 on the way out.
+
+The installer `0x48ce30` is parsed field by field from its immediates
+(entry = `0x6cf088 + id * 0x1d`; `+0x10` echoes the id, confirming the
+stride). Handlers, flag (`+0x14`), type (`+0x15`), word (`+0x19`) and
+duration (`+0x1b`):
+
+| id | handler | flag | type | word | dur |
+| --- | --- | --- | --- | --- | --- |
+| 0 | none | 0 | 3 | 0 | 1 |
+| 1 dig | `0x48eb10` | 5 | 3 | 820 | 0 |
+| 2 mine | `0x48eec0` | 5 | 3 | 265 | 0 |
+| 3 | `0x6172d0` (outside the shipped image) | 5 | 3 | 0 | 0 |
+| 4 claim | `0x48f1b0` | 13 | 3 | 0 | 0 |
+| 5 attack | `0x48f360` | 13 | 3 | 229 | 0 |
+| 6 | `0x48f4e0` | 13 | 0 | 229 | 0 |
+| 7 | `0x48f650` | 12 | 3 | 0 | 0 |
+| 8 | `0x48f7b0` | 12 | 3 | 268 | 0 |
+| 9 wall | `0x490890` | 5 | 3 | 265 | 0 |
+| 10 | `0x48f8e0` | 13 | 3 | 0 | 0 |
+| 11 | `0x48fae0` | 5 | 3 | 215 | 0 |
+| 12 | `0x48fe10` | 13 | 3 | 0 | 0 |
+| 13 | `0x48ff30` | 5 | 0 | 0 | 0 |
+| 14 | `0x48ffa0` | 6 | 0 | 216 | 0 |
+| 15 | `0x4901c0` | 6 | 0 | 216 | 0 |
+| 16 cast | `0x490550` | 6 | 3 | 216 | 0 |
+| 17 | `0x490b10` | 5 | 3 | 215 | 0 |
+| 18 | `0x4915b0` | 11 | 0 | 0 | 0 |
+| 19 | none | 4 | 3 | 197 | 0 |
+| 20 | none | 21 | 0 | 219 | 8 |
+| 21 | none | 4 | 0 | 219 | 0 |
+| 22 | none | 24 | 0 | 0 | 0 |
+| 23 | none | 24 | 0 | — | 0 |
+| 24 | none | 12 | 0 | 206 | 0 |
+| 25 | none | 9 | 0 | 222 | 4 |
+
+Ids 26+ continue past the decoded range with the same id echo; 30 holds
+`0x490980`, 31 holds `0x490550`. (The `0x48eec6`-style addresses cited
+elsewhere in this document are the XP-grant call sites six bytes inside
+these handlers, not the entries.) Id 19 has no handler but type 3, so the
+dispatcher sets bit 0 without calling anything; id 3's handler points
+outside the shipped image. The nine XP payers (1, 2, 4, 5, 7, 8, 10, 11,
+12) are exactly the type-3, duration-0 entries with nonzero flags whose
+handlers call `0x4501b0`; id 9 shares the shape but pays nothing.
+
+The `Level+0x1ed4` fill is recovered structurally. The initialiser at
+`0x50e860` writes straight-line immediates into 20-byte records
+`[d0, d1, d2, d3, key]` from `0x6974cc`, with d1 = d2 = d3 = 0 (a single
+`xor` zeroes the three registers up front) and d0 a per-record applier
+pointer; 158 records carry keys 2..0xc0 with gaps (9..0xa arrive out of
+order after 0x10; 0x2c, 0x50..0x51, 0x59..0x63 and others are absent; the
+block continues past 0xc0). The level loader `0x507640` zeroes two tables
+then copies each record's four dwords to `level + 0x1ed4 + key * 0x10` —
+the key *is* the slot index, which retires the old "record id - 4"
+inference for the level table (the -4-style permutation lives downstream in
+the `0x5109f4` jump table, not here). Early keys route: 2 → `0x510720`,
+3 → `0x5107c0`, 4 → `0x510af0`, 5..8, 9..0x10, 0x12 → `0x5108e0`, the rest
+mostly `0x510af0` with `0x511830` (key 0x17), `0x511860` (key 0x2a) and the
+`0x51194x`/`0x5119xx` family at the top. `0x510720`/`0x5107c0` decompile as
+thing-list walkers; `0x5108e0`/`0x510af0` sit inside Ghidra's listing gap
+around the dword-writer dispatcher, so their exact applier semantics stay
+open. The sibling `0x696d48` head (`0x2b` = 43 records in the file image)
+feeds the `+0x5a1` table the same way.
+
+The possessed arm multiplies the truncated first result by what `0x48cc60`
+returns. Read verbatim, that function builds a level-table-scaled melee
+factor (level `+0x351`/`+0x460` through `0x436980`/`0x43ab00` starting from
+0x1000) and ends with `*out = local * ([creature+0x5c6] << 12) >> 12`,
+returning `*out >> 12`. The shipped rows leave `+0x5c6` at 0, so a shipped-
+table possessed swing scales by zero — the runtime source of a nonzero
+possessed dig factor is unrecovered, and the port does not model the arm.

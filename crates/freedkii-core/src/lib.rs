@@ -44,8 +44,11 @@ pub const FIRST_WAVE_GRACE: u64 = 3_600;
 pub const ATTACK_COOLDOWN: u32 = 18;
 /// How much wall work one swing does, as a multiple of the creature's damage.
 ///
-/// Port policy. The executable's own per-hit wall amount is still open (see
-/// `PORTING.md`), and with nothing but the creature's combat damage a plain
+/// Port policy. The executable's own per-hit wall amount is recovered (see
+/// `PORTING.md`): one swing lands `slot * 0xCCC >> 12` (-104 own, -4000
+/// neutral, -7 enemy) and re-fires once per animation-paced action cycle.
+/// The port has no animation to hang that cycle on, so with nothing but the
+/// creature's combat damage a plain
 /// rock tile stands for about 88 seconds under one imp. A realm that starts
 /// with no gold and no rooms (level 7's authored state) then cannot open the
 /// couple of tiles it needs to raise a treasury before the first wave and is

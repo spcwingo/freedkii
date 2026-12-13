@@ -139,18 +139,28 @@ by time and by the portal, not by a running bill.
 
 ### Port policy on digging
 
-The per-swing powers are recovered, but the per-swing amount is still open.
-The dig step `0x48eb10` (action-table entry 1, the XP-paying tile-work
-action) picks a signed power by ownership: setting slot 16 for a tile whose
-owner matches the side word, slot 8 for the neutral case, slot 17 for an
-enemy tile. The file records feeding those slots ship as -130 (record 9),
+The per-swing powers are recovered, and the per-call factor with them. The
+dig step `0x48eb10` (action-table entry 1, the XP-paying tile-work
+action) picks a signed power by ownership: setting slot 16 when the
+tile-owner word equals `creature+0x28`, slot 8 when it equals the side word
+(`0x6dd5d0`), slot 17 otherwise — the old text here had slot 16 backwards,
+tied to the side word; the branch compares with `creature+0x28` first.
+The file records feeding those slots ship as -130 (record 9),
 -5000 (record 8) and -8 (record 10); the mine-gold record 7 (-300) feeds
 slot 7, which the neighbouring tile-work step reads at `0x48ef80`, and a
 separate no-XP wall step (`0x490890`, entry 9) charges slot 17 directly with
-no scaling. The dig step scales its power through the fixed-point multiply
-`0x42f650` with a per-call factor built from creature state, and how often
-the action re-fires is unrecovered, so the signed damage of one swing is
-still not reproducible. The port used the
+no scaling. The dig step lifts the power to 12.12 and scales it once
+through the fixed-point multiply `0x42f650` with a per-call factor that
+`0x436980` sums from `WorkModifier` (`creature+0x3ae`) plus
+`WorkEnhancement` (`+0x3b2`). The constructor sets 0xCCC and 0, and the
+level-up gain is 0 in every shipped row, so the campaign factor is the
+constant 0xCCC: one unpossessed swing lands `slot * 0xCCC >> 12`, i.e.
+-104 own, -4000 neutral, -7 enemy (six times slot 16 off the TypeId arm).
+How often it re-fires is recovered too: the nine paying actions all carry
+duration 0, and the dispatcher's untimed path runs one full-power swing per
+action cycle, clearing the cycle only through the animation gate
+(`creature+0xdc`, the `+0x3ad` countdown, `+0xf0` bits) before the AI
+re-issues. The port used the
 creature's own melee damage, which is the shipped `+0x69a` value, and that made
 a plain rock tile stand for about 88 seconds under one imp. Level 7's authored
 start is a heart, three portals and no gold and no rooms at all, so the player
@@ -168,7 +178,11 @@ expected turn counts from it, so a later recovery of the real per-swing amount
 moves them with the constant. The stand-in is now bounded precisely: the
 original never scales melee damage for digging — every work step scales one
 of the shipped slot powers — so replacing the multiplier means routing the
-slot powers through the fixed-point step, not re-tuning the constant.
+slot powers through the fixed-point step with the 0xCCC factor *and* the
+animation-paced re-fire, not re-tuning the constant. Taking the amounts
+without the gate would break a neutral rock tile in one port tick, so the
+transplant waits on an animation (or equivalent pacing) the port can hang a
+cycle on.
 
 A seam pays 100 gold and a gem tile 250, up from the port's first 40 and 130.
 A shipped treasury tile costs 200 (`Rooms.kwd`), so at forty a seam a Keeper
