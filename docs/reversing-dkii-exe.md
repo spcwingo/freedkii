@@ -4824,17 +4824,25 @@ Setting slot 18 is the global at `0x6dd614`: the init `0x4d2fc0` reads it at
 `0x4d2fd1`, multiplies it by the level cadence and stores the result in
 `+0x4d`, and the resize handler `0x4d33d0` reads it at `0x4d33d3` before the
 same multiply. The only writer in the executable is `0x510b1d`, the 13-byte
-stub `mov [0x6dd614], eax; mov eax, 1; ret 4`, and the slot's base *is*
-shipped after all: the per-id setter table routes `GlobalVariables.kwd`
-record 20 to that slot, the shipped record carries 25, and none of the 280
-shipped `.kld` files overrides it. The earlier reading mistook the trigger dispatcher's entry for the file
-routing: trigger-table entry 15 (variable 18) *is* the slot-18 stub
-`0x510b1d`, and only entries 1..14 (variables 4..17) are the no-op
-default. File record 18's own routing is the low table's entry 14, to the
-byte region at `0x6dd9d7` (shipped value 16, effect unrecovered). The port carries the
-arithmetic as `hatchery_generation_ticks(tiles, base)` with `HATCHERY_BASE`
-= 25 and keeps its capacity-based food model until chickens become real
-objects the timer can lay.
+stub `mov [0x6dd614], eax; mov eax, 1; ret 4`, and the slot's base may
+still be shipped: the per-id setter table would route `GlobalVariables.kwd`
+record 20 (value 25) to that slot if the loader shifts ids by two, the
+shipped record carries 25, and none of the 280 shipped `.kld` files
+overrides it. The earlier reading mistook the trigger dispatcher's entry
+for the file routing: trigger-table entry 15 (variable 18) *is* the slot-18
+stub `0x510b1d`, and only entries 1..14 (variables 4..17) are the no-op
+default. File record 18's id would reach slot 18 (`0x6dd614`) through the
+setting-block dispatcher, not the byte region: the low chain has no id 18,
+and `0x6dd9d7` belongs to id 175 (shipped 4, effect unrecovered). Whether
+the file loader passes a record's id as-is or two lower is still unproven —
+the appliers store under whatever id they receive — and the hatchery base
+and walk interval above depend on that answer. The low chain settles the
+question for ids 4..17: the dig amounts line up with the shipped -5000,
+-130 and -8 only when record N arrives as id N, so a -2 shift cannot be
+global. The port carries the arithmetic as
+`hatchery_generation_ticks(tiles, base)` with `HATCHERY_BASE` = 25 and keeps
+its capacity-based food model until chickens become real objects the timer
+can lay.
 
 ### The variable-to-setting shift in the upper setter block
 
@@ -4858,8 +4866,9 @@ slots 18, 19 and 20 — the hatchery base (25), the walk interval (4) and
 the impassable replacement (4), each pinned by its reader, the shipped
 file value and the absence of any other writer — sharing the
 slot-18/19/20 stubs the dispatcher lists under variables 18, 19 and 20.
-The exact loader table (`Level+0x1ed4`) fill is unrecovered, and so is the
-file-side routing of records 23+. The single-word slots are all zero at startup — the
+The `Level+0x1ed4` fill, its routing and its appliers are recovered (below);
+what stays open on this side is the id the file loader hands them. The
+single-word slots are all zero at startup — the
 initialiser at `0x4fe54f` zeroes the block with `rep stosd` (decoded at file
 `0xfd94f`: `mov edi,0x6dd5d8; ...; rep stosd`), and an image-wide scan finds
 no `mov [slot], imm32` for any slot 3..34 — so every nonzero slot value
@@ -5413,31 +5422,34 @@ Possessed creatures (`+0x3e5` 0x80) take their power from `0x48cc60` (see
 below), not melee damage. The no-XP wall step `0x490890` charges slot 17
 directly with no scaling at all.
 
-The low setter chain is sixteen verified 13-byte dword-writers covering
-slots 4..17 in order (`0x510924` writes slot 4 `0x6dd5dc`, through
+The low setter chain is fourteen verified 13-byte dword-writers covering
+slots 4..17 in address order (`0x510924` writes slot 4 `0x6dd5dc`, through
 `0x5109cd` writing slot 17 `0x6dd610`), plus two byte-region writers
-(`0x5109da` to `0x6dd9d7`, `0x5109e7` to `0x6dd9db`). The 16-entry pointer
-table at `0x5109f4` routes them permuted: indices 0..4 in order (records
-4..8 to slots 4..8 — claim 825, attack -140, repair 125, mine -300, dig
--5000), indices 5..6 to slots 16..17 (records 9..10: -130, -8), indices
-7..11 to slots 9..13 (records 11..15: 5, 50, 22, -4000, -1500), indices
-12..13 swapped to slots 15..14 (records 16..17: 20000, then the (3, 5,
-1000) triple), and indices 14..15 to the byte region (records 18..19:
-shipped 16 and absent). The 17th dword (`0x5109ec`) points mid-stub and is
-not an entry. The exact index base and which loader path consults this
-table are the open half: the best-supported reading is index = record id -
-4 for records 4..19, which aligns exactly with the trigger dispatcher's
-no-op gap (entries 1..14, variables 4..17) and keeps the file variables
-dense over the slots — but the `Level+0x1ed4` fill is unrecovered, so this
-stays inference, not fact.
+(`0x5109da` to `0x6dd9d7`, `0x5109e7` to `0x6dd9db`); the applier also has
+an id-`0xae` prologue that stores at `0x6dd9d3` before the switch. The
+17-dword table at `0x5109f4` holds entries 0..15 for those stubs and the
+no-op default at index 16 (`0x5109ec`), and the 0xad-byte table at
+`0x510a38` chooses among them from the incoming id: identity for 4..16,
+`0x0d` at id `0x88`, `0x0e`/`0x0f` at `0xaf`/`0xb0`, and `0x10` (the
+default) everywhere else. The id → slot map is therefore exact: 4..8 →
+slots 4..8 (claim 825, attack -140, repair 125, mine -300, dig -5000), 9 →
+slot 16 (-130), 10 → slot 17 (-8), 11..15 → slots 9..13 (5, 50, 22, -4000,
+-1500), 16 → slot 15 (20000), `0x88` → slot 14 (-20000), `0xae` → the
+`0x6dd9d3` byte, `0xaf`/`0xb0` → the two byte-writers (4 and 20), and
+every other id returns 1 without storing. That retires the `index = record
+id - 4` inference (it holds only because the index table is the identity
+over 0..12) and corrects an earlier reading: id 17 is **not** in this chain
+— its registry entry is `0x511830` and its file rows are the 44 research
+steps — so slot 14 belongs to shipped id `0x88`, not to a (3, 5, 1000)
+triple. The three dig slots are ids 8, 9 and 10, which is why the shipped
+-5000, -130 and -8 land on the branches `0x48eb10` reads.
 
 Open, in one place: the side-word (`0x6dd5d0`) identity, `creature+0x28`
 identity, the possessed factor's runtime source (below), the action-9
-purpose, the file-side routing of records 23+ (the registrar's key list is
-recovered, the `0x510900`-family appliers behind it are not all decoded),
-and the slot-25 writer. The `Level+0x1ed4` table fill is now mechanism, not
-inference (below). The port's melee-damage-based swing matches none of the
-three power paths, possessed included, so replacing `DIG_WORK_SCALE` means
+purpose, and the slot-25 writer. The `Level+0x1ed4` registry, its appliers
+and its dispatch are now mechanism and semantics, not inference (below).
+The port's melee-damage-based swing matches none of the three power paths,
+possessed included, so replacing `DIG_WORK_SCALE` means
 routing the shipped slot powers through the fixed-point step with the
 factor and the animation-paced re-fire below — not re-tuning the constant.
 
@@ -5521,24 +5533,46 @@ outside the shipped image. The nine XP payers (1, 2, 4, 5, 7, 8, 10, 11,
 12) are exactly the type-3, duration-0 entries with nonzero flags whose
 handlers call `0x4501b0`; id 9 shares the shape but pays nothing.
 
-The `Level+0x1ed4` fill is recovered structurally. The initialiser at
-`0x50e860` writes straight-line immediates into 20-byte records
-`[d0, d1, d2, d3, key]` from `0x6974cc`, with d1 = d2 = d3 = 0 (a single
-`xor` zeroes the three registers up front) and d0 a per-record applier
-pointer; 158 records carry keys 2..0xc0 with gaps (9..0xa arrive out of
-order after 0x10; 0x2c, 0x50..0x51, 0x59..0x63 and others are absent; the
-block continues past 0xc0). The level loader `0x507640` zeroes two tables
-then copies each record's four dwords to `level + 0x1ed4 + key * 0x10` —
-the key *is* the slot index, which retires the old "record id - 4"
-inference for the level table (the -4-style permutation lives downstream in
-the `0x5109f4` jump table, not here). Early keys route: 2 → `0x510720`,
-3 → `0x5107c0`, 4 → `0x510af0`, 5..8, 9..0x10, 0x12 → `0x5108e0`, the rest
-mostly `0x510af0` with `0x511830` (key 0x17), `0x511860` (key 0x2a) and the
-`0x51194x`/`0x5119xx` family at the top. `0x510720`/`0x5107c0` decompile as
-thing-list walkers; `0x5108e0`/`0x510af0` sit inside Ghidra's listing gap
-around the dword-writer dispatcher, so their exact applier semantics stay
-open. The sibling `0x696d48` head (`0x2b` = 43 records in the file image)
-feeds the `+0x5a1` table the same way.
+The `Level+0x1ed4` fill is mechanism and semantics, not inference. The
+initialiser at `0x50e860` (ending `0x510714`) writes straight-line
+immediates into 20-byte records `[key, applier, arg, pad, pad]` from
+`0x6974c8`: the key is the record's first dword, the applier the second,
+and `arg` is zero on every record (a single `xor` zeroes it up front); a
+record with all five dwords zero terminates the block. There are **206**
+records, keys 1..0xef with gaps, and the earlier count of 158 under a
+`[applier, 0, 0, 0, key]` layout came from a disassembly window that stopped
+at `0x50f000`, while starting four bytes late also shifted every
+key/pointer pairing by one record. The level loader `0x507640` zeroes two
+tables then copies each record's four payload
+dwords to `level + 0x1ed4 + key * 0x10`, so the key *is* the slot index,
+and the `0x1684` sibling is filled the same way by its own 26-record
+registrar near `0x505a40` (first key `0x2b`, stored in the image, then 1,
+`0x28`..`0x3c`, `0x7d` and above; appliers `0x5066e0`..`0x507500`).
+
+At runtime `0x515170` reads the id from the command's `+0x10`, rejects ids
+`>= 0xf1`, and calls `slot[0]` with `ecx = level + slot[1]` and the command
+on the stack; the sibling `0x503000` does the same against `+0x1684` for ids
+below `0x85`. Each applier re-reads the id at `+0x10` and the value at
+`+0x14` and routes on that id itself, ignoring the `ecx` it is handed, so
+the table is a presence filter rather than a router.
+
+Routing over all 206 keys: 1 → `0x510720` and 2 → `0x5107c0` (thing-list
+walkers); 3 → `0x510af0`; 4..0x10, `0x88` and `0xae`..`0xb0` → `0x5108e0`;
+`0x11` → `0x511830`; `0x2b` → `0x511860`; `0x3d`..`0x40` → `0x511940`;
+`0x41` → `0x511960`; `0x42` → `0x5119b0`; `0x4d` → `0x511a30`;
+`0xe0` → `0x511990`; and the remaining 177 → `0x510af0`.
+
+The two appliers that mattered are no longer open. `0x5108e0` is the low
+setter chain's front end: it returns 1 without storing unless the id is one
+of its seventeen, stores id `0xae` at `0x6dd9d3` before the switch, and
+otherwise selects a 13-byte stub from the 17-entry `0x5109f4` table using
+the 0xad-byte index table at `0x510a38`. `0x510af0` is the setting-block
+dispatcher: `id - 3` indexes the 0xed-entry `0x511478` table (ids 3..0xef)
+and the stubs write the dword slots from `0x6dd5d8` plus the `u16`/`u8`
+cells in `0x6dd92b`..`0x6dda71` — id 3 → `0x6dd5d8`, 18 → `0x6dd614`,
+19 → `0x6dd618`, and id 25 to slot 26 (`0x6dd634`), which is why slot 25
+(`0x6dd630`) has no writer. Both read the command, store, and return 1;
+neither consults the level object.
 
 The possessed arm multiplies the truncated first result by what `0x48cc60`
 returns. Read verbatim, that function builds a level-table-scaled melee

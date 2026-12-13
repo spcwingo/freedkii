@@ -3253,8 +3253,9 @@ now as a recovered radius, for Inferno.
     and calls `*(code **)(Level + 0x1ed4 + id*16)`; variable 65 has its own
     writer (`0x511960`, the percentage grid) and 18..50 share the generic
     setter `0x510af0`, which jumps on the same id through `0x511478` and stores
-    into the settings block. Shipped actions 20, 21, 30, 31, 35, 38, 42, 43
-    and 50 are therefore *not* handled there; they belong to the player
+    into the settings block (43 is the exception: it registers `0x511860`).
+    Shipped actions 20, 21, 30, 31, 35, 38, 42, 43 and 50 are therefore *not*
+    handled there; they belong to the player
     performer and the top layer, which the level/global walk never reaches for
     them. The core keeps ignoring those types and records them in
     `ScriptState::ignored`, matching the base performer's `Unhandled Trigger
