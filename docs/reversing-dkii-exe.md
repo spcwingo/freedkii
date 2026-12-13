@@ -4963,11 +4963,14 @@ The port picks uniformly over its free tiles with its own generator.
 
 ### The portal walk's two halves (`0x4d10a0`)
 
-`0x4d10a0` skips rooms whose `+0x1d` owner word equals the word at
+`0x4d10a0` is the room tick: `ecx` is the portal room thing, which the
+entry proves by passing it straight to `0x4da430`, the owner lookup that
+reads `+0x1d` into the thing table at `0x6d95c8`. It skips rooms whose
+`+0x1d` owner word equals the word at
 `0x6dd5d0` (written once at `0x5079d9` from `[session+0x84]+0x102d`, with
 `0x6dd5d4` from `[session+0x84]+0x4` beside it; which side that word
 names is unrecovered — neutral, current player and hero-owner
-are all live readings), then runs two halves. The first fires only past
+are all live readings), then runs two halves. The first fires only at
 `last + (count^2 + base) * interval` (count is room `+0x4d`, base
 is slot 3 at `0x4d10d3`, interval slot 19 at `0x4d10e3`): `0x4d10f2..0x4d10fb`
 computes `now >= deadline` into `[esp+0xc]` and `je 0x4d1114` tests that
@@ -4979,6 +4982,15 @@ every later one.
 The clock `0x50b3c0` and the stamp `+0x49` are engine turns; the port
 counts twelve ticks a second to the engine's four, so it multiplies the
 whole wait by three (`TICKS_PER_ENGINE_TURN`).
+The count is the room's own admissions, not the side's army: the same
+object is swept by `0x4d1080`, which clears `+0x4d` and restamps `+0x49`
+when the room is set up, and `0x4d1a31` increments `+0x4d` on the room
+right after `0x4d1de0` returns a built creature (`0x4d1d8f` does the same
+for a player thing). So a portal throttles itself on how many it has
+admitted, and two portals of one side keep separate schedules. The port
+squares the side's creature count against one stamp per side; that
+approximation is labelled in `PORTING.md` because the stamp is banked in
+the save file.
 The second fires only on exact equality at `0x4d1145..0x4d1147` (`sete`):
 `now == last + (count^2 + base - 3) * interval` — twelve ticks before the
 restamp at shipped values; the `3` is three engine turns at the session

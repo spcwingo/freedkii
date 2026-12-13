@@ -5358,14 +5358,23 @@ pub struct World {
     /// `+0x49` stamp. `FUN_004d10a0` restamps it whenever the walk is due;
     /// the arrival checks that follow run after the stamp, so a due walk
     /// with no portal or a closed gate still advances the schedule.
+    ///
+    /// The original keeps the stamp, and the counted admissions the wait is
+    /// squared on, on each portal room thing (`+0x49`, `+0x4d`: `0x4d1a31`
+    /// bumps the count after `0x4d1de0` builds a creature, and `0x4d1080`
+    /// clears both when the room is set up), so a second portal walks on its
+    /// own record. The port keeps one stamp per side and squares the side's
+    /// creature count instead; the banked stamp rides in the save's
+    /// `portal_walk_at` line.
     pub last_portal_walk: u64,
     /// The level's walk base (`+ setting slot 3`): `GlobalVariables.kwd`
     /// record 3, 25 shipped, overridden by five levels (level 1 uses 18,
     /// `Secret1` 10000 — its portal never walks). The loader adopts the
     /// merged value; generated levels keep [`PORTAL_WALK_BASE`].
     pub portal_walk_base: u32,
-    /// The level's walk interval (`x setting slot 19`): record 21, shipped
-    /// as 4 and overridden nowhere. Same adoption as the base.
+    /// The level's walk interval (`x setting slot 19`): the level's cadence
+    /// word every shipped level ships as 4, not a file variable. Same
+    /// adoption as the base.
     pub portal_walk_interval: u32,
     /// Chickens wandering the dungeon's hatcheries, laid by
     /// [`World::run_hatcheries`] and eaten whole by hungry creatures.

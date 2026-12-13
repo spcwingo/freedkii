@@ -3291,8 +3291,16 @@ now as a recovered radius, for Inferno.
     of its dwords are the portal values: `+0xb5d` is the attraction scale and
     `+0xb65` the pending-arrival charge, both 1/4096 fixed point (`0x1000` =
     1.0, `0xa000` = 10.0).
-    `FUN_004d1080` clears the player's creature counter `+0x4d` and stores the
-    game clock (`0x50b3c0`) at `+0x49`. The player update `FUN_004d10a0`
+    `FUN_004d1080` clears the portal room thing's admission counter `+0x4d`
+    and stores the game clock (`0x50b3c0`) at `+0x49`; the room tick
+    `FUN_004d10a0` runs on that same object, whose owner word is `+0x1d`
+    (`0x4da430` maps it to the owning player), whose tile is `+0x2d`/`+0x2e`
+    and whose `0x4d` grows by one at `0x4d1a31` each time `0x4d1de0` builds an
+    arriving creature. The walk therefore throttles each portal on its own
+    admissions, and two portals of one side run independent schedules. The
+    port keeps one stamp per side and squares the side's creature count; that
+    stays a labelled approximation because the stamp is banked in the save
+    (`portal_walk_at`) and mirrored by the GUI. The tick `FUN_004d10a0`
     runs the due path (`0x4d1400(player, 1)`, then restamps `+0x49`) from
     the tick where the clock reaches `last + (count^2 + slot 3) * slot 19`
     engine turns and on every later one, where `count` is `+0x4d` and slots
