@@ -3297,7 +3297,7 @@ now as a recovered radius, for Inferno.
     (`0x4da430` maps it to the owning player), whose tile is `+0x2d`/`+0x2e`
     and whose `0x4d` grows by one at `0x4d1a31` each time `0x4d1de0` builds an
     arriving creature. The walk therefore throttles each portal on its own
-    admissions, and two portals of one side run independent schedules. The
+    admissions, and two portals     of one side run independent schedules. The
     port keeps that state per room: `World::portal_walks` and each
     `RivalKeeper::portal_walks` hold a `PortalWalk { stamp, admitted }` per
     connected portal group, a room that disappears drops its record, and the
@@ -3306,17 +3306,26 @@ now as a recovered radius, for Inferno.
     original also skips a room whose owner word equals `0x6dd5d0` — player
     slot 1's id, since player things are `0x1029` bytes apart and the level
     load reads `[local player thing+0x102d]`, which lands on the next
-    record's `+0x4`. The dig step charges that slot's ground as rock and Make
-    Safe accepts it beside the player's own, so the port reads it as the
-    neutral word and holds no such rooms — and a room whose owner has a
+    record's `+0x4`. That slot is the level's hero side: the reset gives it
+    the `Herowall_LevelDefault` party, and the spawns at `0x514cf0` and
+    `0x4804b4` hand its id out as the owner of creatures no Keeper paid for.
+    The dig step charges that slot's ground as rock and Make Safe accepts it
+    beside the player's own, so the port reads it as the neutral word and
+    holds no such rooms — and a room whose owner has a
     nonzero `+0x132`. That word is the player's `KilledByPlayerId` (the
     player dump at `0x4b3d31` prints it under that name, format `0x6920e4`;
     trigger kind 47 at `0x4bdbdb` resolves it through the thing table),
     so the gate is "a killed player's portals stop walking". Its only writer
     is the Dungeon Heart's type-change cleanup (`0x49290b` in `0x4927b0`,
-    type `0x0d`), which stamps the heart's owner, so the word records who
-    destroyed the heart. The port's `outcome` stops the Keeper's walk and
-    each `RivalKeeper::alive()` stops its own, which is the same gate. The tick `FUN_004d10a0`
+    type `0x0d`), which stamps the heart's owner from the heart's `+0x36`.
+    That field is the side the health entrance `0x4a98b0` was last called
+    with: the callers read it off the attacking thing's `+0x28` (its owner
+    player id), and self-damage sites pass the target's own, so the word is
+    the side that damaged the thing last — for a heart, the side that felled
+    it. The port's `outcome` stops the Keeper's walk and each
+    `RivalKeeper::alive()` stops its own, which is the same gate, and each
+    rival carries that side as `RivalKeeper::killed_by`, written to the save
+    as a `rival_killed_by` line (format 58). The tick `FUN_004d10a0`
     runs the due path (`0x4d1400(player, 1)`, then restamps `+0x49`) from
     the tick where the clock reaches `last + (count^2 + slot 3) * slot 19`
     engine turns and on every later one, where `count` is `+0x4d` and slots

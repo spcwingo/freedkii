@@ -5494,6 +5494,14 @@ pub struct RivalKeeper {
     pub heart_hp: i32,
     /// Its heart's maximum hit points.
     pub heart_max: i32,
+    /// The player id that struck its heart last, which is the side that fells
+    /// it. The original keeps that word on the heart itself: the damage entry
+    /// `0x4a98b0` stores the attacker's owner id at heart`+0x36` (`0x4a98c3`),
+    /// and when a thing of type `0x0d` leaves its type (`0x49290b`, inside
+    /// `0x4927b0`) the cleanup copies it onto the owner thing's
+    /// `KilledByPlayerId` at `+0x132`. `None` while the heart stands; `Some(0)`
+    /// is the Keeper, whose own creatures own as id 0 here.
+    pub killed_by: Option<u8>,
     /// The creatures its `CREATURE_POOL` rows still hold, in table order.
     pub roster: Vec<CreatureKind>,
     /// How many of [`RivalKeeper::roster`] its portal has already drawn.
@@ -6042,6 +6050,7 @@ impl World {
                 heart_at: placed.heart_at,
                 heart_hp,
                 heart_max: heart_hp,
+                killed_by: None,
                 roster: placed.roster.clone(),
                 roster_next: 0,
                 portal_walks: BTreeMap::new(),
@@ -9348,11 +9357,15 @@ impl World {
     /// 1's id: the level load caches `[local player thing+0x102d]` beside
     /// the local player's own `+0x4` (`0x5079d9`, `0x5079ec`), and player
     /// things sit `0x1029` bytes apart, so `+0x102d` is exactly the next
-    /// record's `+0x4`. The dig step and Make Safe treat that slot as
-    /// ground no player holds, and the port has no such rooms. The other is a room whose owner thing has a
-    /// nonzero `KilledByPlayerId` at `+0x132` (`0x4d10be..0x4d10ca`; see
-    /// `0x4b3d31`/`0x6920e4`). The port's `outcome` stops the Keeper's walk
-    /// and a rival's `alive()` stops its own, which is that gate.
+    /// record's `+0x4`. That is the level's hero side: the reset gives the
+    /// slot the `Herowall_LevelDefault` party, and the spawns at `0x514cf0`
+    /// and `0x4804b4` hand its id out as the owner of creatures no Keeper
+    /// paid for. The dig step and Make Safe treat that ground as no
+    /// player's, and the port has no such rooms. The other is a room whose
+    /// owner thing has a nonzero `KilledByPlayerId` at `+0x132`
+    /// (`0x4d10be..0x4d10ca`; see `0x4b3d31`/`0x6920e4`). The port's
+    /// `outcome` stops the Keeper's walk and a rival's `alive()` stops its
+    /// own, which is that gate.
     ///
     /// Decision: model the per-player weight and the departure block, not a
     /// permanent gate and not a bank of ten arrivals. The capacity the draw
@@ -11138,6 +11151,10 @@ impl World {
                         creature.cooldown = CREATURE_ATTACK_COOLDOWN;
                         if self.rivals[index].heart_hp <= 0 {
                             self.rivals[index].heart_hp = 0;
+                            // The heart's last attacker is the side that felled
+                            // it, and the original stamps exactly that word on
+                            // the owner's `KilledByPlayerId` (`0x49290b`).
+                            self.rivals[index].killed_by = Some(creature_owner);
                             fallen_heart = Some(self.rivals[index].name.clone());
                         }
                     }
@@ -11544,8 +11561,10 @@ impl World {
             // The room tick also skips a room whose owner thing has a nonzero
             // word at `+0x132` (`0x4d10be..0x4d10ca`). The player dump at
             // `0x4b3d31` names that word `KilledByPlayerId` (format
-            // `0x6920e4`), the level reset zeroes it (`0x4af32c`) and the
-            // killed-player handler `0x4b1d90` reads it the same way, so a
+            // `0x6920e4`), the level reset zeroes it (`0x4af32c`), the
+            // killed-player handler `0x4b1d90` reads it the same way, and
+            // its only writer (`0x49290b`) copies the heart's last
+            // attacker there, so a
             // player whose heart has fallen stops walking its portals. A
             // rival's fallen heart is that killed state here.
             if !self.rivals[index].alive() {
@@ -13543,7 +13562,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 57\n");
+        out.push_str("freedkii-save 58\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -13874,6 +13893,13 @@ impl World {
                 rival.name
             ));
         }
+        // Format 58 keeps the word a fallen rival's heart was struck with, so
+        // a reloaded game still knows who killed that Keeper.
+        for rival in &self.rivals {
+            if let Some(killer) = rival.killed_by {
+                out.push_str(&format!("rival_killed_by {} {}\n", rival.id, killer));
+            }
+        }
         for rival in &self.rivals {
             out.push_str(&format!("rival_roster {} {}", rival.id, rival.roster_next));
             for kind in &rival.roster {
@@ -14102,6 +14128,7 @@ impl World {
                 | "freedkii-save 55"
                 | "freedkii-save 56"
                 | "freedkii-save 57"
+                | "freedkii-save 58"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -14201,6 +14228,9 @@ impl World {
             u8,
             std::collections::BTreeMap<(i32, i32), PortalWalk>,
         > = Default::default();
+        // Format 58; an older save leaves every heart standing with no killer
+        // recorded, which is what those versions kept.
+        let mut rival_killed_by: std::collections::BTreeMap<u8, u8> = Default::default();
         let mut portal_block = 0u32;
         let mut next_id = 1u32;
         let mut rng_state = 1u64;
@@ -14561,6 +14591,11 @@ impl World {
                         portal_walks.insert(at, walk);
                     }
                 }
+                "rival_killed_by" => {
+                    let id = take_num(&mut parts, key)? as u8;
+                    let killer = take_num(&mut parts, key)? as u8;
+                    rival_killed_by.insert(id, killer);
+                }
                 "rival_portal_walks" => {
                     let id = take_num(&mut parts, key)? as u8;
                     let mut walks = std::collections::BTreeMap::new();
@@ -14892,6 +14927,7 @@ impl World {
                         heart_at,
                         heart_hp,
                         heart_max,
+                        killed_by: None,
                         roster: Vec::new(),
                         roster_next: 0,
                         portal_walks: BTreeMap::new(),
@@ -15438,6 +15474,7 @@ impl World {
             if let Some(walks) = rival_portal_walks.remove(&rival.id) {
                 rival.portal_walks.extend(walks);
             }
+            rival.killed_by = rival_killed_by.remove(&rival.id);
         }
         // Rival availability arrived in format 49. Older saves had one shared
         // list per realm, so their rivals take the Keeper's lists back.
@@ -18556,7 +18593,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 57", "freedkii-save 17", 1);
+            .replacen("freedkii-save 58", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -19416,7 +19453,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 57\n"));
+        assert!(saved.starts_with("freedkii-save 58\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -21050,10 +21087,15 @@ mod tests {
             .expect("the imp")
             .hp;
         let before = world.rivals[0].heart_hp;
+        assert_eq!(world.rivals[0].killed_by, None, "no word while it stands");
         world.step();
         assert!(
             world.rivals[0].heart_hp < before,
             "the heart takes the blow"
+        );
+        assert_eq!(
+            world.rivals[0].killed_by, None,
+            "a hurt heart is not a felled one"
         );
         let after = world
             .creatures
@@ -21225,9 +21267,21 @@ mod tests {
         world.step();
         assert!(!world.rivals[0].alive(), "the heart is rubble");
         assert_eq!(world.outcome, Some(Outcome::Victory));
+        assert_eq!(
+            world.rivals[0].killed_by,
+            Some(3),
+            "the Keeper's imp struck the last blow, so the felled Keeper records \
+             the Keeper (player 3 here) as its killer"
+        );
         assert!(
             world.creatures.iter().all(|creature| creature.owner != 4),
             "a fallen Keeper's army dies with its heart"
+        );
+        let reloaded = World::load_text(&world.save_text()).expect("a readable save");
+        assert_eq!(
+            reloaded.rivals[0].killed_by,
+            Some(3),
+            "the killer word survives a save"
         );
     }
 
@@ -21263,6 +21317,7 @@ mod tests {
             heart_at: (20, 12),
             heart_hp: 400,
             heart_max: 900,
+            killed_by: None,
             roster: Vec::new(),
             roster_next: 0,
             portal_walks: BTreeMap::new(),
@@ -21320,6 +21375,7 @@ mod tests {
             heart_at: (20, 12),
             heart_hp: 400,
             heart_max: 900,
+            killed_by: None,
             roster: Vec::new(),
             roster_next: 0,
             portal_walks: BTreeMap::new(),
@@ -21369,6 +21425,7 @@ mod tests {
             heart_at: (20, 12),
             heart_hp: 400,
             heart_max: 900,
+            killed_by: None,
             roster: Vec::new(),
             roster_next: 0,
             portal_walks: BTreeMap::new(),
@@ -21424,6 +21481,7 @@ mod tests {
             heart_at: (20, 12),
             heart_hp: 400,
             heart_max: 900,
+            killed_by: None,
             roster: Vec::new(),
             roster_next: 0,
             portal_walks: BTreeMap::new(),
@@ -21464,6 +21522,7 @@ mod tests {
             heart_at: (20, 12),
             heart_hp: 400,
             heart_max: 900,
+            killed_by: None,
             roster: Vec::new(),
             roster_next: 0,
             portal_walks: BTreeMap::new(),
@@ -21512,6 +21571,7 @@ mod tests {
             heart_at: (20, 12),
             heart_hp: 400,
             heart_max: 900,
+            killed_by: None,
             roster: Vec::new(),
             roster_next: 0,
             portal_walks: BTreeMap::new(),
@@ -21557,6 +21617,7 @@ mod tests {
             heart_at: (20, 12),
             heart_hp: 400,
             heart_max: 900,
+            killed_by: None,
             roster: Vec::new(),
             roster_next: 0,
             portal_walks: BTreeMap::new(),
@@ -21599,6 +21660,7 @@ mod tests {
             heart_at: (20, 12),
             heart_hp: 400,
             heart_max: 900,
+            killed_by: None,
             roster: Vec::new(),
             roster_next: 0,
             portal_walks: BTreeMap::new(),
@@ -23458,6 +23520,7 @@ mod tests {
             heart_at: (20, 12),
             heart_hp: 400,
             heart_max: 900,
+            killed_by: None,
             roster: vec![CreatureKind::Troll, CreatureKind::Skeleton],
             roster_next: 1,
             portal_walks: BTreeMap::new(),
@@ -24599,7 +24662,7 @@ mod tests {
             sleep: 0,
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 57\n"));
+        assert!(text.starts_with("freedkii-save 58\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);

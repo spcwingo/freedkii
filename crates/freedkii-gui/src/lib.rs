@@ -9162,6 +9162,7 @@ mod tests {
             heart_at: (10, 10),
             heart_hp: 400,
             heart_max: 900,
+            killed_by: None,
             roster: Vec::new(),
             roster_next: 0,
             portal_walks: Default::default(),

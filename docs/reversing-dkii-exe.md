@@ -4987,8 +4987,18 @@ controls: the dig step `0x48eb10` charges its rock amount (-5000) when a
 tile's owner equals this word, Make Safe `0x49b270` accepts a neighbour
 owned by the user *or* by it, and `0x4d0129` substitutes it for every
 nonzero room owner. So the word is a player slot that the game treats as
-not-yours, plausibly the Hero side; the port calls it the neutral word
-and does not rely on more. `0x43908e` masks an owner field to twelve bits
+not-a-Keeper's. It is the side the level's hero party belongs to: the
+reset writes `Herowall_LevelDefault` into that slot's party name, and
+`0x4b88f0` walks nine party slots looking up `Part%s%d` in the level
+data, so the party is a real per-player party. The spawns that hand the
+word out are the ones that make creatures no Keeper paid for: the level
+object at `0x514cf0` (tile `+0x10`/`+0x14`, a creature type byte at
+`+0x1e`, a second byte at `+0x1f` and a random 0..0x7ff jitter) passes
+it as the new creature's owner, and so does the creature branch at
+`0x4804b4..0x4804e5`, gated on the definition's `+0x686` bit `0x8000`.
+Its tiles take the non-Keeper branch at `0x43908e` and `0x448f6d`. The
+port keeps heroes as its own side and calls the word the neutral word.
+`0x43908e` masks an owner field to twelve bits
 (`and $0xfff`) before comparing it with `0x6dd5d0`, so the word is an
 owner id. The second gate skips any room whose owner thing (`0x4da430`'s
 result) has a nonzero word at `+0x132` (`0x4d10be..0x4d10ca`). That word
@@ -5015,11 +5025,16 @@ u16 `+0x36` on its owner thing `[thing+0x2a]` and then hands the id at
 Type `0x0d` is `Objects.kwd` record 13, `Dungeon Heart` (records are
 1-based: that offset is what makes the documented `0x23` `Chicken Coop`,
 `0x2f` `Egg` and `0x4e` `Hatchery Pillar` line up). `+0x36` itself is
-written by `0x4a98b0`, a damage entry point, from its third u16 argument,
-which its combat callers take from a thing's `+0x28`; which of the two
-things in a hit that argument belongs to is not settled. So a heart that
-leaves its type stamps its owner's killer and then runs the room at
-`+0x137`. The first fires only at
+written by `0x4a98b0`, the health entrance — the damaged thing in `ecx`,
+the amount, a culprit u16 and a fourth word, returning the current health
+when the amount is zero — which stores the culprit at `0x4a98c3` before
+it applies the amount. Its callers read the culprit off the *other*
+thing's `+0x28`, the owner player id that `0x414b8d` and `0x424b46`
+compare owners against, so a hit records the attacker's side; the sites
+that damage a thing on its own behalf (starvation and upkeep) read the
+target's own `+0x28`. So `+0x36` is the last side to damage the thing,
+and a heart that leaves its type stamps that side on its owner as the
+killer and then runs the room at `+0x137`. The first fires only at
 `last + (count^2 + base) * interval` (count is room `+0x4d`, base
 is slot 3 at `0x4d10d3`, interval slot 19 at `0x4d10e3`): `0x4d10f2..0x4d10fb`
 computes `now >= deadline` into `[esp+0xc]` and `je 0x4d1114` tests that
