@@ -4970,9 +4970,12 @@ names is unrecovered — neutral, current player and hero-owner
 are all live readings), then runs two halves. The first fires only past
 `last + (count^2 + base) * interval` (count is room `+0x4d`, base
 is slot 3 at `0x4d10d3`, interval slot 19 at `0x4d10e3`): `0x4d10f2..0x4d10fb`
-computes `now >= deadline` into `[esp+0xc]` and `je 0x4d1114` skips exact
-equality, so the `0x4d1400(1)` call and the `+0x49 = now` restamp at
-`0x4d1101..0x4d1111` run only when `now` is strictly past the deadline.
+computes `now >= deadline` into `[esp+0xc]` and `je 0x4d1114` tests that
+flag — the `mov %ecx,0xc(%esp)` between them does not touch the flags, so
+the `je` reads the `inc`'s zero result — and so skips only while the clock
+is early. The `0x4d1400(1)` call and the `+0x49 = now` restamp at
+`0x4d1101..0x4d1111` therefore run on the deadline tick itself and on
+every later one.
 The clock `0x50b3c0` and the stamp `+0x49` are engine turns; the port
 counts twelve ticks a second to the engine's four, so it multiplies the
 whole wait by three (`TICKS_PER_ENGINE_TURN`).
@@ -4993,16 +4996,17 @@ unrecovered, but the branch cannot run anyway: before any of that it tests
 `cmp dword [0x749814], 3` / `jb` at `0x4d11d5`, and an image-wide scan finds
 nine reads of `0x749814` and no write at all. The global is BSS, so it is
 zero in the shipped executable and the twelve-tick-early block is dead there
-(only an external multiplayer module could set it). The port therefore keeps
-its single past-deadline (`<=` guard) walk with the restamp-first ordering; the
-split is not a missing single-player behaviour.
+(only an external multiplayer module could set it). The port therefore walks once the clock
+reaches the deadline (`<` guard) with the restamp-first ordering; the split is
+not a missing single-player behaviour, since the second block's only draw is
+the dead early spawn.
 Below-deadline entry to `0x4d10a0` is unrecovered (an image-wide scan
 finds no direct `E8` caller; the only pointer is at file `0x2917c7`): room
 ticks dispatch through the room-kind table's code pointers, so the caller
-is a virtual tick with no static edge. Taken literally the
-fall-through would draw on every early tick, so the port treats the
-caller's `>=` guard as the entry condition and the internal `je` as the
-past-vs-equal split.
+is a virtual tick with no static edge. Every early tick runs the
+fall-through, but its only draw is that `0x749814`-gated spawn, so with the
+cell at zero the early path is inert and the first block's reached-deadline
+charge plus restamp is the whole single-player behaviour.
 
 ## Recovered: the room descriptor table, and how a casino pays
 

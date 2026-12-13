@@ -213,9 +213,9 @@ pub const PORTAL_WALK_BASE: u32 = 25;
 /// 4 in every shipped level) — see [`ROOM_CADENCE_TICKS`]. Variable 21 also
 /// ships 4 but feeds slot 21 (`0x6dd620`), a per-creature cooldown.
 /// Two starting Imps make the first deadline `(4 + 25) * 4 = 116` engine turns
-/// past the stamp: 348 port ticks at [`TICKS_PER_ENGINE_TURN`]. The due path
-/// skips exact equality (`je 0x4d1114`), so the first walk fires on the tick
-/// after it.
+/// past the stamp: 348 port ticks at [`TICKS_PER_ENGINE_TURN`]. The deadline
+/// tick itself fires: `cmp`/`sbb ecx,ecx`/`inc ecx` at `0x4d10f2` makes the
+/// `je 0x4d1114` mean "still early", so equality charges and restamps.
 pub const PORTAL_WALK_INTERVAL: u32 = 4;
 
 pub fn hatchery_generation_ticks(tiles: u32, base: u32) -> u64 {
@@ -9297,10 +9297,11 @@ impl World {
     /// and creatures, scales it by the attraction word, and divides by
     /// `max(1, +0xb65)`, zeroing the record outright when `+0xb65` is exactly
     /// ten; the draw's tail spends one unit from both words per pass. The
-    /// The update `FUN_004d10a0` fires each player's walk past `last (+0x49)
-    /// + (count (+0x4d)^2 + slot 3) * slot 19`: the due path at `0x4d10fd`
-    /// runs `0x4d1400(1)` and restamps `+0x49` only when the clock is past
-    /// the deadline, skipping exact equality (`je 0x4d1114`). A second
+    /// The update `FUN_004d10a0` fires each player's walk at `last (+0x49)
+    /// + (count (+0x4d)^2 + slot 3) * slot 19` and on every later tick: the
+    /// due path at `0x4d10fd` runs `0x4d1400(1)` and restamps `+0x49` once
+    /// the clock reaches the deadline, because `je 0x4d1114` tests the
+    /// `sbb`/`inc` flag and skips only while the clock is early. A second
     /// block then fires only on exact equality to twelve ticks before the
     /// deadline (`now == last + (count^2 + base - 3) * interval`), calls
     /// `0x4d1400(0)` without the `0x4d1220` attraction refresh, and gates
@@ -9308,11 +9309,11 @@ impl World {
     /// vtable `+0x1d8`/`+0x388` that stay unrecovered. The flag in
     /// `0x4d1400` is that refresh gate: nonzero runs `0x4d1220` (each of
     /// the 44 slots' `+0xb5d` back to `0xa000`), zero skips it. Slots 3
-    /// and 19 ship as 25 and 4 (variables 3 and 21; file record 19 has no
-    /// setter and ships nowhere). The port runs the past-deadline schedule
-    /// per player and lets the draw that follows decide, as the original
-    /// does after the stamp, leaving the twelve-tick-early exact-equality
-    /// spawn unmodelled. A player
+    /// and 19 ship as 25 and 4 (variable 3, and the level cadence the loader
+    /// copies into slot 19; file record 19 has no setter and ships nowhere). The port runs the reached-deadline
+    /// schedule per player and lets the draw that follows decide, as the
+    /// original does after the stamp, leaving the twelve-tick-early
+    /// exact-equality spawn unmodelled. A player
     /// is capped before the wheel: once its flagged creature count reaches
     /// `15 + 5 * (portals - 1)` (variables 73 and 177 at `0x6dd93c`) it gets
     /// no record and cannot be picked, while every extra portal raises the
@@ -9343,16 +9344,18 @@ impl World {
     /// pooled. No draw or portal instruction chooses a creature type.
     fn run_portal(&mut self) {
         // A departure holds the draw for ten passes. `FUN_004d10a0` fires a
-        // player's walk only past `last + (count^2 + PORTAL_WALK_BASE) *
-        // PORTAL_WALK_INTERVAL`: exact equality jumps to the second half
-        // (`je 0x4d1114`) instead of running `0x4d1400(1)`, so the port
-        // waits with `<=` and restamps `+0x49` only on the past-deadline
-        // path. A due walk with no portal or a closed gate still advances
-        // the schedule. The twelve-tick-early exact-equality branch needs
-        // `[0x749814] >= 3` (`0x4d11d5`) and nothing in the executable writes
-        // that global, so it is dead in single player and stays unmodelled;
-        // its `0x4d1400(0)` call and `[room+0x19]+0x425` gate are recorded in
-        // the docs. A blocked draw holds everything, departure included.
+        // player's walk at `last + (count^2 + PORTAL_WALK_BASE) *
+        // PORTAL_WALK_INTERVAL` and on every later tick: `cmp`/`sbb ecx,ecx`/
+        // `inc ecx` (`0x4d10f2`) turns the compare into "now >= deadline",
+        // and `je 0x4d1114` skips the charge only while that flag is clear,
+        // i.e. while the tick is early. The deadline tick itself charges and
+        // restamps `+0x49` (`0x4d1106`, `0x4d1111`). A due walk with no portal
+        // or a closed gate still advances the schedule. The second half's
+        // twelve-tick-early spawn needs `[0x749814] >= 3` (`0x4d11d5`); that
+        // cell sits in zero-filled .data and nothing in the image writes it,
+        // so the branch is dead and stays unmodelled; its `0x4d1400(0)` call
+        // and `[room+0x19]+0x425` gate are recorded in the docs. A blocked
+        // draw holds everything, departure included.
         if self.portal_block > 0 {
             self.portal_block -= 1;
             return;
@@ -9366,7 +9369,7 @@ impl World {
         let wait = (army * army + self.portal_walk_base as u64)
             * self.portal_walk_interval as u64
             * TICKS_PER_ENGINE_TURN as u64;
-        if self.tick <= self.last_portal_walk + wait {
+        if self.tick < self.last_portal_walk + wait {
             return;
         }
         self.last_portal_walk = self.tick;
@@ -11493,7 +11496,7 @@ impl World {
                 (living as u64 * living as u64 + self.portal_walk_base as u64)
                     * self.portal_walk_interval as u64
                     * TICKS_PER_ENGINE_TURN as u64;
-            if self.tick <= self.rivals[index].last_portal_walk + wait {
+            if self.tick < self.rivals[index].last_portal_walk + wait {
                 continue;
             }
             self.rivals[index].last_portal_walk = self.tick;
@@ -19797,29 +19800,29 @@ mod tests {
         let portal = (world.heart_at.0 + 3, world.heart_at.1);
         world.grid.set(portal.0, portal.1, Tile::Portal);
         // A bare walk's deadline is `(0 + 25) * 4 = 100` engine turns, or 300
-        // port ticks; the due path skips exact equality (`je 0x4d1114`), so
-        // tick 300 does nothing and tick 301 restamps `+0x49`. The unclaimed
-        // portal stays silent, but the past-deadline walk still restamps, so
-        // the next deadline is 601.
+        // port ticks, and the deadline tick itself fires: `cmp`/`sbb ecx,ecx`/
+        // `inc ecx` at `0x4d10f2` makes the `je 0x4d1114` mean "still early".
+        // Tick 300 restamps `+0x49`; the unclaimed portal stays silent, so the
+        // next deadline is 600.
+        world.tick = 298;
+        world.step();
+        assert_eq!(world.portal_arrivals, 0, "unclaimed portals stay silent");
+        assert_eq!(world.last_portal_walk, 0, "tick 299 is short of the deadline");
         world.tick = 299;
         world.step();
         assert_eq!(world.portal_arrivals, 0, "unclaimed portals stay silent");
-        assert_eq!(world.last_portal_walk, 0, "exact equality skips the walk");
-        world.tick = 300;
-        world.step();
-        assert_eq!(world.portal_arrivals, 0, "unclaimed portals stay silent");
-        assert_eq!(world.last_portal_walk, 301);
+        assert_eq!(world.last_portal_walk, 300);
 
         world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
-        // Deadline 601 is skipped, 602 draws past it.
-        world.tick = 600;
+        // Deadline 600 draws on its own tick.
+        world.tick = 598;
         world.step();
-        assert_eq!(world.portal_arrivals, 0, "exact equality draws nothing");
-        assert_eq!(world.last_portal_walk, 301);
-        world.tick = 601;
+        assert_eq!(world.portal_arrivals, 0, "tick 599 is short of 600");
+        assert_eq!(world.last_portal_walk, 300);
+        world.tick = 599;
         world.step();
         assert_eq!(world.portal_arrivals, 1);
-        assert_eq!(world.last_portal_walk, 602);
+        assert_eq!(world.last_portal_walk, 600);
         assert!(world
             .creatures
             .iter()
@@ -19828,32 +19831,27 @@ mod tests {
         // `FUN_004d1de0` bails out while the player's portal flag is clear, so
         // action 37's close silences the portal; reopening it resumes the
         // attraction. One arrival stretches the wait to `(1 + 25) * 4 =
-        // 104` engine turns, 312 port ticks, so past the 602 stamp the
-        // deadline is 914: exact equality holds the count, the next tick
-        // restamps through the closed gate.
+        // 104` engine turns, 312 port ticks, so past the 600 stamp the
+        // deadline is 912: the closed gate restamps on its own tick and the
+        // count holds.
         world.script_state.portal_status = false;
-        world.tick = 913;
-        world.step();
-        assert_eq!(world.portal_arrivals, 1, "exact equality draws nothing");
-        assert_eq!(world.last_portal_walk, 602);
-        world.tick = 914;
+        world.tick = 911;
         world.step();
         assert_eq!(world.portal_arrivals, 1, "a closed portal draws nothing");
-        assert_eq!(world.last_portal_walk, 915);
+        assert_eq!(world.last_portal_walk, 912);
 
         world.script_state.portal_status = true;
-        world.tick = 1226;
+        world.tick = 1222;
         world.step();
-        assert_eq!(world.portal_arrivals, 1, "deadline 1227 is skipped");
-        world.tick = 1227;
+        assert_eq!(world.portal_arrivals, 1, "tick 1223 is short of 1224");
+        world.tick = 1223;
         world.step();
         assert_eq!(world.portal_arrivals, 2, "the reopened portal draws again");
     }
 
-    /// The walk scheduler fires past `last + (count^2 + 25) * 4` engine turns,
-    /// three port ticks each: bare past 300 (301), then `(1 + 25) * 4 = 104`
-    /// turns, 312 ticks, past the new stamp once the first arrival counts.
-    /// Exact equality never fires.
+    /// The walk scheduler fires at `last + (count^2 + 25) * 4` engine turns,
+    /// three port ticks each: bare at 300, then `(1 + 25) * 4 = 104` turns,
+    /// 312 ticks, once the first arrival counts. The deadline tick fires.
     #[test]
     fn portal_walks_follow_the_shipped_schedule() {
         let mut world = World::start(5, 0);
@@ -19861,25 +19859,22 @@ mod tests {
         world.configure_imps(0, 100_000);
         let portal = (world.heart_at.0 + 3, world.heart_at.1);
         world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
+        world.tick = 298;
+        world.step();
+        assert_eq!(world.portal_arrivals, 0, "tick 299 is short of the deadline");
+        assert_eq!(world.last_portal_walk, 0);
         world.tick = 299;
         world.step();
-        assert_eq!(world.portal_arrivals, 0, "exact equality draws nothing");
-        assert_eq!(world.last_portal_walk, 0);
-        world.tick = 300;
-        world.step();
-        assert_eq!(world.portal_arrivals, 1, "the bare walk fires past 300");
-        assert_eq!(world.last_portal_walk, 301);
+        assert_eq!(world.portal_arrivals, 1, "the bare walk fires at 300");
+        assert_eq!(world.last_portal_walk, 300);
 
-        world.tick = 612;
+        world.tick = 610;
         world.step();
-        assert_eq!(
-            world.portal_arrivals, 1,
-            "deadline 613 (301 + (1 + 25) * 4 * 3) is skipped"
-        );
-        assert_eq!(world.last_portal_walk, 301);
-        world.tick = 613;
+        assert_eq!(world.portal_arrivals, 1, "tick 611 is short of 612");
+        assert_eq!(world.last_portal_walk, 300);
+        world.tick = 611;
         world.step();
-        assert_eq!(world.portal_arrivals, 2, "the stretched walk lands past 613");
+        assert_eq!(world.portal_arrivals, 2, "the stretched walk lands at 612");
     }
 
     /// Each rival keeps its own `+0x49` stamp, so two rivals with different

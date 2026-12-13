@@ -3293,17 +3293,20 @@ now as a recovered radius, for Inferno.
     1.0, `0xa000` = 10.0).
     `FUN_004d1080` clears the player's creature counter `+0x4d` and stores the
     game clock (`0x50b3c0`) at `+0x49`. The player update `FUN_004d10a0`
-    runs the due path (`0x4d1400(player, 1)`, then restamps `+0x49`) only
-    past `last + (count^2 + slot 3) * slot 19` engine turns, where `count`
-    is `+0x4d` and slots 3/19 are game settings (variables 3 and 21, shipped
-    25 and 4; file record 19 has no setter and ships nowhere). The port
-    counts twelve ticks a second to the engine's four, so it multiplies
-    that wait by three (`TICKS_PER_ENGINE_TURN`); exact equality jumps
-    past it (`je 0x4d1114`) to a second block that fires only on exact
-    equality twelve ticks earlier (`now == last + (count^2 + base - 3) *
-    interval`), calls `0x4d1400(player, 0)` without the `0x4d1220`
-    attraction refresh, and gates the spawn on `[room+0x19]+0x425 != 0`
-    with virtual calls at `+0x1d8`/`+0x388` that stay unrecovered. The
+    runs the due path (`0x4d1400(player, 1)`, then restamps `+0x49`) from
+    the tick where the clock reaches `last + (count^2 + slot 3) * slot 19`
+    engine turns and on every later one, where `count` is `+0x4d` and slots
+    3/19 are game settings (variable 3, shipped 25, and the level cadence in
+    slot 19, 4; file record 19 has no setter and ships nowhere). The `je
+    0x4d1114` after `cmp`/`sbb ecx,ecx`/`inc ecx` reads "still early", so the
+    deadline tick itself charges. The port counts twelve ticks a second to
+    the engine's four, so it multiplies that wait by three
+    (`TICKS_PER_ENGINE_TURN`). The fall-through also reaches a second block
+    that fires only on exact equality twelve ticks earlier (`now == last +
+    (count^2 + base - 3) * interval`), calls `0x4d1400(player, 0)` without
+    the `0x4d1220` attraction refresh, and gates the spawn on
+    `[room+0x19]+0x425 != 0` with virtual calls at `+0x1d8`/`+0x388` that
+    stay unrecovered. The
     refresh flag is the difference between the two `0x4d1400` calls:
     nonzero runs `0x4d1220` (each qualifying slot's `+0xb5d` back to
     `0xa000`), zero skips it. The early branch itself tests
