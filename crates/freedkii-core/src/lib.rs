@@ -9344,11 +9344,12 @@ impl World {
     /// runs `0x4d1c20` and puts `+0xb65` back to ten.
     ///
     /// The original skips two kinds of room before the schedule. One is a
-    /// room whose `+0x1d` owner word equals `0x6dd5d0`, the id the level
-    /// load caches at `[player+0x102d]` beside the local player's own id
-    /// (`0x5079d9`, `0x5079ec`); the dig step and Make Safe use that same
-    /// id as the no-player owner, so it is the neutral side, and the port
-    /// holds no neutral rooms. The other is a room whose owner thing has a
+    /// room whose `+0x1d` owner word equals `0x6dd5d0`. That is player slot
+    /// 1's id: the level load caches `[local player thing+0x102d]` beside
+    /// the local player's own `+0x4` (`0x5079d9`, `0x5079ec`), and player
+    /// things sit `0x1029` bytes apart, so `+0x102d` is exactly the next
+    /// record's `+0x4`. The dig step and Make Safe treat that slot as
+    /// ground no player holds, and the port has no such rooms. The other is a room whose owner thing has a
     /// nonzero `KilledByPlayerId` at `+0x132` (`0x4d10be..0x4d10ca`; see
     /// `0x4b3d31`/`0x6920e4`). The port's `outcome` stops the Keeper's walk
     /// and a rival's `alive()` stops its own, which is that gate.

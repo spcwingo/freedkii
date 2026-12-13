@@ -599,8 +599,9 @@ Three of the base cases settle shipped behaviour:
   the walk runs only while the room's owner word at `+0x1d` differs from
   slot 1 (`0x6dd5d0`, cached once at `0x5079d9` from `[game+0x84]+0x102d`,
   beside `0x6dd5d4` from `[game+0x84]+0x4`; `game+0x84` is the local
-  player thing, so the second word is that player's own owner id and the
-  first is another owner id it holds), and bails unless
+  player thing and player things sit 0x1029 bytes apart, so the second
+  word is that player's own id and the first reads the next record's
+  `+0x4` — player slot 1's id), and bails unless
   `0x4da430()`'s `+0x132` is zero; then `esi = count^2`, `esi += slot3`,
   `esi *= slot19`, `eax` is the clock accessor
   `*(*(DAT_006d850c + 4) + 4)`, and `ecx = (eax >= esi)` is saved while
@@ -4970,17 +4971,24 @@ entry proves by passing it straight to `0x4da430`, the owner lookup that
 reads `+0x1d` into the thing table at `0x6d95c8`. It skips rooms whose
 `+0x1d` owner word equals the word at
 `0x6dd5d0` (cached once at `0x5079d9` from `[game+0x84]+0x102d`, with
-`0x6dd5d4` from `[game+0x84]+0x4` beside it; `game+0x84` is the local
-player thing, so `0x6dd5d4` is that player's own owner id). What the
-`+0x102d` id names is read from its uses rather than from a writer — no
-instruction in the image stores that displacement, so it arrives with a
-bulk copy: the dig step `0x48eb10` charges its rock amount (-5000) when a
+`0x6dd5d4` from `[game+0x84]+0x4` beside it). The displacement has no
+writer because it is not a field of the local player at all: the player
+manager `0x4b80f0` allocates seven player things of `0x1029` bytes each
+(`0x4b810a..0x4b8199`) and writes each element's slot number 1..7 at
+`+0x1000`, so `+0x102d` is exactly the next element's `+0x4`. Reading
+`[local+0x102d]` therefore returns **player slot 1's thing id** — the
+next record's own id — while `+0x4` returns the local player's. Slot 1 is
+also the slot the player reset gives the special setup
+`Herowall_LevelDefault` (`0x4af690` compares `+0x1000` with 1 and loads it
+through `0x4b88f0`), and the level spawner `0x514d35` hands this same
+word out as an owner while `0x4fa960` walks that slot's chains through
+`+0x102f` (its `+0x6` link). The uses line up with a side no Keeper
+controls: the dig step `0x48eb10` charges its rock amount (-5000) when a
 tile's owner equals this word, Make Safe `0x49b270` accepts a neighbour
 owned by the user *or* by it, and `0x4d0129` substitutes it for every
-nonzero room owner. That is the design-coherent reading of a side no
-player controls, but the player record it is copied from is not
-recovered, so the port calls it the neutral word and does not rely on
-more. `0x43908e` masks an owner field to twelve bits
+nonzero room owner. So the word is a player slot that the game treats as
+not-yours, plausibly the Hero side; the port calls it the neutral word
+and does not rely on more. `0x43908e` masks an owner field to twelve bits
 (`and $0xfff`) before comparing it with `0x6dd5d0`, so the word is an
 owner id. The second gate skips any room whose owner thing (`0x4da430`'s
 result) has a nonzero word at `+0x132` (`0x4d10be..0x4d10ca`). That word
@@ -4994,7 +5002,9 @@ clock. So the gate is "a killed player's portal rooms stop walking". The
 value is a player thing id, not a counter: trigger kind 47 (`0x4bdbdb`)
 reads it, refuses when it is zero, resolves it through `0x6d95c8` to the
 killer's player thing and compares that player's byte at `+0x1000` with
-the trigger parameter (the flag the player clear reads at `0x4af690`).
+the trigger parameter. That byte is the player's slot number 1..7, which
+the player manager writes at `0x4b8192` and the reset tests at `0x4af690`,
+so the parameter selects a player slot.
 Then the function runs two halves. The first fires only at
 `last + (count^2 + base) * interval` (count is room `+0x4d`, base
 is slot 3 at `0x4d10d3`, interval slot 19 at `0x4d10e3`): `0x4d10f2..0x4d10fb`
@@ -5487,10 +5497,10 @@ steps — so slot 14 belongs to shipped id `0x88`, not to a (3, 5, 1000)
 triple. The three dig slots are ids 8, 9 and 10, which is why the shipped
 -5000, -130 and -8 land on the branches `0x48eb10` reads.
 
-Open, in one place: which player record `[player+0x102d]` (the side word
-`0x6dd5d0`) is copied from, `creature+0x28` identity, the possessed
-factor's runtime source (below), the action-9 purpose, and the slot-25
-writer. The `Level+0x1ed4` registry, its appliers
+Open, in one place: what player slot 1 is (the Hero side or a neutral
+owner — the slot word `0x6dd5d0` names it), `creature+0x28` identity, the
+possessed factor's runtime source (below), the action-9 purpose, and the
+slot-25 writer. The `Level+0x1ed4` registry, its appliers
 and its dispatch are now mechanism and semantics, not inference (below).
 The port's melee-damage-based swing matches none of the three power paths,
 possessed included, so replacing `DIG_WORK_SCALE` means

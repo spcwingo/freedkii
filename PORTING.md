@@ -3303,10 +3303,12 @@ now as a recovered radius, for Inferno.
     connected portal group, a room that disappears drops its record, and the
     save writes the records as `portal_walks` / `rival_portal_walks` lines
     (`portal_walk_at` from older saves seeds every room of its side). The
-    original also skips a room whose owner word equals `0x6dd5d0` — the id
-    cached at `[player thing+0x102d]`, which the dig step charges as rock and
-    Make Safe accepts beside the player's own ground, so the port reads it as
-    the neutral word and holds no such rooms — and a room whose owner has a
+    original also skips a room whose owner word equals `0x6dd5d0` — player
+    slot 1's id, since player things are `0x1029` bytes apart and the level
+    load reads `[local player thing+0x102d]`, which lands on the next
+    record's `+0x4`. The dig step charges that slot's ground as rock and Make
+    Safe accepts it beside the player's own, so the port reads it as the
+    neutral word and holds no such rooms — and a room whose owner has a
     nonzero `+0x132`. That word is the player's `KilledByPlayerId` (the
     player dump at `0x4b3d31` prints it under that name, format `0x6920e4`;
     trigger kind 47 at `0x4bdbdb` resolves it through the thing table),
