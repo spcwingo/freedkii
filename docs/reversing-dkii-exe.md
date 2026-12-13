@@ -5005,7 +5005,21 @@ killer's player thing and compares that player's byte at `+0x1000` with
 the trigger parameter. That byte is the player's slot number 1..7, which
 the player manager writes at `0x4b8192` and the reset tests at `0x4af690`,
 so the parameter selects a player slot.
-Then the function runs two halves. The first fires only at
+Then the function runs two halves.
+
+The word's write path is the Dungeon Heart. The only caller of the setter
+`0x4b6590` is `0x49290b`, inside the type-change cleanup `0x4927b0`: when
+the leaving thing's type byte `+0x12b` is `0x0d` it stores that thing's
+u16 `+0x36` on its owner thing `[thing+0x2a]` and then hands the id at
+`+0x137` to `0x4cfac0` together with the owner's fresh killed-by word.
+Type `0x0d` is `Objects.kwd` record 13, `Dungeon Heart` (records are
+1-based: that offset is what makes the documented `0x23` `Chicken Coop`,
+`0x2f` `Egg` and `0x4e` `Hatchery Pillar` line up). `+0x36` itself is
+written by `0x4a98b0`, a damage entry point, from its third u16 argument,
+which its combat callers take from a thing's `+0x28`; which of the two
+things in a hit that argument belongs to is not settled. So a heart that
+leaves its type stamps its owner's killer and then runs the room at
+`+0x137`. The first fires only at
 `last + (count^2 + base) * interval` (count is room `+0x4d`, base
 is slot 3 at `0x4d10d3`, interval slot 19 at `0x4d10e3`): `0x4d10f2..0x4d10fb`
 computes `now >= deadline` into `[esp+0xc]` and `je 0x4d1114` tests that

@@ -3312,9 +3312,11 @@ now as a recovered radius, for Inferno.
     nonzero `+0x132`. That word is the player's `KilledByPlayerId` (the
     player dump at `0x4b3d31` prints it under that name, format `0x6920e4`;
     trigger kind 47 at `0x4bdbdb` resolves it through the thing table),
-    so the gate is "a killed player's portals stop walking". The port's
-    `outcome` stops the Keeper's walk and each `RivalKeeper::alive()` stops
-    its own, which is the same gate. The tick `FUN_004d10a0`
+    so the gate is "a killed player's portals stop walking". Its only writer
+    is the Dungeon Heart's type-change cleanup (`0x49290b` in `0x4927b0`,
+    type `0x0d`), which stamps the heart's owner, so the word records who
+    destroyed the heart. The port's `outcome` stops the Keeper's walk and
+    each `RivalKeeper::alive()` stops its own, which is the same gate. The tick `FUN_004d10a0`
     runs the due path (`0x4d1400(player, 1)`, then restamps `+0x49`) from
     the tick where the clock reaches `last + (count^2 + slot 3) * slot 19`
     engine turns and on every later one, where `count` is `+0x4d` and slots
