@@ -3303,7 +3303,10 @@ now as a recovered radius, for Inferno.
     connected portal group, a room that disappears drops its record, and the
     save writes the records as `portal_walks` / `rival_portal_walks` lines
     (`portal_walk_at` from older saves seeds every room of its side). The
-    tick `FUN_004d10a0`
+    original also skips a room whose owner word equals `0x6dd5d0` and a room
+    whose owner thing has a nonzero `+0x132` (a thing handle whose meaning on
+    a player is unrecovered); the port has neither gate and walks every room
+    its side holds. The tick `FUN_004d10a0`
     runs the due path (`0x4d1400(player, 1)`, then restamps `+0x49`) from
     the tick where the clock reaches `last + (count^2 + slot 3) * slot 19`
     engine turns and on every later one, where `count` is `+0x4d` and slots

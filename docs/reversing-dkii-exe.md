@@ -4970,7 +4970,13 @@ reads `+0x1d` into the thing table at `0x6d95c8`. It skips rooms whose
 `0x6dd5d0` (written once at `0x5079d9` from `[session+0x84]+0x102d`, with
 `0x6dd5d4` from `[session+0x84]+0x4` beside it; which side that word
 names is unrecovered — neutral, current player and hero-owner
-are all live readings), then runs two halves. The first fires only at
+are all live readings). `0x43908e` masks an owner field to twelve bits
+(`and $0xfff`) before comparing it with `0x6dd5d0`, so the word is an
+owner id. A second gate skips any room whose owner thing (`0x4da430`'s
+result) has a nonzero word at `+0x132` (`0x4d10be..0x4d10ca`); that field
+indexes the thing table when read through `0x42e0d2`'s `0x6d95c8`, so it
+is a thing handle on some classes, but what a player's copy holds is
+unrecovered. Then the function runs two halves. The first fires only at
 `last + (count^2 + base) * interval` (count is room `+0x4d`, base
 is slot 3 at `0x4d10d3`, interval slot 19 at `0x4d10e3`): `0x4d10f2..0x4d10fb`
 computes `now >= deadline` into `[esp+0xc]` and `je 0x4d1114` tests that
