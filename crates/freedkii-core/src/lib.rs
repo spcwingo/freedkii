@@ -9343,6 +9343,16 @@ impl World {
     /// the thing's tile, raises 63 and calls the effect `0x4510e0`, which
     /// runs `0x4d1c20` and puts `+0xb65` back to ten.
     ///
+    /// The original skips two kinds of room before the schedule. One is a
+    /// room whose `+0x1d` owner word equals `0x6dd5d0`, the id the level
+    /// load caches at `[player+0x102d]` beside the local player's own id
+    /// (`0x5079d9`, `0x5079ec`); the dig step and Make Safe use that same
+    /// id as the no-player owner, so it is the neutral side, and the port
+    /// holds no neutral rooms. The other is a room whose owner thing has a
+    /// nonzero `KilledByPlayerId` at `+0x132` (`0x4d10be..0x4d10ca`; see
+    /// `0x4b3d31`/`0x6920e4`). The port's `outcome` stops the Keeper's walk
+    /// and a rival's `alive()` stops its own, which is that gate.
+    ///
     /// Decision: model the per-player weight and the departure block, not a
     /// permanent gate and not a bank of ten arrivals. The capacity the draw
     /// enforces is implemented: `0x4d2210(player_thing, 3)` counts the
@@ -11530,6 +11540,13 @@ impl World {
         // Keeper's.
         for index in 0..self.rivals.len() {
             let id = self.rivals[index].id;
+            // The room tick also skips a room whose owner thing has a nonzero
+            // word at `+0x132` (`0x4d10be..0x4d10ca`). The player dump at
+            // `0x4b3d31` names that word `KilledByPlayerId` (format
+            // `0x6920e4`), the level reset zeroes it (`0x4af32c`) and the
+            // killed-player handler `0x4b1d90` reads it the same way, so a
+            // player whose heart has fallen stops walking its portals. A
+            // rival's fallen heart is that killed state here.
             if !self.rivals[index].alive() {
                 continue;
             }
@@ -20252,6 +20269,55 @@ mod tests {
         assert_eq!(
             gormagon.portal_walks.get(&(8, 9)).map(|walk| walk.admitted),
             Some(0)
+        );
+    }
+
+    /// A room owned by a killed player does not walk: `0x4d10a0` skips it
+    /// when the owner's `+0x132` (`KilledByPlayerId` in the player dump at
+    /// `0x4b3d31`) is nonzero.
+    #[test]
+    fn a_killed_rivals_portal_does_not_walk() {
+        let mut grid = Grid::filled(14, 12, Tile::Floor);
+        grid.set(1, 4, Tile::Heart);
+        grid.set_owner(1, 4, 3);
+        for (x, y) in [(8, 3), (9, 3)] {
+            grid.set(x, y, Tile::Portal);
+            grid.set_owner(x, y, 4);
+        }
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Morgana".to_string(),
+                personality: 4,
+                gold: 0,
+                mana: 0,
+                heart_at: (5, 3),
+                creatures: Vec::new(),
+                roster: vec![CreatureKind::Goblin],
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 4), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        world.rivals[0].heart_hp = 0;
+        world.tick = 300;
+        world.step();
+        let morgana = world.rivals.iter().find(|rival| rival.id == 4).expect("Morgana");
+        assert!(
+            morgana.portal_walks.is_empty(),
+            "a killed player's room is skipped before it is stamped"
+        );
+        assert_eq!(
+            world
+                .creatures
+                .iter()
+                .filter(|creature| creature.owner == 4)
+                .count(),
+            0,
+            "the killed rival's portal draws nothing"
         );
     }
 

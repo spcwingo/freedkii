@@ -3303,10 +3303,16 @@ now as a recovered radius, for Inferno.
     connected portal group, a room that disappears drops its record, and the
     save writes the records as `portal_walks` / `rival_portal_walks` lines
     (`portal_walk_at` from older saves seeds every room of its side). The
-    original also skips a room whose owner word equals `0x6dd5d0` and a room
-    whose owner thing has a nonzero `+0x132` (a thing handle whose meaning on
-    a player is unrecovered); the port has neither gate and walks every room
-    its side holds. The tick `FUN_004d10a0`
+    original also skips a room whose owner word equals `0x6dd5d0` — the id
+    cached at `[player thing+0x102d]`, which the dig step charges as rock and
+    Make Safe accepts beside the player's own ground, so the port reads it as
+    the neutral word and holds no such rooms — and a room whose owner has a
+    nonzero `+0x132`. That word is the player's `KilledByPlayerId` (the
+    player dump at `0x4b3d31` prints it under that name, format `0x6920e4`;
+    trigger kind 47 at `0x4bdbdb` resolves it through the thing table),
+    so the gate is "a killed player's portals stop walking". The port's
+    `outcome` stops the Keeper's walk and each `RivalKeeper::alive()` stops
+    its own, which is the same gate. The tick `FUN_004d10a0`
     runs the due path (`0x4d1400(player, 1)`, then restamps `+0x49`) from
     the tick where the clock reaches `last + (count^2 + slot 3) * slot 19`
     engine turns and on every later one, where `count` is `+0x4d` and slots
@@ -3377,6 +3383,13 @@ now as a recovered radius, for Inferno.
     port now models it: a creature whose morale reaches zero sets the
     `Leaving` job, walks to its nearest claimed portal and disappears there,
     and the arrival clock holds for ten ticks (`PORTAL_DEPARTURE_BLOCK`). The
+    two words really are per player colour, but one block is enough for the
+    port's roster: only the Keeper's payday walks a creature to the portal
+    (`payday`), while a rival that cannot meet its wages removes the creature
+    outright (`rival_payday`), so no rival ever sets a `+0xb65`-style block;
+    and the port's draw picks straight from its pool instead of the weighted
+    wheel, so a `+0xb5d` attraction multiply has nothing to scale. The slots
+    would need per-owner storage only if rival departures were modelled. The
     port now paces each player's walk on the shipped `FUN_004d10a0` schedule
     (past `last + (count^2 + 25) * 4` engine turns, three port ticks each,
     both settings pinned by the shipped globals),

@@ -340,7 +340,7 @@ against `0x37` (`0x4bdbc0`), byte table `0x4be66c` and pointer table
 | --- | --- | --- |
 | 19..33 | `0x4bdc2d`..`0x4be574` | the player-facing counts, one case each, over the subject player's own thing list |
 | 34..46 | `0x4be5ed` | the base evaluator `FUN_0050c120` |
-| 47 | `0x4bdbdb` | a player was killed: the word at `Level+0x132`, filtered by `params[0]` |
+| 47 | `0x4bdbdb` | a player was killed: the player's `KilledByPlayerId` (`+0x132`, the name the player dump at `0x4b3d31` prints), filtered by `params[0]` |
 | 48 | `0x4be581` | shared false arm |
 | 49..51 | `0x4be5ed` | base (49 also has the creature-tree case in `FUN_00491c50`) |
 | 52 | `0x4bdecf` | level `params[3]`, count `params[4..7]` |
@@ -588,17 +588,19 @@ Three of the base cases settle shipped behaviour:
   (its record is zeroed) while other slots divide by `max(0x1000, +0xb65)`.
   A successful weighted draw then subtracts `0x1000` from both words of every
   player, in the same branch as the draw, so one charge yields one arrival.
-  The update `FUN_004d10a0` fires each player's walk from `last (+0x49)
-  + (count (+0x4d)^2 + slot 3) * slot 19`, restamping `+0x49` with the
-  level clock on the due path; slots 3 and 19 ship as 25 and 4 (variables
-  3 and 21; file record 19 ships nowhere, so its stubs never fire).   Decoded with
-  capstone from the unanalysed gap at `0x4d10a0` (fastcall, player in
+  The update `FUN_004d10a0` is the portal room's tick and fires that
+  room's walk from `last (+0x49) + (count (+0x4d)^2 + slot 3) * slot 19`,
+  restamping `+0x49` with the level clock on the due path; slots 3 and 19
+  ship as 25 and 4 (variables 3 and 21; file record 19 ships nowhere, so
+  its stubs never fire).   Decoded with
+  capstone from the unanalysed gap at `0x4d10a0` (fastcall, room in
   `ecx`/`edi`; both `0x4d10b3` and `0x4d114e` jump to the epilogue at
   `0x4d120f`, `pop edi; pop esi; mov eax, 1; ...`, confirming the exit):
-  the walk runs only while the word at `+0x1d` differs from slot 1
-  (`0x6dd5d0`, written once at `0x5079d9` from `[session+0x84]+0x102d`,
-  beside `0x6dd5d4` from `[session+0x84]+0x4` — both words sit deep in a
-  session sub-object and their meaning is unrecovered), and bails unless
+  the walk runs only while the room's owner word at `+0x1d` differs from
+  slot 1 (`0x6dd5d0`, cached once at `0x5079d9` from `[game+0x84]+0x102d`,
+  beside `0x6dd5d4` from `[game+0x84]+0x4`; `game+0x84` is the local
+  player thing, so the second word is that player's own owner id and the
+  first is another owner id it holds), and bails unless
   `0x4da430()`'s `+0x132` is zero; then `esi = count^2`, `esi += slot3`,
   `esi *= slot19`, `eax` is the clock accessor
   `*(*(DAT_006d850c + 4) + 4)`, and `ecx = (eax >= esi)` is saved while
@@ -4967,16 +4969,33 @@ The port picks uniformly over its free tiles with its own generator.
 entry proves by passing it straight to `0x4da430`, the owner lookup that
 reads `+0x1d` into the thing table at `0x6d95c8`. It skips rooms whose
 `+0x1d` owner word equals the word at
-`0x6dd5d0` (written once at `0x5079d9` from `[session+0x84]+0x102d`, with
-`0x6dd5d4` from `[session+0x84]+0x4` beside it; which side that word
-names is unrecovered — neutral, current player and hero-owner
-are all live readings). `0x43908e` masks an owner field to twelve bits
+`0x6dd5d0` (cached once at `0x5079d9` from `[game+0x84]+0x102d`, with
+`0x6dd5d4` from `[game+0x84]+0x4` beside it; `game+0x84` is the local
+player thing, so `0x6dd5d4` is that player's own owner id). What the
+`+0x102d` id names is read from its uses rather than from a writer — no
+instruction in the image stores that displacement, so it arrives with a
+bulk copy: the dig step `0x48eb10` charges its rock amount (-5000) when a
+tile's owner equals this word, Make Safe `0x49b270` accepts a neighbour
+owned by the user *or* by it, and `0x4d0129` substitutes it for every
+nonzero room owner. That is the design-coherent reading of a side no
+player controls, but the player record it is copied from is not
+recovered, so the port calls it the neutral word and does not rely on
+more. `0x43908e` masks an owner field to twelve bits
 (`and $0xfff`) before comparing it with `0x6dd5d0`, so the word is an
-owner id. A second gate skips any room whose owner thing (`0x4da430`'s
-result) has a nonzero word at `+0x132` (`0x4d10be..0x4d10ca`); that field
-indexes the thing table when read through `0x42e0d2`'s `0x6d95c8`, so it
-is a thing handle on some classes, but what a player's copy holds is
-unrecovered. Then the function runs two halves. The first fires only at
+owner id. The second gate skips any room whose owner thing (`0x4da430`'s
+result) has a nonzero word at `+0x132` (`0x4d10be..0x4d10ca`). That word
+is recovered: the player dump at `0x4b3d31` prints it as
+`KilledByPlayerId` (format string `0x6920e4`), with `+0x134` as
+`CreaturePossessed` (`0x6920c8`), and the level reset zeroes it
+(`0x4af32c`, and `0x4924de` for the object class). The killed-player
+handler `0x4b1d90` starts by returning unless it is nonzero, and
+`0x4b6590` is the setter that stores a u16 argument there beside the
+clock. So the gate is "a killed player's portal rooms stop walking". The
+value is a player thing id, not a counter: trigger kind 47 (`0x4bdbdb`)
+reads it, refuses when it is zero, resolves it through `0x6d95c8` to the
+killer's player thing and compares that player's byte at `+0x1000` with
+the trigger parameter (the flag the player clear reads at `0x4af690`).
+Then the function runs two halves. The first fires only at
 `last + (count^2 + base) * interval` (count is room `+0x4d`, base
 is slot 3 at `0x4d10d3`, interval slot 19 at `0x4d10e3`): `0x4d10f2..0x4d10fb`
 computes `now >= deadline` into `[esp+0xc]` and `je 0x4d1114` tests that
@@ -5468,9 +5487,10 @@ steps — so slot 14 belongs to shipped id `0x88`, not to a (3, 5, 1000)
 triple. The three dig slots are ids 8, 9 and 10, which is why the shipped
 -5000, -130 and -8 land on the branches `0x48eb10` reads.
 
-Open, in one place: the side-word (`0x6dd5d0`) identity, `creature+0x28`
-identity, the possessed factor's runtime source (below), the action-9
-purpose, and the slot-25 writer. The `Level+0x1ed4` registry, its appliers
+Open, in one place: which player record `[player+0x102d]` (the side word
+`0x6dd5d0`) is copied from, `creature+0x28` identity, the possessed
+factor's runtime source (below), the action-9 purpose, and the slot-25
+writer. The `Level+0x1ed4` registry, its appliers
 and its dispatch are now mechanism and semantics, not inference (below).
 The port's melee-damage-based swing matches none of the three power paths,
 possessed included, so replacing `DIG_WORK_SCALE` means
