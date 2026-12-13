@@ -177,12 +177,12 @@ pub const HATCHERY_GENERATION_EXPONENT: f64 = 0.315_477_776;
 /// that interval in engine ticks.
 ///
 /// `base` is game setting slot 18 (`DAT_006dd614`, the sixteenth dword of the
-/// settings block at `0x6dd5d8`). It is shipped: the per-id setter table
-/// routes `GlobalVariables.kwd` record 20 to that slot (the upper setters
-/// run two slots below their variable ids), the shipped record carries 25,
-/// and no shipped level overrides it. See [`HATCHERY_BASE`] and
+/// settings block at `0x6dd5d8`). It is shipped: the registry stub for
+/// variable 18 (`0x510b1d`) is the slot's only writer, the dispatcher hands
+/// record ids through unchanged, and the shipped record carries 16. No
+/// shipped level overrides it. See [`HATCHERY_BASE`] and
 /// `docs/reversing-dkii-exe.md`, "Recovered: how a hatchery makes chickens".
-pub const HATCHERY_BASE: u32 = 25;
+pub const HATCHERY_BASE: u32 = 16;
 
 /// Per-side live-chicken ceiling from shipped `GlobalVariables.kwd` record 86.
 ///
@@ -208,8 +208,10 @@ pub const PORTAL_WALK_BASE: u32 = 25;
 /// The walk scheduler's per-squared-creature interval, game setting slot 19
 /// (`0x6dd618`).
 ///
-/// Fed by `GlobalVariables.kwd` record 21 (the upper setters land two slots
-/// below their variable ids), shipped as 4, overridden by no shipped level.
+/// Not a file variable: `FUN_004d10a0` reads setting slot 19, which the level
+/// loader fills from the level record's `+0x1182` cadence word (`0x5123d8`,
+/// 4 in every shipped level) — see [`ROOM_CADENCE_TICKS`]. Variable 21 also
+/// ships 4 but feeds slot 21 (`0x6dd620`), a per-creature cooldown.
 /// Two starting Imps make the first deadline `(4 + 25) * 4 = 116` engine turns
 /// past the stamp: 348 port ticks at [`TICKS_PER_ENGINE_TURN`]. The due path
 /// skips exact equality (`je 0x4d1114`), so the first walk fires on the tick
@@ -8946,7 +8948,7 @@ impl World {
     }
 
     /// Adopt the level's portal walk schedule: `PORTAL_WALK_BASE`
-    /// (variable 3) and `PORTAL_WALK_INTERVAL` (variable 21).
+    /// (variable 3) and `PORTAL_WALK_INTERVAL` (the level cadence).
     ///
     /// Five shipped levels override the base (level 1's 18, `Secret1`'s
     /// 10000); no shipped file overrides the interval. A non-positive base
@@ -8960,8 +8962,8 @@ impl World {
         }
     }
 
-    /// Adopt the level's hatchery base: `HATCHERY_BASE` (variable 20),
-    /// shipped as 25 and overridden by no shipped level. A non-positive
+    /// Adopt the level's hatchery base: `HATCHERY_BASE` (variable 18),
+    /// shipped as 16 and overridden by no shipped level. A non-positive
     /// base is ignored, keeping the shipped default.
     pub fn configure_hatchery_base(&mut self, base: i32) {
         if base > 0 {

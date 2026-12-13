@@ -1223,15 +1223,15 @@ impl LoadedLevel {
             }
             // The portal walk schedule, `last + (count^2 + base) * interval`:
             // variable 3 feeds setting slot 3 (25 shipped; level 1 uses 18,
-            // `Secret1` 10000) and variable 21 feeds slot 19 (4 shipped,
-            // overridden nowhere).
+            // `Secret1` 10000), while the interval is setting slot 19 — the
+            // level cadence, which the loader writes and no variable feeds.
             let base = variables.value_or(variables::id::PORTAL_WALK_BASE, 25);
-            let interval = variables.value_or(variables::id::PORTAL_WALK_INTERVAL, 4);
+            let interval = freedkii_core::PORTAL_WALK_INTERVAL as i32;
             world.configure_portal_schedule(base, interval);
-            // The hatchery base is record 20 (setting slot 18, 25 shipped,
+            // The hatchery base is variable 18 (setting slot 18, 16 shipped,
             // overridden nowhere); it paces `run_hatcheries` the way the
             // schedule above paces portal walks.
-            let hatchery = variables.value_or(variables::id::HATCHERY_GENERATION_BASE, 25);
+            let hatchery = variables.value_or(variables::id::HATCHERY_GENERATION_BASE, 16);
             world.configure_hatchery_base(hatchery);
             // The chicken-laying gate, `[player + 0x1c1] < 0x6dd953` at
             // `0x4d3726`: variable 86 feeds the byte, shipped as 12,

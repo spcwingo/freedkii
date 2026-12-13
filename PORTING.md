@@ -708,13 +708,14 @@ sets room `+0x4d` to game setting slot 18 times the cadence (4),
 0.315477776)) * 4`, and `FUN_004d3000` lays a chicken whenever `+0x49 + +0x4d
 <= now`, counting it in `+0x51`. Slot 18 is the global at `0x6dd614`; the
 room init reads it at `0x4d2fd1`, the resize handler at `0x4d33d3`, and the
-only writer is variable 20's setter stub at `0x510b1d`. The per-id setter
-table routes by variable id minus 3, and the upper setters land two slots
-below their own ids, so `GlobalVariables.kwd` record 20 feeds slot 18: the
-shipped record carries 25 and no shipped level overrides it. The old reading
-— that no file populates the tweak block — mistook file record 18, which has
-no setter and is ignored, for the slot's feeder. `hatchery_generation_ticks`
-carries the shipped arithmetic with `HATCHERY_BASE` = 25, and since the
+only writer is variable 18's setter stub at `0x510b1d`. The per-id setter
+table routes by variable id minus 3, record ids reach the dispatcher
+unchanged, and the stub at entry 15 writes slot 18, so `GlobalVariables.kwd`
+record 18 feeds it: the shipped record carries 16 and no shipped level
+overrides it. The old "two behind" reading took record 20's 25 for this
+slot; record 20 writes slot 20 (`0x6dd61c`), which the dig path adds to the
+owner's counter. `hatchery_generation_ticks`
+carries the shipped arithmetic with `HATCHERY_BASE` = 16, and since the
 chicken increment the port lays real birds on it: each Keeper's hatcheries
 share one per-owner `+0x49` clock (the original keeps one per room and
 gates laying twice: `[player + 0x1c1] < 0x6dd953` at `0x4d3726` — variable

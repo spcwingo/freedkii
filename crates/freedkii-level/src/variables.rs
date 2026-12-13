@@ -83,31 +83,35 @@ pub mod id {
     /// retune it (level 1 uses 18, `Secret1` 10000); the rest ride the
     /// global 25.
     pub const PORTAL_WALK_BASE: u16 = 3;
-    /// slot 19 (`0x6dd618`) holds it and `FUN_004d10a0` multiplies the
-    /// player's squared `+0x4d` count by it at `0x4d10e3`; the shipped slot
-    /// value is 4. No shipped file carries file record 19, so neither of
-    /// its stubs ever fires: the trigger dispatcher's entry 16 (variable
-    /// 19) is the stub writing slot 19 (`0x510b2a`), and the low table's
-    /// entry 15 routes record 19 to the byte region at `0x6dd9db`. Slot 19
-    /// is fed by file record 21 instead (see `HATCHERY_GENERATION_BASE`),
-    /// whose shipped global is 4. No shipped level overrides it.
-    pub const PORTAL_ATTRACTION_INTERVAL: u16 = 19;
-    /// The walk scheduler's interval as a file record: variable 21 feeds
-    /// setting slot 19 (`0x6dd618`), shipped as 4, overridden nowhere.
-    /// (File record 19 ships nowhere, so its stubs never fire.)
-    pub const PORTAL_WALK_INTERVAL: u16 = 21;
-    /// The impassable-route replacement, setting slot 20 (`0x6dd61c`).
-    /// Global 4, overridden nowhere.
+    /// Setting slot 19 (`0x6dd618`), the interval `FUN_004d10a0`
+    /// multiplies a player's squared `+0x4d` count by at `0x4d10e3`.
     ///
-    /// File record 22 feeds it through the upper-block shift (record N to
-    /// slot N - 2); the trigger dispatcher's own entry 19 (variable 22) is
-    /// instead the stub at `0x510b51` writing the write-only slot 22
-    /// (`0x6dd624`). Its only reader, at `0x48ef55`, loads it when the
-    /// target definition's `+0x17b` has bit 1 (impassable ground) and jumps
-    /// to `0x48f0ac`, which adds it to `[creature+0x2a]+0x15a`; the
-    /// flag-clear path instead works through `0x436980` and setting slot 7
-    /// (`0x6dd5e8`), fed by file record 7 (mine-gold power, shipped -300).
-    pub const IMPASSABLE_ROUTE_REPLACEMENT: u16 = 22;
+    /// Variable 19 ships in no file, so the stub that would write the slot
+    /// (`0x510b2a`, table entry 16) never fires. The slot's live writer is
+    /// the level loader `0x5123d8`, which stores the `u16` at
+    /// `level+0x12b6` — the level record's `+0x1182` cadence word, 4 in
+    /// every shipped level — into it. Slot 19 is the level cadence, which
+    /// is why 212 sites divide or multiply by it.
+    pub const PORTAL_ATTRACTION_INTERVAL: u16 = 19;
+    /// Variable 21, shipped as 4.
+    ///
+    /// It feeds its own setting slot 21 (`0x6dd620`), which `0x45415f` adds
+    /// to a per-creature counter before comparing the sum with
+    /// `creature+0x4c`; which action it paces is not identified. It does
+    /// not set the portal walk's interval — that is slot 19, the level
+    /// cadence.
+    pub const UNIDENTIFIED_COOLDOWN: u16 = 21;
+    /// Setting slot 20 (`0x6dd61c`), shipped 25.
+    ///
+    /// Setter `0x510b37` (table entry 17, variable 20) writes it, and record
+    /// ids reach the dispatcher unchanged, so the file's variable 20 is its
+    /// source. Its only reader, `0x48ef55`, loads it when the dug target's
+    /// definition has bit 1 of `+0x17b` set (impassable or liquid ground)
+    /// and jumps to `0x48f0ac`, which adds it to `[[creature+0x2a]+0x15a]`
+    /// — a counter on the object at `creature+0x2a`, not a replacement tile.
+    /// The flag-clear path instead works through `0x436980` and setting
+    /// slot 7 (`0x6dd5e8`, mine-gold power, -300).
+    pub const IMPASSABLE_TILE_DIG_VALUE: u16 = 20;
     /// Budget of the `Increase Gold` special. Global 10000; `Level17`
     /// overrides it to 50000.
     ///
@@ -121,23 +125,19 @@ pub mod id {
     /// `0x6dd640`; the special's body `0x49affd` adds it to the player's
     /// mana (`+0xff2`).
     pub const SPECIAL_OBJECT_MANA: u16 = 28;
-    /// The hatchery's laying base, in setting-slot ticks. Global 25.
+    /// The hatchery's laying base, in engine turns. Shipped 16.
     ///
-    /// File record 20 feeds setting slot 18 (`0x6dd614`) through the
-    /// upper-block shift (record N to slot N - 2, sharing the slot-18 stub
-    /// at `0x510b1d` that the trigger dispatcher lists under variable 18);
-    /// the trigger dispatcher's own entry 17 (variable 20) is instead the
-    /// stub at `0x510b37` writing slot 20 (`0x6dd61c`). Slot 18 is the slot
-    /// the hatchery init (`0x4d2fd1`) and resize (`0x4d33d3`) multiply by
-    /// the cadence. The initialiser zeroes every single-word slot and the
-    /// image holds no immediate store to any of them, so a nonzero slot
-    /// must arrive through its setter; the experience word proves the
-    /// routing runs, since it is zero at init, the game pays 8, and its
-    /// only writer is variable 179's stub. The old gem-gold reading of this
-    /// record was a guess from its value; the executable routes file
-    /// record 20 to the hatchery slot and nowhere else. No shipped level
-    /// overrides it.
-    pub const HATCHERY_GENERATION_BASE: u16 = 20;
+    /// File record 18 feeds setting slot 18 (`0x6dd614`) through the stub at
+    /// `0x510b1d` (table entry 15, variable 18): record ids reach the
+    /// dispatcher unchanged, so variable N writes slot N across this range.
+    /// Slot 18 is what the hatchery init (`0x4d2fd1`) and resize
+    /// (`0x4d33d3`) multiply by the cadence. The initialiser zeroes every
+    /// single-word slot and the image holds no immediate store to any of
+    /// them, so a nonzero slot arrives only through its setter; the routing
+    /// runs, as the experience word shows — zero at init, 8 paid by the
+    /// game, and its only writer is variable 179's stub. No shipped level
+    /// overrides variable 18.
+    pub const HATCHERY_GENERATION_BASE: u16 = 18;
     /// Cap on the per-player counter that gates chicken laying. Global 12.
     ///
     /// Setter `0x510dbb` stores the byte at `0x6dd953`; the hatchery tick

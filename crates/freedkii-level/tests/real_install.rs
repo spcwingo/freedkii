@@ -55,16 +55,17 @@ fn the_spell_cone_comes_from_the_merged_variables() {
 }
 
 /// The hatchery's laying base is game setting slot 18, fed by
-/// `GlobalVariables.kwd` record 20: the per-id setter table routes variable
-/// 20 to slot 18 (`0x510b1d` writes `0x6dd614`), the shipped record carries
-/// 25, and no shipped level overrides it. The portal walk's `last + (count^2
-/// + base) * interval` schedule is likewise shipped: slot 3 from record 3
-/// (25 globally, but level 1 uses 18, levels 2 and 3 use 20 and 22,
-/// `Level10` 30 and `Secret1` 10000) and slot 19 from record 21 (4,
-/// overridden nowhere) — never from record 19, which has no setter and
-/// ships nowhere.
+/// `GlobalVariables.kwd` record 18: record ids reach the dispatcher
+/// unchanged, so variable N writes slot N (`0x510b1d` writes `0x6dd614` for
+/// variable 18), the shipped record carries 16, and no shipped level
+/// overrides it. The portal walk's `last + (count^2 + base) * interval`
+/// schedule is likewise shipped: slot 3 from variable 3 (25 globally, but
+/// level 1 uses 18, levels 2 and 3 use 20 and 22, `Level10` 30 and
+/// `Secret1` 10000), while the interval is slot 19 — the level cadence,
+/// written by the loader and fed by no variable. Variable 19 ships nowhere
+/// and variable 21's 4 is a different slot.
 #[test]
-fn the_setting_slots_come_from_their_shifted_variables() {
+fn the_setting_slots_come_from_their_variables() {
     let Some(dir) = maps_dir() else {
         eprintln!("skipping: set DK2_DATA to the Data directory");
         return;
@@ -96,9 +97,9 @@ fn the_setting_slots_come_from_their_shifted_variables() {
             );
         }
         assert_eq!(
-            variables.value(freedkii_level::variables::id::PORTAL_WALK_INTERVAL),
-            Some(freedkii_core::PORTAL_WALK_INTERVAL as i32),
-            "{name}: the shipped portal walk interval"
+            variables.value(freedkii_level::variables::id::UNIDENTIFIED_COOLDOWN),
+            Some(4),
+            "{name}: the shipped slot-21 cooldown, not the walk interval"
         );
         assert_eq!(
             variables.value(freedkii_level::variables::id::PORTAL_ATTRACTION_INTERVAL),
@@ -106,9 +107,9 @@ fn the_setting_slots_come_from_their_shifted_variables() {
             "{name}: file record 19 ships nowhere and feeds nothing"
         );
         assert_eq!(
-            variables.value(freedkii_level::variables::id::IMPASSABLE_ROUTE_REPLACEMENT),
-            Some(4),
-            "{name}: the shipped route replacement"
+            variables.value(freedkii_level::variables::id::IMPASSABLE_TILE_DIG_VALUE),
+            Some(25),
+            "{name}: the shipped impassable-tile dig value"
         );
         assert_eq!(
             variables.value(freedkii_level::variables::id::CHICKEN_LAYING_CAP),
@@ -116,8 +117,8 @@ fn the_setting_slots_come_from_their_shifted_variables() {
             "{name}: the shipped chicken gate"
         );
     }
-    // Five shipped levels retune the walk base; everything else, and every
-    // interval, rides the globals.
+    // Five shipped levels retune the walk base; everything else rides the
+    // globals, and the interval is the level cadence rather than a variable.
     for (name, base) in [("level1", 18), ("level2", 20), ("level3", 22)] {
         assert_eq!(saw.get(name), Some(&Some(base)), "{name} retunes the base");
     }

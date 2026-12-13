@@ -3044,9 +3044,9 @@ Of War (`0x0000000b`), 30 Edge of Map (`0x01050043`) and 38 Claim Scan
 (`0x1000000b`) - and all nine tests of it treat the tile as ground the engine
 must not stand on, path over or grow across: `0x44c860`'s dig predicate
 requires bit 1 clear, `0x48ef55` loads setting slot 20 (`0x6dd61c`, fed by
-variable 22 and shipped as 4) for the impassable case while the passable
-path works through `0x436980` and setting slot 9 (`0x6dd5e8`, which has no
-setter and is always zero), `0x500b65` skips its accumulator, `0x46ee96` and `0x4ef5b9` set
+variable 20 and shipped as 25) for the impassable case while the passable
+path works through `0x436980` and setting slot 7 (`0x6dd5e8`, the
+mine-gold power, shipped -300), `0x500b65` skips its accumulator, `0x46ee96` and `0x4ef5b9` set
 a flag, and `0x4f699c`/`0x4f6a12`/`0x4f6a7b` stop growing their box. Bit 4
 (`0x10`) is set on the 17 room rows (10-26) and on rows 28, 29, 33, 34, 36
 and 37, and on nothing else; it is read at `0x4375ce`, `0x44b7f3`,
@@ -4824,62 +4824,60 @@ Setting slot 18 is the global at `0x6dd614`: the init `0x4d2fc0` reads it at
 `0x4d2fd1`, multiplies it by the level cadence and stores the result in
 `+0x4d`, and the resize handler `0x4d33d0` reads it at `0x4d33d3` before the
 same multiply. The only writer in the executable is `0x510b1d`, the 13-byte
-stub `mov [0x6dd614], eax; mov eax, 1; ret 4`, and the slot's base may
-still be shipped: the per-id setter table would route `GlobalVariables.kwd`
-record 20 (value 25) to that slot if the loader shifts ids by two, the
-shipped record carries 25, and none of the 280 shipped `.kld` files
-overrides it. The earlier reading mistook the trigger dispatcher's entry
-for the file routing: trigger-table entry 15 (variable 18) *is* the slot-18
-stub `0x510b1d`, and only entries 1..14 (variables 4..17) are the no-op
-default. File record 18's id would reach slot 18 (`0x6dd614`) through the
-setting-block dispatcher, not the byte region: the low chain has no id 18,
-and `0x6dd9d7` belongs to id 175 (shipped 4, effect unrecovered). Whether
-the file loader passes a record's id as-is or two lower is still unproven —
-the appliers store under whatever id they receive — and the hatchery base
-and walk interval above depend on that answer. The low chain settles the
-question for ids 4..17: the dig amounts line up with the shipped -5000,
--130 and -8 only when record N arrives as id N, so a -2 shift cannot be
-global. The port carries the arithmetic as
-`hatchery_generation_ticks(tiles, base)` with `HATCHERY_BASE` = 25 and keeps
-its capacity-based food model until chickens become real objects the timer
-can lay.
+stub `mov [0x6dd614], eax; mov eax, 1; ret 4`, and that stub is table entry
+15 — variable 18. Record ids reach the dispatcher unchanged (below), so
+`GlobalVariables.kwd` record 18 feeds the slot, the shipped record carries
+16, and none of the 280 shipped `.kld` files overrides it. Trigger-table
+entry 15 (variable 18) is that same stub; only entries 1..14 (variables
+4..17) are the no-op default.
 
-### The variable-to-setting shift in the upper setter block
+The port carries the arithmetic as `hatchery_generation_ticks(tiles, base)`
+with `HATCHERY_BASE` = 16 and keeps its capacity-based food model until
+chickens become real objects the timer can lay.
+
+### The upper setter block: variable id to slot
 
 The dispatcher at `0x510af0` is three instructions over the record pointer
 (`mov ecx,[esp+4]; mov eax,[ecx+0x14]; mov ecx,[ecx+0x10]`), then `add
 ec,-3; cmp ec,0xec; ja default; jmp [0x511478+ecx*4]`: the table is indexed
-by variable id minus 3, range-checked to ids 3..239. Entry 0 (variable 3)
-is the stub writing slot 3 (`0x6dd5d8`), which matches the slot rule "id N
-at `0x6dd5d8+(N-3)*4`" — but only entries 1..14 (variables 4..17) are
-the no-op default. Entries 15..19 (variables 18..22) are real stubs
-writing their own slots — targets read from the image: `0x510b1d` writes
-slot 18 (`0x6dd614`, the hatchery base), `0x510b2a` slot 19 (`0x6dd618`,
-the portal walk interval), `0x510b37` slot 20 (`0x6dd61c`), `0x510b44`
-slot 21, `0x510b51` slot 22 (`0x6dd624`, which nothing reads) — entries
-20..21 (variables 23..24) continue the identity (`0x510b5e` slot 23,
-`0x510b6b` slot 24), while entries 22..24 (variables 25..27) run one slot
-high (`0x510b78` slot 26, `0x510b85` slot 27, `0x510b92` slot 28) with no
-stub writing slot 25 (`0x6dd630`) found. The "two behind" routing belongs
-to the file loader, not this dispatcher: file records 20, 21 and 22 feed
-slots 18, 19 and 20 — the hatchery base (25), the walk interval (4) and
-the impassable replacement (4), each pinned by its reader, the shipped
-file value and the absence of any other writer — sharing the
-slot-18/19/20 stubs the dispatcher lists under variables 18, 19 and 20.
-The `Level+0x1ed4` fill, its routing and its appliers are recovered (below);
-what stays open on this side is the id the file loader hands them. The
+by variable id minus 3, range-checked to ids 3..239. Reading every stub's
+own store gives the map: entry `id-3` writes slot `id` for ids 3..24
+(`0x510b10` slot 3, `0x510b1d` slot 18 `0x6dd614`, `0x510b2a` slot 19
+`0x6dd618`, `0x510b37` slot 20 `0x6dd61c`, `0x510b44` slot 21, `0x510b51`
+slot 22 `0x6dd624`, `0x510b5e` slot 23, `0x510b6b` slot 24), while ids
+25..27 run one slot high (`0x510b78` slot 26, `0x510b85` slot 27,
+`0x510b92` slot 28) and the tail drifts further (29 → slot 31, 30 → slot
+32). No stub writes slot 25 (`0x6dd630`). Entries 1..14 (variables 4..17)
+are the no-op default, so those ids are stored by the low chain instead.
+
+The routing is identity, not "record N to slot N - 2". Three independent
+facts pin it: variable 27 ships 10000, the `0x511478` entry for 27 is
+`0x510b92`, and `0x510b92` stores `0x6dd63c`, which `0x49b5a9` loads as the
+`Increase Gold` budget; variable 28's 50000 reaches `0x6dd640` the same way
+for `Mana Boost`; and variable 86's 12 reaches the gate byte `0x6dd953`
+through the entry for 86. The low chain agrees — the dig amounts line up
+with the shipped -5000/-130/-8 only when record N arrives as id N, and the
+byte writers are variables 174..176, not 176..178. The old "two behind"
+note came from matching values to readers: 25 sits at record 20 and also
+feeds a hatchery-looking read, but 25 belongs to slot 20, whose reader adds
+it to the owner's counter at `0x48f0b7`.
+
+The `Level+0x1ed4` fill, its routing and its appliers are recovered (below).
+The
 single-word slots are all zero at startup — the
 initialiser at `0x4fe54f` zeroes the block with `rep stosd` (decoded at file
 `0xfd94f`: `mov edi,0x6dd5d8; ...; rep stosd`), and an image-wide scan finds
 no `mov [slot], imm32` for any slot 3..34 — so every nonzero slot value
 must arrive through its setter. The experience word proves that routing
 runs: it sits at zero after init, the game pays 8 XP a tick, and its only
-writer anywhere in the image is variable 179's stub. Two corrections fall
-out. First, the hatchery base above. Second, the portal scheduler's slot 19
-is 4 (via file record 21), not zero: the old note called the slot "variable
-19" and, finding no file record 19, concluded the walk interval was zero.
-File record 19 indeed ships nowhere, so its stubs never fire, but the walk is
-scheduled from `count^2 * slot19` = `count^2 * 4`. Wiring that pacing needs
+writer anywhere in the image is variable 179's stub. Two corrections fall out. First, the hatchery base above is 16, not 25.
+Second, setting slot 19 (`0x6dd618`) is not a file setting: variable 19
+ships nowhere, and the slot's live writer is the level loader `0x5123d8`,
+which stores the `u16` at `level+0x12b6` — the level record's `+0x1182`
+cadence word, 4 in every shipped level. That is why 212 sites divide or
+multiply by it, and it is the interval `FUN_004d10a0` scales the walk by.
+Variable 21's 4 goes to slot 21 (`0x6dd620`, a per-creature cooldown added
+at `0x45415f`), not to the walk. Wiring the walk's pacing needs
 `0x4d10a0`'s interplay with the arrival charge (`+0xb65`), which is still
 unrecovered, so the port keeps its own draw pacing.
 
@@ -4890,9 +4888,10 @@ which maps the room's `+0x1d` owner word through the table at `0x6d95c8`
 to a player struct (unclaimed tiles fall through to the human Keeper's
 slot, the way the feeding path reads them), then loads byte
 `[player + 0x1c1]` and compares it with byte `0x6dd953`. A stale jump
-table labeled that byte "IGenerator"; it is setting slot 31+2 in the
-shifted block, fed by `GlobalVariables.kwd` variable 86 through the stub
-at `0x510dbb` (`mov [0x6dd953], al`). The shipped global is 12 and none
+table labeled that byte "IGenerator"; it is variable 86's cell in the
+upper block's byte region, written by the stub at `0x510dbb`
+(`mov [0x6dd953], al`), which table entry 83 selects for variable 86. The
+shipped global is 12 and none
 of the 280 shipped `.kld` files overrides it. The tick lays only while the
 byte stays below 12, then checks `si == [room + 0xe]` at `0x4d373f` before
 calling the creation helper `FUN_004ae5f0(0x2f, owner, pos)`. The eater at
