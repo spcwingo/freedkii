@@ -44,17 +44,38 @@ pub const CONTENT_TRAILER: usize = 8;
 /// Recovered from `GlobalVariables.kwd` and the level tables; the comments
 /// give the shipped global value where it has one.
 pub mod id {
-    /// How much work one claim of a tile takes. Global 825.
+    /// How much work one claim of a tile takes. Global 825. File record 4
+    /// feeds setting slot 4 (`0x6dd5dc`) through the low stub chain, which
+    /// the tile-work cluster reads at `0x48f21b`.
     pub const CLAIM_TILE_HEALTH: u16 = 4;
-    /// Damage needed to take a floor from another owner. Global -140.
+    /// Damage needed to take a floor from another owner. Global -140. File
+    /// record 5 feeds setting slot 5 (`0x6dd5e0`) through the low stub
+    /// chain.
     pub const ATTACK_TILE_HEALTH: u16 = 5;
-    /// Repair work for a tile. Global 125.
+    /// Repair work for a tile. Global 125. File record 6 feeds setting
+    /// slot 6 (`0x6dd5e4`) through the low stub chain.
     pub const REPAIR_TILE_HEALTH: u16 = 6;
-    /// Work to mine a gold seam. Global -300.
+    /// Work to mine a gold seam. Global -300. File record 7 feeds setting
+    /// slot 7 (`0x6dd5e8`) through the low stub chain, which the
+    /// tile-work cluster reads at `0x48ef80`.
     pub const MINE_GOLD_HEALTH: u16 = 7;
-    /// Work to dig rock. Global -5000.
+    /// Work to dig rock. Global -5000. File record 8 feeds setting slot 8
+    /// (`0x6dd5ec`) through the low stub chain; the dig step `0x48eb10`
+    /// reads that slot for tiles outside the side word's ownership.
     pub const DIG_ROCK_HEALTH: u16 = 8;
-    /// Damage a room takes per second of enemy claim. Global -4000.
+    /// Dig power for a tile whose owner matches the side word. Global -130.
+    /// File record 9 feeds setting slot 16 (`0x6dd60c`) through the low
+    /// stub chain; the dig step `0x48eb10` reads it on its first ownership
+    /// branch. What the side word (`0x6dd5d0`) names is not established.
+    pub const DIG_OWN_TILE_HEALTH: u16 = 9;
+    /// Dig power for a tile owned by another side. Global -8. File record
+    /// 10 feeds setting slot 17 (`0x6dd610`); the dig step reads it on its
+    /// third branch, and the no-XP wall step `0x490890` charges the slot
+    /// directly with no fixed-point scaling.
+    pub const DIG_ENEMY_TILE_HEALTH: u16 = 10;
+    /// Damage a room takes per second of enemy claim. Global -4000. File
+    /// record 14 feeds setting slot 12 (`0x6dd5fc`) through the low stub
+    /// chain (index 10).
     pub const CONVERT_ROOM_HEALTH: u16 = 14;
     /// The walk scheduler's flat base, added to the squared creature count.
     /// Global 25. Entry 0 of the setter table (variable id 3, no shift)
@@ -64,25 +85,28 @@ pub mod id {
     pub const PORTAL_WALK_BASE: u16 = 3;
     /// slot 19 (`0x6dd618`) holds it and `FUN_004d10a0` multiplies the
     /// player's squared `+0x4d` count by it at `0x4d10e3`; the shipped slot
-    /// value is 4. The slot is not fed by file record 19 — record 19 has no
-    /// setter (table entry 16 is the do-nothing default) and no shipped file
-    /// carries it. The upper setters run two slots below their variable ids
-    /// (see `HATCHERY_GENERATION_BASE`), so slot 19 is fed by file record
-    /// 21, whose shipped global is 4. No shipped level overrides it.
+    /// value is 4. No shipped file carries file record 19, so neither of
+    /// its stubs ever fires: the trigger dispatcher's entry 16 (variable
+    /// 19) is the stub writing slot 19 (`0x510b2a`), and the low table's
+    /// entry 15 routes record 19 to the byte region at `0x6dd9db`. Slot 19
+    /// is fed by file record 21 instead (see `HATCHERY_GENERATION_BASE`),
+    /// whose shipped global is 4. No shipped level overrides it.
     pub const PORTAL_ATTRACTION_INTERVAL: u16 = 19;
     /// The walk scheduler's interval as a file record: variable 21 feeds
     /// setting slot 19 (`0x6dd618`), shipped as 4, overridden nowhere.
-    /// (File record 19 itself has no setter and ships nowhere.)
+    /// (File record 19 ships nowhere, so its stubs never fire.)
     pub const PORTAL_WALK_INTERVAL: u16 = 21;
     /// The impassable-route replacement, setting slot 20 (`0x6dd61c`).
     /// Global 4, overridden nowhere.
     ///
-    /// Entry 19 of the setter table (variable id 22, two slots below its
-    /// own id) stores it. Its only reader, at `0x48ef55`, loads it when the
+    /// File record 22 feeds it through the upper-block shift (record N to
+    /// slot N - 2); the trigger dispatcher's own entry 19 (variable 22) is
+    /// instead the stub at `0x510b51` writing the write-only slot 22
+    /// (`0x6dd624`). Its only reader, at `0x48ef55`, loads it when the
     /// target definition's `+0x17b` has bit 1 (impassable ground) and jumps
     /// to `0x48f0ac`, which adds it to `[creature+0x2a]+0x15a`; the
-    /// flag-clear path instead works through `0x436980` and setting slot 9
-    /// (`0x6dd5e8`), which has no setter and is always zero.
+    /// flag-clear path instead works through `0x436980` and setting slot 7
+    /// (`0x6dd5e8`), fed by file record 7 (mine-gold power, shipped -300).
     pub const IMPASSABLE_ROUTE_REPLACEMENT: u16 = 22;
     /// Budget of the `Increase Gold` special. Global 10000; `Level17`
     /// overrides it to 50000.
@@ -99,18 +123,20 @@ pub mod id {
     pub const SPECIAL_OBJECT_MANA: u16 = 28;
     /// The hatchery's laying base, in setting-slot ticks. Global 25.
     ///
-    /// The variable-to-setting routing shifts in the upper block: the
-    /// dispatcher indexes its table by variable id minus 3, and entry 17 —
-    /// variable 20 — is the 13-byte stub at `0x510b1d` that stores its word
-    /// into setting slot 18 (`0x6dd614`), the slot the hatchery init
-    /// (`0x4d2fd1`) and resize (`0x4d33d3`) multiply by the cadence. The
-    /// initialiser zeroes every single-word slot and the image holds no
-    /// immediate store to any of them, so a nonzero slot must arrive through
-    /// its setter; the experience word proves the routing runs, since it is
-    /// zero at init, the game pays 8, and its only writer is variable 179's
-    /// stub. The old gem-gold reading of this record was a guess from its
-    /// value; the executable routes file record 20 to the hatchery slot and
-    /// nowhere else. No shipped level overrides it.
+    /// File record 20 feeds setting slot 18 (`0x6dd614`) through the
+    /// upper-block shift (record N to slot N - 2, sharing the slot-18 stub
+    /// at `0x510b1d` that the trigger dispatcher lists under variable 18);
+    /// the trigger dispatcher's own entry 17 (variable 20) is instead the
+    /// stub at `0x510b37` writing slot 20 (`0x6dd61c`). Slot 18 is the slot
+    /// the hatchery init (`0x4d2fd1`) and resize (`0x4d33d3`) multiply by
+    /// the cadence. The initialiser zeroes every single-word slot and the
+    /// image holds no immediate store to any of them, so a nonzero slot
+    /// must arrive through its setter; the experience word proves the
+    /// routing runs, since it is zero at init, the game pays 8, and its
+    /// only writer is variable 179's stub. The old gem-gold reading of this
+    /// record was a guess from its value; the executable routes file
+    /// record 20 to the hatchery slot and nowhere else. No shipped level
+    /// overrides it.
     pub const HATCHERY_GENERATION_BASE: u16 = 20;
     /// Cap on the per-player counter that gates chicken laying. Global 12.
     ///

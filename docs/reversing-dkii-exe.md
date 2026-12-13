@@ -591,7 +591,7 @@ Three of the base cases settle shipped behaviour:
   The update `FUN_004d10a0` fires each player's walk from `last (+0x49)
   + (count (+0x4d)^2 + slot 3) * slot 19`, restamping `+0x49` with the
   level clock on the due path; slots 3 and 19 ship as 25 and 4 (variables
-  3 and 21; file record 19 has no setter and ships nowhere).   Decoded with
+  3 and 21; file record 19 ships nowhere, so its stubs never fire).   Decoded with
   capstone from the unanalysed gap at `0x4d10a0` (fastcall, player in
   `ecx`/`edi`; both `0x4d10b3` and `0x4d114e` jump to the epilogue at
   `0x4d120f`, `pop edi; pop esi; mov eax, 1; ...`, confirming the exit):
@@ -4823,9 +4823,11 @@ same multiply. The only writer in the executable is `0x510b1d`, the 13-byte
 stub `mov [0x6dd614], eax; mov eax, 1; ret 4`, and the slot's base *is*
 shipped after all: the per-id setter table routes `GlobalVariables.kwd`
 record 20 to that slot, the shipped record carries 25, and none of the 280
-shipped `.kld` files overrides it. The earlier reading mistook file record 18
-for the slot's feeder; record 18 has no setter (table entry 15 is the
-`0x51146e` do-nothing default) and is ignored. The port carries the
+shipped `.kld` files overrides it. The earlier reading mistook the trigger dispatcher's entry for the file
+routing: trigger-table entry 15 (variable 18) *is* the slot-18 stub
+`0x510b1d`, and only entries 1..14 (variables 4..17) are the no-op
+default. File record 18's own routing is the low table's entry 14, to the
+byte region at `0x6dd9d7` (shipped value 16, effect unrecovered). The port carries the
 arithmetic as `hatchery_generation_ticks(tiles, base)` with `HATCHERY_BASE`
 = 25 and keeps its capacity-based food model until chickens become real
 objects the timer can lay.
@@ -4837,12 +4839,23 @@ The dispatcher at `0x510af0` is three instructions over the record pointer
 ec,-3; cmp ec,0xec; ja default; jmp [0x511478+ecx*4]`: the table is indexed
 by variable id minus 3, range-checked to ids 3..239. Entry 0 (variable 3)
 is the stub writing slot 3 (`0x6dd5d8`), which matches the slot rule "id N
-at `0x6dd5d8+(N-3)*4`" — but entries 1..16 (variables 4..19) are all the
-no-op default, and the stub chain resumes at entry 17 with the slots two
-behind the variable ids: variable 20's stub (`0x510b1d`) writes slot 18
-(`0x6dd614`, the hatchery base), variable 21's (`0x510b2a`) writes slot 19
-(`0x6dd618`, the portal walk interval), and so on through the consecutive
-13-byte stubs. The single-word slots are all zero at startup — the
+at `0x6dd5d8+(N-3)*4`" — but only entries 1..14 (variables 4..17) are
+the no-op default. Entries 15..19 (variables 18..22) are real stubs
+writing their own slots — targets read from the image: `0x510b1d` writes
+slot 18 (`0x6dd614`, the hatchery base), `0x510b2a` slot 19 (`0x6dd618`,
+the portal walk interval), `0x510b37` slot 20 (`0x6dd61c`), `0x510b44`
+slot 21, `0x510b51` slot 22 (`0x6dd624`, which nothing reads) — entries
+20..21 (variables 23..24) continue the identity (`0x510b5e` slot 23,
+`0x510b6b` slot 24), while entries 22..24 (variables 25..27) run one slot
+high (`0x510b78` slot 26, `0x510b85` slot 27, `0x510b92` slot 28) with no
+stub writing slot 25 (`0x6dd630`) found. The "two behind" routing belongs
+to the file loader, not this dispatcher: file records 20, 21 and 22 feed
+slots 18, 19 and 20 — the hatchery base (25), the walk interval (4) and
+the impassable replacement (4), each pinned by its reader, the shipped
+file value and the absence of any other writer — sharing the
+slot-18/19/20 stubs the dispatcher lists under variables 18, 19 and 20.
+The exact loader table (`Level+0x1ed4`) fill is unrecovered, and so is the
+file-side routing of records 23+. The single-word slots are all zero at startup — the
 initialiser at `0x4fe54f` zeroes the block with `rep stosd` (decoded at file
 `0xfd94f`: `mov edi,0x6dd5d8; ...; rep stosd`), and an image-wide scan finds
 no `mov [slot], imm32` for any slot 3..34 — so every nonzero slot value
@@ -4850,9 +4863,9 @@ must arrive through its setter. The experience word proves that routing
 runs: it sits at zero after init, the game pays 8 XP a tick, and its only
 writer anywhere in the image is variable 179's stub. Two corrections fall
 out. First, the hatchery base above. Second, the portal scheduler's slot 19
-is 4 (via variable 21), not zero: the old note called the slot "variable
+is 4 (via file record 21), not zero: the old note called the slot "variable
 19" and, finding no file record 19, concluded the walk interval was zero.
-File record 19 indeed ships nowhere and feeds nothing, but the walk is
+File record 19 indeed ships nowhere, so its stubs never fire, but the walk is
 scheduled from `count^2 * slot19` = `count^2 * 4`. Wiring that pacing needs
 `0x4d10a0`'s interplay with the arrival charge (`+0xb65`), which is still
 unrecovered, so the port keeps its own draw pacing.
@@ -5362,3 +5375,58 @@ a level load changes neither. Debuggers are the weak channel here — `winedbg`
 faults with `c0000005` once a breakpoint is set past display init, and `gdb`
 attaches and sets both software and hardware breakpoints at game addresses but
 never observes a hit — so `/proc/<pid>/mem` is what this note relies on.
+
+## Recovered: the dig/wall-damage application path
+
+`0x449520` resolves the targeted tile for a work order and hands its
+coords to `0x44bab0(amount_ptr, coords)`. That function reads the tile's
+wall health (`+0x10c`: rock and gold 660, gems 100, reinforced 900) and
+applies `*amount_ptr` with sign: negative amounts damage the wall with
+underflow clamped to zero, non-negative amounts build it back (the repair
+direction — record 6 ships +125). The tile pointer arrives in `ecx`; the
+callers span the dig/mine/claim family (`0x464d75`, `0x464de4`, `0x48ebed`,
+`0x48ee39`, the `0x48f032`..`0x48fd7d` tile-work cluster, `0x4908e1`,
+`0x4a9150`, `0x4b2281`).
+
+The dig step proper is `0x48eb10`, action-table entry 1 (the table at
+`0x6cf088` holds 29-byte entries, installed by `0x48ce30`: entry 1 holds
+`0x48eb10`, entry 9 the wall step `0x490890`). It gates on the tile being
+diggable, picks a signed power by ownership — slot 16 (`0x6dd60c`, file
+record 9, shipped -130) when the tile owner matches the side word, slot 8
+(`0x6dd5ec`, record 8, -5000) for the neutral case, slot 17 (`0x6dd610`,
+record 10, -8) for an enemy tile — lifts it to 12.12, scales it through
+`0x42f650` (`*out = (*this * *factor) >> 12`) with a per-call factor summed
+by `0x436980` (`*out = *a + *b`) from creature state, charges the result
+shifted back down, and pays experience through `0x4501b0` (variable 179's
+word, shipped 8). The `+0x36e == 1` mode splits the scaling path (that arm
+multiplies triple slot 16 instead); possessed creatures (`+0x3e4` 0x80)
+take their power from `0x48cc60`, a level-table-scaled fixed-point
+computation, not melee damage. The no-XP wall step `0x490890` charges slot
+17 directly with no scaling at all.
+
+The low setter chain is sixteen verified 13-byte dword-writers covering
+slots 4..17 in order (`0x510924` writes slot 4 `0x6dd5dc`, through
+`0x5109cd` writing slot 17 `0x6dd610`), plus two byte-region writers
+(`0x5109da` to `0x6dd9d7`, `0x5109e7` to `0x6dd9db`). The 16-entry pointer
+table at `0x5109f4` routes them permuted: indices 0..4 in order (records
+4..8 to slots 4..8 — claim 825, attack -140, repair 125, mine -300, dig
+-5000), indices 5..6 to slots 16..17 (records 9..10: -130, -8), indices
+7..11 to slots 9..13 (records 11..15: 5, 50, 22, -4000, -1500), indices
+12..13 swapped to slots 15..14 (records 16..17: 20000, then the (3, 5,
+1000) triple), and indices 14..15 to the byte region (records 18..19:
+shipped 16 and absent). The 17th dword (`0x5109ec`) points mid-stub and is
+not an entry. The exact index base and which loader path consults this
+table are the open half: the best-supported reading is index = record id -
+4 for records 4..19, which aligns exactly with the trigger dispatcher's
+no-op gap (entries 1..14, variables 4..17) and keeps the file variables
+dense over the slots — but the `Level+0x1ed4` fill is unrecovered, so this
+stays inference, not fact.
+
+Open, in one place: the side-word (`0x6dd5d0`) identity, the per-call
+factor's creature fields, the action re-fire rate, the `+0x36e` mode byte,
+the action-9 identity, the file-side routing of records 23+, the slot-25
+writer, and the `Level+0x1ed4` table fill. The port's melee-damage-based
+swing matches none of the three power paths, possessed included, so
+replacing `DIG_WORK_SCALE` means routing the shipped slot powers through
+the fixed-point step once the factor and rate are recovered — not
+re-tuning the constant.

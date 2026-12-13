@@ -139,9 +139,18 @@ by time and by the portal, not by a running bill.
 
 ### Port policy on digging
 
-How much wall one imp swing takes off is still open: `PORTING.md`'s wall
-section recovers the tile health (660 for rock and gold, 900 for a reinforced
-row) but not the amount the executable subtracts per swing. The port used the
+The per-swing powers are recovered, but the per-swing amount is still open.
+The dig step `0x48eb10` (action-table entry 1, the XP-paying tile-work
+action) picks a signed power by ownership: setting slot 16 for a tile whose
+owner matches the side word, slot 8 for the neutral case, slot 17 for an
+enemy tile. The file records feeding those slots ship as -130 (record 9),
+-5000 (record 8) and -8 (record 10); the mine-gold record 7 (-300) feeds
+slot 7, which the neighbouring tile-work step reads at `0x48ef80`, and a
+separate no-XP wall step (`0x490890`, entry 9) charges slot 17 directly with
+no scaling. The dig step scales its power through the fixed-point multiply
+`0x42f650` with a per-call factor built from creature state, and how often
+the action re-fires is unrecovered, so the signed damage of one swing is
+still not reproducible. The port used the
 creature's own melee damage, which is the shipped `+0x69a` value, and that made
 a plain rock tile stand for about 88 seconds under one imp. Level 7's authored
 start is a heart, three portals and no gold and no rooms at all, so the player
@@ -156,7 +165,10 @@ tests that pin the digging rate (`digging_wears_a_wall_down_before_it_opens`,
 `a_dug_reinforced_wall_collapses_into_rock_first`,
 `a_travelling_imp_wears_a_wall_down_and_counts_the_breach`) now derive their
 expected turn counts from it, so a later recovery of the real per-swing amount
-moves them with the constant.
+moves them with the constant. The stand-in is now bounded precisely: the
+original never scales melee damage for digging — every work step scales one
+of the shipped slot powers — so replacing the multiplier means routing the
+slot powers through the fixed-point step, not re-tuning the constant.
 
 A seam pays 100 gold and a gem tile 250, up from the port's first 40 and 130.
 A shipped treasury tile costs 200 (`Rooms.kwd`), so at forty a seam a Keeper

@@ -636,6 +636,28 @@ fn retail_levels_bring_their_own_starting_state() {
         Some(825),
         "the global table should merge under the level table"
     );
+    // The dig chain ships beside the claim cost: mine -300, dig -5000,
+    // own-side -130, enemy-side -8. Level 1 overrides none of them.
+    assert_eq!(
+        variables.value(freedkii_level::variables::id::MINE_GOLD_HEALTH),
+        Some(-300),
+        "mine power should ride the global table"
+    );
+    assert_eq!(
+        variables.value(freedkii_level::variables::id::DIG_ROCK_HEALTH),
+        Some(-5000),
+        "dig power should ride the global table"
+    );
+    assert_eq!(
+        variables.value(freedkii_level::variables::id::DIG_OWN_TILE_HEALTH),
+        Some(-130),
+        "own-side dig power should ride the global table"
+    );
+    assert_eq!(
+        variables.value(freedkii_level::variables::id::DIG_ENEMY_TILE_HEALTH),
+        Some(-8),
+        "enemy-side dig power should ride the global table"
+    );
 
     // Level 2 hands the Keeper a full treasury, exactly as the level file says.
     let second = load(&dir, 1).expect("level 2");
