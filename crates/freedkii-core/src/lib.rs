@@ -10566,6 +10566,27 @@ impl World {
 
     /// Creatures fight nearby heroes, then see to their own needs. Imps only
     /// fight in self-defence; the rest eat, sleep and train between battles.
+    /// Name the side whose creatures felled a rival's dungeon heart.
+    ///
+    /// The killer word is the one stamped on the fallen Keeper's
+    /// `KilledByPlayerId` and read back by trigger kind 47, so the message
+    /// and the script tell the same story. Only the wording is the port's;
+    /// the game has no shipped string that names an attacker here.
+    fn felled_heart_message(&self, fallen: &str, killer: u8) -> String {
+        if killer == self.keeper_id() {
+            format!("Your creatures destroy {fallen}'s dungeon heart.")
+        } else if killer == GOOD_PLAYER {
+            format!("The heroes destroy {fallen}'s dungeon heart.")
+        } else if let Some(rival) = self.rivals.iter().find(|rival| rival.id == killer) {
+            format!(
+                "{}'s creatures destroy {fallen}'s dungeon heart.",
+                rival.name
+            )
+        } else {
+            format!("{fallen}'s dungeon heart is destroyed.")
+        }
+    }
+
     fn run_creatures(&mut self) {
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut doors = std::mem::take(&mut self.doors);
@@ -10647,7 +10668,7 @@ impl World {
             .map(|creature| (creature.id, creature.at, creature.owner))
             .collect();
         let mut rival_hits: Vec<(u32, i32)> = Vec::new();
-        let mut fallen_heart: Option<String> = None;
+        let mut fallen_heart: Option<(String, u8)> = None;
         let mut departed: Vec<(u32, &'static str)> = Vec::new();
         // Creatures that finished a meal this tick. Kind 54 `Hunger Sated`
         // runs on the eater's own tree (`0x4729fc`).
@@ -11165,7 +11186,8 @@ impl World {
                             // it, and the original stamps exactly that word on
                             // the owner's `KilledByPlayerId` (`0x49290b`).
                             self.rivals[index].killed_by = Some(creature_owner);
-                            fallen_heart = Some(self.rivals[index].name.clone());
+                            fallen_heart =
+                                Some((self.rivals[index].name.clone(), creature_owner));
                         }
                     }
                     continue;
@@ -11475,8 +11497,9 @@ impl World {
                 }
             }
         }
-        if let Some(name) = fallen_heart {
-            self.log(format!("{name}'s dungeon heart is destroyed."));
+        if let Some((name, killer)) = fallen_heart {
+            let message = self.felled_heart_message(&name, killer);
+            self.log(message);
         }
         let standing = doors.len();
         doors.retain(|door| door.hp > 0);
@@ -12447,7 +12470,8 @@ impl World {
                             // felled Keeper's `KilledByPlayerId`.
                             self.rivals[enemy].killed_by = Some(owner);
                             let name = self.rivals[enemy].name.clone();
-                            self.log(format!("{name}'s dungeon heart is destroyed."));
+                            let message = self.felled_heart_message(&name, owner);
+                            self.log(message);
                         }
                     }
                     continue;
@@ -21377,11 +21401,9 @@ mod tests {
         );
         assert_eq!(world.rivals[0].heart_hp, 0);
         assert!(
-            world
-                .log
-                .iter()
-                .any(|line| line == "Fabian's dungeon heart is destroyed."),
-            "the fall is logged: {:?}",
+            world.log.iter().any(|line| line
+                == "Faust's creatures destroy Fabian's dungeon heart."),
+            "the fall names the rival whose creature struck: {:?}",
             world.log
         );
         assert_eq!(
@@ -21433,6 +21455,14 @@ mod tests {
             Some(3),
             "the Keeper's imp struck the last blow, so the felled Keeper records \
              the Keeper (player 3 here) as its killer"
+        );
+        assert!(
+            world
+                .log
+                .iter()
+                .any(|line| line == "Your creatures destroy Belial's dungeon heart."),
+            "the Keeper's own blow is named: {:?}",
+            world.log
         );
         assert!(
             world.creatures.iter().all(|creature| creature.owner != 4),

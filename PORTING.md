@@ -3333,7 +3333,11 @@ now as a recovered radius, for Inferno.
     defeat line names. That field is not saved, because a fallen Keeper's
     heart ends the game. A rival's creatures strike another rival's heart     on the same rule, so two computer Keepers at war can end each other's
     realms, and the felled side's `RivalKeeper::killed_by` records the winner.
-    Trigger kind 47 now reads that word the way `0x4bdbdb` does. Each
+    The fall is logged with that side named — your creatures, the heroes, or
+    the rival whose creature struck — so the message is a reading of the same
+    word the trigger sees; the original has no shipped sentence for it and
+    the wording is the port's. Trigger kind 47 now reads that word the way
+    `0x4bdbdb` does. Each
     `Players.kld` chain keeps its player id (`Script::player_triggers` is a
     `(player, chain)` pair) and walks with that player as its subject, the
     thing the evaluator is handed, so a rival's chain fires when the rival's
