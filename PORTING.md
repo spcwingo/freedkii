@@ -249,6 +249,16 @@ instead of standing untouched for 20 000 ticks with 187 heroes alive. Heroes
 still do not swim: water and lava are the one terrain the route
 refuses, so a moat is a real wall to them.
 
+Heroes march on the Keeper's heart and on no other. In the retail game a hero
+is an ordinary creature of player slot 1 (that slot's spawns hand its id out as
+the owner, see the portal paragraph), and the recovered target search
+(`0x45a4b0`..`0x45b180`) tests a candidate's war word, class, owner, distance,
+line of sight and the two ring words, and no recovered filter reads the
+candidate's thing type, so nothing observed keeps a hero off a rival Keeper's
+heart. The port has not ported that: `run_heroes` walks a hero to the Keeper's
+heart alone and a rival's heart passes it by. That is a port choice, not a
+recovered rule.
+
 ## Verified: DWFB archive format
 
 Five archives: `Paths.WAD` (80 entries), `Sprite.WAD` (24),
@@ -3484,8 +3494,18 @@ now as a recovered radius, for Inferno.
     cadence, letting enemies it passes interrupt the march. A rival's heart is
     struck when a Keeper creature stands on or beside one of its heart tiles
     and its attack comes round, the same path that breaks a blocking door, so a
-    skirmish map is won by taking creatures to the heart. A probe that built
-    rooms and recruited on `Bottleneck` for 20,000 ticks while moving nobody
+    skirmish map is won by taking creatures to the heart. The strike runs
+    before the guard and creature picks, and that ordering is the port's: the
+    original's target search is a family (`0x45a4b0`, `0x45a880`, `0x45ab90`,
+    `0x45ae60`, `0x45b180`, one per group-fear category) that returns any
+    hostile thing, and its job handlers dispatch through a table built at run
+    time (`0x6cfa04`, the 5-dword job table in `reversing-dkii-exe.md`), so
+    which candidate wins beside a heart and a guard is unrecovered. The hero
+    side is one heart too: a placed hero marches on the Keeper's heart and
+    strikes it at its door, and whether the original's heroes also attack a
+    rival Keeper's heart is unobserved — the port has them pass a rival's
+    heart by. A probe that built rooms and recruited on `Bottleneck` for
+    20,000 ticks while moving nobody
     left the rival's heart at its full 1,200 and the Keeper broke, which is why
     the order exists; it is also that design's expected consequence rather than
     a fault in the strike. What the original's selection and order interface

@@ -10564,31 +10564,41 @@ impl World {
         }
     }
 
-    /// Creatures fight nearby heroes, then see to their own needs. Imps only
-    /// fight in self-defence; the rest eat, sleep and train between battles.
-    /// Name the side whose creatures felled a rival's dungeon heart.
+    /// The phrase naming the side whose creatures felled a heart: `Your
+    /// creatures`, `The heroes`, `Wild creatures`, or a rival Keeper's name
+    /// with `'s creatures`.
     ///
     /// The killer word is the one stamped on the fallen Keeper's
-    /// `KilledByPlayerId` and read back by trigger kind 47, so the message
-    /// and the script tell the same story. Only the wording is the port's;
-    /// the game has no shipped string that names an attacker here.
-    fn felled_heart_message(&self, fallen: &str, killer: u8) -> String {
-        if killer == self.keeper_id() {
-            format!("Your creatures destroy {fallen}'s dungeon heart.")
-        } else if killer == GOOD_PLAYER {
-            format!("The heroes destroy {fallen}'s dungeon heart.")
-        } else if killer == NEUTRAL_PLAYER {
-            format!("Wild creatures destroy {fallen}'s dungeon heart.")
-        } else if let Some(rival) = self.rivals.iter().find(|rival| rival.id == killer) {
-            format!(
-                "{}'s creatures destroy {fallen}'s dungeon heart.",
-                rival.name
-            )
+    /// `KilledByPlayerId` and read back by trigger kind 47, so the log, the
+    /// HUD and the script tell the same story. Only the wording is the
+    /// port's; the game has no shipped string that names an attacker here.
+    /// `None` means the word names no side this realm knows.
+    pub fn attacker_phrase(&self, owner: u8) -> Option<String> {
+        if owner == self.keeper_id() {
+            Some("Your creatures".to_string())
+        } else if owner == GOOD_PLAYER {
+            Some("The heroes".to_string())
+        } else if owner == NEUTRAL_PLAYER {
+            Some("Wild creatures".to_string())
         } else {
-            format!("{fallen}'s dungeon heart is destroyed.")
+            self.rivals
+                .iter()
+                .find(|rival| rival.id == owner)
+                .map(|rival| format!("{}'s creatures", rival.name))
         }
     }
 
+    /// The log line for a rival's dungeon heart falling, naming the side that
+    /// struck the last blow.
+    fn felled_heart_message(&self, fallen: &str, killer: u8) -> String {
+        match self.attacker_phrase(killer) {
+            Some(attacker) => format!("{attacker} destroy {fallen}'s dungeon heart."),
+            None => format!("{fallen}'s dungeon heart is destroyed."),
+        }
+    }
+
+    /// Creatures fight nearby heroes, then see to their own needs. Imps only
+    /// fight in self-defence; the rest eat, sleep and train between battles.
     fn run_creatures(&mut self) {
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut doors = std::mem::take(&mut self.doors);
@@ -11165,7 +11175,12 @@ impl World {
             self.cast_creature_spell(creature, &allies, &grid, keeper);
             // A rival's dungeon heart is the prize of its realm: strike it
             // when standing beside one of its heart tiles. The heart is the
-            // objective, so it is struck before the guards are.
+            // objective, so it is struck before the guards are. That
+            // ordering is port policy: the original's target search returns
+            // any hostile thing (`0x45a4b0`..`0x45b180`, one variant per
+            // group-fear category) and its job handlers dispatch through a
+            // table built at run time (`0x6cfa04`), so which candidate wins
+            // beside a heart and a guard is unrecovered.
             if let Some(index) = rival_heart_under(&grid, &self.rivals, creature.at) {
                 // A Keeper's creatures do not strike their own heart, nor an
                 // allied one's.

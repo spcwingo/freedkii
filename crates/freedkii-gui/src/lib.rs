@@ -6267,16 +6267,30 @@ impl Game {
         canvas.text(tx + 6, ty + 6, &text, 1, PARCHMENT);
     }
 
-    /// A one-line HUD summary of what the computer Keepers are studying.
+    /// A one-line HUD summary of the computer Keepers: what a living rival's
+    /// library is studying, and which side felled a rival whose heart is
+    /// rubble.
     ///
     /// The original keeps this on its Keeper screen; FreeDKII shows it under
     /// the human Keeper's own research total so a rival's library is visible
-    /// while the realm is played. Only living Keepers with a queued step
-    /// appear, so a realm with no rival research draws nothing.
-    fn rival_study_line(&self) -> Option<String> {
+    /// while the realm is played. A fallen Keeper's killer is the word its
+    /// heart stamped on `KilledByPlayerId` (the one trigger kind 47 reads),
+    /// so the HUD and the script agree. A realm with no rival research and no
+    /// fallen Keeper draws nothing.
+    fn rival_status_line(&self) -> Option<String> {
         let mut parts = Vec::new();
         for rival in &self.world.rivals {
             if !rival.alive() {
+                if let Some(attacker) = rival
+                    .killed_by
+                    .and_then(|killer| self.world.attacker_phrase(killer))
+                {
+                    parts.push(format!(
+                        "{}: FELLED BY {}",
+                        rival.name.to_ascii_uppercase(),
+                        attacker.to_ascii_uppercase()
+                    ));
+                }
                 continue;
             }
             let Some(step) = rival.research_target() else {
@@ -6298,7 +6312,7 @@ impl Game {
         if parts.is_empty() {
             None
         } else {
-            Some(format!("RIVAL STUDY  {}", parts.join("   ")))
+            Some(format!("RIVALS  {}", parts.join("   ")))
         }
     }
 
@@ -6386,10 +6400,11 @@ impl Game {
         resource(canvas, 358, self.world.research.to_string(), "RESEARCH", 2);
         resource(canvas, 468, self.world.score.to_string(), "SCORE", 3);
 
-        // What the computer Keepers' libraries are working on, beside the
-        // human Keeper's own research total.
-        if let Some(line) = self.rival_study_line() {
-            canvas.text_auto(font, 584, TOP_H / 2 - 6, &fit(&line, 28), 1, DIM);
+        // What the computer Keepers are doing, beside the human Keeper's own
+        // research total. It sits above the log line in the same cell, so a
+        // rival's news and the last log line never share a row.
+        if let Some(line) = self.rival_status_line() {
+            canvas.text_auto(font, 584, 4, &fit(&line, 44), 1, DIM);
         }
 
         let message = if self.group_select {
@@ -9177,7 +9192,7 @@ mod tests {
             research_step: 0,
             research_progress: 25,
         });
-        let line = game.rival_study_line().expect("a rival is studying");
+        let line = game.rival_status_line().expect("a rival is studying");
         assert!(line.contains("MORGANA"), "{line}");
         assert!(line.contains("HEAL 25%"), "{line}");
         // The map puts the same step over that rival's heart.
@@ -9187,8 +9202,39 @@ mod tests {
         );
         // A fallen Keeper's library studies nothing.
         game.world.rivals[0].heart_hp = 0;
-        assert!(game.rival_study_line().is_none());
+        assert!(game.rival_status_line().is_none());
         assert!(game.rival_study_labels().is_empty());
+    }
+
+    #[test]
+    fn the_top_bar_names_the_side_that_felled_a_rival() {
+        let mut game = game();
+        game.world.rivals.push(freedkii_core::RivalKeeper {
+            id: 5,
+            name: "Morgana".to_string(),
+            personality: 4,
+            gold: 0,
+            mana: 0,
+            heart_at: (10, 10),
+            heart_hp: 0,
+            heart_max: 900,
+            killed_by: Some(2),
+            roster: Vec::new(),
+            roster_next: 0,
+            portal_walks: Default::default(),
+            available_rooms: Vec::new(),
+            available_spells: Vec::new(),
+            available_traps: Vec::new(),
+            available_doors: Vec::new(),
+            research_order: Vec::new(),
+            research_step: 0,
+            research_progress: 0,
+        });
+        let line = game.rival_status_line().expect("a felled rival is named");
+        assert!(line.contains("MORGANA: FELLED BY WILD CREATURES"), "{line}");
+        // A killer word naming no side in this realm says nothing.
+        game.world.rivals[0].killed_by = Some(9);
+        assert!(game.rival_status_line().is_none());
     }
 
     #[test]
