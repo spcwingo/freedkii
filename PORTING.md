@@ -252,12 +252,16 @@ refuses, so a moat is a real wall to them.
 Heroes march on the Keeper's heart and on no other. In the retail game a hero
 is an ordinary creature of player slot 1 (that slot's spawns hand its id out as
 the owner, see the portal paragraph), and the recovered target search
-(`0x45a4b0`..`0x45b180`) tests a candidate's war word, class, owner, distance,
-line of sight and the two ring words, and no recovered filter reads the
-candidate's thing type, so nothing observed keeps a hero off a rival Keeper's
-heart. The port has not ported that: `run_heroes` walks a hero to the Keeper's
-heart alone and a rival's heart passes it by. That is a port choice, not a
-recovered rule.
+(`0x45a4b0`, `0x45a880`, `0x45ab90`, `0x45ae60`, `0x45b180`) tests a
+candidate's war word, `SneakingAs`, class, owner, distance, line of sight and
+the ring's free-slot flag, and the only candidates it names by kind are the
+`+0x25d` sub-object id 6 with `+0x32c` at `0xf8` or `0xc7`, which two of the
+four scoring variants reject while the seeker's `+0x52e` is set; nothing
+recovered keeps a hero off a rival Keeper's heart. The category byte
+`+0x67e` only picks which scorer runs and how it weights an already-engaged
+target. The port has not ported that: `run_heroes` walks a hero to the
+Keeper's heart alone and a rival's heart passes it by. That is a port choice,
+not a recovered rule.
 
 ## Verified: DWFB archive format
 
@@ -3521,11 +3525,12 @@ now as a recovered radius, for Inferno.
     and its attack comes round, the same path that breaks a blocking door, so a
     skirmish map is won by taking creatures to the heart. The strike runs
     before the guard and creature picks, and that ordering is the port's: the
-    original's target search is a family (`0x45a4b0`, `0x45a880`, `0x45ab90`,
-    `0x45ae60`, `0x45b180`, one per group-fear category) that returns any
-    hostile thing, and its job handlers dispatch through a table built at run
-    time (`0x6cfa04`, the 5-dword job table in `reversing-dkii-exe.md`), so
-    which candidate wins beside a heart and a guard is unrecovered. The hero
+    original's target search is a family of five, dispatched on definition
+    `+0x67e` (`0x45b180` for 0, `0x45ab90` for 1, `0x45a4b0` for 2, `0x45ae60`
+    for 3, `0x45a880` for 4), that returns any hostile thing, and its job
+    handlers dispatch through a table built at run time (`0x6cfa04`, the
+    5-dword job table in `reversing-dkii-exe.md`), so which candidate wins
+    beside a heart and a guard is unrecovered. The hero
     side is one heart too: a placed hero marches on the Keeper's heart and
     strikes it at its door, and whether the original's heroes also attack a
     rival Keeper's heart is unobserved — the port has them pass a rival's
@@ -3730,13 +3735,16 @@ now as a recovered radius, for Inferno.
   first free slot of the `+0x4f7` or `+0x507` list, `0x45d850` unlinks the
   reciprocal entry, and `0x480772` scans the slots in order to count attacks —
   but which id gets linked is decided by one of five category target-finders
-  dispatched on definition `+0x67e`, and the `+0x67e == 4` member `0x45b180`
-  is only partly decoded. The port keeps one eight-slot list per attacker, fills it
-  with the opponent its proximity pick engages, and then follows the recovered
-  scan order: a live linked enemy in aggro wins over a fresh pick. The
-  population rule stays port policy and the list is not saved. Full job
-  priorities are now decoded as data (`Player::ai_job_order`, `AI_JOB_NAMES`),
-  the complete 20-realm map set and real combat pacing are still open.
+  dispatched on definition `+0x67e`, and their scoring is now decoded (the
+  `+0x67e == 0` member `0x45b180`, and the range-sized penalties the others
+  add for a target's already-engaged category), while the `0x6dd5d4` owner
+  demand, the `+0x1001` list's meaning and the `0x45fe30` claim step are not.
+  The port keeps one eight-slot list per attacker, fills it with the opponent
+  its proximity pick engages, and then follows the recovered scan order: a
+  live linked enemy in aggro wins over a fresh pick. The population rule and
+  the candidate ranking stay port policy. Full job priorities are now decoded
+  as data (`Player::ai_job_order`, `AI_JOB_NAMES`), the complete 20-realm map
+  set and real combat pacing are still open.
 - **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game
   cues play the shipped MPEG waves through FFmpeg. The `.tgq` films in
   `Data/Movies` now play too: FFmpeg's `ea` demuxer and `tqi` decoder stream

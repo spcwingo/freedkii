@@ -114,11 +114,15 @@ pub const DREAD_PERIOD_TICKS: u64 = DREAD_PERIOD_TURNS * TICKS_PER_ENGINE_TURN a
 /// free slot of an eight-word list (`+0x4f7`, or `+0x507` for a non-zero
 /// selector), `0x45d850` unlinks the reciprocal entry, and the attack pass at
 /// `0x480772` scans those slots in order. Which id gets linked is decided by
-/// one of five category target-finders dispatched on definition `+0x67e`; the
-/// `+0x67e == 4` member at `0x45b180` is only partly decoded, so the port fills
-/// its list when it engages by proximity, then prefers a live linked enemy
-/// over a fresh pick. The scan order is recovered, the population rule is port
-/// policy.
+/// one of five category target-finders dispatched on definition `+0x67e`
+/// through the jump table at `0x45d570` (category 0 takes `0x45b180`, 1 takes
+/// `0x45ab90`, 2 takes `0x45a4b0`, 3 takes `0x45ae60`, 4 takes `0x45a880`).
+/// Their scoring is decoded — a squared distance with a range-sized penalty for
+/// a target already engaged by a category-1 or category-2 thing, plus a
+/// free-slot gate on the target's own ring — but their `+0x1001` walk and the
+/// `0x45fe30` claim step are not, so the port fills its list when it engages
+/// by proximity, then prefers a live linked enemy over a fresh pick. The scan
+/// order is recovered, the population rule and the ranking are port policy.
 pub const DREAD_RADIUS: i32 = 10;
 /// Slots in each of the original's two combat lists (`.data` `+0x4f7` and
 /// `+0x507` on a creature). Both are arrays of 16-bit thing ids, zero meaning
@@ -5265,10 +5269,13 @@ pub struct World {
     /// eight-word lists and its attack pass (`0x480772`) walks them in order,
     /// taking the first live id. What the original uses to *choose* an id is
     /// one of the five category target-finders dispatched on definition
-    /// `+0x67e`, only partly decoded, so the port fills the list with the
-    /// opponent it picks by proximity and then prefers a live entry over a
-    /// fresh pick. That keeps an engagement stable the way the ring does,
-    /// without claiming the original's population rule. Not saved.
+    /// `+0x67e`; their scoring is decoded (squared distance plus a range-sized
+    /// penalty for a target already fighting a category-1 or category-2
+    /// thing), but the `+0x1001` walk and the `0x45fe30` claim step are not, so
+    /// the port fills the list with the opponent it picks by proximity and
+    /// then prefers a live entry over a fresh pick. That keeps an engagement
+    /// stable the way the ring does, without claiming the original's
+    /// population rule or ranking. Not saved.
     pub combat_links: BTreeMap<u32, [Option<CombatTarget>; COMBAT_LINK_SLOTS]>,
     /// The Keeper's selected creature group, in selection order.
     ///
@@ -11177,8 +11184,8 @@ impl World {
             // when standing beside one of its heart tiles. The heart is the
             // objective, so it is struck before the guards are. That
             // ordering is port policy: the original's target search returns
-            // any hostile thing (`0x45a4b0`..`0x45b180`, one variant per
-            // group-fear category) and its job handlers dispatch through a
+            // any hostile thing (the five category finders, dispatched on
+            // definition `+0x67e`) and its job handlers dispatch through a
             // table built at run time (`0x6cfa04`), so which candidate wins
             // beside a heart and a guard is unrecovered.
             if let Some(index) = rival_heart_under(&grid, &self.rivals, creature.at) {

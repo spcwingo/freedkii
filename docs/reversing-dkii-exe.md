@@ -1399,43 +1399,104 @@ from `+0x507`, resolves it through `0x6d95c8`, reads the resulting thing's
 a per-side word at `+0x19e`). So the ring records who is fighting whom; it is
 not the candidate scorer.
 
-The target search is a family, not one routine. A caller at `0x45c9ee`
-switches on the creature definition's `+0x67e` byte (the group-fear category,
-0 through 4) and calls `0x45a4b0`, `0x45a880`, `0x45ab90`, `0x45ae60` or
-`0x45b180` with the creature and a distance. Each returns a 16-bit thing id,
-and `0xea60` (60000) means no target. The fifth, `0x45b180`, is the one that
-touches the ring field.
+The target search is a family, not one routine. The seeker at `0x45c9ee`
+reads the creature definition's `+0x67e` byte and dispatches through the five
+dwords at `0x45d570`. In the shipped image those are, for index 0 through 4,
+`0x45ca42`, `0x45ca1e`, `0x45c9fa`, `0x45ca30` and `0x45ca0c`, which call
+`0x45b180`, `0x45ab90`, `0x45a4b0`, `0x45ae60` and `0x45a880` with the
+creature in `ecx` and a running score budget on the stack. So the Imp's zero
+takes `0x45b180`, category 1 takes `0x45ab90`, category 2 takes `0x45a4b0`,
+category 3 takes `0x45ae60` and category 4 takes `0x45a880` — not the source
+order the routines sit in. Only the zero handler tests the returned `0xea60`
+sentinel, and it makes the whole seeker return 1 (`0x45ca4f`); the other four
+fall to the shared tail at `0x45ca88`, which substitutes the seeker's own
+ring fallback when the finder returns 0.
 
-What `0x45b180` verifiably does: it reads the caller's definition at `+0x36f`
-and owner at `+0x2a`, walks the owner's list headed at `+0x1001` through each
-thing's `+0x6` link, and rejects a candidate when
+All five share a skeleton. The seeker's side is the thing its own
+`+0x452`/`+0x454` pair names while `TurncoatTimer` runs, and its owner pointer
+at `+0x2a` otherwise. The scan starts at the owner's list head
+`*(u16 *)(owner + 0x1001)`: an entry is resolved through the thing table at
+`0x6d95c8`, its `+0x6` link heads the inner list walked through `+0x10`, and
+its `+0x3a` link is the next outer entry. That table's allocator (`0x4fc2c0`)
+hands out ids 1 through `0xfff` and wraps, so a thing id is twelve bits and
+`0xea60` is only ever the no-target sentinel.
 
-- `0x4b58c0` rejects it against the caller's war/alliance word;
-- `0x48c0d0(definition)` equals the class byte at `0x694de4`, in the branch
-  that already knows the caller is more than 13 tiles from its owner's tile;
-- its owner id is not the player word at `0x6dd5d4`;
-- its squared 12.12 distance exceeds a radius built from definition
-  `+0x77b` squared (`+0x77f` squared for a second, later test); when the
-  caller's `+0x36e` byte equals `0x694de4` that radius is forced to `0x1000`,
-  one tile;
-- it fails the `0x449e70` line-of-sight call;
-- its `+0x4f5` is neither zero nor the caller's own id, or bit `0x40` of its
-  `+0x3e9` is clear (the empty-ring flag `0x459c10` maintains);
+A candidate is dropped when
 
-then writes the candidate id into the caller's `+0x4f5` and calls `0x45fe30`.
-`0x45fe30` again tests owner words `0x6dd5d0`/`0x6dd5d4` and consults the
-chosen thing's `+0x12` and its owner's `+0x36` list, so the post-write step is
-not a plain link either. What the five category variants mean, and why the
-candidate's own `+0x4f5` must be empty or equal to the caller, are not
-established; the port therefore does not implement this as a rule.
+- `0x4b58c0(side, candidate side)` answers 0. It returns 0 without asking the
+  alliance table when the candidate's side word equals the side's own `+4`
+  id, and otherwise answers `ally[side + 0x1ae + candidate player] == 0`, so
+  its 1 means the pair is at war. The byte is an alliance flag, not a war
+  flag: the toggle at `0x50d22e` writes 1 to both directions for one state
+  and `0x50d25d` writes 0 to both for the other, and the sibling `0x4b5900`
+  returns the byte itself;
+- its `+0x496` (`SneakingAs`) equals the side's `+4` id, so a thing disguised
+  as that player is no target;
+- bit `0x40` of its `+0x3e9` is clear — the empty-ring flag `0x459c10`
+  maintains, so only a thing with a free attacker slot is a candidate at all;
+- its squared 12.12 distance (x and y, each `(d*d)>>12`, summed) fails the
+  thresholds below.
+
+Four of the five then score it. The squared distance is first scaled by the
+candidate definition's `+0x760` word as a percentage (at level 1 alone; above
+it by the `+0x2a3` level cell at `0x6cf048` as well, two truncating divides by
+100) when bit `0x1000` of the candidate's `+0x3e5` is set, then cut to seven
+eighths when the seeker definition's `+0x686` has bit `0x100` and the
+candidate's `+0x686` has bit 7 (bit 8 when the seeker's bit is clear). On top
+of that each variant adds a range-sized penalty, `range` being definition
+`+0x77b` squared and shifted into 12.12, and the counts taken from the
+candidate's own sixteen ring words at `+0x4f7`/`+0x507`:
+
+| `+0x67e` | finder | penalty added to the squared distance |
+| --- | --- | --- |
+| 0 | `0x45b180` | none |
+| 1 | `0x45ab90` | `+range` unless the candidate's own `+0x67e` is 4 |
+| 2 | `0x45a4b0` | none |
+| 3 | `0x45ae60` | `+range*n` for its `n` category-1/2 opponents, else `+range*(n+8)` for its `n` category-4 opponents, else `+range*17` |
+| 4 | `0x45a880` | `+range*n` for its `n` category-1/2 opponents, else `+range*9` |
+
+The two counting helpers are `0x45a7a0` (ring entries whose definition
+`+0x67e` is 1 or 2) and `0x45a810` (entries whose `+0x67e` is 4), so the
+category byte orders who prefers a target already under attack by whom. A
+candidate must then beat the caller's score budget and pass
+
+- the `0x449e70` line-of-sight call between the two positions, with the score
+  under `range` — or under `0x1000`, one square tile, when the seeker's
+  `+0x36e` equals the class byte at `0x694de4`;
+- or, on the second threshold, the score under `+0x77f` squared with
+  `0x45a360(seeker, candidate position, range)` answering that a path of at
+  most that length exists (`0x4c6f70` builds it and the length is compared
+  against the radius).
+
+The lowest score wins and the finder returns that id, or 0.
+
+`0x45b180` (category 0) splits in two. It first measures the seeker against
+its owner's `+0xb43` position: a squared tile distance under 13 tiles² (about
+3.6 tiles) sets a near flag. A candidate whose class byte is `0x694de4`, or
+a seeker that is near its owner, takes the scoring path above. Otherwise the
+candidate must be owned by the player word at `0x6dd5d4`, and the finder runs
+a ring protocol instead of scoring: it writes the candidate id into its own
+`+0x4f5` scratch word, calls `0x45fe30`, and when that accepts, unlinks the
+previous `+0x4f5` target through `0x45d850`, clears the scratch word, clears
+bit `0x80` of `+0x231`, sets bit 0 of `+0x232` when its own `+0x28` is not
+`0x6dd5d4` and clears it when it is, and returns `0xea60`. `0x4604b0` and
+`0x470a90`, called with the candidate's `+0x24d` sub-object and position, are
+the other two arms of that protocol.
+
+Still unread: what the `+0x1001` list holds (the walk is structural, its
+meaning is not), why the far branch demands the `0x6dd5d4` owner, and what
+`0x45fe30` decides. The port therefore does not implement the ring protocol,
+and it does not yet rank candidates by the recovered score either — its pick
+is still plain proximity.
 
 The port keeps an eight-slot list per attacker in `World::combat_links`. It
 fills that list with the opponent its proximity pick engages, then follows the
 recovered scan order: a live linked enemy still within aggro is preferred over
 a fresh nearest pick, for both heroes and rival Keeper creatures. Two lists
 become one, the reciprocal unlink is implicit in the alive checks, and the
-population rule is port policy because `0x45b180` is unread. The list is not
-saved, like a cast in flight, so a load starts a fresh engagement. When the share
+population rule is port policy even though the scorer above is read. The list
+is not saved, like a cast in flight, so a load starts a fresh engagement. When
+the share
 exceeds the occupant's `+0x528` the creature also writes its own id into the
 occupant's `+0x526`, so a creature keeps the id of the scariest thing that has
 been near it. The same function
@@ -1468,10 +1529,22 @@ bytes, writes the count 7 at `+0x0`, and builds 7 elements of `0x1029` bytes at
 them at `+0xa`. The same constructor stores itself in the global `0x6cfee4` and
 writes each record's 1-based index at `+0x1000` (`0x4b8192`).
 
+The base constructor `0x4fc2c0` is also where every thing id comes from: it
+scans the ids 1 through `0xfff`, wraps, and gives up after `0x1000` tries,
+storing the object at `0x6d95c8 + 4*id` beside a validity byte at
+`0x6d85c8 + id` (`0x4fc31d`..`0x4fc367`). A thing id is therefore twelve
+bits, and the two values outside that range that the code tests - 0 and the
+`0xea60` "no target" answer - are not ids at all.
+
 The element constructor is `0x4aef80`. It chains to `0x4fc2c0`, the base every
 thing uses, which is why a player has an id in the table at `0x6d95c8` and can
 be handed to `0x4bbfd0` and `0x4ab7a0` like a thing. Its own vtable is
 `0x65e91c` (`0x4af048`, again at `0x4af0f0`).
+
+The record's alliance table is the byte array at `+0x1ae`, one entry per
+1-based player number, indexed by both records in the pair. The toggle at
+`0x50d22e`/`0x50d25d` writes 1 to both directions for one state and 0 to both
+for the other.
 
 Fields pinned so far, by offset from the record base:
 
