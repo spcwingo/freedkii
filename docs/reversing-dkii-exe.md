@@ -3483,6 +3483,27 @@ sets `DieInstantly`. The meaning of the individual bits is
 not established, so the core spawns the creature without them; the comment at
 `script_perform` now says that instead of calling the byte an attribute list.
 
+### Bit 0 of `thing+0x462`: what `Set Fight Flag` writes
+
+Action 36's case (`0x49217d`) computes its argument from the record's first
+dword, not from a parameter byte: `dec al` / `neg al` / `sbb eax,eax` /
+`inc eax` turns only a value of exactly 1 into 1, so the flag is
+`params[0] == 1`. `FUN_00486040` then sets or clears bit 0 of the subject
+thing's flags byte at `+0x462` (`0x48604e` / `0x486059`) and returns; the
+subject is the thing whose trigger tree fired, the same subject actions 20, 35
+and 43 act on.
+
+The thing constructor at `0x47faf6` writes the byte's initial `0x09`, so bit
+0 and bit 3 are on for every created thing and `Set Fight Flag` is normally a
+clear. The only readers found are in the fear/panic routine `FUN_0045df40`:
+`0x45e416` continues past its early return when bit 0 is set (or bit 2 of
+`+0x3e5`), and `0x45e5b1` skips a long block when it is clear. Both tests sit
+in the dread-versus-fear sample that `World::run_dread` stands in for, so the
+bit gates that check rather than naming a movement or combat rule of its own;
+the values the check then compares are described under the panic notes above.
+The port therefore keeps the action in `ScriptState::ignored` instead of
+writing a bit no ported code reads.
+
 ## Verified: the definition-attribute setter
 
 `FUN_0048c7e0(attr, value)` is a two-argument setter on a creature

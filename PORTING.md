@@ -634,26 +634,30 @@ per-player position to measure to. Adding one now would leave it unread until
 the broadcast is ported, so the field waits for that mechanism instead of
 being carried in advance.
 
-The port now reads the shipped halves of the mechanism: every `Creatures.kwd`
+The port reads the shipped halves of the mechanism: every `Creatures.kwd`
 row's fear (`+0xF10`) and threat (`+0xF12`) through
 `CreatureKind::fear`/`threat` and `HeroKind::fear`/`threat`, and the level
 ladders in `GlobalVariables.kwd` rows 2 and 3 through
-`LevelCurves::fear_percent`/`threat_percent`. It does **not** simulate panic:
-the broadcast and check arithmetic is decoded, but what fills the seventeen
-combat-list words and when, and the per-player position at `+0xb43` that the
-decay measures to, are still unrecovered; with no ring population the port
-cannot feed either side. The check is also
-not per tick: `FUN_0045df40` returns early unless the game clock exactly equals
-the creature's `+0x3d6`, a stamp the thing update at `0x475cb3` refreshes to
+`LevelCurves::fear_percent`/`threat_percent`. It samples them on the recovered
+clock: `FUN_0045df40` returns early unless the game clock exactly equals the
+creature's `+0x3d6`, a stamp the thing update at `0x475cb3` refreshes to
 `now + [0x6dd618] * [0x6dda1c]`. The first slot is the level cadence word every
 shipped level loads as 4; the second is fed by file record 203, shipped as 120.
 The stamp therefore advances 480 clock units, which in the portal-walk schedule
-are engine turns. Re-checking dread
-every tick would therefore be wrong independently of the ring and owner
-position. A port-owned
-substitute (a sense radius plus heart distance) made creatures flee from every
-hero and broke the campaign tests. Its `fear` field therefore remains a tick
-count set by the fear trap, not a dread-versus-threshold comparison. `+0xF0E` is **health per chicken**: the
+are engine turns, so `World::run_dread` runs every `DREAD_PERIOD_TICKS` — 1440
+port ticks, 120 seconds. The counter is the recovered one: `+0x51b` above 5 is
+reset to 0 and above 3 cut to 3, it is cleared when the sample does not exceed
+the level-scaled fear, raised when it does, forced to 3 for a group-fear-zero
+kind with an enemy beside it, and 3 runs the fear trap's flight branch. Two
+pieces are port policy, named as such in `run_dread`: the original broadcasts
+along the creature's combat ring (`+0x4f5` plus the two eight-word lists)
+after decaying its own dread by the distance to its owner player record's
+position at `+0xb43`, and the port has neither the ring's population rule nor
+a per-player position, so it takes the scariest hostile thing within
+`DREAD_RADIUS` (ten tiles) instead. A heart-distance variant was tried and
+made creatures flee from every hero, breaking the campaign tests; the radius
+alone leaves panic on the shipped magnitudes. The creature's `fear` field is still the fear trap's tick count;
+the dread comparison lives in `panic`. `+0xF0E` is **health per chicken**: the
 definition word `+0x694` that all four eating paths heal by, capped by the
 missing health, and the Prima guide's `Health/Chicken` column (Bile Demon 200,
 Knight 500, Troll 83, zero for the Imp, the Firefly, the undead, Horny and the
@@ -1890,7 +1894,14 @@ describes the original's meaning. The same top layer also has 29 `Make Hungry` (
 `+0xF4E` and printed by the Prima guide as `Chickens to Fill` — by level
 row 9, 100 at every shipped level, and adds it to the subject's `HungerNeed`
 through `FUN_00472a10`) and 36 `Set Fight Flag` (`FUN_00486040`), which the
-core does not perform.
+core does not perform. That action writes one bit: `params[0] == 1` sets or
+clears bit 0 of the subject thing's flags at `+0x462`, a byte the thing
+constructor starts at `0x09` (`0x47faf6`). The only readers found are inside
+the fear/panic routine `FUN_0045df40` (`0x45e416`, `0x45e5b1`), which gate the
+dread check along with a bit that routine already carries; the port's
+`run_dread` stands in for that routine and has no use for the gate, so writing
+the bit here would change state nothing ported reads. The action stays in
+`ScriptState::ignored` and `reversing-dkii-exe.md` records the field.
 
 The level's own walk now starts from the two places the original does.
 `Level+0x12b4` is a `Triggers.kld` condition id copied from the level file's
