@@ -2989,15 +2989,29 @@ now as a recovered radius, for Inferno.
 5. `.map` sound mapping files, which carry a 16-byte GUID
    (`{E9612C01-31D0-11D2-B409-00A0C993F203}`). The `.sdt` banks themselves
    are decoded; the mapping from game events to individual entries is curated
-   because the original event tables are not in the level files. What a `.map`
-   does carry is one readable array and a dumped structure: `creature_impSFX.map`
-   stores 34 records of 20 bytes from `+0x34` — a small id (195..246, then
-   762..841), a constant 1, a zero, a sample id (7..1000) and a trailing flag
-   that is 1 on five records — and the bytes after the array look like process
-   addresses (`0x044741a0`, `0x001b f074`), so the file is a memory image rather
-   than a self-describing table. The ids match nothing shipped: `Objects.kwd`
-   has 137 rows, the imp's two banks hold 73 entries each, and the sample ids run
-   to 1000, so which cue an id names is still unproven.
+   because the original event tables are not in the level files. What a
+   `*SFX.map` does carry is a 0x34-byte header (the GUID, then `1`, the record
+   count at `+0x1c`, and three floats) and one array of 20-byte records. Each
+   record is five dwords: an id, a word that is `1` on nearly every record
+   (`21` on the single ambience record, `0` on two front-end ones), a zero, a
+   value that behaves like a re-trigger interval in milliseconds (`3999` on
+   every GUI and effect record, `6000` on the ambience record, `5..3300` on
+   creature records), and a flag word (`0`, `1`, `0x200` and their sums). There
+   is no sample index, so the id itself must name the sample the loader
+   registered: the 179 ids collected from all 333 files form one shared space,
+   and the imp's 34 include `195..246`, the block every creature's map also
+   lists. They nevertheless match no shipped table — `Objects.kwd` has 137
+   rows, `ImpHD.sdt`/`ImpHW.sdt` have 73 entries each — and no id-to-name list
+   exists anywhere in the install, so which cue an id names is still unproven.
+   The file is a memory image rather than a self-describing table: each array
+   entry is preceded by a seven-byte prefix carrying a `.rdata`-shaped pointer
+   (`0x0066f318`) and the bytes after the array are process addresses
+   (`0x044741a0`, `0x001b f074`). The companion `*BANK.map` is the same shape
+   around a short list of registered bank names — `creature_impBANK.map` names
+   `Global\Imp`, `Global\Gui`, `Global\Terrain` and `Global\MiscCreatures`,
+   and `ambienceBANK.map` names `Global\Track_Zero`, a music bank — none of
+   which appears inside any shipped `.sdt`, so they too name runtime
+   registrations.
 6. `DKII.exe` import table and subsystem layout — the import table is read (12
    DLLs, 229 imports: DirectPlay through `weanetr.dll`, FMOD's `QMIXER` and
    DirectSound, no Miles), and the executable now opens in Ghidra; the recipe
@@ -3608,8 +3622,11 @@ now as a recovered radius, for Inferno.
   `HeroPort` for the heroes' portcullis; the two barricade rows name no model
   and stay fences), the wall torches are `Torch1.kmf`, piles are `Gold Pile.kmf`, and the heart
   chamber draws its own `DHeart Arches.kmf` arch with `DHeartPlug.kmf` for the
-  base the heart stands on (the models ship no heart body, so the beating
-  heart stays FreeDKII's own pulsing shape); rock, gold
+  base the heart stands on (the models ship no heart body — the neighbouring
+  `DHeartPiece1..20Exp.kmf` are debris chunks whose footprints all sit within
+  ±0.25 around the origin and, drawn together, make a rough ball rather than
+  the sculpted heart, so the beating heart stays FreeDKII's own pulsing
+  shape); rock, gold
   and gem tiles still
   sample `MapRock.png`/`Map-BG.PNG` with FreeDKII's own grain. Front-end text is set in the
   game's own `FONT_FRONTEND*.bf4` typefaces, decoded in
