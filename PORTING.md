@@ -3527,7 +3527,10 @@ now as a recovered radius, for Inferno.
     before the guard and creature picks, and that ordering is the port's: the
     original's target search is a family of five, dispatched on definition
     `+0x67e` (`0x45b180` for 0, `0x45ab90` for 1, `0x45a4b0` for 2, `0x45ae60`
-    for 3, `0x45a880` for 4), that returns any hostile thing, and its job
+    for 3, `0x45a880` for 4), that walks every registered player's creature
+    list (each player points back to the level's player list at `+0x1001`, and
+    the seeker scans index 0 of the eight owned-thing lists) and returns the
+    best hostile thing, and its job
     handlers dispatch through a table built at run time (`0x6cfa04`, the
     5-dword job table in `reversing-dkii-exe.md`), so which candidate wins
     beside a heart and a guard is unrecovered. The hero
@@ -3743,8 +3746,10 @@ now as a recovered radius, for Inferno.
   `0x45fe30` is the Guard Post containment test (room kind 9, its
   left/right/top/bottom rectangle at `+0x49`/`+0x4b`/`+0x4d`/`+0x4f`), while
   `0x4ef960` scores how much of a five-tile disc each owner controls. The
-  `+0x1001` list's meaning is still open, and the port has no claim, no ring
-  and no Guard Post containment.
+  finders reach players through `+0x1001`, a player record's pointer to the
+  level's player list, and scan index 0 — the creature list — of each
+  player's eight owned-thing lists; the port has no claim, no ring and no
+  Guard Post containment.
   The port keeps one eight-slot list per attacker, fills it with the opponent
   its proximity pick engages, and then follows the recovered scan order: a
   live linked enemy in aggro wins over a fresh pick. The population rule and

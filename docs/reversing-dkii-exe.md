@@ -1414,12 +1414,34 @@ ring fallback when the finder returns 0.
 
 All five share a skeleton. The seeker's side is the thing its own
 `+0x452`/`+0x454` pair names while `TurncoatTimer` runs, and its owner pointer
-at `+0x2a` otherwise. The scan starts at the owner's list head
-`*(u16 *)(owner + 0x1001)`: an entry is resolved through the thing table at
-`0x6d95c8`, its `+0x6` link heads the inner list walked through `+0x10`, and
-its `+0x3a` link is the next outer entry. That table's allocator (`0x4fc2c0`)
-hands out ids 1 through `0xfff` and wraps, so a thing id is twelve bits and
-`0xea60` is only ever the no-target sentinel.
+at `+0x2a` otherwise. That owner is a player record, and the word at
+`+0x1001` on it is a pointer to the level's player list: `0x4b8730` passes the
+list into the record's reset `0x4af170`, which stores it there (`0x4af2c3`),
+and the record's cleanup clears it again (`0x4af892`). The list object itself is
+the game object's `+0x7a` (`0x4ffc4c`, `0x512c10`).
+
+So the scan covers every player, not just the seeker's owner. The head id is
+the u16 at `list+0x0`; each player's `+0x3a` is the next player and `+0x38`
+the previous, resolved through the thing table at `0x6d95c8`, and the number of
+registered players sits at `list+0x10`. (The constructor also threads the
+seven records through a second chain headed at `list+0xe`; how that chain
+relates to the `+0x0` one is unread, and nothing here reads it.) Within a
+player, `+0x6` is the head of one of eight owned-thing lists and each thing's
+`+0x10` is the next entry
+(`+0xe` the previous). The eight heads are the u16 words at `+0x6`..`+0x15`
+and their counts the dwords at `+0x16`..`+0x35`, selected by the thing's
+`+0x12` index — the player dump prints exactly those two blocks as
+`ThingsOwnedList` and `TotalNumberOfOwnedThings`. `0x4ab7a0` attaches a thing
+(link, count, and for index 0 the per-type record from `0x4b1560`),
+`0x4ab8b0` detaches it, and `0x4ab630` sets the index to 9 for a thing that no
+longer has an owner. The finders read only `+0x6`, index 0, which attach
+maintains as the creature list — it is the index whose distinct types the
+player's `+0xffc` byte, `NumberOfCreatureTypes` in the dump, counts. A
+candidate is therefore any player's creature in the level, and the alliance
+test below is what keeps the seeker from picking its own side.
+
+That table's allocator (`0x4fc2c0`) hands out ids 1 through `0xfff` and wraps,
+so a thing id is twelve bits and `0xea60` is only ever the no-target sentinel.
 
 A candidate is dropped when
 
@@ -1520,10 +1542,9 @@ claim strength is the surplus, three halves of it. The seeker never attacks
 in this branch, and it is the only path in the family that reports success
 upward.
 
-Still unread: what the `+0x1001` list holds (the walk is structural, its
-meaning is not; the field itself is a pointer, set from the element
-constructor's argument at `0x4af039` and `0x4af2c3`, zeroed by the reset at
-`0x4af892`, and dereferenced as the first 16-bit id). The port therefore does
+Still unread: which things the other seven owned-thing indices hold (only
+index 0 is scanned here, and rooms reach this code through `player+0x36`
+instead). The port therefore does
 not implement the ring or claim protocols, and it does not yet rank
 candidates by the recovered score either — its pick is still plain proximity.
 
@@ -1562,11 +1583,34 @@ distance has no counterpart there; only the arithmetic is ported.
 
 The pointer a thing keeps at `+0x2a` - the one both the cell map's high nibble
 and this distance go through - is one of seven fixed player records, not a
-creature. The player manager's constructor `0x4b80f0` allocates `0x7123`
-bytes, writes the count 7 at `+0x0`, and builds 7 elements of `0x1029` bytes at
-`+0x4` through `0x6279f0`, so the records are contiguous and the manager joins
-them at `+0xa`. The same constructor stores itself in the global `0x6cfee4` and
-writes each record's 1-based index at `+0x1000` (`0x4b8192`).
+creature. They live in one heap block: the player list's constructor `0x4b80f0`
+allocates `0x7123` bytes (seven records of `0x1029` plus a four-byte header),
+writes the count 7 in that header, and runs the array constructor `0x6279f0`
+over the records at block+`0x4` with the element constructor `0x4aef80`. The
+list keeps the record base at `+0xa`, zeroes both of its head words (`+0x0`
+and `+0xe`), and writes each record's 1-based index at `+0x1000` (`0x4b8192`).
+
+The list object itself is the game object's `+0x7a` (`0x507812`, `0x4ffc4c`),
+and its constructor takes the game as its argument, storing it at `+0x6` and in
+the global `0x6cfee4` that the dumps and the AI read the game back through. So
+`game+0x84` is the record base (`list+0xa`), which is where the level-start
+code takes `[game+0x84]+0x4` and `[game+0x84]+0x102d` from. The list's fields:
+
+| offset | contents | evidence |
+| --- | --- | --- |
+| `+0x0` | head player thing id (u16), the chain the target finders walk; registration writes it | `0x4b817d`, `0x4b87ba`, `0x45b28d` |
+| `+0x6` | the game object | `0x4b8175` |
+| `+0xa` | player record base (seven `0x1029` elements) | `0x4b8155`, `0x4b818a` |
+| `+0xe` | link word the constructor and reset build their own seven-record chain through | `0x4b8182`, `0x4b81e4` |
+| `+0x10` | number of registered players | `0x4b87df` |
+
+`0x4b8730` registers one player: it hands the list to the record's reset
+`0x4af170` (which stores it at `player+0x1001`), unlinks the record if it was
+already in the list, and pushes it onto the head. `0x4b8610(list, number,
+&id)` finds a record by its `+0x1000` number, registers it and reports its id;
+`0x4b84f0` zeroes both head words, numbers the seven records and rebuilds the
+`+0xe` chain over them, and `0x4b8680` is the unlink, which only splices the
+record's `+0x38`/`+0x3a` pair.
 
 The base constructor `0x4fc2c0` is also where every thing id comes from: it
 scans the ids 1 through `0xfff`, wraps, and gives up after `0x1000` tries,
@@ -1600,12 +1644,13 @@ Fields pinned so far, by offset from the record base:
 | --- | --- | --- |
 | `+0x0` | vtable `0x65e91c` | `0x4af048` |
 | `+0x4` | `TagId`: the player's own thing id word | `0x4b399f` |
-| `+0x6`..`+0x15` | `ThingsOwnedList`: eight u16 thing ids, what the dump prints under that name | `0x4b39c9`..`0x4b39ed` |
+| `+0x6`..`+0x15` | `ThingsOwnedList`: eight u16 head ids, one owned-thing list per class; the class is the thing's `+0x12`, and index 0 is the creature list | `0x4b39c9`..`0x4b39ed`, `0x4ab7cc`, `0x4ab7fd` |
+| `+0x16`..`+0x35` | `TotalNumberOfOwnedThings`: eight dwords, the per-class length of those lists | `0x4b3ad5`..`0x4b3aee`, `0x4ab805` |
 | `+0x8`..`+0x12` | base thing layout: presence in `0x6d85c8`, list links at `+0x8`/`+0xa`/`+0xc`/`+0xe`/`+0x10`, list index `+0x12` | `0x4fc2c0`, `0x4ab7a0` |
 | `+0x28`/`+0x2a` | owner id and owner pointer, inherited from the base | `0x4ab7a0`, `0x4ab8b0` |
 | `+0x2d`/`+0x2e` | the record's own tile as byte coordinates, scaled by `0x1000` and biased by the view offset at `[view]` | `0x4bc0c8`..`0x4bc0e2` |
 | `+0x36` | `RoomList`: head id of the player's rooms, each room's `+0x8` is the next | `0x4b3b09`, `0x45fe8e` |
-| `+0x38`/`+0x3a` | `PlayerManagerNode` pair | `0x4b3b29` |
+| `+0x38`/`+0x3a` | `PlayerManagerNode` pair: previous and next player in the player list; `0x4b8730` splices a record in through them | `0x4b3b29`, `0x4b87a9`..`0x4b87d5` |
 | `+0x3c`/`+0x40`/`+0x44`/`+0x48` | `OwnedArea` tile rectangle, which `0x4b1210` rebuilds from the position pair | `0x4b3b4b`, `0x4aefcd`..`0x4aefd6` |
 | `+0x4c` | `TorturedCreatureTypeList` | `0x4b3b64` |
 | `+0x76` | flags dword, the base of the four sub-objects below | `0x4aefad` |
@@ -1618,7 +1663,8 @@ Fields pinned so far, by offset from the record base:
 | `+0xb29`/`+0xb2d`/`+0xb31` | zeroed dwords, the ctor's `+0xab3` from the `+0x76` base | `0x4af002`..`0x4af00e` |
 | `+0xb43`/`+0xb45` | the record's position words, returned by `0x4bbfd0` | `0x4bbfd0`, `0x4bbfe0` |
 | `+0x1000` | 1-based player number, 0 for none | `0x4b8192` |
-| `+0x1001` | pointer set from the element constructor's argument, read by the target finders as `*(u16 *)` = a list head id | `0x4af039`, `0x45b288` |
+| `+0x1001` | pointer to the level's player list (game object `+0x7a`), written by the reset from the list it is registered in, zeroed by the ctor; the target finders read its `+0x0` head | `0x4af2c3`, `0x45b28d`, `0x4b8730` |
+| `+0xffc` | `NumberOfCreatureTypes`: distinct creature types owned, kept by `0x4ab7a0`/`0x4ab8b0` | `0x4ab852`, `0x4b437c` |
 
 `+0x36` being `RoomList` is what makes `0x45fe30`'s walk a room walk: the
 finder resolves that head through the thing table, and each room's
@@ -4062,9 +4108,9 @@ Eligibility, as the scan applies it:
   comparison with a player index (`0x4a760a`..`0x4a7617`), and `+0x2a` is the
   owner pointer kept beside the owner id at `+0x28` - `0x4ab7a0` stores both
   from a 16-bit id looked up in the table at `0x6d95c8`, and `0x4ab8b0` clears
-  both. That id resolves to one of the seven player records the player manager
-  allocates in its constructor `0x4b80f0` (count 7 at `+0x0`, the records are
-  7 x `0x1029` bytes at `[manager+0xa]`, `0x7123` bytes in all), and the same
+  both. That id resolves to one of the seven player records the player list
+  constructor `0x4b80f0` allocates (7 x `0x1029` bytes at `[list+0xa]`, `0x7123`
+  bytes in all, the count 7 in the block's header), and the same
   constructor writes the 1-based player number into `+0x1000` of each record
   (`0x4b8192`), so 0 is the only value that means unowned. A creature writes
   that same byte shifted up by four bits, so the nibble doubles as the occupant
