@@ -1420,12 +1420,18 @@ list into the record's reset `0x4af170`, which stores it there (`0x4af2c3`),
 and the record's cleanup clears it again (`0x4af892`). The list object itself is
 the game object's `+0x7a` (`0x4ffc4c`, `0x512c10`).
 
-So the scan covers every player, not just the seeker's owner. The head id is
-the u16 at `list+0x0`; each player's `+0x3a` is the next player and `+0x38`
-the previous, resolved through the thing table at `0x6d95c8`, and the number of
-registered players sits at `list+0x10`. (The constructor also threads the
-seven records through a second chain headed at `list+0xe`; how that chain
-relates to the `+0x0` one is unread, and nothing here reads it.) Within a
+So the scan covers every player, not just the seeker's owner. The first id is
+the u16 at `list+0x0`; each player's `+0x3a` is the next step of that walk and
+`+0x38` the back link, both resolved through the thing table at `0x6d95c8`,
+and the number of registrations sits at `list+0x10`. `list+0xe` is the other
+end of the same `+0x38`/`+0x3a` chain: the constructor threads all seven
+records through it in record order (`0x4b81e4`), registration `0x4b8730`
+instead pushes a record at the `+0x0` end (its `+0x3a` gets the old head and
+the old head's `+0x38` gets the record, `0x4b87ba`), and the reset `0x4b84f0`
+empties the chain, zeroes both words and re-threads all seven from `+0xe`.
+Both the scan (this finder from `+0x0`, the number search `0x4b8610` from
+`+0xe`) and `0x4b8800`'s totals follow `+0x3a`; `list+0x10` is not consulted.
+Within a
 player, `+0x6` is the head of one of eight owned-thing lists and each thing's
 `+0x10` is the next entry
 (`+0xe` the previous). The eight heads are the u16 words at `+0x6`..`+0x15`
@@ -1598,19 +1604,21 @@ code takes `[game+0x84]+0x4` and `[game+0x84]+0x102d` from. The list's fields:
 
 | offset | contents | evidence |
 | --- | --- | --- |
-| `+0x0` | head player thing id (u16), the chain the target finders walk; registration writes it | `0x4b817d`, `0x4b87ba`, `0x45b28d` |
+| `+0x0` | player thing id (u16) the target finders start from, where registration pushes a record; the constructor and the reset zero it | `0x4b817d`, `0x4b87ba`, `0x4b8511`, `0x45b28d` |
 | `+0x6` | the game object | `0x4b8175` |
 | `+0xa` | player record base (seven `0x1029` elements) | `0x4b8155`, `0x4b818a` |
-| `+0xe` | link word the constructor and reset build their own seven-record chain through | `0x4b8182`, `0x4b81e4` |
-| `+0x10` | number of registered players | `0x4b87df` |
+| `+0xe` | the chain's other end, where the constructor and the reset thread the seven records in order and where the number search `0x4b8610` starts | `0x4b8182`, `0x4b81e4`, `0x4b8617` |
+| `+0x10` | number of registrations through `0x4b8730`; the reset does not rewrite it | `0x4b87df` |
 
 `0x4b8730` registers one player: it hands the list to the record's reset
 `0x4af170` (which stores it at `player+0x1001`), unlinks the record if it was
-already in the list, and pushes it onto the head. `0x4b8610(list, number,
-&id)` finds a record by its `+0x1000` number, registers it and reports its id;
-`0x4b84f0` zeroes both head words, numbers the seven records and rebuilds the
-`+0xe` chain over them, and `0x4b8680` is the unlink, which only splices the
-record's `+0x38`/`+0x3a` pair.
+already in the list, and pushes it onto the `+0x0` end. `0x4b8610(list,
+number, &id)` starts from `+0xe` and walks the `+0x3a` links, comparing each
+player's `+0x1000` number, then registers the match and reports its id;
+`0x4b84f0` is the reset: it unlinks the chain to empty, zeroes both words,
+numbers the seven records and threads all seven from `+0xe` in record order
+without touching the `+0x10` count, and `0x4b8680` is the unlink, which only
+splices the record's `+0x38`/`+0x3a` pair.
 
 The base constructor `0x4fc2c0` is also where every thing id comes from: it
 scans the ids 1 through `0xfff`, wraps, and gives up after `0x1000` tries,
