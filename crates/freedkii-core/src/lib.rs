@@ -119,10 +119,14 @@ pub const DREAD_PERIOD_TICKS: u64 = DREAD_PERIOD_TURNS * TICKS_PER_ENGINE_TURN a
 /// `0x45ab90`, 2 takes `0x45a4b0`, 3 takes `0x45ae60`, 4 takes `0x45a880`).
 /// Their scoring is decoded — a squared distance with a range-sized penalty for
 /// a target already engaged by a category-1 or category-2 thing, plus a
-/// free-slot gate on the target's own ring — but their `+0x1001` walk and the
-/// `0x45fe30` claim step are not, so the port fills its list when it engages
-/// by proximity, then prefers a live linked enemy over a fresh pick. The scan
-/// order is recovered, the population rule and the ranking are port policy.
+/// free-slot gate on the target's own ring — and so is their walk: the owner
+/// record's `+0x1001` pointer names the level's player list, so each finder
+/// scans every registered player's creature list. The claim branch category 0
+/// runs instead of attacking (the `0x45fe30` Guard Post test and the
+/// `0x4ef960` ground score) is decoded too but not ported, so the port fills
+/// its list when it engages by proximity, then prefers a live linked enemy
+/// over a fresh pick. The scan order is recovered, the population rule and the
+/// ranking are port policy.
 pub const DREAD_RADIUS: i32 = 10;
 /// Slots in each of the original's two combat lists (`.data` `+0x4f7` and
 /// `+0x507` on a creature). Both are arrays of 16-bit thing ids, zero meaning
@@ -5271,7 +5275,9 @@ pub struct World {
     /// one of the five category target-finders dispatched on definition
     /// `+0x67e`; their scoring is decoded (squared distance plus a range-sized
     /// penalty for a target already fighting a category-1 or category-2
-    /// thing), but the `+0x1001` walk and the `0x45fe30` claim step are not, so
+    /// thing) and their walk is decoded too (every registered player's
+    /// creature list, through the owner's `+0x1001` player-list pointer), but
+    /// the claim branch and its `0x45fe30` Guard Post test are not ported, so
     /// the port fills the list with the opponent it picks by proximity and
     /// then prefers a live entry over a fresh pick. That keeps an engagement
     /// stable the way the ring does, without claiming the original's
