@@ -2275,9 +2275,12 @@ impl World {
             }
             49 => {
                 // Change room owner: `[0][player][0][0][x u16][y u16]`, the
-                // tile 1-based. The original hands the Room object standing
-                // there to the player (`FUN_0050c980` case 0x31), so every
-                // tile of that room takes the new owner.
+                // tile 1-based. `FUN_0050c980` case 0x31 (handler `0x50d63b`)
+                // resolves the thing on that tile and calls the room's
+                // `SetOwner` (`0x4da790`), which rewrites the room's own
+                // `+0x1d` PlayerId and moves it between the players' `+0x36`
+                // room lists. That call never touches tiles; the core has no
+                // room entity, so the tile flood below is its stand-in.
                 let player = node.param_u8(1);
                 let x = node.param_u16(4) as i32 - 1;
                 let y = node.param_u16(6) as i32 - 1;

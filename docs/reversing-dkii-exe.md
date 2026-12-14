@@ -611,7 +611,10 @@ Three of the base cases settle shipped behaviour:
   requires the clock to equal that tick exactly before calling
   `0x4d1400(player, 0)` and continuing into the spawn (`+0x19`/`+0x425`
   gate, virtual calls at vtable `+0x1d8` and `+0x388`, coordinate `shl 0xc`
-  fixed point). What sets `+0x1d` is unrecovered. The port runs
+  fixed point). The word is written only by `Room::Init` `0x4d8920`,
+  `Room::SetOwner` `0x4da790` and the unlink helper `0x4d8f20`, and
+  action 49 and the room-health path are the callers that matter here
+  (see "The room's owner word" below). The port runs
   the past-deadline schedule per player (`<=` guard) and lets its draw
   decide, leaving the exact-equality spawn gate and the `-12` variant
   unmodelled. Action 37
@@ -1673,6 +1676,7 @@ Fields pinned so far, by offset from the record base:
 | `+0x1000` | 1-based player number, 0 for none | `0x4b8192` |
 | `+0x1001` | pointer to the level's player list (game object `+0x7a`), written by the reset from the list it is registered in, zeroed by the ctor; the target finders read its `+0x0` head | `0x4af2c3`, `0x45b28d`, `0x4b8730` |
 | `+0xffc` | `NumberOfCreatureTypes`: distinct creature types owned, kept by `0x4ab7a0`/`0x4ab8b0` | `0x4ab852`, `0x4b437c` |
+| `+0xffd` | owned-room count (byte): the player constructor zeroes it, `Room::SetOwner` decrements it for the room's old owner and increments it for the new one, and the room-transfer path at `0x4bbc40` adds the count `0x4e1910` returns, subtracting the old figure from `0x60` at `0x4bbd0c` to bound how many rooms a move may take | `0x4af2c9`, `0x4da7ad`, `0x4da828`, `0x4bbc6c`, `0x4bbd36` |
 
 `+0x36` being `RoomList` is what makes `0x45fe30`'s walk a room walk: the
 finder resolves that head through the thing table, and each room's
@@ -5298,6 +5302,66 @@ is a virtual tick with no static edge. Every early tick runs the
 fall-through, but its only draw is that `0x749814`-gated spawn, so with the
 cell at zero the early path is inert and the first block's reached-deadline
 charge plus restamp is the whole single-player behaviour.
+
+### The room's owner word (`+0x1d`)
+
+The room dump names `+0x1d` `PlayerId` and the pair at `+0x6`/`+0x8`
+`PlayerRoomListNode`, while the player dump calls its `+0x36` `RoomList`.
+A room therefore belongs to a player through a 16-bit id, not through its
+tiles. The id is the owner player thing's own `+0x4` (`TagId`), the same
+word the portal tick compares with `0x6dd5d0`. Only four instructions in
+the image write it, and they cover construction, hand-over and unlink:
+
+* **Construction.** `0x4d88b0` is the room constructor; it sets vtable
+  `0x65eaa4` and zeroes `+0x1d` at `0x4d88d9` with the rest of the header.
+  The room pool is built at `0x4e1010`: 672 records of `0xa6` bytes
+  (`0x1b3c4` allocated, one count word plus `0xa6 * 0x2a0`), each
+  constructed by `0x4d88b0` and destroyed by `0x4d8910`.
+* **`Room::Init` `0x4d8920(kind, ownerId)`.** The only direct call is
+  `0x4e14ef`. The first argument's low byte becomes the kind at `+0x18`, the
+  definition is fetched from `[0x6d850c]`'s vtable slot `+0x98` into
+  `+0x19`, and the second argument becomes `+0x1d` and is spliced in at the
+  head of that owner's `+0x36` chain: the room's `+0x8` takes the old head,
+  the old head's `+0x6` takes the room id, and the owner's `+0x36` takes it
+  too (`0x4d8992`, `0x4d89bb`, `0x4d89c6`).
+* **`Room::UnlinkFromOwner` `0x4d8f20`.** Removes the node from that chain
+  through `+0x6`/`+0x8`, clears both link words and zeroes `+0x1d`
+  (`0x4d8fb6`).
+* **`Room::SetOwner` `0x4da790(newOwnerId)`.** Decrements the old owner's
+  byte at `+0xffd`, unlinks, splices the room at the head of the new
+  owner's `+0x36` chain, stores the new id in `+0x1d`, increments the new
+  owner's `+0xffd`, and tells the class manager (`0x74b100`, vtable slot
+  `+0x24`) with the room definition's `+0x449`, the room's `+0x14` handle
+  and `0xf7`; the returned handle replaces `+0x14`. So `player+0xffd` is the
+  owned-room count; the player constructor zeroes it at `0x4af2c9`.
+
+Its callers are the places a room changes hands:
+
+* **Action 49 `Change Room Owner`**, handler `0x50d63b` (byte table
+  `0x50d76c` entry 48 selects pointer-table row 24 at `0x50d700`). The
+  record is `[0][player][0][0][x u16][y u16]`; the player byte is the
+  1-based index into the seven records at `Level+0x84` (stride `0x1029`, so
+  the record is `[Level+0x84] + (player-1)*0x1029`), and the tile is
+  1-based. It resolves the tile through the tile manager's `+0x1d8`, looks
+  the tile's thing up through `0x44e4c0`, needs that thing's id word to be
+  nonzero, then compares the room's `+0x1d` with the player record's `+0x4`
+  and calls `SetOwner` only when they differ; it returns 1, or 0 when the
+  tile carries no thing.
+* **The room's health.** `0x4da440(delta, newOwnerId)` accumulates a signed
+  dword into `Health` (`+0x35`), clamps positive health to the per-kind
+  info's `+0x1ad * Size` (`+0xa4`), and when health falls to zero or below
+  calls `SetOwner(newOwnerId)` and resets health to that info's
+  `+0x1ab * Size`. Its callers are the damage and heal sites at `0x48f9bd`,
+  `0x48fa51`, `0x48fed3`, `0x4d9cb0`, `0x4e17eb`, `0x4e1ce4`, `0x5005be`
+  and `0x514fda`. This is the room-level counterpart of tile ownership: a
+  room loses its owner when its health runs out, not when its tiles are
+  taken.
+* **Player removal.** `0x4cfd70` in the abandon/elimination path hands a
+  departing player's rooms of every kind but the Dungeon Heart (5) to the
+  id in its stack argument. The two loops at `0x4cffd3` and `0x4d0456` hand
+  them to the neutral word `0x6dd5d0` instead, keeping the heart (5) and the
+  hero-gate kinds `0x12`..`0x17` out of the hand-over. All three walk
+  `player+0x36` through each room's `+0x8`.
 
 ## Recovered: the room descriptor table, and how a casino pays
 
