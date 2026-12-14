@@ -7891,6 +7891,20 @@ fn draw_unit(
     }
 }
 
+/// The track that should be playing, if any.
+///
+/// A film carries its own soundtrack, so the dungeon or front-end loop stays
+/// silent while one is on screen; both come back when it ends or is skipped.
+fn wanted_track(sound: bool, menu: bool, film: bool) -> Option<Track> {
+    if !sound || film {
+        None
+    } else if menu {
+        Some(Track::Menu)
+    } else {
+        Some(Track::Dungeon)
+    }
+}
+
 fn draw_heart(canvas: &mut Canvas, cx: i32, cy: i32, tick: u64, half_w: i32) {
     let s = (half_w as f64 / 15.0).max(1.0);
     let d = |value: i32| (value as f64 * s) as i32;
@@ -8111,15 +8125,14 @@ impl App {
     }
 
     /// Keep one track playing: the front end's while a menu is up, a level's
-    /// while the dungeon runs, and nothing when SOUND is off.
+    /// while the dungeon runs, and nothing when SOUND is off or a film owns
+    /// the screen.
     fn sync_music(&mut self) {
-        let wanted = if !self.game.sound {
-            None
-        } else if self.game.menu.is_some() {
-            Some(Track::Menu)
-        } else {
-            Some(Track::Dungeon)
-        };
+        let wanted = wanted_track(
+            self.game.sound,
+            self.game.menu.is_some(),
+            self.game.showing_movie(),
+        );
         if self.music.as_ref().map(Music::track) == wanted {
             return;
         }
@@ -8432,6 +8445,18 @@ mod tests {
         let mut game = Game::new(&options());
         game.begin_level();
         game
+    }
+
+    #[test]
+    fn music_pauses_for_a_film_and_comes_back() {
+        // A film carries its own soundtrack, so neither loop plays over it.
+        assert_eq!(wanted_track(true, true, false), Some(Track::Menu));
+        assert_eq!(wanted_track(true, false, false), Some(Track::Dungeon));
+        assert_eq!(wanted_track(true, false, true), None);
+        assert_eq!(wanted_track(true, true, true), None);
+        // SOUND off silences both, with or without a film.
+        assert_eq!(wanted_track(false, false, false), None);
+        assert_eq!(wanted_track(false, true, true), None);
     }
 
     #[test]

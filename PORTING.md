@@ -3729,7 +3729,9 @@ now as a recovered radius, for Inferno.
   played: it is the EA logo followed by the Bullfrog mark, not game content. Each film's `adpcm_ea`
   soundtrack is decoded once with `-vn -f wav` and played through the same
   system player as the cues, so the films are no longer silent; the player is
-  owned by the film, and a skip or mute stops it. The install's music banks
+  owned by the film, and a skip or mute stops it; the background loop is
+  paused for the film's length and starts again when it ends, so the two
+  soundtracks never run together. The install's music banks
   now play too: `Sfx/Global/Track_ZeroHD.sdt` holds 21 audio segments plus 18
   empty slots for the front end and `Track_1_1HD.sdt` 46 for a dungeon, each a
   numbered MPEG piece (`1pt1-001.mp2`, ...; `Zero` runs `basszero1`, `zero_3`,
