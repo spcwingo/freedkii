@@ -21517,6 +21517,105 @@ mod tests {
         );
     }
 
+    /// Trigger kind 47 is per player: each `Players.kld` chain asks whether
+    /// its own player's heart has fallen, so a rival's chain fires when the
+    /// rival is razed and stays quiet when the Keeper's heart breaks.
+    #[test]
+    fn a_player_chain_asks_about_its_own_killed_player() {
+        let mut grid = Grid::filled(15, 7, Tile::Floor);
+        grid.set(1, 3, Tile::Heart);
+        grid.set_owner(1, 3, 3);
+        grid.set(7, 3, Tile::Heart);
+        grid.set_owner(7, 3, 4);
+        grid.set(13, 3, Tile::Heart);
+        grid.set_owner(13, 3, 5);
+        let keeper = |id, name: &str, heart_at, goblin_at| PlacedKeeper {
+            id,
+            name: name.to_string(),
+            personality: 4,
+            gold: 0,
+            mana: 0,
+            heart_at,
+            creatures: vec![PlacedCreature {
+                kind: CreatureKind::Goblin,
+                level: 1,
+                at: goblin_at,
+                health_percent: 100,
+                gold: 0,
+                trigger: 0,
+            }],
+            roster: Vec::new(),
+        };
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![
+                keeper(4, "Fabian", (7, 3), (8, 3)),
+                // Faust's goblin stands beside the Keeper's heart.
+                keeper(5, "Faust", (13, 3), (2, 3)),
+            ],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+
+        // Player 3's chain asks "was I killed?", player 4's asks the same of
+        // level 18's shape: killed by player 3, the Keeper here.
+        let node = |id: u16, tag: u32, kind: u8, child: u16, params: [u8; 8]| {
+            script::ScriptNode {
+                id,
+                next: 0,
+                child,
+                repeats: 1,
+                tag,
+                kind,
+                params,
+            }
+        };
+        let mut script = script::Script::new();
+        script.add(node(10, script::CONDITION, 47, 11, [0; 8]));
+        script.add(node(11, script::ACTION, 7, 0, [1, 0x0a, 0, 0, 1, 0, 0, 0]));
+        script.add(node(20, script::CONDITION, 47, 21, [3, 0, 0, 0, 0, 0, 0, 0]));
+        script.add(node(21, script::ACTION, 7, 0, [2, 0x0a, 0, 0, 1, 0, 0, 0]));
+        script.player_triggers = vec![(3, 10), (4, 20)];
+        script.finish();
+        world.install_script(script);
+
+        // The human's imp fells Fabian's heart; the Keeper's still stands.
+        let imp = world.spawn_creature(CreatureKind::Imp, (6, 3));
+        world.rivals[0].heart_hp = 1;
+        world.step();
+        assert!(!world.rivals[0].alive(), "Fabian's heart is rubble");
+        assert_eq!(world.rivals[0].killed_by, Some(3));
+        // The chains are walked before combat, so the tick after the death is
+        // the first one that sees the word.
+        world.step();
+        assert_eq!(
+            world.script_state.flag(2),
+            1,
+            "Fabian's chain sees its own player killed by the Keeper"
+        );
+        assert_eq!(
+            world.script_state.flag(1),
+            0,
+            "the Keeper's chain must not fire while its heart stands"
+        );
+        assert!(world.creatures.iter().any(|creature| creature.id == imp));
+
+        // Each player's word is its own: Fabian's says player 3, so a chain
+        // asking for Faust (5) does not match it, and the Keeper has no word
+        // at all until its own heart falls.
+        let word = |by: u8| node(20, script::CONDITION, 47, 0, [by, 0, 0, 0, 0, 0, 0, 0]);
+        let as_player = |id| Some(script::Subject::Player(id));
+        assert!(world.script_holds_at(&word(3), None, as_player(4)));
+        assert!(!world.script_holds_at(&word(5), None, as_player(4)));
+        assert!(!world.script_holds_at(&word(0), None, as_player(3)));
+        world.heart_killed_by = Some(5);
+        assert!(world.script_holds_at(&word(0), None, as_player(3)));
+        assert!(!world.script_holds_at(&word(3), None, as_player(3)));
+    }
+
     #[test]
     fn a_rivals_rooms_do_not_pay_the_player() {
         let grid = Grid::filled(5, 5, Tile::Floor);

@@ -3331,9 +3331,18 @@ now as a recovered radius, for Inferno.
     alliance stands the side down), the heroes' own blows land there too, and
     the side that took its last point is `World::heart_killed_by`, which the
     defeat line names. That field is not saved, because a fallen Keeper's
-    heart ends the game. A rival's creatures strike another rival's heart on
-    the same rule, so two computer Keepers at war can end each other's
+    heart ends the game. A rival's creatures strike another rival's heart     on the same rule, so two computer Keepers at war can end each other's
     realms, and the felled side's `RivalKeeper::killed_by` records the winner.
+    Trigger kind 47 now reads that word the way `0x4bdbdb` does. Each
+    `Players.kld` chain keeps its player id (`Script::player_triggers` is a
+    `(player, chain)` pair) and walks with that player as its subject, the
+    thing the evaluator is handed, so a rival's chain fires when the rival's
+    heart falls and stays quiet when another player's does; the level chain
+    asks about the local Keeper. A nonzero first parameter selects the
+    killer's 1-based player number, which is why level 18's `killed by
+    player 3` records match the Keeper's own blows, and zero matches any
+    killer. A realm lost to the time limit leaves the word unset, so it is no
+    longer read as "a player was killed".
     The tick `FUN_004d10a0`
     runs the due path (`0x4d1400(player, 1)`, then restamps `+0x49`) from
     the tick where the clock reaches `last + (count^2 + slot 3) * slot 19`

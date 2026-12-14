@@ -199,8 +199,11 @@ pub struct Script {
     pub entry: u16,
     /// Per-player trigger chains, from each `Players.kld` record's word 39
     /// bytes before its end. The original keeps 24 slots at `Level+0x30b0`
-    /// and runs every nonzero chain with mode 1, beside the level entry.
-    pub player_triggers: Vec<u16>,
+    /// and runs every nonzero chain with mode 1, beside the level entry. The
+    /// pair is the player's `Players.kld` id and its chain, because the
+    /// slot's own player is the subject the chain's conditions ask about
+    /// (trigger kind 47 is "this player was killed").
+    pub player_triggers: Vec<(u8, u16)>,
     /// Action points by authored id, as inclusive tile boxes.
     pub action_points: BTreeMap<u8, ((i32, i32), (i32, i32))>,
     /// Trigger chain each action point runs every tick, by authored id.
@@ -793,17 +796,20 @@ impl World {
             // per-player slots at `Level+0x30b0`. A map's other unreferenced
             // nodes are editor leftovers or are started by a trigger-group
             // action the port does not model, so they are not walked.
-            let mut chains: Vec<(u16, u8)> = Vec::new();
+            let mut chains: Vec<(u16, u8, Option<Subject>)> = Vec::new();
             if script.entry != 0 {
                 let mode = script
                     .get(script.entry)
                     .map(|node| node.repeats)
                     .unwrap_or(1);
-                chains.push((script.entry, mode));
+                chains.push((script.entry, mode, None));
             }
-            for trigger in &script.player_triggers {
-                // `FUN_0050c000` is called with mode 1 for a player chain.
-                chains.push((*trigger, 1));
+            for (id, trigger) in &script.player_triggers {
+                // `FUN_0050c000` is called with mode 1 for a player chain, and
+                // the chain's own player is its subject: the evaluator is
+                // handed that player's thing (`FUN_004bdbb0` reads `+0x132`
+                // on it), so trigger kind 47 asks about this player.
+                chains.push((*trigger, 1, Some(Subject::Player(*id))));
             }
             // A hand-built script that names neither word has no authored
             // entry to honour; walking its graph heads keeps callers that
@@ -811,14 +817,15 @@ impl World {
             if chains.is_empty() {
                 for root in &script.roots {
                     let mode = script.get(*root).map(|node| node.repeats).unwrap_or(1);
-                    chains.push((*root, mode));
+                    chains.push((*root, mode, None));
                 }
             }
-            for (root, mode) in chains {
+            for (root, mode, subject) in chains {
                 // The walker's mode starts as the root's repeats byte and is
                 // handed down to its children (`DKII.exe` 0x50c06b), as
-                // `walk_chain` explains.
-                self.walk_chain(root, mode, None, None, None, &mut actions, &mut fired);
+                // `walk_chain` explains. A player chain walks with that
+                // player as its subject, so kind 47 can answer for it.
+                self.walk_chain(root, mode, None, None, subject, &mut actions, &mut fired);
             }
             // Each action point runs its own chain with itself as the
             // subject: the point's tiles are what its conditions count, and
@@ -1218,7 +1225,39 @@ impl World {
             // Heroes keep their authored bounty in a separate record, not the
             // creature gold field, so a hero's tree answers false.
             (37, _) => Some(false),
+            // The player was killed. The original's case `0x4bdbdb` reads the
+            // subject player's `KilledByPlayerId` (`+0x132`), refuses while it
+            // is zero and, with a nonzero `params[0]`, resolves the killer
+            // through the thing table and compares that player's 1-based
+            // number, so the parameter selects the killing player.
+            (47, Subject::Player(id)) => {
+                Some(self.player_was_killed_by(id, node.param_u8(0)))
+            }
             _ => None,
+        }
+    }
+
+    /// Whether one player's heart has fallen, optionally by a named side.
+    ///
+    /// The original keeps the felling side on the player thing's
+    /// `KilledByPlayerId` (`+0x132`): trigger kind 47 (`0x4bdbdb`) returns
+    /// false while that word is zero, and otherwise compares the killer's
+    /// 1-based player number with the trigger's first parameter (zero matches
+    /// any killer). [`World::heart_killed_by`] and [`crate::RivalKeeper::killed_by`]
+    /// are that word, keyed by player number (owner 0 is the Keeper's own
+    /// `Players.kld` id).
+    fn player_was_killed_by(&self, id: u8, by: u8) -> bool {
+        let killer = if id == self.keeper_id() {
+            self.heart_killed_by
+        } else {
+            self.rivals
+                .iter()
+                .find(|rival| rival.id == id)
+                .and_then(|rival| rival.killed_by)
+        };
+        match killer {
+            None => false,
+            Some(side) => by == 0 || side == by,
         }
     }
 
@@ -1621,9 +1660,13 @@ impl World {
             46 => {
                 return self.tick != 0 && self.tick % self.payday_interval == 0;
             }
-            // The player was killed: an event that has happened or not. It
-            // cannot hold merely because the authored value is zero.
-            47 => return self.outcome == Some(Outcome::Defeat),
+            // The player was killed: `0x4bdbdb` reads the subject player's
+            // `KilledByPlayerId` (`+0x132`), refuses while it is zero and,
+            // with a nonzero `params[0]`, matches the killer's 1-based player
+            // number. The level's own chain is evaluated against the local
+            // Keeper, the player its level pointer belongs to; a per-player
+            // chain answers for its own player in `subject_holds`.
+            47 => return self.player_was_killed_by(self.keeper_id(), node.param_u8(0)),
             // A GUI palette button was pressed: [object kind][1-based record].
             // The shipped kinds are 1 room, 2 creature, 3 door, 4 trap and
             // 5 spell, matching the Flash Button action's own ids.
@@ -4286,6 +4329,48 @@ mod tests {
         ));
     }
 
+    /// Trigger kind 47 asks about the subject player's `KilledByPlayerId`,
+    /// not about the realm's outcome: a timeout names no killer, another
+    /// player's chain is not this player's word, and a nonzero parameter
+    /// selects the killer.
+    #[test]
+    fn condition_47_reads_the_players_killed_by_word() {
+        let mut world = world();
+        let keeper = world.keeper_id();
+        let killed = |by: u8| node(1, CONDITION, 47, 0, [by, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(
+            !world.script_holds_at(&killed(0), None, Some(Subject::Player(keeper))),
+            "the heart stands, so no word is written"
+        );
+        world.heart_killed_by = Some(5);
+        assert!(
+            world.script_holds(&killed(0)),
+            "the level chain asks about the Keeper"
+        );
+        assert!(world.script_holds_at(
+            &killed(0), None, Some(Subject::Player(keeper))
+        ));
+        assert!(
+            world.script_holds(&killed(5)),
+            "the parameter names the killer"
+        );
+        assert!(
+            !world.script_holds(&killed(4)),
+            "another player did not strike the last blow"
+        );
+        assert!(
+            !world.script_holds_at(&killed(0), None, Some(Subject::Player(6))),
+            "a chain for a player this realm does not hold has no word"
+        );
+        // A lost realm with no killer (the time limit) leaves the word unset.
+        world.heart_killed_by = None;
+        world.outcome = Some(Outcome::Defeat);
+        assert!(
+            !world.script_holds(&killed(0)),
+            "a timeout is not a player killed by another"
+        );
+    }
+
     /// The level tick walks the entry chain and the player chains, not every
     /// unreferenced node a map happens to contain.
     #[test]
@@ -4299,7 +4384,7 @@ mod tests {
         script.add(node(20, ACTION, 1, 0, [1, 3, 1, 0, 9, 0, 9, 0]));
         script.add(node(30, ACTION, 1, 0, [1, 3, 1, 0, 12, 0, 9, 0]));
         script.entry = 10;
-        script.player_triggers = vec![20];
+        script.player_triggers = vec![(3, 20)];
         script.finish();
         assert_eq!(script.roots.len(), 3, "the graph still has three heads");
         world.install_script(script);

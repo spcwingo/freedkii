@@ -157,7 +157,7 @@ fn level_files_name_their_entry_and_player_chains() {
     assert_eq!(level1.level_entry, 89, "level 1's entry condition");
     let script = level1.script().expect("level 1 trigger tree");
     assert_eq!(script.entry, 89);
-    assert_eq!(script.player_triggers, vec![1]);
+    assert_eq!(script.player_triggers, vec![(3, 1)], "player 3's chain");
 
     // mpd3 names no level entry; its whole authored script hangs off player
     // 3's trigger, the chain that carries 19 -> 52 -> 73 -> score -> win.
@@ -165,7 +165,7 @@ fn level_files_name_their_entry_and_player_chains() {
     assert_eq!(mpd3.level_entry, 0);
     let script = mpd3.script().expect("mpd3 trigger tree");
     assert_eq!(script.entry, 0);
-    assert_eq!(script.player_triggers, vec![2]);
+    assert_eq!(script.player_triggers, vec![(3, 2)], "player 3's chain");
     assert!(script.get(2).is_some(), "the player chain is a real node");
 
     let world = mpd3
@@ -205,13 +205,13 @@ fn every_shipped_map_names_chains_that_exist() {
             );
             entries += 1;
         }
-        for &id in &script.player_triggers {
+        for &(player, id) in &script.player_triggers {
             let node = script
                 .get(id)
                 .unwrap_or_else(|| panic!("{name}: player trigger {id} names no node"));
             assert!(
                 node.is_condition(),
-                "{name}: player trigger {id} is not a condition"
+                "{name}: player {player} trigger {id} is not a condition"
             );
             player_chains += 1;
         }

@@ -1104,7 +1104,9 @@ impl LoadedLevel {
                 players
                     .players
                     .iter()
-                    .filter_map(|player| (player.trigger != 0).then_some(player.trigger))
+                    .filter_map(|player| {
+                        (player.trigger != 0).then_some((player.id as u8, player.trigger))
+                    })
                     .collect()
             })
             .unwrap_or_default();
