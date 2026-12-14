@@ -3331,7 +3331,10 @@ now as a recovered radius, for Inferno.
     alliance stands the side down), the heroes' own blows land there too, and
     the side that took its last point is `World::heart_killed_by`, which the
     defeat line names. That field is not saved, because a fallen Keeper's
-    heart ends the game. The tick `FUN_004d10a0`
+    heart ends the game. A rival's creatures strike another rival's heart on
+    the same rule, so two computer Keepers at war can end each other's
+    realms, and the felled side's `RivalKeeper::killed_by` records the winner.
+    The tick `FUN_004d10a0`
     runs the due path (`0x4d1400(player, 1)`, then restamps `+0x49`) from
     the tick where the clock reaches `last + (count^2 + slot 3) * slot 19`
     engine turns and on every later one, where `count` is `+0x4d` and slots

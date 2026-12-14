@@ -12429,6 +12429,30 @@ impl World {
                 }
                 continue;
             }
+            // Another rival's heart is the same prize the Keeper's creatures
+            // chase: a creature of an unallied side strikes it where it
+            // stands. The original's heart damage is owner-agnostic, so two
+            // computer Keepers that go to war can take each other's realms.
+            if let Some(enemy) = rival_heart_under(&grid, &self.rivals, at) {
+                let heart_owner = self.rivals[enemy].id;
+                if heart_owner != owner && !self.script_state.allied(owner, heart_owner) {
+                    if creatures[index].cooldown == 0 {
+                        let damage = creatures[index].damage();
+                        self.rivals[enemy].heart_hp -= damage;
+                        creatures[index].cooldown = CREATURE_ATTACK_COOLDOWN;
+                        if self.rivals[enemy].heart_hp <= 0 {
+                            self.rivals[enemy].heart_hp = 0;
+                            // The last striker is the side that felled it, and
+                            // the original stamps exactly that word on the
+                            // felled Keeper's `KilledByPlayerId`.
+                            self.rivals[enemy].killed_by = Some(owner);
+                            let name = self.rivals[enemy].name.clone();
+                            self.log(format!("{name}'s dungeon heart is destroyed."));
+                        }
+                    }
+                    continue;
+                }
+            }
             // The nearest thing that is not its own: a hero or the human
             // Keeper's creature.
             let mut target: Option<((i32, i32), Option<usize>, Option<usize>)> = None;
@@ -21297,6 +21321,72 @@ mod tests {
         assert!(
             hp(&world, troll) < troll_before,
             "the wild creature fights back"
+        );
+    }
+
+    /// A rival's creatures go after another rival's heart the way the Keeper's
+    /// do, so a war between computer Keepers can end a realm. The mirror of
+    /// `razing_the_last_rival_heart_wins_the_realm` for two AI sides.
+    #[test]
+    fn rival_keepers_can_raze_each_others_hearts() {
+        let mut grid = Grid::filled(13, 5, Tile::Floor);
+        grid.set(1, 2, Tile::Heart);
+        grid.set_owner(1, 2, 3);
+        grid.set(5, 2, Tile::Heart);
+        grid.set_owner(5, 2, 4);
+        grid.set(11, 2, Tile::Heart);
+        grid.set_owner(11, 2, 5);
+        let keeper = |id, name: &str, heart_at, goblin_at| PlacedKeeper {
+            id,
+            name: name.to_string(),
+            personality: 4,
+            gold: 0,
+            mana: 0,
+            heart_at,
+            creatures: vec![PlacedCreature {
+                kind: CreatureKind::Goblin,
+                level: 1,
+                at: goblin_at,
+                health_percent: 100,
+                gold: 0,
+                trigger: 0,
+            }],
+            roster: Vec::new(),
+        };
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![
+                keeper(4, "Fabian", (5, 2), (8, 2)),
+                // Faust's goblin stands beside Fabian's heart.
+                keeper(5, "Faust", (11, 2), (4, 2)),
+            ],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 2), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        assert!(world.rivals[0].alive(), "both hearts stand");
+        world.rivals[0].heart_hp = 1;
+        world.step();
+        assert!(!world.rivals[0].alive(), "the rival's heart is rubble");
+        assert_eq!(
+            world.rivals[0].killed_by,
+            Some(5),
+            "Faust's goblin struck the last blow, so Fabian records player 5"
+        );
+        assert_eq!(world.rivals[0].heart_hp, 0);
+        assert!(
+            world
+                .log
+                .iter()
+                .any(|line| line == "Fabian's dungeon heart is destroyed."),
+            "the fall is logged: {:?}",
+            world.log
+        );
+        assert_eq!(
+            world.outcome, None,
+            "one rival's fall is not the Keeper's victory"
         );
     }
 
