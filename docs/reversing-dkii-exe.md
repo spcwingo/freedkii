@@ -1484,8 +1484,10 @@ bit `0x80` of `+0x231`, sets bit 0 of `+0x232` when its own `+0x28` is not
 the other two arms of that protocol.
 
 Still unread: what the `+0x1001` list holds (the walk is structural, its
-meaning is not), why the far branch demands the `0x6dd5d4` owner, and what
-`0x45fe30` decides. The port therefore does not implement the ring protocol,
+meaning is not; the field itself is a pointer, set from the element
+constructor's argument at `0x4af039` and `0x4af2c3`, zeroed by the reset at
+`0x4af892`, and dereferenced as the first 16-bit id), why the far branch
+demands the `0x6dd5d4` owner, and what `0x45fe30` decides. The port therefore does not implement the ring protocol,
 and it does not yet rank candidates by the recovered score either — its pick
 is still plain proximity.
 
