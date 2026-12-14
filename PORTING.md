@@ -3325,7 +3325,13 @@ now as a recovered radius, for Inferno.
     it. The port's `outcome` stops the Keeper's walk and each
     `RivalKeeper::alive()` stops its own, which is the same gate, and each
     rival carries that side as `RivalKeeper::killed_by`, written to the save
-    as a `rival_killed_by` line (format 58). The tick `FUN_004d10a0`
+    as a `rival_killed_by` line (format 58). The Keeper's own heart follows
+    the same rule in the other direction: a rival's or a wild creature's blow
+    lands on it (the rival pass strikes it before looking for guards, and an
+    alliance stands the side down), the heroes' own blows land there too, and
+    the side that took its last point is `World::heart_killed_by`, which the
+    defeat line names. That field is not saved, because a fallen Keeper's
+    heart ends the game. The tick `FUN_004d10a0`
     runs the due path (`0x4d1400(player, 1)`, then restamps `+0x49`) from
     the tick where the clock reaches `last + (count^2 + slot 3) * slot 19`
     engine turns and on every later one, where `count` is `+0x4d` and slots

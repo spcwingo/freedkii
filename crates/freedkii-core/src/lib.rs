@@ -5245,6 +5245,15 @@ pub struct World {
     pub heart_hp: i32,
     /// Dungeon heart maximum; later levels have a tougher heart.
     pub heart_max: i32,
+    /// The side whose creature struck the Keeper's heart last, and therefore
+    /// the side that felled it. The original keeps the attacker's owner word on
+    /// the heart (`+0x36`, written by the damage entry `0x4a98b0`) and the
+    /// heart's type-change cleanup copies it onto the owner's
+    /// `KilledByPlayerId` (`+0x132`, `0x49290b`) — the same writer that hands a
+    /// rival Keeper its killer. `None` while the heart stands; `Some(GOOD_PLAYER)`
+    /// when the heroes felled it, `Some(id)` for a rival or wild side. Not
+    /// saved: a fallen heart ends the game.
+    pub heart_killed_by: Option<u8>,
     /// Map.
     pub grid: Grid,
     /// Creatures.
@@ -5972,6 +5981,7 @@ impl World {
             available_spells: Spell::ALL.to_vec(),
             heart_hp: HEART_HP + level as i32 * 300,
             heart_max: HEART_HP + level as i32 * 300,
+            heart_killed_by: None,
             grid,
             creatures: Vec::new(),
             group: Vec::new(),
@@ -12398,6 +12408,27 @@ impl World {
             // as well made rival timers run at double speed.
             let owner = creatures[index].owner;
             let at = creatures[index].at;
+            // The human Keeper's heart is the mirror of a rival's: a creature
+            // of an unallied side standing beside one of its heart tiles
+            // strikes it before it looks for guards. The original's damage
+            // entry `0x4a98b0` is owner-agnostic — it stores whatever side
+            // swung on the heart — so the heart's own rule carries across
+            // sides, and a rival's or a wild creature's blow can end the
+            // realm the way the Keeper's ends a rival's.
+            if !self.script_state.allied(owner, keeper) && keeper_heart_under(&grid, keeper, at) {
+                if creatures[index].cooldown == 0 {
+                    let damage = creatures[index].damage();
+                    self.heart_hp -= damage;
+                    creatures[index].cooldown = CREATURE_ATTACK_COOLDOWN;
+                    if self.heart_hp <= 0 {
+                        self.heart_hp = 0;
+                        // The last striker fells it, and that side is the word
+                        // the Keeper's `KilledByPlayerId` carries.
+                        self.heart_killed_by = Some(owner);
+                    }
+                }
+                continue;
+            }
             // The nearest thing that is not its own: a hero or the human
             // Keeper's creature.
             let mut target: Option<((i32, i32), Option<usize>, Option<usize>)> = None;
@@ -12734,6 +12765,12 @@ impl World {
                 if hero.cooldown == 0 {
                     self.heart_hp -= hero.damage_now();
                     hero.cooldown = ATTACK_COOLDOWN;
+                    if self.heart_hp <= 0 {
+                        self.heart_hp = 0;
+                        // The heroes' blow fells the heart, so the Keeper's
+                        // `KilledByPlayerId` names the good player.
+                        self.heart_killed_by = Some(GOOD_PLAYER);
+                    }
                 }
                 continue;
             }
@@ -13310,7 +13347,23 @@ impl World {
             self.heart_hp = 0;
             self.outcome = Some(Outcome::Defeat);
             self.event(GameEvent::Defeat);
-            self.log("Your dungeon heart is destroyed. Defeat.");
+            // The original stamps the heart's last attacker on its owner as
+            // `KilledByPlayerId`, so the defeat can name the side that took
+            // the realm.
+            let message = match self.heart_killed_by {
+                Some(GOOD_PLAYER) => {
+                    "The heroes break your dungeon heart. Defeat.".to_string()
+                }
+                Some(side) => match self.rivals.iter().find(|rival| rival.id == side) {
+                    Some(rival) => format!(
+                        "{}'s creatures break your dungeon heart. Defeat.",
+                        rival.name
+                    ),
+                    None => "Your dungeon heart is destroyed. Defeat.".to_string(),
+                },
+                None => "Your dungeon heart is destroyed. Defeat.".to_string(),
+            };
+            self.log(message);
         } else if rivals_fallen && !self.campaign {
             // Razing the last rival's heart ends a skirmish map, where the
             // Keepers are the whole contest. A campaign realm's goal is its
@@ -15393,6 +15446,7 @@ impl World {
             available_spells,
             heart_hp,
             heart_max,
+            heart_killed_by: None,
             grid,
             creatures,
             group,
@@ -16065,6 +16119,23 @@ fn rival_heart_under(grid: &Grid, rivals: &[RivalKeeper], at: (i32, i32)) -> Opt
         }
     }
     None
+}
+
+/// Whether `at` stands beside a tile of the human Keeper's heart. Unclaimed
+/// ground reads as the Keeper's, the way the library seats do.
+fn keeper_heart_under(grid: &Grid, keeper: u8, at: (i32, i32)) -> bool {
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let (x, y) = (at.0 + dx, at.1 + dy);
+            if grid.get(x, y) == Some(Tile::Heart) {
+                let owner = grid.owner(x, y);
+                if owner == keeper || owner == 0 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn nearest_hero(heroes: &[Hero], from: (i32, i32)) -> Option<usize> {
@@ -21282,6 +21353,77 @@ mod tests {
             reloaded.rivals[0].killed_by,
             Some(3),
             "the killer word survives a save"
+        );
+    }
+
+    /// The mirror of `a_rival_keeper_holds_its_own_heart`: a rival's creature
+    /// standing beside the Keeper's heart strikes it, and the side that fells
+    /// it is the word the defeat carries. The original's damage entry
+    /// `0x4a98b0` is owner-agnostic and its heart cleanup stamps
+    /// `KilledByPlayerId` on whichever player owned the heart.
+    #[test]
+    fn a_rivals_creature_razes_the_keepers_heart() {
+        let mut grid = Grid::filled(11, 7, Tile::Floor);
+        grid.set(1, 3, Tile::Heart);
+        grid.set_owner(1, 3, 3);
+        grid.set(9, 3, Tile::Heart);
+        grid.set_owner(9, 3, 4);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Gormagon".to_string(),
+                personality: 5,
+                gold: 2_000,
+                mana: 100,
+                heart_at: (9, 3),
+                creatures: vec![PlacedCreature {
+                    kind: CreatureKind::Goblin,
+                    level: 1,
+                    at: (2, 3),
+                    health_percent: 100,
+                    gold: 0,
+                    trigger: 0,
+                }],
+                roster: Vec::new(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        assert_eq!(world.heart_killed_by, None, "no word while it stands");
+
+        let before = world.heart_hp;
+        world.step();
+        assert!(world.heart_hp < before, "the goblin strikes the heart");
+        assert_eq!(
+            world.heart_killed_by, None,
+            "a hurt heart is not a felled one"
+        );
+
+        // Let the goblin swing again on the next tick with the heart on its
+        // last point, so its blow is the one that fells it.
+        for creature in world.creatures.iter_mut().filter(|c| c.owner == 4) {
+            creature.cooldown = 0;
+        }
+        world.heart_hp = 1;
+        world.step();
+        assert_eq!(world.heart_hp, 0, "the heart is rubble");
+        assert_eq!(world.outcome, Some(Outcome::Defeat));
+        assert_eq!(
+            world.heart_killed_by,
+            Some(4),
+            "the rival's blow was the last, so the Keeper records player 4"
+        );
+        assert!(
+            world
+                .log
+                .iter()
+                .any(|line| line == "Gormagon's creatures break your dungeon heart. Defeat."),
+            "the defeat names the side that took the realm: {:?}",
+            world.log
         );
     }
 
