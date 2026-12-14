@@ -10577,6 +10577,8 @@ impl World {
             format!("Your creatures destroy {fallen}'s dungeon heart.")
         } else if killer == GOOD_PLAYER {
             format!("The heroes destroy {fallen}'s dungeon heart.")
+        } else if killer == NEUTRAL_PLAYER {
+            format!("Wild creatures destroy {fallen}'s dungeon heart.")
         } else if let Some(rival) = self.rivals.iter().find(|rival| rival.id == killer) {
             format!(
                 "{}'s creatures destroy {fallen}'s dungeon heart.",
@@ -21543,6 +21545,60 @@ mod tests {
                 .iter()
                 .any(|line| line == "Gormagon's creatures break your dungeon heart. Defeat."),
             "the defeat names the side that took the realm: {:?}",
+            world.log
+        );
+    }
+
+    /// A wild creature is player 2 and has no Keeper to quote, so the fall
+    /// says "wild creatures" instead of dropping to the anonymous line. The
+    /// word it stamps is 2, the same number trigger kind 47 compares.
+    #[test]
+    fn a_wild_creature_fells_a_rival_heart() {
+        let mut grid = Grid::filled(11, 7, Tile::Floor);
+        grid.set(1, 3, Tile::Heart);
+        grid.set_owner(1, 3, 3);
+        grid.set(9, 3, Tile::Heart);
+        grid.set_owner(9, 3, 4);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Gormagon".to_string(),
+                personality: 5,
+                gold: 0,
+                mana: 0,
+                heart_at: (9, 3),
+                creatures: Vec::new(),
+                roster: Vec::new(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        world.spawn_creature(CreatureKind::Goblin, (8, 3));
+        let wild = world
+            .creatures
+            .iter_mut()
+            .rev()
+            .find(|creature| creature.at == (8, 3))
+            .expect("the goblin spawned beside the rival heart");
+        wild.owner = NEUTRAL_PLAYER;
+        world.rivals[0].heart_hp = 1;
+        world.step();
+        assert!(!world.rivals[0].alive(), "the wild blow fells the heart");
+        assert_eq!(
+            world.rivals[0].killed_by,
+            Some(NEUTRAL_PLAYER),
+            "the felled Keeper records the wild side"
+        );
+        assert!(
+            world
+                .log
+                .iter()
+                .any(|line| line == "Wild creatures destroy Gormagon's dungeon heart."),
+            "the fall names the wild side: {:?}",
             world.log
         );
     }
