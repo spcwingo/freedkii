@@ -522,7 +522,7 @@ Three of the base cases settle shipped behaviour:
   them to the local player's `ObjectiveTextId` (`+0x19e`) and
   `ObjectiveActionPointId` (`+0x1be`). That is the only writer of the objective
   action point other than the player method at 0x4af170, and the field is read
-  only by the world dump at 0x4b3990 — so it is not what conditions 62/69
+  only by the player dump at 0x4b3990 — so it is not what conditions 62/69
   consult.
 * **Types 44, 45 and 51** (`Set Creature Moods`, the system-message toggle and
   `Set Timer Speech`) are three bits of one level byte at `+0x6321`: cases
@@ -1585,23 +1585,44 @@ The record's alliance table is the byte array at `+0x1ae`, one entry per
 `0x50d22e`/`0x50d25d` writes 1 to both directions for one state and 0 to both
 for the other.
 
+The player dump `0x4b3990` prints these records and names the fields itself:
+`Player: TagId %d [Number %d]`, then `ThingsOwnedList:`, `RoomList`,
+`PlayerManagerNode`, `OwnedArea`, `TorturedCreatureTypeList`, `Money`,
+`CurrentMana`, `ManaIncreaseRate`, `NumberOfManufacturingCreatures`,
+`NumberOfResearchingCreatures`, the tick words, `CanPopImps`,
+`ImpGenerateTick`, `ThingInHand`, `KilledByPlayerId`, `CreaturePossessed`,
+`CallToArmsOn`, `CallToArmsTag` and `CallToArmsPosition`. The format strings
+sit at `0x692048`..`0x692360` in `.data`.
+
 Fields pinned so far, by offset from the record base:
 
 | offset | contents | evidence |
 | --- | --- | --- |
 | `+0x0` | vtable `0x65e91c` | `0x4af048` |
-| `+0x4`..`+0x12` | base thing layout: id word at `+0x4`, presence in `0x6d85c8`, list links at `+0x6`/`+0x8`/`+0xa`/`+0xc`/`+0xe`/`+0x10`, list index `+0x12` | `0x4fc2c0`, `0x4ab7a0` |
+| `+0x4` | `TagId`: the player's own thing id word | `0x4b399f` |
+| `+0x6`..`+0x15` | `ThingsOwnedList`: eight u16 thing ids, what the dump prints under that name | `0x4b39c9`..`0x4b39ed` |
+| `+0x8`..`+0x12` | base thing layout: presence in `0x6d85c8`, list links at `+0x8`/`+0xa`/`+0xc`/`+0xe`/`+0x10`, list index `+0x12` | `0x4fc2c0`, `0x4ab7a0` |
 | `+0x28`/`+0x2a` | owner id and owner pointer, inherited from the base | `0x4ab7a0`, `0x4ab8b0` |
 | `+0x2d`/`+0x2e` | the record's own tile as byte coordinates, scaled by `0x1000` and biased by the view offset at `[view]` | `0x4bc0c8`..`0x4bc0e2` |
-| `+0x36`/`+0x38`/`+0x3a` | three zeroed words | `0x4aefc1`..`0x4aefc9` |
-| `+0x3c`/`+0x40`/`+0x44`/`+0x48` | four zeroed dwords, the accumulators `0x4b1210` rebuilds from the position pair | `0x4aefcd`..`0x4aefd6` |
-| `+0x4c` | zeroed word | `0x4aefd9` |
+| `+0x36` | `RoomList`: head id of the player's rooms, each room's `+0x8` is the next | `0x4b3b09`, `0x45fe8e` |
+| `+0x38`/`+0x3a` | `PlayerManagerNode` pair | `0x4b3b29` |
+| `+0x3c`/`+0x40`/`+0x44`/`+0x48` | `OwnedArea` tile rectangle, which `0x4b1210` rebuilds from the position pair | `0x4b3b4b`, `0x4aefcd`..`0x4aefd6` |
+| `+0x4c` | `TorturedCreatureTypeList` | `0x4b3b64` |
 | `+0x76` | flags dword, the base of the four sub-objects below | `0x4aefad` |
+| `+0x7e` | `Money` | `0x4b3b7a` |
+| `+0x82` | `CurrentMana` | `0x4b3b93` |
+| `+0x86` | `ManaIncreaseRate` (the difficulty factor at `0x74aa3a`) | `0x4b3bac` |
+| `+0x8a`/`+0x8e` | manufacturing and researching creature counts | `0x4b3bc5`, `0x4b3bde` |
+| `+0x92` | `LastScanTick` | `0x4b3bf7` |
 | `+0x1a3`, `+0x9ab`, `+0xae1`, `+0x100d` | four constructed sub-objects, all with the same `0x12`/`0x2c` arguments | `0x4af019`, `0x4af02e`, `0x4af09a`, `0x4af0aa` |
 | `+0xb29`/`+0xb2d`/`+0xb31` | zeroed dwords, the ctor's `+0xab3` from the `+0x76` base | `0x4af002`..`0x4af00e` |
 | `+0xb43`/`+0xb45` | the record's position words, returned by `0x4bbfd0` | `0x4bbfd0`, `0x4bbfe0` |
 | `+0x1000` | 1-based player number, 0 for none | `0x4b8192` |
-| `+0x1001` | dword constructor argument | `0x4af039` |
+| `+0x1001` | pointer set from the element constructor's argument, read by the target finders as `*(u16 *)` = a list head id | `0x4af039`, `0x45b288` |
+
+`+0x36` being `RoomList` is what makes `0x45fe30`'s walk a room walk: the
+finder resolves that head through the thing table, and each room's
+`PlayerRoomListNode` at `+0x8` is the next room of the same player.
 
 What the four sub-objects hold, the fields the reset method near `0x4af2xx`
 writes (`+0xa1`..`+0xa9`, the `0xec2`/`0xec6` name buffer, `+0xf06`, the
