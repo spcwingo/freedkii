@@ -78,14 +78,7 @@ fn ffmpeg_decodes_the_first_shipped_wave() {
     let Some((_, entry)) = library.entry(Cue::Dig) else {
         panic!("dig has no wave");
     };
-    let have_ffmpeg = std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false);
-    if !have_ffmpeg {
+    if !have_ffmpeg() {
         eprintln!("skipping: ffmpeg is not installed");
         return;
     }
@@ -107,6 +100,45 @@ fn ffmpeg_decodes_the_first_shipped_wave() {
         at += 8 + size + (size & 1);
     }
     assert!(data > 4_000, "decoded only {data} bytes of samples");
+}
+
+fn have_ffmpeg() -> bool {
+    std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// A music segment is larger than a pipe buffer, so this pins the threaded
+/// feed that keeps `decode_to_wav` from deadlocking on the input pipe.
+#[test]
+fn ffmpeg_decodes_a_music_segment_larger_than_a_pipe() {
+    let Some(root) = data_root() else {
+        eprintln!("skipping: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    if !have_ffmpeg() {
+        eprintln!("skipping: ffmpeg is not installed");
+        return;
+    }
+    let bank = freedkii_audio::SdtBank::open(&root.join("Sound/Sfx/Global/Track_1_1HD.sdt"))
+        .expect("track 1 music bank");
+    let entry = bank
+        .entries
+        .iter()
+        .find(|entry| entry.has_audio())
+        .expect("a music segment");
+    assert!(
+        entry.data.len() > 64 * 1024,
+        "the segment is only {} bytes, so it would not pin the pipe fix",
+        entry.data.len()
+    );
+    let wav = decode_to_wav(entry).expect("decoded a music segment");
+    assert_eq!(&wav[..4], b"RIFF");
+    assert!(wav.len() > 100_000, "decoded only {} bytes", wav.len());
 }
 
 #[test]

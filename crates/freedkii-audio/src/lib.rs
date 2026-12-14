@@ -3,9 +3,9 @@
 //! The port's own cues and music are synthesised here, so the game sounds the
 //! same on a machine with no install and needs no sample library. The install's
 //! `.sdt` banks (see [`sdt`]) can still be read and decoded with FFmpeg, and
-//! `FREEDKII_RETAIL_AUDIO` switches the cues over to them when that is wanted;
-//! the bank name and stored wave name for every cue are listed in
-//! [`Cue::source`].
+//! `FREEDKII_RETAIL_AUDIO` switches the cues and the music over to them when
+//! that is wanted; the bank name and stored wave name for every cue are listed
+//! in [`Cue::source`], and the music banks in [`Track::retail_banks`].
 //!
 //! The project ships no third-party audio code. Playback is delegated to
 //! whichever common command-line player is installed (`paplay`, `aplay`,
@@ -452,6 +452,24 @@ impl Track {
     pub fn wav(self) -> Vec<u8> {
         wav_bytes(&synthesise_music(self))
     }
+
+    /// The shipped banks that hold this track, in the order their segments
+    /// play, when `FREEDKII_RETAIL_AUDIO` asks for the install's music.
+    ///
+    /// Each bank is a run of numbered MPEG segments (`1pt1-001.mp2`, ...) that
+    /// the game streams in order; one loop is one pass over the bank. Which
+    /// shipped bank the original picks for a menu or a realm is not recovered
+    /// (the executable's chooser builds the names at run time and this install
+    /// ships no `Sound/Music` folder), so the choice here is the port's: the
+    /// `Zero` bank for the front end and the first part of track 1 for a
+    /// dungeon. The other shipped banks (`Track_1_2`..`1_4`, `Track_1SG`,
+    /// `Track_3_1`..`3_4`) are left unplayed.
+    pub fn retail_banks(self) -> &'static [&'static str] {
+        match self {
+            Track::Menu => &["Track_ZeroHD.sdt"],
+            Track::Dungeon => &["Track_1_1HD.sdt"],
+        }
+    }
 }
 
 /// The chord each bar is built on, in A minor, as a root frequency.
@@ -532,6 +550,43 @@ fn finish_loop(mix: Mixer) -> Vec<i16> {
         .collect()
 }
 
+/// One pass of a music program: the WAV to play and, for a shipped segment,
+/// the MPEG payload that is decoded into it on first use.
+#[derive(Debug)]
+struct Segment {
+    /// Where the WAV lives in the temporary cache.
+    wav: PathBuf,
+    /// The stored payload, when this is a shipped `.sdt` entry.
+    source: Option<SdtEntry>,
+}
+
+impl Segment {
+    /// Make sure the WAV is on disk. A synthesised pass is already written, so
+    /// only a shipped segment does any work here.
+    fn ensure(&self) -> bool {
+        if self.wav.exists() {
+            return true;
+        }
+        let Some(source) = &self.source else {
+            return false;
+        };
+        let Some(bytes) = sdt::decode_to_wav(source) else {
+            return false;
+        };
+        std::fs::write(&self.wav, bytes).is_ok()
+    }
+}
+
+/// What a music thread walks, one pass at a time.
+#[derive(Debug)]
+struct Program {
+    /// The passes, in play order.
+    segments: Vec<Segment>,
+    /// How long a pass should last, when the program knows it; a shipped
+    /// segment's length is left to the player and the file.
+    pass: Option<std::time::Duration>,
+}
+
 /// A track playing on a loop.
 ///
 /// The loop is a separate thread because each pass is a fresh player process:
@@ -572,21 +627,19 @@ pub fn play_music(track: Track) -> Option<Music> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
-    let dir = std::env::temp_dir().join("freedkii-music");
-    std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join(format!("{}-{BANK_REVISION}.wav", track.name()));
-    if !path.exists() {
-        std::fs::write(&path, track.wav()).ok()?;
+    let program = retail_program(track).unwrap_or_else(|| synth_program(track));
+    let first_segment = program.segments.first()?;
+    if !first_segment.ensure() {
+        return None;
     }
     // Spawn once here so a machine with no player does not get a thread that
     // does nothing.
-    let mut first = spawn_player(&path)?;
+    let mut first = spawn_player(&first_segment.wav)?;
     let stop = Arc::new(AtomicBool::new(false));
     let thread = {
         let stop = Arc::clone(&stop);
-        let path = path.clone();
-        let full_pass = std::time::Duration::from_millis(track.length_ms() as u64);
         std::thread::spawn(move || {
+            let mut index = 0usize;
             loop {
                 let started = std::time::Instant::now();
                 // Wait for this pass to end, checking for a stop as we go so
@@ -606,14 +659,21 @@ pub fn play_music(track: Track) -> Option<Music> {
                 }
                 // A player that gives up long before the file ends (no sound
                 // server, for instance) would otherwise be restarted as fast
-                // as it exits, so stop instead of spinning.
-                if started.elapsed() < full_pass / 2 {
+                // as it exits, so stop instead of spinning. A shipped segment
+                // has no known length, so it only has to outlast a start-up.
+                let gave_up = match program.pass {
+                    Some(pass) => started.elapsed() < pass / 2,
+                    None => started.elapsed() < std::time::Duration::from_millis(200),
+                };
+                if gave_up || stop.load(Ordering::Relaxed) {
                     return;
                 }
-                if stop.load(Ordering::Relaxed) {
+                index = (index + 1) % program.segments.len();
+                let segment = &program.segments[index];
+                if !segment.ensure() {
                     return;
                 }
-                match spawn_player(&path) {
+                match spawn_player(&segment.wav) {
                     Some(child) => first = child,
                     None => return,
                 }
@@ -625,6 +685,70 @@ pub fn play_music(track: Track) -> Option<Music> {
         stop,
         thread: Some(thread),
     })
+}
+
+/// The synthesised loop, written on first use.
+fn synth_program(track: Track) -> Program {
+    let mut segments = Vec::new();
+    let dir = std::env::temp_dir().join("freedkii-music");
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let path = dir.join(format!("{}-{BANK_REVISION}.wav", track.name()));
+        if !path.exists() {
+            let _ = std::fs::write(&path, track.wav());
+        }
+        segments.push(Segment {
+            wav: path,
+            source: None,
+        });
+    }
+    Program {
+        segments,
+        pass: Some(std::time::Duration::from_millis(track.length_ms() as u64)),
+    }
+}
+
+/// The install's own music segments, when `FREEDKII_RETAIL_AUDIO` asks for
+/// them and the banks can be read.
+fn retail_program(track: Track) -> Option<Program> {
+    if std::env::var_os("FREEDKII_RETAIL_AUDIO").is_none() {
+        return None;
+    }
+    let global = shipped_sounds()?;
+    let mut segments = Vec::new();
+    for name in track.retail_banks() {
+        let bank = SdtBank::open(&global.join(name)).ok()?;
+        let stem = bank_stem(&bank).to_string();
+        for entry in &bank.entries {
+            if !entry.has_audio() {
+                continue;
+            }
+            let wav = cached_wav(&stem, &entry.name)?;
+            segments.push(Segment {
+                wav,
+                source: Some(entry.clone()),
+            });
+        }
+    }
+    if segments.is_empty() {
+        None
+    } else {
+        Some(Program {
+            segments,
+            pass: None,
+        })
+    }
+}
+
+/// The `Sfx/Global` folder of the install, when one is found.
+fn shipped_sounds() -> Option<PathBuf> {
+    let root = detect_data()?;
+    for candidate in [root.clone(), root.join("Sound"), root.join("Data/Sound")] {
+        let global = candidate.join("Sfx/Global");
+        if global.is_dir() {
+            return Some(global);
+        }
+    }
+    None
 }
 
 /// Write every cue as a WAV into `directory` (created if needed).
@@ -793,19 +917,9 @@ fn play_shipped(cue: Cue) -> bool {
 }
 
 fn play_entry(bank: &SdtBank, entry: &SdtEntry) -> bool {
-    let dir = std::env::temp_dir().join("freedkii-sdt");
-    if std::fs::create_dir_all(&dir).is_err() {
+    let Some(path) = cached_wav(bank_stem(bank), &entry.name) else {
         return false;
-    }
-    let key = format!(
-        "{}-{}",
-        bank.path
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or("bank"),
-        safe_name(&entry.name)
-    );
-    let path = dir.join(format!("{key}.wav"));
+    };
     if !path.exists() {
         let Some(bytes) = sdt::decode_to_wav(entry) else {
             return false;
@@ -815,6 +929,21 @@ fn play_entry(bank: &SdtBank, entry: &SdtEntry) -> bool {
         }
     }
     play_file(&path)
+}
+
+/// The bank's file stem, which keys its entries in the WAV cache.
+fn bank_stem(bank: &SdtBank) -> &str {
+    bank.path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("bank")
+}
+
+/// Where a decoded entry's WAV is cached, whether or not it exists yet.
+fn cached_wav(bank: &str, name: &str) -> Option<PathBuf> {
+    let dir = std::env::temp_dir().join("freedkii-sdt");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir.join(format!("{bank}-{}.wav", safe_name(name))))
 }
 
 fn safe_name(name: &str) -> String {
@@ -962,6 +1091,46 @@ mod tests {
                 assert!(edge.abs() < 400, "{} clicks at the loop point", track.name());
             }
         }
+    }
+
+    #[test]
+    fn every_track_names_a_retail_bank() {
+        for track in [Track::Menu, Track::Dungeon] {
+            let banks = track.retail_banks();
+            assert!(!banks.is_empty(), "{} names no retail bank", track.name());
+            assert!(banks.iter().all(|bank| bank.ends_with(".sdt")));
+        }
+        assert_ne!(Track::Menu.retail_banks(), Track::Dungeon.retail_banks());
+    }
+
+    #[test]
+    fn retail_music_banks_are_shipped_segment_banks() {
+        let Some(data) = std::env::var_os("DK2_DATA") else {
+            eprintln!(
+                "skipping the retail music check: set DK2_DATA to the install's Data directory"
+            );
+            return;
+        };
+        let global = Path::new(&data).join("Sound/Sfx/Global");
+        let mut checked = 0;
+        for track in [Track::Menu, Track::Dungeon] {
+            for name in track.retail_banks() {
+                let bank = SdtBank::open(&global.join(name))
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+                let audio = bank.entries.iter().filter(|entry| entry.has_audio()).count();
+                assert!(audio > 0, "{name} holds no audio segments");
+                for entry in bank.entries.iter().filter(|entry| entry.has_audio()) {
+                    assert_eq!(
+                        entry.data.first().copied(),
+                        Some(0xff),
+                        "{name}: {} is not MPEG audio",
+                        entry.name
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 2, "only {checked} retail music bank(s) checked");
     }
 
     #[test]

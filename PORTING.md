@@ -3564,8 +3564,9 @@ now as a recovered radius, for Inferno.
   procedural shapes for anything the pack lacks. Sound and music are original
   too: `freedkii-audio` synthesises each of its nine cues and both loops, the
   front end's and the dungeon's, and plays those by default, so a build with no
-  install still has sound; the shipped `.sdt` banks are read only when
-  `FREEDKII_RETAIL_AUDIO` asks for them. What still comes from the install is
+  install still has sound; the shipped `.sdt` banks, cues and music segments
+  alike, are read only when `FREEDKII_RETAIL_AUDIO` asks for them. What still
+  comes from the install is
   the `.tgq` cutscenes and the speech recorded for each level, which need new
   recordings rather than generated sound.
 - **M1 (partly done)** — the native isometric GUI (camera pan/zoom, circular
@@ -3728,8 +3729,22 @@ now as a recovered radius, for Inferno.
   played: it is the EA logo followed by the Bullfrog mark, not game content. Each film's `adpcm_ea`
   soundtrack is decoded once with `-vn -f wav` and played through the same
   system player as the cues, so the films are no longer silent; the player is
-  owned by the film, and a skip or mute stops it. Campaign music and editor
-  compatibility are still open, as is reading the original's saves.
+  owned by the film, and a skip or mute stops it. The install's music banks
+  now play too: `Sfx/Global/Track_ZeroHD.sdt` holds 21 audio segments plus 18
+  empty slots for the front end and `Track_1_1HD.sdt` 46 for a dungeon, each a
+  numbered MPEG piece (`1pt1-001.mp2`, ...; `Zero` runs `basszero1`, `zero_3`,
+  ...) that the game streams in order, so one pass over a bank is one loop. They play when `FREEDKII_RETAIL_AUDIO`
+  asks for the install's audio, the same switch the cues use; otherwise the
+  port's synthesised loops stay the default. Which shipped bank the original
+  picks for the menu or a realm is not recovered — the executable builds the
+  names at run time (`%sdata\sound\Music\`, and this install ships no
+  `Sound/Music` folder) — so the choice of `Zero` for the front end and
+  track 1's first part for a dungeon is the port's, and the other eight banks
+  stay unplayed. Decoding a segment exposed a deadlock in the shared decoder:
+  the input pipe filled while FFmpeg blocked on its full output pipe, so the
+  payload is now fed from its own thread and a real-install test decodes one
+  185 KB segment. Editor compatibility is still open, as is reading the
+  original's saves.
 
 A full behaviour-identical clone is a multi-year project of the scale of
 KeeperFX. M0, M0.5 and part of M3 give a verified data foundation and a playable

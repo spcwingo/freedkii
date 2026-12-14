@@ -237,8 +237,17 @@ pub fn decode_to_wav(entry: &SdtEntry) -> Option<Vec<u8>> {
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
-    child.stdin.take()?.write_all(&entry.data).ok()?;
+    // The payload can be larger than a pipe buffer while FFmpeg is already
+    // writing its own output, so feed the input from its own thread. Writing
+    // it here first would deadlock: FFmpeg fills the output pipe, stops
+    // reading, and this process blocks on the input pipe.
+    let mut stdin = child.stdin.take()?;
+    let payload = entry.data.clone();
+    let writer = std::thread::spawn(move || {
+        let _ = stdin.write_all(&payload);
+    });
     let output = child.wait_with_output().ok()?;
+    let _ = writer.join();
     if !output.status.success() {
         return None;
     }
