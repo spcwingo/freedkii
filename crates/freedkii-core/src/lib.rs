@@ -9799,7 +9799,9 @@ impl World {
     /// the two removers call it only when `0x493fa0`/`0x493fc0` accept the
     /// thing for `thing+0x12b == 0x9`), and `0x493fa0` stores the pushed
     /// argument at `+0x149` on those things, so the gated set is the live
-    /// type-9 things, not chickens (which are type `0x2f`). The port's
+    /// row-9 things. Row 9 is `Chicken` (`Objects.kwd` record 8; ids are
+    /// 1-based rows, the numbering that makes `0x23` row 35 `Chicken Coop`),
+    /// not the `0x2f` row-47 `Egg` a hatchery lays. The port's
     /// cap is live birds per side stopping at the smaller of twice the
     /// side's hatchery tiles (the room's own "feeds 2 creatures per tile"
     /// blurb) and the shipped per-side 12. The second gate keeps only

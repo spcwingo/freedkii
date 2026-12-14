@@ -5112,11 +5112,15 @@ byte's own setter is `0x4d3470`: the raiser at `0x4b6527` runs only after
 `0x493fc0` returns nonzero for the thing, and both lowerers (`0x4b656b`,
 `0x4ab9bd`) call it only when `0x493fa0(thing, ...)` accepts it — and
 `0x493fa0`/`0x493fc0` both refuse anything whose `thing+0x12b` is not
-`0x9` (`0x493fa0` stores its argument at `+0x149` on type-9 things, which
+`0x9` (`0x493fa0` stores its argument at `+0x149` on the row-9 things, which
 the hatchery path later copies onto arrivals at `0x4d3777`). The two
 callers pass 1 on creation (`0x4b6517`) and 0 on removal (`0x4b6557`),
 and `0x493fc0` returns the stored bit — so `+0x149` is a liveness bit
-and `+0x1c1` counts live type-9 things, whose kind stays unrecovered.
+and `+0x1c1` counts the live `Objects.kwd` row-9 things. Row 9 is `Chicken`
+(record 8 in the file; every id in these tables is the 1-based row, the
+same numbering that makes `0x23` row 35 `Chicken Coop` and `0x2f` row 47
+`Egg`), so the counter is the map-placeable chicken object, a different row
+from the `0x2f` egg a hatchery lays.
 The second gate counts the coops
 on the room's tiles (`0x4d3755..0x4d377c` walks the `+0xe` chain through
 `+0x129`, counting `+0x12b == 0x23`) and picks the
