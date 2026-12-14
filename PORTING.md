@@ -253,8 +253,8 @@ Heroes march on the Keeper's heart and on no other. In the retail game a hero
 is an ordinary creature of player slot 1 (that slot's spawns hand its id out as
 the owner, see the portal paragraph), and the recovered target search
 (`0x45a4b0`, `0x45a880`, `0x45ab90`, `0x45ae60`, `0x45b180`) tests a
-candidate's war word, `SneakingAs`, class, owner, distance, line of sight and
-the ring's free-slot flag, and the only candidates it names by kind are the
+candidate's alliance byte, `SneakingAs`, class, owner, distance, line of sight
+and the ring's free-slot flag, and the only candidates it names by kind are the
 `+0x25d` sub-object id 6 with `+0x32c` at `0xf8` or `0xc7`, which two of the
 four scoring variants reject while the seeker's `+0x52e` is set; nothing
 recovered keeps a hero off a rival Keeper's heart. The category byte
@@ -3737,8 +3737,14 @@ now as a recovered radius, for Inferno.
   but which id gets linked is decided by one of five category target-finders
   dispatched on definition `+0x67e`, and their scoring is now decoded (the
   `+0x67e == 0` member `0x45b180`, and the range-sized penalties the others
-  add for a target's already-engaged category), while the `0x6dd5d4` owner
-  demand, the `+0x1001` list's meaning and the `0x45fe30` claim step are not.
+  add for a target's already-engaged category). The `+0x67e == 0` member is
+  not only a finder: a creature far from its owner whose candidate stands in
+  one of the owner's Guard Posts claims that ground instead of attacking, and
+  `0x45fe30` is the Guard Post containment test (room kind 9, its
+  left/right/top/bottom rectangle at `+0x49`/`+0x4b`/`+0x4d`/`+0x4f`), while
+  `0x4ef960` scores how much of a five-tile disc each owner controls. The
+  `+0x1001` list's meaning is still open, and the port has no claim, no ring
+  and no Guard Post containment.
   The port keeps one eight-slot list per attacker, fills it with the opponent
   its proximity pick engages, and then follows the recovered scan order: a
   live linked enemy in aggro wins over a fresh pick. The population rule and

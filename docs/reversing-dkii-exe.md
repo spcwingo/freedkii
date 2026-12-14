@@ -1474,22 +1474,58 @@ The lowest score wins and the finder returns that id, or 0.
 its owner's `+0xb43` position: a squared tile distance under 13 tiles² (about
 3.6 tiles) sets a near flag. A candidate whose class byte is `0x694de4`, or
 a seeker that is near its owner, takes the scoring path above. Otherwise the
-candidate must be owned by the player word at `0x6dd5d4`, and the finder runs
-a ring protocol instead of scoring: it writes the candidate id into its own
-`+0x4f5` scratch word, calls `0x45fe30`, and when that accepts, unlinks the
-previous `+0x4f5` target through `0x45d850`, clears the scratch word, clears
-bit `0x80` of `+0x231`, sets bit 0 of `+0x232` when its own `+0x28` is not
-`0x6dd5d4` and clears it when it is, and returns `0xea60`. `0x4604b0` and
-`0x470a90`, called with the candidate's `+0x24d` sub-object and position, are
-the other two arms of that protocol.
+candidate must be owned by the player `0x6dd5d4` names, and the finder claims
+ground instead of attacking.
+
+The two globals are filled once when a level starts (`0x5079d9`, `0x5079ec`)
+from the first two player records' id words — `[players+0x4]` into `0x6dd5d4`,
+`[players+0x1029+0x4]` into `0x6dd5d0` — so they are the ids of player 1 and
+player 2.
+
+The claim path is:
+
+1. If the candidate already targets something (`+0x4f5` nonzero) it has to be
+   this seeker; otherwise the candidate is skipped. The seeker then writes the
+   candidate id into its own `+0x4f5` and calls `0x45fe30`.
+2. `0x45fe30(seeker)` answers 0 for a seeker owned by either of those two
+   players, and for a `+0x4f5` that is not a live thing with `+0x12` zero. It
+   then walks the owner player's room list — head at `player+0x36`, linked
+   through `room+0x8` — and asks whether the candidate's tile lies inside a
+   room whose kind byte `+0x18` is 9, the Guard Post. The test is the room's
+   `+0x49`/`+0x4b` (left/right) and `+0x4d`/`+0x4f` (top/bottom) rectangle
+   widened by the small byte at `0x6dd9fc & 0xff`, and the first such room
+   containing the point answers 1.
+3. With that answer, the finder scores the ground: `0x4ef960(owner, position,
+   0x5000)` sums the level-scaled weight of the owner's own things inside a
+   five-tile radius of the candidate, once for the candidate's owner and once
+   for the seeker's. If three quarters of the seeker owner's score already
+   beats the candidate owner's, the claim is abandoned; otherwise
+   `0x470a90(seeker+0x24d, position, (enemy - own*3/4)*3/2)` records the claim
+   strength and `0x4604b0(seeker+0x24d)` picks the tile (its random draws come
+   from the LCG at `world+0x15a0`, multiply `0x19660d` then add `0x3c6ef35f`).
+4. When either of those two answers nonzero the finder takes the previous
+   `+0x4f5` target out of the seeker's ring: through `0x45d850`, which removes
+   both directions, when the `+0x51c & 0xf` nibble is below 2 or is 3, and on
+   the `0x4604b0` arm also by clearing the seeker's id from that target's own
+   `+0x4f7`/`+0x507` slots in place. It then clears `+0x4f5`, calls `0x487400`
+   when bit 2 of `+0x3e5` is set and `+0x3f8` is nonzero, clears bit `0x80` of
+   `+0x231`, sets bit 0 of `+0x232` when the seeker's owner is not `0x6dd5d4`
+   and clears it when it is, and returns `0xea60`, which makes the whole
+   seeker report success.
+
+So an imp whose owner is neither player 1 nor player 2 takes a player-1
+creature standing inside one of its owner's Guard Posts as the mark for a
+claim, and only when the ground there is mostly that creature's side: the
+claim strength is the surplus, three halves of it. The seeker never attacks
+in this branch, and it is the only path in the family that reports success
+upward.
 
 Still unread: what the `+0x1001` list holds (the walk is structural, its
 meaning is not; the field itself is a pointer, set from the element
 constructor's argument at `0x4af039` and `0x4af2c3`, zeroed by the reset at
-`0x4af892`, and dereferenced as the first 16-bit id), why the far branch
-demands the `0x6dd5d4` owner, and what `0x45fe30` decides. The port therefore does not implement the ring protocol,
-and it does not yet rank candidates by the recovered score either — its pick
-is still plain proximity.
+`0x4af892`, and dereferenced as the first 16-bit id). The port therefore does
+not implement the ring or claim protocols, and it does not yet rank
+candidates by the recovered score either — its pick is still plain proximity.
 
 The port keeps an eight-slot list per attacker in `World::combat_links`. It
 fills that list with the opponent its proximity pick engages, then follows the
@@ -1497,12 +1533,13 @@ recovered scan order: a live linked enemy still within aggro is preferred over
 a fresh nearest pick, for both heroes and rival Keeper creatures. Two lists
 become one, the reciprocal unlink is implicit in the alive checks, and the
 population rule is port policy even though the scorer above is read. The list
-is not saved, like a cast in flight, so a load starts a fresh engagement. When
-the share
-exceeds the occupant's `+0x528` the creature also writes its own id into the
+is not saved, like a cast in flight, so a load starts a fresh engagement.
+
+The threat share adder `0x45b970` runs on its own every tick: when the share
+exceeds the occupant's `+0x528` the creature writes its own id into the
 occupant's `+0x526`, so a creature keeps the id of the scariest thing that has
-been near it. The same function
-rolls the accumulated `+0x517` into `+0x519` and then clears `+0x517`:
+been near it. The same function rolls the accumulated `+0x517` into `+0x519`
+and then clears `+0x517`:
 
 ```c
 distance = max(|x - tile.x|, |y - tile.y|);   /* tile from FUN_004bbfd0(this+0x2a) */
