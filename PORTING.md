@@ -56,7 +56,9 @@ What is implemented and verified:
   research by a researcher creature, guard-room damage bonus, workshop-gated
   traps and workshop-manufactured doors, temple
   heart healing and resurrection, prison capture and conversion, graveyard and
-  torture-chamber prerequisites;
+  torture-chamber prerequisites (the original's graveyard also collects a
+  decompose meter and raises a vampire per 60 points; the port does not
+  simulate corpses or that spawn);
 - 13 creature types with distinct hit points, damage, range, speed, mana cost
   and research tier; shipped health/damage/pay values; experience and levelling
   to 10; a claimed portal that attracts them according to the rooms built, and

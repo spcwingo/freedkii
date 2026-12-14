@@ -1084,20 +1084,100 @@ four pointers (for kind 14 they are `0x4d2330`, `0x4d2340`, `0x4d24c0` and
 `0x4d2660`).
 
 The Graveyard's handler `0x4d24c0` is **not** where corpses are consumed. It
-zeroes `room+0xa0`, walks the room's tile chain from `room+0x2d/0x2e`, asks the
-tile manager (`[0x6d850c]`'s vtable slot `+0x1d8`) for the next tile and passes
-it to the placement gate `FUN_0044cc60`, setting `room+0xa0 = 1` when a tile
-still wants furniture. That makes it the room's furniture/space update. Ghidra
-never defined it as a function because only the runtime-filled table reaches
-it; it has to be disassembled at the address, not decompiled from the
-procedure inventory.
+calls `0x4d26e0`, which walks the room's tiles and gives every thing on them
+whose `+0x12` word is 6 and whose `+0x28` owner word differs from `room+0x1d`
+back to the new owner through vtable `+0x24`, removing from play (via
+`0x4db600`) those that are no longer in a room. It then zeroes `room+0xa0`,
+walks the room's tile chain from `room+0x2d/0x2e`, asks the tile manager
+(`[0x6d850c]`'s vtable slot `+0x1d8`) for the next tile and passes it to the
+placement gate `FUN_0044cc60`, setting `room+0xa0 = 1` when a tile still wants
+furniture. That makes it the room's furniture/space update. Ghidra never
+defined it as a function because only the runtime-filled table reaches it; it
+has to be disassembled at the address, not decompiled from the procedure
+inventory.
 
-The corpse chain therefore still has no identified entry point: the dead-body
-record (202) is created at runtime, no shipped `Things.kld` authors one, and
-nothing in the room update path touches it. The next probes are the creature
-cleanup path that removes a zero-health thing (where the body would be
-spawned) and the imp delivery code that carries a body into a Graveyard, not
-`Room::Update`.
+No corpse thing feeds the meter either. The entry point is the thing-removal
+path at `0x4a7c88`..`0x4a7cab`: when the thing's `+0x131` room word resolves
+through `0x6d95c8` to a room whose kind byte is `0xe`, it calls
+`FUN_004d2400(room, thing)` before the thing is taken out of play. `Room::Update`
+never touches `room+0x49`, so the room tick and the decompose meter are two
+separate paths. The rule is recovered under "Recovered: the graveyard's
+decompose meter" below.
+
+## Recovered: the graveyard's decompose meter
+
+A thing that leaves play while standing in a Graveyard feeds the room's meter.
+`0x4a7c94`..`0x4a7ca9` is the whole gate: the thing's `+0x131` must be nonzero
+(it is the thing id of the room the thing stands in),
+`[0x6d95c8 + index*4]` must resolve, and that room's kind byte `+0x18` must be
+`0xe`. Only then does it call `FUN_004d2400(room, thing)`, `ecx` holding the
+room.
+
+`0x4d2400` computes the contribution from the departing thing:
+
+1. The base is the u16 at `[[thing+0x128]+0x6bf]` — `thing+0x128` is the
+   thing's definition record and `+0x6bf` a word inside it (`0x4d240e`,
+   `0x4d241d`).
+2. Unless the byte at `thing+0x12c` is 1, that base is scaled by a signed
+   percentage read from the settings block: `(i16)[[0x6cf048]+0x225 +
+   (thing+0x12c)*2]`, divided by 100 with the `0x51eb851f`/`sar 5` sequence
+   (`0x4d2426`..`0x4d245b`). `thing+0x12c == 1` therefore means "no scaling".
+3. The product is clamped to 0..`0xfffe` and its low sixteen bits are added to
+   the dword at `room+0x49` (`0x4d247d`..`0x4d2489`). The running sum is not
+   clamped, only the increment.
+
+`room+0x49` is the room's `DecomposeValue` in the per-kind dump table (see
+"Recovered: what a thing's definition slot holds" below), the word the Casino
+and Combat Pit reuse for their own counters. The room's corpse list is the one
+at `room+0x10`, dumped as `DeadBodyList`: `0x4d2340`, another of the kind-14
+descriptor pointers, walks it, takes each entry out of the room with
+`0x4db870` and releases it through vtable `+0x24` with the word
+`[0x6dd5d0]`. Which of the creature definition's words `+0x6bf` is, and what
+the `thing+0x12c` stage counts, are still unidentified; every shipped
+`Creatures.kwd` row carries 0 at record `+0x6bf` except the Salamander's 49,
+so the word is either remapped by the loader or filled from per-creature class
+data.
+
+The meter spends at global variable **26**. `0x4d248c` loads `[0x6dd634]` into
+`edi`; the settings block starts at `0x6dd5d8` and holds id N at
+`0x6dd5d8 + (N-3)*4`, which makes `0x6dd634` id 26, and `GlobalVariables.kwd`
+ships it as **60**. Its setter is `0x510b78` (table entry 24), the same
+`mov %eax,slot; ret 4` stub shape as its neighbours.
+
+Two gates stand between the meter and a spawn, in this order:
+
+1. `FUN_004d2c10(owner)` gets the owner thing from `FUN_004da430(room)` first.
+   `0x4d2c10` sums `+0x64` (TotalCapacity) over every kind-`0xe` room in the
+   owner's room list (`owner+0x36`, next at `+0x8`). It then counts the things
+   in *this* room's list (`room+0x6`, next at `+0x10`) whose `[thing+0x36f]`
+   record has bit `0x800000` set at `+0x686` and whose vtable `+0x28` answers
+   0, and returns 1 while that count is below the summed capacity. At capacity
+   it posts manager event `0x25` with parameter `0xe` through `0x4ba8e0` and
+   returns 0.
+2. Only with that answer 1 does `0x4d24a2` compare `room+0x49` with the
+   threshold; when the meter is at least `[0x6dd634]` the threshold is
+   subtracted and `FUN_004d27b0(room)` is called.
+
+`0x4d27b0` creates one creature:
+
+- the type byte is `[[room+0x19]+0x44f]`, and `0x4dfd63` copies it from
+  `Rooms.kwd` `+0x396` — the Graveyard row holds 8.
+- if the room's AutoPlacedObjectList (`room+0xe`, next at `+0x129`) holds
+  things whose type byte `+0x12b` is `0x4b`, the tile manager's RNG
+  (`[tilemgr+0x15a0]`, `*0x19660d + 0x3c6ef35f`, `ror 13`, `div count`) picks
+  one of them and its `+0x1a` position is reused; otherwise
+  `FUN_004d9e80(room, &pos, 1, 0)` hands back a free tile.
+- `FUN_004ae430(tilemgr+8, ownerId, type, &pos, &out)` makes the creature. The
+  remaining calls are presentation: tile-manager vtable `+0x388` type
+  `0x138` at the new thing's cell, sound `0xc3` through `0x483240`, and
+  manager event `0x42` with the owner and the new thing's `+0x4` word.
+
+The creature ids in this build are 1-based, the convention the shot, spell and
+object ids already follow, so type 8 is row 7 of `Creatures.kwd` — the
+**Vampire** (the Skeleton is row 8, type 9). `0x4b` is 75, row 74 of
+`Objects.kwd`, the **Graveyard Crypt**. The shipped rule is therefore: a
+Graveyard collects 60 decompose points and raises a vampire, on a crypt tile
+when it has one and on a free tile otherwise.
 
 ## The temple's sacrifice table
 
@@ -4925,8 +5005,9 @@ rule. The genuine economy state is the two `GoldTally` words (Treasury `+0x49`,
 Dungeon Heart `+0x49`), `SuckGold`, the Hatchery's `GenerationSpeed` and
 `ChickensGenerated`, the Graveyard's `DecomposeValue`, and the Casino's
 `ModeSwitch` plus its pay-out placement tiles. The hatchery's three are now
-placed (see "Recovered: how a hatchery makes chickens" below) and the Casino's
-rule is recovered below; the Graveyard's rule is still open.
+placed (see "Recovered: how a hatchery makes chickens" below), the Casino's
+rule is recovered below, and the Graveyard's is recovered above under
+"Recovered: the graveyard's decompose meter".
 
 The player object carries the lair and prison totals the job code reads:
 `+0x105` LairCalculated, `+0x109` LairAvailability, `+0x10d` Lair (u16), and
