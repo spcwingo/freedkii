@@ -5764,7 +5764,12 @@ before the call.
 The four ids the trap-damage predicate answers for (`0xce`, `0xfc`, `0xfd`,
 `0xfe`) are rows of this table, not thing kinds. All four have kind byte 3 and
 `+7` = 7; their flags are `0x40`, `0x42`, `0x42` and `0x02`, and their handlers
-are `0x47beb0`, `0x47ba90`, `0x47bbc0` and `0x4705b0`. The message handler
+are `0x47beb0`, `0x47ba90`, `0x47bbc0` and `0x4705b0`. Their handlers explain
+the pairing: `0x47ba90` (`0xfc`) waits `definition+0x74c` ticks from the
+message's `+0x18` stamp, then runs the creation path at `0x47bb7c`, which
+posts `0xfe` when type `0x65` cannot be made; `0x47beb0` (`0xce`) plays sound
+`0xc7` and stores the result at `creature+0x2e`; `0x47bbc0` (`0xfd`) returns
+early while the creature has a job other than `0x15`. The message handler
 `0x483da0` separates them too: `0xce` and `0xfc` take its damage tail while
 `0xfd` and `0xfe` follow the ordinary room-and-facing path (see the
 trap-damage note above).
