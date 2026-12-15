@@ -5704,9 +5704,9 @@ hit points is not supported. Its only three readers are in this handler
 (`0x483e9c`, `0x4840e9`, `0x484225`), and each negates the creature's own word
 into `0x4a98b0`; nothing reads the sender's definition for it, so within this
 build it is the flat health cost the receiver pays for a message it accepts,
-not an attack stat carried by the message. The port applies nothing from this field and
-records the located calls rather than guessing; creature repair comes from the
-separate `0x476600` step instead.
+not an attack stat carried by the message. The port applies nothing from this
+field and records the located calls rather than guessing; creature repair comes
+from the separate `0x476600` step instead.
 
 ## Recovered: the creature reaction table behind `+0x25D`
 
