@@ -18,6 +18,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod creature_actions;
 pub mod hiscores;
 pub mod script;
 
@@ -2914,8 +2915,8 @@ fn integer_sqrt(value: u64) -> u64 {
 /// [`facing_score`], keeping the earlier one on a tie, since `0x50932b` only
 /// replaces the best on a strictly smaller score.
 ///
-/// Things outside the cone are skipped, and `None` means the caster starts no
-/// action at all (`0x508e0c` jumps past the action starter).
+/// Things outside the cone are skipped, and `None` means the caster takes the
+/// no-target branch `0x508e2d`, which starts action 15 rather than action 16.
 fn pick_along_facing<I>(
     cone: i32,
     from: (i32, i32),
