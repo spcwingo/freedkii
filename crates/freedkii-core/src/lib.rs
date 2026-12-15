@@ -768,10 +768,10 @@ pub const PAYDAY_INTERVAL: u64 = 600 * TICKS_PER_SECOND as u64;
 /// Ticks the portal draw is held after a creature leaves through it.
 ///
 /// The departure `0x450d80` runs the effect `0x4510e0`, which calls
-/// `0x4d1c20` and puts the player's `+0xb65` back to 10.0. A player whose
-/// `+0xb65` is 10.0 gets no wheel record, and the tail of the walk spends one
-/// unit per pass, so the block lasts ten passes; the port counts them in
-/// ticks.
+/// `0x4d1c20` and puts the departing creature type's `+0xb65` back to 10.0.
+/// A type whose slot has `+0xb65` at 10.0 gets no wheel record, and the tail
+/// of the walk spends one unit per pass, so the block lasts ten passes; the
+/// port counts them in ticks.
 pub const PORTAL_DEPARTURE_BLOCK: u32 = 10;
 /// Morale a creature starts with. Below this, unpaid wages make it unhappy.
 pub const STARTING_MORALE: u8 = 70;
@@ -9343,13 +9343,15 @@ impl World {
     /// A claimed portal draws creatures according to the rooms you have
     /// built.
     ///
-    /// The original keeps one slot per player colour at
-    /// `player_thing + 0xb57`. `+0xb5d` is a 1/4096 attraction scale that
-    /// `0x4d1220` refreshes to ten; `+0xb65` is a portal word that `0x4d1c20`
-    /// sets to ten. `FUN_004d1400` builds a weight per player from owned rooms
-    /// and creatures, scales it by the attraction word, and divides by
+    /// The original keeps one slot per creature type at
+    /// `player_thing + 0xb57`, with the `TypeId` in byte 0. `+0xb5d` is a
+    /// 1/4096 attraction scale that `0x4d1220` refreshes to ten; `+0xb65` is
+    /// a portal word that `0x4d1c20` sets to ten for the departing type.
+    /// `FUN_004d1400` builds a weight per creature type from owned rooms and
+    /// creatures, scales it by the attraction word, and divides by
     /// `max(1, +0xb65)`, zeroing the record outright when `+0xb65` is exactly
-    /// ten; the draw's tail spends one unit from both words per pass. The
+    /// ten; the draw's tail spends one unit from both words per type and
+    /// pass. The
     /// The update `FUN_004d10a0` fires each player's walk at `last (+0x49)
     /// + (count (+0x4d)^2 + slot 3) * slot 19` and on every later tick: the
     /// due path at `0x4d10fd` runs `0x4d1400(1)` and restamps `+0x49` once
@@ -9361,7 +9363,8 @@ impl World {
     /// the spawn on `[room+0x19]+0x425 != 0` with virtual calls at
     /// vtable `+0x1d8`/`+0x388` that stay unrecovered. The flag in
     /// `0x4d1400` is that refresh gate: nonzero runs `0x4d1220` (each of
-    /// the 44 slots' `+0xb5d` back to `0xa000`), zero skips it. Slots 3
+    /// each qualifying type slot's `+0xb5d` back to `0xa000`), zero skips it.
+    /// Slots 3
     /// and 19 ship as 25 and 4 (variable 3, and the level cadence the loader
     /// copies into slot 19; file record 19 has no setter and ships nowhere).
     /// The port runs the reached-deadline schedule per portal room, on that
@@ -9374,7 +9377,7 @@ impl World {
     /// cap by five. A creature leaving through
     /// the portal is the writer that blocks it: `0x450d80` tests the room at
     /// the thing's tile, raises 63 and calls the effect `0x4510e0`, which
-    /// runs `0x4d1c20` and puts `+0xb65` back to ten.
+    /// runs `0x4d1c20` and puts that type's `+0xb65` back to ten.
     ///
     /// The original skips two kinds of room before the schedule. One is a
     /// room whose `+0x1d` owner word equals `0x6dd5d0`. That is player slot
@@ -10922,7 +10925,7 @@ impl World {
             }
             // A creature that gave up walks to its Keeper's portal and leaves
             // through it. `0x450d80` is the departure; its effect `0x4510e0`
-            // runs `0x4d1c20` and puts the player's `+0xb65` back to ten.
+            // runs `0x4d1c20` and puts that type's `+0xb65` back to ten.
             if creature.job == Job::Leaving {
                 match nearest_owned_portal(&grid, self.heart_at, keeper) {
                     Some(portal) if creature.at == portal => {

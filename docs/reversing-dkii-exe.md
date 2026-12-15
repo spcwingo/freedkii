@@ -568,26 +568,28 @@ Three of the base cases settle shipped behaviour:
   `FUN_00483630` until it reaches `params[1]`. So `params[1]` is an experience
   level, not a player: the ten shipped records name `Creatures.kwd` 3, 5, 7,
   10, 12 and 24 with level 1 or 3. The thing is the portal: `FUN_004d1de0`
-  reads its tile from `+0x2d/+0x2e`, its species from `+0x1d` and posts the
-  creature-arrived messages 0xc/0xd. `FUN_004d1de0` starts with the player's
-  `+0x76` bit 0x400 (`0x4d1deb`) and returns zero when it is clear, so the
-  attraction tick at `0x4d1a28` draws nothing from a portal action 37 closed;
-  `FUN_004d1d30` sets the bit itself and restores the previous state, which is
-  why this action still works through a closed portal. The core spawns at the
-  claimed portal nearest the heart instead of the hero gate, falling back to
-  the gate only when a map has no claimed portal. The attraction walk itself
-  is per player colour, in the 18-byte slot table at `player_thing + 0xb57`:
-  `+0xb5d` is a 1/4096 attraction scale refreshed to ten by `0x4d1220`, and
-  `+0xb65` is a pending-arrival charge that the portal effect routine
-  `0x4510e0` sets to ten through `0x4d1c20`. `FUN_004d1400` rebuilds one
-  9-byte scratch record per player in `0x736d18`: base `0x1000` (`0x3000`
-  when the definition byte `+0x771` is `0x16`), each matching room adds
-  `FUN_004d2250(room) << 12`, each owned thing in the `+0x6` chain subtracts
-  `0x1000`, the sum is multiplied by `max(1, +0xb5d >> 12)` (200 at
-  `0xa000`), and a slot whose `+0xb65` is exactly `0xa000` earns one arrival
-  (its record is zeroed) while other slots divide by `max(0x1000, +0xb65)`.
-  A successful weighted draw then subtracts `0x1000` from both words of every
-  player, in the same branch as the draw, so one charge yields one arrival.
+  reads its tile from `+0x2d/+0x2e`, its owner word from `+0x1d` and posts
+  the creature-arrived messages 0xc/0xd. `FUN_004d1de0` starts with the
+  player's `+0x76` bit 0x400 (`0x4d1deb`) and returns zero when it is clear,
+  so the attraction tick at `0x4d1a28` draws nothing from a portal action 37
+  closed; `FUN_004d1d30` sets the bit itself and restores the previous state,
+  which is why this action still works through a closed portal. The core
+  spawns at the claimed portal nearest the heart instead of the hero gate,
+  falling back to the gate only when a map has no claimed portal. The
+  attraction walk is per
+  creature type, in the 18-byte slot table at `player_thing + 0xb57` (44
+  slots): byte 0 is the `TypeId`, and each slot holds a flag dword plus
+  `+0xb5d` (1/4096 attraction scale, refreshed to ten by `0x4d1220`) and
+  `+0xb65` (1/4096 pending-arrival charge, set to ten by `0x4d1c20` on a
+  departure). `FUN_004d1400` rebuilds one 9-byte scratch record per type in
+  `0x736d18`: base `0x1000` (`0x3000` when definition byte `+0x771` is
+  `0x16`), each matching owned room adds `FUN_004d2250(room) << 12`, each
+  owned creature of that type in the `+0x6` chain subtracts `0x1000`, the
+  sum is multiplied by `max(0x1000, +0xb5d)` in 12.12 (200x at `0xa000`),
+  and a slot whose `+0xb65` is exactly `0xa000` has its record zeroed while
+  other slots divide by `max(0x1000, +0xb65)`. A successful weighted draw
+  then subtracts `0x1000` from both words of every type, in the same branch
+  as the draw, so one charge yields one arrival.
   The update `FUN_004d10a0` is the portal room's tick and fires that
   room's walk from `last (+0x49) + (count (+0x4d)^2 + slot 3) * slot 19`,
   restamping `+0x49` with the level clock on the due path; slots 3 and 19
@@ -655,36 +657,38 @@ reached a portal:
   0, 0)`), posts player message 0x3d, and calls `0x4510e0`.
 
 The effect then raises 63 a second time, posts the same player message, calls
-`0x4d1c20(player_thing, thing+0x36e)` — the write that stores the owner colour
-at slot `+0xb47` and 10.0 (`0xa000`) at the portal word `+0xb65` of every
-slot with that colour — spawns visual effect 0xdf, plays player record 0x13,
-clears bit 0x20 of `+0x3e5` and refreshes the thing.
+`0x4d1c20(player_thing, thing+0x36e)` — which stores the departing creature's
+`TypeId` at `player_thing+0xb47` and writes 10.0 (`0xa000`) to `+0xb65` in
+every slot whose `TypeId` matches — spawns visual effect 0xdf, plays player
+record 0x13, clears bit 0x20 of `+0x3e5` and refreshes the thing.
 
-So a creature leaving through the portal sets that player's `+0xb65` to 10.0.
-In the draw this is a block, not credit: a slot at exactly 10.0 has its record
-zeroed (`0x4d17b9`) and cannot be selected (`0x4d1a3e`), while the tail of the
-draw spends one unit per pass until the word clears. The effect belongs to the
-departure side of the cycle; arrivals are drawn by `FUN_004d1400` and spawned
-by `FUN_004d1de0`, weighted by owned rooms and the `+0xb5d` attraction word and
-reduced by owned creatures.
+So a creature leaving through the portal blocks further arrivals of its own
+type in that player's table (`+0xb65 = 10.0`). In the draw this is a block,
+not credit: a type slot at exactly 10.0 has its record zeroed (`0x4d17b9`)
+and cannot be selected (`0x4d1a3e`), while the tail of the draw spends one
+unit per pass until the word clears. The effect belongs to the departure
+side of the cycle; arrivals are drawn by `FUN_004d1400` and spawned by
+`FUN_004d1de0`, weighted per creature type by owned rooms and the `+0xb5d`
+attraction word and reduced by owned creatures of that type.
 
 ## Verified: the arrival draw and the spawn call
 
 ### The wheel in `0x736d18`
 
 `FUN_004d1400` works on scratch records of 9 bytes at `0x736d20`: byte 0 is
-the player colour, the dword at +1 the wheel value and the dword at +5 the
-weight saved before normalisation; `[ebp-0x1c]` is the record count and the
-base `0x736d18` is used to read the last cumulative value. Each player that
-passes the room and creature test gets a weight. When the first word of the
-record returned at `0x4d1589` has low byte 2 the weight is a flat `0x1000`,
-or `0x3000` if `player_thing+0x771` is `0x16`, with no room or creature
-terms. Otherwise it is the sum of `FUN_004d2250(room) << 12` over the
-player's owned rooms whose `+0x18` byte matches, minus `0x1000` for every
-owned thing carrying the slot's colour (`+0x36e`). The result is multiplied
-by `+0xb5d` (200x when that word is 10.0) and divided by
-`max(1.0, +0xb65)`; a slot whose `+0xb65` is exactly 10.0 is written as zero
-instead and cannot be selected.
+the creature `TypeId`, the dword at +1 the wheel value and the dword at +5
+the weight saved before normalisation; `[ebp-0x1c]` is the record count and
+the base `0x736d18` is used to read the last cumulative value. Each type
+slot that passes the availability and portal-allowance tests gets a weight.
+When the first word of the definition's first availability row (returned at
+`0x4d1589`) has low byte 2 the weight is a flat `0x1000`, or `0x3000` when
+definition byte `+0x771` is `0x16`, with no room or creature terms.
+Otherwise it is the sum of `FUN_004d2250(room) << 12` over the player's
+owned rooms whose `+0x18` kind byte matches that row byte, minus `0x1000`
+for every owned creature whose `TypeId` (`+0x36e`) matches the slot. The
+result is multiplied by `max(0x1000, +0xb5d)` in 12.12 (200x when that word
+is 10.0) and divided by `max(1.0, +0xb65)`; a slot whose `+0xb65` is exactly
+10.0 has its record zeroed instead and cannot be selected.
 
 The records are then turned into percentages: `0x42f650` multiplies the
 weight by 100.0 and `0x43ab00` divides by the summed total, so each record
@@ -694,13 +698,14 @@ at `0x4d1968` makes them a wheel whose last value is the total, normally
 `game+0x15a0`: multiply by `0x19660d`, add `0x3c6ef35f`, rotate right 13,
 take the remainder modulo the wheel total and round it to whole 1/4096 units
 (`0x4d199d`–`0x4d19ec`). The first record whose cumulative value is at least
-the pick supplies the player colour (`0x4d19fe`), and `0x4d1de0` spawns for
-it. The draw's tail then subtracts one unit from `+0xb5d` and `+0xb65` for
-every player, whether or not that player was picked.
+the pick supplies the creature type (`0x4d19fe`), and `0x4d1de0` spawns one
+creature of that type. The draw's tail then subtracts one unit from
+`+0xb5d` and `+0xb65` for every type, whether or not that type was picked.
 
 ### The per-player allowance
 
-Before a player earns a weight, `0x4d1400` applies a cap
+Before any type earns a weight for a player, `0x4d1400` applies the
+player's cap
 (`0x4d14ec`–`0x4d1553`). It counts the things in the chain whose head is the
 word at `(player thing)+0x6`, following the `+0x10` links, that have bit 2 of
 `+0x3e5` set (`[ebp-0x20]`). It then calls `0x4d2210(player_thing, 3)`,
@@ -720,8 +725,9 @@ variable setter table at `0x511478` has ids three below their indices — and
 the same file, which is why the cadence is due every update.
 
 The table itself starts empty: the reset at `0x4af6f9` zeroes all `0xc6`
-dwords from `player_thing+0xb57` (44 slots of 18 bytes), then stores each
-player's colour and four zero dwords (`+0xb59`, `+0xb5d`, `+0xb61`, `+0xb65`).
+dwords from `player_thing+0xb57` (44 slots of 18 bytes), then for each
+definition index below vtable `+0xc4` stores its effective type byte from
+vtable `+0xb8` and four zero dwords (`+0xb59`, `+0xb5d`, `+0xb61`, `+0xb65`).
 So both portal words begin at 0, and the first refresh is what lifts `+0xb5d`
 to 10.0.
 
@@ -730,34 +736,39 @@ to 10.0.
 When a creature reaches a portal to leave, the departure test `0x450d80`
 resolves the room at its tile, accepts it only when `0x44c500(room, 3,
 player, 0)` and a byte of 4 both hold, raises 63, and calls the effect
-`0x4510e0`. That effect runs `0x4d1c20`, which stores the owner colour and
-writes `0xa000` into the player's `+0xb65`. In the weight function a slot
-whose `+0xb65` is exactly 10.0 has its record zeroed and is skipped, while
-the tail of the walk spends one unit of `+0xb65` per pass, so ten passes
-must elapse before the player can be picked again. The port models the block
-as ten ticks in `World::portal_block`: a creature whose morale reaches zero
-takes the new `Leaving` job, walks to the nearest claimed portal and
-disappears there, and the arrival clock skips while the block lasts. A
+`0x4510e0`. That effect runs `0x4d1c20`, which records the departing
+`TypeId` and writes `0xa000` into that type's `+0xb65`. In the weight
+function a type slot whose `+0xb65` is exactly 10.0 has its record zeroed
+and is skipped, while the tail of the walk spends one unit of `+0xb65` per
+pass, so ten passes must elapse before that type can be picked again for the
+player. The port models the block as ten ticks in `World::portal_block` (a
+single global block rather than one per type): a creature whose morale
+reaches zero takes the new `Leaving` job, walks to the nearest claimed portal
+and disappears there, and the arrival clock skips while the block lasts. A
 Keeper with no portal still loses the creature, since the port has no other
 departure route.
 
 ### The spawn and `0x4ae430`
 
-`0x4d1de0` first requires bit 0x400 of `player_thing+0x76`, the bit action 37
-sets. It then builds the portal's map position from bytes `+0x2d`/`+0x2e`,
-shifted up by 12 and offset by `0x1800` (one and a half tiles), and calls
-`0x4ae430`.
+`0x4d1de0` first requires bit 0x400 of the owner's `[player_thing+0x76]`, the
+bit action 37 sets. It builds the portal's map position from bytes
+`+0x2d`/`+0x2e`, shifted up by 12 and offset by `0x1800` (one and a half
+tiles), and calls `0x4ae430(type, word[room+0x1d], &pos, &out)` with `ecx`
+at the thing manager `game+8`.
 
-`0x4ae430` selects nothing. It reads the word at `[this+0x1c]` — the thing
-manager's free-list head — and forwards the player colour, player word,
-position and the out pointer to `0x4ae460`. That routine looks the player up
-by colour through vtable `+0x1c8`, honours a colour override at `+0x5b3` when
-the player flag 0x8000000 is set, refuses once the live count at `+0x1e`
-reaches `0x1c0` (448), unlinks the slot through its `+0x249`/`+0x24b` links,
-stamps the owner colour at `+0x36e`, calls `0x47f730` to place and initialise
-it, increments the count and returns the thing. The arriving creature is
-whatever that pooled slot already is; no creature type is chosen in the draw
-or in `0x4ae430`.
+`0x4ae430` reads the word at `[this+0x1c]` — the manager's free-list head —
+and forwards `(head, type, owner, &pos, &out)` to `0x4ae460`. That routine
+resolves `type` through vtable `+0x1c8` (`0x502de0`), which scans the
+0x897-byte definitions at `game+0x15c4` (count `+0x15cc`) for byte `+0x770`
+equal to the type. When the definition's flags at `+0x686` carry `0x8000000`
+it replaces the low type byte with the override at `+0x5b3`; vtable `+0xbc`
+(`0x501f20`) then validates the effective type through `0x48c0d0(def)`
+(`+0x5b3` for override definitions, `+0x770` otherwise) and refuses unknown
+types. It refuses once the live count at `+0x1e` reaches `0x1c0` (448),
+unlinks the slot through its `+0x249`/`+0x24b` handles in the thing table
+`0x6d95c8`, writes the effective type to `+0x36e`, calls `0x47f730` with
+`(&pos, ownerWord, def)`, increments the count and returns the slot. The
+arriving species is therefore the type the draw selected.
 
 After the call, `0x4d1de0` stamps the arrival state on the thing (`+0xf3` =
 0x400, `+0x95`, `+0x97`, `+0x99` = 0x1000), writes the player word at
@@ -781,27 +792,23 @@ release at `0x483490`), decrementing `+0x1e`. The pool is a level-lifetime
 bank of pre-made creature objects, not a per-arrival allocation.
 
 `0x47f730` is the slot initialiser reached from `0x4ae460`. It writes the
-player thing at `+0x36f`, copies the coords, resets health and the
-per-creature state words, and leaves the owner colour already written at
-`+0x36e`. **It never writes the creature type byte `+0x12b`.** Only three
-instructions in the executable write that byte: `0x493991` (inside the
-setter `0x493960`, called from the creature state machine at `0x4b3083`),
-`0x4ad6ee` (the level script's
-`Generate Creature` reader, which builds a new `0x188`-byte object through
-`0x4add10` and stamps the type before placing it), and `0x4ae63c` (the
-separate creator at `0x4ae5f0`, which also sets `+0x12b` from its own
-argument). None is on the portal path, so an arrival keeps whatever species
-its slot already carried. The level-side code that stamps the roster before
-it enters the free list was not located; what is excluded is any choice of
-species in the draw, in `0x4ae430` or in `0x47f730`.
+definition pointer at `+0x36f`, links the new thing into the owner's list
+through `0x4ab7a0` from the owner word, copies the coords, sets level 1,
+derives health from definition words `+0x690`/`+0x692`, resets the
+per-creature state words, and leaves the `TypeId` already written at
+`+0x36e`. It never writes the thing/object type byte `+0x12b`; that byte has
+its own three writers (`0x493991`, `0x4ad6ee`, `0x4ae63c`), while portal
+arrivals identify their species through `+0x36e` and the definition at
+`+0x36f`.
 
 ### The roster is the level's creature pool
 
-The species a portal brings are level data, not a choice made at arrival.
-Each level's `Variables.kld` carries `CREATURE_POOL` records (id 1) whose
-12-byte payload is three little-endian `i32`s: the `Creatures.kwd` id, a
-count, and the owning player. `VariablesFile.creature_pools` decodes them.
-Measured from the shipped editor maps:
+The species a portal brings are chosen by the per-type weighted draw above,
+not by pre-typing the 448 free slots. Each level's `Variables.kld` carries
+`CREATURE_POOL` records (id 1) whose 12-byte payload is three little-endian
+`i32`s: the `Creatures.kwd` id, a count, and the owning player.
+`VariablesFile.creature_pools` decodes them. Measured from the shipped
+editor maps:
 
 - `level1Variables.kld`: `(7, 15, 3)` — fifteen Goblins.
 - `level2Variables.kld`: `(5, 15, 3)`, `(7, 15, 3)` — Warlocks and Goblins.
@@ -810,15 +817,9 @@ Measured from the shipped editor maps:
   rival Keeper.
 - `Level19Variables.kld`: eleven rows of twenty.
 
-Level 1's fifteen is the same number the one-portal allowance works out to,
-which is why the two constants coincide there; the pool is a total the level
-will ever send, while the allowance is how many it supports at once. The
-count is per species and falls as that creature is used, so the port models
-the rows as a roster of one entry per creature. The original pre-creates the
-448 slots, but no code that turns a pool row into a slot was found, and the
-free list pops the newest slot; the exact arrival order therefore remains
-unproven, and the port consumes the rows in table order. `Creatures.kwd` id
-12 (the Fairy) has no Keeper type and is dropped.
+How those rows feed the executable's type slots and draw was not located, so
+the port uses them as its portal roster, one entry per creature in table
+order. `Creatures.kwd` id 12 (the Fairy) has no Keeper type and is dropped.
 
 ## Verified: the runtime trigger tables and the node state word
 
@@ -1203,15 +1204,17 @@ Two gates stand between the meter and a spawn, in this order:
 
 `0x4d27b0` creates one creature:
 
-- the type byte is `[[room+0x19]+0x44f]`, and `0x4dfd63` copies it from
-  `Rooms.kwd` `+0x396` — the Graveyard row holds 8.
+- the type byte is `[[room+0x19]+0x44f]`, and `0x4dfe63` copies it from
+  the settings block's `+0x46a` (the copier's view of `Rooms.kwd` `+0x396`)
+  — the Graveyard row holds 8.
 - if the room's AutoPlacedObjectList (`room+0xe`, next at `+0x129`) holds
   things whose type byte `+0x12b` is `0x4b`, the tile manager's RNG
   (`[tilemgr+0x15a0]`, `*0x19660d + 0x3c6ef35f`, `ror 13`, `div count`) picks
   one of them and its `+0x1a` position is reused; otherwise
   `FUN_004d9e80(room, &pos, 1, 0)` hands back a free tile.
-- `FUN_004ae430(tilemgr+8, ownerId, type, &pos, &out)` makes the creature. The
-  remaining calls are presentation: tile-manager vtable `+0x388` type
+- `FUN_004ae430(type, word[room+0x1d], &pos, &out)` makes the creature,
+  with `ecx` at `tilemgr+8`. The remaining calls are presentation:
+  tile-manager vtable `+0x388` type
   `0x138` at the new thing's cell, sound `0xc3` through `0x483240`, and
   manager event `0x42` with the owner and the new thing's `+0x4` word.
 
@@ -1616,7 +1619,7 @@ candidate must then beat the caller's score budget and pass
 
 - the `0x449e70` line-of-sight call between the two positions, with the score
   under `range` — or under `0x1000`, one square tile, when the seeker's
-  `+0x36e` equals the class byte at `0x694de4`;
+  `TypeId` (`+0x36e`) equals the global Imp type at `0x694de4`;
 - or, on the second threshold, the score under `+0x77f` squared with
   `0x45a360(seeker, candidate position, range)` answering that a path of at
   most that length exists (`0x4c6f70` builds it and the length is compared
@@ -1626,10 +1629,10 @@ The lowest score wins and the finder returns that id, or 0.
 
 `0x45b180` (category 0) splits in two. It first measures the seeker against
 its owner's `+0xb43` position: a squared tile distance under 13 tiles² (about
-3.6 tiles) sets a near flag. A candidate whose class byte is `0x694de4`, or
-a seeker that is near its owner, takes the scoring path above. Otherwise the
-candidate must be owned by the player `0x6dd5d4` names, and the finder claims
-ground instead of attacking.
+3.6 tiles) sets a near flag. A candidate whose `TypeId` is the global Imp
+type at `0x694de4`, or a seeker that is near its owner, takes the scoring
+path above. Otherwise the candidate must be owned by the player `0x6dd5d4`
+names, and the finder claims ground instead of attacking.
 
 The two globals are filled once when a level starts (`0x5079d9`, `0x5079ec`)
 from the first two player records' id words — `[players+0x4]` into `0x6dd5d4`,
@@ -1828,17 +1831,17 @@ return panic_51b >= 3;
 ```
 
 `FUN_0045ded0` walks the same seventeen slots and returns 1 when a listed
-creature is alive and its owner byte at `+0x36e` differs from the byte at
-`0x694de4`, so a creature surrounded by another side's creatures is frightened
-outright rather than by accumulated threat. The `+0x67e` gate keeps species
+creature is alive and its `TypeId` at `+0x36e` differs from the global Imp
+type at `0x694de4`, so an Imp near any non-Imp is frightened outright rather
+than by accumulated threat. The `+0x67e` gate keeps species
 that skip the group check on the dread-versus-fear comparison alone: the byte
 is `Creatures.kwd` record `+0xF03` (the definition filler `0x55f765` copies
 `+0xF02` and `0x55f783` copies `+0xF03` into settings `+0x12f2`/`+0x12f3`, and
 `0x48b214` lands the latter at definition `+0x67e`). Among the forty-four
 shipped rows **only the Imp carries zero**, so the Imp is the one creature
-frightened outright by a neighbour from another side; every hero and every
-other Keeper creature carries 1, 2, 3 or 4. The attribute word `+0xF02` tops
-out at `0x0402`, so the `0x40000` immunity bit is set in no shipped row.
+frightened outright by any nearby non-Imp; every hero and every other Keeper
+creature carries 1, 2, 3 or 4. The attribute word `+0xF02` tops out at
+`0x0402`, so the `0x40000` immunity bit is set in no shipped row.
 
 The check does not run every tick. After the early flag tests the function
 compares the game clock (`0x50b3c0`) with `creature+0x3d6` and jumps to the
@@ -5262,9 +5265,9 @@ which stores the `u16` at `level+0x12b6` — the level record's `+0x1182`
 cadence word, 4 in every shipped level. That is why 212 sites divide or
 multiply by it, and it is the interval `FUN_004d10a0` scales the walk by.
 Variable 21's 4 goes to slot 21 (`0x6dd620`, a per-creature cooldown added
-at `0x45415f`), not to the walk. Wiring the walk's pacing needs
-`0x4d10a0`'s interplay with the arrival charge (`+0xb65`), which is still
-unrecovered, so the port keeps its own draw pacing.
+at `0x45415f`), not to the walk. The portal walk's interplay with the
+arrival charge (`+0xb65`) is traced in the portal section above, while the
+port keeps its own draw pacing.
 
 ### The chicken-laying gate (`0x4d3726`)
 
@@ -6440,9 +6443,10 @@ and 0 otherwise.
 
 - `47` (`0x458ad0`): requires room slot 5 (Dungeon Heart). If definition
   bit `0x1` of `+0x686` is set, it gets the room with `0x44e4c0`,
-  requires `0x4cf6a0(room, x, y, ownerId, creature+0x36e) == 0` (owner
-  match and inner 3x3), scans the room chain for a class-2 object with
-  species byte `+0x12b == 0xd` (Dungeon Heart), and requires its
+  requires `0x4cf6a0(room, x, y, ownerId, creature+0x36e) == 0` (its final
+  argument is not read; the body checks owner and inner 3x3), scans the
+  room chain for a class-2 object with species byte `+0x12b == 0xd`
+  (Dungeon Heart), and requires its
   fixed-point squared distance to be below `0x1000000`. On success it
   grants the tile owner mana through `0x4b7c90(ownerThing,
   [level->player(4)+0x58])` (the level slot is vtable `+0x110(4)` and
@@ -6740,7 +6744,8 @@ four ids the trap-damage predicate answers for" above.
 - `4c` (`0x46d160`): on think count 1, when `definition+0x686` bit 0 is
   set and bit 7 is clear, it explores the Heart branch: the tile must be
   room kind 5 (`0x44c570(tile, 5)`), its room must make
-  `0x4cf6a0(room, x>>12, y>>12, ownerId, colour)` return 0, and its
+  `0x4cf6a0(room, x>>12, y>>12, ownerId, typeId)` return 0 (the final
+  argument is not read), and its
   ObjectList is walked for a class-2 object with species byte
   `+0x12b == 0xd`. For each such object it computes the heading to its
   position with `0x6500d4`, takes the sine and cosine tables at
@@ -6790,18 +6795,19 @@ four ids the trap-damage predicate answers for" above.
   word (`tile+8 & 0xfff`) must equal `creature+0x28`. The room kind at
   `room+0x18` then selects:
 
-  - Treasury (1): requires `creature+0x36e == [0x694de4]` and GoldHeld
-    non-zero (`0x462b10(brain, 0) == 1`); it then runs
+  - Treasury (1): requires the creature's `TypeId` (`+0x36e`) to equal the
+    global Imp type at `[0x694de4]` and GoldHeld non-zero (`0x462b10(brain,
+    0) == 1`); it then runs
     `0x462bb0(brain)`, whose room search picks a free tile and posts
     events `0x24`..`0x26`.
   - Portal (3): requires `0x44c500(tile, 3, creature+0x28, 0)` and
-    `tile+0xc == 4`; when `creature+0x36e` differs from `[0x694de4]`
-    it posts `0xc2`.
-  - Heart (5): `tile+0xc == 0x40` posts `0x47`; otherwise, for the
-    local byte `[0x694de4]`, it runs `0x462b10(brain, 0)` then
-    `0x462bb0(brain)`.
-  - Guard Room (9): for the local byte it calls `0x463220(brain, room)`.
-  - Prison (11): for a different byte it clears word `creature+0x4e9`
+    `tile+0xc == 4`; when its `TypeId` differs from the Imp type at
+    `[0x694de4]` it posts `0xc2`.
+  - Heart (5): `tile+0xc == 0x40` posts `0x47`; otherwise, when the
+    creature is that Imp type (`[0x694de4]`), it runs `0x462b10(brain, 0)`
+    then `0x462bb0(brain)`.
+  - Guard Room (9): for that Imp type it calls `0x463220(brain, room)`.
+  - Prison (11): when not that Imp type it clears word `creature+0x4e9`
     and posts `0x7f`.
   - Torture Chamber (12): when indoor (`0x44cc60(tile)`) and
     `0x4dbe30(room)` is non-zero, it posts message 1 and that action.
@@ -6872,7 +6878,8 @@ four ids the trap-damage predicate answers for" above.
 - `c1` (`0x4510e0`): the portal departure effect already traced in
   "Verified: what fires the portal effect `0x4510e0`": raises
   condition `0x3f`, posts player message `0x3d`, calls
-  `0x4d1c20` with `creature+0x36e`, plays manager sound `0xdf` with
+  `0x4d1c20` with its `TypeId` (`creature+0x36e`), plays manager sound
+  `0xdf` with
   `definition+0x6e3`, posts player record `0x13`, makes the optional
   `+0x388` call when word `[record+0x423]` is non-zero, removes all
   GoldHeld through `0x483460`, clears bit 5 (`0x20`) of
@@ -6978,8 +6985,8 @@ These eight kinds have no enter, think or leave slot. Their 23 message rows
 are decoded here. "Active job" again means a job id other than 0 and
 `0x15`, and `now` is `0x50b3c0(level)`. `0x46e650(brain, &point, id, flag)`
 is the point post used by kind 18; in the owner-flag calls below the
-flag is `0x80` when owner byte `creature+0x36e` equals the local byte
-`[0x694de4]`, else 0.
+flag is `0x80` when the creature's `TypeId` at `+0x36e` equals the global
+Imp type `[0x694de4]`, else 0.
 
 Shared bodies:
 
@@ -7409,8 +7416,9 @@ The LCG is the per-level generator at `level+0x15a0`: it stores
   the row-`0xe1`-scaled `def+0x692`, `creature+0x289 != 2`, and message kind
   not 3 or 7 (and not `0xfb` when state `+0x32c == 6`). It posts point
   `0xfb` at the scratch point `brain+0xa7`/`+0xab`/`+0xaf` (flag `0x80`
-  when `creature+0x36e` equals `[0x694de4]`, else 0), sets the candidate to
-  mode 1 at speed `word [def+0x5b8]`, zeroes `+0x32c`, subtracts the
+  when `creature+0x36e` is the global Imp type `[0x694de4]`, else 0), sets
+  the candidate to mode 1 at speed `word [def+0x5b8]`, zeroes `+0x32c`,
+  subtracts the
   row-`0x105`-scaled `def+0x698` from the point's countdown word and repeats
   the scan until negative. It then plays audio event `0x2fa` on the creature
   position, posts message 1 and then `0xf9` flag 0, starts job `0x4f` when
@@ -7825,7 +7833,8 @@ casino (`0x8e`..`0x96`). Each handler is named below with its address.
     posts point `0x62` flag `0x80`.
 - Kind 12 (`0x65`..`0x6a`; tick `0x476600`):
   - `65` (`0x453810`): requires tile kind `0xd` via `0x44c570`; calls
-    `0x44d110`, room `0x44e4c0`, `0x4e63f0(room, 1, byte [creature+0x36e])`,
+    `0x44d110`, room `0x44e4c0`, `0x4e63f0(room, 1,
+  TypeId byte [creature+0x36e])`,
     plays sound `0xe2`, clears bit 5 of `+0x3e5`, calls creature vtable
     `+0x20`, and scans the `level+0x2e00` array (count `[level+0x639b]`,
     stride `0x1f`) through `0x4e6440`/`0x4e64d0`; otherwise queues `0x41`
