@@ -5742,6 +5742,11 @@ clearing `+0x1c`/`+0x44`. The id indexes a 25-byte-row table whose base is
     +23 u8   the kind that indexes the 0x40-byte table
     +24 u8   flags (0x40, 0x42, 0x02 ...)
 
+The `+0x17` kind takes values 0..31. The largest groups are kind 0 (48 rows),
+3 (43), 18 (34) and 7 (25), and kind 13 covers exactly the five training ids.
+The `+0x16` byte is 8 on 122 rows, 1 on 53, 2 and 3 on 24 each, 7 on 14, and
+`0x64` on two rows (row 0 is one).
+
 The table holds 270 rows, ids 0..0x10d, and every one is written by start-up
 code: the constructor at `0x476850` writes most of them (row 0's handler at
 `0x476899`, its id at `0x4768ec`, and so on), and a second constructor around
@@ -5774,8 +5779,11 @@ the four together: `0x47b9e0` (`0xce`) plays sound `0xc7`, stores the result at
 `creature+0x2e`, starts job `0x34` and posts `0xfc`; `0x47baa0` waits
 `definition+0x74c` ticks from the message's `+0x18` stamp, then runs the
 creation path at `0x47bb7c`, which posts `0xfe` when type `0x65` cannot be
-made; `0x47bbc0` (`0xfe`) returns early while the creature has a job other
-than `0x15`, and otherwise calls slot `+0x1d4` of the object at `message+0xc`
+made (the call goes through the level's create-thing slot, `0x4fdfa0`
+forwarding to `0x502ed0`, so `0x65` is a thing type rather than an effect;
+which one is still open); `0x47bbc0` (`0xfe`) returns early while the creature
+has a job other than `0x15`, and otherwise calls slot `+0x1d4` of the object
+at `message+0xc`
 with a position offset by `0x48c3c0(creature, 2)` through the sine/cosine
 tables at `0x6b59e8` and `0x6b61e8`. The message handler `0x483da0` separates
 them too: `0xce` and `0xfc` take its damage tail while `0xfd` and `0xfe`
