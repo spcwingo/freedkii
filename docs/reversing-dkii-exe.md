@@ -2905,6 +2905,18 @@ with two ordinary ones, and the names stay open because the table rows are
 built at run time. The next probe is the sub-object's own state setter, the
 only writer, since no instruction stores to `[thing+0x25d]` directly.
 
+The posting sites pin the events even though the names do not. `0xfd` is the
+hit reaction: the shot routine posts it to the victim after applying damage
+(`0x497def`) unless the creature's current row byte 0 is 1 or `+0x3e5` bit
+`0x80` is set, and the same routine skips a creature whose current message is
+`0xfd` (`0x497cc5`), so the reaction makes it immune to further hits from that
+shot. `0xfc` comes from the shared damage helper `0x489760` at three sites
+(`0x46d854`, `0x4a6217`, `0x4a653d`). `0xce` is posted while walking a chain of
+linked creatures (`0x49b74b`), to each one whose definition has bit 1 of
+`+0x686` set. `0xfe` is the failure reaction of the thing-creation path at
+`0x47bb7c`: when creating type `0x65` fails after job `0x35`, the creature gets
+`0xfe` and its `+0x3ca` is cleared.
+
 The cap itself is a table lookup, not a formula. `FUN_004a98b0` branches on the
 creature's Level byte (`+0x402`): level 1 takes the definition's word at
 `+0x692` unchanged, and every other level takes
