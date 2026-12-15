@@ -765,14 +765,6 @@ pub const CAMPAIGN_LEVELS: u32 = 20;
 /// second. Levels override this from `PAY_DAY_FREQUENCY_SECONDS`.
 pub const PAYDAY_INTERVAL: u64 = 600 * TICKS_PER_SECOND as u64;
 
-/// Ticks the portal draw is held after a creature leaves through it.
-///
-/// The departure `0x450d80` runs the effect `0x4510e0`, which calls
-/// `0x4d1c20` and puts the departing creature type's `+0xb65` back to 10.0.
-/// A type whose slot has `+0xb65` at 10.0 gets no wheel record, and the tail
-/// of the walk spends one unit per pass, so the block lasts ten passes; the
-/// port counts them in ticks.
-pub const PORTAL_DEPARTURE_BLOCK: u32 = 10;
 /// Morale a creature starts with. Below this, unpaid wages make it unhappy.
 pub const STARTING_MORALE: u8 = 70;
 /// Morale at or below which a creature counts as angry.
@@ -1693,7 +1685,7 @@ fn hero_route_step(
 
 /// The creature types available to the Keeper. Names are the shipped DK2
 /// creature names; the statistics are FreeDKII's own.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum CreatureKind {
     /// Digs, mines and claims floor.
     Imp,
@@ -5239,11 +5231,10 @@ pub struct World {
     pub available_rooms: Vec<RoomKind>,
     /// Creatures a claimed portal may recruit in this realm.
     pub available_creatures: Vec<CreatureKind>,
-    /// The level's `CREATURE_POOL` rows for the Keeper: the creatures its
-    /// portal still owes, one entry per creature, in table order. `None` when
-    /// the realm ships no pool (generated campaign levels), which leaves the
-    /// room-and-availability table to choose.
-    pub portal_roster: Option<Vec<CreatureKind>>,
+    /// The level's `CREATURE_POOL` counts and per-type portal slots for the
+    /// Keeper. `None` when the realm ships no pool (generated campaign
+    /// levels), which leaves the old room-and-availability table to choose.
+    pub portal_pool: Option<PortalPool>,
     /// Traps the realm's workshop may make.
     pub available_traps: Vec<TrapKind>,
     /// Doors the realm's workshop may make.
@@ -5375,8 +5366,6 @@ pub struct World {
     pub boss_slain: bool,
     /// Creatures that have come through the portal.
     pub portal_arrivals: u32,
-    /// Ticks left on the draw block a departure sets (`0x4510e0`).
-    pub portal_block: u32,
     /// Each claimed portal room's walk record, keyed by the room's first
     /// tile in scan order. `FUN_004d10a0` keeps the stamp and the counted
     /// admissions on the portal room thing itself (`+0x49`, `+0x4d`:
@@ -5450,6 +5439,170 @@ pub struct PlacedCreature {
     pub trigger: u16,
 }
 
+/// One creature type's portal slot (`player_thing + 0xb57`).
+///
+/// The executable keeps 44 slots of 18 bytes, one per creature definition.
+/// The port stores the 13 Keeper definitions in `PortalPool::slots`; a type
+/// absent from the map starts with `active == false`, `attraction == 0` and
+/// `block == 0`, matching `0x4af6f9`'s initialisation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PortalTypeSlot {
+    /// The `+0xb59` flag `0x4d1220` sets once the type has qualified.
+    pub active: bool,
+    /// The `+0xb5d` 1/4096 attraction scale. `0xa000` means 10.0.
+    pub attraction: i32,
+    /// The `+0xb65` 1/4096 arrival charge. `0xa000` means 10.0.
+    pub block: i32,
+}
+
+/// A player's per-type portal pool and slot table.
+///
+/// `CREATURE_POOL` rows add counts to the player's table through
+/// `0x4faf00(player_thing + 0x100d, creature, count)`; `0x4d1400` draws from
+/// it and `0x4d1de0` decrements the chosen type after a successful spawn.
+/// `Some` on `World::portal_pool` means the realm supplied rows (even an
+/// empty pool suppresses the generated-level fallback).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PortalPool {
+    /// Remaining count per type, keyed by the port's Keeper kinds.
+    pub counts: BTreeMap<CreatureKind, u32>,
+    /// Per-type activation and weight-memory slots (`+0xb57` stride 18).
+    pub slots: BTreeMap<CreatureKind, PortalTypeSlot>,
+}
+
+impl PortalPool {
+    /// An empty pool: no type is available to draw.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add `count` to a type's remaining pool entry, as `0x4faf00` does.
+    pub fn add(&mut self, kind: CreatureKind, count: u32) {
+        let entry = self.counts.entry(kind).or_insert(0);
+        *entry = entry.saturating_add(count);
+    }
+
+    /// Remaining count of one type, zero when absent.
+    pub fn count(&self, kind: CreatureKind) -> u32 {
+        self.counts.get(&kind).copied().unwrap_or(0)
+    }
+
+    /// Replace one type's remaining count; zero removes it from the count map.
+    pub fn set_count(&mut self, kind: CreatureKind, count: u32) {
+        if count == 0 {
+            self.counts.remove(&kind);
+        } else {
+            self.counts.insert(kind, count);
+        }
+    }
+
+    /// One type slot, defaulting to the zeroed slot `0x4af6f9` builds.
+    pub fn slot(&self, kind: CreatureKind) -> PortalTypeSlot {
+        self.slots.get(&kind).copied().unwrap_or_default()
+    }
+
+    /// Mutable access to one type slot, creating its zeroed entry if needed.
+    pub fn slot_mut(&mut self, kind: CreatureKind) -> &mut PortalTypeSlot {
+        self.slots.entry(kind).or_default()
+    }
+}
+
+/// One of the 13 Keeper creature definitions' portal-row facts, in
+/// `Creatures.kwd` record order. `room` is row 0's low byte (the required
+/// room kind); `flat_weight` is the flat `0x1000`/`0x3000` branch when row
+/// 0's low byte is 2; `needs_hatchery` is Bile Demon's row 1 condition
+/// (Hatchery total at least 25).
+struct PortalTypeInfo {
+    kind: CreatureKind,
+    room: u8,
+    flat_weight: i32,
+    needs_hatchery: bool,
+}
+
+/// `Creatures.kwd` records in definition order for the Keeper kinds. The
+/// executable loops all 44 records; shipped `CREATURE_POOL` rows name only
+/// these 13 effective ids (plus the dropped hero ids 12 and 24).
+const PORTAL_TYPE_INFO: [PortalTypeInfo; 13] = [
+    PortalTypeInfo {
+        kind: CreatureKind::Imp,
+        room: 0,
+        flat_weight: 0,
+        needs_hatchery: false,
+    },
+    PortalTypeInfo {
+        kind: CreatureKind::BileDemon,
+        room: 10,
+        flat_weight: 0,
+        needs_hatchery: true,
+    },
+    PortalTypeInfo {
+        kind: CreatureKind::Mistress,
+        room: 12,
+        flat_weight: 0,
+        needs_hatchery: false,
+    },
+    PortalTypeInfo {
+        kind: CreatureKind::Warlock,
+        room: 6,
+        flat_weight: 0,
+        needs_hatchery: false,
+    },
+    PortalTypeInfo {
+        kind: CreatureKind::DarkElf,
+        room: 9,
+        flat_weight: 0,
+        needs_hatchery: false,
+    },
+    PortalTypeInfo {
+        kind: CreatureKind::Goblin,
+        room: 2,
+        flat_weight: 0x3000,
+        needs_hatchery: false,
+    },
+    PortalTypeInfo {
+        kind: CreatureKind::Vampire,
+        room: 14,
+        flat_weight: 0,
+        needs_hatchery: false,
+    },
+    PortalTypeInfo {
+        kind: CreatureKind::Skeleton,
+        room: 11,
+        flat_weight: 0,
+        needs_hatchery: false,
+    },
+    PortalTypeInfo {
+        kind: CreatureKind::Troll,
+        room: 10,
+        flat_weight: 0,
+        needs_hatchery: false,
+    },
+    PortalTypeInfo {
+        kind: CreatureKind::Salamander,
+        room: 7,
+        flat_weight: 0,
+        needs_hatchery: false,
+    },
+    PortalTypeInfo {
+        kind: CreatureKind::BlackKnight,
+        room: 16,
+        flat_weight: 0,
+        needs_hatchery: false,
+    },
+    PortalTypeInfo {
+        kind: CreatureKind::DarkAngel,
+        room: 13,
+        flat_weight: 0,
+        needs_hatchery: false,
+    },
+    PortalTypeInfo {
+        kind: CreatureKind::Horny,
+        room: 0,
+        flat_weight: 0,
+        needs_hatchery: false,
+    },
+];
+
 /// A computer Keeper a level places, with the army its author gave it.
 ///
 /// Nine campaign maps ship rival dungeons: their `Players.kld` names the
@@ -5473,10 +5626,10 @@ pub struct PlacedKeeper {
     pub heart_at: (i32, i32),
     /// The creatures the file places for it.
     pub creatures: Vec<PlacedCreature>,
-    /// The creatures its own `Variables.kld` `CREATURE_POOL` rows name, in
-    /// table order. The original's portal consumes those rows for that
-    /// player, so a rival's army can grow from its shipped record.
-    pub roster: Vec<CreatureKind>,
+    /// Its own `Variables.kld` `CREATURE_POOL` counts and per-type portal
+    /// slots. The original's portal consumes those rows for that player, so a
+    /// rival's army can grow from its shipped record.
+    pub portal_pool: PortalPool,
 }
 
 /// One portal room's walk record.
@@ -5525,10 +5678,10 @@ pub struct RivalKeeper {
     /// `KilledByPlayerId` at `+0x132`. `None` while the heart stands; `Some(0)`
     /// is the Keeper, whose own creatures own as id 0 here.
     pub killed_by: Option<u8>,
-    /// The creatures its `CREATURE_POOL` rows still hold, in table order.
-    pub roster: Vec<CreatureKind>,
-    /// How many of [`RivalKeeper::roster`] its portal has already drawn.
-    pub roster_next: usize,
+    /// Its own `Variables.kld` `CREATURE_POOL` counts and per-type portal
+    /// slots. The original's portal consumes those rows for that player, so a
+    /// rival's army can grow from its shipped record.
+    pub portal_pool: PortalPool,
     /// This rival's portal walk records, keyed like the Keeper's (see
     /// [`World::portal_walks`]).
     pub portal_walks: BTreeMap<(i32, i32), PortalWalk>,
@@ -5989,7 +6142,7 @@ impl World {
             sacrifices_made: 0,
             available_rooms: RoomKind::ALL.to_vec(),
             available_creatures: CreatureKind::ALL.to_vec(),
-            portal_roster: None,
+            portal_pool: None,
             available_traps: TrapKind::ALL.to_vec(),
             available_doors: DoorKind::ALL.to_vec(),
             available_spells: Spell::ALL.to_vec(),
@@ -6029,7 +6182,6 @@ impl World {
             gem_claimed: false,
             boss_slain: false,
             portal_arrivals: 0,
-            portal_block: 0,
             portal_walks: BTreeMap::new(),
             portal_walk_base: PORTAL_WALK_BASE,
             portal_walk_interval: PORTAL_WALK_INTERVAL,
@@ -6075,8 +6227,7 @@ impl World {
                 heart_hp,
                 heart_max: heart_hp,
                 killed_by: None,
-                roster: placed.roster.clone(),
-                roster_next: 0,
+                portal_pool: placed.portal_pool.clone(),
                 portal_walks: BTreeMap::new(),
                 // Until the level loader applies the realm's per-player
                 // availability, a rival starts with everything open, the same
@@ -7011,9 +7162,15 @@ impl World {
     /// (kind 3 stores zero furniture, kind 5 the room's tiles) and the shipped
     /// scripts test both (`Portal = 0` before the player claims one, `Heart =
     /// 0`). An unclaimed portal is nobody's, so only a claimed one is a room.
-    fn room_index_at(&self, x: i32, y: i32) -> Option<u8> {
-        let owner = self.grid.owner(x, y);
-        if owner != 0 && owner != self.keeper_id() {
+    fn room_index_at_for(
+        &self,
+        x: i32,
+        y: i32,
+        owner: u8,
+        accept_unowned: bool,
+    ) -> Option<u8> {
+        let tile_owner = self.grid.owner(x, y);
+        if tile_owner != owner && !(accept_unowned && tile_owner == 0) {
             return None;
         }
         match self.grid.get(x, y)? {
@@ -7021,6 +7178,44 @@ impl World {
             Tile::Heart => Some(5),
             tile => tile.room().map(RoomKind::kwd_index),
         }
+    }
+
+    /// One owner's room list, for the portal draw and the existing room
+    /// helpers. The human Keeper accepts tiles with no stored owner; a rival
+    /// requires its own id because the map paints its ground.
+    fn room_list_for(&self, owner: u8) -> Vec<(u8, Vec<(i32, i32)>)> {
+        let accept_unowned = owner == self.keeper_id();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut rooms = Vec::new();
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                let Some(kind) = self.room_index_at_for(x, y, owner, accept_unowned) else {
+                    continue;
+                };
+                if !seen.insert((x, y)) {
+                    continue;
+                }
+                let mut tiles = vec![(x, y)];
+                let mut at = 0;
+                while at < tiles.len() {
+                    let (tx, ty) = tiles[at];
+                    at += 1;
+                    for next in [(tx + 1, ty), (tx - 1, ty), (tx, ty + 1), (tx, ty - 1)] {
+                        if seen.contains(&next) {
+                            continue;
+                        }
+                        if self.room_index_at_for(next.0, next.1, owner, accept_unowned)
+                            == Some(kind)
+                        {
+                            seen.insert(next);
+                            tiles.push(next);
+                        }
+                    }
+                }
+                rooms.push((kind, tiles));
+            }
+        }
+        rooms
     }
 
     /// The player's room list: every room the player owns, as its `Rooms.kwd`
@@ -7036,35 +7231,7 @@ impl World {
     /// missing: the loader folds their terrain into floor, so the grid cannot
     /// tell a bridge room from the path around it.
     pub fn room_list(&self) -> Vec<(u8, Vec<(i32, i32)>)> {
-        let mut seen = std::collections::BTreeSet::new();
-        let mut rooms = Vec::new();
-        for y in 0..self.grid.height() {
-            for x in 0..self.grid.width() {
-                let Some(kind) = self.room_index_at(x, y) else {
-                    continue;
-                };
-                if !seen.insert((x, y)) {
-                    continue;
-                }
-                let mut tiles = vec![(x, y)];
-                let mut at = 0;
-                while at < tiles.len() {
-                    let (tx, ty) = tiles[at];
-                    at += 1;
-                    for next in [(tx + 1, ty), (tx - 1, ty), (tx, ty + 1), (tx, ty - 1)] {
-                        if seen.contains(&next) {
-                            continue;
-                        }
-                        if self.room_index_at(next.0, next.1) == Some(kind) {
-                            seen.insert(next);
-                            tiles.push(next);
-                        }
-                    }
-                }
-                rooms.push((kind, tiles));
-            }
-        }
-        rooms
+        self.room_list_for(self.keeper_id())
     }
 
     /// Every built room as one entry: its kind and the tiles it covers.
@@ -7354,11 +7521,10 @@ impl World {
             .collect();
     }
 
-    /// Replace the portal's roster with the level's `CREATURE_POOL` rows.
-    /// Later arrivals consume it in table order; an empty roster brings
-    /// nothing.
-    pub fn set_portal_roster(&mut self, roster: Vec<CreatureKind>) {
-        self.portal_roster = Some(roster);
+    /// Replace the Keeper's portal pool with the level's `CREATURE_POOL`
+    /// counts. An empty pool still suppresses the generated-level fallback.
+    pub fn set_portal_pool(&mut self, pool: PortalPool) {
+        self.portal_pool = Some(pool);
     }
 
     /// Whether the realm's workshop may make this trap.
@@ -9394,28 +9560,28 @@ impl World {
     /// `outcome` stops the Keeper's walk and a rival's `alive()` stops its
     /// own, which is that gate.
     ///
-    /// Decision: model the per-player weight and the departure block, not a
-    /// permanent gate and not a bank of ten arrivals. The capacity the draw
-    /// enforces is implemented: `0x4d2210(player_thing, 3)` counts the
-    /// player's kind-3 (Portal) things, the allowance is `A + (N - 1) * B`
-    /// from the two bytes at `0x6dd93c`, and variables 73 and 177 ship as 15
-    /// and 5, so one portal supports fifteen creatures and every additional
-    /// portal five more. The original counts things whose `+0x3e5` bit 2 is
-    /// set; the port counts every non-rival creature. The departure block is
-    /// modelled as a ten-tick hold after a creature that gave up reaches the
-    /// portal; the per-player weight remains the port's own. A level with `CREATURE_POOL`
-    /// rows supplies the roster itself, consumed in table order; the
-    /// room-to-creature table remains for generated levels. `0x4ae430` only
-    /// allocates the pooled thing.
+    /// A level with `CREATURE_POOL` rows runs the recovered per-type
+    /// weighted draw: counts come from `0x4faf00(player+0x100d, ...)`, the
+    /// 44-slot table at `player+0xb57` remembers activation, attraction and
+    /// block, and a successful spawn decrements the chosen type. A creature
+    /// leaving through the portal writes `0xa000` into its own type's
+    /// `+0xb65`; the draw tail decays that word on each subsequent draw with
+    /// records. The capacity the draw enforces is
+    /// `0x4d2210(player_thing, 3)` portals and `A + (N - 1) * B` from the
+    /// two bytes at `0x6dd93c`, which variables 73 and 177 ship as 15 and 5.
+    /// The original counts things whose `+0x3e5` bit 2 is set; the port
+    /// counts every non-rival creature. Generated levels with no rows keep
+    /// the old room-to-creature table. `0x4ae430` only allocates the pooled
+    /// thing.
     ///
     /// That pool is built once per level by `0x4ac580` (`0x4fe652`,
     /// `0x50782c`): 448 slots of 0x532 bytes, every slot linked into a free
     /// list at `+0x1c` by its own handle. `0x4ae460` pops one and `0x47f730`
     /// initialises owner and position, but neither writes the species byte
     /// `+0x12b`; the arrival keeps the type its slot was given before it was
-    /// pooled. No draw or portal instruction chooses a creature type.
+    /// pooled.
     fn run_portal(&mut self) {
-        // A departure holds the draw for ten passes. `FUN_004d10a0` fires a
+        // `FUN_004d10a0` fires a
         // room's walk at `stamp + (admitted^2 + PORTAL_WALK_BASE) *
         // PORTAL_WALK_INTERVAL` and on every later tick: `cmp`/`sbb ecx,ecx`/
         // `inc ecx` (`0x4d10f2`) turns the compare into "now >= deadline",
@@ -9426,12 +9592,7 @@ impl World {
         // twelve-tick-early spawn needs `[0x749814] >= 3` (`0x4d11d5`); that
         // cell sits in zero-filled .data and nothing in the image writes it,
         // so the branch is dead and stays unmodelled; its `0x4d1400(0)` call
-        // and `[room+0x19]+0x425` gate are recorded in the docs. A blocked
-        // draw holds everything, departure included.
-        if self.portal_block > 0 {
-            self.portal_block -= 1;
-            return;
-        }
+        // and `[room+0x19]+0x425` gate are recorded in the docs.
         let keeper = self.keeper_id();
         let rooms = keeper_portal_rooms(&self.grid, keeper);
         // A room that is gone takes its `+0x49`/`+0x4d` record with it.
@@ -9465,11 +9626,6 @@ impl World {
     /// creature, which is what bumps its `+0x4d` count.
     fn attempt_portal_draw(&mut self, portal: (i32, i32)) -> bool {
         let keeper = self.keeper_id();
-        let army = self
-            .creatures
-            .iter()
-            .filter(|creature| !creature.is_rival(keeper))
-            .count();
         // `FUN_004d1de0` creates the arriving creature only while the player's
         // `+0x76` bit 0x400 is set (`0x4d1deb`); action 37 (`Set Portal
         // Status`) is the switch. A scripted Generate Creature still works
@@ -9479,25 +9635,21 @@ impl World {
             return false;
         }
         let allowance = self.portal_allowance();
-        if allowance == 0 || army >= allowance {
+        if allowance == 0 || self.army_size() >= allowance {
             return false;
         }
 
-        // A level with `CREATURE_POOL` rows names the portal's roster itself;
-        // the rows are the creatures a Keeper may attract and how many of
-        // each. Consume them in table order. The original pre-creates the
-        // slots and its free list pops the newest, so the exact order depends
-        // on the slot-creation order, which is not recovered.
-        let roster_kind = match self.portal_roster.as_mut() {
-            Some(roster) if roster.is_empty() => return false,
-            Some(roster) => Some(roster.remove(0)),
-            None => None,
-        };
-        if let Some(kind) = roster_kind {
-            self.summon_through_portal(kind, portal);
-            return true;
+        // A level with `CREATURE_POOL` rows runs the recovered per-type
+        // weighted draw. `Some(empty)` still suppresses the generated-level
+        // room-table fallback below.
+        if let Some(mut pool) = self.portal_pool.take() {
+            let admitted = self.draw_portal_from_pool(keeper, &mut pool, portal);
+            self.portal_pool = Some(pool);
+            return admitted;
         }
 
+        // Generated campaign levels ship no `CREATURE_POOL` rows and keep
+        // the old room-and-availability table.
         let mut pool = vec![CreatureKind::Goblin, CreatureKind::Goblin];
         let has = |room, tiles| self.room_count(room) >= tiles;
         if has(RoomKind::TrainingRoom, 3) {
@@ -9531,9 +9683,6 @@ impl World {
             pool.push(CreatureKind::BileDemon);
         }
 
-        // The realm's `AVAILABILITY` rows also name the creatures its portal
-        // recruits, so a room alone is not enough. Level 1 grants the Goblin
-        // alone, which is what its tutorial brings.
         pool.retain(|kind| self.available_creatures.contains(kind));
         if pool.is_empty() {
             return false;
@@ -9542,6 +9691,255 @@ impl World {
         let kind = pool[self.rng.range(0, pool.len() as i32 - 1) as usize];
         self.summon_through_portal(kind, portal);
         true
+    }
+
+    /// The recovered `0x4d1400(player, 1)` per-type weighted portal draw.
+    ///
+    /// The executable refreshes slots with `0x4d1220`, builds one 9-byte
+    /// record per candidate type, normalises positive weights to 100.0 in
+    /// 1/4096 units (`0x64000`), picks by cumulative wheel and spawns through
+    /// `0x4d1de0`, which decrements the chosen type's pool count. The tail
+    /// subtracts `0x1000` from every nonzero `+0xb5d`/`+0xb65` whenever at
+    /// least one record was built, whether or not a spawn happened.
+    fn draw_portal_from_pool(
+        &mut self,
+        owner: u8,
+        pool: &mut PortalPool,
+        portal: (i32, i32),
+    ) -> bool {
+        let human = owner == self.keeper_id();
+        if human && !self.script_state.portal_status {
+            return false;
+        }
+        let allowance = self.portal_allowance_for(owner);
+        if allowance == 0 || self.portal_army_for(owner) >= allowance {
+            return false;
+        }
+
+        // `0x4d1220`: each qualifying slot activates once. A non-flat type
+        // lifts its attraction to 10.0 when the clock is past its start; the
+        // flag is never cleared by this routine.
+        for info in PORTAL_TYPE_INFO.iter() {
+            if pool.count(info.kind) == 0 {
+                continue;
+            }
+            if pool.slot(info.kind).active {
+                continue;
+            }
+            if !self.portal_type_passes(owner, info) {
+                continue;
+            }
+            if self.portal_base_weight(owner, info, false) <= 0 {
+                continue;
+            }
+            let slot = pool.slot_mut(info.kind);
+            slot.active = true;
+            if self.tick > 1 && info.flat_weight == 0 {
+                slot.attraction = 0xa000;
+            }
+        }
+
+        // `0x4d1400`: rebuild the scratch wheel records in definition order.
+        let mut records: Vec<(CreatureKind, i32)> = Vec::new();
+        for info in PORTAL_TYPE_INFO.iter() {
+            if pool.count(info.kind) == 0 {
+                continue;
+            }
+            if !self.portal_type_passes(owner, info) {
+                continue;
+            }
+            let mut weight = self.portal_base_weight(owner, info, true);
+            if weight <= 0 {
+                continue;
+            }
+            let slot = pool.slot(info.kind);
+            if slot.attraction == 0xa000 {
+                weight = ((weight as i64 * 0xc8000) >> 12) as i32;
+            } else {
+                let factor = if slot.attraction < 0x1000 {
+                    0x1000
+                } else {
+                    slot.attraction
+                };
+                weight = ((weight as i64 * factor as i64) >> 12) as i32;
+            }
+            if slot.block == 0xa000 {
+                records.push((info.kind, 0));
+            } else {
+                let factor = if slot.block < 0x1000 {
+                    0x1000
+                } else {
+                    slot.block
+                };
+                weight = ((weight as i64 * 0x1000) / factor as i64) as i32;
+                records.push((info.kind, weight));
+            }
+        }
+        if records.is_empty() {
+            return false;
+        }
+
+        let total: i64 = records
+            .iter()
+            .filter(|(_, weight)| *weight > 0)
+            .map(|(_, weight)| *weight as i64)
+            .sum();
+        let mut picked = None;
+        if total > 0 {
+            let mut cumulative = 0i64;
+            let mut wheel = Vec::with_capacity(records.len());
+            for (_, weight) in &records {
+                let scaled = if *weight > 0 {
+                    (*weight as i64 * 0x64000) / total
+                } else {
+                    0
+                };
+                cumulative += scaled;
+                wheel.push(cumulative);
+            }
+            if cumulative > 0 {
+                let high = (cumulative - 1).min(i64::from(i32::MAX)) as i32;
+                let pick = i64::from(self.rng.range(0, high));
+                for (index, entry) in wheel.iter().enumerate() {
+                    if pick <= *entry {
+                        picked = Some(records[index].0);
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut admitted = false;
+        if let Some(kind) = picked {
+            if let Some(count) = pool.counts.get_mut(&kind) {
+                *count = count.saturating_sub(1);
+            }
+            if human {
+                self.summon_through_portal(kind, portal);
+                admitted = true;
+            } else if let Some(name) = self
+                .rivals
+                .iter()
+                .find(|rival| rival.id == owner)
+                .map(|rival| rival.name.clone())
+            {
+                let at = self.free_spot(portal);
+                let creature_id = self.next_id;
+                self.next_id += 1;
+                let mut creature = Creature::new(creature_id, kind, at);
+                creature.owner = owner;
+                creature.curves = self.curves;
+                self.creatures.push(creature);
+                self.log(format!(
+                    "A {} emerges from {}'s portal.",
+                    kind.name(),
+                    name
+                ));
+                admitted = true;
+            }
+        }
+        for slot in pool.slots.values_mut() {
+            if slot.attraction != 0 {
+                slot.attraction -= 0x1000;
+            }
+            if slot.block != 0 {
+                slot.block -= 0x1000;
+            }
+        }
+        admitted
+    }
+
+    /// Whether every availability row of a Keeper definition passes
+    /// `0x4d1c50`. Only Bile Demon has a nonzero threshold among the shipped
+    /// Keeper rows: its second row requires 25 owned Hatchery tiles.
+    fn portal_type_passes(&self, owner: u8, info: &PortalTypeInfo) -> bool {
+        if info.needs_hatchery {
+            let tiles: usize = self
+                .room_list_for(owner)
+                .into_iter()
+                .filter(|(kind, _)| *kind == 4)
+                .map(|(_, tiles)| tiles.len())
+                .sum();
+            return tiles >= 25;
+        }
+        true
+    }
+
+    /// One type's weight before attraction and block scaling. `shifted` is
+    /// the draw's `<< 12` form; `false` is `0x4d1220`'s unshifted form. Flat
+    /// rows ignore rooms and owned creatures.
+    fn portal_base_weight(&self, owner: u8, info: &PortalTypeInfo, shifted: bool) -> i32 {
+        if info.flat_weight != 0 {
+            return info.flat_weight;
+        }
+        let mut weight = 0i64;
+        for (kind, tiles) in self.room_list_for(owner) {
+            if kind == info.room {
+                let rooms = World::portal_room_weight(kind, &tiles) as i64;
+                weight += if shifted { rooms << 12 } else { rooms };
+            }
+        }
+        let owned = self.portal_owned_of_kind(owner, info.kind);
+        for _ in 0..owned {
+            if weight > 0 {
+                weight -= if shifted { 0x1000 } else { 1 };
+            }
+        }
+        weight as i32
+    }
+
+    /// `0x4d2250`'s room contribution. Prison (11) and Combat Pit (16) count
+    /// qualifying free tiles; the port treats every tile as free. Temple (13)
+    /// returns 2 only while an altar is present; the port has no furniture
+    /// objects and approximates any owned Temple as holding its altar.
+    fn portal_room_weight(kind: u8, tiles: &[(i32, i32)]) -> u32 {
+        match kind {
+            11 | 16 => tiles.len() as u32,
+            13 => {
+                if tiles.is_empty() {
+                    0
+                } else {
+                    2
+                }
+            }
+            _ => World::furniture_in(kind, tiles),
+        }
+    }
+
+    /// Count one side's creatures of a type, using the port's army predicates.
+    fn portal_owned_of_kind(&self, owner: u8, kind: CreatureKind) -> usize {
+        if owner == self.keeper_id() {
+            self.creatures
+                .iter()
+                .filter(|creature| creature.kind == kind && !creature.is_rival(owner))
+                .count()
+        } else {
+            self.creatures
+                .iter()
+                .filter(|creature| {
+                    creature.kind == kind && creature.owner == owner && creature.hp > 0
+                })
+                .count()
+        }
+    }
+
+    fn portal_allowance_for(&self, owner: u8) -> usize {
+        if owner == self.keeper_id() {
+            self.portal_allowance()
+        } else {
+            rival_portal_allowance(&self.grid, owner)
+        }
+    }
+
+    fn portal_army_for(&self, owner: u8) -> usize {
+        if owner == self.keeper_id() {
+            self.army_size()
+        } else {
+            self.creatures
+                .iter()
+                .filter(|creature| creature.owner == owner && creature.hp > 0)
+                .count()
+        }
     }
 
     /// Place one arriving creature and record the arrival.
@@ -10700,7 +11098,7 @@ impl World {
             .collect();
         let mut rival_hits: Vec<(u32, i32)> = Vec::new();
         let mut fallen_heart: Option<(String, u8)> = None;
-        let mut departed: Vec<(u32, &'static str)> = Vec::new();
+        let mut departed: Vec<(u32, &'static str, CreatureKind)> = Vec::new();
         // Creatures that finished a meal this tick. Kind 54 `Hunger Sated`
         // runs on the eater's own tree (`0x4729fc`).
         let mut sated = Vec::new();
@@ -10929,11 +11327,11 @@ impl World {
             if creature.job == Job::Leaving {
                 match nearest_owned_portal(&grid, self.heart_at, keeper) {
                     Some(portal) if creature.at == portal => {
-                        departed.push((creature.id, creature.kind.name()));
+                        departed.push((creature.id, creature.kind.name(), creature.kind));
                     }
                     Some(portal) => step_creature(creature, &mut grid, &mut doors, keeper, portal),
                     // A Keeper with no portal still loses the creature.
-                    None => departed.push((creature.id, creature.kind.name())),
+                    None => departed.push((creature.id, creature.kind.name(), creature.kind)),
                 }
                 continue;
             }
@@ -11548,14 +11946,18 @@ impl World {
         // Kind 63 `Sacked` is raised on the leaving creature's own tree in
         // the departure test `FUN_00450d80`, before the portal effect takes
         // it out of the level.
-        for (id, _) in &departed {
+        for (id, _, _) in &departed {
             self.script_raise(script::Subject::Creature(*id), 63);
         }
         if !departed.is_empty() {
             self.creatures
-                .retain(|creature| !departed.iter().any(|(id, _)| *id == creature.id));
-            self.portal_block = PORTAL_DEPARTURE_BLOCK;
-            for (_, name) in &departed {
+                .retain(|creature| !departed.iter().any(|(id, _, _)| *id == creature.id));
+            if let Some(pool) = &mut self.portal_pool {
+                for (_, _, kind) in &departed {
+                    pool.slot_mut(*kind).block = 0xa000;
+                }
+            }
+            for (_, name, _) in &departed {
                 self.log(format!(
                     "A {name} walks into the portal and leaves your dungeon."
                 ));
@@ -11660,35 +12062,13 @@ impl World {
                 if !due {
                     continue;
                 }
-                let living = self
-                    .creatures
-                    .iter()
-                    .filter(|creature| creature.owner == id && creature.hp > 0)
-                    .count();
-                let allowance = rival_portal_allowance(&self.grid, id);
-                if allowance == 0 || living >= allowance {
-                    continue;
-                }
-                let next = self.rivals[index].roster_next;
-                let Some(&kind) = self.rivals[index].roster.get(next) else {
-                    continue;
-                };
-                self.rivals[index].roster_next += 1;
-                let at = self.free_spot(portal);
-                let creature_id = self.next_id;
-                self.next_id += 1;
-                let mut creature = Creature::new(creature_id, kind, at);
-                creature.owner = id;
-                creature.curves = self.curves;
-                self.creatures.push(creature);
-                let name = self.rivals[index].name.clone();
-                self.log(format!(
-                    "A {} emerges from {}'s portal.",
-                    kind.name(),
-                    name
-                ));
-                if let Some(walk) = self.rivals[index].portal_walks.get_mut(&portal) {
-                    walk.admitted = walk.admitted.saturating_add(1);
+                let mut pool = std::mem::take(&mut self.rivals[index].portal_pool);
+                let admitted = self.draw_portal_from_pool(id, &mut pool, portal);
+                self.rivals[index].portal_pool = pool;
+                if admitted {
+                    if let Some(walk) = self.rivals[index].portal_walks.get_mut(&portal) {
+                        walk.admitted = walk.admitted.saturating_add(1);
+                    }
                 }
             }
         }
@@ -13604,6 +13984,24 @@ impl World {
             mix(walk.stamp);
             mix(walk.admitted as u64);
         }
+        match &self.portal_pool {
+            Some(pool) => {
+                mix(1);
+                mix(pool.counts.len() as u64);
+                for (kind, count) in &pool.counts {
+                    mix(*kind as u64);
+                    mix(*count as u64);
+                }
+                mix(pool.slots.len() as u64);
+                for (kind, slot) in &pool.slots {
+                    mix(*kind as u64);
+                    mix(slot.active as u64);
+                    mix(slot.attraction as u64);
+                    mix(slot.block as u64);
+                }
+            }
+            None => mix(0),
+        }
         for rival in &self.rivals {
             mix(rival.id as u64);
             mix(rival.gold as u64);
@@ -13613,10 +14011,17 @@ impl World {
             mix(rival.heart_at.1 as u64);
             mix(rival.heart_hp as u64);
             mix(rival.heart_max as u64);
-            mix(rival.roster_next as u64);
-            mix(rival.roster.len() as u64);
-            for kind in &rival.roster {
+            mix(rival.portal_pool.counts.len() as u64);
+            for (kind, count) in &rival.portal_pool.counts {
                 mix(*kind as u64);
+                mix(*count as u64);
+            }
+            mix(rival.portal_pool.slots.len() as u64);
+            for (kind, slot) in &rival.portal_pool.slots {
+                mix(*kind as u64);
+                mix(slot.active as u64);
+                mix(slot.attraction as u64);
+                mix(slot.block as u64);
             }
             for (at, walk) in &rival.portal_walks {
                 mix(at.0 as u64);
@@ -13699,7 +14104,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 58\n");
+        out.push_str("freedkii-save 59\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -13825,10 +14230,23 @@ impl World {
             out.push_str(&format!(" {}", kind.token()));
         }
         out.push('\n');
-        if let Some(roster) = &self.portal_roster {
-            out.push_str("portal_roster");
-            for kind in roster {
-                out.push_str(&format!(" {}", kind.token()));
+        if let Some(pool) = &self.portal_pool {
+            out.push_str("portal_pool");
+            for (kind, count) in &pool.counts {
+                out.push_str(&format!(" {}:{}", kind.token(), count));
+            }
+            out.push('\n');
+            out.push_str("portal_slots");
+            for (kind, slot) in &pool.slots {
+                if slot.active || slot.attraction != 0 || slot.block != 0 {
+                    out.push_str(&format!(
+                        " {}:{}:{}:{}",
+                        kind.token(),
+                        slot.active as u8,
+                        slot.attraction,
+                        slot.block
+                    ));
+                }
             }
             out.push('\n');
         }
@@ -13886,7 +14304,6 @@ impl World {
         out.push_str(&format!("gem_claimed {}\n", self.gem_claimed as u8));
         out.push_str(&format!("boss_slain {}\n", self.boss_slain as u8));
         out.push_str(&format!("portal_arrivals {}\n", self.portal_arrivals));
-        out.push_str(&format!("portal_block {}\n", self.portal_block));
         out.push_str("portal_walks");
         for (at, walk) in &self.portal_walks {
             out.push_str(&format!(
@@ -14038,9 +14455,24 @@ impl World {
             }
         }
         for rival in &self.rivals {
-            out.push_str(&format!("rival_roster {} {}", rival.id, rival.roster_next));
-            for kind in &rival.roster {
-                out.push_str(&format!(" {}", kind.token()));
+            out.push_str(&format!("rival_portal_pool {}", rival.id));
+            for (kind, count) in &rival.portal_pool.counts {
+                out.push_str(&format!(" {}:{}", kind.token(), count));
+            }
+            out.push('\n');
+        }
+        for rival in &self.rivals {
+            out.push_str(&format!("rival_portal_slots {}", rival.id));
+            for (kind, slot) in &rival.portal_pool.slots {
+                if slot.active || slot.attraction != 0 || slot.block != 0 {
+                    out.push_str(&format!(
+                        " {}:{}:{}:{}",
+                        kind.token(),
+                        slot.active as u8,
+                        slot.attraction,
+                        slot.block
+                    ));
+                }
             }
             out.push('\n');
         }
@@ -14266,6 +14698,7 @@ impl World {
                 | "freedkii-save 56"
                 | "freedkii-save 57"
                 | "freedkii-save 58"
+                | "freedkii-save 59"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -14315,7 +14748,7 @@ impl World {
         let mut available_rooms = RoomKind::ALL.to_vec();
         // Likewise a save from before the recruit list and the spell book.
         let mut available_creatures = CreatureKind::ALL.to_vec();
-        let mut portal_roster: Option<Vec<CreatureKind>> = None;
+        let mut portal_pool: Option<PortalPool> = None;
         let mut available_traps = TrapKind::ALL.to_vec();
         let mut available_doors = DoorKind::ALL.to_vec();
         let mut available_spells = Spell::ALL.to_vec();
@@ -14368,7 +14801,7 @@ impl World {
         // Format 58; an older save leaves every heart standing with no killer
         // recorded, which is what those versions kept.
         let mut rival_killed_by: std::collections::BTreeMap<u8, u8> = Default::default();
-        let mut portal_block = 0u32;
+        let mut _legacy_portal_block = 0u32;
         let mut next_id = 1u32;
         let mut rng_state = 1u64;
         let mut heart_at = (0, 0);
@@ -14396,7 +14829,7 @@ impl World {
             std::collections::BTreeMap::new();
         let mut gem_carriers = std::collections::BTreeSet::new();
         let mut rivals: Vec<RivalKeeper> = Vec::new();
-        let mut rival_rosters: Vec<(u8, usize, Vec<CreatureKind>)> = Vec::new();
+        let mut rival_pools: std::collections::BTreeMap<u8, PortalPool> = Default::default();
         let mut rival_walks: std::collections::BTreeMap<u8, u64> = Default::default();
         // Rival availability and research arrived in format 49. A save that
         // predates them keeps the old behaviour, where every rival shared the
@@ -14717,7 +15150,7 @@ impl World {
                 "gem_claimed" => gem_claimed = take_num(&mut parts, key)? != 0,
                 "boss_slain" => boss_slain = take_num(&mut parts, key)? != 0,
                 "portal_arrivals" => portal_arrivals = take_num(&mut parts, key)?,
-                "portal_block" => portal_block = take_num(&mut parts, key)?,
+                "portal_block" => _legacy_portal_block = take_num(&mut parts, key)?,
                 "portal_walk_at" => {
                     legacy_portal_walk = Some(take_num(&mut parts, key)? as u64);
                 }
@@ -14876,16 +15309,60 @@ impl World {
                     available_creatures = creatures;
                 }
                 "portal_roster" => {
-                    let mut roster = Vec::new();
+                    let mut pool = PortalPool::new();
                     for token in parts {
                         let kind = CreatureKind::ALL
                             .iter()
                             .copied()
                             .find(|kind| kind.token() == token)
                             .ok_or_else(|| format!("portal_roster: unknown creature '{token}'"))?;
-                        roster.push(kind);
+                        pool.add(kind, 1);
                     }
-                    portal_roster = Some(roster);
+                    portal_pool = Some(pool);
+                }
+                "portal_pool" => {
+                    let mut pool = PortalPool::new();
+                    for token in parts {
+                        let (name, value) = token
+                            .split_once(':')
+                            .ok_or_else(|| format!("portal_pool: bad entry '{token}'"))?;
+                        let kind = CreatureKind::parse(name)
+                            .ok_or_else(|| format!("portal_pool: unknown creature '{name}'"))?;
+                        let count: u32 = value
+                            .parse()
+                            .map_err(|_| format!("portal_pool: bad count '{value}'"))?;
+                        pool.counts.insert(kind, count);
+                    }
+                    portal_pool = Some(pool);
+                }
+                "portal_slots" => {
+                    let pool = portal_pool.get_or_insert_with(PortalPool::default);
+                    for token in parts {
+                        let fields: Vec<&str> = token.split(':').collect();
+                        if fields.len() != 4 {
+                            return Err(format!("portal_slots: bad entry '{token}'"));
+                        }
+                        let kind = CreatureKind::parse(fields[0]).ok_or_else(|| {
+                            format!("portal_slots: unknown creature '{}'", fields[0])
+                        })?;
+                        let active: u8 = fields[1]
+                            .parse()
+                            .map_err(|_| format!("portal_slots: bad flag '{}'", fields[1]))?;
+                        let attraction: i32 = fields[2]
+                            .parse()
+                            .map_err(|_| format!("portal_slots: bad attraction '{}'", fields[2]))?;
+                        let block: i32 = fields[3]
+                            .parse()
+                            .map_err(|_| format!("portal_slots: bad block '{}'", fields[3]))?;
+                        pool.slots.insert(
+                            kind,
+                            PortalTypeSlot {
+                                active: active != 0,
+                                attraction,
+                                block,
+                            },
+                        );
+                    }
                 }
                 "traps" => {
                     let mut traps = Vec::new();
@@ -15065,8 +15542,7 @@ impl World {
                         heart_hp,
                         heart_max,
                         killed_by: None,
-                        roster: Vec::new(),
-                        roster_next: 0,
+                        portal_pool: PortalPool::new(),
                         portal_walks: BTreeMap::new(),
                         // Format 49 fills these from their own lines below;
                         // the post-load pass gives older saves the Keeper's
@@ -15090,7 +15566,59 @@ impl World {
                         })?;
                         roster.push(kind);
                     }
-                    rival_rosters.push((id, roster_next, roster));
+                    let mut pool = rival_pools.remove(&id).unwrap_or_default();
+                    for kind in roster.into_iter().skip(roster_next) {
+                        pool.add(kind, 1);
+                    }
+                    rival_pools.insert(id, pool);
+                }
+                "rival_portal_pool" => {
+                    let id = take_num(&mut parts, key)? as u8;
+                    let mut pool = rival_pools.remove(&id).unwrap_or_default();
+                    pool.counts.clear();
+                    for token in parts {
+                        let (name, value) = token.split_once(':').ok_or_else(|| {
+                            format!("rival_portal_pool: bad entry '{token}'")
+                        })?;
+                        let kind = CreatureKind::parse(name).ok_or_else(|| {
+                            format!("rival_portal_pool: unknown creature '{name}'")
+                        })?;
+                        let count: u32 = value.parse().map_err(|_| {
+                            format!("rival_portal_pool: bad count '{value}'")
+                        })?;
+                        pool.counts.insert(kind, count);
+                    }
+                    rival_pools.insert(id, pool);
+                }
+                "rival_portal_slots" => {
+                    let id = take_num(&mut parts, key)? as u8;
+                    let pool = rival_pools.entry(id).or_default();
+                    for token in parts {
+                        let fields: Vec<&str> = token.split(':').collect();
+                        if fields.len() != 4 {
+                            return Err(format!("rival_portal_slots: bad entry '{token}'"));
+                        }
+                        let kind = CreatureKind::parse(fields[0]).ok_or_else(|| {
+                            format!("rival_portal_slots: unknown creature '{}'", fields[0])
+                        })?;
+                        let active: u8 = fields[1].parse().map_err(|_| {
+                            format!("rival_portal_slots: bad flag '{}'", fields[1])
+                        })?;
+                        let attraction: i32 = fields[2].parse().map_err(|_| {
+                            format!("rival_portal_slots: bad attraction '{}'", fields[2])
+                        })?;
+                        let block: i32 = fields[3].parse().map_err(|_| {
+                            format!("rival_portal_slots: bad block '{}'", fields[3])
+                        })?;
+                        pool.slots.insert(
+                            kind,
+                            PortalTypeSlot {
+                                active: active != 0,
+                                attraction,
+                                block,
+                            },
+                        );
+                    }
                 }
                 "rival_walk" => {
                     let id = take_num(&mut parts, key)? as u8;
@@ -15430,10 +15958,9 @@ impl World {
             }
         }
 
-        for (id, next, roster) in rival_rosters {
+        for (id, pool) in rival_pools {
             if let Some(rival) = rivals.iter_mut().find(|rival| rival.id == id) {
-                rival.roster = roster;
-                rival.roster_next = next.min(rival.roster.len());
+                rival.portal_pool = pool;
             }
         }
         let bridge_under = bridges.unwrap_or_default();
@@ -15524,7 +16051,7 @@ impl World {
             sacrifices_made: 0,
             available_rooms,
             available_creatures,
-            portal_roster,
+            portal_pool,
             available_traps,
             available_doors,
             available_spells,
@@ -15562,7 +16089,6 @@ impl World {
             gem_claimed,
             boss_slain,
             portal_arrivals,
-            portal_block,
             portal_walks,
             portal_walk_base,
             portal_walk_interval,
@@ -16070,7 +16596,7 @@ fn nearest_owned_portal(grid: &Grid, from: (i32, i32), owner: u8) -> Option<(i32
 fn rival_has_target(rival: &RivalKeeper, target: ResearchTarget) -> bool {
     match target {
         ResearchTarget::Room(room) => rival.room_available(room),
-        ResearchTarget::Creature(kind) => rival.roster.contains(&kind),
+        ResearchTarget::Creature(kind) => rival.portal_pool.count(kind) > 0,
         ResearchTarget::Trap(kind) => rival.available_traps.contains(&kind),
         ResearchTarget::Spell(spell) => rival.available_spells.contains(&spell),
     }
@@ -18748,7 +19274,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 58", "freedkii-save 17", 1);
+            .replacen("freedkii-save 59", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -19608,7 +20134,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 58\n"));
+        assert!(saved.starts_with("freedkii-save 59\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -20379,7 +20905,7 @@ mod tests {
                     mana: 0,
                     heart_at: (5, 3),
                     creatures: Vec::new(),
-                    roster: vec![CreatureKind::Goblin, CreatureKind::Goblin],
+                    portal_pool: { let mut pool = PortalPool::new(); pool.add(CreatureKind::Goblin, 2); pool },
                 },
                 PlacedKeeper {
                     id: 5,
@@ -20396,7 +20922,7 @@ mod tests {
                         gold: 0,
                         trigger: 0,
                     }],
-                    roster: Vec::new(),
+                    portal_pool: PortalPool::new(),
                 },
             ],
             ..Scenario::default()
@@ -20488,7 +21014,7 @@ mod tests {
                 mana: 0,
                 heart_at: (5, 3),
                 creatures: Vec::new(),
-                roster: vec![CreatureKind::Goblin],
+                portal_pool: { let mut pool = PortalPool::new(); pool.add(CreatureKind::Goblin, 1); pool },
             }],
             ..Scenario::default()
         };
@@ -20567,16 +21093,19 @@ mod tests {
         assert_eq!(world.portal_arrivals, 1, "space in the army draws again");
     }
 
-    /// A level's `CREATURE_POOL` rows are the portal's roster, consumed in
-    /// table order until it runs out.
+    /// A level's `CREATURE_POOL` rows are per-type counts: draws pick from
+    /// eligible types and decrement only the chosen type.
     #[test]
-    fn a_levels_portal_roster_is_consumed_in_order() {
+    fn a_level_pool_draws_by_type_and_decrements_counts() {
         let mut world = World::start(5, 0);
         world.creatures.clear();
         world.configure_imps(0, 100_000);
         let portal = (world.heart_at.0 + 3, world.heart_at.1);
         world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
-        world.set_portal_roster(vec![CreatureKind::Troll, CreatureKind::Skeleton]);
+        let mut pool = PortalPool::new();
+        pool.add(CreatureKind::Goblin, 2);
+        pool.add(CreatureKind::Skeleton, 1);
+        world.set_portal_pool(pool);
 
         world.tick = 300;
         world.step();
@@ -20584,36 +21113,98 @@ mod tests {
         assert!(world
             .creatures
             .iter()
-            .any(|creature| creature.kind == CreatureKind::Troll));
+            .any(|creature| creature.kind == CreatureKind::Goblin));
+        assert_eq!(
+            world.portal_pool.as_ref().unwrap().count(CreatureKind::Goblin),
+            1
+        );
+        assert_eq!(
+            world.portal_pool.as_ref().unwrap().count(CreatureKind::Skeleton),
+            1,
+            "a type without its room keeps its count"
+        );
 
         world.tick = 613;
         world.step();
         assert_eq!(world.portal_arrivals, 2);
-        assert!(world
-            .creatures
-            .iter()
-            .any(|creature| creature.kind == CreatureKind::Skeleton));
+        assert_eq!(
+            world.portal_pool.as_ref().unwrap().count(CreatureKind::Goblin),
+            0
+        );
 
         world.tick = 1_000;
         world.step();
-        assert_eq!(world.portal_arrivals, 2, "an empty roster draws no more");
+        assert_eq!(world.portal_arrivals, 2, "only the roomless type remains");
     }
 
-    /// The roster survives a save; a world without one keeps `None`.
+    /// Bile Demon's second availability row needs 25 Hatchery tiles, and its
+    /// weight comes from Workshop furniture.
     #[test]
-    fn a_save_keeps_the_portal_roster() {
+    fn a_pooled_type_needs_its_row_condition_and_room() {
         let mut world = World::start(5, 0);
-        world.set_portal_roster(vec![CreatureKind::Mistress, CreatureKind::Vampire]);
+        world.creatures.clear();
+        world.configure_imps(0, 100_000);
+        let portal = (world.heart_at.0 + 3, world.heart_at.1);
+        world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
+        for (x, y) in [(2, 2), (3, 2)] {
+            world.grid.set(x, y, Tile::Workshop);
+        }
+        let mut pool = PortalPool::new();
+        pool.add(CreatureKind::BileDemon, 1);
+        world.set_portal_pool(pool);
+
+        world.tick = 300;
+        world.step();
+        assert_eq!(world.portal_arrivals, 0, "25 Hatchery tiles are required");
+        assert!(!world
+            .portal_pool
+            .as_ref()
+            .unwrap()
+            .slot(CreatureKind::BileDemon)
+            .active);
+
+        for y in 5..10 {
+            for x in 2..7 {
+                world.grid.set(x, y, Tile::Hatchery);
+            }
+        }
+        world.tick = 600;
+        world.step();
+        assert_eq!(world.portal_arrivals, 1);
+        assert!(world
+            .creatures
+            .iter()
+            .any(|creature| creature.kind == CreatureKind::BileDemon));
+        let slot = world
+            .portal_pool
+            .as_ref()
+            .unwrap()
+            .slot(CreatureKind::BileDemon);
+        assert!(slot.active);
+        assert_eq!(slot.attraction, 0x9000, "the draw tail spent one unit");
+    }
+
+    /// The pool counts and per-type slots survive a save; a world without one
+    /// keeps `None`.
+    #[test]
+    fn a_save_keeps_the_portal_pool_and_slots() {
+        let mut world = World::start(5, 0);
+        let mut pool = PortalPool::new();
+        pool.add(CreatureKind::Mistress, 2);
+        pool.add(CreatureKind::Vampire, 1);
+        pool.slot_mut(CreatureKind::Mistress).active = true;
+        pool.slot_mut(CreatureKind::Mistress).attraction = 0x9000;
+        pool.slot_mut(CreatureKind::Mistress).block = 0x7000;
+        pool.slot_mut(CreatureKind::Vampire).block = 0xa000;
+        world.set_portal_pool(pool.clone());
         let text = world.save_text();
         let loaded = World::load_text(&text).expect("save loads");
-        assert_eq!(
-            loaded.portal_roster,
-            Some(vec![CreatureKind::Mistress, CreatureKind::Vampire])
-        );
+        assert_eq!(loaded.portal_pool, Some(pool));
+        assert_eq!(loaded.state_hash(), world.state_hash());
 
         let plain = World::start(5, 0);
         let loaded = World::load_text(&plain.save_text()).expect("save loads");
-        assert_eq!(loaded.portal_roster, None);
+        assert_eq!(loaded.portal_pool, None);
     }
 
     /// Loose Gems placed by action 2 survive a save and load.
@@ -20652,7 +21243,7 @@ mod tests {
                 mana: 100,
                 heart_at: (5, 4),
                 creatures: Vec::new(),
-                roster: vec![CreatureKind::Goblin],
+                portal_pool: { let mut pool = PortalPool::new(); pool.add(CreatureKind::Goblin, 1); pool },
             }],
             ..Scenario::default()
         };
@@ -20671,7 +21262,7 @@ mod tests {
             "the rival's first pool row emerges on its own shipped walk"
         );
         assert_eq!(world.portal_arrivals, 0, "it is not the human's arrival");
-        assert_eq!(world.rivals[0].roster_next, 1);
+        assert_eq!(world.rivals[0].portal_pool.count(CreatureKind::Goblin), 0);
     }
 
     /// The plan's room targets follow the army: a Lair tile per creature and
@@ -20713,7 +21304,7 @@ mod tests {
                 mana: 0,
                 heart_at: (15, 12),
                 creatures,
-                roster: Vec::new(),
+                portal_pool: PortalPool::new(),
             }],
             ..Scenario::default()
         };
@@ -20763,7 +21354,7 @@ mod tests {
                 mana: 0,
                 heart_at: (14, 8),
                 creatures: Vec::new(),
-                roster: Vec::new(),
+                portal_pool: PortalPool::new(),
             }],
             ..Scenario::default()
         };
@@ -20834,7 +21425,7 @@ mod tests {
                 mana: 0,
                 heart_at: (14, 8),
                 creatures: Vec::new(),
-                roster: Vec::new(),
+                portal_pool: PortalPool::new(),
             }],
             ..Scenario::default()
         };
@@ -20924,7 +21515,7 @@ mod tests {
                     gold: 0,
                     trigger: 0,
                 }],
-                roster: Vec::new(),
+                portal_pool: PortalPool::new(),
             }],
             ..Scenario::default()
         };
@@ -20976,7 +21567,7 @@ mod tests {
                     gold: 0,
                     trigger: 0,
                 }],
-                roster: Vec::new(),
+                portal_pool: PortalPool::new(),
             }],
             ..Scenario::default()
         };
@@ -21029,7 +21620,7 @@ mod tests {
                     gold: 0,
                     trigger: 0,
                 }],
-                roster: Vec::new(),
+                portal_pool: PortalPool::new(),
             }],
             ..Scenario::default()
         };
@@ -21075,7 +21666,7 @@ mod tests {
                 mana: 100,
                 heart_at: (6, 3),
                 creatures: Vec::new(),
-                roster: Vec::new(),
+                portal_pool: PortalPool::new(),
             }],
             ..Scenario::default()
         };
@@ -21121,7 +21712,7 @@ mod tests {
                     gold: 0,
                     trigger: 0,
                 }],
-                roster: Vec::new(),
+                portal_pool: PortalPool::new(),
             }],
             ..Scenario::default()
         };
@@ -21139,10 +21730,82 @@ mod tests {
     }
 
     /// A creature that gives up walks to the portal, leaves through it and
-    /// holds the draw for the ten-pass block.
+    /// writes 10.0 only into its own type's `+0xb65`; the draw tail then
+    /// spends one unit per wheel-building draw.
     #[test]
-    fn a_departure_walks_to_the_portal_and_blocks_the_draw() {
+    fn a_departure_walks_to_the_portal_and_blocks_its_own_type() {
         let mut world = World::start(5, 0);
+        world.creatures.clear();
+        world.configure_imps(0, 100_000);
+        let portal = (world.heart_at.0 + 3, world.heart_at.1);
+        world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
+        world.spawn_creature(CreatureKind::Goblin, portal);
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.kind == CreatureKind::Goblin)
+            .expect("the Goblin spawned");
+        world.creatures[index].job = Job::Leaving;
+        let mut pool = PortalPool::new();
+        pool.add(CreatureKind::Goblin, 2);
+        world.set_portal_pool(pool);
+
+        world.step();
+        assert!(
+            !world
+                .creatures
+                .iter()
+                .any(|creature| creature.kind == CreatureKind::Goblin),
+            "the Goblin left through the portal"
+        );
+        assert_eq!(
+            world
+                .portal_pool
+                .as_ref()
+                .unwrap()
+                .slot(CreatureKind::Goblin)
+                .block,
+            0xa000
+        );
+
+        world.tick = 300;
+        world.step();
+        assert_eq!(world.portal_arrivals, 0, "its own type starts blocked");
+        assert_eq!(
+            world
+                .portal_pool
+                .as_ref()
+                .unwrap()
+                .slot(CreatureKind::Goblin)
+                .block,
+            0x9000,
+            "the tail spends one unit"
+        );
+
+        world.tick = 600;
+        world.step();
+        assert_eq!(world.portal_arrivals, 1, "the block decays to a divisor");
+        assert_eq!(
+            world
+                .portal_pool
+                .as_ref()
+                .unwrap()
+                .slot(CreatureKind::Goblin)
+                .block,
+            0x8000
+        );
+        assert_eq!(
+            world.portal_pool.as_ref().unwrap().count(CreatureKind::Goblin),
+            1
+        );
+    }
+
+    /// A departing type's block does not hold another type's draw.
+    #[test]
+    fn a_departure_does_not_block_another_type() {
+        let mut world = World::start(5, 0);
+        world.creatures.clear();
+        world.configure_imps(0, 100_000);
         let portal = (world.heart_at.0 + 3, world.heart_at.1);
         world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
         world.spawn_creature(CreatureKind::Troll, portal);
@@ -21152,43 +21815,27 @@ mod tests {
             .position(|creature| creature.kind == CreatureKind::Troll)
             .expect("the Troll spawned");
         world.creatures[index].job = Job::Leaving;
-        world.set_portal_roster(vec![CreatureKind::Skeleton]);
+        let mut pool = PortalPool::new();
+        pool.add(CreatureKind::Goblin, 1);
+        world.set_portal_pool(pool);
 
         world.step();
-        assert!(
-            !world
-                .creatures
-                .iter()
-                .any(|creature| creature.kind == CreatureKind::Troll),
-            "the Troll left through the portal"
+        assert_eq!(
+            world
+                .portal_pool
+                .as_ref()
+                .unwrap()
+                .slot(CreatureKind::Goblin)
+                .block,
+            0
         );
-        assert_eq!(world.portal_block, PORTAL_DEPARTURE_BLOCK);
-
-        // The block still holds the next scheduled draw: park the clock just
-        // before the army's own deadline so the ten blocked passes would
-        // otherwise cross it.
-        let army = world
-            .creatures
-            .iter()
-            .filter(|creature| !creature.is_rival(world.keeper_id()))
-            .count() as u64;
-        let wait = (army * army + world.portal_walk_base as u64)
-            * world.portal_walk_interval as u64
-            * TICKS_PER_ENGINE_TURN as u64;
-        world.tick = wait - 1;
+        world.tick = 300;
         world.step();
-        assert_eq!(world.portal_arrivals, 0, "a departure holds the draw");
-        for _ in 0..PORTAL_DEPARTURE_BLOCK - 1 {
-            world.step();
-        }
-        assert_eq!(world.portal_block, 0, "the block ages out");
-
-        world.step();
-        assert_eq!(world.portal_arrivals, 1, "the block expires");
+        assert_eq!(world.portal_arrivals, 1);
         assert!(world
             .creatures
             .iter()
-            .any(|creature| creature.kind == CreatureKind::Skeleton));
+            .any(|creature| creature.kind == CreatureKind::Goblin));
     }
 
     /// A rival Keeper's authored army is hostile, guards its own heart and
@@ -21218,7 +21865,7 @@ mod tests {
                     gold: 0,
                     trigger: 0,
                 }],
-                roster: Vec::new(),
+                portal_pool: PortalPool::new(),
             }],
             ..Scenario::default()
         };
@@ -21287,7 +21934,7 @@ mod tests {
                 gold: 0,
                 trigger: 0,
             }],
-            roster: Vec::new(),
+            portal_pool: PortalPool::new(),
         };
         let scenario = Scenario {
             starting_gold: Some(0),
@@ -21411,7 +22058,7 @@ mod tests {
                 gold: 0,
                 trigger: 0,
             }],
-            roster: Vec::new(),
+            portal_pool: PortalPool::new(),
         };
         let scenario = Scenario {
             starting_gold: Some(0),
@@ -21473,7 +22120,7 @@ mod tests {
                     gold: 0,
                     trigger: 0,
                 }],
-                roster: Vec::new(),
+                portal_pool: PortalPool::new(),
             }],
             ..Scenario::default()
         };
@@ -21542,7 +22189,7 @@ mod tests {
                     gold: 0,
                     trigger: 0,
                 }],
-                roster: Vec::new(),
+                portal_pool: PortalPool::new(),
             }],
             ..Scenario::default()
         };
@@ -21604,7 +22251,7 @@ mod tests {
                 mana: 0,
                 heart_at: (9, 3),
                 creatures: Vec::new(),
-                roster: Vec::new(),
+                portal_pool: PortalPool::new(),
             }],
             ..Scenario::default()
         };
@@ -21664,7 +22311,7 @@ mod tests {
                 gold: 0,
                 trigger: 0,
             }],
-            roster: Vec::new(),
+            portal_pool: PortalPool::new(),
         };
         let scenario = Scenario {
             starting_gold: Some(0),
@@ -21769,8 +22416,7 @@ mod tests {
             heart_hp: 400,
             heart_max: 900,
             killed_by: None,
-            roster: Vec::new(),
-            roster_next: 0,
+            portal_pool: PortalPool::new(),
             portal_walks: BTreeMap::new(),
             available_rooms: vec![RoomKind::Treasury],
             available_spells: Vec::new(),
@@ -21827,8 +22473,7 @@ mod tests {
             heart_hp: 400,
             heart_max: 900,
             killed_by: None,
-            roster: Vec::new(),
-            roster_next: 0,
+            portal_pool: PortalPool::new(),
             portal_walks: BTreeMap::new(),
             available_rooms: Vec::new(),
             available_spells: vec![Spell::Heal],
@@ -21877,8 +22522,7 @@ mod tests {
             heart_hp: 400,
             heart_max: 900,
             killed_by: None,
-            roster: Vec::new(),
-            roster_next: 0,
+            portal_pool: PortalPool::new(),
             portal_walks: BTreeMap::new(),
             available_rooms: vec![RoomKind::Library],
             available_spells: Vec::new(),
@@ -21933,8 +22577,7 @@ mod tests {
             heart_hp: 400,
             heart_max: 900,
             killed_by: None,
-            roster: Vec::new(),
-            roster_next: 0,
+            portal_pool: PortalPool::new(),
             portal_walks: BTreeMap::new(),
             available_rooms: vec![RoomKind::Library],
             available_spells: Vec::new(),
@@ -21974,8 +22617,7 @@ mod tests {
             heart_hp: 400,
             heart_max: 900,
             killed_by: None,
-            roster: Vec::new(),
-            roster_next: 0,
+            portal_pool: PortalPool::new(),
             portal_walks: BTreeMap::new(),
             available_rooms: Vec::new(),
             available_spells: Vec::new(),
@@ -22023,8 +22665,7 @@ mod tests {
             heart_hp: 400,
             heart_max: 900,
             killed_by: None,
-            roster: Vec::new(),
-            roster_next: 0,
+            portal_pool: PortalPool::new(),
             portal_walks: BTreeMap::new(),
             available_rooms: Vec::new(),
             available_spells: Vec::new(),
@@ -22069,8 +22710,7 @@ mod tests {
             heart_hp: 400,
             heart_max: 900,
             killed_by: None,
-            roster: Vec::new(),
-            roster_next: 0,
+            portal_pool: PortalPool::new(),
             portal_walks: BTreeMap::new(),
             available_rooms: Vec::new(),
             available_spells: Vec::new(),
@@ -22112,8 +22752,7 @@ mod tests {
             heart_hp: 400,
             heart_max: 900,
             killed_by: None,
-            roster: Vec::new(),
-            roster_next: 0,
+            portal_pool: PortalPool::new(),
             portal_walks: BTreeMap::new(),
             available_rooms: Vec::new(),
             available_spells: Vec::new(),
@@ -22840,7 +23479,7 @@ mod tests {
                 gold: 0,
                 trigger: 0,
             }],
-            roster: Vec::new(),
+            portal_pool: PortalPool::new(),
         };
         let scenario = Scenario {
             starting_gold: Some(0),
@@ -22910,7 +23549,7 @@ mod tests {
                     roster(CreatureKind::Warlock, 2, (4, 2), 100),
                     roster(CreatureKind::Goblin, 1, (7, 2), 50),
                 ],
-                roster: Vec::new(),
+                portal_pool: PortalPool::new(),
             }],
             ..Scenario::default()
         };
@@ -22983,7 +23622,7 @@ mod tests {
                     roster(CreatureKind::Goblin, 1, (16, 3)),
                     roster(CreatureKind::Goblin, 1, (16, 5)),
                 ],
-                roster: Vec::new(),
+                portal_pool: PortalPool::new(),
             }],
             ..Scenario::default()
         };
@@ -23972,8 +24611,14 @@ mod tests {
             heart_hp: 400,
             heart_max: 900,
             killed_by: None,
-            roster: vec![CreatureKind::Troll, CreatureKind::Skeleton],
-            roster_next: 1,
+            portal_pool: {
+                let mut pool = PortalPool::new();
+                pool.add(CreatureKind::Troll, 1);
+                pool.add(CreatureKind::Skeleton, 1);
+                pool.slot_mut(CreatureKind::Troll).active = true;
+                pool.slot_mut(CreatureKind::Troll).block = 0x9000;
+                pool
+            },
             portal_walks: BTreeMap::new(),
             available_rooms: vec![RoomKind::Lair, RoomKind::Library],
             available_spells: vec![Spell::Heal],
@@ -23991,11 +24636,7 @@ mod tests {
         assert_eq!(loaded.rivals.len(), 1);
         assert_eq!(loaded.rivals[0].name, "Morgana");
         assert_eq!(loaded.rivals[0].heart_hp, 400);
-        assert_eq!(
-            loaded.rivals[0].roster,
-            vec![CreatureKind::Troll, CreatureKind::Skeleton]
-        );
-        assert_eq!(loaded.rivals[0].roster_next, 1);
+        assert_eq!(loaded.rivals[0].portal_pool, world.rivals[0].portal_pool);
         assert_eq!(
             loaded.rivals[0].available_rooms,
             vec![RoomKind::Lair, RoomKind::Library]
@@ -25113,7 +25754,7 @@ mod tests {
             sleep: 0,
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 58\n"));
+        assert!(text.starts_with("freedkii-save 59\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);

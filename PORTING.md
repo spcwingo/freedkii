@@ -1401,13 +1401,15 @@ and a creature whose heart reaches zero abandons the dungeon. Each player
 walks its own portal schedule — past `last + (count^2 + 25) * 4` engine turns
 (348 port ticks for a bare rival), the shipped `FUN_004d10a0` formula with
 both settings pinned by the shipped globals —
-so its own portals draw the next `Variables.kld` `CREATURE_POOL` row for that
-player, using the same fifteen-for-the-first-portal and five-for-each-further
-allowance as the human's portal. The roster, its cursor and the walk stamp
-are saved with the rival. Level 10's five-row roster and the zero-row factions therefore stay as
-the map authored them, while level 18's Nemesis, Fabian and Faust and the
-skirmish Keepers can reinforce from their shipped pools. Every imp now works
-for the Keeper whose side it is on: the existing worker pass mines gold and
+so its own portals draw from that player's `Variables.kld` `CREATURE_POOL`
+counts with the same recovered per-type weighted draw and the same
+fifteen-for-the-first-portal and five-for-each-further allowance as the
+human's portal. The pool, its per-type slots and the walk stamp are saved
+with the rival. Level 10's five-row pool and the zero-row factions therefore
+stay as the map authored them, while level 18's Nemesis, Fabian and Faust
+and the skirmish Keepers can reinforce from their shipped pools. Every imp
+now works for the Keeper whose side it is on: the existing worker pass mines
+gold and
 gems into that Keeper's treasury, claims dirt and portals for it, and still
 banks the human Keeper's piles and crates. A rival's imp does not take the
 human's dig orders; it chooses the nearest gold or gem within fourteen tiles
@@ -1460,7 +1462,7 @@ instead of drifting back to the heart. A rival with no library owns no seat,
 so none of its creatures take the job. The steps, costs, rate and per-player
 queues are shipped data; finishing a step
 adds its room, spell or trap to that rival's lists, and a researched creature
-step is recorded without touching the map's authored `CREATURE_POOL` roster.
+step is recorded without touching the map's authored `CREATURE_POOL` pool.
 
 Rival creatures also live on the same clock as the human Keeper's. They grow
 hungry and tired at the same twelve- and fourteen-tick cadences, eat at a
@@ -1481,7 +1483,8 @@ over the rival's heart.
 A fallen heart kills its remaining army, and razing every rival heart wins the
 realm. Creature ownership is `owner == 0` for the human Keeper and the rival's
 player id otherwise; saves write that byte and one `rival` line and
-`rival_roster` line per faction.
+`rival_portal_pool` and `rival_portal_slots` lines per faction (the human
+Keeper's own pool and slots use `portal_pool` and `portal_slots`).
 
 ## Recovered: sound banks, room and spell costs
 
@@ -3391,119 +3394,133 @@ now as a recovered radius, for Inferno.
     player 3` records match the Keeper's own blows, and zero matches any
     killer. A realm lost to the time limit leaves the word unset, so it is no
     longer read as "a player was killed".
-    The tick `FUN_004d10a0`
-    runs the due path (`0x4d1400(player, 1)`, then restamps `+0x49`) from
-    the tick where the clock reaches `last + (count^2 + slot 3) * slot 19`
-    engine turns and on every later one, where `count` is `+0x4d` and slots
-    3/19 are game settings (variable 3, shipped 25, and the level cadence in
-    slot 19, 4; file record 19 has no setter and ships nowhere). The `je
-    0x4d1114` after `cmp`/`sbb ecx,ecx`/`inc ecx` reads "still early", so the
-    deadline tick itself charges. The port counts twelve ticks a second to
-    the engine's four, so it multiplies that wait by three
-    (`TICKS_PER_ENGINE_TURN`). The fall-through also reaches a second block
-    that fires only on exact equality twelve ticks earlier (`now == last +
-    (count^2 + base - 3) * interval`), calls `0x4d1400(player, 0)` without
-    the `0x4d1220` attraction refresh, and gates the spawn on
-    `[room+0x19]+0x425 != 0` with virtual calls at `+0x1d8`/`+0x388` that
-    stay unrecovered. The
-    refresh flag is the difference between the two `0x4d1400` calls:
-    nonzero runs `0x4d1220` (each qualifying slot's `+0xb5d` back to
-    `0xa000`), zero skips it. The early branch itself tests
-    `[0x749814] >= 3` at `0x4d11d5`, and an image-wide scan finds only reads
-    of that global: nothing in `DKII.exe` ever writes it, so it stays zero
-    and the branch cannot run in the shipped single-player executable (it
-    would need a multiplayer module). The port runs the past-deadline
-    schedule and leaves that dead branch unmodelled.
-    `FUN_004d1400(room, refresh)`: with a non-zero refresh it first calls
-    `0x4d1220`, which writes `0xa000` to `+0xb5d` of each type slot that
-    passes `FUN_004d1c50` (availability rows at `+0x788`, kinds 0..4 compare
-    counts) and the portal allowance. The walk then rebuilds one 9-byte
-    scratch record per qualifying type in the runtime table at `0x736d18`:
-    base `0x1000`, or `0x3000` when the definition's byte `+0x771` is
-    `0x16`; add `FUN_004d2250(room) << 12` for each owned room whose kind
-    byte `+0x18` matches the first availability row's id; subtract `0x1000`
-    for each owned creature whose `TypeId` (`+0x36e`) matches the slot;
-    multiply by `max(0x1000, +0xb5d)` in 12.12 (200x at `0xa000`); then
-    either zero the record when `+0xb65` is exactly `0xa000` (`0x4d17b9`),
-    or divide by `max(0x1000, +0xb65)`. With at least one positive-weight
-    type the walk draws one by weight, calls `FUN_004d1de0` at the portal
-    (`0x4d1a28`), and subtracts `0x1000` from both words of every type.
-    That subtraction sits in the same branch as the successful draw, so one
-    charge yields one arrival. `0x4d1c20` is the charge writer: it stores
-    the departing `TypeId` at `+0xb47` and `0xa000` at `+0xb65` of every
-    slot with that `TypeId`. Its only caller is
-    the portal effect routine `0x4510e0`, which the thing-class table also
-    installs at `0x6ce881` and which the class's event path reaches from
-    `0x450de4`. `FUN_00450d80` is the departure test in front of it: it
-    resolves the room at the thing's tile, accepts it only when
-    `0x44c500(room, 3, thing player, 0)` and the object's `+0xc` byte of 4
-    both hold, raises 63, and only then calls the effect. The effect is
-    therefore the sacking/portal-leave path, not the arrival spawner. Action
-    37 is *not* a caller: case 0x25 (`0x4be9d5`) only sets or clears the
-    `+0x76` bit 0x400 that `FUN_004d1de0` tests.
-    This replaces an earlier reading: the 9-byte `0x736d18` table is rebuilt
-    scratch, not one record per portal, and the two state words are per
-    creature type, not per player colour. `FUN_004d2250` returns the room's
-    furniture word at `+0x64`, except the Prison (11) and Combat Pit (16),
-    which count tiles through the level vtable, and the Temple (13), which
-    returns 2 only while it holds the thing with `+0x12b == 0x42`.
-    **Decision: per-type weight with a departure block — not a permanent gate,
-    and not a bank of ten arrivals.** `FUN_004d1400` builds an attraction
-    weight per creature type. When the first word of the definition
-    availability row returned at `0x4d1589` has low byte 2, the weight is a
-    flat `0x1000`, or `0x3000` if definition byte `+0x771` is `0x16`, with no
-    room or creature terms; otherwise it starts at zero, adds
-    `FUN_004d2250(room) << 12` for every owned room whose `+0x18` kind byte
-    matches that row byte, subtracts `0x1000` for each owned creature whose
-    `TypeId` (`+0x36e`) matches the slot, then multiplies by `+0xb5d` in 12.12
-    (200x when that is 10.0) and divides by `max(1.0, +0xb65)`. A type slot
-    whose `+0xb65` is exactly 10.0 has its record zeroed at `0x4d17b9` and
-    is skipped by the selection at `0x4d1a3e`, while the tail of the draw
-    spends one unit of `+0xb65` per pass regardless, so the ten that
-    `0x4d1c20` writes on a departure is a block, not credit. The port now
-    models it: a creature whose morale reaches zero sets the `Leaving` job,
-    walks to its nearest claimed portal and disappears there, and the arrival
-    clock holds for ten ticks (`PORTAL_DEPARTURE_BLOCK`). The two words really
-    are per creature type, but a single global block is enough for the port's
-    roster: only the Keeper's payday walks a creature to the portal
-    (`payday`), while a rival that cannot meet its wages removes the creature
-    outright (`rival_payday`), so no rival ever sets a `+0xb65`-style block;
-    and the port's draw picks straight from its pool instead of the weighted
-    wheel, so a `+0xb5d` attraction multiply has nothing to scale. The slots
-    would need per-owner storage only if rival departures were modelled. The
-    port now paces each player's walk on the shipped `FUN_004d10a0` schedule
-    (past `last + (count^2 + 25) * 4` engine turns, three port ticks each,
-    both settings pinned by the shipped globals),
-    restamping on every past-deadline walk the way `+0x49` does. The cap in front
-    of the weight is recovered: a player gets no wheel record once the flagged
-    count of its `+0x6` chain reaches `A + (N-1) × B`, where `N` is its
-    kind-3 (Portal) count from `0x4d2210` and `A`/`B` are bytes of `0x6dd93c`,
-    set as variables 73 and 177 (`0x510d26`, `0x510d33`).
-    `GlobalVariables.kwd` ships 15 and 5, so the shipped allowance is
-    `15 + 5 × (portals - 1)`. The core now enforces exactly that through
-    `World::portal_allowance`, one group of connected claimed-portal tiles per
-    portal, and both earlier caps (`8 + level*2` lifetime and `10 + level`
-    army) are gone. The original counts things whose `+0x3e5` bit 2 is set;
-    the core counts every non-rival creature, the closest set it models. The
-    species are level data too: `CREATURE_POOL` rows (id 1, payload
-    `creature`/`count`/`player` as three `i32`) give each Keeper's portal
-    roster, and the level loader fills `World::portal_roster` from the human
-    player's rows, so a shipped level brings exactly its own creatures and
-    counts (level 1: fifteen Goblins; level 5: ten each of Warlock, Dark Elf
-    and Goblin, five Trolls, and the hero Fairy, which has no Keeper type).
-    Rows are consumed in table order; the original pre-creates slots and pops
-    the newest, so its exact sequence is unproven. Generated campaign levels
-    ship no rows and keep the room table. A
-    fresh table starts with
-    both portal words at zero: `0x4af6f9` zeroes the whole 44 × 18-byte table
-    and then writes each definition's effective type byte plus four zero
-    dwords per slot, and `0x4d1220` raises `+0xb5d` to 10.0 on the next
-    refresh. Still open: how the level's `CREATURE_POOL` rows map onto these
-    type weights. The draw itself is recovered (docs): the 9-byte records,
-    the 100 × weight / total normalisation, the LCG pick and the first-record
-    selection. `0x4ae430` is the free-list allocator; the selected `TypeId`
-    is its first stack argument, and `0x4ae460` resolves it to the definition
-    and stamps `+0x36e`.
+    The tick `FUN_004d10a0` runs the due path (`0x4d1400(player, 1)`, then
+    restamps `+0x49`) from the tick where the clock reaches `last +
+    (count^2 + slot 3) * slot 19` engine turns and on every later one,
+    where `count` is `+0x4d` and slots 3/19 are game settings (variable 3,
+    shipped 25, and level cadence slot 19, 4; file record 19 has no setter
+    and ships nowhere). The `je 0x4d1114` after `cmp`/`sbb ecx,ecx`/`inc
+    ecx` reads "still early", so the deadline tick charges. The port counts
+    twelve ticks a second to the engine's four, so it multiplies that wait
+    by three (`TICKS_PER_ENGINE_TURN`). The fall-through reaches a second
+    block that fires only on exact equality twelve ticks earlier (`now ==
+    last + (count^2 + base - 3) * interval`), calls `0x4d1400(player, 0)`
+    without `0x4d1220`, and gates the spawn on `[room+0x19]+0x425 != 0`
+    with virtual calls at `+0x1d8`/`+0x388` that stay unrecovered. The early
+    branch tests `[0x749814] >= 3` at `0x4d11d5`; an image-wide scan finds
+    only reads of that global, so it stays zero and the branch cannot run
+    in the shipped single-player executable. The port runs the past-deadline
+    schedule and leaves that dead branch and the `-12` early spawn
+    unmodelled.
+    `FUN_004d1400(room, refresh)` first runs the allowance cap and, only when
+    `refresh != 0`, calls `0x4d1220`. The refresh visits each type slot
+    whose activation flag `+0xb59` is clear, whose definition index is in
+    range, whose pool count at `+0x100d` is positive, whose availability
+    rows all pass `0x4d1c50`, whose flagged army count is below the
+    allowance, and whose unshifted base weight is positive. It sets `+0xb59`
+    to 1 and, only when `0x50b3c0() > 1` and row0 low byte is not 2, sets
+    `+0xb5d` to `0xa000` (10.0); it never clears the flag. The walk then
+    rebuilds one 9-byte record per qualifying type in the runtime table at
+    `0x736d18`: a flat row (`row0[0] == 2`) gets `0x1000`, or `0x3000` when
+    definition byte `+0x771` is `0x16`, skipping rooms and owned creatures;
+    otherwise the weight starts at zero, adds `FUN_004d2250(room) << 12`
+    per owned room whose `+0x18` kind byte matches row0's low byte, and
+    subtracts `0x1000` per owned creature whose `TypeId` (`+0x36e`)
+    matches while positive. An attraction word exactly `0xa000` multiplies
+    the weight by `0xc8000` in 12.12 (200x); otherwise `max(0x1000,
+    +0xb5d)` scales it in 12.12. A block word exactly `0xa000` zeroes the
+    record (`0x4d17b9`); otherwise `max(0x1000, +0xb65)` divides it.
+
+    Positive weights are normalised to `0x64000` by truncating
+    `(weight * 0x64000) / total` (`0x42f650`, `0x43ab00`); a cumulative pass
+    (`0x4d1968`) makes the wheel. The original picks with its global LCG at
+    `game+0x15a0` (`* 0x19660d + 0x3c6ef35f`, rotate right 13, remainder
+    modulo the last cumulative value, identity rounding) and takes the first
+    record whose cumulative value is `>=` the pick (`0x4d19fe`; a pick of
+    zero can take a zero-weight first record). The port follows the same
+    normalization and first-`<=` selection but uses the core xorshift RNG
+    rather than the exact LCG, so arrival picks are not bit-identical to
+    retail. A successful spawn calls `0x4d1de0` at the portal and decrements
+    only the chosen type's count (`0x4faf50`, `0x4d1ead`); the draw tail
+    subtracts `0x1000` from `+0xb5d` and `+0xb65` for every type whenever
+    at least one record was built, whether or not a spawn succeeded and
+    whether or not a record was zeroed. With no records the function
+    returns before the tail.
+
+    `0x4d1c20` is the departure writer: it stores the departing `TypeId` at
+    `+0xb47` and writes `0xa000` to `+0xb65` of every slot with that
+    `TypeId`; its only caller is `0x4510e0` from the departure test
+    `0x450d80` (accepts a portal room through `0x44c500(room,3,player,0)`
+    and object byte `+0xc == 4`, raises 63, calls the effect). Other types
+    are untouched. That type's next record is zeroed, then its following
+    nine wheel-building passes divide its weight by 9 down to 1 as the tail
+    decays the word; a pass with no records leaves it waiting. Action 37 is
+    *not* a caller: case 0x25 (`0x4be9d5`) only sets or clears the `+0x76`
+    bit 0x400 that `FUN_004d1de0` tests.
+    The port now models this per type for the human Keeper: `PortalPool`
+    slots hold active/attraction/block state, a human creature whose morale
+    reaches zero takes the `Leaving` job, walks to its nearest claimed portal
+    and disappears there, and the departure writes `0xa000` to that type's
+    own slot. Rivals hold their own pools and slots for drawing, but
+    `rival_payday` still removes a creature outright at zero morale, so no
+    rival sets a block yet. There is no global `World::portal_block` or
+    `PORTAL_DEPARTURE_BLOCK`; a departure blocks only its own type. The two
+    state words really are per creature type, not per player colour, and the
+    9-byte `0x736d18` table is rebuilt scratch, not one record per portal.
+    `FUN_004d2250` returns the furniture word at `+0x64`, except Prison (11)
+    and Combat Pit (16), which count tiles through the level vtable, and
+    Temple (13), which returns 2 only while it holds the thing with
+    `+0x12b == 0x42`; the port counts all tiles for the first two and
+    approximates any nonempty owned Temple as holding its altar. The
+    availability filter `0x4d1c50` checks every row of the two-row table at
+    `+0x788` and fails if any row fails; only Bile Demon has a nonzero
+    threshold among Keeper definitions, `(room 4, 25)`, so the port requires
+    25 owned Hatchery tiles.
+
+    The port paces each player's walk on the shipped `FUN_004d10a0`
+    schedule (past `last + (count^2 + 25) * 4` engine turns, three port ticks
+    each,
+    both settings pinned by the shipped globals), restamping on every
+    past-deadline walk the way `+0x49` does. The cap in front of the weight
+    is `A + (N-1) × B`: `0x4d2210(player_thing, 3)` counts kind-3 Portal
+    things, `A`/`B` are bytes at `0x6dd93c` set as variables 73 and 177
+    (`0x510d26`, `0x510d33`), and `GlobalVariables.kwd` ships 15 and 5, so
+    the allowance is `15 + 5 × (portals - 1)`. The original counts things
+    whose `+0x3e5` bit 2 is set; the port counts every non-rival creature
+    (human) or living rival-owned creature (rival). The port's portal groups
+    match `World::portal_allowance` / `rival_portal_allowance`; the older
+    caps (`8 + level*2` lifetime and `10 + level` army) are gone.
+
+    `CREATURE_POOL` rows (id 1, payload `creature`/`count`/`player` as three
+    `i32`) are the portal counts. The `0x510720` applier calls
+    `0x4faf00(player_thing+0x100d, creature, count)`, incrementing the
+    existing entry in the 44-slot table at `player_thing+0x100d`; the slot
+    table `0x4fabf0` maps each definition in index order to its effective
+    id (`vtable+0xb8`) with stride-5 entries `{u8 id; u32 count}`. `0x4faea0`
+    tests positive counts, `0x4faf50` decrements on spawn, and `0x4fafc0`
+    clears a slot. A second path at `0x501442`–`0x501493` resets the local
+    player pool and re-adds rows from the global array at `0x74aba6` with
+    count at `0x74abba`; its population is not located (BSS, no absolute
+    writes found, likely indexed), and no shipped `GlobalVariables.kwd`
+    carries such rows. Scanning the shipped maps finds 57 `Variables.kld`
+    files, 47 with pool rows and 942 rows total; ids are only `{3, 4, 5, 6,
+    7, 10, 11, 12, 22, 23, 24}` and players 3–7. The level loader fills the
+    human's and every rival's `PortalPool` with those counts; ids with no
+    Keeper `CreatureKind` (12 Firefly, 24 Rogue) are dropped, while a level
+    with any row for that player still suppresses the old generated-level
+    room fallback. The executable itself keeps all 44 type slots.
+
+    The free-list pool `0x4ac580(game + 8, game)`, called by the level loader
+    at `0x4fe652` and `0x50782c`, allocates 448 entries of `0x532` bytes,
+    stores the vector at `+0x18`, and links each entry's handle (`+0x4`)
+    into the free list at `+0x1c` through `+0x249`/`+0x24b` and thing table
+    `0x6d95c8`. `0x4ae460` pops the head, `0x4ae580` pushes a removed thing
+    back, and live count `+0x1e` caps at 448. `0x4ae430` is the allocator;
+    the selected `TypeId` is its first stack argument, `0x4ae460` resolves
+    it through vtable `+0x1c8` and stamps `+0x36e`. The slot initialiser
+    `0x47f730` writes definition pointer `+0x36f`, links the thing into the
+    owner's list, and sets coords, level and health; it never touches
+    `+0x12b`.
     The pool behind it is now recovered: `0x4ac580(game + 8, game)`, called by
     the level loader at `0x4fe652` and `0x50782c`, allocates 448 entries of
     `0x532` bytes, stores the vector at `+0x18`, and links each entry's own
@@ -3514,8 +3531,12 @@ now as a recovered radius, for Inferno.
     pointer at `+0x36f`, links the thing into the owner's list from the owner
     word, and sets coords, level and health; the `TypeId` was already
     written at `+0x36e` by `0x4ae460`, and `0x47f730` never touches the
-    separate `+0x12b` byte. The port's room-to-creature table therefore
-    stands in for a draw whose type weights we have not ported.
+    separate `+0x12b` byte. Generated campaign levels with no
+    `CREATURE_POOL` rows keep the port's old room-to-creature fallback. Save
+    format 59 writes `portal_pool`/`portal_slots` for the human Keeper and
+    `rival_portal_pool`/`rival_portal_slots` for rivals; legacy
+    `portal_roster`/`rival_roster` lines load as counts and the old
+    `portal_block` word is ignored.
 
 15. The player's command interface. The port has selection only where the
     shipped manual describes it — the possessed group (7 and clicks, Ctrl+G) —

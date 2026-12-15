@@ -837,6 +837,16 @@ impl LoadedLevel {
                 let Some(heart_at) = heart_for(&grid, id) else {
                     continue;
                 };
+                let mut portal_pool = freedkii_core::PortalPool::new();
+                if let Some(variables) = &self.variables {
+                    for row in &variables.creature_pools {
+                        if row.player == player.id as i32 && row.value > 0 {
+                            if let Some(kind) = keeper_creature(row.creature as u8) {
+                                portal_pool.add(kind, row.value as u32);
+                            }
+                        }
+                    }
+                }
                 let mut keeper = PlacedKeeper {
                     id,
                     name: player.name.clone(),
@@ -845,23 +855,7 @@ impl LoadedLevel {
                     mana: player.starting_mana,
                     heart_at,
                     creatures: Vec::new(),
-                    roster: self
-                        .variables
-                        .as_ref()
-                        .map(|variables| {
-                            variables
-                                .creature_pools
-                                .iter()
-                                .filter(|pool| pool.player == player.id as i32 && pool.value > 0)
-                                .flat_map(|pool| {
-                                    let count = pool.value.max(0) as usize;
-                                    keeper_creature(pool.creature as u8)
-                                        .into_iter()
-                                        .flat_map(move |kind| std::iter::repeat(kind).take(count))
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default(),
+                    portal_pool,
                 };
                 if let Some(things) = &self.things {
                     for creature in things.creatures_of(player.id) {
@@ -1259,29 +1253,25 @@ impl LoadedLevel {
             .unwrap_or(3);
         if let Some(variables) = &self.variables {
             world.set_available_rooms(&variables.available_rooms(keeper));
-            // `CREATURE_POOL` rows are the portal's own roster: each row names
-            // a `Creatures.kwd` id and how many of that creature the Keeper
-            // may still attract. Rows for other players are that player's
-            // portal. A level with no row for this Keeper brings nothing, so
-            // the generated campaign levels, which ship no rows, keep the
-            // room table instead.
+            // `CREATURE_POOL` rows feed the portal's per-type counts: each
+            // row names a `Creatures.kwd` id and how many of that creature
+            // the Keeper may still attract. Rows for other players are that
+            // player's portal. A level with no row for this Keeper brings
+            // nothing, so generated campaign levels keep the old room table.
             if variables
                 .creature_pools
                 .iter()
-                .any(|pool| pool.player == keeper as i32)
+                .any(|row| row.player == keeper as i32)
             {
-                let roster: Vec<CreatureKind> = variables
-                    .creature_pools
-                    .iter()
-                    .filter(|pool| pool.player == keeper as i32 && pool.value > 0)
-                    .flat_map(|pool| {
-                        let count = pool.value.max(0) as usize;
-                        keeper_creature(pool.creature as u8)
-                            .into_iter()
-                            .flat_map(move |kind| std::iter::repeat(kind).take(count))
-                    })
-                    .collect();
-                world.set_portal_roster(roster);
+                let mut pool = freedkii_core::PortalPool::new();
+                for row in &variables.creature_pools {
+                    if row.player == keeper as i32 && row.value > 0 {
+                        if let Some(kind) = keeper_creature(row.creature as u8) {
+                            pool.add(kind, row.value as u32);
+                        }
+                    }
+                }
+                world.set_portal_pool(pool);
             }
             // A level with no availability table at all keeps the previous
             // behaviour (every room and creature); every shipped level ships

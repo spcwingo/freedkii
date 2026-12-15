@@ -1318,26 +1318,26 @@ fn availability_rows_open_the_menu_each_level_teaches() {
         vec![CreatureKind::Goblin],
         "level 1 brings only Goblins"
     );
-    // Its `CREATURE_POOL` row is fifteen Goblins, the portal's whole roster.
-    let roster = first
-        .portal_roster
+    // Its `CREATURE_POOL` row is fifteen Goblins, the portal's whole pool.
+    let pool = first
+        .portal_pool
         .as_ref()
         .expect("level 1 carries a creature pool");
-    assert_eq!(roster.len(), 15, "level 1's pool is fifteen creatures");
-    assert!(
-        roster.iter().all(|kind| *kind == CreatureKind::Goblin),
-        "level 1's pool is all Goblins"
+    assert_eq!(
+        pool.count(CreatureKind::Goblin),
+        15,
+        "level 1's pool is fifteen Goblins"
     );
 
     // Level 5's rows add the Warlock, Dark Elf, Goblin, Troll and the hero
-    // Fairy, whose id has no Keeper creature, so the Troll keeps five.
+    // Firefly, whose id has no Keeper creature, so the Troll keeps five.
     let fifth = world(4);
-    let roster = fifth
-        .portal_roster
+    let pool = fifth
+        .portal_pool
         .as_ref()
         .expect("level 5 carries a creature pool");
     assert_eq!(
-        roster.iter().filter(|kind| **kind == CreatureKind::Troll).count(),
+        pool.count(CreatureKind::Troll),
         5,
         "level 5 pools five Trolls"
     );
