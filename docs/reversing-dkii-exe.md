@@ -2889,7 +2889,7 @@ read, so the port records them and applies none.
 
 The trap victim's test is `FUN_00487360`, twelve bytes of work: it reads the
 dword at `creature+0x25d` and answers yes for `0xce`, `0xfc`, `0xfd` and
-`0xfe`. That field is an id into the message table at `0x6cd5b8`, not a thing
+`0xfe`. That field is an id into the message table at `0x6cd5a8`, not a thing
 type. It is the `+0x10` of the sub-object embedded at `creature+0x24d`, and
 `FUN_004712f0` indexes the same table the same way, `0x6cd5be + id * 25`,
 which is row+6: it rejects an id whose row+6 byte is 1 or whose row+7 byte is
@@ -5730,53 +5730,56 @@ The id at `creature+0x25d` is the id of the message object embedded at
 `creature+0x24d`: `0x471c10` is the poster, and it stores its id argument into
 `+0x10` of that object (`0x471e5e`) after stamping the tick at `+0x18` and
 clearing `+0x1c`/`+0x44`. The id indexes a 25-byte-row table whose base is
-`0x6cd5b8`: row `n` sits at `0x6cd5b8 + 25*n`, and its layout is
+`0x6cd5a8`: row `n` sits at `0x6cd5a8 + 25*n`, and its layout is
 
-    +0  u32  the row's own id
-    +4  u16  a small number (0xa25 on most rows, up to 0xa73)
-    +6  u8   tested against 1, 3 and 7 by the readers
-    +7  u8   the kind that indexes the 0x40-byte handler table
-    +8  u8   flags (0x40, 0x42, 0x02 ...)
-    +9  u32  the row's handler
-    +13 u32  zero
-    +17 u32  zero
-    +21 u32  zero
+    +0  u32  the row's handler
+    +4  u32  a member offset added to the message object before the call
+    +8  u32  argument
+    +12 u32  argument
+    +16 u32  the row's own id
+    +20 u16  a small number (0xa25 on most rows, up to 0xa73)
+    +22 u8   tested against 1, 3 and 7 by the readers
+    +23 u8   the kind that indexes the 0x40-byte table
+    +24 u8   flags (0x40, 0x42, 0x02 ...)
 
 The table holds 270 rows, ids 0..0x10d, and every one is written by start-up
-code: the constructor at `0x476850` writes most of them (row 0 at `0x4768f9`,
-row 1 at `0x476924`, and so on), and a second constructor around `0x479e00`
-writes rows `0xcc`..`0xd0` and their neighbours. So the
-rows are in the image after all, as code rather than as data, and the earlier
-note that only row 0 was initialised was wrong: it came from reading the table
-at `0x6cd5be`, which is row+6, so the "row index + 1 at +19" and the "trailing
-word at +23" it reported were the next row's id and `+4` word. A read of the
-running process still shows every row populated before any level loads, so the
-table is start-up state rather than level data.
+code: the constructor at `0x476850` writes most of them (row 0's handler at
+`0x4768be`, its id at `0x476918`, and so on), and a second constructor around
+`0x479e00` writes rows `0xcc`..`0xd0` and their neighbours. So the rows are in
+the image after all, as code rather than as data, and the earlier note that
+only row 0 was initialised was wrong: it came from reading the table at
+`0x6cd5be`, which is row+0x16, so the "row index + 1 at +19" and the
+"trailing word at +23" it reported were the next row's id and `+20` word. A
+read of the running process still shows every row populated before any level
+loads, so the table is start-up state rather than level data.
 
 The readers use that shifted base: `0x4712f0` and `0x497de1` test
-`0x6cd5be + 25*id` (row+6) against 1, `0x4720da` tests it against 7, and
-`0x4cef26` against 3, while `0x471d4a` reads `0x6cd5bf + 25*id` (row+7) as the
-kind and uses it to index the 0x40-byte table whose base pointer lives at
+`0x6cd5be + 25*id` (row+0x16) against 1, `0x4720da` tests it against 7, and
+`0x4cef26` against 3, while `0x471d4a` reads `0x6cd5bf + 25*id` (row+0x17) as
+the kind and uses it to index the 0x40-byte table whose base pointer lives at
 `0x689c34` (initialised to `0x475450`; `0x689c14` is the same shape and starts
 null). Each 0x40-byte entry holds a handler at +0, a member offset at +4 and
 two arguments at +8/+12, and the caller adds the offset to the message object
 before the call. Kind 13 is the training entry (`0x689f50`, with `0x475ef0`,
-`0x475f90` and `0x4765d0` at +4, +0x14 and +0x24), and the five ids whose `+7`
-byte is 13 are `0x6c`..`0x70`, so those are the states that pay the training
-award.
+`0x475f90` and `0x4765d0` at +4, +0x14 and +0x24), and the five ids whose
+`+0x17` byte is 13 are `0x6c`..`0x70`, so those are the states that pay the
+training award.
 
 The four ids the trap-damage predicate answers for (`0xce`, `0xfc`, `0xfd`,
-`0xfe`) are rows of this table, not thing kinds. All four have kind byte 3 and
-`+7` = 7; their flags are `0x40`, `0x42`, `0x42` and `0x02`, and their handlers
-are `0x47beb0`, `0x47ba90`, `0x47bbc0` and `0x4705b0`. Their handlers explain
-the pairing: `0x47ba90` (`0xfc`) waits `definition+0x74c` ticks from the
-message's `+0x18` stamp, then runs the creation path at `0x47bb7c`, which
-posts `0xfe` when type `0x65` cannot be made; `0x47beb0` (`0xce`) plays sound
-`0xc7` and stores the result at `creature+0x2e`; `0x47bbc0` (`0xfd`) returns
-early while the creature has a job other than `0x15`. The message handler
-`0x483da0` separates them too: `0xce` and `0xfc` take its damage tail while
-`0xfd` and `0xfe` follow the ordinary room-and-facing path (see the
-trap-damage note above).
+`0xfe`) are rows of this table, not thing kinds. All four have `+0x16` = 3 and
+`+0x17` = 7; their flags are `0x40`, `0x42`, `0x42` and `0x02`, and their
+handlers are `0x47b9e0`, `0x47baa0`, `0x47ba90` and `0x47bbc0`. `0x47ba90` is
+a thunk to `0x47baa0`, so `0xfc` and `0xfd` share one body. The handlers chain
+the four together: `0x47b9e0` (`0xce`) plays sound `0xc7`, stores the result at
+`creature+0x2e`, starts job `0x34` and posts `0xfc`; `0x47baa0` waits
+`definition+0x74c` ticks from the message's `+0x18` stamp, then runs the
+creation path at `0x47bb7c`, which posts `0xfe` when type `0x65` cannot be
+made; `0x47bbc0` (`0xfe`) returns early while the creature has a job other
+than `0x15`, and otherwise calls the creature's vtable slot `+0x1d4` with a
+position offset by `0x48c3c0(creature, 2)` through the sine/cosine tables at
+`0x6b59e8` and `0x6b61e8`. The message handler `0x483da0` separates them too:
+`0xce` and `0xfc` take its damage tail while `0xfd` and `0xfe` follow the
+ordinary room-and-facing path (see the trap-damage note above).
 
 ## Still open
 
@@ -5927,12 +5930,12 @@ is the safe way to drive the retail binary from an agent session.
 
 Emulating the start-up code by hand is still not an option for the BSS tables.
 The start-up constructors fill them at run time: the message table at
-`0x6cd5b8` and the variable slots at `0x6dd970`/`0x6dd97e` (ids 102 and 115)
+`0x6cd5a8` and the variable slots at `0x6dd970`/`0x6dd97e` (ids 102 and 115)
 all lie past the end of the file, whose last byte is at `0x2C9800`. They can
 however be read from a live process, and no debugger is needed: the game is an
 ordinary Linux process, so `/proc/<pid>/mem` serves the same window, and a
 snapshot of `0x6c0200`..`0x7a6000` every few seconds makes the front end and
-the in-level state directly comparable. Reading `0x6cd5be` (row+6 of the
+the in-level state directly comparable. Reading `0x6cd5be` (row+0x16 of the
 message table) from a front-end process gives `64 00 00 90 22 47 00 00 ...`:
 the table is already complete there, and it is unchanged in level 1. The two
 variable slots are filled at start-up as well, and hold `-275` (`0x6dd970`)
