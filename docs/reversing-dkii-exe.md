@@ -2895,9 +2895,15 @@ indexes the same table the same way, `DAT_006cd5be + id * 25`, rejecting an id
 whose record byte 0 is 1 or whose byte 1 is 2. The table sits in `.data`'s
 zero-filled tail, so it is built at run time, and `FUN_004712f0` also compares
 the id with `0xcf`, `0x104` and `0x105` — values past 255, so the field is a
-full dword. What the four ids denote is still open; the next probe is the
-sub-object's own state setter, which is the only writer, since no instruction
-stores to `[thing+0x25d]` directly.
+full dword. The message handler `0x483da0` splits the four: `0xce` and `0xfc`
+take its damage tail at `0x484208`, which stamps `creature+0x4ae` with the
+current tick, applies `-(definition+0x61a)` through `0x4a98b0`, calls
+`0x491be0(creature, 5, 0, 0)` and sends message `0x3c` to the object at
+`creature+0x2a`; `0xfd` and `0xfe` fall through to the ordinary room and
+facing path every other id uses. So the predicate groups two damage messages
+with two ordinary ones, and the names stay open because the table rows are
+built at run time. The next probe is the sub-object's own state setter, the
+only writer, since no instruction stores to `[thing+0x25d]` directly.
 
 The cap itself is a table lookup, not a formula. `FUN_004a98b0` branches on the
 creature's Level byte (`+0x402`): level 1 takes the definition's word at
@@ -5714,6 +5720,9 @@ byte 1 as a kind (`3` and `0x17` have special cases there and at `0x471341`,
 at `0x689c34`/`0x689c14` that holds the handler pointers. The four ids the
 trap-damage predicate answers for (`0xce`, `0xfc`, `0xfd`, `0xfe`) are rows of
 that table, not thing kinds, and nothing in the shipped files carries the rows.
+The message handler does separate them, though: `0xce` and `0xfc` take its
+damage tail while `0xfd` and `0xfe` follow the ordinary room-and-facing path
+(see the trap-damage note above).
 
 Reading the table out of the running process fills in the rest. All 256 rows
 are already populated at the front end, before any level loads, and level 1
