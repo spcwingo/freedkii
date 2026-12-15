@@ -8423,7 +8423,9 @@ callers span the dig/mine/claim family (`0x464d75`, `0x464de4`, `0x48ebed`,
 
 The dig step proper is `0x48eb10`, action-table entry 1 (the table at
 `0x6cf088` holds 80 29-byte entries, installed by `0x48ce30`: entry 1 holds
-`0x48eb10`, entry 9 the wall step `0x490890`). It gates on the tile being
+`0x48eb10`, entry 9 the wall step `0x490890`). The port's table in
+`creature_actions.rs` has been checked against all 80 handler writes in that
+installer, and every pointer agrees. It gates on the tile being
 diggable, pays experience (variable 179's word, shipped 8) before the mode
 split, then picks a signed power by ownership: slot 16 (`0x6dd60c`, file
 record 9, shipped -130) when the tile-owner word equals `creature+0x28`,
