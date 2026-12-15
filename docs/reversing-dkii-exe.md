@@ -1118,10 +1118,11 @@ room.
 1. The base is the u16 at `[[thing+0x128]+0x6bf]` — `thing+0x128` is the
    thing's definition record and `+0x6bf` a word inside it (`0x4d240e`,
    `0x4d241d`).
-2. Unless the byte at `thing+0x12c` is 1, that base is scaled by a signed
+2. Unless the level byte at `thing+0x12c` is 1, that base is scaled by a signed
    percentage read from the settings block: `(i16)[[0x6cf048]+0x225 +
    (thing+0x12c)*2]`, divided by 100 with the `0x51eb851f`/`sar 5` sequence
-   (`0x4d2426`..`0x4d245b`). `thing+0x12c == 1` therefore means "no scaling".
+   (`0x4d2426`..`0x4d245b`). Level 1 therefore means "no scaling", which is
+   why the byte's own value is never looked up.
 3. The product is clamped to 0..`0xfffe` and its low sixteen bits are added to
    the dword at `room+0x49` (`0x4d247d`..`0x4d2489`). The running sum is not
    clamped, only the increment.
@@ -1150,19 +1151,35 @@ image. The definition's only other writers are the zeroing constructor
 (`0x489edd`), that copier, the attribute setter's id `0x13` (`0x48c8fb`) and
 the definition-to-definition copy (`0x513568`).
 
-`thing+0x12c` is the **death kind**, not a corpse age, and it selects which
-percentage row scales the base. The dead-body routine `0x4a7a90` holds the only
-byte-wide store to that offset in the image (`0x4a7b3e`), and it takes the byte
-from its caller; the only direct call site is `0x4aeb7c` inside the thing
-manager's dead-body maker `0x4aeb20`. The same routine stamps the creature
-type id into `thing+0x127` (`0x4aeb76`), resolves that type to the definition
-through the manager's vtable slot `+0xc0` and stores the pointer at
-`thing+0x128` (`0x4a7ab7`..`0x4a7ac6`), and sets the corpse timer at
-`thing+0x40` from variable 23 times the level cadence
-(`0x4a7b25`..`0x4a7b3b`), 23 × 4 = 92 ticks as shipped. Kind 1 is the special
-case at both ends: the meter adds the column unscaled, and the dead-body draw
-code `0x4a80d0` builds its effect id as `(kind + 0xf) << 8`, which is `0x1000`
-for kind 1 and a different death effect for every other kind.
+The dead body's `+0x12c` byte is the creature's **level**, not a corpse stage,
+and that is what the percentage row is keyed on. Do not conflate it with a
+live creature's `+0x12c`, which is a definition pointer
+(`[creature+0x12c]+0xf4` at `0x4c751b`); the dead-body class has a byte in that
+slot. The dead-body routine `0x4a7a90` holds the only byte-wide store to that
+offset in the image (`0x4a7b3e`), and the byte comes from its fourth argument.
+The only direct caller is `0x4aeb7c` inside the thing manager's dead-body maker
+`0x4aeb20`, which forwards its own fifth argument. That maker has three call
+sites; the creature-death one (`0x4804e5`) passes the level byte from
+`creature+0x402` (`0x4804b7`, pushed at `0x4804d5`) — the Level field the
+creature dump names — while the other two (`0x4ad998`, `0x514d86`) pass a byte
+from their own record. The routine also
+stamps the creature type id into `thing+0x127` (`0x4aeb76`), resolves that type
+to the definition through the manager's vtable slot `+0xc0` and stores the
+pointer at `thing+0x128` (`0x4a7ab7`..`0x4a7ac6`), and sets the dead body's
+`+0x40` (the health its rot step drains) to variable 23 — shipped 60 — times
+the level cadence (`0x4a7b25`..`0x4a7b3b`), 60 × 4 = 240 as shipped.
+
+Level 1 is the special case: `0x4d2414` compares the byte with 1 and skips the
+scaling, so a level-1 corpse contributes the column's raw value. Higher levels
+multiply by the `i16` at `game+0x225 + level*2` over 100, the same shape as the
+health and threat curves. The dead-body draw code `0x4a80d0` uses the byte the
+same way on a second definition word: level 1 takes `def+0x626` raw, other
+levels scale it by the table at `game+0x2d9 + level*2`
+(`0x4a80fe`..`0x4a813d`), and `+0x626` is attribute `0x1d` of the definition
+setter's table. Both tables sit in the curve block the initialiser mentioned
+under the health cap fills with 100s, so no level is retuned in the shipped
+build. The draw code also packs the level as `(level + 0xf) << 8` at
+`0x4a80de`, which is `0x1000` for level 1.
 
 The meter spends at global variable **26**. `0x4d248c` loads `[0x6dd634]` into
 `edi`; the settings block starts at `0x6dd5d8` and holds id N at
@@ -4335,7 +4352,8 @@ Eligibility, as the scan applies it:
   two cells differ in bit `0x4` while `0x6d7a68` is clear. Those globals are
   refreshed by `0x4c70c0` from the creature under the camera: its owner into
   `0x6d7a60`, `[creature+0x3e5]` bits 17/18/19 into
-  `0x6d7a64`/`0x6d7a68`/`0x6d7a70`, and `[creature+0x12c]+0x686` bits 5/4 into
+  `0x6d7a64`/`0x6d7a68`/`0x6d7a70`, and the definition's `+0x686` bits 5/4 —
+  read through `creature+0x36f` at `0x4c7134`/`0x4c714c` — into
   `0x6d7a6c`/`0x6d7a74`.
 
   So `0x2` and `0x4` are not dead: they are visibility bits for this pass,
