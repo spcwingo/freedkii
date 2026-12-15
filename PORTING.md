@@ -3160,8 +3160,9 @@ now as a recovered radius, for Inferno.
    `0x482545` in the creature update `FUN_00480e40`, gated only by bit 7 of
    `creature+0x3e5`; `FUN_00480e40` is referenced only by the code pointer at
    `0x65e4b0` in its class vtable. So the award lands once per creature update
-   while the creature's state byte maps to entry 13 (the `0x6cd5be` table is
-   filled at run time, so which state id maps to 13 is not in the file). The
+   while the creature's state byte maps to entry 13. That table is written by
+   the start-up constructor at `0x476850`, and the five ids whose `+7` byte is
+   13 are `0x6c`..`0x70`, so those are the states that pay the award. The
    update runs once per **game turn**: `FUN_00480e40` is slot `+0x14` of the
    creature vtable at `0x65e49c` (RTTI `0x66fad0`), and that is the slot the
    level's per-turn thing walk `0x4ae390` calls for every entry of the eight

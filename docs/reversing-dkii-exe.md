@@ -5760,7 +5760,10 @@ kind and uses it to index the 0x40-byte table whose base pointer lives at
 `0x689c34` (initialised to `0x475450`; `0x689c14` is the same shape and starts
 null). Each 0x40-byte entry holds a handler at +0, a member offset at +4 and
 two arguments at +8/+12, and the caller adds the offset to the message object
-before the call.
+before the call. Kind 13 is the training entry (`0x689f50`, with `0x475ef0`,
+`0x475f90` and `0x4765d0` at +4, +0x14 and +0x24), and the five ids whose `+7`
+byte is 13 are `0x6c`..`0x70`, so those are the states that pay the training
+award.
 
 The four ids the trap-damage predicate answers for (`0xce`, `0xfc`, `0xfd`,
 `0xfe`) are rows of this table, not thing kinds. All four have kind byte 3 and
