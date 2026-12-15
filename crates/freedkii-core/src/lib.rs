@@ -58,6 +58,64 @@ pub const ATTACK_COOLDOWN: u32 = 18;
 /// seconds.
 pub const DIG_WORK_SCALE: u16 = 8;
 
+/// The pro-rata gold one seam swing pays out: `floor(old * yield / max) -
+/// floor(new * yield / max)`, as `0x48eec0` computes it.
+fn seam_gain(old: u16, new: u16, yield_amount: u32, max_health: u16) -> u32 {
+    if max_health == 0 {
+        return 0;
+    }
+    let before = u32::from(old) * yield_amount / u32::from(max_health);
+    let after = u32::from(new) * yield_amount / u32::from(max_health);
+    before.saturating_sub(after)
+}
+
+/// Add mined gold to a creature's GoldHeld up to its capacity; overflow
+/// becomes (or joins) a loose pile on the seam tile, as `0x483380` and
+/// `0x449c50` do in the original.
+fn collect_mined_gold(
+    creature: &mut Creature,
+    at: (i32, i32),
+    amount: u32,
+    piles: &mut Vec<GoldPile>,
+) {
+    if amount == 0 {
+        return;
+    }
+    let room = creature.gold_capacity().saturating_sub(creature.purse);
+    let held = amount.min(room);
+    creature.purse = creature.purse.saturating_add(held);
+    let overflow = amount - held;
+    if overflow > 0 {
+        if let Some(pile) = piles.iter_mut().find(|pile| pile.at == at) {
+            pile.amount = pile.amount.saturating_add(overflow);
+        } else {
+            piles.push(GoldPile { at, amount: overflow });
+        }
+    }
+}
+
+/// Nearest tile a side banks carried gold on: its own Treasury or Heart.
+/// Unowned ground reads as the human Keeper's, matching the rest of the port.
+fn deposit_tile(grid: &Grid, side: u8, keeper: u8, from: (i32, i32)) -> Option<(i32, i32)> {
+    let mut best: Option<((i32, i32), i32)> = None;
+    for y in 0..grid.height() {
+        for x in 0..grid.width() {
+            if !matches!(grid.get(x, y), Some(Tile::Heart | Tile::Treasury)) {
+                continue;
+            }
+            let owner = grid.owner(x, y);
+            if owner != side && !(owner == 0 && side == keeper) {
+                continue;
+            }
+            let distance = (x - from.0).abs() + (y - from.1).abs();
+            if best.map(|(_, known)| distance < known).unwrap_or(true) {
+                best = Some(((x, y), distance));
+            }
+        }
+    }
+    best.map(|(at, _)| at)
+}
+
 /// Drop one finished dig order, leaving the others queued.
 fn clear_dig_order(orders: &mut Vec<(i32, i32)>, at: (i32, i32)) {
     if let Some(index) = orders.iter().position(|order| *order == at) {
@@ -346,18 +404,23 @@ pub const RIVAL_TRAP_RADIUS: i32 = 8;
 pub const CREATURE_MOVE_COOLDOWN: u32 = 8;
 /// Ticks a hero needs per tile of movement.
 pub const HERO_MOVE_COOLDOWN: u32 = 6;
-/// Gold produced by mining one gold tile.
+/// Gold a full gold seam pays, the shipped `Terrain.kwd` yield (`+0x185`).
 ///
-/// Port policy. A shipped treasury tile costs 200 (`Rooms.kwd`), and at the
-/// first value the port used, forty gold a seam, a Keeper needed five seams
-/// for one room tile: level 7, whose map authors no starting gold and only
-/// two seams its cavern touches, could never afford a treasury, let alone the
-/// library that opens the stronger creatures. A hundred puts two seams to the
-/// room tile, which is the pace the original's own gold is worth playing at.
-pub const GOLD_PER_TILE: u32 = 100;
-/// Gold produced by mining one gem tile: a seam's worth and a half again, the
-/// ratio the port has always used (130:40 -> 250:100).
+/// The recovered mine handler (`0x48eec0`) converts wall health into gold
+/// pro rata: a swing pays `floor(old * yield / max) - floor(new * yield /
+/// max)`, so a 660-health Gold row with yield 3000 pays exactly 3000 over
+/// its lifetime. The port keeps that recovered amount and formula.
+pub const GOLD_PER_TILE: u32 = 3000;
+/// Wall work one gold-seam swing lands, from the mine handler's fixed-point
+/// scaling of slot 7 (`-300 * 0xCCC >> 12`, arithmetic floor = `-240`).
+pub const MINE_WORK: u16 = 240;
+/// Gold a gem tile pays over its port lifetime. The shipped Gems branch
+/// (`0x48eec0`) pays slot 20 (25) per swing and never damages the tile; the
+/// port keeps the 250-gold lifetime its old flat award used, spread as ten
+/// recovered 25-gold swings so the seam still depletes.
 pub const GEMS_PER_TILE: u32 = 250;
+/// Gold one gem-seam swing pays, the recovered slot 20 value (`0x6dd61c`).
+pub const GEM_SWING_YIELD: u32 = 25;
 /// Ticks between a computer Keeper's room decisions: one tile every five
 /// seconds at the port's twelve ticks a second.
 pub const RIVAL_BUILD_INTERVAL: u64 = 60;
@@ -10360,18 +10423,45 @@ impl World {
                     }
                     if creature.at == target {
                     match grid.get(target.0, target.1) {
-                        // Digging wears the wall down by the imp's own
-                        // shipped damage each work turn; the tile only opens once
-                        // its word at map-tile `+6` reaches zero. That is the
-                        // port's work rate (`+0x69a`), documented in PORTING:
-                        // the executable's own per-hit wall amount is still
-                        // open. Gold and gems are only paid on collapse, as
-                        // before.
+                        // Rock wears down by the imp's shipped damage rate;
+                        // gold uses the recovered mine swing (slot 7 scaled by
+                        // 0xCCC = 240) and pays pro rata from wall health;
+                        // gems pay the recovered 25 a swing and spend 10 wall
+                        // health so the port's 250-gold seam still depletes.
                         Some(tile @ (Tile::Rock | Tile::Gold | Tile::Gems)) => {
-                            let damage = dig_work(creature);
+                            let code = grid.terrain_code(target.0, target.1);
+                            let old_wall = grid.wall(target.0, target.1).unwrap_or(0);
+                            let max_wall = wall_max_for_code(code);
+                            let damage = match tile {
+                                Tile::Gold => MINE_WORK,
+                                Tile::Gems => {
+                                    let swings = (GEMS_PER_TILE / GEM_SWING_YIELD).max(1);
+                                    max_wall.div_ceil(swings as u16).max(1)
+                                }
+                                _ => dig_work(creature),
+                            };
                             let collapsed = grid
                                 .weaken_wall(target.0, target.1, damage)
                                 .unwrap_or(true);
+                            let new_wall = if collapsed {
+                                0
+                            } else {
+                                grid.wall(target.0, target.1).unwrap_or(0)
+                            };
+                            let gain = match tile {
+                                Tile::Gold => {
+                                    seam_gain(old_wall, new_wall, GOLD_PER_TILE, max_wall)
+                                }
+                                Tile::Gems if old_wall > 0 => GEM_SWING_YIELD,
+                                _ => 0,
+                            };
+                            if gain > 0 {
+                                if human {
+                                    self.gold_mined =
+                                        self.gold_mined.saturating_add(gain);
+                                }
+                                collect_mined_gold(creature, target, gain, &mut piles);
+                            }
                             // A swing that only wears the wall down still
                             // spends the turn: the cooldown has to be paid
                             // before this early exit, or the imp would hit
@@ -10385,8 +10475,7 @@ impl World {
                             // order stays queued for the next layer. Only a
                             // tile that opens into ground can be a breach, and
                             // the check has to run before the wall turns.
-                            let open = terrain_collapse(grid.terrain_code(target.0, target.1))
-                                .unwrap_or(Tile::Dirt);
+                            let open = terrain_collapse(code).unwrap_or(Tile::Dirt);
                             let breach = open != Tile::Rock
                                 && borders_other_player(&grid, target, keeper);
                             grid.set(target.0, target.1, open);
@@ -10401,9 +10490,6 @@ impl World {
                             }
                             match tile {
                                 Tile::Gold => {
-                                    self.gold = self.gold.saturating_add(GOLD_PER_TILE);
-                                    self.gold_mined =
-                                        self.gold_mined.saturating_add(GOLD_PER_TILE);
                                     self.score = self.score.saturating_add(GOLD_PER_TILE / 10);
                                     self.event(GameEvent::Mined);
                                     self.log(format!(
@@ -10412,9 +10498,6 @@ impl World {
                                     ));
                                 }
                                 Tile::Gems => {
-                                    self.gold = self.gold.saturating_add(GEMS_PER_TILE);
-                                    self.gold_mined =
-                                        self.gold_mined.saturating_add(GEMS_PER_TILE);
                                     self.score = self.score.saturating_add(GEMS_PER_TILE / 10);
                                     self.event(GameEvent::Mined);
                                     self.log(format!(
@@ -10488,6 +10571,32 @@ impl World {
                     }
                     _ => {}
                 }
+                if creature.purse > 0 {
+                    if let Some(deposit) = deposit_tile(&grid, side, keeper, creature.at) {
+                        let on_heart = grid.get(deposit.0, deposit.1) == Some(Tile::Heart);
+                        let distance = (deposit.0 - creature.at.0).abs()
+                            + (deposit.1 - creature.at.1).abs();
+                        if creature.at == deposit || (on_heart && distance <= 1) {
+                            let carried = creature.purse;
+                            creature.purse = 0;
+                            self.credit_gold(side, carried);
+                            creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                            continue;
+                        }
+                        if creature.move_cooldown == 0 {
+                            let damage = dig_work(creature);
+                            let (at, breached) =
+                                burrow_step(&mut grid, creature.at, deposit, side, damage);
+                            creature.at = at;
+                            if breached {
+                                self.script_state.walls_breached =
+                                    self.script_state.walls_breached.saturating_add(1);
+                            }
+                            creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                        }
+                        continue;
+                    }
+                }
                 let radius = 14;
                 let mut best_resource: Option<(i32, (i32, i32), Tile)> = None;
                 let mut best_dirt: Option<(i32, (i32, i32), Tile)> = None;
@@ -10513,11 +10622,11 @@ impl World {
                         match tile {
                             Tile::Gold => {
                                 grid.set(target.0, target.1, Tile::Dirt);
-                                self.credit_gold(side, GOLD_PER_TILE);
+                                collect_mined_gold(creature, target, GOLD_PER_TILE, &mut piles);
                             }
                             Tile::Gems => {
                                 grid.set(target.0, target.1, Tile::Dirt);
-                                self.credit_gold(side, GEMS_PER_TILE);
+                                collect_mined_gold(creature, target, GEMS_PER_TILE, &mut piles);
                             }
                             Tile::Dirt => {
                                 grid.set(target.0, target.1, Tile::Floor);
@@ -10539,6 +10648,41 @@ impl World {
                     }
                 }
                 continue;
+            }
+
+            // Carried GoldHeld is banked at a Treasury, or beside the Heart.
+            // The original's deposit job `0x1d` empties GoldHeld into the
+            // owner's treasury; the port walks the imp home once its dig list
+            // is clear instead of scheduling a separate job.
+            if creature.purse > 0 {
+                if let Some(deposit) = deposit_tile(&grid, side, keeper, creature.at) {
+                    let on_heart = grid.get(deposit.0, deposit.1) == Some(Tile::Heart);
+                    let distance = (deposit.0 - creature.at.0).abs()
+                        + (deposit.1 - creature.at.1).abs();
+                    if creature.at == deposit || (on_heart && distance <= 1) {
+                        let carried = creature.purse;
+                        creature.purse = 0;
+                        self.credit_gold(side, carried);
+                        self.log(format!(
+                            "An imp banks {carried} carried gold at ({}, {}).",
+                            deposit.0, deposit.1
+                        ));
+                        creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                        continue;
+                    }
+                    if creature.move_cooldown == 0 {
+                        let damage = dig_work(creature);
+                        let (at, breached) =
+                            burrow_step(&mut grid, creature.at, deposit, side, damage);
+                        creature.at = at;
+                        if breached {
+                            self.script_state.walls_breached =
+                                self.script_state.walls_breached.saturating_add(1);
+                        }
+                        creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                    }
+                    continue;
+                }
             }
 
             // With nothing to dig, imps haul the nearest loose gold or crate
@@ -17145,9 +17289,8 @@ mod tests {
         };
         world.dig(target.0, target.1).unwrap();
         // The nearest seam is nine tiles from the heart. One imp works a
-        // wall once per eight-tick turn, so the rock in the way and the seam
-        // itself take a few thousand ticks; the port pays the mined gold on
-        // the collapse only.
+        // wall once per eight-tick turn; the seam pays pro rata per swing,
+        // with overflow pooled on its tile until an imp collects it.
         let mut ticks = 0;
         while world.grid.get(target.0, target.1) == Some(Tile::Gold) && ticks < 40_000 {
             world.step();
@@ -17163,6 +17306,85 @@ mod tests {
             "gold {} did not rise from {}",
             world.gold,
             before
+        );
+    }
+
+    fn seam_test_world(tile: Tile) -> World {
+        let mut grid = Grid::filled(8, 5, Tile::Floor);
+        grid.set(1, 2, Tile::Heart);
+        grid.set_owner(1, 2, 3);
+        grid.set(4, 2, tile);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            creatures: vec![PlacedCreature {
+                kind: CreatureKind::Imp,
+                level: 1,
+                at: (3, 2),
+                health_percent: 100,
+                gold: 0,
+                trigger: 0,
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(0, 1, Difficulty::Normal, grid, (1, 2), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        world.campaign = false;
+        world.script = None;
+        world.waves_total = 0;
+        world.heroes.clear();
+        world.dig(4, 2).unwrap();
+        world
+    }
+
+    #[test]
+    fn gold_seam_pays_3000_and_caps_imp_gold_held() {
+        let mut world = seam_test_world(Tile::Gold);
+        let mut ticks = 0;
+        while world.grid.get(4, 2) == Some(Tile::Gold) && ticks < 2_000 {
+            world.step();
+            ticks += 1;
+        }
+        assert_eq!(world.grid.get(4, 2), Some(Tile::Dirt));
+        assert_eq!(world.gold_mined, GOLD_PER_TILE, "the full seam yield");
+        let imp = world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind == CreatureKind::Imp)
+            .expect("the worker");
+        assert_eq!(imp.purse, 1400, "GoldHeld stops at the imp's capacity");
+        let loose: u32 = world.gold_piles.iter().map(|pile| pile.amount).sum();
+        assert_eq!(
+            world.gold + imp.purse + loose,
+            GOLD_PER_TILE,
+            "treasury, carried and loose gold conserve the seam"
+        );
+        assert_eq!(loose, 818, "the last swing's overflow waits on the seam");
+        for _ in 0..400 {
+            world.step();
+            if world.gold == GOLD_PER_TILE {
+                break;
+            }
+        }
+        assert_eq!(world.gold, GOLD_PER_TILE, "the imp banks its GoldHeld");
+        assert!(world.gold_piles.is_empty());
+    }
+
+    #[test]
+    fn gem_seam_pays_recovered_25_a_swing_and_depletes() {
+        let mut world = seam_test_world(Tile::Gems);
+        let mut ticks = 0;
+        while world.grid.get(4, 2) == Some(Tile::Gems) && ticks < 2_000 {
+            world.step();
+            ticks += 1;
+        }
+        assert_eq!(world.grid.get(4, 2), Some(Tile::Dirt));
+        assert_eq!(world.gold_mined, GEMS_PER_TILE);
+        assert_eq!(
+            GEMS_PER_TILE / GEM_SWING_YIELD,
+            10,
+            "ten 25-gold swings match the port's 250-gold gem seam"
         );
     }
 
@@ -21719,9 +21941,12 @@ mod tests {
         let mut world =
             World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
         world.configure_imps(0, 100_000);
+        world.set_rival_availability(4, &[], &[], &[], &[], Vec::new());
         let human_gold = world.gold;
-        for _ in 0..3 {
+        let mut ticks = 0;
+        while world.rivals[0].gold < GOLD_PER_TILE && ticks < 2_000 {
             world.step();
+            ticks += 1;
         }
         assert_eq!(world.rivals[0].gold, GOLD_PER_TILE);
         assert_eq!(world.gold, human_gold, "the human treasury is untouched");

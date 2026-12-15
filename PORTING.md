@@ -50,7 +50,8 @@ What is implemented and verified:
 
 - a 40x24 map per level, generated deterministically from the seed and level:
   a starting hall, an L-shaped corridor to the gate and six diggable seams;
-- digging, mining (100 gold per tile, 250 for gems) and claiming;
+- digging, mining (recovered pro-rata 3000-gold seam yield, 250 for gems)
+  and claiming;
 - 15 room records (13 rooms plus wooden and stone bridges), all with real effects: port-policy casino income,
   training and combat pits, hatchery food capacity and starvation, library
   research by a researcher creature, guard-room damage bonus, workshop-gated
@@ -188,13 +189,22 @@ without the gate would break a neutral rock tile in one port tick, so the
 transplant waits on an animation (or equivalent pacing) the port can hang a
 cycle on.
 
-A seam pays 100 gold and a gem tile 250, up from the port's first 40 and 130.
-A shipped treasury tile costs 200 (`Rooms.kwd`), so at forty a seam a Keeper
-needed five seams for one room tile. Level 7 authors no starting gold at all
-and its cavern touches two seams, which paid 80: not one room tile, let alone
-the library that opens the stronger creatures. Two seams to the room tile is
-the pace the rest of the campaign is balanced at, and it is a port number, not
-a recovered one.
+A gold seam now follows the recovered mine yield. Its shipped `Terrain.kwd`
+yield is 3000; the mine handler scales slot 7 through the `0xCCC` factor to
+-240 a swing and pays `floor(old * 3000 / max) - floor(new * 3000 / max)`
+from the 660-health wall, so the seam pays exactly 3000 over its life. Mined
+gold fills the working creature's GoldHeld up to its level-scaled capacity
+(1400 for a level-1 imp) and the overflow becomes a loose pile on the seam
+tile, matching `0x48eec0`'s `0x483380`/`0x449c50` split. Imps bank carried
+GoldHeld at a Treasury or beside the Heart: a port simplification of the
+original's deposit job `0x1d`. Rivals use the same seam yield and cap even
+though their mining action itself remains instant port policy.
+
+Gem seams keep the port's 250-gold lifetime and the recovered Gems branch's
+slot 20 value, 25 gold a swing. The executable's Gems branch neither damages
+nor removes the tile, which would leave an endless seam, so the port spends
+ten wall health a swing to deplete the row's 100-health wall after ten swings.
+That is a port policy built on the recovered 25, not a recovered damage rule.
 
 A realm that starts with an empty purse also gets `FIRST_WAVE_GRACE` (3 600
 ticks) before its first wave, because a Keeper with no gold has to mine before
@@ -2594,9 +2604,9 @@ imp's `burrow_step` takes, so Rock's 660 is 220 turns (1,760 ticks) and
 Reinforced Wall's 900 is 300 (2,400 ticks) before its facing comes off. The
 timer is ticked once per step, by `run_creatures`; `run_workers` used to tick
 it a second time, which halved every imp turn, and no longer does. The
-per-hit amount is FreeDKII's policy — the executable's own per-hit wall amount
-is not recovered — and the gold, gem and breach awards still happen only on
-the collapse.
+per-hit rock amount is FreeDKII's policy — the executable's own per-hit rock
+work is not recovered — and breach awards still happen only on the collapse.
+Seam payouts follow the recovered mine handler described above instead.
 
 An imp travelling to a distant order digs the same way (`burrow_step`). Rock
 in its path is worn down at the same per-turn rate and only opens when its
