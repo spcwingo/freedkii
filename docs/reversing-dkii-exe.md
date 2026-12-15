@@ -2889,14 +2889,15 @@ read, so the port records them and applies none.
 
 The trap victim's test is `FUN_00487360`, twelve bytes of work: it reads the
 dword at `creature+0x25d` and answers yes for `0xce`, `0xfc`, `0xfd` and
-`0xfe`. That field is an id into a runtime table, not a thing type. It is the
-`+0x10` of the sub-object embedded at `creature+0x24d`, and `FUN_004712f0`
-indexes the same table the same way, `DAT_006cd5be + id * 25`, rejecting an id
-whose record byte 0 is 1 or whose byte 1 is 2. The table sits in `.data`'s
-zero-filled tail, so it is built at run time, and `FUN_004712f0` also compares
-the id with `0xcf`, `0x104` and `0x105` — values past 255, so the field is a
-full dword. The message handler `0x483da0` splits the four: `0xce` and `0xfc`
-take its damage tail at `0x484208`, which stamps `creature+0x4ae` with the
+`0xfe`. That field is an id into the message table at `0x6cd5b8`, not a thing
+type. It is the `+0x10` of the sub-object embedded at `creature+0x24d`, and
+`FUN_004712f0` indexes the same table the same way, `0x6cd5be + id * 25`,
+which is row+6: it rejects an id whose row+6 byte is 1 or whose row+7 byte is
+2. The rows are written by the start-up constructors, and `FUN_004712f0`
+also compares the id with `0xcf`, `0x104` and `0x105` — values past 255, so
+the field is a full dword. The message handler `0x483da0` splits the four:
+`0xce` and `0xfc` take its damage tail at `0x484208`, which stamps
+`creature+0x4ae` with the
 current tick, applies `-(definition+0x61a)` through `0x4a98b0`, calls
 `0x491be0(creature, 5, 0, 0)` and sends message `0x3c` to the object at
 `creature+0x2a`; `0xfd` and `0xfe` fall through to the ordinary room and
@@ -5727,33 +5728,46 @@ from the separate `0x476600` step instead.
 The id at `creature+0x25d` is the id of the message object embedded at
 `creature+0x24d`: `0x471c10` is the poster, and it stores its id argument into
 `+0x10` of that object (`0x471e5e`) after stamping the tick at `+0x18` and
-clearing `+0x1c`/`+0x44`. The id indexes a 25-byte-row table at `0x6cd5be`
-(`id*25`, the same `id*5*5` the reader uses), and entry 0 is the only row the
-executable initialises statically: `0x4768c3`..`0x47691d` writes a small header
-at `0x6cd5b0` and row 0 (`byte 0 = 0x64`, `0x6cd5be`). The rest of the rows sit
-in `.bss` and are filled at run time, which is why no id can be named from the
-image: the reader at `0x471c5b` compares row byte 0 with another row's, treats
-byte 1 as a kind (`3` and `0x17` have special cases there and at `0x471341`,
-`0x4720da`, `0x4cef26`), and looks the kind up in a second, 0x40-byte-row table
-at `0x689c34`/`0x689c14` that holds the handler pointers. The four ids the
-trap-damage predicate answers for (`0xce`, `0xfc`, `0xfd`, `0xfe`) are rows of
-that table, not thing kinds, and nothing in the shipped files carries the rows.
-The message handler does separate them, though: `0xce` and `0xfc` take its
-damage tail while `0xfd` and `0xfe` follow the ordinary room-and-facing path
-(see the trap-damage note above).
+clearing `+0x1c`/`+0x44`. The id indexes a 25-byte-row table whose base is
+`0x6cd5b8`: row `n` sits at `0x6cd5b8 + 25*n`, and its layout is
 
-Reading the table out of the running process fills in the rest. All 256 rows
-are already populated at the front end, before any level loads, and level 1
-leaves them unchanged, so the rows are start-up state rather than level data.
-Row `n` sits at `0x6cd5be + 25*n`, and its layout is `u8 byte0; u8 kind;
-u8 byte2; u32 handler at +3; twelve zero bytes; u32 row index + 1 at +19;
-u16 at +23`. Every handler is a code address (244 distinct ones across the
-256 rows), the index at +19 always equals the row number plus one, and the
-trailing word is 2599 on 44 rows and otherwise takes values up to 2675 — the
-shape of an index into a text or speech table rather than a pointer. Row 0
-reads `64 00 00 90 22 47 00 ...`, the header and first row the initialiser at
-`0x4768c3` writes. No row name can be taken from the image because none of
-this is stored as data: the fields are built by start-up code.
+    +0  u32  the row's own id
+    +4  u16  a small number (0xa25 on most rows, up to 0xa73)
+    +6  u8   tested against 1, 3 and 7 by the readers
+    +7  u8   the kind that indexes the 0x40-byte handler table
+    +8  u8   flags (0x40, 0x42, 0x02 ...)
+    +9  u32  the row's handler
+    +13 u32  zero
+    +17 u32  zero
+    +21 u32  zero
+
+The table holds 270 rows, ids 0..0x10d, and every one is written by start-up
+code: the constructor at `0x476850` writes most of them (row 0 at `0x4768f9`,
+row 1 at `0x476924`, and so on), and a second constructor around `0x479e00`
+writes rows `0xcc`..`0xd0` and their neighbours. So the
+rows are in the image after all, as code rather than as data, and the earlier
+note that only row 0 was initialised was wrong: it came from reading the table
+at `0x6cd5be`, which is row+6, so the "row index + 1 at +19" and the "trailing
+word at +23" it reported were the next row's id and `+4` word. A read of the
+running process still shows every row populated before any level loads, so the
+table is start-up state rather than level data.
+
+The readers use that shifted base: `0x4712f0` and `0x497de1` test
+`0x6cd5be + 25*id` (row+6) against 1, `0x4720da` tests it against 7, and
+`0x4cef26` against 3, while `0x471d4a` reads `0x6cd5bf + 25*id` (row+7) as the
+kind and uses it to index the 0x40-byte table whose base pointer lives at
+`0x689c34` (initialised to `0x475450`; `0x689c14` is the same shape and starts
+null). Each 0x40-byte entry holds a handler at +0, a member offset at +4 and
+two arguments at +8/+12, and the caller adds the offset to the message object
+before the call.
+
+The four ids the trap-damage predicate answers for (`0xce`, `0xfc`, `0xfd`,
+`0xfe`) are rows of this table, not thing kinds. All four have kind byte 3 and
+`+7` = 7; their flags are `0x40`, `0x42`, `0x42` and `0x02`, and their handlers
+are `0x47beb0`, `0x47ba90`, `0x47bbc0` and `0x4705b0`. The message handler
+`0x483da0` separates them too: `0xce` and `0xfc` take its damage tail while
+`0xfd` and `0xfe` follow the ordinary room-and-facing path (see the
+trap-damage note above).
 
 ## Still open
 
@@ -5903,18 +5917,19 @@ on the caller's desktop and no pointer or mode change can escape. Capture with
 is the safe way to drive the retail binary from an agent session.
 
 Emulating the start-up code by hand is still not an option for the BSS tables.
-The loader fills them at run time: `0x6cd5be` (the message/reaction table) and
-the variable slots at `0x6dd970`/`0x6dd97e` (ids 102 and 115) all lie past the
-end of the file, whose last byte is at `0x2C9800`. They can however be read
-from a live process, and no debugger is needed: the game is an ordinary Linux
-process, so `/proc/<pid>/mem` serves the same window, and a snapshot of
-`0x6c0200`..`0x7a6000` every few seconds makes the front end and the in-level
-state directly comparable. Reading `0x6cd5be` from a front-end process gives
-`64 00 00 90 22 47 00 00 ...`: the reaction table is already complete there,
-and it is unchanged in level 1. The two variable slots are filled at start-up
-as well, and hold `-275` (`0x6dd970`) and `33` (`0x6dd97e`) in both states, so
-a level load changes neither. Debuggers are the weak channel here — `winedbg`
-faults with `c0000005` once a breakpoint is set past display init, and `gdb`
+The start-up constructors fill them at run time: the message table at
+`0x6cd5b8` and the variable slots at `0x6dd970`/`0x6dd97e` (ids 102 and 115)
+all lie past the end of the file, whose last byte is at `0x2C9800`. They can
+however be read from a live process, and no debugger is needed: the game is an
+ordinary Linux process, so `/proc/<pid>/mem` serves the same window, and a
+snapshot of `0x6c0200`..`0x7a6000` every few seconds makes the front end and
+the in-level state directly comparable. Reading `0x6cd5be` (row+6 of the
+message table) from a front-end process gives `64 00 00 90 22 47 00 00 ...`:
+the table is already complete there, and it is unchanged in level 1. The two
+variable slots are filled at start-up as well, and hold `-275` (`0x6dd970`)
+and `33` (`0x6dd97e`) in both states, so a level load changes neither.
+Debuggers are the weak channel here — `winedbg` faults with `c0000005` once a
+breakpoint is set past display init, and `gdb`
 attaches and sets both software and hardware breakpoints at game addresses but
 never observes a hit — so `/proc/<pid>/mem` is what this note relies on.
 
