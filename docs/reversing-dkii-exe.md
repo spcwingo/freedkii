@@ -8597,12 +8597,15 @@ one shared room handler:
 
 - **13** returns 1 while `now <= stamp + 5`. **45 (`0x48ff50`)** returns 1
   while `now <= stamp + 8`; past that it resolves thing id
-  `creature+0x398`, requires class 2 (`+0x12 == 2`) and calls its vtable
-  `+0x20`, then returns 0. **60 (`0x4916f0`)** returns 1 while
+  `creature+0x398` (requiring nonzero table byte `0x6d85c8[id]`), requires
+  class 2 (`+0x12 == 2`), calls its vtable `+0x20`, and returns 0 whether
+  or not the call ran. **60 (`0x4916f0`)** returns 1 while
   `now <= stamp + 3`; otherwise it clears bit 0 of `+0xf2`, calls
-  `0x4ac0d0` on `creature+0x38c` and copies the resulting three dwords to
-  `creature+0xf5`. **61 (`0x491750`)** returns 1 while
-  `now <= stamp + 1`, then toggles bit 0 of `+0xf2` and returns 0.
+  `0x4ac0d0(creature, &creature+0x38c)`, copies the three dwords it wrote
+  at `creature+0x38c` to `creature+0xf5`, and returns 0. **61
+  (`0x491750`)** returns 1 while `now <= stamp + 1`; past that it clears
+  then sets bit 0 of `+0xf2` (an unconditional set, not a toggle) and
+  returns 0.
 - **14 (`0x48ffa0`)** and **15 (`0x4901c0`)** first fetch the selected
   19-byte player spell row with `0x48c160(player=creature+0x36f,
   slot=creature+0x398)` and walk `player+0x789` rows at `player+0x5e1`.
@@ -8641,43 +8644,82 @@ one shared room handler:
   to `shot+0x154`, copies the spawn point to `shot+0x158..+0x160`,
   restores the saved facing in `shot+0x101`/`+0xf3`, then runs the same
   `0x4a2820`/`0x4a2890` tail with `creature+0x38c` before returning 0.
-- **17 (`0x490b10`)** mirrors owner-definition bit 29 into bit 10 of
-  `+0x3e9`, then waits on the owner's `+0x5ca` delay. It resolves thing id
-  `creature+0x398`, skipping `+0x16 == 2`, calls vtable `+0x34`, passes a
-  per-class definition byte (classes 0, 2, 3, 4) to `0x491410`, and damages
-  the thing with `0x4a98b0` using an angle-modified amount. It optionally
-  marks the target's `+0x3e9` bit 2, calls `0x488160`, queues message
-  `0xec` when the target's vtable `+0x28` is nonzero, and plays sound
-  `0xdb`.
+- **17 (`0x490b10`)** mirrors owner-definition bit 29 (`owner+0x686`)
+  into bit 10 of `+0x3e9`. Unless `+0x3e5` bit 7 is set, it returns 1
+  while `now <= stamp + owner[+0x5ca] - 1`. It then resolves thing id
+  `creature+0x398` (nonzero table byte), skips `+0x16 == 2`, calls
+  `0x48ca70(owner, creature)` and negates the result as the damage
+  amount, calls the target's vtable `+0x34`, and exits with 0 when that
+  returns zero. For class 0 it checks target invulnerability word
+  `+0x444 == 0`; when owner-definition bit 14 (`0x4000`) and matching
+  owner words (`+0x28`) hold, it calls `0x487400(creature)`, queues
+  message `0xef`, clears bit 5 (`0x20`) of target `+0x3e5`, calls
+  target vtable `+0x20`, and returns 0. Otherwise it passes a per-class
+  definition byte (classes 0, 2, 3, 4) through `0x491410` and, when the
+  amount is nonzero, damages the target with `0x4a98b0`; a creature with
+  `+0x36e == 0x13` hitting class 0 sets target `+0x3e9` bit 2 around
+  the damage and clears it after. It calls `0x488160` in the bit-14
+  same-owner class-0 path when `0x48c0d0(owner) == 0x1c`, queues `0xec`
+  when the target's vtable `+0x28` is nonzero, and plays sound `0xdb`
+  using owner sound bank `owner+0x6e3`.
 - **18 (`0x4915b0`)** reads the selected thing from level vtable `+0x264`,
   requires its `+0x1bf` byte to resolve (via `0x4b3560`, minus 1) to this
-  creature's id, compares two stats from `0x48e690`/`0x436960`, and plays
-  sound `0xc9` or `0xcc` using elapsed time against `20/period` and the
-  owner-definition flags. It always returns 1.
-- **30 (`0x490980`)** waits on the owner's `+0x5ca` delay, then resolves
-  thing id `creature+0x398`; it rejects `+0x16 == 2`, calls vtable `+0x34`,
-  and if class (`+0x12`) is 2 calls `0x495fd0(thing, 0x12)`, returning 0.
-- **32 (`0x490a00`)** waits the same delay, requires `0x472f30(brain+0x24d)`
-  to be 5, takes `brain+0xa9/+0xad` as a point for level vtable `+0x200`,
-  resolves the tile's thing chain, and when a class-2 thing has species
-  byte `+0x12b == 0x0f` plays sound `0x112` (definition `+0x10e`). It
-  returns 1 when bit 1 of `+0xf0` is clear.
-- **36, 37 and 38 (`0x490e80`)** share one room handler. It resolves the tile
-  under the creature, requires `0x4e6d60(room) == 1` and the room's centre
-  tile equal to that tile, queues message `0x32` when the tile owner
-  differs from the creature owner, then branches on `0x44cc60` and the
-  room thing's species byte `+0x12b` (8 and `0x3d`). It tests `0x44c330`
-  ids `0x3e`/`0x3f`, queues `0x112`/`0x117` with sounds `0x31b`/`0x31c`
-  when health `+0x68` lies in `[0x3a0, 0x460)`, species 8 calls
-  `0x495fd0(thing, 0x1e)` and the `0x3d` arm toggles thing `+0x91` bit 7
-  and draws `creature+0x4c0` from the level LCG. On exit it calls
-  `0x486cf0(creature)` and clears the whole action block when the old
-  action id was `0x15` or the target row's `+0x1c` byte is set.
-- **40 (`0x491370`)** resolves thing id `creature+0x398` and, when it is
-  class 0, turns toward `thing+0x1a` via `0x4a96b0`; it always returns 1.
+  creature's id, then runs the `0x48e690`/`0x436960` two-stat test. It
+  plays sound through owner sound bank `owner+0x6e3` when the owner
+  definition's bit 0 is clear or its bit 8 is set: `0xc9` when
+  `20 / period <= creature+0x2cb - now`, else `0xcc`, storing the
+  handle at `creature+0x2e`. It always returns 1.
+- **30 (`0x490980`)** waits on `now <= stamp + owner[+0x5ca] - 1`, then
+  requires nonzero thing id `creature+0x398`; it rejects `+0x16 == 2`,
+  calls vtable `+0x34` (exiting 0 if that fails), and if class (`+0x12`)
+  is 2 calls `0x495fd0(thing, 0x12)`, returning 0.
+- **32 (`0x490a00`)** waits the same owner delay, requires
+  `0x472f30(brain+0x24d)` to be 5, takes `brain+0xa9/+0xad` with z 0 as
+  a point for level vtable `+0x200`, resolves the tile through vtable
+  `+0x1d4`, and walks its thing chain (`+0xc`) until a class-2 thing
+  has species byte `+0x12b == 0x0f`. It plays sound `0x112` through the
+  found thing's sound bank (`thing+0x12c` -> class `+0x10e`) at its
+  position and stores the handle at `thing+0x2e`. It returns 1 when bit
+  1 of `creature+0xf0` is clear.
+- **36, 37 and 38 (`0x490e80`)** share one room handler. It gets the
+  tile under the creature through level vtable `+0x1d4`, requires its
+  owner bits (`[tile+2] & 0xfff`) nonzero, takes the room thing through
+  `0x44e4c0`, requires `0x4e6d60(room) == 1`, and requires the room's
+  centre tile (room thing +0x1a through vtable `+0x1d4`) to equal that
+  tile. When the tile owner bits (`[tile+8] & 0xfff`) differ from
+  creature side `creature+0x28`, it queues message `0x32` through
+  `0x4ba8e0(level+0x2de4, 0x32, side, 0, 0, 1)`. It then branches on
+  `0x44cc60(room)` and species `room+0x12b`:
+  - `0x44cc60` zero: only species 8 continues. It tests `0x44c330` id
+    `0x3f`, then id `0x3e`, each with a point output. A true test plays
+    sound `0xfb` (when global `0x749804 == 1`); when creature health
+    `+0x68` lies in `[0x3a0, 0x460)` and `now % period == 0`, it posts
+    message `0x117` (id `0x3f`) or `0x112` (id `0x3e`) through level
+    vtable `+0x388` and plays sound `0x31c`/`0x31b`; otherwise it
+    returns 1 immediately.
+  - `0x44cc60` nonzero: species 8 calls `0x495fd0(room, 0x1e)` and
+    plays sound `0xcf` (when global `0x749804 == 1`), then returns 1.
+    Species `0x3d` uses elapsed `now - stamp - 1`: when divisible by
+    `6 * period`, it sets room `+0x91` bit 7 and, if `creature+0x4c0`
+    is `0xff`, plays sounds `0xfb` and `0x156`; it then advances the
+    level LCG at `game+0x15a0` (`* 0x19660d + 0x3c6ef35f`, rotate right
+    13), divides by 6 (or 1 when owner player `+0x87c` bit 0 is set),
+    writes the remainder to `creature+0x4c0`, and sets bit 10 (`0x400`)
+    of `creature+0x3e5`. When the elapsed stamp is divisible by
+    `3 * period`, it clears `creature+0x4c0` to `0xff`, clears room
+    `+0x91` bit 7, and sets the same bit 10. Either way it returns 1.
+    Other species return 1 immediately.
+  - The failure exit calls `0x486cf0(creature)` first. It clears the
+    action block (`creature+0x38c` through `+0x3ad`) only when the old
+    action id has a nonzero descriptor `+0x1c` byte and was neither 0
+    nor `0x15`; an old id of 0 or `0x15` returns 1 without clearing.
+- **40 (`0x491370`)** resolves thing id `creature+0x398` (requiring
+  nonzero table byte), and when class `+0x12` is 0, turns toward
+  `thing+0x1a` via `0x4a96b0`; it always returns 1.
 - **50 (`0x4913b0`)** tests bit 13 (`0x2000`) of `+0x3e5`; if clear it
   returns 0, otherwise it calls `0x4a98b0` on the creature itself with
-  amount `word[0x6dd97e] / period` and returns 1.
+  amount `word[0x6dd97e] / period` (integer division), owner side
+  `creature+0x28`, and a zero argument, then returns 1.
 - **52 (`0x4913f0`)** sets `+0xf0` bit 3 and returns 1 iff `creature+0x25d`
   is `0xfc`.
 
