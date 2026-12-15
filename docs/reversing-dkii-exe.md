@@ -5744,7 +5744,7 @@ clearing `+0x1c`/`+0x44`. The id indexes a 25-byte-row table whose base is
 
 The table holds 270 rows, ids 0..0x10d, and every one is written by start-up
 code: the constructor at `0x476850` writes most of them (row 0's handler at
-`0x4768be`, its id at `0x476918`, and so on), and a second constructor around
+`0x476899`, its id at `0x4768ec`, and so on), and a second constructor around
 `0x479e00` writes rows `0xcc`..`0xd0` and their neighbours. So the rows are in
 the image after all, as code rather than as data, and the earlier note that
 only row 0 was initialised was wrong: it came from reading the table at
