@@ -6089,83 +6089,169 @@ Several kinds still have no enter, think or leave slot at all (1, 2, 7, 18,
 identified only by its handlers and flags. The names above are recovered
 descriptions, not strings from the image.
 
-### Kind 18: the 34 per-message handlers
+### Kind 18: the 37 per-message handlers
 
-Kind 18 has no enter, think or leave slot; all 34 message rows carry their
-own handler pointer. Most form short chains built on three movement helpers:
-`0x46e650(brain, pos, msg, flag)` tests the point with `0x4aa140` and
-`0x4c70c0(creature+0x123, pos, flag)`, sends message 6, stores `msg` as the
-outer message at `brain+0xdf`, clears `brain+0xeb`, writes the point's two
-dwords to `brain+0xe3` and `brain+0xe7`, clears `creature+0x3da`/`+0xf1`
-(and `+0x46f`), calls `0x48ea30` when another job is active, and returns 1;
-when the point fails it can still pass the good-imp or party-member test at
-`0x47e3b0` and post `0xdc`. `0x46e840(brain, thing, msg, flag)` is the
-thing-target form: it can post message 1 and `msg` immediately when the
-creature's tile already holds the matching thing, and otherwise derives a
-point with `0x4d9cd0`, sends message 7, and writes `thing`'s position word
-at `brain+0xe3`, its class byte at `+0xe5`, and the point at `+0xe6`/`+0xea`
-with `+0xee` zeroed. `0x46e500(brain, thing, flags)` is a reach-only test
-(`0x4da140`, `0x4aa140`, `0x4c6fc0`) that also returns 1 for the local
-good-imp owner (`0x6dd5d4`) or a qualifying party member when flag bit 0 is
-set.
-`0x4bca80`, `0x4bc240`, `0x4bc9b0`, `0x4bc410` and `0x4bc160` search thing
-chains for the nearest matching thing or position; `0x503460` returns the
-party leader through the level's `+0x7a` chain; `0x4bbfd0(thing)` returns a
-thing position. The LCG at `level+0x15a0` is `x = x*0x19660d + 0x3c6ef35f`,
-read after `ror 13`; the nine-entry table at `0x689480` supplies small tile
-offsets. The active-job test used by several handlers is `creature+0x3a8`
-nonzero and not `0x15`.
+Kind 18 has no enter, think or leave slot; all 37 message rows carry their
+own handler pointer (`0x9c`, `0x9d`..`0xb7` including `0xa7`..`0xa9`,
+`0xdb`..`0xe0`, `0x107`..`0x109`). Most form short chains built on three
+movement helpers: `0x46e650(brain, pos, msg, flag)` tests the point with
+`0x4aa140` and `0x4c70c0(creature+0x123, pos, flag)`, sends message 6,
+stores `msg` as the outer message at `brain+0xdf`, clears `brain+0xeb`,
+writes the point's two dwords to `brain+0xe3` and `brain+0xe7`, clears
+`creature+0x3da`/`+0xf1` (and `+0x46f`), calls `0x48ea30` when another job
+is active, and returns 1; when the point fails it can still pass the
+good-imp or party-member test at `0x47e3b0` and post `0xdc`.
+`0x46e840(brain, thing, msg, flag)` is the thing-target form: it can post
+message 1 and `msg` immediately when the creature's tile already holds the
+matching thing, and otherwise derives a point with `0x4d9cd0`, sends
+message 7, and writes `thing`'s position word at `brain+0xe3`, its class
+byte at `+0xe5`, and the point at `+0xe6`/`+0xea` with `+0xee` zeroed.
+`0x46e500(brain, thing, flags)` is a reach-only test (`0x4da140`,
+`0x4aa140`, `0x4c6fc0`) that also returns 1 for the local good-imp owner
+(`0x6dd5d4`) or a qualifying party member when flag bit 0 is set.
 
-**Slot chains `0x9d`..`0xa6`.** These walk a tile's slot (searched with
-`0x4bca80(pos, 1, type, &out)`) and nearby creatures:
+The room lookups are concrete, not generic slot searches:
 
-- `0x9d` (`0x47d0f0`): early-outs when the word at `[level+0x84]+0x2056`
-  equals `[[creature+0x2a]+4]`; otherwise finds a slot-6 thing and calls
-  `0x46e840(brain, thing, 0x9e, 1)`. The GoodJob switch's `0x47d080` does
-  the same slot-6 lookup, then `0x46e500(brain, thing, 3)` and posts
-  `0x9d` itself.
-- `0x9e` (`0x47d150`): needs a slot-6 thing on the tile; walks the tile's
-  creature list and for each class-2 creature whose definition `+0xf4` has
-  bit 3 posts `0x9f` at its position with `0x46e650`. If `creature+0x462`
-  bit 2 is set it also walks the party (`creature+0x2a`) and calls
-  `0x484360(id, 0xe)` plus `0x483240(0xdf)` for each member.
-- `0x9f` (`0x47d270`): again needs slot 6. For a class-2 tile creature with
-  definition bit 3 it calls `0x4d6710` and `0x483860` and posts `0xa6` at
-  its own position; the definition-bit-4 branch calls `0x4ea480`, clears
-  `creature+0x44` and the `+0x51`/`+0x53`/`+0x55` words, calls `0x4aa680`
-  and also posts `0xa6`.
-- `0xa0` (`0x47ca00`): needs slot 6, then searches a type-0 thing with
-  `0x4bc240(pos, 1, 0, &out)`; on success calls
-  `0x46e840(brain, thing, 0xa1, 0x69)` and the manager call through
-  `[0x74b100]+0x4c` with `0x100` (the usual sound/manager slot), returns 1.
-- `0xa1` (`0x47cb80`): requires room slot type 1, walks the tile's things
-  for a class-2 creature with species byte `+0x12b == 3` and posts `0xa8`
-  at its position through `0x46e650`; otherwise follows the `+0x125` link.
-- `0xa2` (`0x47ced0`): same slot-1/class-2 species-3 search, posts `0xa6`;
-  then walks the party and for a member whose `+0x416` matches, whose
-  `+0x462` has bit 4 set, and whose current/outer message is `0xdb`, calls
-  `0x484360(id, 0xd)` and `0x483240(0xdf)`.
-- `0xa3` (`0x47d4c0`): checks the slot and searches a slot-10 thing with
-  `0x4bca80(pos, 1, 10, &out)`, then `0x46e500(brain, thing, 3)` and posts
-  `0xa3`.
-- `0xa4` (`0x47d520`): slot 10; for a class-2 tile creature with definition
-  bit 4 posts `0xa5` through `0x46e650`, then calls `0x484360(id, 0x11)` and
-  `0x483240(0xdf)` for party members.
-- `0xa5` (`0x47d640`): slot 10; for a class-2 creature with definition bit
-  4 calls `0x4ea480`, clears `creature+0x44`/`+0x51`/`+0x53`/`+0x55`,
-  calls `0x4aa680` and `0x483860`, and posts `0xa6`.
-- `0xa6` (`0x47d7a0`): calls `0x483460(creature+0x3fa)` (`GoldHeld`), then
-  for a carried thing at `creature+0x3c2` calls `0x4838b0` and a `+0x20`
-  vtable slot, clears bit 5 of `creature+0x3e5`, calls the level's `+0x388`
-  slot with `(0xf, creature id, &pos, &word, &word)`, and returns 0.
+- `0x4bca80(player, roomKind, minUsed, pos, &out)` walks the player's
+  `+0x36` RoomList and picks the nearest room with `room+0x18 == roomKind`
+  and UsedCapacity `word [room+0x68] >= minUsed`, measuring from the
+  FirstSlab centre words `+0x2d`/`+0x2e`.
+- `0x4bc240(player, roomKind, pos, &out, allPlayers)` does the same kind
+  and distance search without the UsedCapacity filter; when `allPlayers`
+  is non-zero it visits every player record through the level's `+0x7a`
+  pointer and the `+0x3a` chain, otherwise only the given record.
+- `0x4bc9b0(player, pos, &out)` searches the player's RoomList for the
+  nearest Treasury (kind 1) whose GoldTally `dword [room+0x49]` is non-zero.
+- `0x44c500(tile, roomKind, playerId, allowAlly)` checks that the owner
+  word `tile+8 & 0xfff` equals `playerId` (or is an ally through
+  `0x4b5900` when the fourth argument is non-zero) and that the room thing
+  at `tile+2` has kind byte `+0x18 == roomKind`. `0x44e4c0(tile)` returns
+  that room thing and `0x44e4a0(tile)` returns the `tile+8` owner.
+- `0x4bbfd0(player)` returns `player+0xb43`, the two position words that
+  `0x4bbfe0` also maintains. `0x4b58c0(side, candidate)` compares player
+  ids and otherwise returns `ally[side+0x1ae+candidate] == 0`, so 1 means
+  the two players are at war and 0 covers self and allies.
+
+Room kinds used here are 1 Treasury, 6 Library, 10 Workshop and `0x15`
+Hero Gate `[ FrontEnd ]` (Rooms.kwd has 23 rows, through Hero Gate `[ 3x1 ]`
+at `0x17`). `Objects.kwd` row 3 is Gold Pile 1; class-2 objects carry its
+species in byte `+0x12b` and their definition flags in byte `[+0x12c]+0xf4`.
+`0x4d6710(room, object)` resets a library book object and
+`0x4ea480(room, object)` releases the workshop object; both sit beside
+`0x4aa680(object+0x44)`. `0x483860(creature, thingId)` attaches a thing to
+the carried slot `creature+0x3c2`, while `0x4838b0(creature)` drops it.
+`0x483460(creature, amount)` removes `amount` from GoldHeld `+0x3fa`,
+floored at zero; `0x483380(creature, amount)` adds to it and caps the result
+at the level-scaled word `[creature+0x36f]+0x69c` (at level 1 directly,
+above it multiplied by the signed word at `[[0x6cf048]+0x13b+2*level]`
+and divided by 100). `0x4e90e0(room, x, y, amount)` finds the room's
+Gold Pile 1 object on that tile, subtracts up to `amount` from its stored
+gold and the room's GoldTally `+0x49`, and returns the amount removed.
+
+**Library, Treasury and Workshop jobs `0x9d`..`0xa9`.** These rows form
+three parallel chains that pick a room, pick a furniture object, and then
+finish through `0xa6` or `0xa9`:
+
+- `0x9d` (`0x47d0f0`): returns 0 when `[level+0x84]+0x2056` equals the
+  creature owner's id `+4`; otherwise calls
+  `0x4bca80([level+0x84]+0x2052, 6, 1, creature+0x1a, &room)` and posts
+  `0x9e` to the room with `0x46e840(..., 1)`. The GoodJob 14 helper
+  `0x47d080` repeats the lookup, adds `0x46e500(brain, room, 3)`, and
+  self-posts `0x9d` with `0x471c10`.
+- `0x9e` (`0x47d150`): takes the tile under the creature and requires
+  `0x44c500(tile, 6, 3, 0)`; from the room thing it walks ObjectList
+  (`room+0xc`, next object at `+0x125`) and for the first class-2 object
+  whose definition `+0xf4` has bit 3 posts `0x9f` at its position with
+  `0x46e650(..., 0)`. On success, if `creature+0x462` bit 2 is set, it
+  walks the owner's creature list (`owner+0x6`, next at `+0x10`) and for
+  each member with the same `PartyId` `+0x416`, bit 4 of `+0x462`, and
+  current or outer message `0x25d`/`0x32c` equal to `0xdb`, calls
+  `0x484360(member, 0xe, creature+0x40c, 0)` and `0x483240(member, 0xdf)`.
+- `0x9f` (`0x47d270`): builds the tile at the creature position from the
+  `[level+0x9da]` grid, calls `0x491be0(0xd, 0, 0)`, and walks that one
+  tile's thing chain (`word [tile]`, next `+0xc`). A class-2 object with
+  definition bit 3 gets `room = 0x44e4c0(tile)`, `0x4d6710(room, object)`,
+  and `0x483860(creature, object+4)`, then posts `0xa6` to itself at its
+  CreatedAtMap words `+0x403`/`+0x405` (converted with `<< 12` plus
+  `0x800`) and returns 1. A definition-bit-4 object gets `0x4ea480`,
+  clears object words `+0x95`/`+0x97`/`+0x99` through `object+0x44` and
+  `0x4aa680(object+0x44)`, calls `0x483860`, and posts `0xa6` the same way.
+  With no hit it self-posts `0x9e` and returns 0.
+- `0xa0` (`0x47ca00`): same owner early-out as `0x9d`, then
+  `0x4bc240([level+0x84]+0x2052, 1, creature+0x1a, &room, 0)`, posts
+  `0xa1` to the room with `0x46e840(..., 0x69)`, calls the manager at
+  `[0x74b100]+0x4c` with `0x100`, and returns 1.
+- `0xa1` (`0x47cb80`): takes the tile under the creature; its owner id is
+  `creature+0x28`, except that id `0x6dd5d4` is replaced by
+  GoodAttackPlayerId `creature+0x40c`. It requires
+  `0x44c500(tile, 1, ownerId, 0)`, walks the room's ObjectList for a
+  class-2 object with species `+0x12b == 3` (Gold Pile 1), and posts
+  `0xa2` at its position with `0x46e650(..., 0x68)`. On success the same
+  party loop as `0x9e` calls `0x484360(member, 0xd, ...)` and
+  `0x483240(member, 0xdf)`.
+- `0xa2` (`0x47ced0`): scans the creature's own tile for class-2 species
+  3; for the first hit it computes the level-scaled maximum from
+  `[creature+0x36f]+0x69c`, subtracts GoldHeld `+0x3fa`, gets the room
+  with `0x44e4c0(tile)`, calls `0x4e90e0(room, x, y, missing)`, halves
+  the return value, and adds that half to GoldHeld with `0x483380`. It
+  then posts `0xa6` at CreatedAtMap `+0x403`/`+0x405` with `0x46e650`
+  and returns 1. With no hit it self-posts `0xa1` and returns 0.
+- `0xa3` (`0x47d4c0`): same owner early-out as `0x9d`, then
+  `0x4bca80([level+0x84]+0x2052, 10, 1, creature+0x1a, &room)` and posts
+  `0xa4` to the room with `0x46e840(..., 1)`. The GoodJob 17 helper
+  `0x47d450` repeats the lookup, adds `0x46e500(brain, room, 3)`, and
+  self-posts `0xa3`.
+- `0xa4` (`0x47d520`): takes the tile, requires
+  `0x44c500(tile, 10, 3, 0)`, walks the room's ObjectList for a class-2
+  object whose definition `+0xf4` has bit 4, and posts `0xa5` at its
+  position with `0x46e650(..., 0)`. On success the party loop calls
+  `0x484360(member, 0x11, ...)` and `0x483240(member, 0xdf)`.
+- `0xa5` (`0x47d640`): scans the creature's own tile for class-2 objects
+  with definition bit 4; for a hit it calls `0x4ea480(room, object)`,
+  clears object `+0x95`/`+0x97`/`+0x99`, calls `0x4aa680(object+0x44)`
+  and `0x483860(creature, object+4)`, and posts `0xa6` at CreatedAtMap.
+  With no hit it self-posts `0xa4` and returns 0.
+- `0xa6` (`0x47d7a0`): removes all GoldHeld with
+  `0x483460(creature, creature+0x3fa)`. Whether or not definition word
+  `+0x686` has bit `0x400` set, it drops a carried thing at `+0x3c2`
+  through `0x4838b0` and that thing's vtable `+0x20`, clears bit 5 of
+  `creature+0x3e5`, and calls the creature's vtable `+0x20`. If bit
+  `0x400` was clear it then calls the level's vtable `+0x388` with
+  `(0xf, creature+0x28, creature+0x1a, &word, &word)`; either way it
+  returns 0.
+- `0xa7` (`0x47ca70`): takes the tile, reads the owner record
+  `creature+0x2a`, walks the level player list starting at
+  `word [[owner+0x1001]]` and following `+0x3a`, and for each player at
+  war with the owner (`0x4b58c0(owner, candidate+4) == 1`) calls
+  `0x4bc9b0(candidate, creature+0x1a, &room)`; the first candidate with a
+  non-empty Treasury wins. It then requires
+  `0x44c500(tile, 1, candidate+4, 0)`, walks that room's ObjectList for
+  a class-2 species-3 object, and posts `0xa8` at its position with
+  `0x46e650(..., 0x68)`.
+- `0xa8` (`0x47cce0`): scans the creature's own tile for class-2 species
+  3 and runs the same maximum-minus-GoldHeld, `0x4e90e0`, halve,
+  `0x483380` sequence as `0xa2`. It then searches the owner's nearest
+  non-empty Treasury with `0x4bc9b0(owner, creature+0x1a, &room)` and
+  posts `0xa9` to that room with `0x46e840(..., 0x69)`; if that fails it
+  posts `0xa9` at the owner's position pointer `0x4bbfd0(owner)` with
+  radius `0x68` through `0x46e650`, returning 1 on either success. With
+  no species-3 object it self-posts `0xa7` and returns 0.
+- `0xa9` (`0x47d8a0`): computes 75 percent of GoldHeld (`gold * 75 / 100`),
+  removes it with `0x483460`, calls `0x4838b0` if a carried thing is
+  present at `+0x3c2`, and returns 0.
 
 **Messages `0x9c`, `0xaa`..`0xad`.** `0x9c` (`0x4512b0`) tests the tile
-slot with `0x44c500(slot, 0x15, creature+0x28, 0)`; while `brain+0x1c == 1`
-and a job is active it calls `0x48ea30`, returns 1 if the job is still busy,
-and otherwise picks job/event `0x39` or `0x23` through `0x48e700` from the
-definition byte at `+0x36f -> +0x66d`, the difficulty-grid word at
-`[0x6cf048]+0x171`+`0x12*level`, and `RoomId` `creature+0x3b8`.
-`0xaa`..`0xad` form a GoodJob point-and-wait loop:
+under the creature with `0x44c500(tile, 0x15, creature+0x28, 0)`, i.e. a
+Hero Gate `[ FrontEnd ]` tile owned by the creature's owner, and returns 1
+when the test fails. Inside such a room, if `brain+0x1c == 1` and an
+active job (non-zero and not `0x15`) is present it calls `0x48ea30`; it
+returns 1 whenever a job is still active. Otherwise it tests bit 0 of
+byte `+0xb` in the record returned by `0x48c5d0(def, 0x1c)`, starting job
+`0x39` through `0x48e700(creature, 0x39, 1, 0, 0, 0)` on success; if that
+bit is clear it tests `0x48c5d0(def, 8)` the same way and starts job
+`0x23`. It returns 1 if a start succeeds and 0 when neither record
+qualifies or the start fails. `0xaa`..`0xad` form a GoodJob
+point-and-wait loop:
 
 - `0xaa` (`0x46ec90`): reads the GoodJobData target at `creature+0x40e` via
   the level's `+0x2c8` slot, picks a random point in its rectangular bounds
