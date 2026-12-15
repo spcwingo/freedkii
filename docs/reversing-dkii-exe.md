@@ -5700,7 +5700,11 @@ pass `+0x694` and refill health (`0x45476e` is one), so the health entrance's
 sign is fixed and these calls subtract. But the shipped column is 100, 115,
 125, 158, 182, 240 and 273 — a percentage-shaped set — beside a damage column
 (`+0xF14`) of 30..1600 and health (`+0xF0C`) of 500..8000, so reading it as
-hit points is not supported. The port applies nothing from this field and
+hit points is not supported. Its only three readers are in this handler
+(`0x483e9c`, `0x4840e9`, `0x484225`), and each negates the creature's own word
+into `0x4a98b0`; nothing reads the sender's definition for it, so within this
+build it is the flat health cost the receiver pays for a message it accepts,
+not an attack stat carried by the message. The port applies nothing from this field and
 records the located calls rather than guessing; creature repair comes from the
 separate `0x476600` step instead.
 
