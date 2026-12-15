@@ -5298,8 +5298,8 @@ through the entry for 86. The low chain agrees — the dig amounts line up
 with the shipped -5000/-130/-8 only when record N arrives as id N, and the
 byte writers are variables 174..176, not 176..178. The old "two behind"
 note came from matching values to readers: 25 sits at record 20 and also
-feeds a hatchery-looking read, but 25 belongs to slot 20, whose reader adds
-it to the owner's counter at `0x48f0b7`.
+feeds a hatchery-looking read, but 25 belongs to slot 20, whose mine
+handler reader adds it to the owner's counter at `0x48f0b7`.
 
 The `Level+0x1ed4` fill, its routing and its appliers are recovered (below).
 The
@@ -8618,11 +8618,51 @@ inside these handlers, not table entries.)
 ### Handler behavior
 
 The nine XP granters share the gate-and-settings shape above. **1
-(`0x48eb10`)** and **9 (`0x490890`)** are detailed above; **2
-(`0x48eec0`)**, **4 (`0x48f1b0`)** and **5 (`0x48f360`)** remain summarized
-only by their table roles, slot values and sound, and are listed under
-"Remaining unrecovered creature action handlers" below. The remaining
-XP granters and the non-XP fallback are:
+(`0x48eb10`)** and **9 (`0x490890`)** are detailed above. **2
+(`0x48eec0`)**, **4 (`0x48f1b0`)** and **5 (`0x48f360`)** are the mine,
+claim and attack-tile steps:
+
+- **2 (`0x48eec0`)** reads the tile under `creature+0x38c` through level
+  vtable `+0x1d4` and requires `0x44c8d0(tile)`: tile owner bits
+  `[tile+8] & 0xfff` equal `0x6dd5d0`, terrain `+0x17b` bit 0 set and the
+  yield word `+0x185` nonzero. It pays XP and reads the cell's terrain
+  definition (cell address `(([game+0x9e6] * y) + x) * 16 +
+  [game+0x9ee]`). On terrain whose `+0x17b` has bit 1 set (the shipped
+  Gems row) it takes slot 20 (`0x6dd61c`, 25) directly as the gain and
+  leaves the tile untouched. Otherwise it sums the work factor with
+  `0x436980`, scales slot 7 (`0x6dd5e8`, -300) through `0x42f650`, and
+  while possessed (`+0x3e5` bit 0x80) scales that result by
+  `0x48cc60(definition, creature)` again. It applies the amount with
+  `0x449520`, whose return is the new wall health (`& 0xffff`), and
+  computes the gain as `old_health * +0x185 / +0x1ad - new_health *
+  +0x185 / +0x1ad` with the cell's pre-call `+6` word as `old_health`.
+  It adds the gain to the owner thing's `+0x15a` counter, banks up to the
+  creature's level-scaled gold capacity (`definition+0x69c`, direct at
+  level 1 and `+0x13b` row / 100 above) into `GoldHeld` through
+  `0x483380`, and hands any remainder to `0x449c50(level+0x9da,
+  creature+0x1a, remainder)`. When the apply result is zero,
+  `[0x74aa3a] == 4` and owner byte `[owner+0x1000] >= 3`, it calls level
+  vtable `+0x340` with `word[0x6dda65]` and then `0x485190(creature)`.
+  It returns 0 while `0x44c8d0` still holds; when the predicate fails it
+  sets `+0xf0` bit 3 and returns 1 unless bit 1 was set.
+- **4 (`0x48f1b0`)** gets the tile through `+0x1d4` and requires
+  `0x44cb10(tile)`: owner bits `0x6dd5d0`, terrain `+0x1cb` bit 0 set and
+  `+0x17b` bit 0 clear. It pays XP, scales slot 4 (`0x6dd5dc`, 825) the
+  same way, applies it with `0x449520`, and re-tests `0x44cb10`. While
+  the predicate still holds it returns 1; once clear it plays sound
+  `0x10b` when tile occupant bits `[tile+2] & 0xfff` are nonzero, else
+  `0x10a`, through `[0x74b100]` vtable `+0x20` (audio handle
+  `creature+0x2e`, sound bank `owner+0x6e3`, position `creature+0x1a`,
+  stored back at `+0x2e`), then sets `+0xf0` bit 3 and returns 1 unless
+  bit 1 was set.
+- **5 (`0x48f360`)** requires `0x44cb50(tile, creature+0x28)`: owner bits
+  differ from `creature+0x28`, terrain `+0x17b` has bits 2 and 5 set and
+  bits 0 and 4 clear. It pays XP, scales slot 5 (`0x6dd5e0`, -140) the
+  same way, applies it with `0x449520` and re-tests the predicate. It
+  returns 0 while the predicate still holds; otherwise it sets `+0xf0` bit
+  3 and returns 1 unless bit 1 was set.
+
+The remaining XP granters and the non-XP fallback are:
 
 - **7 (`0x48f650`)** tests `0x44c910(tile, owner)`, pays XP, scales slot 10
   (`0x6dd5f4`, 50) through `0x436980`/`0x42f650` and applies it with
@@ -8799,13 +8839,9 @@ bare `xor eax,eax; ret`; id 0 has no handler and type 3, so the dispatcher
 only sets bit 0.
 
 Among the 29 substantive handlers, the per-tick paths in this section cover
-1, 6..13, 14..15, 16/31 (in the cast section above), 17..18, 30, 32,
-36..38, 40, 45, 50, 52, 60 and 61. Still unrecovered or only partial:
+1, 2, 4..15, 16/31 (in the cast section above), 17..18, 30, 32, 36..38,
+40, 45, 50, 52, 60 and 61. Still open:
 
-- **2 mine (`0x48eec0`), 4 claim (`0x48f1b0`) and 5 attack tile
-  (`0x48f360`)** are known from the table and shared XP-grant gate as mine,
-  claim and attack-tile roles with their slot values and sounds, but their
-  individual branch bodies have not been read out in this document.
 - **9 (`0x490890`)** is documented as the direct slot 17 wall step, but why
   the executable has a second wall step beside dig (`0x48eb10`) is open.
 - **`creature+0x28`** and the owner word **`0x6dd5d0`** (player slot 1)
