@@ -5994,9 +5994,10 @@ with nine words for levels 2..10 (level 1 bypasses the grid).
 Identified so far (names are descriptions of the located handlers; the
 retail binary carries no state-name strings):
 
-- **0**: default/neutral state, 48 message ids. Its only slot is leave
-  `0x475450`, which clears `+0x3cc`, the `+0x103..+0x11a` vector block and bit
-  20 (`CallToArmsOn`) of `+0x3e5`.
+- **0**: default/neutral state, 48 message ids; every row has its own
+  handler, decoded in "Kind 0: the 48 per-message handlers" below. Its only
+  state slot is leave `0x475450`, which clears `+0x3cc`, the
+  `+0x103..+0x11a` vector block and bit 20 (`CallToArmsOn`) of `+0x3e5`.
 - **1**: death checks. `0x59`/`0x5a` (`0x4727e0`/`0x472750`) return 1 only
   while bit 21 (`CreatureDying`) of `+0x3e5` is set, then call `0x458ec0`;
   `0x01` (`0x472290`) clears the flee bit (18) of `+0x3e9` and the movement
@@ -6085,15 +6086,15 @@ retail binary carries no state-name strings):
 - **31**: see 16/31.
 
 Several kinds still have no enter, think or leave slot at all (1, 2, 7, 18,
-19, 20, 21, 24 enter/think, 27, 29, 30), and the kind-0 collection remains
-identified only by its handlers and flags. The names above are recovered
-descriptions, not strings from the image.
+19, 20, 21, 24 enter/think, 27, 29, 30); the kind-0 handlers are decoded
+below. The names above are recovered descriptions, not strings from the
+image.
 
-### Kind 18: the 37 per-message handlers
+### Kind 18: the 34 per-message handlers
 
-Kind 18 has no enter, think or leave slot; all 37 message rows carry their
-own handler pointer (`0x9c`, `0x9d`..`0xb7` including `0xa7`..`0xa9`,
-`0xdb`..`0xe0`, `0x107`..`0x109`). Most form short chains built on three
+Kind 18 has no enter, think or leave slot; all 34 message rows carry their
+own handler pointer (`0x9c`..`0xa6`, `0xaa`..`0xb7`, `0xdb`..`0xe0`,
+`0x107`..`0x109`). Most form short chains built on three
 movement helpers: `0x46e650(brain, pos, msg, flag)` tests the point with
 `0x4aa140` and `0x4c70c0(creature+0x123, pos, flag)`, sends message 6,
 stores `msg` as the outer message at `brain+0xdf`, clears `brain+0xeb`,
@@ -6148,9 +6149,9 @@ and divided by 100). `0x4e90e0(room, x, y, amount)` finds the room's
 Gold Pile 1 object on that tile, subtracts up to `amount` from its stored
 gold and the room's GoldTally `+0x49`, and returns the amount removed.
 
-**Library, Treasury and Workshop jobs `0x9d`..`0xa9`.** These rows form
+**Library, Treasury and Workshop jobs `0x9d`..`0xa6`.** These rows form
 three parallel chains that pick a room, pick a furniture object, and then
-finish through `0xa6` or `0xa9`:
+finish through `0xa6`:
 
 - `0x9d` (`0x47d0f0`): returns 0 when `[level+0x84]+0x2056` equals the
   creature owner's id `+4`; otherwise calls
@@ -6219,26 +6220,6 @@ finish through `0xa6` or `0xa9`:
   `0x400` was clear it then calls the level's vtable `+0x388` with
   `(0xf, creature+0x28, creature+0x1a, &word, &word)`; either way it
   returns 0.
-- `0xa7` (`0x47ca70`): takes the tile, reads the owner record
-  `creature+0x2a`, walks the level player list starting at
-  `word [[owner+0x1001]]` and following `+0x3a`, and for each player at
-  war with the owner (`0x4b58c0(owner, candidate+4) == 1`) calls
-  `0x4bc9b0(candidate, creature+0x1a, &room)`; the first candidate with a
-  non-empty Treasury wins. It then requires
-  `0x44c500(tile, 1, candidate+4, 0)`, walks that room's ObjectList for
-  a class-2 species-3 object, and posts `0xa8` at its position with
-  `0x46e650(..., 0x68)`.
-- `0xa8` (`0x47cce0`): scans the creature's own tile for class-2 species
-  3 and runs the same maximum-minus-GoldHeld, `0x4e90e0`, halve,
-  `0x483380` sequence as `0xa2`. It then searches the owner's nearest
-  non-empty Treasury with `0x4bc9b0(owner, creature+0x1a, &room)` and
-  posts `0xa9` to that room with `0x46e840(..., 0x69)`; if that fails it
-  posts `0xa9` at the owner's position pointer `0x4bbfd0(owner)` with
-  radius `0x68` through `0x46e650`, returning 1 on either success. With
-  no species-3 object it self-posts `0xa7` and returns 0.
-- `0xa9` (`0x47d8a0`): computes 75 percent of GoldHeld (`gold * 75 / 100`),
-  removes it with `0x483460`, calls `0x4838b0` if a carried thing is
-  present at `+0x3c2`, and returns 0.
 
 **Messages `0x9c`, `0xaa`..`0xad`.** `0x9c` (`0x4512b0`) tests the tile
 under the creature with `0x44c500(tile, 0x15, creature+0x28, 0)`, i.e. a
@@ -6353,6 +6334,339 @@ point-and-wait loop:
   non-zero, else 0.
 - `0x109` (`0x451bc0`): returns `job != 0 && job != 0x15` as 0/1, with no
   side effects.
+
+### Kind 0: the 48 per-message handlers
+
+Kind 0 has no enter or think slot; all 48 message rows were decoded.
+Row `00` has a null handler (0) and zero offset/argument words, so it
+carries no state; the other 47 each have their own handler pointer. The
+leave slot is `0x475450` (noted in the kind list above).
+
+The following helpers recur in this group:
+
+- `0x4a96b0(creature, &remaining, &point)` turns the creature toward the
+  point at its `definition+0x6a0` rate (`0x505a00`/`0x505a40`) and writes
+  the remaining angle to `remaining`. Non-zero means still turning
+  (callers return 1 to think again); zero means aligned.
+- `0x48c5d0(def, id)` returns a definition record whose byte `+0xb` bit 0
+  gates the jobs below. `0x48e3f0(creature, job)` tests availability,
+  `0x48e430(creature, job, arg, 0, 0, 0)` starts a plain job,
+  `0x48e6b0(creature, job, &pos, 0, 0, 0)` starts one at a point (copied
+  to `creature+0x38c`), `0x48e700(creature, job, arg, 0, 0, 0)` also
+  stores the argument-related `+0x3ad`, and `0x48ea30` cancels the active
+  job. "Active job" means id non-zero and not `0x15` (the same predicate as
+  kind-18 `0x108`/`0x109` and `0xd0` below).
+- `0x471c10(brain, msg, flag)` posts a message to the brain; `0x46e650`
+  posts a point-target message as described in the kind-18 section.
+  `0x472f30(brain)` returns the current state kind, resolving kind 2
+  through the outer message.
+
+**`00`, `02`..`05`.** `00` is the table's null-handler row. `02`, `03`,
+`04` and `05` share the idle/random chooser `0x4725a0`:
+
+- `0x4725a0` rolls `r = LCG % 100`. When `brain+0xa7 == 0` (no timer), it
+  posts `0x57`; on acceptance it sets `brain+0xa7 = now + 0x84` and
+  returns 1, otherwise 0. With a timer set it posts `0x57` when `r <= 25`
+  or `r == 75` (same timer refresh), tries job `0x2b` for `26..74`, and
+  job `0x2c` for `76..99`. A job start clears `brain+0xa7`, calls
+  `0x48e3f0` first, starts through `0x48e700(..., 1, 0, 0, 0)`, and falls
+  back to the `0x57` post if the check or start fails. When the start
+  succeeds and `creature+0x36e == 3`, a second LCG roll below 10 calls
+  `0x4ae830(level+8, 0x35, ownerId, &pos, &creature+0xf3, &roll, 1)` and
+  the handler returns 1.
+- `02` (`0x472520`): calls `0x4725a0` only while `now < brain+0x7e`;
+  otherwise returns 0.
+- `03`/`04` (`0x472540`): if a job is active returns 1; otherwise the
+  same `now < brain+0x7e` gate before `0x4725a0`.
+- `05` (`0x472590`): thunk to `0x4725a0`, with neither gate.
+
+**`3c`..`3e` and `44`..`46`.** Two parallel room/job chains. `3c`
+(`0x4555d0`) and `44` (`0x453610`) are identical: at think count 1 an
+active job is cancelled; `0x48c5d0(def, 8)` bit 0 must be set or the
+handler returns 0; an active job returns 1; otherwise it picks 1 or 2
+(`LCG & 1 + 1`), starts job `0x23` through `0x48e700`, returns 0 on
+failure, and on success posts message 1 and `0x3d` (for `3c`) or `0x45`
+(for `44`) and returns 0. `3d` (`0x4556b0`) returns 1 when a job is
+active; otherwise it posts `0x35` and returns 1 when owner dword
+`[owner+0x213]` is non-zero, else 0. `45` (`0x4536f0`) does the same
+with owner byte `[owner+0xa1c]` and message `0x3f`. `3e` (`0x455750`)
+and `46` (`0x453740`) cancel an active job, return 1 while think count
+`<= 1`, and otherwise require the owned room slot: `3e` tests Library
+(kind 6) and posts `0x35`; `46` tests Workshop (kind 10) and posts
+`0x3f`; both return 1 when the room matches (regardless of post result)
+and 0 otherwise.
+
+**`47`..`4a`.** These act on the owner's point (`0x4bbfd0(owner)` returns
+`owner+0xb43`, two tile words) and the Dungeon Heart room:
+
+- `47` (`0x458ad0`): requires room slot 5 (Dungeon Heart). If definition
+  bit `0x1` of `+0x686` is set, it gets the room with `0x44e4c0`,
+  requires `0x4cf6a0(room, x, y, ownerId, creature+0x36e) == 0` (owner
+  match and inner 3x3), scans the room chain for a class-2 object with
+  species byte `+0x12b == 0xd` (Dungeon Heart), and requires its
+  fixed-point squared distance to be below `0x1000000`. On success it
+  grants the tile owner mana through `0x4b7c90(ownerThing,
+  [level->player(4)+0x58])` (the level slot is vtable `+0x110(4)` and
+  `0x44e4a0(tile)` returns the owner thing), clears bit 5 of
+  `creature+0x3e5`, removes all GoldHeld via `0x483460(creature+0x3fa)`,
+  calls the creature's vtable `+0x20`, and returns 0. Otherwise it posts
+  `0x0b`, returning 1 if accepted, else posts `0xb9`, returning 1 if
+  accepted and 0 if both fail.
+- `48` (`0x458c70`): posts `0x49` with `0x46e650(..., 0xe8)` at a point
+  built from the owner's point by adding 2 tiles in the direction from
+  the owner point toward the creature on each axis (subtracting 2 when
+  the creature is above/left of it). Returns whether the post succeeded.
+- `49` (`0x458d30`): turns toward the owner point (converted to the tile
+  centre) with `0x4a96b0`; if still turning returns 1, otherwise posts
+  message 1 and `0x4a`, and returns 1 either way.
+- `4a` (`0x458db0`): at think count 1, if `0x48c5d0(def, 0x17)` bit 0 is
+  set, starts position job `0x1b` at the current position with
+  `0x48e6b0`. At think count `[0x6dd618]`, takes the level slot
+  `+0x98(5)` and the owner point; if its word `+0x421` is non-zero it
+  calls level vtable `+0x388(word, ownerId, &ownerPoint,
+  &creature+0xf3, &localPoint)`. If no job is active it posts message 1;
+  returns 1.
+
+**`56`/`57`.** `56` (`0x47b0e0`) requires `now < brain+0xb3`. It rolls
+`d = LCG & 3`, then tries four directions from that start (incrementing
+`d` and a counter after each failure): the candidate cell is the
+creature's point plus the quarter-tile stride at stride table
+`0x6b0dd0`/`+0x6b0dd4` (indexed by `d & 3`), and it must lie within
+Chebyshev distance `brain+0xaf` of the recorded point
+`brain+0xa7`/`brain+0xab` and pass `level vtable +0x208(x, y) == 0`.
+On a valid cell it adds a random offset from the nine-entry signed-word
+table `0x689480`/`0x689482` (`LCG % 9`), posts `0x56` with flag `0x80`,
+and returns 1; if no direction works it returns 0. `57` (`0x47b270`):
+returns 1 if a job is active and not `0x15`; otherwise it rolls
+`4 + (LCG & 3)` attempts calling `0x47b3b0(creature, &point, tries)` (a
+1-in-8 LCG-gated scan of the owner's RoomList, a room-kind switch at
+`0x47b888`/`0x47b8ac`, `0x4dd5b0(room, &tilePoint)` and validation by
+`0x44c150` returning a tile-centre point), falls back to the creature's
+current position, adds a random 9-entry offset, and posts `0x57` with
+flag `0xeb` when definition mask `0x4000` of `+0x686` is set, otherwise
+flag 1. Returns whether the post succeeded.
+
+**Room-presence checks `63`, `6b`, `71`, `8a`, `97`.** All five return 1
+while think count `<= 1`; on later thinks they take the creature's tile
+and test its room slot, then post a follow-up message and return 1 on a
+match, 0 otherwise. `63` (`0x462320`) checks owner-owned Guard Room
+(kind 9, via `0x44c500(tile, 9, ownerId, 0)`) and posts `0x61`; `6b`
+(`0x453f80`) checks Temple (kind `0xd`) and posts `0x65`; `71`
+(`0x457800`) checks Training Room (kind 7) and posts `0x6c`; `8a`
+(`0x450bf0`) checks room slot kind `0x10` with `0x44c570` (Combat Pit)
+and posts `0x87`; `97` (`0x44f870`) checks owner-owned Casino (kind
+`0xf`) and posts `0x8e`.
+
+**Prison and torture (`7a`..`7e`, `83`..`85`).** These cover the Prison
+(kind `0xb`) and Torture Chamber (kind `0xc`) room actions:
+
+- `7a` (`0x454b50`): requires Prison slot kind `0xb`. Gets the room with
+  `0x44e4c0`, reads the stored cell pair `room+0x51`/`room+0x55` through
+  `0x4d8380(room, &x, &y)`; if either is zero returns 0. If the tile at
+  that cell is not the current tile, it posts `0x7a` at that cell's
+  centre with radius `0x80` and returns the post result. If it is the
+  current tile, it turns toward the room centre (`room+0x27`, the two
+  cell words) with `0x4a96b0`; a still-turning word returns 1. Once
+  aligned: if `room+0x59 == 0` it calls `0x4d87a0(room)`; if
+  `room+0x5d == 0` it calls `0x4d86e0(room)` and returns 1; otherwise it
+  calls `0x4d7f90(room, 1, ownerId, 0)`, posts message 1 and `0x57`, and
+  returns 1.
+- `7b` (`0x454840`): requires Prison slot kind `0xb`; when the owner id
+  equals `[0x6dd5d0]` it calls the creature's vtable `+0x24` with the
+  tile owner word, then posts `0x72` and returns whether that post
+  succeeded (returns 1 while think count `<= 1`).
+- `7c` (`0x455880`): requires owner-owned Torture Chamber (kind `0xc`).
+  Walks the room's ObjectList (`room+0xa`, following `+0x237`) and, for
+  each object whose `+0x3b8` matches the tile's low 12-bit object id,
+  converts its position to the containing tile and scans the owner's
+  creature list (`owner+6`, following `+0x10`) for a creature in message
+  `0x7e` at exactly the object's cell. It records each matching object's
+  cell point at `brain+0x119`/`+0x11d`; a cell with no such victim is
+  posted as `0x7d` radius `0x20`, aimed either by LCG angle through the
+  sin/cos tables and `0x44cc60` on an indoor cell, or by direction
+  `0x44cd80` plus the stride tables on an outdoor one. If that post
+  succeeds it returns 1. If no object post succeeds, it checks
+  `0x4da4f0(room, 2*byte
+  [def+0x672])`, calls `0x4e6d60(room, creature, &object)` to find an
+  occupied station, posts `0x7f` at its position with flag `0x68`,
+  sets bit 20 (`0x100000`) of `creature+0x3e9`, and returns 1, else 0.
+- `7d` (`0x455b60`): takes the point at `brain+0x119`/`+0x11d`, requires
+  level vtable `+0x200` to accept it, gets its tile (`+0x1d4`) and
+  walks that tile's thing chain. A class-1 creature already in message
+  `0x85` or state kind `0xf` is turned toward with `0x4a96b0`; while
+  still turning it returns 1. Once aligned it cancels an active job,
+  posts message 1 and `0x7e`, and if the `0x7e` post is accepted starts
+  job `0x3f` argument 4 through `0x48e700` and returns 1 if that start
+  succeeds. It returns 0 if nothing in the chain triggers.
+- `7e` (`0x455ce0`): after think count 1, if the creature moved from
+  `brain+0xb1`/`+0xb5` and a job is active, cancels it; updates those
+  two saved position words. Scans the tile at `brain+0x119`/`+0x11d` for
+  a class-1 creature in message `0x85` or state kind `0xf`; if found it
+  turns toward it with `0x4a96b0` and records a hit. With a hit and an
+  active job it returns 1; otherwise it posts message 1 and `0x7d` and
+  returns whether the `0x7d` post succeeded.
+- `83` (`0x4566a0`): returns 1 while think count is below
+  `[0x6dd618] >> 1`. Otherwise it scans its own tile chain for another
+  class-1 creature owned by an ally (`0x4b5900`) in state kind `0xf`
+  whose message is `0x82`; the first such candidate is re-posted `0x82`
+  with `0x483240(candidate, 0x82)` and the handler returns 0. With no
+  own-tile hit it requires Torture Chamber (kind `0xc`), walks the room
+  tile grid from `room+0x2d`/`+0x2e`, and picks the nearest other allied
+  class-1 creature in state kind `0xf` whose message is not `0x82`
+  (squared distance via fixed-point shifts). If found, it posts `0x83`
+  at that creature's tile centre with radius `0xe8` and returns the post
+  result; otherwise 0.
+- `84` (`0x456a20`): zeroes the words `creature+0x64`, `+0x68` and
+  `+0x66` and returns 0 (present `eax` after `xor eax,eax`).
+- `85` (`0x456a40`): requires Torture Chamber slot kind `0xc`,
+  `0x4e6d60(room, creature, &object)` returns 1, and the fixed-point
+  squared distance from creature to object is below `0x1800` (else it
+  zeroes `+0x64/+0x68/+0x66` and returns 0 after cleanup). It gets the
+  tile at the object position, calls `0x44cd80(tile, &dir)`; when that
+  succeeds it writes `((dir + 2) & 3) << 9 & 0x7ff` to `creature+0xf3`
+  and `+0x101`. It copies the transformed object position via
+  `0x4ac0d0(creature, &point)` into `creature+0xf5`, writes the
+  direction byte to `brain+0xab`, and copies the room owner word
+  `[roomThing+0x1d]` to `creature+0x3ca`. Species 8 (Torture Wheel)
+  cancels an active job and starts position job `0x24` at the object
+  position; species `0x3d` (Electric Chair) does the same with job
+  `0x25`. It then takes `4e7510(row, col)` (result discarded), the
+  signed-low-byte value of `4e74f0`, and the byte of `4e74d0` into a
+  local, and calls `44cc60(tileAtObject)` to split indoor/outdoor:
+  - outdoor, species 8: advances `creature+0x68` by the product of the
+    two small values and masks to `0x7ff`, zeroes `+0x66`, builds a
+    point from the object position, calls `0x4ac0d0`, and writes the
+    moved point/offsets into `creature+0xf5` and `creature+0x44` words
+    `+0x51=di`, `+0x53=bx`, `+0x55=0x800`.
+  - indoor, species 8: builds the object tile centre point, calls
+    `0x4ac0d0`, writes `+0x64=0x600`, `+0x66=0`, `+0x99=0x200` when
+    `[0x749804] == 1` else 0, zeroes `creature+0x44+0x51/+0x53`, and
+    adds the same product to `creature+0xf3` modulo `0x7ff`.
+  - indoor Electric Chair: when definition mask `0x80000` of `+0x686`
+    is set, transforms the tile-centre point, zeroes
+    `creature+0x44+0x51/+0x53/+0x55` and `creature+0xf3`; when clear it
+    zeroes `+0x64/+0x68/+0x66`, calls the creature's vtable `+0x20` and
+    returns 0.
+  Cleanup zeroes `creature+0x64/+0x68/+0x66` when the setup did not
+  complete, and, if a valid station was found and the creature's current
+  tile is still Torture Chamber kind `0xc`, posts `0x7f` and returns 1
+  if accepted. Otherwise it zeroes `+0x95`, `+0x44+0x53/+0x55`,
+  `+0x64`, and `+0x44+0x22/+0x24`, returning 0.
+
+**`95`, `97`..`9b`.** `97` is the Casino check above. `95` (`0x44f750`)
+cancels an active job on think count 1 and then tests
+`0x48c5d0(def, 0x1c)` bit 0: set starts job `0x39` at the current
+position with `0x48e6b0`; clear tries `0x48c5d0(def, 8)` bit 0 and
+starts job `0x23` with argument `3..6` (`(LCG & 3) + 3`) through
+`0x48e700`, returning 0 if that bit is clear or the start fails. On
+later thinks, if no job is active it starts position job `0x23` with
+`0x48e6b0`; when think count reaches `10 * [0x6dd618]` it posts message
+1 and `0x98` through `0x483240` and returns 1.
+
+`98` (`0x44f8d0`) searches the owner's RoomList for kind-1 Treasury, or
+kind-5 Dungeon Heart with `+0x97` bit 0 clear, whose GoldTally
+`room+0x49` exceeds `creature+0x3f3` and whose first slab centre
+(`room+0x2d`/`+0x2e`) passes `0x46e3f0(..., 0x80)`; it picks the nearest
+by `0x44fd60`. If none passes it repeats the scan without the gold
+comparison. With still no room it returns 1. The chosen room gets a
+free tile via `0x4d9e80(room, &tilePoint, 1, 0)`; it then validates the
+tile (`level +0x1d8`, and for a heart room `0x4cf710`), tries a
+class-2 species-3 Gold Pile on the tile chain or falls back to the
+tile/slab centre, adds an 8-entry random offset from
+`0x6893f0`/`+4`, and posts `0x99` with radius `0xe8`. If that post fails
+it calls `0x4ba8e0(level+0x2de4, 0x47, ownerId, 0, 0, 1)`, posts message
+1 and `0x57`. Returns 1 either way.
+
+`99` (`0x44fdc0`) requires the creature's tile to be owner-owned
+Treasury (kind 1) or Dungeon Heart (kind 5). It builds a point from the
+creature's position dwords, shifting each left by 12 and adding `0x800`
+(the binary really shifts left here), and turns the creature toward it
+with `0x4a96b0`; while turning it returns 1, and once aligned it posts
+message 1 and `0x9a` and returns 1.
+
+`9a` (`0x44fe80`): if `owner+0x7e < creature+0x3f3`, calls
+`0x4ba8e0(level+0x2de4, 0x47, ownerId, 0, 0, 1)`; requires kind 1 or
+5, takes `room = 0x44e4c0(tile)`, removes
+`min(room+0x49, creature+0x3f3)` from the room with
+`0x4e90e0(room, x, y, amount)`. If 0 removed it posts message 1 and
+`0x98` and returns that post result. Otherwise it enables the account
+with `0x5041f0(level, ownerId, &pos, removed)`, adds the gold with
+`0x483380`, sends manager event `0xca` through `[0x74b100]+0x20` with
+`definition+0x6e3`, subtracts `removed` from `creature+0x3f3`; if the
+amount differed it posts message 1 and `0x98` and returns that post
+result, otherwise it clears `creature+0x3f1` and returns 0.
+
+`9b` (`0x44fff0`) requires byte `level+0x62ba` bit 0. On think count 1
+it cancels an active job; an active job then returns 1. Otherwise
+`0x48c5d0(def, 0x1c)` bit 0 starts job `0x39` argument 1 via `0x48e700`,
+else `0x48c5d0(def, 8)` bit 0 starts job `0x23` argument 1; returns 1 when
+the start succeeds and 0 when neither bit is set or the start fails.
+
+**`a7`..`a9`.** These three handlers are kind 0 (the table's kind byte
+is 0 even though their ids sort between kind-18 messages):
+
+- `0xa7` (`0x47ca70`): takes the tile, reads the owner record
+  `creature+0x2a`, walks the level player list starting at
+  `word [[owner+0x1001]]` and following `+0x3a`, and for each player at
+  war with the owner (`0x4b58c0(owner, candidate+4) == 1`) calls
+  `0x4bc9b0(candidate, creature+0x1a, &room)`; the first candidate with a
+  non-empty Treasury wins. It then requires
+  `0x44c500(tile, 1, candidate+4, 0)`, walks that room's ObjectList for
+  a class-2 species-3 object, and posts `0xa8` at its position with
+  `0x46e650(..., 0x68)`.
+- `0xa8` (`0x47cce0`): scans the creature's own tile for class-2 species
+  3 and runs the same maximum-minus-GoldHeld, `0x4e90e0`, halve,
+  `0x483380` sequence as `0xa2`. It then searches the owner's nearest
+  non-empty Treasury with `0x4bc9b0(owner, creature+0x1a, &room)` and
+  posts `0xa9` to that room with `0x46e840(..., 0x69)`; if that fails it
+  posts `0xa9` at the owner's position pointer `0x4bbfd0(owner)` with
+  radius `0x68` through `0x46e650`, returning 1 on either success. With
+  no species-3 object it self-posts `0xa7` and returns 0.
+- `0xa9` (`0x47d8a0`): computes 75 percent of GoldHeld (`gold * 75 / 100`),
+  removes it with `0x483460`, calls `0x4838b0` if a carried thing is
+  present at `+0x3c2`, and returns 0.
+
+**`cc`, `cd`, `d0`..`d2`, `d4`, `f2`, `f7`, `ff`, `103`.** The short
+timers and job checks share `now - brain+0x18` as elapsed time:
+
+- `cc` (`0x47b970`): if the job is not `0x14`, starts job `0x14` through
+  `0x48e430(creature, 0x14, 0, 0, 0)`; when elapsed time is at least 8,
+  posts message 1; always returns 1.
+- `cd` (`0x47b9b0`): posts message 1 once elapsed time is at least 8;
+  always returns 1.
+- `d0` (`0x451bc0`): returns `job != 0 && job != 0x15` as 0/1, with no
+  side effects (the same body as kind-18 `0x109`).
+- `d1` (`0x47c090`): posts message 1 once elapsed time is at least
+  `0xf`; always returns 1.
+- `d2` (`0x47c0c0`): calls the manager at `[0x74b100]` vtable `+0x20`
+  with `(creature+0x2e, [creature+0x36f]+0x6e3, 0xcb, &creature+0x1a)`
+  and stores the returned dword in `creature+0x2e`; posts message 1 once
+  elapsed time is at least `0xf`; always returns 1.
+- `d4` (`0x47c2b0`): gets the tile's room with `0x44e4c0`, calls
+  `0x4dbef0(room, &point, creature)`; when that succeeds it posts `0xd3`
+  through `0x46e650(..., 0xd3, 0)`; always returns 1.
+- `f2` (`0x47c220`): reads `creature+0x48`; if below `0x1000` it calls
+  `0x487db0(creature, &{value + 0x258})` and returns 1. Otherwise it
+  clears `creature+0x3cc`, sets the argument to `0x1000`, and reposts
+  message 1; if accepted it calls `0x487db0` and returns 1, otherwise it
+  returns 0 without changing `+0x48`. `0x487db0` stores the argument at
+  `creature+0x4d2`, computes speed from `definition+0x626` scaled by the
+  level table and fixed-point multiply `(a*b)>>12`, writes the result to
+  `+0x48` and `+0x4c`, and zeroes `+0x58`/`+0x5c`.
+- `f7` (`0x47c6c0`): returns 1 for an active job; otherwise it requires
+  `now < brain+0x7e + 0x32` and `0x48e3f0(creature, 0x2b)` non-zero, then
+  starts job `0x2b` via `0x48e430(creature, 0x2b, 0, 0, 0)` and returns
+  1; any failed test returns 0.
+- `ff` (`0x4705b0`): reads target id `creature+0x4ba`, requires the live
+  byte `[id+0x6d85c8]` and class byte `thing+0x12 == 0`. With an active
+  job it sets bit 3 (`0x8`) of `target+0xf0`, computes the heading to the
+  target with `0x6500d4`, turns toward it through `0x4a97e0`, and
+  returns 1. With no active job it requires `0x449e70(level+0x9da, pos,
+  targetPos, 0, 1)` non-zero, starts job `0x36` via `0x48e430`, calls
+  `0x4c71d0(creature+0x123, creature)`, and returns 1; else 0.
+- `103` (`0x4706c0`): the same target validation; an active job returns 1
+  immediately, while an idle creature that passes `0x449e70` starts job
+  `0x36` and calls `0x4c71d0`, returning 1; failures return 0.
 
 ## Still open
 
