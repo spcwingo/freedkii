@@ -6048,7 +6048,7 @@ retail binary carries no state-name strings):
   `0x4cc930`/`0x4ccb50`/`0x483380`/`0x483460`, and leaves `0x475c70` clearing
   bit 11.
 - **18**: 34 messages in three runs with no state slots at all; dispatch is
-  per-message handlers only.
+  through the per-message handlers described below.
 - **19**: unused: no message row has kind 19.
 - **20**: messages `0xb8`..`0xba`. `0xb8` walks the owner's creature list;
   `0xb9`/`0xba` probe room slots 1 and 5.
@@ -6085,9 +6085,188 @@ retail binary carries no state-name strings):
 - **31**: see 16/31.
 
 Several kinds still have no enter, think or leave slot at all (1, 2, 7, 18,
-19, 20, 21, 24 enter/think, 27, 29, 30), and kind 18's 34 messages and the
-kind-0 collection remain identified only by their handlers and flags. The
-names above are recovered descriptions, not strings from the image.
+19, 20, 21, 24 enter/think, 27, 29, 30), and the kind-0 collection remains
+identified only by its handlers and flags. The names above are recovered
+descriptions, not strings from the image.
+
+### Kind 18: the 34 per-message handlers
+
+Kind 18 has no enter, think or leave slot; all 34 message rows carry their
+own handler pointer. Most form short chains built on three movement helpers:
+`0x46e650(brain, pos, msg, flag)` tests the point with `0x4aa140` and
+`0x4c70c0(creature+0x123, pos, flag)`, sends message 6, stores `msg` as the
+outer message at `brain+0xdf`, clears `brain+0xeb`, writes the point's two
+dwords to `brain+0xe3` and `brain+0xe7`, clears `creature+0x3da`/`+0xf1`
+(and `+0x46f`), calls `0x48ea30` when another job is active, and returns 1;
+when the point fails it can still pass the good-imp or party-member test at
+`0x47e3b0` and post `0xdc`. `0x46e840(brain, thing, msg, flag)` is the
+thing-target form: it can post message 1 and `msg` immediately when the
+creature's tile already holds the matching thing, and otherwise derives a
+point with `0x4d9cd0`, sends message 7, and writes `thing`'s position word
+at `brain+0xe3`, its class byte at `+0xe5`, and the point at `+0xe6`/`+0xea`
+with `+0xee` zeroed. `0x46e500(brain, thing, flags)` is a reach-only test
+(`0x4da140`, `0x4aa140`, `0x4c6fc0`) that also returns 1 for the local
+good-imp owner (`0x6dd5d4`) or a qualifying party member when flag bit 0 is
+set.
+`0x4bca80`, `0x4bc240`, `0x4bc9b0`, `0x4bc410` and `0x4bc160` search thing
+chains for the nearest matching thing or position; `0x503460` returns the
+party leader through the level's `+0x7a` chain; `0x4bbfd0(thing)` returns a
+thing position. The LCG at `level+0x15a0` is `x = x*0x19660d + 0x3c6ef35f`,
+read after `ror 13`; the nine-entry table at `0x689480` supplies small tile
+offsets. The active-job test used by several handlers is `creature+0x3a8`
+nonzero and not `0x15`.
+
+**Slot chains `0x9d`..`0xa6`.** These walk a tile's slot (searched with
+`0x4bca80(pos, 1, type, &out)`) and nearby creatures:
+
+- `0x9d` (`0x47d0f0`): early-outs when the word at `[level+0x84]+0x2056`
+  equals `[[creature+0x2a]+4]`; otherwise finds a slot-6 thing and calls
+  `0x46e840(brain, thing, 0x9e, 1)`. The GoodJob switch's `0x47d080` does
+  the same slot-6 lookup, then `0x46e500(brain, thing, 3)` and posts
+  `0x9d` itself.
+- `0x9e` (`0x47d150`): needs a slot-6 thing on the tile; walks the tile's
+  creature list and for each class-2 creature whose definition `+0xf4` has
+  bit 3 posts `0x9f` at its position with `0x46e650`. If `creature+0x462`
+  bit 2 is set it also walks the party (`creature+0x2a`) and calls
+  `0x484360(id, 0xe)` plus `0x483240(0xdf)` for each member.
+- `0x9f` (`0x47d270`): again needs slot 6. For a class-2 tile creature with
+  definition bit 3 it calls `0x4d6710` and `0x483860` and posts `0xa6` at
+  its own position; the definition-bit-4 branch calls `0x4ea480`, clears
+  `creature+0x44` and the `+0x51`/`+0x53`/`+0x55` words, calls `0x4aa680`
+  and also posts `0xa6`.
+- `0xa0` (`0x47ca00`): needs slot 6, then searches a type-0 thing with
+  `0x4bc240(pos, 1, 0, &out)`; on success calls
+  `0x46e840(brain, thing, 0xa1, 0x69)` and the manager call through
+  `[0x74b100]+0x4c` with `0x100` (the usual sound/manager slot), returns 1.
+- `0xa1` (`0x47cb80`): requires room slot type 1, walks the tile's things
+  for a class-2 creature with species byte `+0x12b == 3` and posts `0xa8`
+  at its position through `0x46e650`; otherwise follows the `+0x125` link.
+- `0xa2` (`0x47ced0`): same slot-1/class-2 species-3 search, posts `0xa6`;
+  then walks the party and for a member whose `+0x416` matches, whose
+  `+0x462` has bit 4 set, and whose current/outer message is `0xdb`, calls
+  `0x484360(id, 0xd)` and `0x483240(0xdf)`.
+- `0xa3` (`0x47d4c0`): checks the slot and searches a slot-10 thing with
+  `0x4bca80(pos, 1, 10, &out)`, then `0x46e500(brain, thing, 3)` and posts
+  `0xa3`.
+- `0xa4` (`0x47d520`): slot 10; for a class-2 tile creature with definition
+  bit 4 posts `0xa5` through `0x46e650`, then calls `0x484360(id, 0x11)` and
+  `0x483240(0xdf)` for party members.
+- `0xa5` (`0x47d640`): slot 10; for a class-2 creature with definition bit
+  4 calls `0x4ea480`, clears `creature+0x44`/`+0x51`/`+0x53`/`+0x55`,
+  calls `0x4aa680` and `0x483860`, and posts `0xa6`.
+- `0xa6` (`0x47d7a0`): calls `0x483460(creature+0x3fa)` (`GoldHeld`), then
+  for a carried thing at `creature+0x3c2` calls `0x4838b0` and a `+0x20`
+  vtable slot, clears bit 5 of `creature+0x3e5`, calls the level's `+0x388`
+  slot with `(0xf, creature id, &pos, &word, &word)`, and returns 0.
+
+**Messages `0x9c`, `0xaa`..`0xad`.** `0x9c` (`0x4512b0`) tests the tile
+slot with `0x44c500(slot, 0x15, creature+0x28, 0)`; while `brain+0x1c == 1`
+and a job is active it calls `0x48ea30`, returns 1 if the job is still busy,
+and otherwise picks job/event `0x39` or `0x23` through `0x48e700` from the
+definition byte at `+0x36f -> +0x66d`, the difficulty-grid word at
+`[0x6cf048]+0x171`+`0x12*level`, and `RoomId` `creature+0x3b8`.
+`0xaa`..`0xad` form a GoodJob point-and-wait loop:
+
+- `0xaa` (`0x46ec90`): reads the GoodJobData target at `creature+0x40e` via
+  the level's `+0x2c8` slot, picks a random point in its rectangular bounds
+  (`target+0x38..+0x3e`) with the LCG, rejects a tile whose owner word
+  `tile+8 & 0xfff` differs from `creature+0x28` or whose target flags at
+  `+0x17b` conflict with the definition's `+0x686`, and posts `0xab` with
+  `0x46e650` radius 1 for up to six attempts.
+- `0xab` (`0x46ef40`): advances the job node at `creature+0x40e` by its
+  `+0x33` byte, sets the deadline `creature+0x412 = 0x50b3c0(level) +
+  word[node+0x30]`, and posts `0xac`.
+- `0xac` (`0x46efb0`): when `0x50b3c0(level) > creature+0x412` posts `0xaa`
+  again; otherwise tries the four offsets in `0x6b0dd0` around the position
+  and re-posts `0xac` at the first empty tile.
+- `0xad` (`0x47f160`): rejects an active job other than `0x15`; compares
+  `0x50b3c0` with `creature+0x7e` for the random wait, picks an offset from
+  the nine-entry table `0x689480`, sets `creature+0x7e = 0x50b3c0 +
+  rand(0x23) + 0x32`, and posts `0xad` with radius `0x80`; otherwise starts
+  job `0x2b` through `0x48e700`.
+
+**Attack, follow and party placement `0xae`..`0xb7`.**
+
+- `0xae` (`0x461890`): reads `GoodAttackPlayerId` at `creature+0x40c`, takes
+  the leader thing, picks a random member from the `leader+0x16` count with
+  the LCG (walking the members via `+0x6`/`+0x10`, skipping self), and posts
+  `0xae` at that member with `0x46e650`; if no member fits it posts `0xaf`
+  at the leader's point (`0x4bbfd0`) with radius `0x80`.
+- `0xaf` (`0x6172d0`): `xor eax,eax; ret`, a no-op false.
+- `0xb0` (`0x457c50`): resolves the target (leader via `0x503460` when
+  `GoodAttackPlayerId` is 0, else the id's thing), takes the nearest point
+  through `0x4bc160(pos, thing, &out)`, posts `0xb1` with `0x46e840`,
+  using argument `0x61` when the found thing's class byte `+0x18` is 2 and
+  1 otherwise, and plays the `0x100` manager call.
+- `0xb1` (`0x457d10`): active-job guard, starts job `0xb` with
+  `0x48e6b0(creature, 0xb, pos, 0, 0)` and posts `0xb2`; if `creature+0x462`
+  bit 2 is set it calls `0x484360(id, 0xb)` + `0x483240(0xdf)` per party
+  member.
+- `0xb2` (`0x457e00`): active-job guard; when `tile+2 & 0xfff` is occupied
+  it starts job `0xb` with `0x48e6b0`, otherwise finds the target through
+  `0x4bc160`, computes a point with `0x4d9e80`, and posts `0xb1` through
+  `0x46e650`.
+- `0xb3` (`0x4582c0`) and `0xb4` (`0x457fb0`): party formation placement
+  around the target returned by `0x4bc410`. Both build a free-tile grid
+  from `0x4d9e80(pos, 1, 0, &out)`, scan four diagonal directions/dimensions
+  with tile test `0x44c890`, store the chosen coordinate at `brain+0xd7` /
+  `brain+0xdb`, and post `0xb5` through `0x46e650` with flag 1. `0xb4`
+  additionally filters by definition `+0xf4` bit 4 and uses `0x4ea480`.
+- `0xb5` (`0x458570`): calls `0x484360(id, 0xc)` + `0x483240(0xdf)` per
+  party member when `creature+0x462` bit 2 is set, and always posts `0xb6`.
+- `0xb6` (`0x458610`): active-job guard; reads the `+0xd7`/`+0xdb` position
+  and tests it with `0x44c890`, posting `0xb3` when invalid; when the tile
+  event from `0x4a96b0` is non-zero it returns 1, otherwise calls
+  `0x48e6b0(creature, 9, pos, 0, 0)` and posts `0xb3` when that succeeds.
+- `0xb7` (`0x47ee40`): active-job guard; compares the creature's position
+  `creature+0x1a` with the target fields `brain+0xaf`/`+0xb3` (16.16) through
+  the level's `+0x208` tile slot; if not there it requests movement with
+  message `0x4` (`0x471c10`) or posts `0xb7` through `0x46e650`. The helper
+  pair `0x47e440`/`0x47ebf0` and the `+0xa7`/`+0xab` countdown words drive
+  the retries.
+
+**Party leader positions and misc `0xdb`..`0xe0`, `0x107`..`0x109`.**
+
+- `0xdb` (`0x461210`): reads `MyLeadersId` at `creature+0x3de` and
+  `PositionInParty` at `+0x3e0`, finds the leader with `0x4a96b0`, uses the
+  leader's facing byte `+0xf3` to select one of four offset pairs in table
+  `0x688d80`, tests the candidate with the level's `+0x208` slot and
+  `0x486c00`, clears the `+0x103` velocity, calls the level's `+0x1d8` slot,
+  and finally posts `0xdb` at the point with `0x46e650` radius `0x80`.
+- `0xdc` (`0x461450`): validates `creature+0x3de` through the presence byte
+  `0x6d85c8[id]` and the thing table `0x6d95c8`; clears `+0x3de` and returns
+  0 when the id is not live, its `+0x12` field is non-zero, or the creature's
+  current message `creature+0x25d` is not `0xdb`. Otherwise it repeats the
+  facing-sector offset and tile check.
+- `0xdd` (`0x461410`): posts message 1 to the leader's brain with
+  `0x471c10(leader+0x24d, 1, 1)`, then posts `0xdb` to itself, returning 1.
+- `0xde` (`0x459720`): decrements the `brain+0xa7` countdown and returns 0
+  if it was already zero. Otherwise it makes up to five attempts at a random
+  tile in the 5x5 square around the creature (two LCG values modulo 5,
+  `-2` base), checks the level's `+0x1fc` bounds, its `+0x208` empty test and
+  `tile+8 & 0xfff == 0`, calls `0x4c6fc0(creature+0x123, pos, 0x80)` and
+  posts `0xde` through `0x46e650` with radius `0x80`.
+- `0xdf` (`0x4734b0`): reads `creature+0x408` (`GoodJob`) and calls the
+  switch `0x4734c0`. When bit 2 of `thing+0x76` is set the switch accepts
+  only GoodJob `0x0a` (`0x450fe0`) and `0x10` (`0x470950`); otherwise the
+  jump table at `0x473630` maps 0..27 as: 0 none, 1 `0x451e70`, 2
+  `0x451390`, 3 `0x454ce0`, 4 `0x456fb0`, 5 `0x452b00`, 6 `0x461a60`, 7
+  `0x4557d0`, 8 `0x4537c0`, 9 `0x44e840`, 10 `0x450fe0`, 11 `0x457ba0`,
+  12 `0x457f90`, 13 `0x47c990`, 14 `0x47d080`, 15 `0x47d8e0`, 16
+  `0x470950`, 17 `0x47d450`, 18 `0x461640`, 19 `0x4617c0`, 20 `0x47e1f0`,
+  21 none, 22 `0x47f130`, 23 `0x46ec60`, 24 `0x4595b0`, 25 `0x47c8e0`, 26
+  `0x4500b0`, 27 `0x46cf90`. A non-zero result stores the job at `brain+0x64`.
+  `0x457f90` (job 12) itself just posts `0xb4` with `0x471c10` and returns 1.
+- `0xe0` (`0x475660`): returns 1.
+- `0x107` (`0x460e70`): when `0x487170(creature)` is false, calls
+  `0x460ed0(brain, &vec, 0xa)`, which uses the LCG to pick a random offset
+  (`div 0xa*8`), validates the tile, and on success posts `0x107` through
+  `0x46e650` with radius `0x80`; always returns 1.
+- `0x108` (`0x457f20`): active-job guard; if `tile+2 & 0xfff` is occupied it
+  calls `0x48e760(0xb, 1, pos, 0, 0, 0)` and returns 1 when that returns
+  non-zero, else 0.
+- `0x109` (`0x451bc0`): returns `job != 0 && job != 0x15` as 0/1, with no
+  side effects.
 
 ## Still open
 
