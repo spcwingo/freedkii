@@ -2913,8 +2913,9 @@ hit reaction: the shot routine posts it to the victim after applying damage
 `0x80` is set, and the same routine skips a creature whose current message is
 `0xfd` (`0x497cc5`), so the reaction makes it immune to further hits from that
 shot. Both `0xfc` and `0xfd` go through the shared helper `0x489760`, which
-posts the id it is given, then calls `0x48e700(creature, 0x34, 1, 0, 0, 0)`
-and `0x491be0(creature, 0xf, 0, 0)`; its four call sites are `0x46d859`,
+posts the id it is given, then starts action 52 with
+`0x48e700(creature, 0x34, 1, 0, 0, 0)` and raises condition 15 with
+`0x491be0(creature, 0xf, 0, 0)`; its four call sites are `0x46d859`,
 `0x497df6` (the hit reaction above), `0x4a621e` and `0x4a6544`. `0xce` is
 posted while walking a chain of linked creatures (`0x49b74b`), to each one
 whose definition has bit 1 of `+0x686` set. `0xfe` is the failure reaction of
@@ -4164,7 +4165,7 @@ has produced a thing id:
 
 ```text
 508e07  cmp  WORD PTR [ebp-0x14],0      ; the picker's answer
-508e0c  je   0x508e2d                   ; no target: aimless shot, no action 16
+508e0c  je   0x508e2d                   ; no target: point, action 15
 508e11  push 0                          ; arg4
 508e15  mov  eax,[ebp-0x14]
 508e18  and  eax,0xffff                 ; thing id
@@ -4204,8 +4205,10 @@ Only the Imp's two shipped rows carry `0x20` and `0x40` (`Imp Teleport` `0x122`,
 Invisible`) carry `0x80`; every other row, including `Warlock Heal Creature`
 (`0x104`), is a plain action-16 cast, so a heal is a shot like a Fireball and
 its effect arrives with the shot's impact. With no target the routine jumps to
-`0x508e2d`, which builds a direction vector from the caster and spawns no
-action 16. What the picker itself weighs is recovered in the next section.
+`0x508e2d`, which builds a direction point from the caster and starts action
+15 at `0x508efd` unless shot type `record+0x44` is `0x1e`, which skips that
+start; the action-16 starter at `0x508e23` is not reached. What the picker
+itself weighs is recovered in the next section.
 
 ## Recovered: what the spell target picker weighs
 
@@ -5688,7 +5691,9 @@ pass the creature itself as the health target and use its own definition.
 Read whole, the dispatch is narrow at the top and uniform after it. Five ids
 leave early: 0x4c, 0x65 and 0xbe return without touching health, while 0xce and
 0xfc take the `0x484208` tail, which calls `0x491be0`/`0x4bdae0` and then
-applies `-(definition+0x61a)`. For every other id the handler first asks
+applies `-(definition+0x61a)`. The tail also calls `0x47bd50` at `0x4842a6`;
+for a `0xfc` message with `+0xf0` bits 1–2 set that starts action 53 and
+posts `0xfe`. For every other id the handler first asks
 whether the creature is in a room. `+0x3b8` is the room thing — the casino's
 `FUN_004cd1d0` reaches the placement tile `+0x4b`/`+0x4f` through it — and the
 room's `+0x1d` word must equal the `+0x4` word of the payload.
@@ -6718,8 +6723,8 @@ four ids the trap-damage predicate answers for" above.
   its third dword with `0x2000`, calls `0x4ac0d0(creature, &point)`,
   clears `creature+0x3cc` and returns 1.
 - `4e` (`0x46da30`): calls the clock `0x50b3c0` and discards the result.
-  When no job other than `0x15` is active it starts job `0x12` through
-  `0x48e430(creature, 0x12, 0, 0, 0)`. Always returns 1.
+  When no job other than `0x15` is active it starts action 18 (job `0x12`)
+  through `0x48e430(creature, 0x12, 0, 0, 0)`. Always returns 1.
 - `60` (`0x451bf0`): searches the owner's rooms with
   `0x4bc7b0(owner, creature, 4, creature+0x1a, &room, 0x80)` for the
   nearest Hatchery. If found it asks `0x4d9e80(room, &point, 1, 0)` for a
@@ -7413,8 +7418,8 @@ The LCG is the per-level generator at `level+0x15a0`: it stores
 - `100` (`0x460410`): requires `creature+0xa7` to resolve to a class-6 thing
   (else zeroes that word and returns 0). It calls `0x4a96b0` on the target
   point; an occupied result returns 1. Otherwise it posts `0x101` flag 0 and
-  on acceptance starts job `0x37` through `0x48e760` at `creature+0x1a`,
-  returning 1 (failure returns 0).
+  on acceptance starts action 55 (job `0x37`) through `0x48e760` at
+  `creature+0x1a`, returning 1 (failure returns 0).
 
 **Kind 23 (`d5`..`d7`).**
 
@@ -8173,9 +8178,9 @@ id)`, `0x48c160` and `0x48c3c0`.
   and `0x483a10`; posts `0xa`.
 - `31` (`0x466d60`): calls creature vtable `+0x20`, returns 1.
 - `32` (`0x475660`): trivial return 1.
-- `33` (`0x463b90`): active job returns 1; starts job `0x3d` via
-  `0x48e430`; posts `0x34`; on acceptance it plays level vtable `+0x388`
-  sound `0x142` and audio `0x342`.
+- `33` (`0x463b90`): an active action other than `0x15` returns 1; it
+  starts action 61 (job `0x3d`) via `0x48e430`; posts `0x34`; on acceptance
+  it plays level vtable `+0x388` sound `0x142` and audio `0x342`.
 - `34` (`0x463c50`): active job returns 1; `0x4860d0(1)`,
   `0x486040(creature, 1)`; posts stored outer message `brain+0xdf` flag 0;
   returns the acceptance.
@@ -8461,7 +8466,7 @@ means no handler.
 | 0 | none | - | 0 | 3 | 0 | 1 |
 | 1 | 0x48eb10 | dig | 5 | 3 | 820 | 0 |
 | 2 | 0x48eec0 | mine | 5 | 3 | 265 | 0 |
-| 3 | 0x6172d0 | outside image | 5 | 3 | 0 | 0 |
+| 3 | 0x6172d0 | return 0 | 5 | 3 | 0 | 0 |
 | 4 | 0x48f1b0 | claim | 13 | 3 | 0 | 0 |
 | 5 | 0x48f360 | attack tile | 13 | 3 | 229 | 0 |
 | 6 | 0x48f4e0 | attack chain fallback | 13 | 0 | 229 | 0 |
@@ -8472,8 +8477,8 @@ means no handler.
 | 11 | 0x48fae0 | side-dependent action | 5 | 3 | 215 | 0 |
 | 12 | 0x48fe10 | room action | 13 | 3 | 0 | 0 |
 | 13 | 0x48ff30 | timer 5 | 5 | 0 | 0 | 0 |
-| 14 | 0x48ffa0 | targeted action | 6 | 0 | 216 | 0 |
-| 15 | 0x4901c0 | targeted action | 6 | 0 | 216 | 0 |
+| 14 | 0x48ffa0 | point shot | 6 | 0 | 216 | 0 |
+| 15 | 0x4901c0 | aimed/targeted shot | 6 | 0 | 216 | 0 |
 | 16 | 0x490550 | cast | 6 | 3 | 216 | 0 |
 | 17 | 0x490b10 | thing damage/effect | 5 | 3 | 215 | 0 |
 | 18 | 0x4915b0 | selected-thing reaction | 11 | 0 | 0 | 0 |
@@ -8539,12 +8544,13 @@ means no handler.
 | 78 | none | - | 19 | 3 | 0 | 0 |
 | 79 | none | - | 29 | 3 | 0 | 0 |
 
-Thirty entries have handlers: **1..18, 30, 31, 32, 36, 37, 38, 40, 45, 50,
-52, 60 and 61**. Id 3's handler `0x6172d0` points outside the shipped image.
-Id 0 has no handler but type 3, so the dispatcher sets bit 0 without calling
-anything. Ids 19..29, 33..35, 39, 41..44, 46..49, 51, 53..59 and 62..79 have
-no handler. Duration is nonzero only on ids 0 (1), 20 (8), 25 (4), 33 (8),
-34 (8) and 42 (48), all handler-less; the nine XP payers (1, 2, 4, 5, 7, 8,
+Thirty entries name a handler slot: **1..18, 30, 31, 32, 36, 37, 38, 40,
+45, 50, 52, 60 and 61**. Id 3's `0x6172d0` is a bare `xor eax,eax; ret` in
+`.text`; the other 29 are substantive handlers. Id 0 has no handler but type
+3, so the dispatcher sets bit 0 without calling anything. Ids 19..29, 33..35,
+39, 41..44, 46..49, 51, 53..59 and 62..79 have no handler. Duration is
+nonzero only on ids 0 (1), 20 (8), 25 (4), 33 (8), 34 (8) and 42 (48), all
+handler-less; the nine XP payers (1, 2, 4, 5, 7, 8,
 10, 11 and 12) all have duration 0 and type 3. (The `0x48eec6`-style
 addresses cited elsewhere in this document are XP-grant call sites six bytes
 inside these handlers, not table entries.)
@@ -8597,15 +8603,44 @@ one shared room handler:
   `0x4ac0d0` on `creature+0x38c` and copies the resulting three dwords to
   `creature+0xf5`. **61 (`0x491750`)** returns 1 while
   `now <= stamp + 1`, then toggles bit 0 of `+0xf2` and returns 0.
-- **14 (`0x48ffa0`)** and **15 (`0x4901c0`)** resolve a descriptor through
-  `0x48c160` with `creature+0x36f` and `creature+0x398`. Id 14 scans the
-  selected entries (`+0x789` count), copies the matching entry's `+0x12`
-  bit 0 into bit 10 of `+0x3e9`, uses entry dword `+2` as a delay unless
-  `+0x3e5` bit 7 is set, then resolves the target, calls `0x4ae830` with
-  rotated offsets, plays the target definition's sound and stores target
-  and action state via `0x4a2820`/`0x4a2890`. Id 15 is the SEH-wrapped
-  variant: it also honours `+0x3e5` bits 7 and 31, and when the target
-  type is `0x1e` copies the `creature+0x39c` thing's point into `+0x146`.
+- **14 (`0x48ffa0`)** and **15 (`0x4901c0`)** first fetch the selected
+  19-byte player spell row with `0x48c160(player=creature+0x36f,
+  slot=creature+0x398)` and walk `player+0x789` rows at `player+0x5e1`.
+  Every row whose spell id (`+0`) matches the selected row mirrors its
+  `+0x12` bit 0 into bit 10 (`0x400`) of `creature+0x3e9` (clear, then
+  OR). Unless `+0x3e5` bit 7 (`0x80`) is set, both return 1 while
+  `now <= creature+0x3a4 + row[+2]`; that dword is the cooldown. They
+  then check spell presence through game vtable `+0xe4`, fetch the
+  70-byte spell record through `+0xe8`, and read shot type
+  `record+0x44`. The muzzle point is `creature+0x1a` plus the row's
+  offsets `+6/+0xa` rotated by facing `creature+0xf3` with trig tables
+  `0x6b59e8`/`0x6b61e8`, plus z `row+0xe`;
+  `0x4ae830(level+8, shot type, creature+0x28, &pos, &facing, &out, 1)`
+  spawns the shot. Both store `record+0x1f`/`+0x23` in
+  `shot+0x13c`/`+0x140`, play audio through vtable `+0x20` with audio
+  handle `creature+0x2e`, shot definition `+0x72` and `record+0x3f`,
+  and store the returned handle at `creature+0x2e`.
+- **14** then writes caster id (`creature+4`) to `shot+0x144`, calls
+  `0x4a2820(shot, creature+0x38c)`, then calls `0x4a2890` with the same
+  point, writes the caster id to `shot+0x16c`, and returns 0.
+  `0x4a2820` copies the point to `shot+0x130` and, when table
+  `0x6c9158[shot+0x12a]` is nonzero, calls `0x42e9c0` on that entry
+  and the point. `0x4a2890` derives an aim vector from `shot+0x1a` and
+  the point (`0x6500d4`/`0x650060`, shot definition `+0x4b`, trig
+  tables), passes it to `0x4a2a00`, and updates `shot+0x101`/`+0xf3`.
+- **15** wraps in SEH, sets `shot+0x150=1` when `+0x3e5` bit 7 is set,
+  `shot+0x164=1` when bit 31 is set, and sets `shot+0x144` to the
+  caster id. If `record+0x44 == 0x1e`, it treats `creature+0x39c` as a
+  thing id, requires nonzero thing-table byte `0x6d85c8[id]` and class
+  `+0x12 == 0`, writes that id to `shot+0x146`, calls
+  `0x4a2820(shot, thing+0x1a)`, and returns 0. Otherwise it treats
+  `creature+0x39c` as an angle, scales the shot-definition `+0x4b`
+  word shifted left 4 through the trig tables, calls shot vtable
+  `+0x68` and adds `0x400` to the local z when it returns true, writes
+  `creature+0x3a0`
+  to `shot+0x154`, copies the spawn point to `shot+0x158..+0x160`,
+  restores the saved facing in `shot+0x101`/`+0xf3`, then runs the same
+  `0x4a2820`/`0x4a2890` tail with `creature+0x38c` before returning 0.
 - **17 (`0x490b10`)** mirrors owner-definition bit 29 into bit 10 of
   `+0x3e9`, then waits on the owner's `+0x5ca` delay. It resolves thing id
   `creature+0x398`, skipping `+0x16 == 2`, calls vtable `+0x34`, passes a
@@ -8645,6 +8680,74 @@ one shared room handler:
   amount `word[0x6dd97e] / period` and returns 1.
 - **52 (`0x4913f0`)** sets `+0xf0` bit 3 and returns 1 iff `creature+0x25d`
   is `0xfc`.
+
+### Who issues creature action ids 14–18 and 45–61
+
+Direct calls to the four action starters `0x48e430`, `0x48e6b0`,
+`0x48e700` and `0x48e760` were scanned across `.text`; computed ids
+resolve to 1, 27, 35, 41, `0x45`/`0x46` and `0x47..0x4e`, none in this
+set. Ids **14, 48, 51 and 58 have no issuer** in the shipped image.
+
+- **15, 16, 17** come from the possessed-command click handler
+  `0x5083e0` (command `0x1a` in table `0x696d4c`). Its no-target branch
+  builds an angle point and starts 15 at `0x508efd` unless shot type
+  `record+0x44` is `0x1e`, which skips the start. With a picker target
+  it starts 16 at `0x508e23`; its attack branch starts 17 at `0x508917`.
+  The `spFighting` attack routine `0x45e2f0` also starts 16 (job `0x10`)
+  at `0x45ee6c`/`0x45f324` and 17 (job `0x11`) at `0x45f3e5`.
+- **18** has one site, `0x46da5f` in message `4e` (`0x46da30`), when
+  no action other than `0x15` is active; see the `4e` bullet above.
+- **45** has one site, `0x470403` in message `ed` (`0x470290`): the
+  later-think class-9 hit whose LCG roll is divisible by 3 starts it
+  with the hit thing id in the slot field (handler 45 reads `+0x398`).
+- **46** starts at `0x46faf6` (`e4`, `0x46fae0`), `0x46ff95` (`ea`,
+  `0x46ff80`) and `0x4704d6` (`ef`, `0x470480`, skipped when action
+  `0x2f` is already active); each plays event `0x12c`.
+- **47** starts at `0x46fd14` in `e6` (`0x46fc20`) think 1, then sets
+  facing `0x400`, effects, and `+0xf0` bit 3. **59** starts at
+  `0x46fa36` in `e3` (`0x46f8e0`) think 1, with event `0x7e`, audio
+  `0x32d`, effects, and toggling `+0xf2` bit 0.
+- **49** starts at `0x4d2040` in the portal arrival spawner
+  `0x4d1de0` (called from `0x4d1a28` and `0x4d1d84`) on the new
+  creature `edi` at its position. It sets facing `0x400`, posts `0xbe`,
+  clears `+0x95`/`+0x97`, sets `+0x99=0x1000`, and copies the source
+  portal thing id `+0x4` to `+0x4de`.
+- **50** starts at `0x481ac6` in the per-creature update `0x480e40`
+  (creature vtable slot `+0x14`), only when possessed bit 7 and bit 13
+  of `+0x3e5` are set and the current action id is not `0x32`.
+- **52** starts at `0x47ba22` in message `ce` (`0x47b9e0`), which
+  plays sound `0xc7`, starts it, then posts `0xfc`; and at `0x489785`
+  in the shared helper `0x489760` (callers `0x46d859`, `0x497df6`,
+  `0x4a621e`, `0x4a6544`), which starts it for `0xfc`/`0xfd` then
+  raises condition 15.
+- **53** starts at `0x47bb88` in message `fc`'s failed type-`0x65`
+  creation path, at `0x47bd72` in helper `0x47bd50` called at
+  `0x4842a6` from the `0x484208` damage tail (`0xce`/`0xfc` messages;
+  only when current message is `0xfc` and `+0xf0` bits 1–2 are set),
+  and at `0x47bf92` in message `104` (`0x47bf40`); each posts `0xfe`
+  (or `0x105` for `104`).
+- **54** starts at `0x47063d` in `ff` (`0x4705b0`) and `0x47074b` in
+  `103` (`0x4706c0`), after target validation/line-of-sight.
+- **55** starts at `0x4603e9` in special attack helper `0x4602c0`
+  (kind-22 block nibble `0xf`) and `0x460496` in `100` (`0x460410`),
+  using `0x48e760` at the creature position after posting `0x101`.
+- **56** starts at `0x44f56c` in `8f` (`0x44f3a0`) after permission
+  `0x25`, then posts `0x90`. **57** starts at `0x44f7a6` in `95`
+  (`0x44f750`) after permission `0x1c` at the current position; without
+  it permission 8 starts action `0x23` instead.
+- **60** starts at `0x463aeb` in the point/message helper `0x463940`
+  (brain, `&pt`, msg, radius, flag). The helper scans the player's three
+  spell slots: a record with `+0x27` bit `0x20` is selected and, when
+  flag is zero, the point is more than two tiles away in x or y,
+  `0x46e3f0` succeeds, and message 1 posts, it calls `0x4860d0`/
+  `0x486040`, stamps the per-slot clock `+0x41a+4*slot`, and
+  starts 60 at that point; success then posts `0x33` and plays `0x141`
+  and audio `0x343`. Records with bit `0x40` are applied immediately
+  through `0x485010` and stamp the same per-slot clock while the scan
+  continues.
+- **61** starts at `0x463bc5` in message `33` (`0x463b90`) when no
+  action other than `0x15` is active; on success it posts `0x34` and
+  plays `0x142`/`0x342`.
 
 The `Level+0x1ed4` fill is mechanism and semantics, not inference. The
 initialiser at `0x50e860` (ending `0x510714`) writes straight-line
