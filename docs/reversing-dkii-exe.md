@@ -6010,7 +6010,8 @@ retail binary carries no state-name strings):
   1; `0x06`..`0x09` chase a target point through `0x4cbc50` and repost the
   outer message when done.
 - **3**: generic job state, 43 consecutive ids `0x0a`..`0x34` (one per job);
-  leave `0x462f60` cancels the job and releases carried/dragged ids.
+  leave `0x462f60` cancels the job and releases carried/dragged ids; all 43
+  handlers are decoded below.
 - **4**: research (Library tick `0x475ce0`, PORTING): scales `+0x6bb` by row
   17 and calls `0x4b9080`, which banks points into `player+0x20f`/`+0x213`.
   Enter/leave add and remove the room member. Its seven message handlers
@@ -6025,37 +6026,41 @@ retail binary carries no state-name strings):
   guarded by vtable `+0x28`, awarded through `0x4a98b0`). 9 also calls
   `0x472a20(brain,1)` on message `0x53`, and its leave `0x4758d0` toggles
   bit 0 of `creature+0xf2` and the owner's `+0xae`. 10's think also drains
-  `0x47f630(creature+0x26d,5)`.
+  `0x47f630(creature+0x26d,5)`. Their handlers are decoded below.
 - **7**: 25 messages with no state slots; their per-message handlers are
   decoded in "Kind 7: the 25 per-message handlers" below.
 - **11**: room member state: enter `0x4756d0`, leave `0x4765d0` (enter/leave
   the room through `0x44e4a0`/`0x4dd130`/`0x4dabb0`/`0x4daf70`), no think;
-  messages `0x61`, `0x62`, `0x64`.
+  messages `0x61`, `0x62`, `0x64`. Handlers decoded below.
 - **12**: rest/repair tick (`0x476600`, the repair section above). Queues
   effects 0..5, heals the level-scaled health deficit capped by `0x6dd97e`
   through `0x4a98b0`, then pays the owner row-10-scaled `+0x6a2` mana through
   `0x4b7c90`. Enter/leave add and remove the room member. This is not a
   payday: the earlier note read `0x4a98b0` (the health entrance) as granting
-  experience, but the first call computes missing health, not a wage.
+  experience, but the first call computes missing health, not a wage. Its
+  handlers `0x65`..`0x6a` are decoded below.
 - **13**: training (`0x475ef0`/`0x475f90`, row 16 to `0x457650`, PORTING).
+  Its handlers `0x6c`..`0x70` are decoded below.
 - **14**: imprisoned. Think `0x476480` raises creature event 7 (imprisoned)
   at `0x476464` (PORTING's raiser list) and tests the room slot; enter
-  `0x476400`, leave `0x4765d0`.
+  `0x476400`, leave `0x4765d0`. Handlers `0x72`..`0x79` are decoded below.
 - **15**: tortured. Message `0x7f`'s handler `0x455e50` raises creature event
   8 (tortured) at `0x455ffe`; enter `0x4760f0` and leave `0x476160` test the
   room, and leave clears bit 12 (`TortureVoluntary`, mask `0x1000`) of
   `+0x3e9` (the earlier note's `0x4000` was a byte-test misread) and toggles
   bit 0 of `+0xf2` on the returned thing; think `0x476230` counts `+0x4e9`
-  `TorturedDuration` against `+0x76c`.
+  `TorturedDuration` against `+0x76c`. Handlers `0x7f`..`0x82` are decoded
+  below.
 - **16 / 31**: combat-pit flag. 16's enter `0x475820` sets bit 15 (`0x8000`,
   `CombatPitFighter`) of `+0x3e5` after the room test; 31's enter `0x475720`
   clears it, and its think `0x4757b0` queues action triple (5,0,3) per
-  `brain+0xab` countdown. Both leave with `0x4765d0`.
+  `brain+0xab` countdown. Both leave with `0x4765d0`. The handlers are
+  decoded below.
 - **17**: casino gambling. Think `0x475ab0` counts down `+0x4e7`
   `CasinoGamblingDuration`, sets bit 11 (`0x800`, `CasinoGamblingFearless`)
   of `+0x3e9`, queues actions from `0x6dda14`/`0x6dda18`, calls
   `0x4cc930`/`0x4ccb50`/`0x483380`/`0x483460`, and leaves `0x475c70` clearing
-  bit 11.
+  bit 11. Handlers `0x8e`..`0x96` are decoded below.
 - **18**: 34 messages in three runs with no state slots at all; dispatch is
   through the per-message handlers described below.
 - **19**: unused: no message row has kind 19.
@@ -7695,8 +7700,484 @@ another Library room of at least capacity byte `def+0x672`),
   `0x4ea820` and, on a hit, posts `0x3f` flag 0, cancels the job when
   accepted, and returns 1. With no active job it posts `0x3f` flag 0 and
   returns acceptance.
-- `43` (`0x454830`): tail-jumps to `0x46d8a0`, the same handler already
+-   `43` (`0x454830`): tail-jumps to `0x46d8a0`, the same handler already
   written out as kind 7's `4d` message.
+
+### Kinds 6, 8, 9 and 10: recovery tick handlers
+
+These kinds are the periodic health-repair states. They share the tile and
+room tests `0x44c500(tile, kind, species, slot)`, `0x44e4c0`/`0x44e4a0`
+(room object), the turning helper `0x4a96b0(creature, &angle, &point)`,
+`0x4a97e0` (facing offset), `0x4a98b0` (health award), the repair candidates
+`0x4d50c0`/`0x4d5340`/`0x4d5570`/`0x4d55f0`, point posts `0x46e650` and
+`0x46e840`, `0x471c10(brain, msg, flag)` and the job helpers `0x47f410`,
+`0x480d50`, `0x48c5d0`, `0x48e430`, `0x48e6b0` and `0x48ea90`. LCG jitter
+plus the sin/cos tables `0x6b59e8`/`0x6b61e8` supply the offset points.
+
+- Kind 6 (`0x4f`..`0x51`), enter `0x475660`, think `0x475980`:
+  - `4f` (`0x451f20`): requires `0x44c500(tile, 2, species, 1)`, the room
+    from `0x44e4c0` and a non-zero word at `[owner+0x36f]+0x5d6`.
+    `0x4d50c0(room, creature)` non-zero posts `0x51` flag 0 and returns 1.
+    Otherwise a successful `0x4d5340(room, creature, &point)` optionally
+    calls `0x493d80` on the class-2 thing at `creature+0x3b6` when it shares
+    room `+0x137`, builds an LCG-angle sin/cos offset point and posts point
+    `0x50` flag `0xe8` via `0x46e650`. Failure queues owner message `0x25`
+    through `0x4ba8e0(level+0x2de4, ...)`, calls `0x471c10(brain, 1, 0)` and
+    returns 0.
+  - `50` (`0x4520e0`): think 1 calls `0x486cf0`; turns toward the current
+    tile centre with `0x4a96b0` and returns 1 while still turning. Requires
+    `0x44c500(tile, 2, species, 0)`, then both `0x4d5570(room, tile,
+    creature)` and `0x4d55f0(room, creature)`. When both hold it calls
+    `0x47f410(brain+0x20, 2)`, `0x480d50(creature)`, posts `0x51` flag 0
+    and returns 1. Otherwise a successful `0x4d5340` posts point `0x50`
+    flag `0xe8`; failing that it returns `0x451dd0(brain)`.
+  - `51` (`0x452240`): requires the class-2 thing at `creature+0x3b6` and a
+    zero result from level vtable `+0x278(thing)`. It builds a
+    facing-offset point from the thing position, calls `0x48ea90` when
+    another job other than `0x15` is active, posts point `0x52` flag `0xe8`
+    through `0x46e650` and returns the acceptance.
+- Kind 8 (`0x5b`..`0x5f`), trivial think, recovery tick:
+  - `5b` (`0x451470`): calls `0x4d3b80(creature+0x1a, &point,
+    [creature+0x2a])`; on a hit it posts point `0x5c` flag `0x80` through
+    `0x46e840`.
+  - `5c` (`0x4514c0`): think 1 calls `0x486cf0`. Requires `0x44c500(tile,
+    4, species, 0)` and `0x4d3ac0(room)`. Scans the room grid (`+0x2d`/
+    `+0x2e`) via `0x44c330(tile, 9, &thing)` for the nearest target, takes
+    its angle with `0x6500d4` and posts point `0x5d` flag `0xe8` through
+    `0x46e650`. On acceptance it writes the chosen thing at `+0x151`
+    (species 9) or `+0x14d`, calls `0x495fd0(thing, 8)`, zeroes
+    `brain+0xab`, stores the thing id at `brain+0xaf`, sets its velocity
+    `+0x48`/`+0x4c` to `0x1000` and `+0x58`/`+0x5c` to 0. With no target it
+    posts `0x5b` flag 0 through `0x471c10`.
+  - `5d` (`0x451740`): requires the class-2 thing named by `brain+0xaf`,
+    turns with `0x4a96b0` and returns 1 while turning. Within distance²
+    `0x1000` it clears `brain+0xaf`, plays sound `0x111` from definition
+    `+0x10e` through `[0x74b100]` vtable `+0x20`, calls
+    `0x47f410(brain+0x20, 1)`, heals through `0x4a98b0` scaled by `+0x692`
+    minus `creature+0x40` and clamped by `+0x694`, clears bit 0 of
+    `thing+0x145`, sets `brain+0xab = (0x4729d0(brain, 1) > 0)`, stores
+    `0x50b3c0` at `brain+0x48`, calls `0x48c5d0(owner, 0xd)` and
+    `0x48e6b0(creature, 0x1a, ...)`, then posts `0x5e` flag 0 via
+    `0x471c10`. An invalid thing posts `0x5c` flag 0 and returns 1.
+  - `5e` (`0x4516f0`): returns 1 when another job other than `0x15` is
+    active; otherwise it posts `0x5c` flag 0 through `0x471c10` when
+    `brain+0xab` is non-zero and returns 0.
+  - `5f` (`0x451bc0`): returns whether a job is active other than `0x15`.
+- Kind 9 (`0x52`..`0x54`), think `0x475980`, leave `0x4758d0`:
+  - `52` (`0x452350`): targets the thing at `creature+0x3b6`, takes the
+    angle from `0x6500d4` and turns via `0x4a97e0`, returning 1 while
+    turning. When distance² is at least `0x1000` it posts `0x51` and retries;
+    otherwise, when the thing species is not `0x17`, it calls
+    `0x4ac0d0(thingPos)`, copies the thing facing to `brain+0xf3` and posts
+    `0x53`. A refusal posts message 1 and then `0x53` again.
+  - `53` (`0x4524a0`): checks the class-2 thing at `creature+0x3b6` and level
+    vtable `+0x278`, clears the `brain+0x103` velocity and stores `0x50b3c0`
+    at `brain+0x54`. Think 1 sets `brain+0xa7 = 0x30`, calls
+    `0x47f410(brain+0x20, 2)` and `0x48c5d0(creature+0x36f, 0xc)`. The
+    species `0x17` branch runs `0x4528f0`/`0x4aa350` and a room object count
+    check. It toggles bit 0 of creature `+0x44`/`+0xae` and thing `+0xf2`,
+    starts job `0x18` through `0x48e430`, plays audio `0xce`, compares the
+    elapsed timer against scaled `+0x692` with sound level `+0x188`/`+0x425`
+    and posts `0x54` in the species `0x17` path.
+  - `54` (`0x452900`): requires the class-2 thing. Think 1 runs `0x40be20`,
+    `0x4528f0` and `0x4aa350` on thing `+0x12c`/`+0xa2`, toggling bit 0 of
+    `thing+0xf2` and clearing bit 0 of creature `+0x44`/`+0xae`. It tests
+    `thing+0xf0 & 6`, toggles the creature and other flags, cancels the
+    active job, calls `0x48c5d0(owner, 1)` and `0x4aa350(..., 0x1000)`, and
+    posts point `0x57` flag 0 at the facing offset through `0x471c10`.
+- Kind 10 (`0x55`), think `0x4759b0` (which also drains
+  `0x47f630(creature+0x26d, 5)`):
+  - `55` (`0x47d970`): think 1 draws the LCG countdown `brain+0xa7 =
+    (rand & 3 + 5) * byte [0x6dd618]` and clears `brain+0xa9`. With no
+    active job, and either think 1 or countdown divisible by the four-period
+    test, it starts job `0x19` and plays sound `0xde`. Every two periods it
+    picks a random angle `(LCG & 0x1ff) + facing` into `0xa9`; when the
+    `0x4a97e0` test fails it clears `0xa9`. At countdown 0 it cancels the
+    job. When the `creature+0x3b6` thing is set it posts a random-angle
+    sin/cos offset point as `55` flag `0xe0` via `0x46e650`, otherwise it
+    decrements the countdown.
+
+### Kinds 11 to 17: room-job and effect handlers
+
+These are the remaining room-member states: room member (`0x61`, `0x62`,
+`0x64`), rest (`0x65`..`0x6a`), training (`0x6c`..`0x70`), imprisoned
+(`0x72`..`0x79`), tortured (`0x7f`..`0x82`), combat pit (`0x86`..`0x89`) and
+casino (`0x8e`..`0x96`). Each handler is named below with its address.
+
+- Kind 11 (`0x61`, `0x62`, `0x64`; enter `0x4756d0`, leave `0x4765d0`, no
+  think):
+  - `61` (`0x461b40`): searches a room-kind-9 grid using level vtable
+    `+0x1d0`/`+0x1cc`/`+0x1fc` and helper `0x461da0`, with offset tables
+    `0x688dec`/`0x688df0`; sets the random timer `brain+0xb1 = now + LCG %
+    byte [0x6dd9a9] + 0x4b` and posts point `0x62` flag `0x80`.
+  - `62` (`0x461ef0`): sets bits on `creature+0x3e5` (`and 0xFEBFFFFF`,
+    `or 0x2800000`), tests the timer `brain+0xb1`, and jumps on
+    `brain+0xab` 0..7 through table `0x688de8`/`0x688dec`; posts point `0x62`
+    or sound `0xdd` followed by `0x63`.
+  - `64` (`0x4624a0`): uses the thing at `creature+0x3b8` with
+    `0x4d9e80(thing, &point, 1, 0, 0x62)`, sets a random timer `+0x32` and
+    posts point `0x62` flag `0x80`.
+- Kind 12 (`0x65`..`0x6a`; tick `0x476600`):
+  - `65` (`0x453810`): requires tile kind `0xd` via `0x44c570`; calls
+    `0x44d110`, room `0x44e4c0`, `0x4e63f0(room, 1, byte [creature+0x36e])`,
+    plays sound `0xe2`, clears bit 5 of `+0x3e5`, calls creature vtable
+    `+0x20`, and scans the `level+0x2e00` array (count `[level+0x639b]`,
+    stride `0x1f`) through `0x4e6440`/`0x4e64d0`; otherwise queues `0x41`
+    via `0x4ba8e0`.
+  - `66` (`0x453970`): posts `0x65`.
+  - `67` (`0x453980`): route/turn helper `0x44cc60`/`0x4da230`; posts point
+    `0x68` or `0x65` via `0x46e650`/`0x46e840`.
+  - `68` (`0x453bf0`): scans tile-chain slots 0 and 2 posting `0x67`; turns
+    toward the room thing point `+0x27`; takes permission
+    `0x48c5d0(owner, 0x17)`; starts job `0x1b` with a random 2..3 through
+    `0x48e760`; plays sound `0xd4`; posts `0x69`.
+  - `69` (`0x453d50`): caches the position at `brain+0xb0`/`+0xb4` and posts
+    `0x65`; alternatively computes a facing-offset point via
+    `0x48c3c0(owner, 1)` into `brain+0xf5` and posts `0x67`.
+  - `6a` (`0x453eb0`): think 1 only; uses thing `creature+0x3b8`, plays
+    sound through level vtable `+0x388` from thing `+0x19`/`+0x423`, calls
+    `0x4dd5b0(thing, &point)` and posts `0x84` flag 1.
+- Kind 13 (`0x6c`..`0x70`; training room `0x475ef0`/`0x475f90`; all check
+  level byte `creature+0x402` against `[0x6dd984]`):
+  - `6c` (`0x457080`): calls `0x486cf0`; compares signed `[0x6dd9a5]`
+    against `[brain+0x2a]+0x7e`; requires room kind 7; calls
+    `0x4e7bb0(room, creature, &thing, 0x64)`, picks species `0xe` randomly
+    and `0x1d` via `0x4e7ee0`; posts `0x6f` flag `0x80` or falls back to
+    `0x4d9e80`; a timeout starts job `0x2c` via `0x48e430` and posts `0x6e`.
+  - `6d` (`0x457780`): calls `0x473b80`, takes room `creature+0x3b8`,
+    `0x4d9e80(..., 1, 0, 0)` and tile `0x44c150`; posts `0x6c`.
+  - `6e` (`0x4572f0`): returns active-job non-`0x15` status while under the
+    level limit, otherwise 0.
+  - `6f` (`0x457330`): works on the tile cached at `brain+0xab`/`+0xaf`;
+    searches species `0x1d` then `0xe`; turns via `0x4a96b0`; reads
+    `0x4e7b10(room)`; takes permission `0x48c5d0(owner, 6)` or
+    `(owner, 5)`; starts job `0x1f` or `0x1e`; stores now at
+    `brain+[slot*4+0x41a]`; posts `0x70`; plays sound `0xd3`.
+  - `70` (`0x457570`): caches position at `brain+0xb5`/`+0xb9`, cancels the
+    job with `0x48ea30` and posts `0x6c`.
+- Kind 14 (`0x72`..`0x79`; imprisoned, think `0x476480`, enter `0x476400`,
+  leave `0x4765d0`):
+  - `72` (`0x453fd0`): calls `0x486cf0`; requires room kind `0xb` via
+    `0x44c570` and `0x44cc60`; posts `0x73`; sets
+    `brain+0x3ca = room+0x1d`; calls `0x44e4a0` and `0x4b5900`; queues
+    `0x36` via `0x4ba8e0`.
+  - `73` (`0x454090`): scales `[owner+0x66d]` with level table
+    `+0x171`/`+0x692` and timer `[0x6dd620]`; posts `0x75` or point `0x74`
+    via `0x4da230`/`0x46e650`.
+  - `74` (`0x454210`): finds a class-2 tile occupant via
+    `0x44c1c0(tile, 2, &thing)` of species `0x31..0x33` in the same room
+    `+0x137`; turns via `0x4a96b0`, sets `brain+0xac`, adds the facing
+    vector `0x1000` through `0x4a8ae0(thing, &vec)` and calls
+    `0x495fd0(thing, 0x1c)`; otherwise checks the active job and a
+    `0x48c770(owner, 9)` roll starts job `0x29` or `0x483240(brain, 0x73)`.
+  - `75` (`0x454430`): room kind `0xb`; scans the grid for the nearest
+    class-2 thing with `+0x12c`/`+0xf4 & 0x80`; posts point `0x76` flag
+    `0x80`; on acceptance sets `thing+0x151`/`+0x14d`, calls
+    `0x495fd0(thing, 8)` and clears `brain+0xab`; fallback
+    `0x473800(brain, 1, [owner+0x6c3], 1)`, queues `0x3a` and posts `0x74`.
+  - `76` (`0x454650`): scans the tile for a class-2 thing flag `0x80`;
+    none posts `0x75`. On a hit it calls `0x47f410(brain+0x20, 1)`, heals
+    `+0x692`/`+0x694` through `0x4a98b0`, calls vtable `+0x20`, clears bit 0
+    of `thing+0x145`, calls `0x4729d0(brain, scaled +0x66d)`,
+    `0x48c5d0(owner, 0xd)` and `0x48e6b0(creature, 0x1a, ...)`, posting
+    `0x77`.
+  - `77` (`0x454620`): active job returns 1; otherwise posts `0x75`.
+  - `78` (`0x454830`): tail-jumps to `0x46d8a0`, the same handler as kind
+    7's `4d` and kind 5's `43`: starts or cancels job `0x13`, tests
+    `[creature+0x36f]+0x686` bit `0x4000` for `0xeb`, maps room type
+    `+0x18` (`0xa` to `0x3f`, `0xb` to `0x73`, `0xc` to `0x7f`), and checks
+    a class-4 thing of the same species `+0x110`.
+  - `79` (`0x4548e0`): room kind `0xb` plus `0x44cc60`; calls
+    `0x4d8380(room, &ptA, &ptB)` for the cell points; posts point `0x79`
+    flag `0x6c` or `0x68`; compares the creature tile with the room points;
+    posts message 1 via `0x471c10` and point `0x57` flag `0x80`; uses room
+    helpers `0x4d87a0`/`0x4d86e0`, an LCG lower-12-bit value and
+    `0x486c00(creature, x, y)`.
+- Kind 15 (`0x7f`..`0x82`; tortured, message `0x7f` handler `0x455e50`
+  raises creature event 8 at `0x455ffe`):
+  - `7f` (`0x455e50`): room kind `0xc`, room `0x44e4c0`,
+    `0x4e6d60(room, creature, &thing) == 1` and the same tile slot;
+    distance² below `0x1000`; `0x44cd80(tile, &dir)`; sets the facing and
+    `brain+0x101`; copies the thing point to `brain+0xf5`; calls
+    `0x471c10(brain, 0x80, 0)`, raises creature event 8 with
+    `0x491be0(creature, 8, 0, 0)` and sets `brain+0x3ca = room+0x1d`. The
+    coordinate helpers are `0x4e7510`/`0x4e74f0`/`0x4e74d0`; species 8
+    rotates `brain+0x68`, clears `+0x66`, sets direction words at
+    `+0x44+0x51..55` from stride table `0x6b0dd0` and starts job `0x24`
+    when idle; species `0x3d` with level `+0x686 & 0x80000` clears
+    `brain+0x95`, room `+0x55` and the facing.
+  - `80` (`0x4562e0`): restores the facing from `brain+0xab` direction
+    unless `0xff`, takes permission `0x48c5d0(owner, 0x11)`, requires room
+    kind `0xc` and `0x4e6d60`, uses the coordinate helpers and starts job
+    `0x24` or `0x25` for species 8/`0x3d`; the tile obstacle branch sets
+    `brain+0x64 = 0x600`, `+0x66 = 0` and rotates the facing.
+  - `81` (`0x6172d0`): shared no-op returning 0.
+  - `82` (`0x4569d0`): clears `brain+0x64`/`+0x68`/`+0x66`, cancels the
+    active job via `0x48ea30`, returns 0.
+- Kind 16 (`0x86`..`0x89`; enter `0x475820` sets bit 15 (`0x8000`,
+  CombatPitFighter) of `creature+0x3e5`, leave `0x4765d0`):
+  - `86` (`0x450330`): requires tile kind `0x10` via `0x44c570` (twice),
+    `0x44d110(tile, pos) == 0x400`, room `0x44e4c0`, `0x4cdfa0(room)`, and
+    posts `0x87`.
+  - `87` (`0x4503a0`): think 1 calls `0x486cf0`; tile kind `0x10`. When
+    `0x44d110 == 0x400` it sets bit 15 of `+0x3e5`, posts `0x88` and on
+    acceptance sets `brain+0x3ca = room+0x1d` and returns 1; otherwise
+    `0x44c500(tile, 0x10, species, 0)` and posts `0x8b`.
+  - `88` (`0x450470`): compares the level byte with `[0x6dd9fe]`, requires
+    `brain+0x4f5 == 0`, room kind `0x10`, room `0x44e4c0`,
+    `0x4ce070(room, creature, &thing)` and `0x4873a0(thing)`; sets bit
+    `0x8000` on `creature+0x3e5` and on the found thing's `+0x3e5`; think
+    above 1 starts job `0x2c` via `0x48e430`; otherwise `0x44e4c0`,
+    `0x4da230(..., 4, ...)`, posting point `0x88` flag `0xe8` when the
+    neighbour cell is non-zero.
+  - `89` (`0x450610`): while think ≤ `4 * [0x6dd618]`, an active job
+    returns 1, otherwise it starts job `0x23` via `0x48e430` and returns
+    1; later, with no active job it posts `0x87` via `0x471c10` and queues
+    `0x473800(brain, 5, signed word [0x6dd990], 9)`.
+- Kind 17 (`0x8e`..`0x96`; casino, think `0x475ab0`, leave `0x475c70`):
+  - `8e` (`0x44e8b0`): think 1 calls `0x486cf0`; requires tile kind `0xf`
+    via `0x44c500` and room `0x44e4c0`. When `[room+0x41]` is non-zero it
+    posts point `0x96` flag `0x80` at the creature position through
+    `0x46e650` and returns 1; otherwise it requires `[room+0x53]` non-zero,
+    sets `brain+0xac = 1`, clears `brain+0xb1`, compares `creature+0x3fa`
+    against `abs([0x6dda10])` and requires word `[creature+0x3b8]`. An LCG
+    bit selects `0x4cd320`/`0x4cd4b0` and `0x44ec60`/`0x44ee70`; fallback
+    `0x4d9fc0(room, &point)` posts point `0x93` flag `0x80`.
+  - `8f` (`0x44f3a0`): turns toward the class-2 thing at `brain+0xb1` when
+    `brain+0xac` is set via `0x4a96b0`. It rolls `LCG % 100`: below `0x4b`
+    it draws again and, when below `0x19` with permission
+    `0x48c5d0(owner, 0x22)`, sets `creature+0x4c1 = 45 * period`, counts
+    room chain `+0xa`/`+0x237` things with `+0x4c1 > 0`, and queues `0x50`
+    (count above 10) or `0x45` (count above 2). Permission
+    `0x48c5d0(owner, 0x13)` starts job `0x27` and posts `0x90`; otherwise
+    permission `0x25` starts job `0x38` and posts `0x90`.
+  - `90` (`0x44f5b0`): movement cache and active job; an active job plays
+    sound `0xe1` every `8 * period`, otherwise it posts `0x8e`.
+  - `91` (`0x44efc0`): turns toward the thing at `0xac`/`0xb1`; rolls
+    `0x48c770(owner, 0xe)`, `0x48c770(owner, 8 if 0x4cc930(thing) else 9)`
+    and `0x48c770(owner, 0x14)`; the LCG job pick chooses
+    `0x41`/`0x42`/`0x43`/`0x44` through `0x4cc930(thing)` and starts it via
+    `0x48e700(..., 3, 0, 0)`, posting `0x92`; an invalid `ac` posts `0x8e`.
+  - `92` (`0x44f190`): movement cache; an active job every `4 * period`
+    checks the class-2 thing at `brain+0xb1`, species `0x57`, and the chain
+    for a class-2 species `0x1e`, calls `0x495fd0(thing, 0x12)` and plays
+    sound `0xd5`; with no match it plays `0xd5` every `8 * period`; with no
+    job it posts `0x8e`.
+  - `93` (`0x44eb80`): starts job `0x44` through `0x48e700(0x44, 1, 0, 0,
+    0)` and posts `0x94`.
+  - `94` (`0x44ebc0`): movement cache; an active job returns 1, otherwise
+    posts `0x8e`.
+  - `96` (`0x44f690`): think 1 cancels the active job; permission
+    `0x48c5d0(owner, 0x1c)` starts job `0x39`, otherwise permission
+    `0x48c5d0(owner, 8)` starts job `0x23`, both through
+    `0x48e700(..., 0x40, ...)`; later an active job returns 1, otherwise it
+    posts message 1 and `0x8e`.
+
+### Kind 3: the 43 job handlers
+
+Kind 3 is the per-job state machine (`0x0a`..`0x34`, plus the trailing
+`0x33`/`0x34` pair). Its leave `0x462f60` cancels the active job and
+releases carried or dragged ids. Most handlers drive a small job-record
+manager reached through the creature's `+0x2a` pointer: `0x4fcae0(mgr,
+id, slot)` selects or allocates a record, `0x4fcab0(mgr, id)` releases it,
+`0x4fcbd0(mgr, id, a, b, c)` configures it, `0x4fcc30(mgr, id, &out)` reads
+its cell, `0x4fcc70(mgr, slot, &x, &y)` queries a cell, `0x4fc620(mgr,
+slot, &x, &y)` clears or checks it, `0x4fcb20(mgr, id)` returns its state
+and `0x4fcb50(mgr, id, 0)` clears it. Messages are posted with
+`0x471c10(brain, msg, flag)` or point posts `0x46e650`, `0x46e840` and
+`0x463940(brain, &pt, msg, radius, flag)`; movement and job helpers are
+`0x48e6b0(creature, kind, ...)`, `0x48e700(creature, job, arg, ...)`,
+`0x48e430(creature, job)`, `0x48e3f0`, `0x48e760`, `0x4839b0(creature, id)`,
+`0x483a10(brain)`, `0x483240`, `0x483380`, `0x483460`, `0x483d60`,
+`0x48ea30` (cancel), `0x48c5d0(owner, id)` permission, `0x48c770(owner,
+id)`, `0x48c160` and `0x48c3c0`.
+
+- `0a` (`0x462570`): main job tick and idle fallback. Species
+  `[0x6dd5d0]` posts `0x0c`; timer `brain+0x9e`, manager `+0x7a`; saved mode
+  `brain+0x98` selects a dispatch table at `0x688ea0` (stride 36) yielding
+  messages `0xe`, `0xd`, `0xc`, 9, 1 or `0x0b`, and `0xf` for `0x0b` modes
+  1 and 2 through `0x466d70(brain, msg, MAX)`; it scans byte table `0x688e58`
+  until `0xff`, calls `0x467b40`/`0x467a40`/`0x467d80` through `0x467560`,
+  posts `0x0c`, and sets `brain+0x7e = now + [0x6dd64d] + word [brain+4] *
+  29`.
+- `0b` (`0x462530`): clears `creature+0x3d0 = 0`, posts `0x0a`; on
+  acceptance sets `brain+0x98 = 0`, `brain+0x99 = 1` and `brain+0xa2 = 0`.
+- `0c` (`0x4629b0`): sets `creature+0x3d0 = 1`; active job returns 1.
+  Before deadline `brain+0x7e` an LCG roll starts job `0x2b` for
+  `0x1a..0x4a`, job `0x2c` above `0x4b` (through `0x48e3f0`/`0x48e700`), or
+  posts `0x57` and sets `brain+0xa7 = now + 0x20`. At the deadline it posts
+  `0x0a` and clears `0x3d0`.
+- `0d` (`0x463cb0`): slot 1 via `0x4fcae0`; must be within one tile of the
+  cache `brain+0x8c`/`0x90`; turns via `0x4a96b0`; otherwise posts `0x0e`.
+  An invalid or distant target calls `0x462f60`, clears `brain+0x8a` and
+  posts `0x0a`.
+- `0e` (`0x463d90`): active job returns 1; slot 1; builds the cached
+  tile-centre point via `0x44c860`. A walkable cell calls `0x48e6b0(...,
+  1, ...)`; otherwise `0x4fcc30` compares the cell, `0x4fcab0` releases and
+  posts `0x0a`; then `0x44cb10`/`0x44c680`/`0x4fcc70(0xe)`/`0x4fc620(0xe)`.
+- `0f` (`0x4643a0`): the same active/slot-3/`0xe` checks; must stand on the
+  cached tile; target cell `0x44c680`/`0x44cb10`; posts `0x10`; otherwise
+  queries and releases slot 3, cancels and posts `0x0a`.
+- `10` (`0x4644b0`): active job returns 1; requires slot 3 or `0xe`; a
+  target from `0x44c680`/`0x44cb10` calls `0x48e6b0(creature, 4, ...)`;
+  otherwise `0x4fcc70(0xe)` and `0x4fcc70(3)`, `0x4b1210(creature+0x2a, x,
+  y)`, release, posts `0x0a` and sets `brain+0x98 = 3`.
+- `11` (`0x464880`): active job returns 1; slot 3; the target and
+  `0x4fcb20 == 1`, `0x44cb90(tile, species)`, occupant `word [tile+2] &
+  0xfff`; posts `0x12`; on acceptance gets the room via `0x44e4c0` and
+  queues owner message `0x1f` via `0x4ba8e0(level+0x2de4, 0x1f, ..., 1)`;
+  else releases and posts `0x0a`.
+- `12` (`0x464980`): active job returns 1; slot 3; target
+  `0x44c680`/`0x44cb90` calls `0x48e6b0(creature, 0xa, ...)`; else it
+  walks the room grid `0x44e4c0` bytes `+0x2d`/`+0x2e`, calling
+  `0x4b1210(creature+0x2a, x, y)` and level vtable `+0x1d8` for the next
+  cell; release and `0x0a`.
+- `13` (`0x464650`): active job returns 1; slot 3 else cancel and `0x0a`;
+  target `0x44c680`, `0x4fcb20 == 2` and `0x44cb50(tile, species)`; posts
+  `0x14` on acceptance; else release and `0x0a`.
+- `14` (`0x464710`): active job returns 1; slot 3; target
+  `0x44c680`/`0x44cb50` calls `0x48e6b0(creature, 5, ...)`; else it walks
+  the tile chain via `0x44db30` for class-3 and class-4 things, calling
+  `0x4a98b0(thing, -thing+0x40, species, 0)` on each; releases `0x4fcb50`
+  and posts `0x0f`.
+- `15` (`0x464af0`): requires slot 6; tile-centre point; turns via
+  `0x4a96b0`; posts `0x16`; else `0x0a`.
+- `16` (`0x464ba0`): active job returns 1; slot 6; tile centre
+  `0x44c910`/`0x44c680`, `0x48e6b0(creature, 7, ...)`; else, when
+  `0x44c810` holds, scans table `0x6891dc` (stride `0x18` through
+  `0x68923c`) testing `0x44cac0` and `0x449520(level+0x9da)`, then
+  `0x4fcc30` compares the cell; byte 6 releases the record and posts
+  `0x0a`, returning the acceptance.
+- `17` (`0x464e80`): requires slot `0x10`; tile-centre turn; posts `0x18`;
+  else `0x0a`.
+- `18` (`0x464f30`): active job returns 1; slot `0x10`; tile centre;
+  `0x44c980(tile, species)` calls `0x48e6b0(creature, 8, ...)`; else
+  `0x4fcc30` byte 6 releases and posts `0x0a`.
+- `19` (`0x463f60`): slot 2; within one tile of the cache; turns to the
+  cached centre; posts `0x1a`; else `0x462f60` and `0x0a`.
+- `1a` (`0x464040`): active job returns 1; slot 2; calls
+  `0x462b10(brain, 1)`, `0x462bb0(brain)` and `0x4fcbd0(mgr, id,
+  brain+0x94, brain+0x96, 0)`; else it scans the tile thing chain for a
+  class-2 species-1 thing with `thing+0x149 <= [0x6dd655]`, and
+  `0x44c8d0(tile)` calls `0x48e6b0(creature, 2, ...)`; `0x4fcc30` byte 1
+  releases; it posts `0x0a`, then `0x44cb10`/`0x44c680`/`0x4fcc70`/
+  `0x4fc620`.
+- `1b` (`0x465080`): computes `ebx` as scaled `[owner+0x69c]` through level
+  table `+0x13b` (or direct player level 1) minus `creature+0x3fa`;
+  requires slot 7; `0x4fcbd0(mgr, id, 0, 0, 0)`; scans the tile chain for a
+  class-2 thing owner `[0x6dd5d0]`, species 1..3 within `0x555`;
+  `edi = min(thing+0x149, ebx)`; `0x4938c0(thing, -edi)`, vtable `+0x20`
+  when zero, `0x483380(brain, edi)` and `0x462b10(brain, 1)`; fallback
+  `0x462bb0`; else `0x0a`.
+- `1c` (`0x465270`): turns toward the current tile centre via `0x4a96b0`;
+  posts `0x1d`; else returns 0.
+- `1d` (`0x4652f0`): tile occupant and `word [tile+8] & 0xfff ==
+  creature+0x28`; object `0x44e4c0`; amount `ebx`: type 5 with
+  `[object+0x97] & 1 == 0` gives `16 * [0x6dd62c]`, type 1 gives `word
+  [object+0xa4] * [0x6dd62c]`, minus `object+0x49`; clamped to
+  `creature+0x3fa`; calls `0x4e8860(object, tileX, tileY, edi)`,
+  `0x483460(brain, edi)` and level vtable `+0x188(1)`; sound `0x10e`,
+  audio `0xc4`, posts `0xa`.
+- `1e` (`0x4653f0`): slot 8; `0x4fcbd0`/`0x4fcab0`; scans the tile chain for
+  a class-2 thing with `+0x28 == [0x6dd5d0]`, vtable `+0x28 == 0` and
+  definition `+0x12c`/`+0xf4 & 0x1c`; calls `0x46cbf0(brain, thing)`; else
+  `0xa`.
+- `1f` (`0x4654e0`): thing id `creature+0x3c4`; tile at the creature via
+  vtable `+0x1d8`; `0x483a10(brain)`; requires a class-2 thing with
+  definition `+0xf4 & 8` and no tile occupant; calls `0x46cbf0(brain,
+  thing)`; room `0x44e4c0` with `room+0x1d == creature+0x28`,
+  `0x4d6b80(room, creature+0x1a)` and `0x4d6460(room)`; sound `0x326`,
+  posts `0xa`.
+- `20` (`0x465620`): the same pattern with definition `+0xf4 & 0x10`,
+  `0x4da4f0(room, defByte 0x114)` and `0x4ea410(room)`; sound `0x326`,
+  posts `0xa`.
+- `21` (`0x465760`): the same pattern with definition flag 4,
+  `0x4d6b80` and `0x4d6460`, posting `0xa`.
+- `22` (`0x465870`): scans the tile for a class-2 thing with vtable
+  `+0x74 == 0`, definition `+0xf4 & 0x10`, `thing+0x149 == 1` and byte
+  `thing+0x14d == word [brain+0x94]`; calls `0x463940(brain, &pt, 0x23,
+  0xe8, 1)` at the cached tile centre; on acceptance it gets room
+  `0x44e4c0`, calls `0x4ea480(room)`, clears room `+0x44+0x51..55`,
+  `0x4aa680(room)` and `0x4839b0(creature, thing+4)`; else releases and
+  posts `0xa`.
+- `23` (`0x4659e0`): thing id `creature+0x3c4`; `0x483a10`; walks creature
+  `+0x2a` link `+0xc` for a creature on the cached tile with `+0x10b` bit
+  `0x20`, definition `+0xf4 & 0x10`, `+0x149 == 1` and `+0xf6` matching
+  `ebx+0x14d`; on a match it calls vtable `+0x20`, `0x4a06a0(other)`,
+  plays sound `0x328`, calls `0x4fa180(owner+0xa21, other+4)`, releases
+  the record and posts `0xa`.
+- `24` (`0x465b20`): like `22` but with `thing+0x149 == 0` and point
+  message `0x25` via `0x463940`; on success it calls `0x4ea480`, clears
+  room velocity, `0x4aa680(room)` and `0x4839b0`; else releases and posts
+  `0xa`.
+- `25` (`0x465c90`): thing id `creature+0x3c4`; `0x483a10`; walks `+0x2a`
+  link `+0xe` for a creature on the cached tile with `+0x108` pointer,
+  definition flag `0x10`, `+0x149 == 0` and `+0xf6` byte `+0xb1` matching
+  `ebx+0x14d`; on a match it calls vtable `+0x20`, plays sound `0x327`,
+  `0x49d560(other)` and `0x4fa180(owner+0xa21, other+4)`; when `other`
+  `+0xf6+0x8b & 0x20` it calls `0x50b3b0(level, struct)` and
+  `0x449b80(level+0x9da, x, y, 1)`; releases and posts `0xa`.
+- `26` (`0x465e80`): slot `0xb`; within one tile of the cache; turns to
+  the cached centre; posts `0x27`; on acceptance it tests tile occupant bit
+  `tile+0xb & 1` and calls `0x48e760(creature, 1, 1, &pt, 0, 0, 0)`; else
+  `0x462f60` and `0xa`.
+- `27` (`0x465fc0`): active job returns 1; builds the cached tile centre;
+  clears bit 0 of `tile+0xb`; builds the struct and calls
+  `0x50b3b0(level, struct)`; releases the record and returns 0.
+- `28` (`0x4660e0`): active job; requires slot `0xc` else posts `0xa`;
+  releases the record; builds the tile at the creature and searches the
+  `0x555` box for a class-6 thing with `+0x40` non-zero and vtable `+0x74
+  == 0`; otherwise checks creature `+0x2a` manager `+0x36` chain for a
+  class `0xe` thing with capacity and `0x4dbb90`; posts point `0x29` via
+  `0x463940`; on acceptance sets `brain+0x8a = 0xc`, caches tile
+  coordinates and `0x4839b0(creature, thing+4)`; else `0xa`.
+- `29` (`0x4662e0`): class-6 thing at `creature+0x3c4`; plays sound `0x10d`
+  through `0x74b100`; when the tile occupant is a class-2 thing and
+  `0x4db4f0` plus `0x4db600` succeed it calls `0x4ac0d0(thingPos)` and
+  posts `0xa`; else `0x4bc670(creature, 0xe, defByte, roomTile, &room, 0)`
+  and chain, `0x4dbb90`, point `0x29` via `0x463940`, and on acceptance
+  `brain+0x8a = 0xc` with cached coordinates; else `0x483a10` returns 0.
+- `2a` (`0x466540`): slot `0xd`; releases the record; walks the tile chain
+  for class-0 things calling `0x46cd80(brain, thing)` and returns 1 on
+  success; else posts `0xa`.
+- `2b` (`0x466610`): class-0 thing at `creature+0x3c4`; checks tile
+  occupant room object type `0xb`, `+0x59` non-zero and capacity `word
+  [+0x68] + owner byte 0x672 <= word [+0x4b]`; cell `0x4d83a0`; on the same
+  tile it computes an offset point and `0x463940(brain, &pt, 0x2c, 0xe4,
+  1)`, sets `brain+0x8a = 0xd`, caches coordinates, `0x4860d0(0)` and
+  `0x486040(creature, 0)`; on another tile `0x4d7a50` and point `0x2b` via
+  `0x463940`; fallback `0x4bc670` room kind `0xb`, `0x4d83a0`, point
+  `0x2b`; else `0x483a10`.
+- `2c` (`0x466860`): class-0 thing at `creature+0x3c4`; tile occupant
+  room type `0xb`, `0x44cc60` non-zero, capacity; calls
+  `0x483d60(thing)`, `0x483a10`, `0x4d7d90(object, thing)`, sets
+  `thing+0x3ca = owner id`, `0x4860d0(1)`, `0x486040(creature, 1)`, cell
+  `0x4d83a0`, `0x4d7b00(object)` and point `0x2e` via `0x463940`; fallback
+  `0x4bc670` room `0xb` point `0x2b` sets state `0xd`; else room type
+  `0xb` with a cell high-bit test uses point `0x2f`; else `0x483a10`,
+  `0x483d60(thing)`, `0x4860d0(1)`, `0x486040(creature, 1)`, posts `0xa`.
+- `2d` (`0x466c70`): class-0 thing at `creature+0x3c4`; when owner
+  `+0x36f+0x686 & 1` it calls `0x483a10`, `0x483d60(thing)` and
+  `0x483240(thing, 1)` and returns 0; else a tile occupant room type 2
+  does the same with `0x483240(thing, 0x4f)`; then `0x46cd80(brain, thing)`
+  returns its truth; else posts `0xa` and returns 0.
+- `2e` (`0x466c40`): calls `0x4860d0(1)` and `0x486040(creature, 1)`,
+  posts `0xa`.
+- `2f` (`0x466ac0`): calls `0x4860d0(1)` and `0x486040(creature, 1)`; when
+  the tile occupant is a room type `0xb` and `0x4dd5b0(room, &pt)`
+  succeeds it posts point `0x30` via `0x463940`; else it posts message 1
+  via `0x471c10` and `0x30`; returns the acceptance.
+- `30` (`0x466b80`): class-0 thing at `creature+0x3c4`; rounds the position
+  (`or ah, 4; or dh, 4`), sets facing `0x300`, calls `0x4ac0d0(thingPos)`
+  and `0x483a10`; posts `0xa`.
+- `31` (`0x466d60`): calls creature vtable `+0x20`, returns 1.
+- `32` (`0x475660`): trivial return 1.
+- `33` (`0x463b90`): active job returns 1; starts job `0x3d` via
+  `0x48e430`; posts `0x34`; on acceptance it plays level vtable `+0x388`
+  sound `0x142` and audio `0x342`.
+- `34` (`0x463c50`): active job returns 1; `0x4860d0(1)`,
+  `0x486040(creature, 1)`; posts stored outer message `brain+0xdf` flag 0;
+  returns the acceptance.
 
 ## Still open
 
