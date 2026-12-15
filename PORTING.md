@@ -196,8 +196,9 @@ from the 660-health wall, so the seam pays exactly 3000 over its life. Mined
 gold fills the working creature's GoldHeld up to its level-scaled capacity
 (1400 for a level-1 imp) and the overflow becomes a loose pile on the seam
 tile, matching `0x48eec0`'s `0x483380`/`0x449c50` split. Imps bank carried
-GoldHeld at a Treasury or beside the Heart: a port simplification of the
-original's deposit job `0x1d`. Rivals use the same seam yield and cap even
+GoldHeld at a Treasury or beside the Heart as the explicit `Job::Deposit`
+state; the walk and bank are still a port simplification of the original's
+deposit job `0x1d`. Rivals use the same seam yield, cap and deposit job even
 though their mining action itself remains instant port policy.
 
 Gem seams keep the port's 250-gold lifetime and the recovered Gems branch's

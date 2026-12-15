@@ -2325,6 +2325,8 @@ pub enum Job {
     Fight,
     /// Giving up: walking to the portal to leave the dungeon.
     Leaving,
+    /// Carrying mined GoldHeld to a Treasury or Heart to bank it.
+    Deposit,
 }
 
 impl Job {
@@ -2339,6 +2341,7 @@ impl Job {
             Job::Manufacture => "manufacturing",
             Job::Fight => "fighting",
             Job::Leaving => "leaving",
+            Job::Deposit => "depositing",
         }
     }
 
@@ -2353,6 +2356,7 @@ impl Job {
             Job::Manufacture => "manufacture",
             Job::Fight => "fight",
             Job::Leaving => "leaving",
+            Job::Deposit => "deposit",
         }
     }
 
@@ -2367,6 +2371,7 @@ impl Job {
             Job::Manufacture,
             Job::Fight,
             Job::Leaving,
+            Job::Deposit,
         ]
         .into_iter()
         .find(|job| job.token() == text)
@@ -10414,6 +10419,11 @@ impl World {
 
             if human {
                 if let Some(target) = self.dig_orders.first().copied() {
+                    // An ordered dig interrupts a gold run; the imp picks the
+                    // deposit job up again once the order list is clear.
+                    if creature.job == Job::Deposit {
+                        creature.job = Job::Idle;
+                    }
                     // An ordered dig keeps the walking turn as well: one swing
                     // per `CREATURE_MOVE_COOLDOWN` ticks, the rate a travelling
                     // imp works at under `burrow_step`, rather than a hit on
@@ -10573,12 +10583,14 @@ impl World {
                 }
                 if creature.purse > 0 {
                     if let Some(deposit) = deposit_tile(&grid, side, keeper, creature.at) {
+                        creature.job = Job::Deposit;
                         let on_heart = grid.get(deposit.0, deposit.1) == Some(Tile::Heart);
                         let distance = (deposit.0 - creature.at.0).abs()
                             + (deposit.1 - creature.at.1).abs();
                         if creature.at == deposit || (on_heart && distance <= 1) {
                             let carried = creature.purse;
                             creature.purse = 0;
+                            creature.job = Job::Idle;
                             self.credit_gold(side, carried);
                             creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                             continue;
@@ -10596,6 +10608,11 @@ impl World {
                         }
                         continue;
                     }
+                    if creature.job == Job::Deposit {
+                        creature.job = Job::Idle;
+                    }
+                } else if creature.job == Job::Deposit {
+                    creature.job = Job::Idle;
                 }
                 let radius = 14;
                 let mut best_resource: Option<(i32, (i32, i32), Tile)> = None;
@@ -10650,18 +10667,19 @@ impl World {
                 continue;
             }
 
-            // Carried GoldHeld is banked at a Treasury, or beside the Heart.
             // The original's deposit job `0x1d` empties GoldHeld into the
-            // owner's treasury; the port walks the imp home once its dig list
-            // is clear instead of scheduling a separate job.
+            // owner's treasury; the port models the walk home and bank as its
+            // own job once the dig list is clear.
             if creature.purse > 0 {
                 if let Some(deposit) = deposit_tile(&grid, side, keeper, creature.at) {
+                    creature.job = Job::Deposit;
                     let on_heart = grid.get(deposit.0, deposit.1) == Some(Tile::Heart);
                     let distance = (deposit.0 - creature.at.0).abs()
                         + (deposit.1 - creature.at.1).abs();
                     if creature.at == deposit || (on_heart && distance <= 1) {
                         let carried = creature.purse;
                         creature.purse = 0;
+                        creature.job = Job::Idle;
                         self.credit_gold(side, carried);
                         self.log(format!(
                             "An imp banks {carried} carried gold at ({}, {}).",
@@ -10683,6 +10701,11 @@ impl World {
                     }
                     continue;
                 }
+                if creature.job == Job::Deposit {
+                    creature.job = Job::Idle;
+                }
+            } else if creature.job == Job::Deposit {
+                creature.job = Job::Idle;
             }
 
             // With nothing to dig, imps haul the nearest loose gold or crate
@@ -11334,6 +11357,11 @@ impl World {
                     creature.take_damage(1);
                 }
                 let owner = creature.owner;
+                // The rival worker's deposit job is driven by `run_workers`;
+                // leave it in place instead of resetting the idle imp below.
+                if creature.job == Job::Deposit {
+                    continue;
+                }
                 // Finish a meal or a nap at the rival's own room. A meal
                 // needs a bird on the tile: one chicken sates a `step`th of
                 // the bar and heals by `health_per_chicken`, and with none
@@ -17361,14 +17389,27 @@ mod tests {
             "treasury, carried and loose gold conserve the seam"
         );
         assert_eq!(loose, 818, "the last swing's overflow waits on the seam");
+        let mut saw_deposit_job = false;
         for _ in 0..400 {
             world.step();
+            saw_deposit_job |= world
+                .creatures
+                .iter()
+                .any(|creature| creature.kind == CreatureKind::Imp && creature.job == Job::Deposit);
             if world.gold == GOLD_PER_TILE {
                 break;
             }
         }
+        assert!(saw_deposit_job, "the imp takes the deposit job while carrying");
         assert_eq!(world.gold, GOLD_PER_TILE, "the imp banks its GoldHeld");
         assert!(world.gold_piles.is_empty());
+        let imp = world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind == CreatureKind::Imp)
+            .expect("the worker");
+        assert_eq!(imp.job, Job::Idle, "the deposit job ends at the bank");
+        assert_eq!(Job::parse(Job::Deposit.token()), Some(Job::Deposit));
     }
 
     #[test]
@@ -21944,10 +21985,15 @@ mod tests {
         world.set_rival_availability(4, &[], &[], &[], &[], Vec::new());
         let human_gold = world.gold;
         let mut ticks = 0;
+        let mut saw_deposit_job = false;
         while world.rivals[0].gold < GOLD_PER_TILE && ticks < 2_000 {
             world.step();
+            saw_deposit_job |= world.creatures.iter().any(|creature| {
+                creature.owner == 4 && creature.job == Job::Deposit
+            });
             ticks += 1;
         }
+        assert!(saw_deposit_job, "the rival's imp also takes the deposit job");
         assert_eq!(world.rivals[0].gold, GOLD_PER_TILE);
         assert_eq!(world.gold, human_gold, "the human treasury is untouched");
         assert_eq!(world.grid.get(5, 4), Some(Tile::Floor));
