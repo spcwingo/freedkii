@@ -2910,12 +2910,14 @@ hit reaction: the shot routine posts it to the victim after applying damage
 (`0x497def`) unless the creature's current row byte 0 is 1 or `+0x3e5` bit
 `0x80` is set, and the same routine skips a creature whose current message is
 `0xfd` (`0x497cc5`), so the reaction makes it immune to further hits from that
-shot. `0xfc` comes from the shared damage helper `0x489760` at three sites
-(`0x46d854`, `0x4a6217`, `0x4a653d`). `0xce` is posted while walking a chain of
-linked creatures (`0x49b74b`), to each one whose definition has bit 1 of
-`+0x686` set. `0xfe` is the failure reaction of the thing-creation path at
-`0x47bb7c`: when creating type `0x65` fails after job `0x35`, the creature gets
-`0xfe` and its `+0x3ca` is cleared.
+shot. Both `0xfc` and `0xfd` go through the shared helper `0x489760`, which
+posts the id it is given, then calls `0x48e700(creature, 0x34, 1, 0, 0, 0)`
+and `0x491be0(creature, 0xf, 0, 0)`; its four call sites are `0x46d859`,
+`0x497df6` (the hit reaction above), `0x4a621e` and `0x4a6544`. `0xce` is
+posted while walking a chain of linked creatures (`0x49b74b`), to each one
+whose definition has bit 1 of `+0x686` set. `0xfe` is the failure reaction of
+the thing-creation path at `0x47bb7c`: when creating type `0x65` fails after
+job `0x35`, the creature gets `0xfe` and its `+0x3ca` is cleared.
 
 The cap itself is a table lookup, not a formula. `FUN_004a98b0` branches on the
 creature's Level byte (`+0x402`): level 1 takes the definition's word at
