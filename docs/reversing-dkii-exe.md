@@ -5887,10 +5887,95 @@ of early and timer states, 6/8/9/20 add the `0x800a3c3b` group, 21 narrows it,
 and 25 takes the full set. Zero (states 0..3, 7, 14..16, 22..24, 26..30) is
 unrestricted. `+0x38` is always the entry's own index: both checks do
 `entry[entry[k].+0x38].+0x38 == entry[cur].+0x38`, which today is just "same
-kind". `+0x3c` (values 2..29) is returned for the current state by the two
-brain getters `0x4736a0` and `0x473760`, which otherwise fall back to
-`0x475ef0`'s constants 5, 4, 6, 25 and 26; callers feed it to predicates such
-as `0x417520`. Its meaning is still open.
+kind".
+
+### What `+0x3c` is: a reaction class tested by `0x417520`
+
+The `+0x3c` word is a small class id, 2..29 for the table entries. Two brain
+getters, `0x4736a0` and `0x473760` (both take the brain object, so
+`ecx` = `creature+0x24d`), return it for the brain's current state. Each
+starts by loading the current state kind from the message id at `brain+0x10`
+(through `0x6cd5bf + 25*id`), resolving kind 2 through the outer-message id at
+`brain+0xdf`, and returning the table entry's `+0x3c`; two branches override
+that value:
+
+- the creature-definition word `+0x686` bit 0 (the marker the imp actions and
+  condition 39 also test) turns the result into the imp path: `5` when the
+  creature is idle (`creature+0x3d0 == 1`) or `brain+0x98 == 6`, otherwise `4`
+  when its current message kind is 22 and `6` for every other kind. Here the
+  kind comes from `creature+0x25d` (outer message `creature+0x32c`);
+- only `0x4736a0` first checks `brain+0x3c`: `1` returns class 26 and `2`
+  returns class 25, without touching the table. `0x473760` has no such test.
+
+So `brain+0x3c` is an explicit state-class override advertised by the brain,
+and the imp/good-creature path has its own small set (4, 5, 6, 25, 26).
+
+All six call sites that use these getters feed the class to `0x417520`
+(`0x4146f4`, `0x414775`, `0x416c64`, `0x416f0b`, `0x416fa8`, `0x4172a1`),
+which is an admission test: it returns 1 (admit) or 0. Its arguments are a
+class, a selector 0..27 and a creature (the selector is chosen by the caller,
+not by the message). The selector selects one of nine checks through the
+28-byte map at `0x417634` and the nine-entry table at `0x417610`. In effect:
+
+- selector 0 admits everything;
+- selectors 1..5, 7..20 and 22 admit only when `class == selector`;
+- selector 6 denies classes 4 and 5;
+- selector 21 admits class 21, or any class when bit 15 (`0x8000`,
+  `CombatPitFighter`) of `creature+0x3e5` is set;
+- selector 23 denies classes 5, 20 and 21;
+- selector 24 denies classes 4 and 22;
+- selectors 25, 26 and 27 ignore the class and read `creature+0x289`: they
+  admit only when it is 2, 1 and 0 respectively.
+
+So `+0x3c` is the state class those selectors compare against — a coarse
+"what is this creature doing" tag (for example class 21 is the combat-pit
+class, since selector 21 tests `CombatPitFighter`) rather than an index into
+the state table. `0x4736a0`'s caller at `0x4b6113` compares the returned class
+with `0x4b` (75), a value no table row produces; that guard is either dead or
+fed by another producer of the same class space and stays unexplained.
+
+### Which message id belongs to which kind
+
+The 270 rows group as follows (all ids are hex; `a..b` is a consecutive run,
+and kind 19 has no rows at all):
+
+    0  (48): 00,02,03,04,05,3c,3d,3e,44..4a,56,57,63,6b,71,7a..7e,
+             83,84,85,8a,95,97..9b,a7,a8,a9,cc,cd,d0,d1,d2,d4,f2,f7,ff,103
+    1  ( 3): 01,59,5a
+    2  ( 5): 06,07,08,09,58
+    3  (43): 0a..34
+    4  ( 7): 35..3b
+    5  ( 5): 3f..43
+    6  ( 3): 4f,50,51
+    7  (25): 4b..4e,60,be..c3,ce,cf,d3,f0,f1,fc,fd,fe,104,105,10a..10d
+    8  ( 5): 5b..5f
+    9  ( 3): 52,53,54
+    10 ( 1): 55
+    11 ( 3): 61,62,64
+    12 ( 6): 65..6a
+    13 ( 5): 6c..70
+    14 ( 8): 72..79
+    15 ( 4): 7f..82
+    16 ( 4): 86..89
+    17 ( 8): 8e..94,96
+    18 (34): 9c..a6,aa..b7,db..e0,107..109
+    19 ( 0): none
+    20 ( 3): b8,b9,ba
+    21 ( 1): d8
+    22 ( 9): c4..c8,f8,f9,100,101
+    23 ( 3): d5,d6,d7
+    24 ( 3): c9,ca,cb
+    25 ( 3): bb,bc,bd
+    26 ( 2): fa,fb
+    27 ( 3): d9,da,106
+    28 (15): e1..ef
+    29 ( 2): f3,102
+    30 ( 3): f4,f5,f6
+    31 ( 3): 8b,8c,8d
+
+Kind 0 holds most of the undifferentiated commands, kind 3 is one long
+consecutive run (one message per job) and kind 18 is the other large
+collection of room and action messages.
 
 ### What the handlers do
 
@@ -5906,57 +5991,103 @@ queues an action at `brain+0x20`. `0x6dd618` is the period in ticks; the grid
 at `[0x6cf048]` holds the per-level multipliers, row `r` at `0xcf + 0x12*r`
 with nine words for levels 2..10 (level 1 bypasses the grid).
 
-Identified so far:
+Identified so far (names are descriptions of the located handlers; the
+retail binary carries no state-name strings):
 
-- **4**: room service. Enter calls `0x44e4a0(slot)` and bumps its `+0x8a`
-  counter; think scales definition `+0x6bb` by row 17 and calls
-  `0x4b9080(player, amount, creature)`, which adds the amount to the owner's
-  pool at `+0x20f` and fires a spell event when it reaches the cost at
-  `+0x213`; leave calls the shared `0x4765d0`.
-- **5**: manufacturing (PORTING's row-18 handler `0x475e50`). Enter bumps the
-  room's `+0x8a` counter, think scales `+0x6bd` by row 18 and calls
-  `0x4b9560(player, amount, creature)`, leave decrements the counter.
-- **12**: payday. Enter stores the period at `brain+0xaf`; think queues five
-  `0x473800` actions, awards experience with `0x4a98b0(creature, amount, owner,
-  0)` using `+0x692` times the health row (1) and `+0x6a2` times row 10, clamps
-  to a signed 16-bit value, adds it to the owner with `0x4b7c90(player,
-  amount)` and to `player+0xff2`.
-- **13**: training (PORTING).
-- **6 / 9**: periodic state. Think calls `0x4d5130(creature)` each period;
-  9 also calls `0x472a20(brain, 1)` when its current message is `0x53`, and
-  its leave (`0x4758d0`) toggles bit 0 of `creature+0xf2` and `+0xae` of the
-  owner at `+0x44`.
-- **10**: same periodic call plus `0x47f630(creature+0x26d, 5)`, returning
-  true when that queue reports empty.
-- **16 / 31**: room interaction. 16's enter sets bit `0x8000` of
-  `creature+0x3e5` when `0x44c570(slot,0x10)` and `0x44d110` returns `0x400`;
-  31's enter clears it and its think queues the action triple `(5,0,3)` once
-  per period (`brain+0xab` countdown).
-- **22**: enter calls `0x486cf0(creature)`, cancels a running job, zeroes seven
-  words; think acts only on messages `0xc4`/`0xc5` through the player table
-  at `0x6d95c8`; leave calls `0x45a130(creature)` and `0x480ce0(creature,0,0)`.
-- **25**: enter `0x480ce0(creature,1,0)`, leave `0x480ce0(creature,0,0)`; its
-  enter also resolves the owner's `+0x76` bit 4 and position checks.
-- **15**: enter `0x4760f0` repeats the room accept test; think `0x476230`
-  counts `creature+0x4e9` per period against `+0x76c` and calls `0x4e6f50` or
-  `0x4e73c0` on timeout; leave `0x476160` clears bit `0x4000` of `+0x3e9`.
-- **17**: think `0x475ab0` is a timer/random block: countdown `brain+0xb0`,
-  countdown `creature+0x4e7` setting bit `0x800` of `+0x3e9`, action queues
-  from `0x6dda14`/`0x6dda18`, `0x4cc930(player)` mode, `0x483380`/`0x483460`,
-  and an LCG at `level+0x15a0`; leave `0x475c70` clears bit `0x800`.
-- **14**: enter/think test the room slot; think queues action 7 through
-  `0x491be0(creature, 7, 0, 0)`.
-- **0 / 3 / 24 / 26**: cleanup states. 0's leave clears `+0x3cc`, the
-  `+0x103..+0x11a` block and bit `0x100000` of `+0x3e5`; 3's leave cancels a
-  job and dispatches on `creature+0x25d`; 24's leave clears the holding
-  player's `+0x114`; 26's leave clears bit 0x8 of `+0x3e5`.
-- **28**: think sends `0x4a98b0` with `-10` only when the owner's `+0x19a`
-  is not 2.
+- **0**: default/neutral state, 48 message ids. Its only slot is leave
+  `0x475450`, which clears `+0x3cc`, the `+0x103..+0x11a` vector block and bit
+  20 (`CallToArmsOn`) of `+0x3e5`.
+- **1**: death checks. `0x59`/`0x5a` (`0x4727e0`/`0x472750`) return 1 only
+  while bit 21 (`CreatureDying`) of `+0x3e5` is set, then call `0x458ec0`;
+  `0x01` (`0x472290`) clears the flee bit (18) of `+0x3e9` and the movement
+  vector, and may repost `0x01` and `0x87`.
+- **2**: delayed outer-message wrapper. `0x58` (`0x47b8f0`) counts down
+  `brain+0xe3` and reposts `brain+0xdf`, replacing it with 1; `0x06`..`0x09`
+  are job-result wrappers over `0x48eaf0`/`0x46da70`.
+- **3**: generic job state, 43 consecutive ids `0x0a`..`0x34` (one per job);
+  leave `0x462f60` cancels the job and releases carried/dragged ids.
+- **4**: research (Library tick `0x475ce0`, PORTING): scales `+0x6bb` by row
+  17 and calls `0x4b9080`, which banks points into `player+0x20f`/`+0x213`.
+  Enter/leave add and remove the room member.
+- **5**: manufacturing (Workshop tick `0x475e50`, PORTING): scales `+0x6bd`
+  by row 18 and calls `0x4b9560`; enter/leave adjust the room's `+0x8a`.
+- **6 / 8 / 9 / 10**: periodic recovery ticks. 6, 9 and 10 enter with the
+  trivial `0x475660` and think via `0x475980`, `0x475940`, `0x4759b0`; 8's
+  think is the trivial one. They call `0x4d5130`, a second repair routine
+  (level-scaled maximum health minus current, capped by global `0x6dd942`,
+  guarded by vtable `+0x28`, awarded through `0x4a98b0`). 9 also calls
+  `0x472a20(brain,1)` on message `0x53`, and its leave `0x4758d0` toggles
+  bit 0 of `creature+0xf2` and the owner's `+0xae`. 10's think also drains
+  `0x47f630(creature+0x26d,5)`.
+- **11**: room member state: enter `0x4756d0`, leave `0x4765d0` (enter/leave
+  the room through `0x44e4a0`/`0x4dd130`/`0x4dabb0`/`0x4daf70`), no think;
+  messages `0x61`, `0x62`, `0x64`.
+- **12**: rest/repair tick (`0x476600`, the repair section above). Queues
+  effects 0..5, heals the level-scaled health deficit capped by `0x6dd97e`
+  through `0x4a98b0`, then pays the owner row-10-scaled `+0x6a2` mana through
+  `0x4b7c90`. Enter/leave add and remove the room member. This is not a
+  payday: the earlier note read `0x4a98b0` (the health entrance) as granting
+  experience, but the first call computes missing health, not a wage.
+- **13**: training (`0x475ef0`/`0x475f90`, row 16 to `0x457650`, PORTING).
+- **14**: imprisoned. Think `0x476480` raises creature event 7 (imprisoned)
+  at `0x476464` (PORTING's raiser list) and tests the room slot; enter
+  `0x476400`, leave `0x4765d0`.
+- **15**: tortured. Message `0x7f`'s handler `0x455e50` raises creature event
+  8 (tortured) at `0x455ffe`; enter `0x4760f0` and leave `0x476160` test the
+  room, and leave clears bit 12 (`TortureVoluntary`, mask `0x1000`) of
+  `+0x3e9` (the earlier note's `0x4000` was a byte-test misread) and toggles
+  bit 0 of `+0xf2` on the returned thing; think `0x476230` counts `+0x4e9`
+  `TorturedDuration` against `+0x76c`.
+- **16 / 31**: combat-pit flag. 16's enter `0x475820` sets bit 15 (`0x8000`,
+  `CombatPitFighter`) of `+0x3e5` after the room test; 31's enter `0x475720`
+  clears it, and its think `0x4757b0` queues action triple (5,0,3) per
+  `brain+0xab` countdown. Both leave with `0x4765d0`.
+- **17**: casino gambling. Think `0x475ab0` counts down `+0x4e7`
+  `CasinoGamblingDuration`, sets bit 11 (`0x800`, `CasinoGamblingFearless`)
+  of `+0x3e9`, queues actions from `0x6dda14`/`0x6dda18`, calls
+  `0x4cc930`/`0x4ccb50`/`0x483380`/`0x483460`, and leaves `0x475c70` clearing
+  bit 11.
+- **18**: 34 messages in three runs with no state slots at all; dispatch is
+  per-message handlers only.
+- **19**: unused: no message row has kind 19.
+- **20**: messages `0xb8`..`0xba`. `0xb8` walks the owner's creature list;
+  `0xb9`/`0xba` probe room slots 1 and 5.
+- **21**: alarm reaction. `0xd8` (`0x47c340`) works from `creature+0x438`
+  `AlarmPosition` and calls `0x46e650(...,0x80,1)`.
+- **22**: enter `0x4754e0` cancels the job/motion via `0x486cf0`, zeroes
+  seven words and sets movement mode 0 via `0x480ce0`; think `0x475550` acts
+  only on messages `0xc4`/`0xc5`; leave calls `0x45a130` and
+  `0x480ce0(creature,0,0)`.
+- **23**: messages `0xd5`..`0xd7`. `0xd7` (`0x47c320`) returns 1 while
+  `FreezeTimer` (`+0x446`) is non-zero and otherwise posts message 1; `0xd5`
+  tests job `0x15` busy; its only slot is the trivial think `0x475660`.
+- **24**: trap-tag checks. `0xc9`..`0xcb` handlers require the `TrapTagId` at
+  `creature+0x43c` to resolve through the thing table to a class-3 thing;
+  leave `0x458a80` clears `+0x43c` and that thing's `+0x114`.
+- **25**: movement mode 1: enter `0x457920` calls `0x480ce0(creature,1,0)` and
+  tests position/owner flags; leave `0x457940` calls mode 0.
+- **26**: leave `0x470a80` clears bit 3 (`0x8`, `RebelActive`) of `+0x3e5`;
+  `0xfb` (`0x471190`) sets movement mode 0.
+- **27**: messages `0xd9`, `0xda`, `0x106`; `0xd9` uses the LCG at
+  `level+0x15a0` twice, `0xda` is a no-op thunk, `0x106` is a position
+  helper. No state slots.
+- **28**: 15 ids `0xe1`..`0xef`; think `0x4756a0` sends `0x4a98b0` with `-10`
+  only when the owner's `+0x19a` is not 2; handlers start jobs `0x2e` and
+  `0x32d` and post follow-up messages (`0xe9`, `0xec`).
+- **29**: following a possessed creature: `0xf3` tests `+0x475`
+  `PossessedCreatureFollowing`, bit 7 (`Possessed`) of `+0x3e5` and the
+  `+0x471` `FollowingPossessedDelay` timer; `0x102` sets `brain+0xdf = 0x102`,
+  tests tile bounds with `0x4aa140` and starts that timer.
+- **30**: deflected/thrown flight: `0xf4`..`0xf6` use the toggled `+0xf2`
+  bit, `+0xf3` direction, `+0x480` `DeflectedDirection`/`+0x486`
+  `WallHitFlipIt`, the sin/cos tables and the `+0x103` velocity through
+  `0x4a8ae0`; `0xf6` returns true while that velocity is non-zero.
+- **31**: see 16/31.
 
-Several kinds have no enter, think or leave slot at all (1, 2, 7, 18, 19, 20,
-21, 24 enter/think, 27, 29, 30); 23's only slot is the trivial
-`0x475660` (return 1). Those stay named only by their flags and group until a
-reader of `+0x3c` or a message handler identifies them.
+Several kinds still have no enter, think or leave slot at all (1, 2, 7, 18,
+19, 20, 21, 24 enter/think, 27, 29, 30), and kind 18's 34 messages and the
+kind-0 collection remain identified only by their handlers and flags. The
+names above are recovered descriptions, not strings from the image.
 
 ## Still open
 
