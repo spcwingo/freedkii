@@ -5761,14 +5761,13 @@ loads, so the table is start-up state rather than level data.
 The readers use that shifted base: `0x4712f0` and `0x497de1` test
 `0x6cd5be + 25*id` (row+0x16) against 1, `0x4720da` tests it against 7, and
 `0x4cef26` against 3, while `0x471d4a` reads `0x6cd5bf + 25*id` (row+0x17) as
-the kind and uses it to index the 0x40-byte table whose base pointer lives at
-`0x689c34` (initialised to `0x475450`; `0x689c14` is the same shape and starts
-null). Each 0x40-byte entry holds a handler at +0, a member offset at +4 and
-two arguments at +8/+12, and the caller adds the offset to the message object
-before the call. Kind 13 is the training entry (`0x689f50`, with `0x475ef0`,
-`0x475f90` and `0x4765d0` at +4, +0x14 and +0x24), and the five ids whose
-`+0x17` byte is 13 are `0x6c`..`0x70`, so those are the states that pay the
-training award.
+the kind and uses it to index the 0x40-byte state table at `0x689c10` (see
+below). The two dispatch sites add `0x689c14` and `0x689c34`, which are entry
+0's enter and leave handler slots, so `0x471da0` calls the enter handler and
+`0x471d5e` the leave handler. Kind 13 is the training entry (`0x689f50`, with
+`0x475ef0`, `0x475f90` and `0x4765d0` at +4, +0x14 and +0x24), and the five
+ids whose `+0x17` byte is 13 are `0x6c`..`0x70`, so those are the states that
+pay the training award.
 
 The four ids the trap-damage predicate answers for (`0xce`, `0xfc`, `0xfd`,
 `0xfe`) are rows of this table, not thing kinds. All four have `+0x16` = 3 and
@@ -5788,6 +5787,66 @@ with a position offset by `0x48c3c0(creature, 2)` through the sine/cosine
 tables at `0x6b59e8` and `0x6b61e8`. The message handler `0x483da0` separates
 them too: `0xce` and `0xfc` take its damage tail while `0xfd` and `0xfe`
 follow the ordinary room-and-facing path (see the trap-damage note above).
+
+## Recovered: the 32-entry creature state table at `0x689c10`
+
+The kind byte at `+0x17` of a message row indexes a 0x40-byte table at
+`0x689c10`, one entry per state, 32 states. Entry `k` starts at
+`0x689c10 + 0x40*k` and holds
+
+    +0x00  u32  the bit 1<<k
+    +0x04  u32  the enter handler
+    +0x14  u32  the think handler
+    +0x24  u32  the leave handler
+    +0x34  u32  flags (uninterpreted)
+    +0x38  u32  k
+    +0x3c  u32  a small number (uninterpreted)
+
+`0x471c10` calls `+0x04` when the state is entered and `+0x24` when it is
+left, and `0x471e90` calls `+0x14` on each AI think, so the three slots are
+the state's enter, think and leave handlers. The table is written by the
+constructor at `0x4745b0` and its neighbours; entry 0's leave handler is
+`0x475450`, the store at `0x4745df` that earlier notes took for a base
+pointer.
+
+| kind | enter | think | leave | +0x34 | +0x3c |
+|------|-------|-------|-------|-------|-------|
+|  0 | - | - | `0x475450` | - | 2 |
+|  1 | - | - | - | - | 5 |
+|  2 | - | - | - | - | 5 |
+|  3 | - | - | `0x462f60` | `0x3` | 29 |
+|  4 | `0x4756d0` | `0x475ce0` | `0x4765d0` | `0x8002383b` | 20 |
+|  5 | `0x475d80` | `0x475e50` | `0x475e00` | `0x8002383b` | 20 |
+|  6 | `0x475660` | `0x475980` | - | `0x800a3c3b` | 6 |
+|  7 | - | - | - | - | 6 |
+|  8 | - | `0x475660` | - | `0x800a3c3b` | 6 |
+|  9 | `0x475660` | `0x475940` | `0x4758d0` | `0x800a3c3b` | 12 |
+| 10 | `0x475660` | `0x4759b0` | - | `0x8002383b` | 5 |
+| 11 | `0x4756d0` | - | `0x4765d0` | `0x8002383b` | 22 |
+| 12 | `0x476570` | `0x476600` | `0x4765d0` | `0x8002383b` | 18 |
+| 13 | `0x475ef0` | `0x475f90` | `0x4765d0` | `0x8002383b` | 21 |
+| 14 | `0x476400` | `0x476480` | `0x4765d0` | - | 16 |
+| 15 | `0x4760f0` | `0x476230` | `0x476160` | - | 17 |
+| 16 | `0x475820` | `0x475660` | `0x4765d0` | - | 21 |
+| 17 | `0x4759f0` | `0x475ab0` | `0x475c70` | `0x8002383b` | 19 |
+| 18 | - | - | - | `0x3` | 6 |
+| 19 | - | - | - | `0x8002383b` | 5 |
+| 20 | - | - | - | `0x800a3c3b` | 6 |
+| 21 | - | - | - | `0x80123b7b` | 6 |
+| 22 | `0x4754e0` | `0x475550` | `0x475670` | - | 4 |
+| 23 | - | `0x475660` | - | - | 5 |
+| 24 | - | - | `0x458a80` | - | 6 |
+| 25 | `0x457920` | - | `0x457940` | `0x801a3f7b` | 6 |
+| 26 | - | - | `0x470a80` | - | 5 |
+| 27 | - | - | - | - | 5 |
+| 28 | - | `0x4756a0` | - | - | 5 |
+| 29 | - | - | - | - | 5 |
+| 30 | - | - | - | - | 5 |
+| 31 | `0x475720` | `0x4757b0` | `0x4765d0` | `0x8002383b` | 21 |
+
+Entry 13 is the training state PORTING describes, and its three handlers match
+(`0x475ef0`, `0x475f90`, `0x4765d0`). The five message ids `0x6c`..`0x70` are
+the only ones whose kind is 13, so those are the states that pay the award.
 
 ## Still open
 
