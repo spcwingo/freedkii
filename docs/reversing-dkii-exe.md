@@ -3854,6 +3854,19 @@ unique (row 43), and 0 for the Imp, Vampire, Skeleton, Stone Knight and the
 unique Skeleton and Vampire. Its only behavioural reader is the graveyard's
 decompose meter above, which treats it as each corpse's contribution.
 
+Id `0x1d` (`+0x626`) also has a shipped column: the loader moves record
+`+0xFCD` into settings `+0x13bd` (`0x55f82d`..`0x55f839`, presence flag
+`+0x220`) and the settings-to-definition copier stores its low word at
+`+0x626` (`0x48a222`..`0x48a228`). The value is 12-bit fixed point: `0x1000`
+is 1.0 on every row except Prince Tristran, Prince Felix, Prince Balder and
+Lord Of The Land (`0x1333`, 1.2), King Reginald (`0x1400`, 1.25) and Horny
+(`0x1666`, 1.4). The spawn setup `0x480011`..`0x480064` and the reset
+`0x487dd6`..`0x487e2b` scale it by the same per-level table at `game+0x2d9`
+(level 1 skips the scaling) and pass it through `0x42f650`, which returns
+`(a*b) >> 12`; the result lands at `+0x4` of the record the spawn path fills
+(`0x480087`) and at the creature's `+0x48`/`+0x4c` on reset (`0x487e52`).
+What those fields drive is not established, so the port does not model it.
+
 Ids `0x15`, `0x16` and `0x17` divide the value by `game+0x40` (the level
 cadence, 4 in every shipped level) before storing, so they are
 per-tick rates rather than totals. `0x11` lands on `+0x6bb`, the research
