@@ -5780,8 +5780,22 @@ the four together: `0x47b9e0` (`0xce`) plays sound `0xc7`, stores the result at
 creation path at `0x47bb7c`, which posts `0xfe` when type `0x65` cannot be
 made (the call goes through the level's create-thing slot, `0x4fdfa0`
 forwarding to `0x502ed0`, so `0x65` is a thing type rather than an effect;
-which one is still open); `0x47bbc0` (`0xfe`) returns early while the creature
-has a job other than `0x15`, and otherwise calls slot `+0x1d4` of the object
+it is the object whose `Objects.kwd` 1-based row is 101, record 100 in the
+file, whose name is `Mana Vault`). The id rule that gives that is the one the
+object records already show: an object type id is its 1-based `Objects.kwd`
+row (`0x09` row 9 `Chicken`, `0x0a` row 10 `Call To Arms`, `0x23` row 35
+`Chicken Coop`, `0x2f` row 47 `Egg`, `0x75` row 117 `Special [ Increase
+Level ]`). The creation slot's other immediate type arguments fall in bands
+that match the remaining table sizes in the same 1-based scheme (objects
+1..137, creatures 138..181, rooms 182..204, traps 205..219, doors 220..227,
+shots 228..287, effects 288..650), though only the object range has been
+cross-checked against live labels. The two stores the creation path makes on
+the new thing (`+0x132` word = the creator's thing id at `creature+4`,
+`+0x134` dword = `0x1388`) stay raw offsets: the object dump's field map
+reads `+0x132` as a dword `AutoPlaced`, so the class layout is not settled
+for the object the handler receives. `0x47bbc0` (`0xfe`) returns early while
+the creature has a job other than `0x15`, and otherwise calls slot `+0x1d4`
+of the object
 at `message+0xc`
 with a position offset by `0x48c3c0(creature, 2)` through the sine/cosine
 tables at `0x6b59e8` and `0x6b61e8`. The message handler `0x483da0` separates
@@ -5798,9 +5812,9 @@ The kind byte at `+0x17` of a message row indexes a 0x40-byte table at
     +0x04  u32  the enter handler
     +0x14  u32  the think handler
     +0x24  u32  the leave handler
-    +0x34  u32  flags (uninterpreted)
-    +0x38  u32  k
-    +0x3c  u32  a small number (uninterpreted)
+    +0x34  u32  preemption mask (see below; 0 means any state)
+    +0x38  u32  k, the entry's own index
+    +0x3c  u32  a second state-space id, read by `0x4736a0`/`0x473760`
 
 `0x471c10` calls `+0x04` when the state is entered and `+0x24` when it is
 left, and `0x471e90` calls `+0x14` on each AI think, so the three slots are
@@ -5847,6 +5861,102 @@ pointer.
 Entry 13 is the training state PORTING describes, and its three handlers match
 (`0x475ef0`, `0x475f90`, `0x4765d0`). The five message ids `0x6c`..`0x70` are
 the only ones whose kind is 13, so those are the states that pay the award.
+
+### The `+0x34` mask is a preemption mask
+
+Both transition checks, `0x471c10` (enter a new message) and `0x4721d0` (its
+predicate form), compare the new row's `+0x16` group with the current row's.
+If they differ they resolve the current message's state kind (through
+`brain+0xdf` when the current kind is 2, the one kind with an outer message),
+load the new entry's `+0x34`, and:
+
+- if it is 0, the change is allowed from any state;
+- otherwise it is a bitmask over the current entry's `+0x00` bit (`1<<kind`),
+  and the change is allowed only when `flags & (1 << current kind)` is set.
+
+The five non-zero values are four related masks plus one pair mask:
+
+    0x8002383b  bits 0,1,3,4,5,11,12,13,17,31
+    0x800a3c3b  the same plus 10,19
+    0x80123b7b  the same plus 6,8,9,20 (without 10,19)
+    0x801a3f7b  the same plus 6,8,9,10,19,20
+    0x00000003  bits 0,1
+
+So states 4, 5, 10, 11, 12, 13, 17, 19, 25 and 31 can preempt the shared core
+of early and timer states, 6/8/9/20 add the `0x800a3c3b` group, 21 narrows it,
+and 25 takes the full set. Zero (states 0..3, 7, 14..16, 22..24, 26..30) is
+unrestricted. `+0x38` is always the entry's own index: both checks do
+`entry[entry[k].+0x38].+0x38 == entry[cur].+0x38`, which today is just "same
+kind". `+0x3c` (values 2..29) is returned for the current state by the two
+brain getters `0x4736a0` and `0x473760`, which otherwise fall back to
+`0x475ef0`'s constants 5, 4, 6, 25 and 26; callers feed it to predicates such
+as `0x417520`. Its meaning is still open.
+
+### What the handlers do
+
+The brain object sits at `creature+0x24d`: `+0x8` creature, `+0xc` level,
+`+0x10` current message id, `+0x18` enter tick, `+0x1c` think count, `+0x40`
+saved outer message, `+0xdf` outer message id, `+0xab..+0xb9` per-state
+countdown bytes. Many handlers start by calling the level's slot `+0x1d4`
+(`0x4fda00`) with the creature position at `creature+0x1a`; the returned slot
+is tested with `0x44c570(slot, 0x10)`, turned into a room by `0x44e4a0` or an
+object by `0x44e4c0`, then `0x4dd130(obj, creature)` and `0x4dabb0(obj,
+creature)` accept or register the creature. `0x473800(brain, id, ticks, arg)`
+queues an action at `brain+0x20`. `0x6dd618` is the period in ticks; the grid
+at `[0x6cf048]` holds the per-level multipliers, row `r` at `0xcf + 0x12*r`
+with nine words for levels 2..10 (level 1 bypasses the grid).
+
+Identified so far:
+
+- **4**: room service. Enter calls `0x44e4a0(slot)` and bumps its `+0x8a`
+  counter; think scales definition `+0x6bb` by row 17 and calls
+  `0x4b9080(player, amount, creature)`, which adds the amount to the owner's
+  pool at `+0x20f` and fires a spell event when it reaches the cost at
+  `+0x213`; leave calls the shared `0x4765d0`.
+- **5**: manufacturing (PORTING's row-18 handler `0x475e50`). Enter bumps the
+  room's `+0x8a` counter, think scales `+0x6bd` by row 18 and calls
+  `0x4b9560(player, amount, creature)`, leave decrements the counter.
+- **12**: payday. Enter stores the period at `brain+0xaf`; think queues five
+  `0x473800` actions, awards experience with `0x4a98b0(creature, amount, owner,
+  0)` using `+0x692` times the health row (1) and `+0x6a2` times row 10, clamps
+  to a signed 16-bit value, adds it to the owner with `0x4b7c90(player,
+  amount)` and to `player+0xff2`.
+- **13**: training (PORTING).
+- **6 / 9**: periodic state. Think calls `0x4d5130(creature)` each period;
+  9 also calls `0x472a20(brain, 1)` when its current message is `0x53`, and
+  its leave (`0x4758d0`) toggles bit 0 of `creature+0xf2` and `+0xae` of the
+  owner at `+0x44`.
+- **10**: same periodic call plus `0x47f630(creature+0x26d, 5)`, returning
+  true when that queue reports empty.
+- **16 / 31**: room interaction. 16's enter sets bit `0x8000` of
+  `creature+0x3e5` when `0x44c570(slot,0x10)` and `0x44d110` returns `0x400`;
+  31's enter clears it and its think queues the action triple `(5,0,3)` once
+  per period (`brain+0xab` countdown).
+- **22**: enter calls `0x486cf0(creature)`, cancels a running job, zeroes seven
+  words; think acts only on messages `0xc4`/`0xc5` through the player table
+  at `0x6d95c8`; leave calls `0x45a130(creature)` and `0x480ce0(creature,0,0)`.
+- **25**: enter `0x480ce0(creature,1,0)`, leave `0x480ce0(creature,0,0)`; its
+  enter also resolves the owner's `+0x76` bit 4 and position checks.
+- **15**: enter `0x4760f0` repeats the room accept test; think `0x476230`
+  counts `creature+0x4e9` per period against `+0x76c` and calls `0x4e6f50` or
+  `0x4e73c0` on timeout; leave `0x476160` clears bit `0x4000` of `+0x3e9`.
+- **17**: think `0x475ab0` is a timer/random block: countdown `brain+0xb0`,
+  countdown `creature+0x4e7` setting bit `0x800` of `+0x3e9`, action queues
+  from `0x6dda14`/`0x6dda18`, `0x4cc930(player)` mode, `0x483380`/`0x483460`,
+  and an LCG at `level+0x15a0`; leave `0x475c70` clears bit `0x800`.
+- **14**: enter/think test the room slot; think queues action 7 through
+  `0x491be0(creature, 7, 0, 0)`.
+- **0 / 3 / 24 / 26**: cleanup states. 0's leave clears `+0x3cc`, the
+  `+0x103..+0x11a` block and bit `0x100000` of `+0x3e5`; 3's leave cancels a
+  job and dispatches on `creature+0x25d`; 24's leave clears the holding
+  player's `+0x114`; 26's leave clears bit 0x8 of `+0x3e5`.
+- **28**: think sends `0x4a98b0` with `-10` only when the owner's `+0x19a`
+  is not 2.
+
+Several kinds have no enter, think or leave slot at all (1, 2, 7, 18, 19, 20,
+21, 24 enter/think, 27, 29, 30); 23's only slot is the trivial
+`0x475660` (return 1). Those stay named only by their flags and group until a
+reader of `+0x3c` or a message handler identifies them.
 
 ## Still open
 
