@@ -3091,8 +3091,8 @@ single dispatcher:
   the creature before the handler runs (so the handler's `this` is
   `creature + entry[+0x04]`, and the initialiser leaves it 0 on every entry),
   `+0x08` and `+0x0c` two dwords nothing reads (`+0x08` is always 0, `+0x0c` is
-    `-1` exactly on the ids with no handler), `+0x10` the action id (a copy of the
-  index), `+0x14` a byte thing/animation type, `+0x15` an int (3 on 36
+  `-1` exactly on the ids with no handler), `+0x10` the action id (a copy
+  of the index), `+0x14` a byte thing/animation type, `+0x15` an int (3 on 36
   entries and 0 on the other 44), `+0x19` a `u16` sound id, `+0x1b` a `u8`
   timed-action duration (0 = untimed) and `+0x1c` a `u8` flag the initialiser
   sets to 1 on all 80 entries;
