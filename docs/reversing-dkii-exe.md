@@ -3091,25 +3091,26 @@ single dispatcher:
   the creature before the handler runs (so the handler's `this` is
   `creature + entry[+0x04]`, and the initialiser leaves it 0 on every entry),
   `+0x08` and `+0x0c` two dwords nothing reads (`+0x08` is always 0, `+0x0c` is
-  `-1` exactly on the ids with no handler), `+0x10` the action id (a copy of the
-  index), `+0x14` a byte thing/animation type, `+0x15` an int (3 on 18 entries
-  and 0 on the other 23), `+0x19` a `u16` sound id, `+0x1b` a `u8` timed-action
-  duration (0 = untimed) and `+0x1c` a `u8` flag the initialiser sets to 1 on
-  all 41 entries;
+    `-1` exactly on the ids with no handler), `+0x10` the action id (a copy of the
+  index), `+0x14` a byte thing/animation type, `+0x15` an int (3 on 36
+  entries and 0 on the other 44), `+0x19` a `u16` sound id, `+0x1b` a `u8`
+  timed-action duration (0 = untimed) and `+0x1c` a `u8` flag the initialiser
+  sets to 1 on all 80 entries;
 - the entries that hand out experience are the work actions **1, 2, 4, 5, 7, 8,
   10, 11 and 12** - the handlers listed above. Id 3 is a stub (`0x6172d0`), and
   ids 6 (`0x48f4e0`) and 9 (`0x490890`) grant nothing, so "work" alone does not
   imply experience: the terrain-definition flag decides, per terrain kind.
 
-The initialiser at `0x48ce30` writes every entry field by field - all 41 entries
-(ids 0..40) get all ten fields - so the table is fully known. Handlers exist for
-ids **1..18**, **30, 31, 32, 36, 37, 38 and 40**; ids 0, 19..29, 33..35 and 39
-have none. A missing handler does not make an entry blank: the other fields are
-still written, and id 20 carries duration 8 (`0x48d455`), id 25 duration 4
-(`0x48d557`) and ids 33 and 34 duration 8. The nine XP actions are exactly the
-ids listed above. Their `+0x1b` duration byte is **0**, and no entry that has a
-handler carries a nonzero one (the values are 8, 8, 8, 4 and 1, all on
-handler-less ids), so 0 means "untimed", not "instant".
+The initialiser at `0x48ce30` writes every entry field by field - all 80
+entries (ids 0..79, `0x00..0x4f`) get all ten fields - so the table is fully
+known.
+Handlers exist for ids **1..18**, **30, 31, 32, 36, 37, 38, 40, 45, 50, 52, 60
+and 61**; every other id has none. A missing handler does not make an entry
+blank: the other fields are still written, and duration is nonzero only on ids
+0 (1), 20 (8), 25 (4), 33 (8), 34 (8) and 42 (48), all handler-less. The nine
+XP actions are exactly the ids listed above. Their `+0x1b` duration byte is
+**0**, and no entry that has a handler carries a nonzero one, so 0 means
+"untimed", not "instant".
 
 The dispatcher reads that byte as a timeout from the same `+0x3a4` stamp the
 cast action waits on: at `0x48e811` it takes `now`, subtracts
@@ -8343,7 +8344,7 @@ breakpoint is set past display init, and `gdb`
 attaches and sets both software and hardware breakpoints at game addresses but
 never observes a hit — so `/proc/<pid>/mem` is what this note relies on.
 
-## Recovered: the dig/wall-damage application path
+## Recovered: the 80-entry creature action table
 
 `0x449520` resolves the targeted tile for a work order and hands its
 coords to `0x44bab0(amount_ptr, coords)`. That function reads the tile's
@@ -8356,7 +8357,7 @@ callers span the dig/mine/claim family (`0x464d75`, `0x464de4`, `0x48ebed`,
 `0x4a9150`, `0x4b2281`).
 
 The dig step proper is `0x48eb10`, action-table entry 1 (the table at
-`0x6cf088` holds 29-byte entries, installed by `0x48ce30`: entry 1 holds
+`0x6cf088` holds 80 29-byte entries, installed by `0x48ce30`: entry 1 holds
 `0x48eb10`, entry 9 the wall step `0x490890`). It gates on the tile being
 diggable, pays experience (variable 179's word, shipped 8) before the mode
 split, then picks a signed power by ownership: slot 16 (`0x6dd60c`, file
@@ -8447,46 +8448,203 @@ setting `+0xf0` bit 3 on the way out.
 
 The installer `0x48ce30` is parsed field by field from its immediates
 (entry = `0x6cf088 + id * 0x1d`; `+0x10` echoes the id, confirming the
-stride). Handlers, flag (`+0x14`), type (`+0x15`), word (`+0x19`) and
-duration (`+0x1b`):
+stride). It writes all **80** entries (ids 0..79, `0x00..0x4f`), ending at
+`0x6cf998`. Every entry has a handler slot (empty or a code address),
+this-offset 0, sentinel at `+0x0c` (`-1` when there is no handler, 0
+otherwise), the id copy, flag (`+0x14`), type (`+0x15` dword, 3 on 36
+entries and 0 on 44), sound (`+0x19` word), duration (`+0x1b` byte) and
+byte 1 at `+0x1c`. The role column names the handler described below; `-`
+means no handler.
 
-| id | handler | flag | type | word | dur |
-| --- | --- | --- | --- | --- | --- |
-| 0 | none | 0 | 3 | 0 | 1 |
-| 1 dig | `0x48eb10` | 5 | 3 | 820 | 0 |
-| 2 mine | `0x48eec0` | 5 | 3 | 265 | 0 |
-| 3 | `0x6172d0` (outside the shipped image) | 5 | 3 | 0 | 0 |
-| 4 claim | `0x48f1b0` | 13 | 3 | 0 | 0 |
-| 5 attack | `0x48f360` | 13 | 3 | 229 | 0 |
-| 6 | `0x48f4e0` | 13 | 0 | 229 | 0 |
-| 7 | `0x48f650` | 12 | 3 | 0 | 0 |
-| 8 | `0x48f7b0` | 12 | 3 | 268 | 0 |
-| 9 wall | `0x490890` | 5 | 3 | 265 | 0 |
-| 10 | `0x48f8e0` | 13 | 3 | 0 | 0 |
-| 11 | `0x48fae0` | 5 | 3 | 215 | 0 |
-| 12 | `0x48fe10` | 13 | 3 | 0 | 0 |
-| 13 | `0x48ff30` | 5 | 0 | 0 | 0 |
-| 14 | `0x48ffa0` | 6 | 0 | 216 | 0 |
-| 15 | `0x4901c0` | 6 | 0 | 216 | 0 |
-| 16 cast | `0x490550` | 6 | 3 | 216 | 0 |
-| 17 | `0x490b10` | 5 | 3 | 215 | 0 |
-| 18 | `0x4915b0` | 11 | 0 | 0 | 0 |
-| 19 | none | 4 | 3 | 197 | 0 |
-| 20 | none | 21 | 0 | 219 | 8 |
-| 21 | none | 4 | 0 | 219 | 0 |
-| 22 | none | 24 | 0 | 0 | 0 |
-| 23 | none | 24 | 0 | — | 0 |
-| 24 | none | 12 | 0 | 206 | 0 |
-| 25 | none | 9 | 0 | 222 | 4 |
+| id | handler | role | flag | type | sound | dur |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | none | - | 0 | 3 | 0 | 1 |
+| 1 | 0x48eb10 | dig | 5 | 3 | 820 | 0 |
+| 2 | 0x48eec0 | mine | 5 | 3 | 265 | 0 |
+| 3 | 0x6172d0 | outside image | 5 | 3 | 0 | 0 |
+| 4 | 0x48f1b0 | claim | 13 | 3 | 0 | 0 |
+| 5 | 0x48f360 | attack tile | 13 | 3 | 229 | 0 |
+| 6 | 0x48f4e0 | attack chain fallback | 13 | 0 | 229 | 0 |
+| 7 | 0x48f650 | tile action | 12 | 3 | 0 | 0 |
+| 8 | 0x48f7b0 | tile action | 12 | 3 | 268 | 0 |
+| 9 | 0x490890 | wall | 5 | 3 | 265 | 0 |
+| 10 | 0x48f8e0 | room/tile action | 13 | 3 | 0 | 0 |
+| 11 | 0x48fae0 | side-dependent action | 5 | 3 | 215 | 0 |
+| 12 | 0x48fe10 | room action | 13 | 3 | 0 | 0 |
+| 13 | 0x48ff30 | timer 5 | 5 | 0 | 0 | 0 |
+| 14 | 0x48ffa0 | targeted action | 6 | 0 | 216 | 0 |
+| 15 | 0x4901c0 | targeted action | 6 | 0 | 216 | 0 |
+| 16 | 0x490550 | cast | 6 | 3 | 216 | 0 |
+| 17 | 0x490b10 | thing damage/effect | 5 | 3 | 215 | 0 |
+| 18 | 0x4915b0 | selected-thing reaction | 11 | 0 | 0 | 0 |
+| 19 | none | - | 4 | 3 | 197 | 0 |
+| 20 | none | - | 21 | 0 | 219 | 8 |
+| 21 | none | - | 4 | 0 | 219 | 0 |
+| 22 | none | - | 24 | 0 | 0 | 0 |
+| 23 | none | - | 24 | 0 | 230 | 0 |
+| 24 | none | - | 12 | 0 | 206 | 0 |
+| 25 | none | - | 9 | 0 | 222 | 4 |
+| 26 | none | - | 13 | 0 | 205 | 0 |
+| 27 | none | - | 23 | 0 | 212 | 0 |
+| 28 | none | - | 23 | 0 | 224 | 0 |
+| 29 | none | - | 14 | 0 | 209 | 0 |
+| 30 | 0x490980 | thing timer/vtable | 5 | 3 | 211 | 0 |
+| 31 | 0x490550 | cast (same as 16) | 6 | 3 | 211 | 0 |
+| 32 | 0x490a00 | brain point search | 22 | 3 | 210 | 0 |
+| 33 | none | - | 8 | 0 | 202 | 8 |
+| 34 | none | - | 9 | 0 | 204 | 8 |
+| 35 | none | - | 8 | 0 | 202 | 0 |
+| 36 | 0x490e80 | room handler (shared) | 17 | 0 | 0 | 0 |
+| 37 | 0x490e80 | room handler (shared) | 25 | 0 | 0 | 0 |
+| 38 | 0x490e80 | room handler (shared) | 26 | 0 | 0 | 0 |
+| 39 | none | - | 19 | 0 | 225 | 0 |
+| 40 | 0x491370 | face thing | 5 | 0 | 215 | 0 |
+| 41 | none | - | 9 | 0 | 208 | 0 |
+| 42 | none | - | 16 | 0 | 208 | 48 |
+| 43 | none | - | 20 | 3 | 0 | 0 |
+| 44 | none | - | 31 | 3 | 0 | 0 |
+| 45 | 0x48ff50 | delayed thing vtable | 25 | 3 | 230 | 0 |
+| 46 | none | - | 35 | 0 | 230 | 0 |
+| 47 | none | - | 23 | 0 | 230 | 0 |
+| 48 | none | - | 26 | 0 | 230 | 0 |
+| 49 | none | - | 30 | 0 | 0 | 0 |
+| 50 | 0x4913b0 | flag-gated damage | 23 | 0 | 212 | 0 |
+| 51 | none | - | 14 | 0 | 209 | 0 |
+| 52 | 0x4913f0 | reaction check | 24 | 0 | 0 | 0 |
+| 53 | none | - | 27 | 3 | 0 | 0 |
+| 54 | none | - | 32 | 0 | 0 | 0 |
+| 55 | none | - | 35 | 0 | 0 | 0 |
+| 56 | none | - | 37 | 0 | 0 | 0 |
+| 57 | none | - | 28 | 0 | 0 | 0 |
+| 58 | none | - | 9 | 0 | 301 | 0 |
+| 59 | none | - | 3 | 0 | 0 | 0 |
+| 60 | 0x4916f0 | point-rewrite timer | 32 | 3 | 0 | 0 |
+| 61 | 0x491750 | timer toggle | 32 | 3 | 0 | 0 |
+| 62 | none | - | 7 | 3 | 0 | 0 |
+| 63 | none | - | 32 | 3 | 207 | 0 |
+| 64 | none | - | 24 | 3 | 0 | 0 |
+| 65 | none | - | 14 | 0 | 209 | 0 |
+| 66 | none | - | 8 | 0 | 202 | 0 |
+| 67 | none | - | 9 | 0 | 222 | 0 |
+| 68 | none | - | 20 | 0 | 0 | 0 |
+| 69 | none | - | 8 | 0 | 202 | 0 |
+| 70 | none | - | 20 | 0 | 0 | 0 |
+| 71 | none | - | 20 | 3 | 0 | 0 |
+| 72 | none | - | 31 | 3 | 0 | 0 |
+| 73 | none | - | 5 | 3 | 0 | 0 |
+| 74 | none | - | 9 | 3 | 0 | 0 |
+| 75 | none | - | 8 | 3 | 0 | 0 |
+| 76 | none | - | 28 | 3 | 0 | 0 |
+| 77 | none | - | 37 | 3 | 0 | 0 |
+| 78 | none | - | 19 | 3 | 0 | 0 |
+| 79 | none | - | 29 | 3 | 0 | 0 |
 
-Ids 26+ continue past the decoded range with the same id echo; 30 holds
-`0x490980`, 31 holds `0x490550`. (The `0x48eec6`-style addresses cited
-elsewhere in this document are the XP-grant call sites six bytes inside
-these handlers, not the entries.) Id 19 has no handler but type 3, so the
-dispatcher sets bit 0 without calling anything; id 3's handler points
-outside the shipped image. The nine XP payers (1, 2, 4, 5, 7, 8, 10, 11,
-12) are exactly the type-3, duration-0 entries with nonzero flags whose
-handlers call `0x4501b0`; id 9 shares the shape but pays nothing.
+Thirty entries have handlers: **1..18, 30, 31, 32, 36, 37, 38, 40, 45, 50,
+52, 60 and 61**. Id 3's handler `0x6172d0` points outside the shipped image.
+Id 0 has no handler but type 3, so the dispatcher sets bit 0 without calling
+anything. Ids 19..29, 33..35, 39, 41..44, 46..49, 51, 53..59 and 62..79 have
+no handler. Duration is nonzero only on ids 0 (1), 20 (8), 25 (4), 33 (8),
+34 (8) and 42 (48), all handler-less; the nine XP payers (1, 2, 4, 5, 7, 8,
+10, 11 and 12) all have duration 0 and type 3. (The `0x48eec6`-style
+addresses cited elsewhere in this document are XP-grant call sites six bytes
+inside these handlers, not table entries.)
+
+### Handler behavior
+
+The nine XP granters share the gate-and-settings shape above. The ones not
+already detailed in the dig/mine/claim/attack paragraphs are:
+
+- **7 (`0x48f650`)** tests `0x44c910(tile, owner)`, pays XP, scales slot 10
+  (`0x6dd5f4`, 50) through `0x436980`/`0x42f650` and applies it with
+  `0x449520`; it plays sound `0x33d` once the finish bits are armed.
+  **8 (`0x48f7b0`)** does the same with `0x44cc20` and slot 11
+  (`0x6dd5f8`, 22).
+- **10 (`0x48f8e0`)** tests `0x44cb90` and pays XP, then chooses slot 14
+  (`0x6dd604`, -20000) when the tile owner word (`[tile+8] & 0xfff`) equals
+  the side word `0x6dd5d0`, otherwise slot 12 (`0x6dd5fc`, -4000). It scales
+  the chosen slot and calls `0x4da440(room, &amount, owner)`, re-checking the
+  room's `+0x1d` word; if it changed it calls `0x44e4a0` then `0x4bbc40`.
+- **11 (`0x48fae0`)** compares the creature owner with `0x6dd5d4`. The
+  equal arm pays XP and applies slot 13 (`0x6dd600`, -1500) tenfold without
+  work scaling; the other arm scales slot 13 normally. Both wrap the
+  application (`0x449520`) in level grid calls `0x4e5620`/`0x4e5790`,
+  require the room-definition bit `+0x43d & 0x80`, and queue messages
+  `0x21`/`0x22` when the room count from `0x4bc050` decreases.
+- **12 (`0x48fe10`)** requires a populated tile, pays XP, takes the room
+  via `0x44e4c0`, tests `0x4dbda0(room, owner)`, scales slot 15
+  (`0x6dd608`, 20000) and applies it with `0x4da440`; the test is repeated
+  after applying.
+- **6 (`0x48f4e0`)** grants no XP. It tests `0x44cb50` and applies slot 5
+  (`0x6dd5e0`, -140) scaled like attack; when the tile predicate fails it
+  walks the tile's linked thing list (`0x44db30`) and damages class-3 and
+  class-4 things by `-thing[+0x40]` through `0x4a98b0`. It always returns 0.
+- **9 (`0x490890`)** is the direct, unscaled slot 17 wall step. When the
+  wall finally clears (`0x449520` returns zero) and the tile owner differs
+  from `creature+0x28`, it queues message `0x0b` to that owner at the
+  action point and calls `0x4bdae0` with `0x38` on `creature+0x2a` and
+  `0x39` on the owner thing, then `0x485190(creature)`; it returns 0. If the
+  predicate is false it sets `+0xf0` bit 3 and returns 1 unless bits 1-2
+  are set.
+
+The remaining handlers split into timers/state flips, target resolvers and
+one shared room handler:
+
+- **13** returns 1 while `now <= stamp + 5`. **45 (`0x48ff50`)** returns 1
+  while `now <= stamp + 8`; past that it resolves thing id
+  `creature+0x398`, requires class 2 (`+0x12 == 2`) and calls its vtable
+  `+0x20`, then returns 0. **60 (`0x4916f0`)** returns 1 while
+  `now <= stamp + 3`; otherwise it clears bit 0 of `+0xf2`, calls
+  `0x4ac0d0` on `creature+0x38c` and copies the resulting three dwords to
+  `creature+0xf5`. **61 (`0x491750`)** returns 1 while
+  `now <= stamp + 1`, then toggles bit 0 of `+0xf2` and returns 0.
+- **14 (`0x48ffa0`)** and **15 (`0x4901c0`)** resolve a descriptor through
+  `0x48c160` with `creature+0x36f` and `creature+0x398`. Id 14 scans the
+  selected entries (`+0x789` count), copies the matching entry's `+0x12`
+  bit 0 into bit 10 of `+0x3e9`, uses entry dword `+2` as a delay unless
+  `+0x3e5` bit 7 is set, then resolves the target, calls `0x4ae830` with
+  rotated offsets, plays the target definition's sound and stores target
+  and action state via `0x4a2820`/`0x4a2890`. Id 15 is the SEH-wrapped
+  variant: it also honours `+0x3e5` bits 7 and 31, and when the target
+  type is `0x1e` copies the `creature+0x39c` thing's point into `+0x146`.
+- **17 (`0x490b10`)** mirrors owner-definition bit 29 into bit 10 of
+  `+0x3e9`, then waits on the owner's `+0x5ca` delay. It resolves thing id
+  `creature+0x398`, skipping `+0x16 == 2`, calls vtable `+0x34`, passes a
+  per-class definition byte (classes 0, 2, 3, 4) to `0x491410`, and damages
+  the thing with `0x4a98b0` using an angle-modified amount. It optionally
+  marks the target's `+0x3e9` bit 2, calls `0x488160`, queues message
+  `0xec` when the target's vtable `+0x28` is nonzero, and plays sound
+  `0xdb`.
+- **18 (`0x4915b0`)** reads the selected thing from level vtable `+0x264`,
+  requires its `+0x1bf` byte to resolve (via `0x4b3560`, minus 1) to this
+  creature's id, compares two stats from `0x48e690`/`0x436960`, and plays
+  sound `0xc9` or `0xcc` using elapsed time against `20/period` and the
+  owner-definition flags. It always returns 1.
+- **30 (`0x490980`)** waits on the owner's `+0x5ca` delay, then resolves
+  thing id `creature+0x398`; it rejects `+0x16 == 2`, calls vtable `+0x34`,
+  and if class (`+0x12`) is 2 calls `0x495fd0(thing, 0x12)`, returning 0.
+- **32 (`0x490a00`)** waits the same delay, requires `0x472f30(brain+0x24d)`
+  to be 5, takes `brain+0xa9/+0xad` as a point for level vtable `+0x200`,
+  resolves the tile's thing chain, and when a class-2 thing has species
+  byte `+0x12b == 0x0f` plays sound `0x112` (definition `+0x10e`). It
+  returns 1 when bit 1 of `+0xf0` is clear.
+- **36, 37 and 38 (`0x490e80`)** share one room handler. It resolves the tile
+  under the creature, requires `0x4e6d60(room) == 1` and the room's centre
+  tile equal to that tile, queues message `0x32` when the tile owner
+  differs from the creature owner, then branches on `0x44cc60` and the
+  room thing's species byte `+0x12b` (8 and `0x3d`). It tests `0x44c330`
+  ids `0x3e`/`0x3f`, queues `0x112`/`0x117` with sounds `0x31b`/`0x31c`
+  when health `+0x68` lies in `[0x3a0, 0x460)`, species 8 calls
+  `0x495fd0(thing, 0x1e)` and the `0x3d` arm toggles thing `+0x91` bit 7
+  and draws `creature+0x4c0` from the level LCG. On exit it calls
+  `0x486cf0(creature)` and clears the whole action block when the old
+  action id was `0x15` or the target row's `+0x1c` byte is set.
+- **40 (`0x491370`)** resolves thing id `creature+0x398` and, when it is
+  class 0, turns toward `thing+0x1a` via `0x4a96b0`; it always returns 1.
+- **50 (`0x4913b0`)** tests bit 13 (`0x2000`) of `+0x3e5`; if clear it
+  returns 0, otherwise it calls `0x4a98b0` on the creature itself with
+  amount `word[0x6dd97e] / period` and returns 1.
+- **52 (`0x4913f0`)** sets `+0xf0` bit 3 and returns 1 iff `creature+0x25d`
+  is `0xfc`.
 
 The `Level+0x1ed4` fill is mechanism and semantics, not inference. The
 initialiser at `0x50e860` (ending `0x510714`) writes straight-line
