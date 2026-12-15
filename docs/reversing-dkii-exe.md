@@ -6066,26 +6066,36 @@ retail binary carries no state-name strings):
 - **22**: enter `0x4754e0` cancels the job/motion via `0x486cf0`, zeroes
   seven words and sets movement mode 0 via `0x480ce0`; think `0x475550` acts
   only on messages `0xc4`/`0xc5`; leave calls `0x45a130` and
-  `0x480ce0(creature,0,0)`.
-- **23**: messages `0xd5`..`0xd7`. `0xd7` (`0x47c320`) returns 1 while
-  `FreezeTimer` (`+0x446`) is non-zero and otherwise posts message 1; `0xd5`
-  tests job `0x15` busy; its only slot is the trivial think `0x475660`.
+  `0x480ce0(creature,0,0)`. Its nine message handlers are decoded below;
+  `c4`, `c5` and `c8` are the `spFighting` bodies named by the diagnostic
+  strings at `0x688b18`..`0x688d1c`.
+- **23**: messages `0xd5`..`0xd7`, decoded below. `0xd7` (`0x47c320`)
+  returns 1 while `FreezeTimer` (`+0x446`) is non-zero and otherwise posts
+  message 1; `0xd5` returns 1 while an active job other than `0x15` runs,
+  else posts `0xd6` and builds a facing-offset point; `0xd6` is the two-phase
+  crouch/damage body. Its only slot is the trivial think `0x475660`.
 - **24**: trap-tag checks, decoded below. `0xc9`..`0xcb` require the
   `TrapTagId` at `creature+0x43c` to resolve through the thing table to a
   class-3 thing; `0xca` arms a random `+0xa7` deadline and `0xcb` starts job
   `0xd` or rolls the definition's `+0x5e0` chance; leave `0x458a80` clears
   `+0x43c` and that thing's `+0x114`.
 - **25**: movement mode 1: enter `0x457920` calls `0x480ce0(creature,1,0)` and
-  tests position/owner flags; leave `0x457940` calls mode 0.
+  tests position/owner flags; leave `0x457940` calls mode 0. Its three message
+  handlers are decoded below; owner byte `[owner+0x76]` bit 2 gates them and
+  they clear bit 20 (`0x100000`) of `+0x3e5`.
 - **26**: leave `0x470a80` clears bit 3 (`0x8`, `RebelActive`) of `+0x3e5`;
-  `0xfb` (`0x471190`) sets movement mode 0.
+  `0xfa` (`0x6172d0`) is the shared no-op returning 0, while `0xfb`
+  (`0x471190`) counts `brain+0x7e` and only after 30 calls enters mode 0 and
+  returns 0; below 31 it returns 1.
 - **27**: messages `0xd9`, `0xda`, `0x106`, decoded below. `0xd9` picks and
   posts a nearby point with LCG offsets, `0xda` is a no-op thunk, and
   `0x106` refreshes the movement position and attacks a warring class-4
   thing on the tile. No state slots.
 - **28**: 15 ids `0xe1`..`0xef`; think `0x4756a0` sends `0x4a98b0` with `-10`
-  only when the owner's `+0x19a` is not 2; handlers start jobs `0x2e` and
-  `0x32d` and post follow-up messages (`0xe9`, `0xec`).
+  only when the owner's `+0x19a` is not 2; all fifteen handlers are decoded
+  below. They are effect/manager scripts built from LCG rolls, the effect
+  emitter `0x503000`, audio event ids `0x111`, `0x12c`, `0x323`, `0x32d`,
+  `0x32e`, and jobs `0x2d`..`0x3b`.
 - **29**: following a possessed creature, decoded below. `0xf3` tests
   `+0x475` `PossessedCreatureFollowing`, bit 7 (`Possessed`) of `+0x3e5`
   and the `+0x471` `FollowingPossessedDelay` timer, posting point `0xf3` or
@@ -6096,12 +6106,15 @@ retail binary carries no state-name strings):
   toggled `+0xf2` bit, `+0xf3` direction, `+0x480` `ThrownDirection`,
   `+0x486` `WallHitFlipIt`, the sin/cos tables and the `+0x103` velocity
   through `0x4a8ae0`; `0xf6` returns true while that velocity is non-zero.
-- **31**: see 16/31.
+- **31**: combat-pit flag and messages `0x8b`..`0x8d`, decoded below. Its
+  enter clears bit 15 of `+0x3e5`, as listed under 16/31; its think
+  `0x4757b0` queues action triple (5,0,3) per `brain+0xab` countdown and its
+  leave is `0x4765d0`. The three messages are nearby-thing/point reactions.
 
 Several kinds still have no enter, think or leave slot at all (1, 2, 7, 18,
 19, 20, 21, 24 enter/think, 27, 29, 30); the kind-7, kind-18, kind-0 and
-remaining small-kind handlers are decoded below. The names above are recovered
-descriptions, not strings from the image.
+remaining small-kind sections below decode their per-message handlers. The
+names above are recovered descriptions, not strings from the image.
 
 ### Kind 18: the 34 per-message handlers
 
@@ -7276,6 +7289,308 @@ Shared bodies:
   It always returns 1.
 - `f6` (`0x47e1c0`): returns 1 when both dwords `creature+0x103` and
   `creature+0x107` are non-zero, else 0.
+
+### Kinds 22, 23, 25, 26, 28 and 31: remaining handlers
+
+These six kinds cover 35 message rows. "Active job" again means a job id
+other than 0 and `0x15`, `def = [creature+0x36f]`, and `now` is
+`0x50b3c0(level)`. `0x48e700` starts a job, `0x48e430` starts one through the
+alternate entry, `0x4873f0` clears a job slot, `0x45d850` unlinks a target
+from the attacker ring, and `0x45d5b0` is the rebel/panic test used below.
+`0x503000(level, &effect)` emits an effect record; `0x471c10(brain, id, flag)`
+posts a message and `0x46e650(brain, &point, id, flag)` posts a point message.
+The LCG is the per-level generator at `level+0x15a0`: it stores
+`seed = seed * 0x19660d + 0x3c6ef35f` and uses `ror(seed, 13)` for each draw.
+
+**Kind 22 (`c4`..`c8`, `f8`, `f9`, `100`, `101`).**
+
+- Shared target cleanup at the head of `c4`, `c5` and `c8`: when
+  `word [creature+0x4f5]` names a live thing, the block nibble
+  `[creature+0x51c] & 0xf` is below 2 or is 3, and the target's `+0x12` is
+  zero, it calls `0x45d850(target, word [creature+4])`; it then clears
+  `+0x4f5`, and if bit 2 of `+0x3e5` is set and `word [creature+0x3f8]` is
+  non-zero calls `0x487400(creature)`.
+- `c4` (`0x45dde0`): runs that cleanup. When `brain+0x18` (enter tick) equals
+  `now`, it sets movement mode 1 (`0x480ce0(creature,1,0)`) and, unless the
+  block low nibble is 3, sends manager event 6 through
+  `0x4ba8e0(level+0x2de4, 6, word [creature+0x28], x, y, 1)` with the tile
+  coordinates of `creature+0x1a`. It then calls `0x45e2f0(c4)` and returns
+  its result.
+- `c5` (`0x45e2f0`): the main `spFighting` body. It runs the cleanup, clears
+  bit 7 (`0x80`) of `creature+0x231` and bit 0 of `creature+0x232`, saves
+  `def`, and rejects with 0 a possessed creature (bit 7 of `+0x3e5`, logging
+  `0x688d1c`) or a non-fighter (`+0x462` bit 0 clear and `+0x3e5` bit 2
+  clear, logging `0x688cb4`). With no target it calls `0x45bea0`; a non-zero
+  result returns 1, otherwise block nibble `0xf` delegates to `0x4602c0`.
+  With a target it validates the target (including the invalid-tag log
+  `0x688c80`); a failed target unlinks and returns 0. On a live target:
+  - `0x45ff30 != 0` skips ahead. Otherwise, when `0x45e060` is non-zero,
+    the enter tick differs from `now`, and `0x4604b0(brain)` succeeds, it
+    clears bit 7 of `+0x231`, sets bit 0 of `+0x232` when the creature's
+    side word `+0x28` is not `[0x6dd5d4]` (clears it when equal), and
+    returns 1.
+  - When the fear check `0x45df40` is non-zero, it releases any `+0x475`
+    entry, scales `def+0x696` by row `0xf3` (`level 1` direct), and sets
+    `byte [block+0x34]` from the capped quotient of `word [block+0x28]`
+    into `[0x6dda39]`..`[0x6dda3a]` (zero delay logs `0x688c30` and stores
+    0). It also zeroes `+0x34` when the target is absent, `def+0x67e` is
+    zero, or the target's `+0x5b8` exceeds the creature's, then posts `0xc8`
+    and returns 1.
+  - The tail at `0x45e8f2` returns 1 while an active job runs. With no target
+    it retries `0x45bea0` and otherwise returns the result of `0x4602c0`
+    when the block nibble is `0xf`, else 0. With a target it sets bit 7 of
+    `+0x231` and clears bit 0 of `+0x232`; when `def+0x67e == 4` and
+    `+0x3e5` bit 2 is clear it cleans the target and re-acquires through
+    `0x45bea0` (a failed re-acquisition logs `0x688bd8` and returns 0).
+  - If `0x45dbb0(creature)` succeeds, the block nibble selects the attack:
+    0/2 require `0x484d40(creature, highNibble, def)`, start job `0x10`
+    (`0x48e700`), stamp `now` at `creature+0x41a+4*highNibble`, and for a
+    class-0 target call `0x459d90(target, creatureId, 0)`; 3 does the same
+    setup but clears `word [block+4]` and the low nibble instead of
+    appending; 1/4 require `0x484ef0(creature, def)`, start job `0x11`,
+    stamp `now` at `creature+0x426`, and append selector 1 for a class-0
+    target. Start failures log `0x688b8c` (job `0x10`) or `0x688b50` (job
+    `0x11`) and still return 1. Any nibble above 4 logs `0x688b18` and
+    returns 0.
+  - When `0x45dbb0` fails, it clears the two `+0x231`/`+0x232` bits, cleans
+    and re-acquires a class-0 target, then calls
+    `0x46eaf0(brain, targetThing, word [block], brain+0x10)`. A hit uses the
+    vtable at `[0x74b100]+0x20` with event `0xd6` and the owner/def sound
+    `word [def+0x6e3]`, storing the result at `creature+0x2e`, and returns
+    1. Otherwise block nibble 0 or 2 requires line of sight
+    `0x449e70(level+0x9da, creature+0x1a, target+0x1a, 0, 1)`, builds the
+    unit direction with `0x650060`, probes up to four tiles with level
+    vtable `+0x200`/`+0x1d4`, and posts the current message id as a point
+    message through `0x46e650`, returning whether it was accepted.
+- `c6` (`0x6172d0`) is the shared no-op returning 0. `c7` (`0x460b70`) sets
+  movement mode 0 (`0x480ce0(creature,0,0)`) and returns 0. `f9` and `101`
+  share `0x451bc0`, which treats `creature+0x3a8` as active only when it is
+  non-zero and not `0x15` and returns that Boolean.
+- `c8` (`0x45f5c0`): same cleanup and bit clear at entry. When the extra
+  word `creature+0x525` is non-zero it stores `byte [creature+0x525]-1` in
+  `block+0x34` and runs the chase body: after the target checks it calls
+  `0x45df40`; if a target exists and either fear is set or `+0x475` is
+  non-zero it proceeds to `0x459a30(creature,0)`, refreshes the target with
+  `0x45ba00`, moves the id into `block+4` and appends the creature to the
+  target ring with `0x459d10(target, creatureId, nibble)` (clearing
+  `block+4` on a full ring), then compares the squared distance against
+  `max(0x4000, ...) * 5 / 4`. Beyond it sets mode 1 and returns 1. Within it
+  builds `{cos, -sin, 0}` from facing `+0xf3` scaled by `def+0x5bc`, calls
+  `0x460080(creature, &vec)`, and on success sets mode 2 and calls
+  `0x4a8b20(creature, &vec)`; on failure it posts `0xc4` when `0x45ff30` is
+  set, else clears `block+0x34`, and returns 1.
+- `c8`, continued: when no target is present or fear is clear it posts `0xc4`
+  and returns 1 unless `+0x475` is non-zero. With `+0x525 == 0` it copies
+  the creature point and calls `0x45fe30`; on success it compares the two
+  `0x4ef960(owner, point, 0x5000)` ground scores and returns 0 when three
+  quarters of one already exceeds the other, otherwise calls `0x470a90` with
+  three halves of the surplus, unlinks the target, clears the two bits, sets
+  bit 0 of `+0x232` and returns 1. If `0x45fe30` returns 0 it cleans the
+  target and returns `0x4604b0(brain) != 0`.
+- `f8` (`0x470e50`): walks the first owned-thing chain looking for a
+  creature with state `[thing+0x25d] == 0xf9` more than 8 tiles away (which
+  returns 0), using the first owned thing as the candidate. It takes the
+  target thing from `word [brain+0xb1]`, requires the candidate's room/thing
+  match (`word [candidate+0x3b8] == word [target+4]`, or definition
+  `+0x2b5 == 6` with `+0x2b9 == target tag`), health above one quarter of
+  the row-`0xe1`-scaled `def+0x692`, `creature+0x289 != 2`, and message kind
+  not 3 or 7 (and not `0xfb` when state `+0x32c == 6`). It posts point
+  `0xfb` at the scratch point `brain+0xa7`/`+0xab`/`+0xaf` (flag `0x80`
+  when `creature+0x36e` equals `[0x694de4]`, else 0), sets the candidate to
+  mode 1 at speed `word [def+0x5b8]`, zeroes `+0x32c`, subtracts the
+  row-`0x105`-scaled `def+0x698` from the point's countdown word and repeats
+  the scan until negative. It then plays audio event `0x2fa` on the creature
+  position, posts message 1 and then `0xf9` flag 0, starts job `0x4f` when
+  `def+0x686` bit 0 is set, and returns 1.
+- `100` (`0x460410`): requires `creature+0xa7` to resolve to a class-6 thing
+  (else zeroes that word and returns 0). It calls `0x4a96b0` on the target
+  point; an occupied result returns 1. Otherwise it posts `0x101` flag 0 and
+  on acceptance starts job `0x37` through `0x48e760` at `creature+0x1a`,
+  returning 1 (failure returns 0).
+
+**Kind 23 (`d5`..`d7`).**
+
+- `d5` (`0x459190`): returns 1 while an active job runs. Otherwise it posts
+  `0xd6`; on acceptance it takes facing `+0xf3`, computes definition
+  `+0x4` step length through `0x48c3c0(def, 3)`, builds the sin/cos offset
+  from tables `0x6b59e8` and `0x6b61e8`, adds it to the creature position,
+  compares the destination tile byte with the current tile byte, and when
+  the new tile is valid (`level vtable +0x1d4`, level byte at `+0xa` not
+  marked by `0x6cd1a0[...]+0x17b` bit 0) and the bytes differ, stores the
+  point via `0x4ac0d0` into `creature+0xf5`. It sets `brain+0xab = now +
+  10` and returns 1; a rejected `0xd6` returns 0.
+- `d6` (`0x459330`): clears bit 15 (`0x8000`) of `+0x3e5`, snapshots the
+  creature point, and looks up the current tile/room (`0x44e4c0`). While
+  `brain+0xab >= now` it takes the damage tail: it calls vtable `+0x94` and,
+  when that answers 0, calls
+  `0x4a98b0(creature, -1, word [creature+0x36], 1)`. Once `now` passes
+  `brain+0xab`, `brain+0xa7` selects a state:
+  - state 1 lowers local z by `0x200` (floor 0), sets state 2, and on an
+    occupied tile in room kind `0x10` that passes `0x44cc60` and
+    `0x4dd5b0` snaps x/y low bits to `0x400`/`0x400`, sets facing and
+    `+0x101` to `0x300`, writes `creature+0xf5`, and sends level event
+    `0x149`; it then calls `0x4ac0e0` and returns 1;
+  - state 2 raises z by `0x200` with ceiling `0x1000`, clears state to 0,
+    calls `0x4ac0e0`, and returns 1;
+  - state 0 with no active job, an occupied tile in room kind `0x10`
+    passing `0x44cc60`, sets state 1 and sends event `0x149`; every other
+    state-0 path takes the damage tail. Always returns 1.
+- `d7` (`0x47c320`): returns 1 while `word [creature+0x446]`
+  (`FreezeTimer`) is non-zero; at zero it posts message 1 flag 0 and returns
+  0.
+
+**Kind 25 (`bb`..`bd`).**
+
+- All three check owner record `[creature+0x2a]` byte `+0x76` bit 2. When
+  clear they clear bit 20 (`0x100000`) of `+0x3e5` and return 0.
+- `bb` (`0x457850`): builds the owner's tile centre
+  (`owner+0x13a`/`+0x13c`, each `<<12 +0x800`) and posts point `0xbc` flag 0.
+  Accepted returns 1. Rejected sends manager event `0x4d` via
+  `0x4ba8e0(level+0x2de4, 0x4d, word [creature+0x28], 0, 0, 1)`, clears
+  bit 20 of `+0x3e5`, and returns 0.
+- `bc` (`0x457950`): if the creature's tile differs from the owner tile
+  `+0x13a`/`+0x13c` it posts `0xbb` flag 0; whether or not that was
+  accepted it then posts `0xbd` flag 0 and returns 1.
+- `bd` (`0x4579e0`): uses the owner tile as the centre and tries up to four
+  offsets in order from the four-entry, 8-byte table at `0x6b0dd0`, starting
+  at the first LCG value `& 3`. It skips an offset when its largest axis is
+  above
+  2 or when level vtable `+0x208` says the tile is blocked. Each candidate
+  draws `% 9` from the signed offset pairs at `0x689480` (`two words per
+  entry`), ORs the signed x/y offsets into the low 12 bits of the tile
+  centre, and posts point `0xbd` flag 0 via `0x46e650`. The first accepted
+  point returns 1; after four misses it clears bit 20 of `+0x3e5` and
+  returns 0.
+
+**Kind 26 (`fa`, `fb`).**
+
+- `fa` (`0x6172d0`) returns 0. `fb` (`0x471190`) increments
+  `brain+0x7e`; while the new value is at most `0x1e` it returns 1. On the
+  31st call it sets movement mode 0 and returns 0.
+
+**Kind 28 (`e1`..`ef`).**
+
+- `e1` (`0x46f680`): owner record `[creature+0x2a]` dword `+0x76` bit 11
+  skips the early think/motion branch below (the later two-period effect
+  still runs). On think 1 it cancels an active job other than
+  `0x15`, sends level event `0x7a`, sets `byte [creature+0x8f] = 0xff`, and
+  sets bit 0 of dword `+0x9f`. At one period it sends event `0x1e` with facing
+  `+0xf3`; later it decays `+0x8f` by `0x40` toward 0. At two periods it
+  emits effect type `0x66`/secondary `0x73` at the owner point `+0xb35` with
+  owner tag `word [owner+4]`, clears bit 0 of `creature+0xf2`, and posts
+  `0xe2` flag 0. Returns 1.
+- `e2` (`0x46f810`): gets the record from `level+4` object `+0x10` via its
+  vtable `+0xc0`; when `[record+0xda8] == 0x12` it decrements `brain+0x1c`
+  and returns 1. Otherwise from think 4 it emits effect type 4 at the owner
+  point `+0xb29`/`+0xb2d` with owner tag, posts `0xe3` flag 0, and returns 1.
+- `e3` (`0x46f8e0`): same record test through `[record+0xdfa]`; non-zero
+  decrements the think count. On think 1 it clears bit 17 (`0x20000`) of
+  `+0x3e9`, refreshes the owner point via `0x4ac0d0`, sends level event
+  `0x7e`, plays event `0x32d`, emits effects `0x64`/`0x73` and `0x11`,
+  starts job `0x3b`, toggles bit 0 of `+0xf2`, sets bit 0 of `+0x9f`, and
+  clears `byte [creature+0x8f]`. On later thinks it ramps `+0x8f` by `0x10`
+  to `0xff`; at saturation, with no active job, it clears `creature+0x9f`
+  bit 0 and posts `0xe4`. Returns 1.
+- `e4` (`0x46fae0`): on think 1 starts job `0x2e` and plays event `0x12c`;
+  otherwise, if no active job runs, posts `0xe5` flag 0. Always returns 1.
+- `e5` (`0x46fb60`): requires owner word `+0xb3d` to resolve to a class-2
+  thing, else returns 0. It copies that thing's point, checks `0x4aa140`,
+  then `0x4c70c0(creature+0x123, &point, 0x26, creature)`. On success it
+  posts `0xe7` flag 0, stores `brain+0xdf = 0xe6`, and copies the point into
+  `brain+0xe3`/`+0xe7`. Always returns 1 once the class check passes.
+- `e6` (`0x46fc20`): on think 1 it sets facing `+0xf3 = 0x400`, emits
+  effects `0x11`, `0x65`/`0x73`, and `0x84`, starts job `0x2f`, sets bit 3
+  of `creature+0xf0`, calls vtable `+0x20` on the thing named by owner word
+  `+0xb3d`, zeroes `brain+0xab`, and plays event `0x32e`. Later, while
+  `brain+0xab == 0`, it decrements the think count and, after
+  `[creature+0x3a4] + 13 * period`, calls through the `[level+4]+0x10`
+  object's vtable `+0xfc` with `0x1f40`, the creature and two locals; success
+  sets bit 17 of `+0x3e9`, sends level event `0x102`, and sets
+  `brain+0xab = 1`. When `brain+0x72 == 0` it calls the `[level+4]+0xc`
+  object's vtable `+0x40` and sets `brain+0x72 = 1`. Returns
+  1.
+- `e7` (`0x470770`): scans the 3x3 tiles around the creature. For each tile
+  it calls `0x44c1c0(tile, 3)` and, when the object exists and byte `+0x10b`
+  has `0x20` clear, invokes its vtable `+0x20`; it then checks class 4: if
+  its `+0x108` is zero it compares owner word `+0x28` and, on a match with
+  non-zero `+0x110`, calls `0x49d6a0(0)`, otherwise `0x49dc70()`. It finishes
+  the per-tile class-0 lookup, calls `0x46da70(brain)`, resolves the tile
+  under the creature, calls `0x44d680` on it, and returns the `0x46da70`
+  result.
+- `e8` (`0x46fe70`): clears bit 17 of `+0x3e9`. On think 1 it sends level
+  event `0x7e`; on think 1 through 11 it returns 1. On think 1 or 12 and
+  above it plays event `0x32d` and posts `0xe9` flag 0, returning 1.
+- `e9` (`0x46ff10`): on think 1 it toggles bit 0 of `+0xf2`, clears
+  `byte [creature+0x8f]`, and sets bit 0 of dword `+0x9f`. It then raises
+  `+0x8f` by `0x20` clamped to `0xff`; when already `0xff` it clears bit 0
+  of `+0x9f` and posts `0xea` flag 0. Always returns 1.
+- `ea` (`0x46ff80`): on think 1 starts job `0x2e` through `0x48e430` and
+  plays event `0x12c`, returning 1. Otherwise, with no active job, it calls
+  `0x486040(1)` then `0x4860d0(1)` and posts `0xeb` flag 0. Returns 1.
+- `eb` (`0x470020`): calls `0x486040(1)` and `0x4860d0(1)`, then, with no
+  active job, draws LCG `% 3`. Remainder 0 posts `0xec`; otherwise it calls
+  `0x45d5b0(creature, 1)` and if that answers 0 posts `0xef` flag 0. Returns
+  1.
+- `ec` (`0x4700d0`): resolves the current tile and draws the LCG. When its
+  low bit is set it searches `0x44c390(tile, 9, 4, &thing)`; a hit posts point
+  `0xed` at `thing+0x1a` via `0x46e650`. Accepted: if
+  `byte [thing+0x12b] == 9` it sets `[thing+0x151] = 1` and calls
+  `0x495fd0(thing, 8)`, otherwise it sets `[thing+0x14d] = 1` and calls the
+  same helper; either returns 1. On a miss or rejected `0xed` post it rolls
+  a count `LCG & 3 + 4` (4..7), repeats
+  `0x47b3b0(creature, &point, count)` until a point is
+  accepted or the count expires, then draws `% 9` from the signed offset
+  table at `0x689480` and replaces the low 12 bits of x and y. It posts
+  point `0xeb` flag 0; rejected posts `0xeb` flag 0 via `0x471c10`. Returns 1.
+- `ed` (`0x470290`): resolves the current tile. On think 1 it calls
+  `0x44c330(tile, 9, &thing)`: failure posts `0xeb` and returns 1; success
+  plays event `0x323` at `thing+0x1a` and event `0x111` with the thing
+  definition `+0x10e`, storing the audio result at `thing+0x2e`, and returns
+  1. On later thinks, with no active job, a class-9 hit at the current tile
+  first sends level event `word [[thing+0x12c]+0x115]` with its point/facing
+  when non-zero, then rolls `LCG % 3`; remainder 0 starts job `0x2d` on the
+  creature at that thing's id. With no tile hit, the same roll posts `0xeb`
+  on 0 and `0xec` otherwise. Returns 1.
+- `ee` (`0x475660`): trivial think returning 1. `ef` (`0x470480`): on think
+  1 it cancels an active job unless it is `0x2f`; unless an active job `0x2f`
+  is already present it starts job `0x2e` and plays event `0x12c`. It sends
+  level event `0x7a` and sets bit 0 of `+0x9f`. From `6 * period` onward it
+  decays `byte [creature+0x8f]` by `0x20`; reaching 0 calls the creature
+  vtable `+0x20` and clears bit 5 (`0x20`) of `+0x3e5`. Returns 1.
+
+**Kind 31 (`8b`..`8d`).**
+
+- `8b` (`0x4506a0`): resolves the current tile and reads radius 4 or 8
+  from `0x44cc60(tile)`. It walks the tile's head thing chain (`word [tile]`,
+  next `thing+0xc`) to see whether a class-0 thing other than the creature
+  shares the tile. It reads the target thing `word [creature+0x3b8]` and, if
+  another class-0 creature is present (or only when an LCG `% 100` draw is
+  at most `0x23` otherwise), asks `0x4da230(target, creaturePos, &point,
+  radius, 1, 1)` for a point; failure falls back to the creature position.
+  It then adds two LCG low-12-bit jitters `% 0x555 + 0x555` to x and y and
+  posts point `0x8c` flag `0x80`. Accepted returns 1; rejected posts message
+  1 flag 0 and returns `0x4500b0(creature) != 0`.
+- `8c` (`0x4508a0`): first walks the tile's head thing chain and, on the
+  first class-0 thing other than the creature, posts `0x8b`; accepted returns
+  1.
+  Otherwise it takes the thing `word [creature+0x3b8]`, builds its tile
+  centre from words `+0x27`/`+0x29`, and requires `0x4a96b0` to report an
+  empty result. It then gets jobs 8 and `0x14` from the definition through
+  `0x48c5d0` and proceeds when either job's byte `+0xb` bit 0 is set. A
+  `% 100` LCG draw selects job `0x45` when the remainder exceeds 30,
+  otherwise `0x46` with a second LCG drawing argument 1 or 2. It calls
+  `0x48e760` to start the job, then posts `0x8d` flag 0 and returns 1 (even
+  when the job start fails).
+- `8d` (`0x450a30`): on think 1, or when the creature position still equals
+  the cached `brain+0xac`/`+0xb0`, it refreshes that cache and checks the
+  active job. When the position changed, it posts `0x8b`; on acceptance it
+  cancels an active job with `0x48ea30` and returns 1. After refreshing the
+  cache, an active job returns 1; otherwise it resolves the current tile.
+  On an occupied tile it asks `0x44e4c0(tile)`/`0x4cdc60(room, &local)`; when
+  that returns a non-zero local it posts `0x8b` and returns its acceptance.
+  Otherwise it compares `now - [room+0x53]` with `4 * [0x6dd618]`: above
+  that threshold it returns 0, otherwise it posts `0x8b` and returns the
+  post result.
 
 ## Still open
 
