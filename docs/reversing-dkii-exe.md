@@ -1132,11 +1132,37 @@ and Combat Pit reuse for their own counters. The room's corpse list is the one
 at `room+0x10`, dumped as `DeadBodyList`: `0x4d2340`, another of the kind-14
 descriptor pointers, walks it, takes each entry out of the room with
 `0x4db870` and releases it through vtable `+0x24` with the word
-`[0x6dd5d0]`. Which of the creature definition's words `+0x6bf` is, and what
-the `thing+0x12c` stage counts, are still unidentified; every shipped
-`Creatures.kwd` row carries 0 at record `+0x6bf` except the Salamander's 49,
-so the word is either remapped by the loader or filled from per-creature class
-data.
+`[0x6dd5d0]`.
+
+The word at `+0x6bf` is a per-creature corpse magnitude, and its load chain is
+pinned. The row filler copies `Creatures.kwd` row `+0xF22` into settings
+`+0x1312` and marks the field present at `+0x16c` (`0x55f61c`..`0x55f629`);
+the settings-to-definition copier then writes it to definition `+0x6bf`
+(`0x48b678`..`0x48b67f`). The record's own `+0x6bf` column is a different
+field and has no bearing on this one. Across the 44 shipped rows the value is
+200 on most, 5000 on the Dark Angel (row 22), 500 on the Unique Dark Angel
+(row 43), and 0 on the Imp, Vampire, Skeleton, Stone Knight and the unique
+Skeleton and Vampire — most corpses are worth 200 points, the Dark Angel's
+5000, and imps and the undead none. The executable has no field dump for the
+creature definition (unlike the room and thing dumps), so no shipped string
+names the column, and this routine is its only behavioural reader in the
+image. The definition's only other writers are the zeroing constructor
+(`0x489edd`), that copier, the attribute setter's id `0x13` (`0x48c8fb`) and
+the definition-to-definition copy (`0x513568`).
+
+`thing+0x12c` is the **death kind**, not a corpse age, and it selects which
+percentage row scales the base. The dead-body routine `0x4a7a90` holds the only
+byte-wide store to that offset in the image (`0x4a7b3e`), and it takes the byte
+from its caller; the only direct call site is `0x4aeb7c` inside the thing
+manager's dead-body maker `0x4aeb20`. The same routine stamps the creature
+type id into `thing+0x127` (`0x4aeb76`), resolves that type to the definition
+through the manager's vtable slot `+0xc0` and stores the pointer at
+`thing+0x128` (`0x4a7ab7`..`0x4a7ac6`), and sets the corpse timer at
+`thing+0x40` from variable 23 times the level cadence
+(`0x4a7b25`..`0x4a7b3b`), 23 × 4 = 92 ticks as shipped. Kind 1 is the special
+case at both ends: the meter adds the column unscaled, and the dead-body draw
+code `0x4a80d0` builds its effect id as `(kind + 0xf) << 8`, which is `0x1000`
+for kind 1 and a different death effect for every other kind.
 
 The meter spends at global variable **26**. `0x4d248c` loads `[0x6dd634]` into
 `edi`; the settings block starts at `0x6dd5d8` and holds id N at
@@ -3806,7 +3832,10 @@ The id table, as decompiled:
 One of the ids is also traced back to a shipped record field: id `0x13`
 (`+0x6bf`) is filled from `Creatures.kwd` `+0xF22` through settings `+0x1312`
 (`0x55f61c`..`0x55f629`, then `0x48b678`..`0x48b67f`), and the shipped values
-are 200 for most creatures, 500/5000 for the Dark Angel and 0 for the undead.
+are 200 for most creatures, 5000 for the Dark Angel (row 22) and 500 for its
+unique (row 43), and 0 for the Imp, Vampire, Skeleton, Stone Knight and the
+unique Skeleton and Vampire. Its only behavioural reader is the graveyard's
+decompose meter above, which treats it as each corpse's contribution.
 
 Ids `0x15`, `0x16` and `0x17` divide the value by `game+0x40` (the level
 cadence, 4 in every shipped level) before storing, so they are
@@ -4834,10 +4863,13 @@ it leaves one clear consumer, `0x4de3e0`, and that one is presentation: the room
 info panel formats its description strings from the type record at
 `*(room + 0x19)`, switching on the room kind byte at `+0x18` and reading `+0x44e`,
 `+0x43c` and `+0x448` for the numbers it displays. No room effect is claimed as
-recovered from these display fields; a casino yield and a workshop rate are
-still open, and are presumably reached from the room tick instead. Creature
-repair, which this note once expected to find here as a lair rate, turned out
-not to be a room effect at all (see "Recovered: the creature repair tick").
+recovered from these display fields. The two economies this note once listed
+as still open came from the room ticks instead and are now recovered: the
+workshop tick `0x475e50`, whose manufacturing word and level-18 percentage are
+recorded with the training rows above, and the casino's `FUN_004cd1d0` (see
+"Recovered: the room descriptor table, and how a casino pays"). Creature repair,
+which this note once expected to find here as a lair rate, turned out not to
+be a room effect at all (see "Recovered: the creature repair tick").
 
 ## Recovered: what a thing's definition slot holds
 

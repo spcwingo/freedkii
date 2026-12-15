@@ -57,8 +57,10 @@ What is implemented and verified:
   traps and workshop-manufactured doors, temple
   heart healing and resurrection, prison capture and conversion, graveyard and
   torture-chamber prerequisites (the original's graveyard also collects a
-  decompose meter and raises a vampire per 60 points; the port does not
-  simulate corpses or that spawn);
+  decompose meter, adding each corpse's `Creatures.kwd` `+0xF22` value — 200
+  for most, 5000 for the Dark Angel, 0 for imps and the undead — scaled by a
+  per-death-kind percentage, and raises a vampire per 60 points; the port does
+  not simulate corpses or that spawn);
 - 13 creature types with distinct hit points, damage, range, speed, mana cost
   and research tier; shipped health/damage/pay values; experience and levelling
   to 10; a claimed portal that attracts them according to the rooms built, and
