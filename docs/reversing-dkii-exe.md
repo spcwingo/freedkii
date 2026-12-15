@@ -2902,9 +2902,10 @@ current tick, applies `-(definition+0x61a)` through `0x4a98b0`, calls
 `0x491be0(creature, 5, 0, 0)` and sends message `0x3c` to the object at
 `creature+0x2a`; `0xfd` and `0xfe` fall through to the ordinary room and
 facing path every other id uses. So the predicate groups two damage messages
-with two ordinary ones, and the names stay open because the table rows are
-built at run time. The next probe is the sub-object's own state setter, the
-only writer, since no instruction stores to `[thing+0x25d]` directly.
+with two ordinary ones. The ids still have no names, but their rows and
+handlers are known now (see the message-table section below). The next probe
+is the sub-object's own state setter, the only writer, since no instruction
+stores to `[thing+0x25d]` directly.
 
 The posting sites pin the events even though the names do not. `0xfd` is the
 hit reaction: the shot routine posts it to the victim after applying damage
