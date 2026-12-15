@@ -5775,9 +5775,9 @@ the four together: `0x47b9e0` (`0xce`) plays sound `0xc7`, stores the result at
 `definition+0x74c` ticks from the message's `+0x18` stamp, then runs the
 creation path at `0x47bb7c`, which posts `0xfe` when type `0x65` cannot be
 made; `0x47bbc0` (`0xfe`) returns early while the creature has a job other
-than `0x15`, and otherwise calls the creature's vtable slot `+0x1d4` with a
-position offset by `0x48c3c0(creature, 2)` through the sine/cosine tables at
-`0x6b59e8` and `0x6b61e8`. The message handler `0x483da0` separates them too:
+than `0x15`, and otherwise calls slot `+0x1d4` of the object at `message+0xc`
+with a position offset by `0x48c3c0(creature, 2)` through the sine/cosine
+tables at `0x6b59e8` and `0x6b61e8`. The message handler `0x483da0` separates them too:
 `0xce` and `0xfc` take its damage tail while `0xfd` and `0xfe` follow the
 ordinary room-and-facing path (see the trap-damage note above).
 
