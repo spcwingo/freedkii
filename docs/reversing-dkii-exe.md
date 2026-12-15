@@ -6013,9 +6013,11 @@ retail binary carries no state-name strings):
   leave `0x462f60` cancels the job and releases carried/dragged ids.
 - **4**: research (Library tick `0x475ce0`, PORTING): scales `+0x6bb` by row
   17 and calls `0x4b9080`, which banks points into `player+0x20f`/`+0x213`.
-  Enter/leave add and remove the room member.
+  Enter/leave add and remove the room member. Its seven message handlers
+  (`0x35`..`0x3b`) are decoded below.
 - **5**: manufacturing (Workshop tick `0x475e50`, PORTING): scales `+0x6bd`
-  by row 18 and calls `0x4b9560`; enter/leave adjust the room's `+0x8a`.
+  by row 18 and calls `0x4b9560`; enter/leave adjust the room's `+0x8a`. Its
+  five message handlers (`0x3f`..`0x43`) are decoded below.
 - **6 / 8 / 9 / 10**: periodic recovery ticks. 6, 9 and 10 enter with the
   trivial `0x475660` and think via `0x475980`, `0x475940`, `0x4759b0`; 8's
   think is the trivial one. They call `0x4d5130`, a second repair routine
@@ -7591,6 +7593,110 @@ The LCG is the per-level generator at `level+0x15a0`: it stores
   Otherwise it compares `now - [room+0x53]` with `4 * [0x6dd618]`: above
   that threshold it returns 0, otherwise it posts `0x8b` and returns the
   post result.
+
+### Kinds 4 and 5: research and workshop handlers
+
+These twelve rows drive Library research (`0x35`..`0x3b`) and Workshop
+manufacturing (`0x3f`..`0x43`). `brain+0x1c` is the think count,
+`brain+0xa9`/`+0xad` caches a target point, `brain+0xb1`/`+0xb5` the previous
+creature position, and `brain+0xb9` records which manufacturing branch ran.
+Shared helpers are `0x44c330(tile,species,&thing)` (finds a class-2 thing of
+that species on the tile), `0x4a96b0(creature,&angle,&point)` (turns toward a
+point and returns a pointer to its still-turning word),
+`0x44cd80(tile,&dir)` (finds a free neighbouring direction),
+`0x4d7030`/`0x4ea820(room,creature,&thing,&point)` (finds a Library or
+Workshop target and a fallback point), `0x4dd780(room,creature)` (room
+member check), `0x4bcb60(owner,6,defByte,&pos,creature,&room)` (asks for
+another Library room of at least capacity byte `def+0x672`),
+`0x4d9e80(room,&point,1,0)` (picks a free room point), and
+`0x4941d0(0x2e,x,y)` (marks class-2 species `0x2e` things on that tile).
+
+- `35` (`0x454d60`): on think count 1 calls `0x486cf0`. If our owner's dword
+  `+0x213` is zero, think 1 starts job `0x2b` through `0x48e430` and it
+  returns whether a job other than `0x15` is active. Otherwise it requires
+  `0x44c500(tile, 6, word [creature+0x28], 0)` (Library) and returns 1 when
+  that fails. It calls `0x4d7030` on the current room. When a target is
+  returned, it copies the target's point and resolves its tile: if
+  `0x44cd80` finds a direction it takes the tile centre plus the stride
+  table `0x6b0dd0`/`+0x6b0dd4` (entry stride 8) divided by four; otherwise it
+  offsets the target by the radius from definition words `+0xf8`/`+0x63a`
+  along the creature facing `+0xf3` with the sin/cos tables
+  `0x6b59e8`/`0x6b61e8` (adding a half-turn when `thing+0x149 == 2` and an
+  LCG bit is set). It posts point `0x36` flag `0x80`; acceptance stores the
+  target's own position at `brain+0xa9`/`+0xad`. With no `0x4d7030` target
+  it posts the returned fallback point as `0x36` flag `0x80` and caches that
+  point on acceptance. Returns 1 either way.
+- `36` (`0x4550a0`): resolves the tile at the cached point and searches
+  species `0x40`, then `0x3a`. On a miss it posts `0x35` flag 0: rejection
+  returns 0, while acceptance skips the turn check and falls into the job
+  roll below. On a hit it turns with `0x4a96b0` and returns 1 while still
+  turning. When `0x44cc60(tile)` is non-zero or `0x44cd80(tile,&dir)`
+  succeeds, it draws `LCG % 7 + 7` (7..13), starts job `0x1d` with that
+  argument through `0x48e700`, and posts `0x38` on a successful start; if
+  both helpers fail it draws `LCG % 3 + 3` (3..5), starts the same job and
+  posts `0x39` on success. Returns 1.
+- `37` and `3a` (`0x6172d0`): shared no-op returning 0.
+- `38` (`0x455410`): turns toward the cached point with `0x4a96b0` (ignoring
+  its result), resolves that point's tile, and marks a class-2 species `0x3a`
+  thing: when `0x495ff0(thing)` is zero it sets bit `0x20` of `thing+0x145`
+  and calls `0x495fd0(thing, 0x1a)`. If no `0x3a` thing exists it sets that
+  bit on a species `0x40` thing instead. After think 1, an active job is
+  cancelled with `0x48ea30` when the creature has moved from cached
+  `brain+0xb1`/`+0xb5`; the cache is then refreshed, and a still-active job
+  returns 1. Otherwise it takes the current room through word
+  `creature+0x3b8`. If `0x4dd780(room, creature)` is zero it posts `0x35`
+  flag 0 and returns acceptance. If that check is non-zero, a non-zero
+  `0x4bcb60` result naming a room other than the current one returns 0; else
+  it posts `0x35` flag 0 and returns acceptance.
+- `39` (`0x455200`): shares the turn, marking and position-cache code of
+  `38`. If an active job remains after the cache refresh, it calls
+  `0x4d7030`; on a hit it posts `0x35` flag 0, cancels the active job when
+  that post is accepted, and returns 1. With no active job it uses the same
+  `0x4dd780`/`0x4bcb60` test as `38`: another Library room returns 0, while
+  the other outcomes post `0x35` flag 0 and return acceptance.
+- `3b` (`0x455700`): calls `0x473b80(brain)`; a non-zero result returns 1.
+  Otherwise it asks the current room for a free point with
+  `0x4d9e80(room,&point,1,0)` and posts that returned point as `0x35` flag
+  `0x80`, returning 1.
+- `3f` (`0x452b90`): on think count 1 calls `0x486cf0`. If owner byte
+  `[owner+0xa1c]` is zero, think 1 starts job `0x2b` and it returns whether
+  a job other than `0x15` is active. Otherwise it requires
+  `0x44c500(tile, 0xa, word [creature+0x28], 0)` (Workshop) and returns 1
+  when that fails. It calls `0x4ea820` on the current room. When that
+  returns non-zero it sets `brain+0xb9 = 1`, offsets the target point by the
+  same definition radii and sin/cos tables (using an angle from `0x44cd80`
+  when available, otherwise an LCG angle), posts point `0x40` flag `0x80`,
+  and on acceptance caches the target's own position, returning 1. When it
+  returns zero it sets `brain+0xb9 = 2`, posts the returned fallback point
+  as `0x40` flag `0x80`, caches the returned object's position on
+  acceptance, and returns 1.
+- `40` (`0x452ee0`): resolves the tile at the cached point and searches
+  species `0x2e`, `0xf`, then `0x10`. On a miss it posts `0x3f` flag 0 and
+  returns that post's result (0 when rejected). On a hit it turns with
+  `0x4a96b0` and returns 1 while still turning; otherwise it draws
+  `LCG % 7 + 6` (6..12), starts job `0x20` with that argument through
+  `0x48e700`, posts `0x41` flag 0 on a successful start, and returns 1.
+- `41` (`0x453320`): resolves the cached point and searches the same three
+  species. On a hit it switches on `thing+0x12b`: species `0x2e` sets bit
+  `0x20` of `thing+0x145` and calls `0x495fd0(thing,0x1a)` when
+  `0x495ff0` is zero; species `0xf` runs every `4 * [0x6dd618]` thinks,
+  resolves the current tile, searches species `0xf` there, and plays its
+  definition word `+0x117` through level vtable `+0x388` at its point;
+  species `0x10` also runs every `4 * [0x6dd618]` thinks, calls the
+  `[level+4]+0x10` manager's vtable `+0xfc` with `0x2712`, the object and
+  two points, and on success computes a facing with `0x6500d4` before
+  playing `+0x117` through level vtable `+0x388`. After the shared
+  move-cancel and cache-refresh block, an active job marks species `0x2e`
+  on the cached point with `0x4941d0(0x2e, brain+0xa9, brain+0xad)` and
+  returns 1; otherwise it posts `0x3f` flag 0 and returns acceptance.
+- `42` (`0x452fe0`): the same skeleton as `41` and the same three species
+  actions, except both sound branches run every `[0x6dd618]` thinks rather
+  than four periods. After the move/cache block, an active job calls
+  `0x4ea820` and, on a hit, posts `0x3f` flag 0, cancels the job when
+  accepted, and returns 1. With no active job it posts `0x3f` flag 0 and
+  returns acceptance.
+- `43` (`0x454830`): tail-jumps to `0x46d8a0`, the same handler already
+  written out as kind 7's `4d` message.
 
 ## Still open
 
