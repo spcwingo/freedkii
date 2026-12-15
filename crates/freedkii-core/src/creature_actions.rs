@@ -64,7 +64,7 @@ pub const ACTIONS: [ActionDescriptor; COUNT] = [
     ActionDescriptor { id:  6, handler: Some(0x0048f4e0), flag: 13, action_type: 0, sound: 229, duration: 0 },
     ActionDescriptor { id:  7, handler: Some(0x0048f650), flag: 12, action_type: 3, sound:   0, duration: 0 },
     ActionDescriptor { id:  8, handler: Some(0x0048f7b0), flag: 12, action_type: 3, sound: 268, duration: 0 },
-    ActionDescriptor { id:  9, handler: Some(0x00490e80), flag:  5, action_type: 3, sound: 265, duration: 0 },
+    ActionDescriptor { id:  9, handler: Some(0x00490890), flag:  5, action_type: 3, sound: 265, duration: 0 },
     ActionDescriptor { id: 10, handler: Some(0x0048f8e0), flag: 13, action_type: 3, sound:   0, duration: 0 },
     ActionDescriptor { id: 11, handler: Some(0x0048fae0), flag:  5, action_type: 3, sound: 215, duration: 0 },
     ActionDescriptor { id: 12, handler: Some(0x0048fe10), flag: 13, action_type: 3, sound:   0, duration: 0 },
@@ -195,6 +195,7 @@ mod tests {
         assert_eq!(ACTIONS[14].sound, 216);
         assert_eq!(ACTIONS[15].sound, 216);
         assert_eq!(ACTIONS[31].handler, Some(0x00490550));
+        assert_eq!(ACTIONS[9].handler, Some(0x00490890));
         assert_eq!(ACTIONS[3].handler, Some(0x006172d0));
     }
 }

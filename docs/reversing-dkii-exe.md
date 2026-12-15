@@ -8440,7 +8440,9 @@ the slot is shifted `<< 12`, scaled once through `0x42f650`
 lifted `<< 13`, i.e. six times the normal path, with no ownership split.
 Possessed creatures (`+0x3e5` 0x80) take their power from `0x48cc60` (see
 below), not melee damage. The no-XP wall step `0x490890` charges slot 17
-directly with no scaling at all.
+directly with no scaling at all; its predicate `0x44c890` accepts a diggable
+tile owned by a non-neutral player whose yield word is zero, and the party
+formation job `0xb6` (`0x458610`) issues it to clear a standing spot.
 
 The low setter chain is fourteen verified 13-byte dword-writers covering
 slots 4..17 in address order (`0x510924` writes slot 4 `0x6dd5dc`, through
@@ -8466,8 +8468,8 @@ triple. The three dig slots are ids 8, 9 and 10, which is why the shipped
 
 Open, in one place: what player slot 1 is (the Hero side or a neutral
 owner — the slot word `0x6dd5d0` names it), `creature+0x28` identity, the
-possessed factor's runtime source (below), the action-9 purpose, and the
-slot-25 writer. The `Level+0x1ed4` registry, its appliers
+possessed factor's runtime source (below), and the slot-25 writer. The
+`Level+0x1ed4` registry, its appliers
 and its dispatch are now mechanism and semantics, not inference (below).
 The port's melee-damage-based swing matches none of the three power paths,
 possessed included, so replacing `DIG_WORK_SCALE` means
@@ -8688,10 +8690,16 @@ The remaining XP granters and the non-XP fallback are:
   (`0x6dd5e0`, -140) scaled like attack; when the tile predicate fails it
   walks the tile's linked thing list (`0x44db30`) and damages class-3 and
   class-4 things by `-thing[+0x40]` through `0x4a98b0`. It always returns 0.
-- **9 (`0x490890`)** is the direct, unscaled slot 17 wall step. When the
-  wall finally clears (`0x449520` returns zero) and the tile owner differs
-  from `creature+0x28`, it queues message `0x0b` to that owner at the
-  action point and calls `0x4bdae0` with `0x38` on `creature+0x2a` and
+- **9 (`0x490890`)** is the direct, unscaled slot 17 wall step. Its gate is
+  `0x44c890`: tile owner bits differ from the neutral word `0x6dd5d0`, the
+  terrain `+0x17b` bit 0 is set, and the yield word `+0x185` is zero — a
+  yieldless diggable wall owned by a player, not a seam. That is why it sits
+  beside dig (`0x48eb10`): job `0xb6` (`0x458610`) uses action 9 to carve a
+  party member's standing spot through such a wall, so this step pays no XP
+  and always charges fixed slot 17 (`-8`) instead of dig's ownership split.
+  When the wall finally clears (`0x449520` returns zero) and the tile owner
+  differs from `creature+0x28`, it queues message `0x0b` to that owner at
+  the action point and calls `0x4bdae0` with `0x38` on `creature+0x2a` and
   `0x39` on the owner thing, then `0x485190(creature)`; it returns 0. If the
   predicate is false it sets `+0xf0` bit 3 and returns 1 unless bits 1-2
   are set.
@@ -8842,8 +8850,6 @@ Among the 29 substantive handlers, the per-tick paths in this section cover
 1, 2, 4..15, 16/31 (in the cast section above), 17..18, 30, 32, 36..38,
 40, 45, 50, 52, 60 and 61. Still open:
 
-- **9 (`0x490890`)** is documented as the direct slot 17 wall step, but why
-  the executable has a second wall step beside dig (`0x48eb10`) is open.
 - **`creature+0x28`** and the owner word **`0x6dd5d0`** (player slot 1)
   keep their gameplay identities open (own/neutral/enemy reading is design-
   coherent only); the **possessed dig factor** source at `creature+0x5c6`
