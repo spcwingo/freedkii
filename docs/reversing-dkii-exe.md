@@ -3067,9 +3067,9 @@ reader, `out = this[+0x797]`, and the caller passes the **definition** pointer
 (`0x48bf9a`), and the row filler takes the block word from `Creatures.kwd` row
 offset **`0x0cf2`** (`0x55f865`: `mov eax,[ebx+0xcf2]` then
 `mov [ebp+0x10e2],eax`). All 44 shipped rows carry 0 there, so levelling gives
-no WorkModifier in the campaign, for any creature - the port is right to model
-no such field yet, and the level-up's event and effect are the only side effects
-left for it to grow into.
+no WorkModifier in the campaign for any creature; the port stores the field
+with the constructor default 0xCCC and leaves the level-up gain at zero,
+matching the shipped rows.
 
 The level-**down** helper `0x4834b0` looks identical but is not: it reads the
 old maximum, computes the same ratio, decrements `+0x402`, and then computes
@@ -8541,12 +8541,16 @@ triple. The three dig slots are ids 8, 9 and 10, which is why the shipped
 The two cached player globals settle the branch names: `0x6dd5d4` is
 the Good Player's id and `0x6dd5d0` the Neutral Player's, while
 `creature+0x28` is the creature's owner id, so the three branches read
-own, neutral and enemy. The port now routes Rock work through these slot
-powers and the 0xCCC factor in ordered digs, burrowing and the hero
-tunnelling stand-in, paced by its eight-tick action turn rather than the
-animation gate below. Open still: the possessed factor's runtime source
-(below) and the slot-25 writer. The `Level+0x1ed4` registry, its appliers
-and its dispatch are now mechanism and semantics, not inference (below).
+own, neutral and enemy. The port routes Rock work through these slot
+powers and the per-creature work factor in ordered digs, burrowing and the
+hero tunnelling stand-in. Ordered digs, burrows and imp/rival mining now hold
+an action block (`action_id`, `action_bits`, `action_timer`, `action_flags`,
+`action_target`, `animation_ticks`) and use a stand-in animation timer
+(`WORK_ANIMATION_TICKS` 7, giving `WORK_SWING_CYCLE` 8) before the AI
+re-issues, rather than a movement cooldown. Open still: the possessed
+factor's runtime source (below) and the slot-25 writer. The `Level+0x1ed4`
+registry, its appliers and its dispatch are now mechanism and semantics, not
+inference (below).
 
 The per-call factor is `WorkModifier + WorkEnhancement`. `0x436980` adds
 `[creature+0x3ae]` (`WorkModifier`, the name the shipped thing dump prints)
@@ -9044,4 +9048,8 @@ factor (level `+0x351`/`+0x460` through `0x436980`/`0x43ab00` starting from
 0x1000) and ends with `*out = local * ([creature+0x5c6] << 12) >> 12`,
 returning `*out >> 12`. The shipped rows leave `+0x5c6` at 0, so a shipped-
 table possessed swing scales by zero — the runtime source of a nonzero
-possessed dig factor is unrecovered, and the port does not model the arm.
+possessed dig factor is unrecovered. The port stores that per-creature
+factor (`possessed_work_factor`) and applies it to possessed dig and mine
+work, so shipped data yields zero; the animation producer feeding the
+re-issue gate (`+0xdc`) is likewise still unrecovered and represented by
+`WORK_ANIMATION_TICKS`.

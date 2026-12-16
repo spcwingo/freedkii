@@ -47,11 +47,29 @@ pub const ATTACK_COOLDOWN: u32 = 18;
 /// Fixed-point factor the shipped action handlers use (12.12).
 ///
 /// `WorkModifier` starts at `0xCCC` and `WorkEnhancement` at zero, and the
-/// level-up gain is zero in all 44 shipped `Creatures.kwd` rows, so the
-/// campaign's per-call factor is the constant `0xCCC`.
+/// level-up gain is zero in all 44 shipped `Creatures.kwd` rows. Each
+/// creature carries both fields now, and the tick recomputes the enhancement
+/// from `WorkFasterTimer` and the room-work flags.
 const WORK_MODIFIER_BASE: u32 = 0xCCC;
 /// Fractional bits of the fixed-point factor.
 const WORK_FIXED_SHIFT: u32 = 12;
+/// Fixed-point one (1.0 in 12.12).
+const WORK_FIXED_UNIT: u32 = 0x1000;
+/// One WorkEnhancement step: `0x481b30` adds `0x199` for each live bonus.
+const WORK_ENHANCEMENT_BONUS: u32 = 0x199;
+/// Port stand-in ticks for animation field `+0xdc` after one work swing.
+///
+/// The animation producer and its duration live outside the executable, so
+/// the port models `+0xdc` as a countdown. Seven ticks plus the dispatcher
+/// clear tick preserve the old eight-tick swing period, now driven by the
+/// recovered action-cycle gate instead of `CREATURE_MOVE_COOLDOWN`.
+pub const WORK_ANIMATION_TICKS: u32 = 7;
+/// Ticks between work swings: animation countdown plus the clear tick.
+pub const WORK_SWING_CYCLE: u32 = WORK_ANIMATION_TICKS + 1;
+/// Dispatcher bit 0 of `+0x3ac`: the handler returned 0 (still working).
+const ACTION_BIT_HANDLED: u8 = 0x01;
+/// Dispatcher bit 1 of `+0x3ac`: the animation gate has opened.
+const ACTION_BIT_ANIMATED: u8 = 0x02;
 
 /// Action-table slot 16: the dig handler's own-ground power.
 const DIG_SLOT_OWN: i32 = -130;
@@ -68,9 +86,9 @@ const MINE_SLOT: i32 = -300;
 /// 13 on top of the six-times own-slot product for the non-Imp arm),
 /// multiplies by `0xCCC` at `0x42f650`, and shifts down twice by 12 with
 /// floor rounding. The wall amount is the magnitude.
-const fn scaled_slot_work(slot: i32, lift: u32) -> u16 {
+const fn scaled_slot_factor(slot: i32, lift: u32, factor: u32) -> u16 {
     let lifted = (slot as i64) << lift;
-    let scaled = (lifted * (WORK_MODIFIER_BASE as i64)) >> WORK_FIXED_SHIFT;
+    let scaled = (lifted * (factor as i64)) >> WORK_FIXED_SHIFT;
     let charged = scaled >> WORK_FIXED_SHIFT;
     let magnitude = if charged < 0 { -charged } else { charged };
     if magnitude > u16::MAX as i64 {
@@ -78,6 +96,21 @@ const fn scaled_slot_work(slot: i32, lift: u32) -> u16 {
     } else {
         magnitude as u16
     }
+}
+
+const fn scaled_slot_work(slot: i32, lift: u32) -> u16 {
+    scaled_slot_factor(slot, lift, WORK_MODIFIER_BASE)
+}
+
+/// Scale a finished unpossessed result by the possessed multiplier.
+///
+/// `0x48cc60` returns the definition's `+0x5c6` multiplier through the
+/// session factors; the handler then multiplies the truncated work result
+/// by it. The port keeps neutral session factors (1.0), so the multiplier
+/// is the field itself, with zero from every shipped row switching it off.
+fn scale_work_damage(base: u16, scale: u32) -> u16 {
+    let scaled = base as u64 * scale as u64;
+    scaled.min(u16::MAX as u64) as u16
 }
 
 /// One Imp swing on its own ground: slot 16 × 0xCCC >> 12 = 104.
@@ -89,6 +122,20 @@ pub const DIG_WORK_ENEMY: u16 = scaled_slot_work(DIG_SLOT_ENEMY, WORK_FIXED_SHIF
 /// One non-Imp swing: `(3 × slot 16 << 13) × 0xCCC >> 12 >> 12 = 624`.
 pub const DIG_WORK_OTHER: u16 = scaled_slot_work(DIG_SLOT_OWN * 3, WORK_FIXED_SHIFT + 1);
 
+fn dig_slot_damage(kind: CreatureKind, side: u8, tile_owner: u8, factor: u32) -> u16 {
+    if kind != CreatureKind::Imp {
+        return scaled_slot_factor(DIG_SLOT_OWN * 3, WORK_FIXED_SHIFT + 1, factor);
+    }
+    let slot = if tile_owner == side {
+        DIG_SLOT_OWN
+    } else if tile_owner == NEUTRAL_PLAYER || tile_owner == 0 {
+        DIG_SLOT_NEUTRAL
+    } else {
+        DIG_SLOT_ENEMY
+    };
+    scaled_slot_factor(slot, WORK_FIXED_SHIFT, factor)
+}
+
 /// The wall work one dig swing delivers against `tile_owner`.
 ///
 /// The handler checks the creature's `TypeId` first: value 1 (the Imp) takes
@@ -97,17 +144,41 @@ pub const DIG_WORK_OTHER: u16 = scaled_slot_work(DIG_SLOT_OWN * 3, WORK_FIXED_SH
 /// 16, then with the Neutral Player id (`0x6dd5d0`, the second player record)
 /// for slot 8, else slot 17. The port stores no owner on neutral rock, so
 /// zero is read as neutral beside the Neutral Player's explicit id 2.
+#[cfg(test)]
 fn dig_work_for(kind: CreatureKind, side: u8, tile_owner: u8) -> u16 {
-    if kind != CreatureKind::Imp {
-        return DIG_WORK_OTHER;
+    dig_slot_damage(kind, side, tile_owner, WORK_MODIFIER_BASE)
+}
+
+/// One dig swing using the creature's own work factor and possessed scale.
+fn dig_work_for_creature(
+    creature: &Creature,
+    side: u8,
+    tile_owner: u8,
+    possessed: bool,
+) -> u16 {
+    let mut damage = dig_slot_damage(
+        creature.kind,
+        side,
+        tile_owner,
+        creature.work_factor(),
+    );
+    if possessed {
+        damage = scale_work_damage(damage, creature.possessed_work_scale());
     }
-    if tile_owner == side {
-        DIG_WORK_OWN
-    } else if tile_owner == NEUTRAL_PLAYER || tile_owner == 0 {
-        DIG_WORK_NEUTRAL
-    } else {
-        DIG_WORK_ENEMY
+    damage
+}
+
+/// One gold-seam swing using the creature's own work factor and possessed scale.
+fn mine_work_for_creature(creature: &Creature, possessed: bool) -> u16 {
+    let mut damage = scaled_slot_factor(
+        MINE_SLOT,
+        WORK_FIXED_SHIFT,
+        creature.work_factor(),
+    );
+    if possessed {
+        damage = scale_work_damage(damage, creature.possessed_work_scale());
     }
+    damage
 }
 
 /// The pro-rata gold one seam swing pays out: `floor(old * yield / max) -
@@ -1669,12 +1740,11 @@ fn borders_other_player(grid: &Grid, at: (i32, i32), side: u8) -> bool {
 /// One step toward `to`, digging rock out of the way. Imps never touch the
 /// heart or the hero gate.
 ///
-/// A rock tile in the way is worked exactly like an ordered dig: the step
-/// subtracts the shipped slot power for `kind` and that tile's owner from the
-/// wall's `Terrain.kwd` health, and the tile only opens once that word
-/// reaches zero, so a travelling imp does not phase through rock in a single
-/// step. Rock, gold and gem tiles are the diggable kinds; walking onto gold or
-/// gems leaves the seam for a dig order.
+/// A rock tile in the way is worked like an ordered dig: the step subtracts
+/// the shipped slot power for `kind`, that tile's owner and the default
+/// `0xCCC` factor from the wall's `Terrain.kwd` health, and the tile only
+/// opens once that word reaches zero. Rock, gold and gem tiles are the
+/// diggable kinds; walking onto gold or gems leaves the seam for a dig order.
 ///
 /// Returns the new position and whether opening the tile broke into another
 /// player's ground, which the caller counts as a wall breach.
@@ -1685,8 +1755,61 @@ pub fn burrow_step(
     side: u8,
     kind: CreatureKind,
 ) -> ((i32, i32), bool) {
+    let (at, breached, _) = burrow_step_factor(
+        grid,
+        from,
+        to,
+        side,
+        kind,
+        WORK_MODIFIER_BASE,
+        None,
+    );
+    (at, breached)
+}
+
+/// The first rock tile `burrow_step` would work on the way from `from` to `to`.
+fn burrow_next_wall(
+    grid: &Grid,
+    from: (i32, i32),
+    to: (i32, i32),
+) -> Option<(i32, i32)> {
     if from == to {
-        return (from, false);
+        return None;
+    }
+    let dx = (to.0 - from.0).signum();
+    let dy = (to.1 - from.1).signum();
+    let candidates = if (to.0 - from.0).abs() >= (to.1 - from.1).abs() {
+        [(from.0 + dx, from.1), (from.0, from.1 + dy)]
+    } else {
+        [(from.0, from.1 + dy), (from.0 + dx, from.1)]
+    };
+    for next in candidates {
+        if next != to && grid.get(next.0, next.1) == Some(Tile::Portal) {
+            continue;
+        }
+        match grid.get(next.0, next.1) {
+            None | Some(Tile::Heart) | Some(Tile::HeroGate) => continue,
+            Some(Tile::Rock) => return Some(next),
+            Some(_) => return None,
+        }
+    }
+    None
+}
+
+/// `burrow_step` with a caller-supplied work factor and optional possessed
+/// multiplier. The third answer is true when a rock swing landed, whether or
+/// not the wall collapsed or a reinforced wall left Rock behind.
+fn burrow_step_factor(
+    grid: &mut Grid,
+    from: (i32, i32),
+    to: (i32, i32),
+    side: u8,
+    kind: CreatureKind,
+    factor: u32,
+    possessed_scale: Option<u32>,
+) -> ((i32, i32), bool, bool) {
+    if from == to {
+        return (from, false, false);
     }
     let dx = (to.0 - from.0).signum();
     let dy = (to.1 - from.1).signum();
@@ -1697,31 +1820,299 @@ pub fn burrow_step(
     };
 
     for next in candidates {
+        if next != to && grid.get(next.0, next.1) == Some(Tile::Portal) {
+            continue;
+        }
         match grid.get(next.0, next.1) {
             None | Some(Tile::Heart) | Some(Tile::HeroGate) => continue,
             Some(Tile::Rock) => {
-                let damage = dig_work_for(kind, side, grid.owner(next.0, next.1));
-                if !grid.weaken_wall(next.0, next.1, damage.max(1)).unwrap_or(true) {
-                    return (from, false);
+                let mut damage = dig_slot_damage(
+                    kind,
+                    side,
+                    grid.owner(next.0, next.1),
+                    factor,
+                );
+                if let Some(scale) = possessed_scale {
+                    damage = scale_work_damage(damage, scale);
+                }
+                let collapsed = if damage == 0 {
+                    grid.wall(next.0, next.1).unwrap_or(0) == 0
+                } else {
+                    grid.weaken_wall(next.0, next.1, damage).unwrap_or(true)
+                };
+                if !collapsed {
+                    return (from, false, true);
                 }
                 let open = terrain_collapse(grid.terrain_code(next.0, next.1))
                     .unwrap_or(Tile::Dirt);
-                grid.set(next.0, next.1, open);
                 if open == Tile::Rock {
-                    // A reinforced wall shed its facing and left rock: the imp
-                    // stays beside it and works the next layer.
+                    // A reinforced wall shed its facing and left rock: the
+                    // imp stays beside it and works the next layer.
+                    grid.set(next.0, next.1, open);
                     grid.set_terrain_code(next.0, next.1, 2);
-                    return (from, false);
+                    return (from, false, true);
                 }
                 // The neighbours are what border the rival's ground, so read
                 // the breach before the wall itself turns to dirt.
                 let breached = borders_other_player(grid, next, side);
-                return (next, breached);
+                grid.set(next.0, next.1, open);
+                return (next, breached, true);
             }
-            Some(_) => return (next, false),
+            Some(_) => return (next, false, false),
         }
     }
-    (from, false)
+    (from, false, false)
+}
+
+/// Start or replace the active work action for `target`.
+fn start_work_action(creature: &mut Creature, id: u8, target: (i32, i32)) {
+    if creature.action_id != id || creature.action_target != target {
+        creature.action_id = id;
+        creature.action_target = target;
+        creature.action_bits = 0;
+        creature.action_timer = 0;
+    }
+}
+
+/// Clear the action block the way the dispatcher does when both bits are set.
+fn clear_work_action(creature: &mut Creature) {
+    creature.action_id = 0;
+    creature.action_bits = 0;
+    creature.action_timer = 0;
+    creature.action_target = (0, 0);
+}
+
+/// The type-3 untimed arm of the action dispatcher `0x48e7d0`.
+///
+/// The handler runs while bit 0 of `+0x3ac` is clear; returning 0 sets that
+/// bit. If the action table entry's flag byte is nonzero, opening the
+/// animation gate sets bit 1, the `+0xf0` bits 1-2 countdown updates
+/// `+0x3ad`, and both bits set clears the action block. Returns whether the
+/// handler ran this tick.
+fn dispatch_work_action<F>(
+    creature: &mut Creature,
+    action_id: u8,
+    mut handler: F,
+) -> bool
+where
+    F: FnMut(&mut Creature) -> bool,
+{
+    if creature.action_id != action_id {
+        return false;
+    }
+    let Some(entry) = creature_actions::descriptor(action_id) else {
+        clear_work_action(creature);
+        return false;
+    };
+    if entry.action_type != 3 || entry.duration != 0 {
+        clear_work_action(creature);
+        return false;
+    }
+    let mut ran = false;
+    if creature.action_bits & ACTION_BIT_HANDLED == 0 {
+        let completed = handler(creature);
+        ran = true;
+        if !completed {
+            creature.action_bits |= ACTION_BIT_HANDLED;
+        }
+    }
+    if entry.flag != 0 {
+        if creature.action_bits & ACTION_BIT_ANIMATED == 0
+            && creature.animation_ticks == 0
+        {
+            creature.action_bits |= ACTION_BIT_ANIMATED;
+        }
+        if creature.action_flags & 0x06 != 0 {
+            let count = creature.action_timer;
+            if count == 0 {
+                creature.action_bits |= ACTION_BIT_ANIMATED;
+            } else if count == 1 {
+                if creature.action_flags & 0x02 != 0 {
+                    creature.action_timer = 0xff;
+                } else {
+                    creature.action_bits &= !ACTION_BIT_HANDLED;
+                }
+            } else {
+                creature.action_timer = count - 1;
+                if creature.action_timer == 1 {
+                    if creature.action_flags & 0x01 != 0 {
+                        creature.action_flags &= !0x01;
+                    } else {
+                        creature.action_flags &= !0x06;
+                    }
+                }
+            }
+        }
+        if creature.action_bits & 0x03 == 0x03 {
+            clear_work_action(creature);
+        }
+    }
+    ran
+}
+
+/// Walk one imp toward `target`, swinging through rock with the recovered
+/// action cycle instead of walking straight through it.
+fn step_imp_toward(
+    creature: &mut Creature,
+    grid: &mut Grid,
+    target: (i32, i32),
+    side: u8,
+    possessed: bool,
+) -> ((i32, i32), bool) {
+    if creature.at == target {
+        return (creature.at, false);
+    }
+    if let Some(wall_at) = burrow_next_wall(grid, creature.at, target) {
+        start_work_action(creature, 1, wall_at);
+        let factor = creature.work_factor();
+        let possessed_scale = if possessed {
+            Some(creature.possessed_work_scale())
+        } else {
+            None
+        };
+        let mut breached = false;
+        let mut completed = false;
+        dispatch_work_action(creature, 1, |c| {
+            let (at, wall_breach, hit) = burrow_step_factor(
+                grid,
+                c.at,
+                target,
+                side,
+                c.kind,
+                factor,
+                possessed_scale,
+            );
+            if hit {
+                c.animation_ticks = WORK_ANIMATION_TICKS;
+            }
+            if at != c.at {
+                c.at = at;
+                c.move_cooldown = CREATURE_MOVE_COOLDOWN;
+            }
+            if wall_breach {
+                breached = true;
+            }
+            let still_wall = matches!(
+                grid.get(wall_at.0, wall_at.1),
+                Some(Tile::Rock)
+            );
+            if still_wall {
+                false
+            } else {
+                c.action_flags |= 0x08;
+                completed = true;
+                true
+            }
+        });
+        if completed {
+            clear_work_action(creature);
+        }
+        return (creature.at, breached);
+    }
+    if creature.move_cooldown == 0 {
+        let from = creature.at;
+        let factor = creature.work_factor();
+        let possessed_scale = if possessed {
+            Some(creature.possessed_work_scale())
+        } else {
+            None
+        };
+        let (at, breached, _) = burrow_step_factor(
+            grid,
+            from,
+            target,
+            side,
+            creature.kind,
+            factor,
+            possessed_scale,
+        );
+        creature.at = at;
+        if at != from {
+            creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+        }
+        return (at, breached);
+    }
+    (creature.at, false)
+}
+
+/// Result of one tile-work swing (dig Rock or mine Gold/Gems).
+struct TileWorkOutcome {
+    /// Tile is no longer diggable and the handler returns nonzero.
+    completed: bool,
+    /// Wall health reached zero on this swing.
+    collapsed: bool,
+    /// Opening into ground bordered another player's ground.
+    breached: bool,
+    /// Gold paid out by this swing.
+    gain: u32,
+}
+
+/// Apply one dig or mine swing to `target` with the worker's work factor.
+fn apply_tile_work(
+    worker: &Creature,
+    grid: &mut Grid,
+    target: (i32, i32),
+    side: u8,
+    keeper: u8,
+    possessed: bool,
+    tile: Tile,
+) -> TileWorkOutcome {
+    let code = grid.terrain_code(target.0, target.1);
+    let old_wall = grid.wall(target.0, target.1).unwrap_or(0);
+    let max_wall = wall_max_for_code(code);
+    let damage = match tile {
+        Tile::Gold => mine_work_for_creature(worker, possessed),
+        Tile::Gems => {
+            let swings = (GEMS_PER_TILE / GEM_SWING_YIELD).max(1);
+            max_wall.div_ceil(swings as u16).max(1)
+        }
+        Tile::Rock => dig_work_for_creature(
+            worker,
+            side,
+            grid.owner(target.0, target.1),
+            possessed,
+        ),
+        _ => 0,
+    };
+    let collapsed = if damage == 0 {
+        old_wall == 0
+    } else {
+        grid.weaken_wall(target.0, target.1, damage).unwrap_or(true)
+    };
+    let new_wall = if collapsed {
+        0
+    } else {
+        grid.wall(target.0, target.1).unwrap_or(0)
+    };
+    let gain = match tile {
+        Tile::Gold => seam_gain(old_wall, new_wall, GOLD_PER_TILE, max_wall),
+        Tile::Gems if old_wall > 0 => GEM_SWING_YIELD,
+        _ => 0,
+    };
+    if !collapsed {
+        return TileWorkOutcome {
+            completed: false,
+            collapsed: false,
+            breached: false,
+            gain,
+        };
+    }
+    let open = terrain_collapse(code).unwrap_or(Tile::Dirt);
+    let breached = if open != Tile::Rock {
+        borders_other_player(grid, target, keeper)
+    } else {
+        false
+    };
+    grid.set(target.0, target.1, open);
+    if open == Tile::Rock {
+        grid.set_terrain_code(target.0, target.1, 2);
+    }
+    TileWorkOutcome {
+        completed: open != Tile::Rock,
+        collapsed: true,
+        breached,
+        gain,
+    }
 }
 
 /// Cost of stepping into a walkable tile on a hero's dig route.
@@ -3209,6 +3600,38 @@ pub struct Creature {
     /// slots (`room+0x49`); FreeDKII keeps the creature itself so the player
     /// can always lift it back out.
     pub sacrificing: bool,
+    /// WorkModifier (`creature+0x3ae`), 12.12 fixed point, starts at `0xCCC`.
+    pub work_modifier: u32,
+    /// WorkEnhancement (`creature+0x3b2`), recomputed on every creature tick
+    /// from the WorkFaster timer and the room-work flags.
+    pub work_enhancement: u32,
+    /// Ticks left on WorkFasterTimer (`creature+0x4ca`). Nonzero adds one
+    /// `0x199` enhancement step; `0x484182` starts it at 100.
+    pub work_faster_timer: u32,
+    /// Imp room-work byte (`creature+0x2ea`); nonzero adds `0x199` for an
+    /// Imp. Its writer was not recovered; exposed for tests and saves.
+    pub imp_work_bonus: bool,
+    /// Non-Imp room-work dword (`creature+0x2bb`); nonzero adds `0x199`.
+    /// Its writer was not recovered; exposed for tests and saves.
+    pub room_work_bonus: bool,
+    /// Possessed work multiplier (`definition+0x5c6`). The definition clone
+    /// copies `Creatures.kwd` `+0x12e8` here; all 44 shipped rows are zero.
+    pub possessed_work_factor: u32,
+    /// Active action id (`creature+0x3a8`); zero means no action.
+    pub action_id: u8,
+    /// Action progress bits (`creature+0x3ac`): bit 0 handler returned 0,
+    /// bit 1 animation gate has opened.
+    pub action_bits: u8,
+    /// Action countdown (`creature+0x3ad`), driven by `action_flags` 1-2.
+    pub action_timer: u8,
+    /// Action flags (`creature+0xf0`); bit 3 set when the tile predicate
+    /// turned false.
+    pub action_flags: u8,
+    /// Tile the active action works on (`creature+0x38c`/`+0x390`).
+    pub action_target: (i32, i32),
+    /// Port stand-in for the animation gate `creature+0xdc`: nonzero while
+    /// the work animation is playing, decremented every creature tick.
+    pub animation_ticks: u32,
 }
 
 impl Creature {
@@ -3351,7 +3774,48 @@ impl Creature {
             slow: 0,
             purse: 0,
             sacrificing: false,
+            work_modifier: WORK_MODIFIER_BASE,
+            work_enhancement: 0,
+            work_faster_timer: 0,
+            imp_work_bonus: false,
+            room_work_bonus: false,
+            possessed_work_factor: 0,
+            action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
+            animation_ticks: 0,
         }
+    }
+
+    /// Summed work factor (`0x436980`): WorkModifier + WorkEnhancement.
+    pub fn work_factor(&self) -> u32 {
+        self.work_modifier.saturating_add(self.work_enhancement)
+    }
+
+    /// Recompute WorkEnhancement the way `0x481b30` does every creature tick.
+    pub fn refresh_work_enhancement(&mut self) {
+        let mut value = 0u32;
+        if self.work_faster_timer != 0 {
+            value = value.saturating_add(WORK_ENHANCEMENT_BONUS);
+        }
+        if self.kind == CreatureKind::Imp {
+            if self.imp_work_bonus {
+                value = value.saturating_add(WORK_ENHANCEMENT_BONUS);
+            }
+        } else if self.room_work_bonus {
+            value = value.saturating_add(WORK_ENHANCEMENT_BONUS);
+        }
+        self.work_enhancement = value;
+    }
+
+    /// Possessed multiplier returned by `0x48cc60` with neutral session
+    /// settings (the port's `settings+0x351`/`+0x460` factors are 1.0).
+    pub fn possessed_work_scale(&self) -> u32 {
+        let scaled = i64::from(WORK_FIXED_UNIT)
+            * i64::from(self.possessed_work_factor);
+        (scaled >> WORK_FIXED_SHIFT) as u32
     }
 
     /// Whether this creature belongs to another Keeper. Zero is the human
@@ -11681,136 +12145,136 @@ impl World {
                     if creature.job == Job::Deposit {
                         creature.job = Job::Idle;
                     }
-                    // An ordered dig keeps the walking turn as well: one swing
-                    // per `CREATURE_MOVE_COOLDOWN` ticks, the rate a travelling
-                    // imp works at under `burrow_step`, rather than a hit on
-                    // every tick.
-                    if creature.move_cooldown > 0 {
-                        continue;
-                    }
                     if creature.at == target {
-                    match grid.get(target.0, target.1) {
-                        // Rock wears down by the shipped action-table power
-                        // for the tile's owner; gold uses the recovered mine
-                        // swing (slot 7 scaled by 0xCCC = 240) and pays pro
-                        // rata from wall health; gems pay the recovered 25 a
-                        // swing and spend 10 wall health so the port's
-                        // 250-gold seam still depletes.
-                        Some(tile @ (Tile::Rock | Tile::Gold | Tile::Gems)) => {
-                            let code = grid.terrain_code(target.0, target.1);
-                            let old_wall = grid.wall(target.0, target.1).unwrap_or(0);
-                            let max_wall = wall_max_for_code(code);
-                            let damage = match tile {
-                                Tile::Gold => MINE_WORK,
-                                Tile::Gems => {
-                                    let swings = (GEMS_PER_TILE / GEM_SWING_YIELD).max(1);
-                                    max_wall.div_ceil(swings as u16).max(1)
+                        match grid.get(target.0, target.1) {
+                            Some(Tile::Rock | Tile::Gold | Tile::Gems) => {
+                                let possessed = self.possessed == Some(creature.id);
+                                start_work_action(creature, 1, target);
+                                let mut completed = false;
+                                dispatch_work_action(creature, 1, |c| {
+                                    let Some(tile_now) = grid.get(target.0, target.1)
+                                    else {
+                                        c.action_flags |= 0x08;
+                                        completed = true;
+                                        return true;
+                                    };
+                                    if !matches!(
+                                        tile_now,
+                                        Tile::Rock | Tile::Gold | Tile::Gems
+                                    ) {
+                                        c.action_flags |= 0x08;
+                                        completed = true;
+                                        return true;
+                                    }
+                                    let outcome = apply_tile_work(
+                                        c,
+                                        &mut grid,
+                                        target,
+                                        side,
+                                        keeper,
+                                        possessed,
+                                        tile_now,
+                                    );
+                                    c.animation_ticks = WORK_ANIMATION_TICKS;
+                                    if outcome.gain > 0 {
+                                        if human {
+                                            self.gold_mined = self
+                                                .gold_mined
+                                                .saturating_add(outcome.gain);
+                                        }
+                                        collect_mined_gold(
+                                            c,
+                                            target,
+                                            outcome.gain,
+                                            &mut piles,
+                                        );
+                                    }
+                                    if outcome.collapsed {
+                                        if outcome.breached {
+                                            self.script_state.walls_breached = self
+                                                .script_state
+                                                .walls_breached
+                                                .saturating_add(1);
+                                        }
+                                        match tile_now {
+                                            Tile::Gold => {
+                                                self.score = self
+                                                    .score
+                                                    .saturating_add(GOLD_PER_TILE / 10);
+                                                self.event(GameEvent::Mined);
+                                                self.log(format!(
+                                                    "Imps mine gold at ({}, {}) for {} gold.",
+                                                    target.0, target.1, GOLD_PER_TILE
+                                                ));
+                                            }
+                                            Tile::Gems => {
+                                                self.score = self
+                                                    .score
+                                                    .saturating_add(GEMS_PER_TILE / 10);
+                                                self.event(GameEvent::Mined);
+                                                self.log(format!(
+                                                    "Imps cut gems at ({}, {}) for {} gold.",
+                                                    target.0, target.1, GEMS_PER_TILE
+                                                ));
+                                            }
+                                            _ => {
+                                                self.log(format!(
+                                                    "Imps clear ({}, {}).",
+                                                    target.0, target.1
+                                                ));
+                                                self.event(GameEvent::Mined);
+                                            }
+                                        }
+                                        if outcome.completed {
+                                            clear_dig_order(
+                                                &mut self.dig_orders,
+                                                target,
+                                            );
+                                        }
+                                    }
+                                    if outcome.completed {
+                                        c.action_flags |= 0x08;
+                                        completed = true;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                });
+                                if completed {
+                                    clear_work_action(creature);
                                 }
-                                Tile::Rock => dig_work_for(
-                                    creature.kind,
-                                    side,
-                                    grid.owner(target.0, target.1),
-                                ),
-                                _ => unreachable!(),
-                            };
-                            let collapsed = grid
-                                .weaken_wall(target.0, target.1, damage)
-                                .unwrap_or(true);
-                            let new_wall = if collapsed {
-                                0
-                            } else {
-                                grid.wall(target.0, target.1).unwrap_or(0)
-                            };
-                            let gain = match tile {
-                                Tile::Gold => {
-                                    seam_gain(old_wall, new_wall, GOLD_PER_TILE, max_wall)
-                                }
-                                Tile::Gems if old_wall > 0 => GEM_SWING_YIELD,
-                                _ => 0,
-                            };
-                            if gain > 0 {
-                                if human {
-                                    self.gold_mined =
-                                        self.gold_mined.saturating_add(gain);
-                                }
-                                collect_mined_gold(creature, target, gain, &mut piles);
                             }
-                            // A swing that only wears the wall down still
-                            // spends the turn: the cooldown has to be paid
-                            // before this early exit, or the imp would hit
-                            // again on the next tick.
-                            if !collapsed {
-                                creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
-                                continue;
+                            Some(Tile::Portal) => {
+                                clear_work_action(creature);
+                                grid.set(target.0, target.1, Tile::ClaimedPortal);
+                                grid.set_owner(target.0, target.1, keeper);
+                                clear_dig_order(&mut self.dig_orders, target);
+                                claimed.push(creature.id);
+                                self.log(
+                                    "An imp claims a portal. Creatures may now answer your call.",
+                                );
+                                self.event(GameEvent::Build);
                             }
-                            // The row's own collapse byte decides what is left
-                            // behind: a reinforced wall leaves Rock, so the
-                            // order stays queued for the next layer. Only a
-                            // tile that opens into ground can be a breach, and
-                            // the check has to run before the wall turns.
-                            let open = terrain_collapse(code).unwrap_or(Tile::Dirt);
-                            let breach = open != Tile::Rock
-                                && borders_other_player(&grid, target, keeper);
-                            grid.set(target.0, target.1, open);
-                            if open == Tile::Rock {
-                                grid.set_terrain_code(target.0, target.1, 2);
-                            } else {
+                            _ => {
+                                clear_work_action(creature);
                                 clear_dig_order(&mut self.dig_orders, target);
                             }
-                            if breach {
-                                self.script_state.walls_breached =
-                                    self.script_state.walls_breached.saturating_add(1);
-                            }
-                            match tile {
-                                Tile::Gold => {
-                                    self.score = self.score.saturating_add(GOLD_PER_TILE / 10);
-                                    self.event(GameEvent::Mined);
-                                    self.log(format!(
-                                        "Imps mine gold at ({}, {}) for {} gold.",
-                                        target.0, target.1, GOLD_PER_TILE
-                                    ));
-                                }
-                                Tile::Gems => {
-                                    self.score = self.score.saturating_add(GEMS_PER_TILE / 10);
-                                    self.event(GameEvent::Mined);
-                                    self.log(format!(
-                                        "Imps cut gems at ({}, {}) for {} gold.",
-                                        target.0, target.1, GEMS_PER_TILE
-                                    ));
-                                }
-                                _ => {
-                                    self.log(format!("Imps clear ({}, {}).", target.0, target.1));
-                                    self.event(GameEvent::Mined);
-                                }
-                            }
                         }
-                        Some(Tile::Portal) => {
-                            grid.set(target.0, target.1, Tile::ClaimedPortal);
-                            grid.set_owner(target.0, target.1, keeper);
-                            clear_dig_order(&mut self.dig_orders, target);
-                            claimed.push(creature.id);
-                            self.log("An imp claims a portal. Creatures may now answer your call.");
-                            self.event(GameEvent::Build);
-                        }
-                        _ => {
-                            clear_dig_order(&mut self.dig_orders, target);
-                        }
-                    }
                     } else {
-                        let (at, breached) = burrow_step(
+                        let (_, breached) = step_imp_toward(
+                            creature,
                             &mut grid,
-                            creature.at,
                             target,
                             side,
-                            creature.kind,
+                            self.possessed == Some(creature.id),
                         );
-                        creature.at = at;
                         if breached {
-                            self.script_state.walls_breached =
-                                self.script_state.walls_breached.saturating_add(1);
+                            self.script_state.walls_breached = self
+                                .script_state
+                                .walls_breached
+                                .saturating_add(1);
                         }
                     }
-                    creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                     continue;
                 }
             }
@@ -11865,20 +12329,16 @@ impl World {
                             creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                             continue;
                         }
-                        if creature.move_cooldown == 0 {
-                            let (at, breached) = burrow_step(
-                                &mut grid,
-                                creature.at,
-                                deposit,
-                                side,
-                                creature.kind,
-                            );
-                            creature.at = at;
-                            if breached {
-                                self.script_state.walls_breached =
-                                    self.script_state.walls_breached.saturating_add(1);
-                            }
-                            creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                        let (_, breached) = step_imp_toward(
+                            creature,
+                            &mut grid,
+                            deposit,
+                            side,
+                            self.possessed == Some(creature.id),
+                        );
+                        if breached {
+                            self.script_state.walls_breached =
+                                self.script_state.walls_breached.saturating_add(1);
                         }
                         continue;
                     }
@@ -11909,37 +12369,76 @@ impl World {
                     }
                 }
                 if let Some((_, target, tile)) = best_resource.or(best_dirt) {
+                    if matches!(tile, Tile::Gold | Tile::Gems) {
+                        start_work_action(creature, 2, target);
+                    }
                     if creature.at == target {
                         match tile {
-                            Tile::Gold => {
-                                grid.set(target.0, target.1, Tile::Dirt);
-                                collect_mined_gold(creature, target, GOLD_PER_TILE, &mut piles);
-                            }
-                            Tile::Gems => {
-                                grid.set(target.0, target.1, Tile::Dirt);
-                                collect_mined_gold(creature, target, GEMS_PER_TILE, &mut piles);
+                            Tile::Gold | Tile::Gems => {
+                                let possessed = self.possessed == Some(creature.id);
+                                start_work_action(creature, 2, target);
+                                let mut completed = false;
+                                dispatch_work_action(creature, 2, |c| {
+                                    let Some(tile_now) = grid.get(target.0, target.1)
+                                    else {
+                                        c.action_flags |= 0x08;
+                                        completed = true;
+                                        return true;
+                                    };
+                                    if !matches!(tile_now, Tile::Gold | Tile::Gems) {
+                                        c.action_flags |= 0x08;
+                                        completed = true;
+                                        return true;
+                                    }
+                                    let outcome = apply_tile_work(
+                                        c,
+                                        &mut grid,
+                                        target,
+                                        side,
+                                        keeper,
+                                        possessed,
+                                        tile_now,
+                                    );
+                                    c.animation_ticks = WORK_ANIMATION_TICKS;
+                                    if outcome.gain > 0 {
+                                        collect_mined_gold(
+                                            c,
+                                            target,
+                                            outcome.gain,
+                                            &mut piles,
+                                        );
+                                    }
+                                    if outcome.completed {
+                                        c.action_flags |= 0x08;
+                                        completed = true;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                });
+                                if completed {
+                                    clear_work_action(creature);
+                                }
                             }
                             Tile::Dirt => {
                                 grid.set(target.0, target.1, Tile::Floor);
                                 grid.set_owner(target.0, target.1, side);
+                                creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                             }
                             _ => {}
                         }
-                        creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
-                    } else if creature.move_cooldown == 0 {
-                        let (at, breached) = burrow_step(
+                    } else {
+                        let (_, breached) = step_imp_toward(
+                            creature,
                             &mut grid,
-                            creature.at,
                             target,
                             side,
-                            creature.kind,
+                            self.possessed == Some(creature.id),
                         );
-                        creature.at = at;
                         if breached {
                             self.script_state.walls_breached =
                                 self.script_state.walls_breached.saturating_add(1);
                         }
-                        creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                     }
                 }
                 continue;
@@ -11971,20 +12470,16 @@ impl World {
                         creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                         continue;
                     }
-                    if creature.move_cooldown == 0 {
-                        let (at, breached) = burrow_step(
-                            &mut grid,
-                            creature.at,
-                            deposit,
-                            side,
-                            creature.kind,
-                        );
-                        creature.at = at;
-                        if breached {
-                            self.script_state.walls_breached =
-                                self.script_state.walls_breached.saturating_add(1);
-                        }
-                        creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                    let (_, breached) = step_imp_toward(
+                        creature,
+                        &mut grid,
+                        deposit,
+                        side,
+                        self.possessed == Some(creature.id),
+                    );
+                    if breached {
+                        self.script_state.walls_breached =
+                            self.script_state.walls_breached.saturating_add(1);
                     }
                     continue;
                 }
@@ -12016,20 +12511,16 @@ impl World {
                 (pile, loose) => pile.or(loose),
             };
             if let Some(target) = haul {
-                if creature.move_cooldown == 0 {
-                    let (at, breached) = burrow_step(
-                        &mut grid,
-                        creature.at,
-                        target,
-                        side,
-                        creature.kind,
-                    );
-                    creature.at = at;
-                    if breached {
-                        self.script_state.walls_breached =
-                            self.script_state.walls_breached.saturating_add(1);
-                    }
-                    creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                let (_, breached) = step_imp_toward(
+                    creature,
+                    &mut grid,
+                    target,
+                    side,
+                    self.possessed == Some(creature.id),
+                );
+                if breached {
+                    self.script_state.walls_breached =
+                        self.script_state.walls_breached.saturating_add(1);
                 }
                 continue;
             }
@@ -12060,20 +12551,16 @@ impl World {
                 continue;
             }
             if let Some(dirt) = grid.find_nearest(creature.at, Tile::Dirt) {
-                if creature.move_cooldown == 0 {
-                    let (at, breached) = burrow_step(
-                        &mut grid,
-                        creature.at,
-                        dirt,
-                        side,
-                        creature.kind,
-                    );
-                    creature.at = at;
-                    if breached {
-                        self.script_state.walls_breached =
-                            self.script_state.walls_breached.saturating_add(1);
-                    }
-                    creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
+                let (_, breached) = step_imp_toward(
+                    creature,
+                    &mut grid,
+                    dirt,
+                    side,
+                    self.possessed == Some(creature.id),
+                );
+                if breached {
+                    self.script_state.walls_breached =
+                        self.script_state.walls_breached.saturating_add(1);
                 }
             }
         }
@@ -12219,6 +12706,13 @@ impl World {
     ) -> bool {
         if creature.cooldown > 0 {
             creature.cooldown -= 1;
+        }
+        creature.refresh_work_enhancement();
+        if creature.work_faster_timer > 0 {
+            creature.work_faster_timer -= 1;
+        }
+        if creature.animation_ticks > 0 {
+            creature.animation_ticks -= 1;
         }
         if creature.spell_cooldown > 0 {
             creature.spell_cooldown -= 1;
@@ -14511,7 +15005,8 @@ impl World {
             if matches!(
                 creatures[index].job,
                 Job::Research | Job::Eat | Job::Sleep | Job::Train
-            ) {
+            ) || creatures[index].action_id != 0
+            {
                 continue;
             }
             // Nothing in sight: stand by the heart the level gave it.
@@ -15838,7 +16333,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 63\n");
+        out.push_str("freedkii-save 64\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -16122,7 +16617,7 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -16148,7 +16643,13 @@ impl World {
                 creature.spell_cooldown,
                 creature.facing.0,
                 creature.facing.1,
-                creature.panic
+                creature.panic,
+                creature.work_modifier,
+                creature.work_enhancement,
+                creature.possessed_work_factor,
+                creature.work_faster_timer,
+                creature.imp_work_bonus as u8,
+                creature.room_work_bonus as u8
             ));
         }
         for bird in &self.chickens {
@@ -16459,6 +16960,7 @@ impl World {
                 | "freedkii-save 61"
                 | "freedkii-save 62"
                 | "freedkii-save 63"
+                | "freedkii-save 64"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -17275,6 +17777,34 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    // Appended in v64; older saves use the default 0xCCC
+                    // modifier and no enhancement or possessed multiplier.
+                    let work_modifier = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(WORK_MODIFIER_BASE);
+                    let work_enhancement = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let possessed_work_factor = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let work_faster_timer = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let imp_work_bonus = parts
+                        .next()
+                        .and_then(|value| value.parse::<u8>().ok())
+                        .map(|value| value != 0)
+                        .unwrap_or(false);
+                    let room_work_bonus = parts
+                        .next()
+                        .and_then(|value| value.parse::<u8>().ok())
+                        .map(|value| value != 0)
+                        .unwrap_or(false);
                     creatures.push(Creature {
                         id,
                         kind,
@@ -17305,6 +17835,18 @@ impl World {
                         // so the caster simply picks again when it runs out.
                         casting: None,
                         curves: LevelCurves::default(),
+                        work_modifier,
+                        work_enhancement,
+                        work_faster_timer,
+                        imp_work_bonus,
+                        room_work_bonus,
+                        possessed_work_factor,
+                        action_id: 0,
+                        action_bits: 0,
+                        action_timer: 0,
+                        action_flags: 0,
+                        action_target: (0, 0),
+                        animation_ticks: 0,
                     });
                 }
                 "group" => {
@@ -18986,7 +19528,7 @@ mod tests {
         };
         world.dig(target.0, target.1).unwrap();
         // The nearest seam is nine tiles from the heart. One imp works a
-        // wall once per eight-tick turn; the seam pays pro rata per swing,
+        // wall once per action cycle; the seam pays pro rata per swing,
         // with overflow pooled on its tile until an imp collects it.
         let mut ticks = 0;
         while world.grid.get(target.0, target.1) == Some(Tile::Gold) && ticks < 40_000 {
@@ -19215,7 +19757,7 @@ mod tests {
         assert_eq!(world.grid.get(rock.0, rock.1), Some(Tile::Rock));
         world.dig(rock.0, rock.1).unwrap();
         // The imps carve the tunnel at the shipped work rate, one worn wall
-        // per eight-tick turn, so this far corner takes thousands of ticks
+        // per action cycle, so this far corner takes thousands of ticks
         // rather than a few hundred. The level's own script and waves would
         // win or lose the level before the tunnel gets there, so both are
         // dropped: what is under test is the order, not the level.
@@ -21316,12 +21858,68 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 63", "freedkii-save 17", 1);
+            .replacen("freedkii-save 64", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
         assert_eq!(loaded.doors[0].owner, 3);
         assert_eq!(loaded.traps[0].owner, 3);
+    }
+
+    #[test]
+    fn saves_keep_work_fields_and_legacy_defaults() {
+        let mut world = open_world();
+        let creature_id = world.next_id;
+        world.next_id += 1;
+        let mut imp = Creature::new(creature_id, CreatureKind::Imp, (2, 2));
+        imp.curves = world.curves;
+        imp.work_modifier = 0x1234;
+        imp.work_enhancement = 0x199;
+        imp.possessed_work_factor = 3;
+        imp.work_faster_timer = 9;
+        imp.imp_work_bonus = true;
+        imp.room_work_bonus = true;
+        world.creatures.push(imp);
+        let saved = world.save_text();
+        let loaded = World::load_text(&saved).unwrap();
+        let kept = loaded
+            .creatures
+            .iter()
+            .find(|loaded| loaded.id == creature_id)
+            .expect("the saved imp");
+        assert_eq!(kept.work_modifier, 0x1234);
+        assert_eq!(kept.work_enhancement, 0x199);
+        assert_eq!(kept.possessed_work_factor, 3);
+        assert_eq!(kept.work_faster_timer, 9);
+        assert!(kept.imp_work_bonus);
+        assert!(kept.room_work_bonus);
+
+        // A v63 creature line ends at panic: strip the six appended fields.
+        let mut legacy = String::new();
+        for line in saved.lines() {
+            if let Some(rest) = line.strip_prefix("creature ") {
+                let fields: Vec<&str> = rest.split(' ').collect();
+                legacy.push_str("creature ");
+                legacy.push_str(&fields[..fields.len() - 6].join(" "));
+            } else {
+                legacy.push_str(line);
+            }
+            legacy.push('\n');
+        }
+        let legacy = legacy.replacen("freedkii-save 64", "freedkii-save 63", 1);
+        let old = World::load_text(&legacy).unwrap();
+        let old_imp = old
+            .creatures
+            .iter()
+            .find(|loaded| loaded.id == creature_id)
+            .expect("the legacy imp");
+        assert_eq!(old_imp.work_modifier, WORK_MODIFIER_BASE);
+        assert_eq!(old_imp.work_enhancement, 0);
+        assert_eq!(old_imp.possessed_work_factor, 0);
+        assert_eq!(old_imp.work_faster_timer, 0);
+        assert!(!old_imp.imp_work_bonus);
+        assert!(!old_imp.room_work_bonus);
+        assert_eq!(old_imp.action_id, 0);
     }
 
     #[test]
@@ -22176,7 +22774,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 63\n"));
+        assert!(saved.starts_with("freedkii-save 64\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -23912,7 +24510,7 @@ mod tests {
         // graveyard room on load and leaves the state identical.
         let legacy = world
             .save_text()
-            .replace("freedkii-save 63", "freedkii-save 60")
+            .replace("freedkii-save 64", "freedkii-save 60")
             .replace("decompose 3 4 3 440", "decompose 3 440");
         let legacy = World::load_text(&legacy).unwrap();
         assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
@@ -25774,9 +26372,10 @@ mod tests {
         assert_eq!(world.grid.get(6, 5), Some(Tile::Rock));
         let swing = DIG_WORK_ENEMY;
         assert_eq!(world.grid.wall(6, 5), Some(660 - swing));
-        // 660 health at `swing` a turn, one turn every eight ticks.
+        // 660 health at `swing` a turn; the action cycle gates one swing per
+        // `WORK_SWING_CYCLE` ticks.
         let turns = 660u32.div_ceil(swing as u32);
-        for _ in 0..(turns - 1) * CREATURE_MOVE_COOLDOWN {
+        for _ in 0..(turns - 1) * WORK_SWING_CYCLE {
             world.step();
         }
         assert!(matches!(
@@ -27451,6 +28050,132 @@ mod tests {
     }
 
     #[test]
+    fn creature_work_modifier_and_enhancement_follow_the_tick() {
+        let mut imp = Creature::new(1, CreatureKind::Imp, (0, 0));
+        assert_eq!(imp.work_modifier, 0xCCC);
+        assert_eq!(imp.work_enhancement, 0);
+        assert_eq!(imp.work_factor(), 0xCCC);
+        assert_eq!(imp.possessed_work_scale(), 0);
+        assert_eq!(dig_work_for_creature(&imp, 3, 4, false), DIG_WORK_ENEMY);
+        assert_eq!(
+            dig_work_for_creature(&imp, 3, 4, true),
+            0,
+            "the shipped possessed multiplier is zero"
+        );
+
+        imp.work_modifier = 0x1000;
+        imp.refresh_work_enhancement();
+        assert_eq!(dig_work_for_creature(&imp, 3, 4, false), 8);
+        assert_eq!(mine_work_for_creature(&imp, false), 300);
+        imp.possessed_work_factor = 1;
+        assert_eq!(dig_work_for_creature(&imp, 3, 4, true), 8);
+        assert_eq!(mine_work_for_creature(&imp, true), 300);
+        imp.possessed_work_factor = 2;
+        assert_eq!(dig_work_for_creature(&imp, 3, 4, true), 16);
+        assert_eq!(mine_work_for_creature(&imp, true), 600);
+
+        imp.work_faster_timer = 1;
+        imp.refresh_work_enhancement();
+        assert_eq!(imp.work_enhancement, 0x199);
+        assert_eq!(imp.work_factor(), 0x1199);
+        assert_eq!(
+            dig_work_for_creature(&imp, 3, 4, false),
+            scaled_slot_factor(DIG_SLOT_ENEMY, WORK_FIXED_SHIFT, 0x1199)
+        );
+
+        imp.work_faster_timer = 0;
+        imp.room_work_bonus = true;
+        imp.refresh_work_enhancement();
+        assert_eq!(
+            imp.work_enhancement, 0,
+            "an Imp reads its own room byte, not the non-Imp flag"
+        );
+        imp.imp_work_bonus = true;
+        imp.refresh_work_enhancement();
+        assert_eq!(imp.work_enhancement, 0x199);
+
+        let mut goblin = Creature::new(2, CreatureKind::Goblin, (0, 0));
+        goblin.imp_work_bonus = true;
+        goblin.refresh_work_enhancement();
+        assert_eq!(goblin.work_enhancement, 0);
+        goblin.room_work_bonus = true;
+        goblin.refresh_work_enhancement();
+        assert_eq!(goblin.work_enhancement, 0x199);
+
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.imp_minimum = 0;
+        world.free_imp_interval = u64::MAX;
+        let id = world.next_id;
+        world.next_id += 1;
+        let mut ticked = Creature::new(id, CreatureKind::Imp, (1, 1));
+        ticked.curves = world.curves;
+        ticked.work_faster_timer = 1;
+        world.creatures.push(ticked);
+        world.step();
+        let after = &world.creatures[0];
+        assert_eq!(after.work_enhancement, 0x199);
+        assert_eq!(after.work_faster_timer, 0, "the timer ticks down");
+        world.step();
+        assert_eq!(
+            world.creatures[0].work_enhancement, 0,
+            "the enhancement clears when the timer does"
+        );
+    }
+
+    #[test]
+    fn work_action_cycle_gates_swings_on_the_animation_timer() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.imp_minimum = 0;
+        world.free_imp_interval = u64::MAX;
+        world.campaign = false;
+        world.waves_total = 0;
+        world.heroes.clear();
+        world.grid.set(6, 5, Tile::Rock);
+        world.grid.set_owner(6, 5, 5);
+        let id = world.next_id;
+        world.next_id += 1;
+        let mut imp = Creature::new(id, CreatureKind::Imp, (6, 5));
+        imp.curves = world.curves;
+        world.creatures.push(imp);
+        world.dig_orders.clear();
+        world.dig_orders.push((6, 5));
+
+        world.step();
+        let swing = DIG_WORK_ENEMY;
+        let first_wall = 660u16 - swing;
+        assert_eq!(world.grid.wall(6, 5), Some(first_wall));
+        assert_eq!(world.creatures[0].action_id, 1);
+        assert_eq!(world.creatures[0].action_target, (6, 5));
+        assert_eq!(world.creatures[0].action_bits & 1, 1);
+        assert_eq!(
+            world.creatures[0].animation_ticks,
+            WORK_ANIMATION_TICKS - 1
+        );
+
+        let mut wait = 0;
+        while world.creatures[0].action_id != 0 && wait < 64 {
+            world.step();
+            wait += 1;
+            assert_eq!(
+                world.grid.wall(6, 5),
+                Some(first_wall),
+                "the animation gate holds the next swing"
+            );
+        }
+        assert_eq!(world.creatures[0].action_id, 0);
+        assert_eq!(wait, WORK_ANIMATION_TICKS);
+        world.step();
+        assert_eq!(
+            world.grid.wall(6, 5),
+            Some(first_wall - swing),
+            "the AI reissues the action and swings on the next tick"
+        );
+        assert_eq!(world.creatures[0].action_id, 1);
+    }
+
+    #[test]
     fn a_dug_reinforced_wall_collapses_into_rock_first() {
         let mut world = world_with_specials(&[]);
         world.creatures.clear();
@@ -27473,8 +28198,8 @@ mod tests {
         world.creatures.push(imp);
         world.dig_orders.push((5, 5));
 
-        // 900 health at 7 an enemy swing, one swing per eight-tick turn,
-        // then the facing comes off.
+        // 900 health at 7 an enemy swing, one swing per action cycle, then
+        // the facing comes off.
         let swing = u32::from(DIG_WORK_ENEMY);
         let turns = 900u32.div_ceil(swing);
         let mut ticks = 0;
@@ -27488,9 +28213,9 @@ mod tests {
         // The imp is already beside the wall, so the first swing lands at once
         // and each later one a movement turn after the last.
         assert!(
-            ((turns - 1) * CREATURE_MOVE_COOLDOWN + 1..=turns * CREATURE_MOVE_COOLDOWN)
+            ((turns - 1) * WORK_SWING_CYCLE + 1..=turns * WORK_SWING_CYCLE)
                 .contains(&ticks),
-            "900 health at {swing} a swing is {turns} eight-tick turns, took {ticks}"
+            "900 health at {swing} a swing is {turns} action cycles, took {ticks}"
         );
         assert_eq!(
             world.dig_orders.first().copied(),
@@ -27505,7 +28230,7 @@ mod tests {
             more += 1;
         }
         assert_ne!(world.grid.get(5, 5), Some(Tile::Rock));
-        assert_eq!(more, 660u32.div_ceil(swing) * CREATURE_MOVE_COOLDOWN);
+        assert_eq!(more, 660u32.div_ceil(swing) * WORK_SWING_CYCLE);
         assert!(world.dig_orders.is_empty());
     }
 
@@ -27543,9 +28268,9 @@ mod tests {
         assert_eq!(world.grid.wall(5, 5), Some(660 - swing));
         assert_eq!(world.script_state.walls_breached, 0);
 
-        // A travelling imp swings once per movement turn (eight ticks), so
-        // 660 health at `swing` a blow needs `660 / swing` turns.
-        let ticks = (660 / swing as u32) * CREATURE_MOVE_COOLDOWN + 8;
+        // A travelling imp swings once per action cycle, so 660 health at
+        // `swing` a blow needs `660 / swing` cycles.
+        let ticks = (660 / swing as u32) * WORK_SWING_CYCLE + 8;
         for _ in 0..ticks {
             world.step();
         }
@@ -27580,8 +28305,8 @@ mod tests {
         world.dig_orders.clear();
         world.dig_orders.push((6, 5));
 
-        // Rock ships 660 health and an imp deals 7 a work turn on enemy
-        // ground, so the wall opens after 95 turns of eight ticks.
+        // Rock ships 660 health and an imp deals 7 a work swing on enemy
+        // ground, so the wall opens after 95 action cycles.
         for _ in 0..1_800 {
             world.step();
         }
@@ -28817,7 +29542,7 @@ mod tests {
             sleep: 0,
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 63\n"));
+        assert!(text.starts_with("freedkii-save 64\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);

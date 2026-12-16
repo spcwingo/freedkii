@@ -161,8 +161,8 @@ no scaling. The dig step lifts the power to 12.12 and scales it once
 through the fixed-point multiply `0x42f650` with a per-call factor that
 `0x436980` sums from `WorkModifier` (`creature+0x3ae`) plus
 `WorkEnhancement` (`+0x3b2`). The constructor sets 0xCCC and 0, and the
-level-up gain is 0 in every shipped row, so the campaign factor is the
-constant 0xCCC: one unpossessed swing lands `slot * 0xCCC >> 12`, i.e.
+level-up gain is 0 in every shipped row, so an unmodified creature's factor
+starts at 0xCCC: one unpossessed swing lands `slot * 0xCCC >> 12`, i.e.
 -104 own, -4000 neutral, -7 enemy (six times slot 16 off the TypeId arm).
 How often it re-fires is recovered too: the nine paying actions all carry
 duration 0, and the dispatcher's untimed path runs one full-power swing per
@@ -182,23 +182,41 @@ ground, and -624 on the non-Imp arm. Gold seams use slot 7's scaled
 tests that pin wall wear give their walls an enemy owner and derive their
 turn counts from these constants.
 
-The re-fire pacing remains a port approximation. The original re-issues
-an untimed work action after its animation gate finishes; the port has
-no animation, so ordered digs and burrows spend one swing per existing
-eight-tick `CREATURE_MOVE_COOLDOWN` action turn. That keeps neutral rock
-from opening on every tick and leaves the per-swing amounts intact. The
-campaign's constant 0xCCC factor is modeled; the possessed
-`WorkEnhancement` path and per-creature `WorkModifier` storage remain
-open. The hero tunnelling stand-in (`hero_route_step`, below) uses the
-recovered non-Imp arm -624.
+Each `Creature` now stores its own work state: `work_modifier` (0xCCC at
+birth), `work_enhancement` (refreshed every tick from the
+`work_faster_timer` at `creature+0x4ca` and the two bonus flags at
+`+0x2ea`/`+0x2bb`), and `possessed_work_factor`. `refresh_work_enhancement`
+adds 0x199 while the timer runs or the matching flag is set: the Imp flag
+for an Imp, the other flag for the remaining kinds. The writers of the
+timer and flags are unrecovered, so the port exposes and saves them rather
+than inventing room logic for them. The possessed arm multiplies through
+`definition+0x5c6` (`Creatures.kwd` `+0x12e8`), stored per creature and
+applied to dig and mine work only while possessed; all 44 shipped rows
+carry zero there, so possessed work is zero under the shipped table.
+
+The re-fire pacing is now an explicit action block rather than a movement
+cooldown. Ordered digs, burrows, imp mining and rival mining hold
+`action_id`, `action_bits`, `action_timer`, `action_flags`, `action_target`
+and `animation_ticks`; `start_work_action` issues the table entry and
+`dispatch_work_action` follows the recovered untimed path of `0x48e7d0`.
+A swing sets bit 0, and after `WORK_ANIMATION_TICKS` (7) ticks the stand-in
+for the unrecovered `+0xdc` animation producer sets bit 1 and clears the
+block, and the AI re-issues on the next tick. That yields
+`WORK_SWING_CYCLE` (8) ticks per swing, preserving the old cadence while
+making the gate explicit. The animation producer and duration are still
+unrecovered; the hero tunnelling stand-in (`hero_route_step`, below) uses
+the recovered non-Imp arm -624. Imps do not step across an unclaimed portal
+tile on the way to another target, so a portal is only claimed by an
+explicit order to dig it.
 
 A gold seam now follows the recovered mine yield. Its shipped `Terrain.kwd`
-yield is 3000; the mine handler scales slot 7 through the `0xCCC` factor to
--240 a swing and pays `floor(old * 3000 / max) - floor(new * 3000 / max)`
-from the 660-health wall, so the seam pays exactly 3000 over its life. Mined
-gold fills the working creature's GoldHeld up to its level-scaled capacity
-(1400 for a level-1 imp) and the overflow becomes a loose pile on the seam
-tile, matching `0x48eec0`'s `0x483380`/`0x449c50` split. Imps bank carried
+yield is 3000; the mine handler scales slot 7 through the creature's work
+factor to -240 a swing for a default creature and pays
+`floor(old * 3000 / max) - floor(new * 3000 / max)` from the 660-health
+wall, so the seam pays exactly 3000 over its life. Mined gold fills the
+working creature's GoldHeld up to its level-scaled capacity (1400 for a
+level-1 imp) and the overflow becomes a loose pile on the seam tile,
+matching `0x48eec0`'s `0x483380`/`0x449c50` split. Imps bank carried
 GoldHeld at a Treasury or beside the Heart as the explicit `Job::Deposit`
 state. The bank applies job `0x1d`'s recovered cap (`0x4652f0`): each owned
 Treasury tile holds 3000 gold (variable 24, global `0x6dd62c`) and an intact
@@ -206,9 +224,10 @@ Heart holds 16 times that (48 000), so a deposit accepts at most the free
 space and leaves the rest in GoldHeld. The port pools a Keeper's gold in one
 number, so it caps against the summed capacity of its owned Treasuries and
 Heart minus that pool, rather than per-room `GoldTally` values; the walk and
-beside-the-Heart shortcut remain port simplifications. Rivals use the same
-seam yield, cap and deposit job even though their mining action itself remains
-instant port policy.
+beside-the-Heart shortcut remain port simplifications. Rivals now use the
+same action id 2 mine handler, pro-rata seam yield, cap and deposit job as
+the Keeper's imps instead of removing a seam instantly; a rival imp with an
+active work action holds its post instead of drifting back to its heart.
 
 Gem seams keep the port's 250-gold lifetime and the recovered Gems branch's
 slot 20 value, 25 gold a swing. The executable's Gems branch neither damages
@@ -2634,16 +2653,14 @@ order stays queued for a second layer, while a mined gem seam is removed as
 Dirt — the row's self-collapse would otherwise leave the seam standing, so
 removing it is port policy.
 
-An ordered imp dig now uses that health: each work turn subtracts the imp's
-shipped per-hit damage (3) and the wall opens only when the word reaches zero.
-A turn is `CREATURE_MOVE_COOLDOWN` (eight ticks), the same turn the travelling
-imp's `burrow_step` takes, so Rock's 660 is 220 turns (1,760 ticks) and
-Reinforced Wall's 900 is 300 (2,400 ticks) before its facing comes off. The
-timer is ticked once per step, by `run_creatures`; `run_workers` used to tick
-it a second time, which halved every imp turn, and no longer does. The
-per-hit rock amount is FreeDKII's policy — the executable's own per-hit rock
-work is not recovered — and breach awards still happen only on the collapse.
-Seam payouts follow the recovered mine handler described above instead.
+An ordered imp dig now uses that health. Each action swing subtracts the
+recovered ownership power scaled by the creature's work factor — -104 own,
+-4000 neutral, -7 enemy, -624 non-Imp — through `dig_work_for_creature`,
+and the wall opens only when the word reaches zero. The action block is
+gated by the animation stand-in (`WORK_ANIMATION_TICKS`; one swing per
+`WORK_SWING_CYCLE` ticks), not by `CREATURE_MOVE_COOLDOWN`, and breach
+awards still happen only on the collapse. Seam payouts follow the recovered
+mine handler described above instead.
 
 An imp travelling to a distant order digs the same way (`burrow_step`). Rock
 in its path is worn down at the same per-turn rate and only opens when its
