@@ -23457,6 +23457,60 @@ mod tests {
     }
 
     #[test]
+    fn increase_gold_reports_all_four_outcomes() {
+        let mut world = world_with_specials(&[(6, 5, 121), (7, 5, 121), (8, 5, 121), (9, 5, 121)]);
+        let keeper = world.keeper_id();
+        world.gold = 0;
+
+        world.configure_special_gold(0);
+        assert_eq!(
+            world.use_special_at((6, 5)).unwrap(),
+            "Increase Gold: there is no gold to add or room to hold it"
+        );
+        assert!(world.gold_piles.is_empty());
+
+        world.configure_special_gold(1234);
+        assert_eq!(
+            world.use_special_at((7, 5)).unwrap(),
+            "Increase Gold: 1234 gold falls to the floor as a loose pile."
+        );
+        assert_eq!(
+            world
+                .gold_piles
+                .iter()
+                .find(|pile| pile.at == (7, 5))
+                .map(|pile| pile.amount),
+            Some(1234)
+        );
+
+        world.grid.set(1, 1, Tile::Treasury);
+        world.grid.set_owner(1, 1, keeper);
+        world.configure_special_gold(500);
+        assert_eq!(
+            world.use_special_at((8, 5)).unwrap(),
+            "Increase Gold: 500 gold is added to your treasury."
+        );
+        assert_eq!(world.gold, 500);
+
+        world.gold = TREASURY_TILE_CAPACITY - 500;
+        world.configure_special_gold(1000);
+        assert_eq!(
+            world.use_special_at((9, 5)).unwrap(),
+            "Increase Gold: 500 gold is added to your treasury and 500 falls \
+             to the floor as a loose pile."
+        );
+        assert_eq!(world.gold, TREASURY_TILE_CAPACITY);
+        assert_eq!(
+            world
+                .gold_piles
+                .iter()
+                .find(|pile| pile.at == (9, 5))
+                .map(|pile| pile.amount),
+            Some(500)
+        );
+    }
+
+    #[test]
     fn kill_creatures_slays_a_rival_on_the_object_and_spares_yours() {
         let mut world = world_with_specials(&[(7, 5, 127), (8, 5, 127)]);
         let keeper = world.keeper_id();

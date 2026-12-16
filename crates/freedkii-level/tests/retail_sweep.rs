@@ -10,9 +10,13 @@
 //! `docs/TREMOR_INFERNO_NOTES.md`). So mana alone can claim such a Gem before
 //! its wave. A victory here is therefore not the same as clearing every wave,
 //! and a defeat records the generic strategy's limits rather than an
-//! unwinnable map. Set `DK2_DATA` to the game's `Data` directory and run with
-//! `--ignored`; the sweep takes about twenty-five minutes and exists to record
-//! a baseline, not to gate the ordinary suite.
+//! unwinnable map. Its block builder searches only contiguous plain `Floor`,
+//! while `World::build` also accepts `Dirt`, so several retail heart areas
+//! leave it unable to build the rooms its summon plan expects; those defeats
+//! record that limitation as much as the shipped waves. Set `DK2_DATA` to the
+//! game's `Data` directory and run with `--ignored`; the sweep takes about
+//! twenty-five minutes and exists to record a baseline, not to gate the
+//! ordinary suite.
 
 use freedkii_core::{CreatureKind, Difficulty, Outcome, RoomKind, Spell, Tile, World};
 use freedkii_level::load;
@@ -29,7 +33,9 @@ fn maps_dir() -> Option<PathBuf> {
 /// The old harness laid every room as a single tile, which counts as one
 /// room but gives no room its area effect. A player digs a room out as a
 /// block, so this searches the map for `w`x`h` floor whose top-left corner is
-/// closest to the heart and builds the whole block at once.
+/// closest to the heart and builds the whole block at once. Only plain
+/// `Floor` is searched, not `Dirt`, so a heart surrounded by dirt cannot
+/// build here even though `World::build` would accept it.
 fn build_block_near_heart(world: &mut World, room: RoomKind, w: i32, h: i32) -> bool {
     let mut best: Option<((i32, i32), i32)> = None;
     for y in 0..=freedkii_core::MAP_HEIGHT - h {
@@ -166,14 +172,27 @@ fn every_retail_realm_reaches_a_decisive_outcome() {
             }
             None => panic!("level {} did not resolve inside 20000 ticks", level + 1),
         };
+        let keeper = world.keeper_id();
+        let own = world
+            .creatures
+            .iter()
+            .filter(|creature| !creature.is_rival(keeper) && creature.hp > 0)
+            .count();
+        let rival = world
+            .creatures
+            .iter()
+            .filter(|creature| creature.is_rival(keeper) && creature.hp > 0)
+            .count();
         eprintln!(
-            "level {:02} {outcome:7} ticks={ticks:5} waves={}/{} heart={} gold={} mined={} army={} heroes={}",
+            "level {:02} {outcome:7} ticks={ticks:5} waves={}/{} heart={} gold={} mined={} own={} rival={} creatures={} heroes={}",
             level + 1,
             world.waves_spawned,
             world.waves_total,
             world.heart_hp,
             world.gold,
             world.gold_mined,
+            own,
+            rival,
             world.creatures.len(),
             world.heroes.len()
         );

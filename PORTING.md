@@ -2951,33 +2951,56 @@ intruders only when they come within reach, and keep casting Keeper spells at
 the first hero. The test is `#[ignore]`d because it runs about twenty-five
 minutes; set `DK2_DATA` and run it with `--ignored`.
 
-Its recorded baseline (seed 23, Normal) is twelve victories — levels 1, 2, 3,
-4, 5, 6, 7, 8, 9, 12, 14 and 18 — and eight defeats — levels 10, 11, 13, 15,
-16, 17, 19 and 20 — every one decided inside 20 000 ticks. The block-built
-rooms turned levels 7 and 14 around: both now clear all ten waves (level 7 at
-tick 14 481 with 93 creatures left, level 14 at tick 11 977 with 45). The
-defeats are a record of what one generic strategy can do on the shipped wave
-sizes, not a claim that those realms are unwinnable: the strategy ran out of
-army before the Gem. Two of the victories are earlier than their last wave
-(level 5 at wave 4 of 9, level 6 at wave 0 of 10). In both the Gem's scripted
-carrier is the placed boss, and the `Attach Portal Gem` action names it at
-realm start; the boss sits behind hero gates and rock, so the army never
-reaches the chamber. The early win comes from the Keeper's global damage
-spells: FreeDKII intentionally draws no fog of war. Its Inferno now lands on
-the clicked tile and sears heroes within its recovered radius — the tier
-amount in tiles (100 bare, 125 when the click names a thing), which covers
-the whole 40x24 map, so enough mana still kills the guardian through the
-wall; its Tremor deals no health damage at all, as shipped (see
-`docs/TREMOR_INFERNO_NOTES.md`). The validation rule is now recovered: the
-original's validation callbacks test target kind and ownership but never
-distance or sight, so a spell may name anything the Hand can click, and the
-handlers' area walk starting at the shot's landing point is now modelled:
-an aimed cast centres on the clicked tile, Inferno at the recovered radius,
-Tremor with no health damage. Two stand-ins remain stated port policy, not
-recovered rules: a bare cast (no tile) centres on the nearest hero, and
-Inferno's filter reads every living hero at that radius. The world-wide
-damage those levels relied on is gone for Tremor and deliberately kept,
-now as a recovered radius, for Inferno.
+Its latest recorded baseline (seed 23, Normal) is fourteen victories — levels
+1 through 12, 14 and 18 — and six defeats — levels 13, 15, 16, 17, 19 and 20 —
+every one decided inside 20 000 ticks (the longest, level 7, at 16 370).
+Levels 10 and 11, defeats in the earlier run, now win after the later mining,
+deposit and gold-special work.
+
+Three victories arrive before their last wave: level 5 at wave 4 of 9, and
+levels 6 and 10 at wave 0 of 10. In levels 5 and 6 the Gem's scripted carrier
+is the placed boss, and the `Attach Portal Gem` action names it at realm
+start; the boss sits behind hero gates and rock, so the army never reaches
+the chamber. The early win comes from the Keeper's global damage spells:
+FreeDKII intentionally draws no fog of war. Its Inferno now lands on the
+clicked tile and sears heroes within its recovered radius — the tier amount
+in tiles (100 bare, 125 when the click names a thing), which covers the whole
+40x24 map, so enough mana still kills the guardian through the wall; its
+Tremor deals no health damage at all, as shipped (see
+`docs/TREMOR_INFERNO_NOTES.md`). Level 10 is a different case: its map script
+declares victory when the human's creatures destroy rival Keeper Asmodeus's
+heart (at tick 1 069 here), so the sweep wins that realm before its first
+wave.
+
+The defeats are a record of what one generic strategy can do on the shipped
+maps, not a claim that those realms are unwinnable. Its block builder searches
+only for contiguous plain `Floor`, while `World::build` also accepts `Dirt`;
+on most of the losing maps the heart area offers no such block. Level 15
+therefore builds no rooms at all, level 13 only a Hatchery and Guard Room,
+level 17 only a Guard Room, level 19 starts with only its authored Treasury
+and later adds a Hatchery, Lair, Guard Room, Temple and Graveyard but no
+Library or Training Room, level 16 a Hatchery and later a Lair (running out of
+gold before a Library), and level 20 a Hatchery, Lair, Library and Guard Room
+but no Training Room, Temple or Graveyard. Without a Library the sweep cannot
+research past the tier-0 creatures it otherwise summons, and without those
+rooms it cannot train or raise its higher-tier creatures; it then faces the
+shipped garrisons and later waves mostly with goblins and imps. Levels 13 and
+17 also start with rival Keepers' armies nearby (including 29 vampires on
+level 13), and on level 16 a hostile creature reaches the heart before the
+first wave and takes it from 5 700 to 148 by tick 2 142. The sweep's printed
+`army` column counted every creature in `world.creatures`, including rival
+creatures and imps, overstating the player's army on those realms; the test
+now labels the total `creatures` and prints the player's own and rival counts
+separately. The validation rule is now recovered: the original's validation
+callbacks test target kind and ownership but never distance or sight, so a
+spell may name anything the Hand can click, and the handlers' area walk
+starting at the shot's landing point is now modelled: an aimed cast centres on
+the clicked tile, Inferno at the recovered radius, Tremor with no health
+damage. Two stand-ins remain stated port policy, not recovered rules: a bare
+cast (no tile) centres on the nearest hero, and Inferno's filter reads every
+living hero at that radius. The world-wide damage those levels relied on is
+gone for Tremor and deliberately kept, now as a recovered radius, for
+Inferno.
 
 ## Open questions
 
