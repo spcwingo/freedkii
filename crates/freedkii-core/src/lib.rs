@@ -23839,6 +23839,97 @@ mod tests {
         assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
     }
 
+    /// Formats 60, 61 and 62 predate the per-room graveyard meter, dead
+    /// bodies, persistent map RNG and rolled crypts.  Each loads with those
+    /// fields defaulted as its own writer intended, while keeping the rest.
+    #[test]
+    fn legacy_formats_60_to_62_load_with_recovered_defaults() {
+        let mut grid = Grid::filled(13, 13, Tile::Floor);
+        grid.set(1, 1, Tile::Heart);
+        grid.set_owner(1, 1, 3);
+        for x in 3..=11 {
+            for y in 3..=11 {
+                grid.set(x, y, Tile::Graveyard);
+                grid.set_owner(x, y, 3);
+            }
+        }
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 1), (0, 0), scenario);
+        world.creatures.clear();
+        world.chickens.clear();
+        world.dead_bodies.push(DeadBody {
+            at: (4, 4),
+            kind: DeadBodyKind::Hero(HeroKind::Guard),
+            level: 2,
+            health: DEAD_BODY_HEALTH,
+            party: None,
+        });
+        world.graveyard_corpse((5, 5), 40);
+        assert_eq!(
+            world.graveyard_decompose.get(&(world.keeper_id(), 3, 3)),
+            Some(&40)
+        );
+        assert!(!world.graveyard_crypts.is_empty());
+        assert_ne!(world.map_rng, 0);
+        let saved = world.save_text();
+        assert!(saved.contains("dead_body "));
+        assert!(saved.contains("map_rng "));
+        assert!(saved.contains("crypt "));
+
+        let rewrite = |header: &str, drop: &dyn Fn(&str) -> bool| -> String {
+            let mut out = String::new();
+            for line in saved.lines() {
+                if drop(line) {
+                    continue;
+                }
+                if line.starts_with("freedkii-save ") {
+                    out.push_str(header);
+                } else {
+                    out.push_str(line);
+                }
+                out.push('\n');
+            }
+            out
+        };
+
+        // Format 62 already carries dead bodies, but no map RNG or crypts.
+        let save62 = rewrite("freedkii-save 62", &|line| {
+            line.starts_with("map_rng ") || line.starts_with("crypt ")
+        });
+        let loaded62 = World::load_text(&save62).unwrap();
+        assert_eq!(loaded62.map_rng, 0);
+        assert!(loaded62.graveyard_crypts.is_empty());
+        assert_eq!(loaded62.dead_bodies, world.dead_bodies);
+        assert_eq!(loaded62.graveyard_decompose, world.graveyard_decompose);
+
+        // Format 61 wrote the per-room meter but no dead bodies or crypts.
+        let save61 = rewrite("freedkii-save 61", &|line| {
+            line.starts_with("dead_body ")
+                || line.starts_with("map_rng ")
+                || line.starts_with("crypt ")
+        });
+        let loaded61 = World::load_text(&save61).unwrap();
+        assert_eq!(loaded61.map_rng, 0);
+        assert!(loaded61.graveyard_crypts.is_empty());
+        assert!(loaded61.dead_bodies.is_empty());
+        assert_eq!(loaded61.graveyard_decompose, world.graveyard_decompose);
+
+        // Format 60 pooled one meter per owner and seeds the owned room.
+        let save60 = save61
+            .replace("freedkii-save 61", "freedkii-save 60")
+            .replace("decompose 3 3 3 40", "decompose 3 40");
+        let loaded60 = World::load_text(&save60).unwrap();
+        assert_eq!(loaded60.map_rng, 0);
+        assert!(loaded60.graveyard_crypts.is_empty());
+        assert!(loaded60.dead_bodies.is_empty());
+        assert_eq!(loaded60.graveyard_decompose, world.graveyard_decompose);
+    }
+
     /// The original keeps one meter on each graveyard room; a corpse in one
     /// room never spends another room's points.
     #[test]

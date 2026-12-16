@@ -24,7 +24,7 @@ use freedkii_audio::{Cue, Music, Track};
 use freedkii_core::{
     script::Subject, Crate, Creature, CreatureKind, Difficulty, Door, DoorKind, GameEvent, GoldPile,
     Hero, HeroKind, Outcome, PlacedSpecial, PlacedSpellbook, PossessedTarget, Prisoner, ResearchTarget, RoomKind,
-    RollingBoulder, SacrificeOutcome,
+    RollingBoulder, RoomObject, SacrificeOutcome,
     Spell, Tile, Trap, TrapKind, World,
 };
 use freedkii_render::Framebuffer;
@@ -5167,6 +5167,7 @@ impl Game {
         }
 
         enum Actor<'a> {
+            RoomObject(RoomObject),
             Gold(&'a GoldPile),
             PortalGem(&'a freedkii_core::PortalGem),
             Crate(&'a Crate),
@@ -5183,6 +5184,9 @@ impl Game {
         }
 
         let mut actors: Vec<(i32, u8, Actor)> = Vec::new();
+        for object in self.world.room_objects() {
+            actors.push((object.at.0 + object.at.1, 0, Actor::RoomObject(object)));
+        }
         for pile in &self.world.gold_piles {
             actors.push((pile.at.0 + pile.at.1, 0, Actor::Gold(pile)));
         }
@@ -5228,6 +5232,37 @@ impl Game {
 
         for (_, _, actor) in actors {
             match actor {
+                Actor::RoomObject(object) => {
+                    let (half_w, half_h) = self.half_size();
+                    let (base_x, base_y) =
+                        self.tile_centre(object.at.0, object.at.1);
+                    let ox = object.offset.0 as f64 / 4096.0;
+                    let oy = object.offset.1 as f64 / 4096.0;
+                    let cx = base_x + ((ox - oy) * half_w as f64).round() as i32;
+                    let cy = base_y + ((ox + oy) * half_h as f64).round() as i32;
+                    let special = matches!(
+                        object.kind,
+                        8 | 31..=34 | 35 | 66 | 70 | 75 | 80 | 95 | 109 | 111 | 116
+                    );
+                    if !special {
+                        if let Some(mesh) =
+                            self.art.as_ref().and_then(|art| art.furniture(object.room))
+                        {
+                            let height = room_furniture(object.room)
+                                .map_or(1.5, |(_, height)| height);
+                            draw_static(
+                                canvas,
+                                mesh,
+                                cx,
+                                cy + half_h,
+                                shade(room_colour(object.room), 24),
+                                half_w as f64 * height,
+                            );
+                            continue;
+                        }
+                    }
+                    draw_room_object_prop(canvas, object, cx, cy, half_w);
+                }
                 Actor::Gold(pile) => {
                     let (cx, cy) = self.tile_centre(pile.at.0, pile.at.1);
                     let gold = [214, 176, 64, 255];
@@ -6204,19 +6239,6 @@ impl Game {
                 half_h - 2,
                 shade(room_colour(room), 30),
             );
-            if hash(x, y) % 3 == 0 {
-                match self.art.as_ref().and_then(|art| art.furniture(room)) {
-                    Some(mesh) => draw_static(
-                        canvas,
-                        mesh,
-                        cx,
-                        cy + half_h,
-                        shade(room_colour(room), 24),
-                        half_w as f64 * room_furniture(room).map_or(1.5, |(_, height)| height),
-                    ),
-                    None => draw_room_prop(canvas, room, cx, top, half_w),
-                }
-            }
         }
     }
 
@@ -7691,6 +7713,109 @@ fn decorate_creature(canvas: &mut Canvas, kind: CreatureKind, cx: i32, feet: i32
             canvas.line(cx + 5, head, cx + 9, head - 6, [238, 226, 196, 255]);
             canvas.line(cx - 9, head - 6, cx - 11, head - 8, [238, 226, 196, 255]);
             canvas.line(cx + 9, head - 6, cx + 11, head - 8, [238, 226, 196, 255]);
+        }
+    }
+}
+
+/// Draw one recovered auto-placed room object at its tile position, including
+/// the 12-bit tile offset the engine stores for block-two edge objects.
+fn draw_room_object_prop(
+    canvas: &mut Canvas,
+    object: RoomObject,
+    cx: i32,
+    cy: i32,
+    half_w: i32,
+) {
+    let s = (half_w as f64 / 15.0).max(1.0);
+    let d = |value: i32| (value as f64 * s) as i32;
+    let stone = [142, 142, 152, 255];
+    let dark = [84, 84, 94, 255];
+    match object.kind {
+        75 => {
+            canvas.ellipse(cx, cy + d(3), d(6), d(2), [36, 36, 40, 255]);
+            canvas.rect(cx - d(4), cy - d(4), d(9), d(8), stone);
+            canvas.rect(cx - d(5), cy - d(5), d(11), d(2), shade(stone, 34));
+            canvas.rect(cx - 1, cy - d(3), 2, d(5), dark);
+            canvas.rect(cx - d(2), cy - d(2), d(5), 2, dark);
+        }
+        31..=34 => {
+            let tone = shade(stone, -10 + (object.kind as i32 - 31) * 8);
+            let width = if object.kind % 2 == 0 { d(6) } else { d(5) };
+            canvas.ellipse(cx, cy + d(3), d(4), d(2), [36, 36, 40, 255]);
+            canvas.rect(cx - width / 2, cy - d(4), width, d(7), tone);
+            canvas.rect(cx - width / 2 + 1, cy - d(5), width - 2, d(2), shade(tone, 26));
+            canvas.rect(cx - 1, cy - d(2), 2, d(3), dark);
+        }
+        35 => {
+            canvas.ellipse(cx, cy + d(1), d(5), d(2), [156, 126, 70, 255]);
+            for (dx, dy) in [(-2, 0), (1, 0), (0, -1)] {
+                canvas.circle(cx + d(dx), cy + d(dy), d(1), [238, 232, 206, 255]);
+            }
+        }
+        66 => {
+            canvas.ellipse(cx, cy + d(3), d(5), d(2), [36, 36, 40, 255]);
+            canvas.rect(cx - d(5), cy - d(2), d(11), d(5), [190, 186, 174, 255]);
+            canvas.rect(cx - d(4), cy - d(4), d(9), d(2), [226, 220, 204, 255]);
+            canvas.diamond(cx, cy - d(5), d(2), d(1), [230, 180, 90, 255]);
+        }
+        70 => {
+            canvas.ellipse(cx, cy + d(3), d(4), d(2), [36, 36, 40, 255]);
+            canvas.rect(cx - 1, cy - d(3), 2, d(7), [126, 112, 92, 255]);
+            canvas.rect(cx - d(4), cy - d(1), d(9), 2, [170, 170, 180, 255]);
+            canvas.diamond(cx, cy - d(5), d(2), d(2), [208, 208, 220, 255]);
+        }
+        80 => {
+            canvas.ellipse(cx, cy + d(3), d(5), d(2), [36, 36, 40, 255]);
+            canvas.rect(cx - d(4), cy - d(3), d(9), d(3), [96, 92, 96, 255]);
+            canvas.rect(cx - d(2), cy, d(5), d(4), [120, 116, 120, 255]);
+            canvas.rect(cx - d(3), cy - d(4), d(3), d(4), [142, 138, 142, 255]);
+        }
+        95 => {
+            canvas.ellipse(cx, cy + d(3), d(4), d(2), [36, 36, 40, 255]);
+            canvas.rect(cx - 1, cy - d(2), 2, d(6), [140, 104, 60, 255]);
+            canvas.circle(cx, cy - d(4), d(3), [196, 170, 96, 255]);
+            canvas.ring(cx, cy - d(4), d(3), 1, [88, 64, 32, 255]);
+            canvas.put(cx, cy - d(4), [250, 236, 172, 255]);
+        }
+        109 | 116 => {
+            canvas.ellipse(cx, cy + d(3), d(4), d(2), [36, 36, 40, 255]);
+            if object.kind == 109 {
+                canvas.rect(cx - d(4), cy - d(4), d(9), d(8), [126, 92, 58, 255]);
+                canvas.rect(cx - d(4), cy - d(2), d(9), 1, [84, 58, 34, 255]);
+                canvas.put(cx, cy, [214, 186, 112, 255]);
+            } else {
+                for i in 0..3 {
+                    canvas.rect(
+                        cx - d(4) + i * d(3),
+                        cy - d(4),
+                        1,
+                        d(8),
+                        [160, 160, 168, 255],
+                    );
+                }
+                canvas.rect(cx - d(5), cy - d(4), d(10), 1, [160, 160, 168, 255]);
+            }
+        }
+        111 => {
+            canvas.ellipse(cx, cy + d(3), d(3), d(1), [36, 36, 40, 255]);
+            canvas.rect(cx - d(2), cy + d(1), d(5), d(2), [150, 120, 60, 255]);
+            canvas.rect(cx - 1, cy - d(5), 2, d(6), [206, 176, 92, 255]);
+            canvas.put(cx, cy - d(6), [255, 220, 120, 255]);
+            canvas.put(cx, cy - d(7), [255, 160, 60, 255]);
+        }
+        8 => {
+            canvas.ring(cx, cy, d(4), 1, [150, 110, 150, 255]);
+            canvas.line(cx - d(4), cy, cx + d(4), cy, [150, 110, 150, 255]);
+            canvas.line(cx, cy - d(4), cx, cy + d(4), [150, 110, 150, 255]);
+            canvas.put(cx, cy, [214, 180, 214, 255]);
+        }
+        _ => {
+            let tint = (object.kind as i32 * 13) % 31 - 15;
+            let colour = shade(room_colour(object.room), 52 + tint);
+            canvas.ellipse(cx, cy + d(2), d(4), d(2), [30, 26, 24, 255]);
+            canvas.rect(cx - d(3), cy - d(2), d(6), d(4), colour);
+            canvas.rect(cx - d(3), cy - d(2), d(6), 1, shade(colour, 32));
+            canvas.rect(cx - d(3), cy + d(1), d(6), 1, shade(colour, -28));
         }
     }
 }
@@ -9585,6 +9710,102 @@ mod mesh_tests {
         }
         let covered = canvas.pixels.iter().filter(|p| **p != VOID).count();
         assert!(covered > 2_000, "meshes only covered {covered} pixels");
+    }
+
+    /// The world draws the recovered room objects at their own tiles and
+    /// offsets, including a Graveyard crypt, rather than hashing furniture
+    /// onto room tiles.
+    #[test]
+    fn room_objects_and_crypts_are_drawn_in_the_world() {
+        use freedkii_core::{Grid, Scenario};
+        let mut grid = Grid::filled(40, 30, Tile::Floor);
+        grid.set(1, 1, Tile::Heart);
+        grid.set_owner(1, 1, 3);
+        let scenario = Scenario {
+            starting_gold: Some(100_000),
+            starting_mana: Some(0),
+            ..Scenario::default()
+        };
+        let mut world = World::from_scenario(
+            6,
+            1,
+            Difficulty::Normal,
+            grid,
+            (1, 1),
+            (0, 0),
+            scenario,
+        );
+        world.creatures.clear();
+        world.heroes.clear();
+        world.chickens.clear();
+        world.prisoners.clear();
+        world.gold_piles.clear();
+        world.portal_gems.clear();
+        world.specials.clear();
+        world.spellbooks.clear();
+        world.crates.clear();
+        world.traps.clear();
+        world.doors.clear();
+        world.dead_bodies.clear();
+        world.rolling_boulders.clear();
+        world.gold = 1_000_000;
+        for room in [
+            RoomKind::Graveyard,
+            RoomKind::Temple,
+            RoomKind::Workshop,
+            RoomKind::GuardRoom,
+            RoomKind::Casino,
+            RoomKind::Prison,
+        ] {
+            world.make_room_available(room);
+        }
+        world.build(25, 18, 5, 5, RoomKind::Graveyard).unwrap();
+        world.build(31, 18, 5, 5, RoomKind::Temple).unwrap();
+        world.build(20, 18, 3, 3, RoomKind::Workshop).unwrap();
+        world.build(20, 22, 3, 3, RoomKind::GuardRoom).unwrap();
+        world.build(16, 18, 3, 3, RoomKind::Casino).unwrap();
+        world.build(16, 22, 3, 3, RoomKind::Prison).unwrap();
+        let objects = world.room_objects();
+        let crypt = objects
+            .iter()
+            .find(|object| object.kind == 75)
+            .copied()
+            .expect("the Graveyard rolls a crypt");
+        assert!(objects.iter().any(|object| object.kind == 0x6f));
+        assert!(objects.iter().any(|object| object.kind == 0x42));
+
+        let mut game = Game::new(&GuiOptions {
+            seed: 3,
+            level: 0,
+            part: 0,
+            map: None,
+            difficulty: Difficulty::Normal,
+            sound: false,
+            screenshot: None,
+            maps: None,
+            movies: false,
+            menu: false,
+        });
+        game.world = world;
+        game.begin_level();
+        game.cam_x = crypt.at.0 as f64;
+        game.cam_y = crypt.at.1 as f64;
+        let canvas = game.draw();
+        if let Ok(path) = std::env::var("FREEDKII_DUMP_ROOMS") {
+            let frame = Framebuffer {
+                width: canvas.width as usize,
+                height: canvas.height as usize,
+                pixels: canvas.pixels.clone(),
+            };
+            fs::write(&path, freedkii_render::png_bytes(&frame)).unwrap();
+        }
+        let (cx, cy) = game.tile_centre(crypt.at.0, crypt.at.1);
+        let pixel = |x: i32, y: i32| canvas.pixels[(y * LOGICAL_W + x) as usize];
+        assert_eq!(
+            pixel(cx, cy),
+            [84, 84, 94, 255],
+            "the crypt's cross is drawn on its tile"
+        );
     }
 
     /// Every room's furniture is a shipped model that projects to the canvas.
