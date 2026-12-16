@@ -263,6 +263,13 @@ pub const HATCHERY_BASE: u32 = 16;
 /// See `docs/reversing-dkii-exe.md`, "Recovered: how a hatchery makes chickens".
 pub const CHICKEN_CAP_PER_SIDE: u32 = 12;
 
+/// Decompose points a graveyard spends to raise one Vampire.
+///
+/// Shipped `GlobalVariables.kwd` variable 26, setter `0x510b78`, stored at
+/// `0x6dd634`; the meter routine `0x4d248c` reads it and subtracts it before
+/// `FUN_004d27b0` makes the Vampire. No shipped level overrides it.
+pub const GRAVEYARD_DECOMPOSE_COST: u32 = 60;
+
 /// The walk scheduler's flat base, game setting slot 3 (`0x6dd5d8`).
 ///
 /// `FUN_004d10a0` fires a portal room's walk when the level clock reaches
@@ -1801,6 +1808,20 @@ impl CreatureKind {
         CreatureKind::DarkAngel,
         CreatureKind::Horny,
     ];
+
+    /// Decompose points this creature's corpse gives a graveyard.
+    ///
+    /// `Creatures.kwd` `+0xF22`, which the executable copies into definition
+    /// `+0x6bf` (`0x48b678`) and the graveyard meter reads (`0x4d2400`). The
+    /// shipped column is 200 for most creatures, 5000 for the Dark Angel and
+    /// 0 for the Imp, the Vampire and the Skeleton.
+    pub fn corpse_value(self) -> u32 {
+        match self {
+            CreatureKind::Imp | CreatureKind::Vampire | CreatureKind::Skeleton => 0,
+            CreatureKind::DarkAngel => 5000,
+            _ => 200,
+        }
+    }
 
     /// Maximum hit points at level 1.
     ///
@@ -3579,7 +3600,18 @@ impl HeroKind {
         ticks_per_tile(self.walk_speed())
     }
 
-    /// Gold awarded when this hero falls.
+    /// Decompose points this hero's corpse gives a graveyard.
+    ///
+    /// Every named hero row in `Creatures.kwd` carries 200 at `+0xF22`; the
+    /// Chicken spell form has no row and contributes nothing.
+    pub fn corpse_value(self) -> u32 {
+        match self {
+            HeroKind::Chicken => 0,
+            _ => 200,
+        }
+    }
+
+    /// Gold awarded when a hero falls.
     pub fn bounty(self) -> u32 {
         match self {
             HeroKind::Guard => 10,
@@ -5275,6 +5307,10 @@ pub struct World {
     pub payday_interval: u64,
     /// Gold a placed `Increase Gold` special adds, variable 27.
     pub special_gold: u32,
+    /// Decompose points collected by each side's graveyards (`room+0x49`).
+    /// The original keeps the meter on each graveyard room; the port pools it
+    /// per owner. Saved as `decompose <owner> <points>`.
+    pub graveyard_decompose: BTreeMap<u8, u32>,
     /// Imps the free-imp rule keeps in the dungeon.
     pub imp_minimum: u32,
     /// Ticks between free imps while below [`World::imp_minimum`].
@@ -6202,6 +6238,7 @@ impl World {
             hero_dig_field: None,
             payday_interval: PAYDAY_INTERVAL,
             special_gold: SPECIAL_GOLD,
+            graveyard_decompose: BTreeMap::new(),
             imp_minimum: MINIMUM_IMPS,
             free_imp_interval: FREE_IMP_INTERVAL,
             training_max_level: TRAINING_ROOM_MAX_LEVEL,
@@ -10508,6 +10545,11 @@ impl World {
             if creature.kind != CreatureKind::Imp {
                 continue;
             }
+            // A leaving imp answers no work job; `run_creatures` walks it to
+            // its portal.
+            if creature.job == Job::Leaving {
+                continue;
+            }
             let side = creature_side(creature, keeper);
             let human = side == keeper;
             // `run_creatures` ticks every creature's `move_cooldown` once per
@@ -11400,6 +11442,7 @@ impl World {
         let mut rival_hits: Vec<(u32, i32)> = Vec::new();
         let mut fallen_heart: Option<(String, u8)> = None;
         let mut departed: Vec<(u32, &'static str, CreatureKind)> = Vec::new();
+        let mut rival_departed: Vec<(u32, &'static str, CreatureKind, u8)> = Vec::new();
         // Creatures that finished a meal this tick. Kind 54 `Hunger Sated`
         // runs on the eater's own tree (`0x4729fc`).
         let mut sated = Vec::new();
@@ -11474,6 +11517,35 @@ impl World {
                 continue;
             }
             if creature.is_rival(keeper) {
+                let owner = creature.owner;
+                // A rival's unpaid creature walks to its own Keeper's portal
+                // and leaves there, the same departure the human Keeper's
+                // creatures use (`0x4510e0` / `0x4d1c20`).
+                if creature.job == Job::Leaving {
+                    match nearest_owned_portal(&grid, creature.at, owner) {
+                        Some(portal) if creature.at == portal => {
+                            rival_departed.push((
+                                creature.id,
+                                creature.kind.name(),
+                                creature.kind,
+                                owner,
+                            ));
+                        }
+                        Some(portal) => {
+                            step_creature(creature, &mut grid, &mut doors, owner, portal);
+                        }
+                        // A rival with no portal still loses the creature.
+                        None => {
+                            rival_departed.push((
+                                creature.id,
+                                creature.kind.name(),
+                                creature.kind,
+                                owner,
+                            ));
+                        }
+                    }
+                    continue;
+                }
                 // A computer Keeper's creatures take no player orders, but its
                 // dungeon feeds and rests them on the same clocks as the
                 // human Keeper's.
@@ -11490,7 +11562,6 @@ impl World {
                 {
                     creature.take_damage(1);
                 }
-                let owner = creature.owner;
                 // The rival worker's deposit job is driven by `run_workers`;
                 // leave it in place instead of resetting the idle imp below.
                 if creature.job == Job::Deposit {
@@ -12271,6 +12342,29 @@ impl World {
         }
         for id in sated {
             self.script_raise(script::Subject::Creature(id), 54);
+        }
+        // A rival's departed creature raises the same 63 `Sacked` event on
+        // its own tree and writes 10.0 into its type's portal block.
+        for (id, _, _, _) in &rival_departed {
+            self.script_raise(script::Subject::Creature(*id), 63);
+        }
+        if !rival_departed.is_empty() {
+            self.creatures.retain(|creature| {
+                !rival_departed.iter().any(|(id, _, _, _)| *id == creature.id)
+            });
+            let mut messages = Vec::new();
+            for (_, name, kind, owner) in &rival_departed {
+                if let Some(rival) = self.rivals.iter_mut().find(|rival| rival.id == *owner) {
+                    rival.portal_pool.slot_mut(*kind).block = 0xa000;
+                    messages.push(format!(
+                        "A {name} walks into {}'s portal and leaves its dungeon.",
+                        rival.name
+                    ));
+                }
+            }
+            for message in messages {
+                self.log(message);
+            }
         }
     }
 
@@ -13067,7 +13161,7 @@ impl World {
                 continue;
             }
             self.rivals[index].gold = 0;
-            let mut abandoned = Vec::new();
+            let mut leaving = Vec::new();
             let mut angry = Vec::new();
             for creature in &mut self.creatures {
                 if creature.owner != id {
@@ -13078,24 +13172,23 @@ impl World {
                 if before > ANGRY_MORALE && creature.morale <= ANGRY_MORALE {
                     angry.push(creature.id);
                 }
-                if creature.morale == 0 {
-                    abandoned.push((creature.id, creature.kind.name()));
+                if creature.morale == 0 && creature.job != Job::Leaving {
+                    // Like the Keeper's unpaid creatures, a rival's worker
+                    // gives up and walks to its own portal; the departure
+                    // itself raises 63 and blocks its type's draw.
+                    creature.job = Job::Leaving;
+                    leaving.push(creature.kind.name());
                 }
             }
             for angry_id in angry {
                 self.script_raise(script::Subject::Creature(angry_id), 11);
             }
-            for (abandoned_id, _) in &abandoned {
-                self.script_raise(script::Subject::Creature(*abandoned_id), 63);
+            let name = self.rivals[index].name.clone();
+            for kind in leaving {
+                self.log(format!(
+                    "{name} cannot meet its wages; a {kind} heads for its portal."
+                ));
             }
-            let ids: Vec<u32> = abandoned.iter().map(|(id, _)| *id).collect();
-            self.creatures.retain(|creature| !ids.contains(&creature.id));
-            self.log(format!(
-                "{} cannot meet its wages; {} creature{} abandon the dungeon.",
-                self.rivals[index].name,
-                abandoned.len(),
-                if abandoned.len() == 1 { "" } else { "s" }
-            ));
         }
     }
 
@@ -13146,6 +13239,10 @@ impl World {
 
         for index in 0..creatures.len() {
             if !creatures[index].is_rival(keeper) {
+                continue;
+            }
+            // A creature heading for its portal is not fighting or working.
+            if creatures[index].job == Job::Leaving {
                 continue;
             }
             // The stun, freeze and cooldown clocks already ran for every
@@ -13981,6 +14078,7 @@ impl World {
         let capacity =
             self.room_count(RoomKind::Prison) + self.room_count(RoomKind::TortureChamber);
         let mut gold_gain = 0u32;
+        let mut corpses: Vec<((i32, i32), u32)> = Vec::new();
 
         let mut survivors = Vec::with_capacity(self.heroes.len());
         let mut dying_heroes = Vec::new();
@@ -14015,6 +14113,7 @@ impl World {
                     .saturating_add(hero.bounty * 20 + self.level * 100);
                 self.note_party_casualty(hero.id, false);
                 self.event(GameEvent::HeroFell);
+                corpses.push((hero.at, hero.kind.corpse_value()));
             } else if hero.kind != HeroKind::Chicken
                 && self.prisoners.len() < capacity
                 && self.rng.percent() < 45
@@ -14038,6 +14137,7 @@ impl World {
                     .saturating_add(hero.bounty * 10 + self.waves_spawned * 5);
                 self.note_party_casualty(hero.id, false);
                 self.event(GameEvent::HeroFell);
+                corpses.push((hero.at, hero.kind.corpse_value()));
                 self.log(format!("A {} falls.", hero.kind.name()));
             }
         }
@@ -14082,15 +14182,23 @@ impl World {
                 yours += 1;
             }
         }
-        let fallen: Vec<(u32, &'static str)> = self
+        let fallen: Vec<(u32, &'static str, (i32, i32), CreatureKind)> = self
             .creatures
             .iter()
             .filter(|creature| creature.hp <= 0)
-            .map(|creature| (creature.id, creature.kind.name()))
+            .map(|creature| {
+                (
+                    creature.id,
+                    creature.kind.name(),
+                    creature.at,
+                    creature.kind,
+                )
+            })
             .collect();
-        for (id, name) in fallen {
+        for (id, name, at, kind) in fallen {
             self.script_raise(script::Subject::Creature(id), 16);
             self.script_raise(script::Subject::Creature(id), 4);
+            corpses.push((at, kind.corpse_value()));
             if self
                 .gem_carriers
                 .remove(&script::Subject::Creature(id))
@@ -14100,6 +14208,9 @@ impl World {
             }
         }
         self.creatures.retain(|creature| creature.hp > 0);
+        for (at, value) in corpses {
+            self.graveyard_corpse(at, value);
+        }
         if yours > 0 {
             self.script_state.creatures_killed = self.script_state.creatures_killed.saturating_add(yours);
             self.script_state.creatures_dying = self.script_state.creatures_dying.saturating_add(yours);
@@ -14108,6 +14219,60 @@ impl World {
         if theirs > 0 {
             self.log("A rival Keeper's creature falls.");
         }
+    }
+
+    /// Feed one removed thing's corpse value into the graveyard it stood on.
+    ///
+    /// The thing-removal path `0x4a7c88`..`0x4a7cab` calls
+    /// `FUN_004d2400(room, thing)` when the thing's room is a Graveyard
+    /// (kind `0xe`). The contribution is the thing definition's `+0x6bf`,
+    /// filled from `Creatures.kwd` `+0xF22` (`Corpse` value through
+    /// `CorpseValue`); the level scaling table `game+0x225` ships 100 %
+    /// everywhere, so the raw value is added. At the shipped 60 (variable 26)
+    /// the meter subtracts 60 and raises one Vampire (`FUN_004d27b0`). The
+    /// original keeps one meter per room and gates the spawn on that room's
+    /// corpse capacity; the port pools the meter per owner and skips that
+    /// capacity gate because it keeps no dead-body things.
+    fn graveyard_corpse(&mut self, at: (i32, i32), value: u32) {
+        if value == 0 || self.grid.get(at.0, at.1) != Some(Tile::Graveyard) {
+            return;
+        }
+        let keeper = self.keeper_id();
+        let tile_owner = self.grid.owner(at.0, at.1);
+        let owner = if tile_owner == 0 { keeper } else { tile_owner };
+        if owner != keeper && !self.rivals.iter().any(|rival| rival.id == owner) {
+            return;
+        }
+        let contribution = value.min(u16::MAX as u32);
+        let meter = self.graveyard_decompose.entry(owner).or_insert(0);
+        *meter = meter.saturating_add(contribution);
+        if *meter < GRAVEYARD_DECOMPOSE_COST {
+            return;
+        }
+        let spawn_at = (0..self.grid.height())
+            .flat_map(|y| (0..self.grid.width()).map(move |x| (x, y)))
+            .find(|(x, y)| {
+                if self.grid.get(*x, *y) != Some(Tile::Graveyard) {
+                    return false;
+                }
+                let side_owner = self.grid.owner(*x, *y);
+                let side = if side_owner == 0 { keeper } else { side_owner };
+                side == owner
+                    && !self.creatures.iter().any(|creature| creature.at == (*x, *y))
+                    && !self.heroes.iter().any(|hero| hero.at == (*x, *y))
+                    && !self.chickens.iter().any(|bird| bird.at == (*x, *y))
+            });
+        let Some(spawn_at) = spawn_at else { return };
+        let meter = self.graveyard_decompose.entry(owner).or_insert(0);
+        if *meter < GRAVEYARD_DECOMPOSE_COST {
+            return;
+        }
+        *meter -= GRAVEYARD_DECOMPOSE_COST;
+        let id = self.spawn_creature_at(CreatureKind::Vampire, spawn_at, 1);
+        if let Some(creature) = self.creatures.iter_mut().find(|creature| creature.id == id) {
+            creature.owner = owner;
+        }
+        self.log("A graveyard's decomposing dead raise a Vampire.");
     }
 
     fn check_outcome(&mut self) {
@@ -14284,6 +14449,10 @@ impl World {
             mix(*side as u64);
             mix(*stamp);
         }
+        for (owner, meter) in &self.graveyard_decompose {
+            mix(*owner as u64);
+            mix(*meter as u64);
+        }
         for (at, walk) in &self.portal_walks {
             mix(at.0 as u64);
             mix(at.1 as u64);
@@ -14410,7 +14579,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 59\n");
+        out.push_str("freedkii-save 60\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -14734,6 +14903,9 @@ impl World {
             out.push_str(&format!(" {side}:{stamp}"));
         }
         out.push('\n');
+        for (owner, meter) in &self.graveyard_decompose {
+            out.push_str(&format!("decompose {owner} {meter}\n"));
+        }
         out.push_str("group");
         for id in &self.group {
             out.push_str(&format!(" {id}"));
@@ -15005,6 +15177,7 @@ impl World {
                 | "freedkii-save 57"
                 | "freedkii-save 58"
                 | "freedkii-save 59"
+                | "freedkii-save 60"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -15107,6 +15280,9 @@ impl World {
         // Format 58; an older save leaves every heart standing with no killer
         // recorded, which is what those versions kept.
         let mut rival_killed_by: std::collections::BTreeMap<u8, u8> = Default::default();
+        // Format 60; older saves start every graveyard meter empty.
+        let mut graveyard_decompose: std::collections::BTreeMap<u8, u32> =
+            Default::default();
         let mut _legacy_portal_block = 0u32;
         let mut next_id = 1u32;
         let mut rng_state = 1u64;
@@ -15471,6 +15647,11 @@ impl World {
                     let id = take_num(&mut parts, key)? as u8;
                     let killer = take_num(&mut parts, key)? as u8;
                     rival_killed_by.insert(id, killer);
+                }
+                "decompose" => {
+                    let owner = take_num(&mut parts, key)? as u8;
+                    let meter = take_num(&mut parts, key)?;
+                    graveyard_decompose.insert(owner, meter);
                 }
                 "rival_portal_walks" => {
                     let id = take_num(&mut parts, key)? as u8;
@@ -16402,6 +16583,7 @@ impl World {
             hatchery_base,
             chicken_cap,
             hatchery_last,
+            graveyard_decompose,
             heroes_slain,
             score,
             events: Vec::new(),
@@ -19781,7 +19963,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 59", "freedkii-save 17", 1);
+            .replacen("freedkii-save 60", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -20641,7 +20823,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 59\n"));
+        assert!(saved.starts_with("freedkii-save 60\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -22138,19 +22320,218 @@ mod tests {
         assert_eq!(world.rivals[0].gold, 11, "the Casino stand-in pays at tick 40");
 
         // Empty the purse and bill four paydays: the Goblin's morale falls
-        // from 100 to zero and it abandons the rival.
+        // from 100 to zero and it heads for the rival's portal rather than
+        // vanishing on the spot.
         world.rivals[0].gold = 0;
         for _ in 0..4 {
             world.tick = 0;
             world.rival_payday();
         }
         assert!(
+            world
+                .creatures
+                .iter()
+                .any(|creature| creature.owner == 4 && creature.job == Job::Leaving),
+            "an unpaid creature heads for the portal"
+        );
+    }
+
+    /// A rival's departing creature walks to its own claimed portal, raises
+    /// 63 on its tree and writes 10.0 into its type's portal block.
+    #[test]
+    fn a_rival_departure_walks_to_its_portal_and_blocks_its_type() {
+        let mut grid = Grid::filled(12, 9, Tile::Floor);
+        grid.set(1, 4, Tile::Heart);
+        grid.set_owner(1, 4, 3);
+        grid.set(5, 4, Tile::Heart);
+        grid.set_owner(5, 4, 4);
+        grid.set(7, 4, Tile::ClaimedPortal);
+        grid.set_owner(7, 4, 4);
+        let mut pool = PortalPool::new();
+        pool.add(CreatureKind::Goblin, 2);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Gormagon".to_string(),
+                personality: 5,
+                gold: 0,
+                mana: 100,
+                heart_at: (5, 4),
+                creatures: vec![PlacedCreature {
+                    kind: CreatureKind::Goblin,
+                    level: 1,
+                    at: (5, 4),
+                    health_percent: 100,
+                    gold: 0,
+                    trigger: 0,
+                }],
+                portal_pool: pool,
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 4), (0, 0), scenario);
+        for _ in 0..4 {
+            world.tick = 0;
+            world.rival_payday();
+        }
+        assert!(world
+            .creatures
+            .iter()
+            .any(|creature| creature.owner == 4 && creature.job == Job::Leaving));
+        let mut ticks = 0;
+        while ticks < 500 {
+            world.step();
+            if !world.creatures.iter().any(|creature| creature.owner == 4) {
+                break;
+            }
+            ticks += 1;
+        }
+        assert!(
             !world
                 .creatures
                 .iter()
                 .any(|creature| creature.owner == 4),
-            "an unpaid army leaves"
+            "the unpaid Goblin left through the rival's portal"
         );
+        assert_eq!(
+            world.rivals[0]
+                .portal_pool
+                .slot(CreatureKind::Goblin)
+                .block,
+            0xa000
+        );
+    }
+
+    /// Corpse values are the shipped `Creatures.kwd` `+0xF22` column.
+    #[test]
+    fn corpse_values_follow_the_shipped_creatures_table() {
+        assert_eq!(CreatureKind::Imp.corpse_value(), 0);
+        assert_eq!(CreatureKind::Vampire.corpse_value(), 0);
+        assert_eq!(CreatureKind::Skeleton.corpse_value(), 0);
+        assert_eq!(CreatureKind::DarkAngel.corpse_value(), 5000);
+        assert_eq!(CreatureKind::Goblin.corpse_value(), 200);
+        assert_eq!(CreatureKind::Horny.corpse_value(), 200);
+        assert_eq!(HeroKind::Guard.corpse_value(), 200);
+        assert_eq!(HeroKind::Rogue.corpse_value(), 200);
+        assert_eq!(HeroKind::Chicken.corpse_value(), 0);
+    }
+
+    /// A corpse on a Keeper graveyard adds its shipped value, spends the
+    /// shipped 60 per raised Vampire and leaves the remainder in the meter.
+    #[test]
+    fn a_graveyard_spends_sixty_points_to_raise_a_vampire() {
+        let mut grid = Grid::filled(10, 7, Tile::Floor);
+        grid.set(1, 3, Tile::Heart);
+        grid.set_owner(1, 3, 3);
+        grid.set(4, 3, Tile::Graveyard);
+        grid.set_owner(4, 3, 3);
+        grid.set(5, 3, Tile::Graveyard);
+        grid.set_owner(5, 3, 3);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+        world.creatures.clear();
+        world.graveyard_corpse((4, 3), CreatureKind::Imp.corpse_value());
+        assert!(world.graveyard_decompose.is_empty(), "an imp gives nothing");
+        assert!(world.creatures.is_empty());
+
+        world.graveyard_corpse((4, 3), CreatureKind::Goblin.corpse_value());
+        let keeper = world.keeper_id();
+        assert_eq!(world.graveyard_decompose.get(&keeper), Some(&140));
+        assert_eq!(world.creatures.len(), 1);
+        assert_eq!(world.creatures[0].kind, CreatureKind::Vampire);
+        assert_eq!(world.creatures[0].owner, keeper);
+
+        world.graveyard_corpse((4, 3), CreatureKind::DarkAngel.corpse_value());
+        assert_eq!(world.graveyard_decompose.get(&keeper), Some(&5080));
+        assert_eq!(
+            world
+                .creatures
+                .iter()
+                .filter(|creature| creature.kind == CreatureKind::Vampire)
+                .count(),
+            2
+        );
+    }
+
+    /// A rival's own graveyard raises a Vampire for that rival, and a full
+    /// graveyard keeps the meter until a tile is free.
+    #[test]
+    fn a_rivals_graveyard_raises_its_own_vampire() {
+        let mut grid = Grid::filled(12, 9, Tile::Floor);
+        grid.set(1, 4, Tile::Heart);
+        grid.set_owner(1, 4, 3);
+        grid.set(5, 4, Tile::Heart);
+        grid.set_owner(5, 4, 4);
+        grid.set(6, 4, Tile::Graveyard);
+        grid.set_owner(6, 4, 4);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Gormagon".to_string(),
+                personality: 5,
+                gold: 0,
+                mana: 100,
+                heart_at: (5, 4),
+                creatures: Vec::new(),
+                portal_pool: PortalPool::new(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 4), (0, 0), scenario);
+        world.creatures.clear();
+        world.graveyard_corpse((6, 4), 200);
+        assert_eq!(world.graveyard_decompose.get(&4), Some(&140));
+        assert!(world
+            .creatures
+            .iter()
+            .any(|creature| creature.kind == CreatureKind::Vampire && creature.owner == 4));
+        assert_eq!(world.graveyard_decompose.get(&world.keeper_id()), None);
+
+        // The only graveyard tile is occupied, so the next corpse waits.
+        world.graveyard_corpse((6, 4), 200);
+        assert_eq!(world.graveyard_decompose.get(&4), Some(&340));
+        assert_eq!(
+            world
+                .creatures
+                .iter()
+                .filter(|creature| creature.kind == CreatureKind::Vampire && creature.owner == 4)
+                .count(),
+            1
+        );
+    }
+
+    /// A save keeps every graveyard meter and restores the same state hash.
+    #[test]
+    fn saves_keep_the_graveyard_meter() {
+        let mut grid = Grid::filled(10, 7, Tile::Floor);
+        grid.set(1, 3, Tile::Heart);
+        grid.set_owner(1, 3, 3);
+        grid.set(4, 3, Tile::Graveyard);
+        grid.set_owner(4, 3, 3);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+        world.creatures.clear();
+        world.graveyard_corpse((4, 3), 500);
+        assert_eq!(world.graveyard_decompose.get(&world.keeper_id()), Some(&440));
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.graveyard_decompose, world.graveyard_decompose);
+        assert_eq!(loaded.state_hash(), world.state_hash());
     }
 
     /// A rival short of workers receives the same free imp as the human
@@ -26366,7 +26747,7 @@ mod tests {
             sleep: 0,
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 59\n"));
+        assert!(text.starts_with("freedkii-save 60\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);

@@ -57,11 +57,12 @@ What is implemented and verified:
   research by a researcher creature, guard-room damage bonus, workshop-gated
   traps and workshop-manufactured doors, temple
   heart healing and resurrection, prison capture and conversion, graveyard and
-  torture-chamber prerequisites (the original's graveyard also collects a
-  decompose meter, adding each corpse's `Creatures.kwd` `+0xF22` value — 200
-  for most, 5000 for the Dark Angel, 0 for imps and the undead — scaled by a
-  per-level percentage, and raises a vampire per 60 points; the port does not
-  simulate corpses or that spawn);
+  torture-chamber prerequisites (the graveyard collects a decompose meter
+  from each fallen creature or hero standing on it, adding the `Creatures.kwd`
+  `+0xF22` value — 200 for most, 5000 for the Dark Angel, 0 for imps and the
+  undead — and spending 60 points to raise a Vampire on a free graveyard tile;
+  the port pools the meter per owner and skips the original's dead-body
+  capacity gate and crypt placement, since it keeps no dead-body things);
 - 13 creature types with distinct hit points, damage, range, speed, mana cost
   and research tier; shipped health/damage/pay values; experience and levelling
   to 10; a claimed portal that attracts them according to the rooms built, and
@@ -727,19 +728,20 @@ training update (`CreatureKind::training_rate`), and keeps the shipped 8
 (variable 179) for the separate digging award. A `.kwd` test pins all thirteen
 Keeper kinds to their `+0xF06` rows.
 
-A sweep of the record's whole stat block leaves four words unread. `+0xF02`
+A sweep of the record's whole stat block leaves three words unread. `+0xF02`
 carries the bit-2 "immune to fear" flag, and no shipped row sets it, so there
 is nothing to apply. `+0xF16` (definition `+0x61a`) is the percentage-shaped
 100..273 column whose role is still open; `+0xF20` is 4096 in every row with no
-recovered reader; `+0xF22` reaches `definition+0x6bf` but its consumer is not
-identified. Everything else the port reads: health `+0xF0C`, health per chicken
-`+0xF0E`, fear `+0xF10`, threat `+0xF12`, damage `+0xF14`, mana contribution
-`+0xF18`, pay `+0xF1C`, gold capacity `+0xF1E`, walk speed `+0xEB4`, hunger step
-`+0xF4E`, the training/research/manufacturing trio `+0xF06`/`+0xF08`/`+0xF0A`,
-the three spell rows at `+0xDC4`, the attack range and the record's name and
-glyph. So no recovered, applicable creature statistic is left on the table;
-the open words are open because their meaning or reader is unknown, not because
-the port skipped a known effect.
+recovered reader. The fourth non-reader, `+0xF22`, is now read: it reaches
+`definition+0x6bf` and feeds the graveyard decompose meter. Everything else the
+port reads: health `+0xF0C`, health per chicken `+0xF0E`, fear `+0xF10`, threat
+`+0xF12`, damage `+0xF14`, mana contribution `+0xF18`, pay `+0xF1C`, gold
+capacity `+0xF1E`, walk speed `+0xEB4`, hunger step `+0xF4E`, the
+training/research/manufacturing trio `+0xF06`/`+0xF08`/`+0xF0A`, the three
+spell rows at `+0xDC4`, the attack range and the record's name and glyph. So no
+recovered, applicable creature statistic is left on the table; the open words
+are open because their meaning or reader is unknown, not because the port
+skipped a known effect.
 
 The hatchery's chicken timer is recovered and wired to real birds: `FUN_004d2fc0`
 sets room `+0x4d` to game setting slot 18 times the cadence (4),
@@ -1419,7 +1421,9 @@ earns the per-creature
 mana share on the same one-second tick and cap as the human Keeper. On the
 shipped pay period it pays its own army's `Creatures.kwd` wages from its own
 treasury; a paid army gains heart, a short treasury costs every creature heart
-and a creature whose heart reaches zero abandons the dungeon. Each player
+and a creature whose heart reaches zero walks to its own claimed portal and
+leaves the dungeon there, blocking its type's portal draw like the human
+Keeper's departing creatures. Each player
 walks its own portal schedule — past `last + (count^2 + 25) * 4` engine turns
 (348 port ticks for a bare rival), the shipped `FUN_004d10a0` formula with
 both settings pinned by the shipped globals —
@@ -3500,13 +3504,12 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
     decays the word; a pass with no records leaves it waiting. Action 37 is
     *not* a caller: case 0x25 (`0x4be9d5`) only sets or clears the `+0x76`
     bit 0x400 that `FUN_004d1de0` tests.
-    The port now models this per type for the human Keeper: `PortalPool`
-    slots hold active/attraction/block state, a human creature whose morale
-    reaches zero takes the `Leaving` job, walks to its nearest claimed portal
+    The port now models this per type for both Keeper and rivals: `PortalPool`
+    slots hold active/attraction/block state, a creature whose morale reaches
+    zero takes the `Leaving` job, walks to its owner's nearest claimed portal
     and disappears there, and the departure writes `0xa000` to that type's
-    own slot. Rivals hold their own pools and slots for drawing, but
-    `rival_payday` still removes a creature outright at zero morale, so no
-    rival sets a block yet. There is no global `World::portal_block` or
+    own slot. A rival's departure updates its own pool. There is no global
+    `World::portal_block` or
     `PORTAL_DEPARTURE_BLOCK`; a departure blocks only its own type. The two
     state words really are per creature type, not per player colour, and the
     9-byte `0x736d18` table is rebuilt scratch, not one record per portal.
@@ -3579,7 +3582,9 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
     format 59 writes `portal_pool`/`portal_slots` for the human Keeper and
     `rival_portal_pool`/`rival_portal_slots` for rivals; legacy
     `portal_roster`/`rival_roster` lines load as counts and the old
-    `portal_block` word is ignored.
+    `portal_block` word is ignored. Format 60 writes `decompose <owner>
+    <points>` for each side's graveyard meter; older saves start every meter
+    empty.
 
 15. The player's command interface. The port has selection only where the
     shipped manual describes it — the possessed group (7 and clicks, Ctrl+G) —
