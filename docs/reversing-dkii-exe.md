@@ -1436,7 +1436,7 @@ numbers; every case matches its name:
 | 118 | Reveal Map | inline: when the user is the local player (`DAT_006cfee0` vtable `+0x264`), `FUN_0044aa40` sets bit `0x20` of every tile's flag byte (`tile+9`), redraws each tile and rebuilds the minimap; the reveal is per client |
 | 119 | Make Safe | `FUN_0049b270`: for a tile owned by the user, each of the eight neighbours that is diggable (`FUN_0044c860`) and owned by the user or by `DAT_006dd5d0` has its wall health (`tile+6`) raised to the terrain row's `+0x1ad` through `FUN_0044bab0` |
 | 120 | Destroy Walls | `FUN_0049b480`: every diggable tile outside the user's ownership whose terrain definition `+0x17b` has bit `0x800` is drained to zero wall health (`FUN_0044bab0(-health)`, so the wall collapses) |
-| 121 | Increase Gold | `FUN_0049b5a0`: walks the user's rooms, filling kind 1 (Treasury) to `word[+0xa4] × DAT_006dd62c` (tiles × 3000) and kind 5 (Dungeon Heart) to `DAT_006dd630 << 4` (slot 25, unwritten and zero) less the room's `GoldTally`, through `FUN_004e8860`; any budget left is dropped as loose gold at the special's tile with `0x449c50` |
+| 121 | Increase Gold | `FUN_0049b5a0`: room gold top-up; Heart slot 25 |
 | 122 | Mana Boost | inline: `FUN_004b7c90` adds `DAT_006dd640` to the user's mana at `player+0x82`, clamped to `+0xfee`, and the same amount to `+0xff2` (`OneShotManaGain`) |
 | 123 | Stun Imps | `FUN_0049b700`: every other player's imps (definition `+0x686` bit 0) not standing on the reward tile are given job `0xce` |
 | 124 | Receive Imps | `FUN_0049b810`: spawns `DAT_006dd9fa` imps around the tile, copies the species of an existing imp, levels each four times and gives job `0xd3` |
@@ -1455,7 +1455,9 @@ pins kind 1 as Treasury.
 
 Job `0x1d` (`0x4652f0`) uses slot 24 (`0x6dd62c`) for both treasury tiles and
 the heart (shifted left four), while Increase Gold (`0x49b5f1`) reads slot 25
-(`0x6dd630`) for the heart; no setter writes slot 25 in the shipped image.
+(`0x6dd630`) for the heart. Slot 25 is variable 178, written by its setter
+`0x51113a`; `GlobalVariables.kwd` ships 1000 and no shipped level overrides
+it, so the Heart capacity is 1000 << 4 = 16000.
 
 Two pieces around the table stay open. The Temple's reward applier
 `FUN_004e64d0` resets the three slots and the FIFO and switches on the reward
@@ -1490,9 +1492,9 @@ the creature standing on the object's tile, kills a rival's and spares the
 player's, and Locate Hidden Land marks a map overlay the port does not have;
 the latter is consumed with a log line. Increase Gold spends variable 27's
 budget (`0x6dd63c`, shipped 10000; Level17 raises it to 50000) topping owned
-Treasury rooms up to `tiles × 3000`; the Heart reads unwritten slot 25 (zero)
-and adds nothing, and any leftover budget is dropped as a loose pile at the
-special's tile (`0x449c50`). Stun Imps uses a
+Treasury rooms up to `tiles × 3000` and an intact Heart up to variable 178's
+slot `25 << 4` (shipped 1000 << 4 = 16000); any leftover budget is dropped
+as a loose pile at the special's tile (`0x449c50`). Stun Imps uses a
 ten-second stun timer in place of the unrecovered job `0xce`. The dword immediates stored to `+0x139` in the
 `0x496xxx`–`0x499xxx` creature-AI region are `0, 3, 6, 9, 0xd, 0xe, 0xf,
 0x10, 0x13, 0x20, 0x26` (an image-wide `movl imm, 0x139(reg)` scan;
@@ -5340,7 +5342,9 @@ own store gives the map: entry `id-3` writes slot `id` for ids 3..24
 slot 22 `0x6dd624`, `0x510b5e` slot 23, `0x510b6b` slot 24), while ids
 25..27 run one slot high (`0x510b78` slot 26, `0x510b85` slot 27,
 `0x510b92` slot 28) and the tail drifts further (29 → slot 31, 30 → slot
-32). No stub writes slot 25 (`0x6dd630`). Entries 1..14 (variables 4..17)
+32). Slot 25 (`0x6dd630`) is variable 178, whose table entry routes to
+`0x51113a`; it stores the shipped 1000 used by `Increase Gold`. Entries
+1..14 (variables 4..17)
 are the no-op default, so those ids are stored by the low chain instead.
 
 The routing is identity, not "record N to slot N - 2". Three independent
@@ -8545,10 +8549,12 @@ own, neutral and enemy. The port routes Rock work through these slot
 powers and the per-creature work factor in ordered digs, burrowing and the
 hero tunnelling stand-in. Ordered digs, burrows and imp/rival mining now hold
 an action block (`action_id`, `action_bits`, `action_timer`, `action_flags`,
-`action_target`, `animation_ticks`) and use a stand-in animation timer
-(`WORK_ANIMATION_TICKS` 7, giving `WORK_SWING_CYCLE` 8) before the AI
-re-issues, rather than a movement cooldown. Open still: the possessed
-factor's runtime source (below) and the slot-25 writer. The `Level+0x1ed4`
+`action_target`). No creature writer sets `+0xdc` and nothing sets bits 1-2
+of `+0xf0`, so the dispatcher opens bit 1 at once, skips the countdown and
+clears the block on the same call; the AI reissues next tick, one swing per
+tick. The possessed factor's runtime source (`Creatures.kwd` `+0xEF8` into
+`definition+0x5c6`) and slot 25's writer (`0x51113a`) are recovered below.
+The `Level+0x1ed4`
 registry, its appliers and its dispatch are now mechanism and semantics, not
 inference (below).
 
@@ -9038,18 +9044,42 @@ the 0xad-byte index table at `0x510a38`. `0x510af0` is the setting-block
 dispatcher: `id - 3` indexes the 0xed-entry `0x511478` table (ids 3..0xef)
 and the stubs write the dword slots from `0x6dd5d8` plus the `u16`/`u8`
 cells in `0x6dd92b`..`0x6dda71` — id 3 → `0x6dd5d8`, 18 → `0x6dd614`,
-19 → `0x6dd618`, and id 25 to slot 26 (`0x6dd634`), which is why slot 25
-(`0x6dd630`) has no writer. Both read the command, store, and return 1;
+19 → `0x6dd618`; id 25 stores slot 26 (`0x6dd634`). Slot 25 (`0x6dd630`),
+the Heart's Increase Gold capacity, is written by variable 178's stub
+`0x51113a` instead. Both appliers read the command, store, and return 1;
 neither consults the level object.
 
 The possessed arm multiplies the truncated first result by what `0x48cc60`
-returns. Read verbatim, that function builds a level-table-scaled melee
-factor (level `+0x351`/`+0x460` through `0x436980`/`0x43ab00` starting from
-0x1000) and ends with `*out = local * ([creature+0x5c6] << 12) >> 12`,
-returning `*out >> 12`. The shipped rows leave `+0x5c6` at 0, so a shipped-
-table possessed swing scales by zero — the runtime source of a nonzero
-possessed dig factor is unrecovered. The port stores that per-creature
-factor (`possessed_work_factor`) and applies it to possessed dig and mine
-work, so shipped data yields zero; the animation producer feeding the
-re-issue gate (`+0xdc`) is likewise still unrecovered and represented by
-`WORK_ANIMATION_TICKS`.
+returns. That function builds a level-table-scaled melee factor (level
+`+0x351`/`+0x460` through `0x436980`/`0x43ab00` starting from 0x1000) and
+ends with `*out = local * ([creature+0x5c6] << 12) >> 12`, returning
+`*out >> 12`. The runtime source of `definition+0x5c6` is shipped data:
+`0x55f5c2` copies `Creatures.kwd` record `+0xEF8` into settings `+0x12e8`
+behind presence `+0x1b4`, and `0x48b566` computes `(record * cadence) >> 12`
+into definition `+0x5c6`. With the shipped cadence 4 every one of the 44
+rows is nonzero; the Keeper kinds are Imp 4, Goblin 5, Skeleton 5, Warlock
+9, Dark Elf 8, Mistress 7, Troll 5, Salamander 5, Vampire 10, Bile Demon
+14, Black Knight 6, Dark Angel 7 and Horny 6. The port stores that factor
+per creature (`possessed_work_factor`), initialized from the kind's shipped
+value, and applies it to possessed dig and mine work.
+
+The two work-bonus flags are settled. `0x481b20` selects between them by
+definition `+0x686` bit 0, loaded by `0x48ba92` from `Creatures.kwd` record
+`+0xEFC` behind presence `+0x25c`; only Imp and Dwarf have bit 0 set in the
+shipped 44 rows. The byte `creature+0x2ea` is read at `0x481b03`, but an
+exhaustive scan finds no writer in the executable, so it stays zero. The
+dword `creature+0x2bb` is written only at `0x4de1ff` and `0x4de214` inside
+`0x4ddf30(creature, mode)`'s mode-0 path: it indexes the 0x29-byte room
+descriptor table `0x693d37` by room kind, takes row `+0x25`, and writes
+that id or zero when the row is null. Nonzero shipped values are Hatchery
+2, Library 3, Training Room 4, Workshop 5, Guard Room 6, Torture Chamber 7,
+Temple 8, Casino 9 and Prison 22; Treasury, Lair, Heart, Bridges, Graveyard
+and Combat Pit are zero. The port models the room-table value via
+`RoomKind::work_bonus_permission` and refreshes the flag from the tile each
+creature tick, while documenting that the original's `+0x3f1`, ownership
+and `0x48c1f0` permission-list gates are not fully modelled.
+
+No creature animation timer is produced: no shipped instruction writes
+`creature+0xdc` for a creature or bits 1-2 of `+0xf0`, so the dispatcher's
+untimed type-3 arm clears the action on the same call (`+0xdc == 0` opens
+bit 1, `+0xf0 & 6 == 0` skips the countdown) and the AI reissues per tick.

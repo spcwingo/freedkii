@@ -117,9 +117,16 @@ pub mod id {
     ///
     /// Setter `0x510b92` (table entry 24, variable id 27) stores the dword at
     /// `0x6dd63c`; the special's body `0x49b5a0` loads it, spends it topping
-    /// up Treasury rooms (heart uses unwritten slot 25), and drops any
-    /// remainder as a loose gold pile at the special's tile via `0x449c50`.
+    /// up Treasury rooms and an intact Dungeon Heart, and drops any remainder
+    /// as a loose gold pile at the special's tile via `0x449c50`.
     pub const SPECIAL_OBJECT_GOLD: u16 = 27;
+    /// Capacity units of a Dungeon Heart for the `Increase Gold` special.
+    /// Global 1000, overridden by no shipped level.
+    ///
+    /// Setter `0x51113a` (variable 178) stores it at global `0x6dd630`, the
+    /// Heart's Increase Gold slot 25. The special `0x49b5a0` reads it and
+    /// shifts left four, giving the Heart 16000 gold of capacity.
+    pub const HEART_INCREASE_GOLD_SLOTS: u16 = 178;
     /// Mana the `Mana Boost` special adds. Global 50000, overridden nowhere.
     ///
     /// Setter `0x510b9f` (table entry 25, variable id 28) stores the dword at

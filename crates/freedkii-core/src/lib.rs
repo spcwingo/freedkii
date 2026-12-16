@@ -57,18 +57,14 @@ const WORK_FIXED_SHIFT: u32 = 12;
 const WORK_FIXED_UNIT: u32 = 0x1000;
 /// One WorkEnhancement step: `0x481b30` adds `0x199` for each live bonus.
 const WORK_ENHANCEMENT_BONUS: u32 = 0x199;
-/// Port stand-in ticks for animation field `+0xdc` after one work swing.
-///
-/// The animation producer and its duration live outside the executable, so
-/// the port models `+0xdc` as a countdown. Seven ticks plus the dispatcher
-/// clear tick preserve the old eight-tick swing period, now driven by the
-/// recovered action-cycle gate instead of `CREATURE_MOVE_COOLDOWN`.
-pub const WORK_ANIMATION_TICKS: u32 = 7;
-/// Ticks between work swings: animation countdown plus the clear tick.
-pub const WORK_SWING_CYCLE: u32 = WORK_ANIMATION_TICKS + 1;
 /// Dispatcher bit 0 of `+0x3ac`: the handler returned 0 (still working).
 const ACTION_BIT_HANDLED: u8 = 0x01;
 /// Dispatcher bit 1 of `+0x3ac`: the animation gate has opened.
+///
+/// The dispatcher opens this gate immediately when `creature+0xdc` is zero
+/// and the action entry's `+0x14` flag is nonzero. No shipped producer writes
+/// `+0xdc` for a creature and nothing sets bits 1-2 of `+0xf0`, so the countdown
+/// arm never runs and bits 0 and 1 clear the action block on the same call.
 const ACTION_BIT_ANIMATED: u8 = 0x02;
 
 /// Action-table slot 16: the dig handler's own-ground power.
@@ -106,8 +102,9 @@ const fn scaled_slot_work(slot: i32, lift: u32) -> u16 {
 ///
 /// `0x48cc60` returns the definition's `+0x5c6` multiplier through the
 /// session factors; the handler then multiplies the truncated work result
-/// by it. The port keeps neutral session factors (1.0), so the multiplier
-/// is the field itself, with zero from every shipped row switching it off.
+/// by it. The definition loads `+0x5c6` from `Creatures.kwd` record `+0xEF8`
+/// (presence flag `+0x1B4`), `(record * cadence) >> 12` with the shipped
+/// cadence 4, so every shipped row has a nonzero value (Imp 4, Bile Demon 14).
 fn scale_work_damage(base: u16, scale: u32) -> u16 {
     let scaled = base as u64 * scale as u64;
     scaled.min(u16::MAX as u64) as u16
@@ -551,6 +548,17 @@ pub const TREASURY_TILE_CAPACITY: u32 = 3000;
 /// Gold an intact Dungeon Heart holds. Job `0x1d` (`0x465342`) loads the
 /// Treasury global (`0x6dd62c`) and shifts it left four, so 16 * 3000.
 pub const HEART_TREASURY_CAPACITY: u32 = 16 * TREASURY_TILE_CAPACITY;
+/// The shipped value of variable 178, the `Increase Gold` Heart capacity.
+///
+/// `GlobalVariables.kwd` record 178 ships 1000 and no shipped level overrides
+/// it. Setter `0x51113a` (table entry 178) stores it at global `0x6dd630`,
+/// and the `Increase Gold` body `0x49b5f1` shifts it left four for a kind-5
+/// Dungeon Heart room. The resulting capacity is [`HEART_INCREASE_GOLD_CAPACITY`].
+pub const HEART_INCREASE_GOLD_SLOTS: u32 = 1000;
+/// Gold an intact Heart can take from an `Increase Gold` special.
+///
+/// Slot 25 (`0x6dd630`, variable 178) shifted left four: 1000 << 4 = 16000.
+pub const HEART_INCREASE_GOLD_CAPACITY: u32 = HEART_INCREASE_GOLD_SLOTS << 4;
 /// Wall work one gold-seam swing lands, from the mine handler's fixed-point
 /// scaling of slot 7 (`-300 * 0xCCC >> 12`, arithmetic floor = `-240`).
 pub const MINE_WORK: u16 = scaled_slot_work(MINE_SLOT, WORK_FIXED_SHIFT);
@@ -1885,10 +1893,11 @@ fn clear_work_action(creature: &mut Creature) {
 /// The type-3 untimed arm of the action dispatcher `0x48e7d0`.
 ///
 /// The handler runs while bit 0 of `+0x3ac` is clear; returning 0 sets that
-/// bit. If the action table entry's flag byte is nonzero, opening the
-/// animation gate sets bit 1, the `+0xf0` bits 1-2 countdown updates
-/// `+0x3ad`, and both bits set clears the action block. Returns whether the
-/// handler ran this tick.
+/// bit. If the action table entry's flag byte is nonzero, bit 1 opens at once
+/// because `creature+0xdc` is zero and the `+0xf0` bits 1-2 countdown never
+/// runs (nothing writes either); with both bits set the action block clears
+/// on the same call. The AI reissues the action on its next tick. Returns
+/// whether the handler ran this tick.
 fn dispatch_work_action<F>(
     creature: &mut Creature,
     action_id: u8,
@@ -1917,9 +1926,7 @@ where
         }
     }
     if entry.flag != 0 {
-        if creature.action_bits & ACTION_BIT_ANIMATED == 0
-            && creature.animation_ticks == 0
-        {
+        if creature.action_bits & ACTION_BIT_ANIMATED == 0 {
             creature.action_bits |= ACTION_BIT_ANIMATED;
         }
         if creature.action_flags & 0x06 != 0 {
@@ -1951,7 +1958,7 @@ where
 }
 
 /// Walk one imp toward `target`, swinging through rock with the recovered
-/// action cycle instead of walking straight through it.
+/// dispatcher cycle instead of walking straight through it.
 fn step_imp_toward(
     creature: &mut Creature,
     grid: &mut Grid,
@@ -1973,7 +1980,7 @@ fn step_imp_toward(
         let mut breached = false;
         let mut completed = false;
         dispatch_work_action(creature, 1, |c| {
-            let (at, wall_breach, hit) = burrow_step_factor(
+            let (at, wall_breach, _) = burrow_step_factor(
                 grid,
                 c.at,
                 target,
@@ -1982,9 +1989,6 @@ fn step_imp_toward(
                 factor,
                 possessed_scale,
             );
-            if hit {
-                c.animation_ticks = WORK_ANIMATION_TICKS;
-            }
             if at != c.at {
                 c.at = at;
                 c.move_cooldown = CREATURE_MOVE_COOLDOWN;
@@ -2259,6 +2263,43 @@ impl CreatureKind {
         CreatureKind::DarkAngel,
         CreatureKind::Horny,
     ];
+
+    /// Whether `definition+0x686` bit 0 selects the byte bonus `+0x2ea`
+    /// instead of the dword bonus `+0x2bb`.
+    ///
+    /// `0x481ae9` tests bit 0 of the owner definition's `+0x686`, which
+    /// `0x48ba92` loads from `Creatures.kwd` record `+0xEFC` behind presence
+    /// flag `+0x25C`. Among the Keeper kinds only the Imp's record has the bit
+    /// set (the Dwarf hero record does too; the Keeper enum has no Dwarf).
+    pub fn work_bonus_uses_byte(self) -> bool {
+        matches!(self, CreatureKind::Imp)
+    }
+
+    /// The possessed work multiplier stored at `definition+0x5c6`.
+    ///
+    /// `0x48b566` loads `Creatures.kwd` `+0xEF8` (presence flag `+0x1B4`),
+    /// multiplies it by the level cadence (4 in every shipped level) and
+    /// shifts right twelve. The shipped rows are all nonzero: Imp 4, Goblin 5,
+    /// Skeleton 5, Warlock 9, Dark Elf 8, Mistress 7, Troll 5, Salamander 5,
+    /// Vampire 10, Bile Demon 14, Black Knight 6, Dark Angel 7 and Horny 6.
+    /// The value is passed through `0x48cc60` as the possessed work scale.
+    pub fn possessed_work_factor(self) -> u32 {
+        match self {
+            CreatureKind::Imp => 4,
+            CreatureKind::Goblin => 5,
+            CreatureKind::Skeleton => 5,
+            CreatureKind::Warlock => 9,
+            CreatureKind::DarkElf => 8,
+            CreatureKind::Mistress => 7,
+            CreatureKind::Troll => 5,
+            CreatureKind::Salamander => 5,
+            CreatureKind::Vampire => 10,
+            CreatureKind::BileDemon => 14,
+            CreatureKind::BlackKnight => 6,
+            CreatureKind::DarkAngel => 7,
+            CreatureKind::Horny => 6,
+        }
+    }
 
     /// Decompose points this creature's corpse gives a graveyard.
     ///
@@ -3609,13 +3650,17 @@ pub struct Creature {
     /// `0x199` enhancement step; `0x484182` starts it at 100.
     pub work_faster_timer: u32,
     /// Imp room-work byte (`creature+0x2ea`); nonzero adds `0x199` for an
-    /// Imp. Its writer was not recovered; exposed for tests and saves.
+    /// Imp. `0x481ae9` reads it, but no instruction in the shipped executable
+    /// writes it, so it stays zero unless a test or save sets it.
     pub imp_work_bonus: bool,
     /// Non-Imp room-work dword (`creature+0x2bb`); nonzero adds `0x199`.
-    /// Its writer was not recovered; exposed for tests and saves.
+    /// `0x4ddf30` writes it from room descriptor table `0x693d37` row `+0x25`
+    /// through [`RoomKind::work_bonus_permission`], and writes zero when the
+    /// room has no value. A bool holds the nonzero/zero distinction.
     pub room_work_bonus: bool,
-    /// Possessed work multiplier (`definition+0x5c6`). The definition clone
-    /// copies `Creatures.kwd` `+0x12e8` here; all 44 shipped rows are zero.
+    /// Possessed work multiplier (`definition+0x5c6`), loaded by `0x48b566`
+    /// from `Creatures.kwd` `+0xEF8` as `(record * cadence) >> 12`. All 44
+    /// shipped rows are nonzero; see [`CreatureKind::possessed_work_factor`].
     pub possessed_work_factor: u32,
     /// Active action id (`creature+0x3a8`); zero means no action.
     pub action_id: u8,
@@ -3629,9 +3674,6 @@ pub struct Creature {
     pub action_flags: u8,
     /// Tile the active action works on (`creature+0x38c`/`+0x390`).
     pub action_target: (i32, i32),
-    /// Port stand-in for the animation gate `creature+0xdc`: nonzero while
-    /// the work animation is playing, decremented every creature tick.
-    pub animation_ticks: u32,
 }
 
 impl Creature {
@@ -3779,13 +3821,12 @@ impl Creature {
             work_faster_timer: 0,
             imp_work_bonus: false,
             room_work_bonus: false,
-            possessed_work_factor: 0,
+            possessed_work_factor: kind.possessed_work_factor(),
             action_id: 0,
             action_bits: 0,
             action_timer: 0,
             action_flags: 0,
             action_target: (0, 0),
-            animation_ticks: 0,
         }
     }
 
@@ -3800,7 +3841,7 @@ impl Creature {
         if self.work_faster_timer != 0 {
             value = value.saturating_add(WORK_ENHANCEMENT_BONUS);
         }
-        if self.kind == CreatureKind::Imp {
+        if self.kind.work_bonus_uses_byte() {
             if self.imp_work_bonus {
                 value = value.saturating_add(WORK_ENHANCEMENT_BONUS);
             }
@@ -3808,6 +3849,21 @@ impl Creature {
             value = value.saturating_add(WORK_ENHANCEMENT_BONUS);
         }
         self.work_enhancement = value;
+    }
+
+    /// Refresh `creature+0x2bb` from the room under the creature.
+    ///
+    /// `0x4ddf30(creature, mode)` reads the room descriptor's `+0x25` word
+    /// through [`RoomKind::work_bonus_permission`], writes the nonzero id to
+    /// `creature+0x2bb`, and clears the field when the tile is not a room or
+    /// the row value is zero. The executable also gates this on action mode,
+    /// creature state `+0x3f1` and the room permission list `0x48c1f0`; the
+    /// port refreshes the room-bonus distinction from the tile alone and does
+    /// not claim to model that permission list.
+    pub fn refresh_room_work_bonus(&mut self, tile: Option<Tile>) {
+        self.room_work_bonus = tile
+            .and_then(Tile::room)
+            .map_or(false, |room| room.work_bonus_permission() != 0);
     }
 
     /// Possessed multiplier returned by `0x48cc60` with neutral session
@@ -4361,6 +4417,34 @@ impl RoomKind {
             RoomKind::TortureChamber => 1500,
             RoomKind::WoodenBridge => 200,
             RoomKind::StoneBridge => 500,
+        }
+    }
+
+    /// Room permission id written to `creature+0x2BB` by `0x4ddf30`.
+    ///
+    /// The writer looks up the room kind byte `[room+0x18]` in the shipped
+    /// room descriptor table at `0x693d37` (stride `0x29`) and reads the word
+    /// at row `+0x25`. Nonzero shipped values are Hatchery 2, Library 3,
+    /// Training Room 4, Workshop 5, Guard Room 6, Torture Chamber 7, Temple 8,
+    /// Casino 9 and Prison 22. Treasury, Lair, Dungeon Heart, Bridges,
+    /// Graveyard and Combat Pit have no value and clear the field to zero.
+    pub fn work_bonus_permission(self) -> u32 {
+        match self {
+            RoomKind::Hatchery => 2,
+            RoomKind::Library => 3,
+            RoomKind::TrainingRoom => 4,
+            RoomKind::Workshop => 5,
+            RoomKind::GuardRoom => 6,
+            RoomKind::TortureChamber => 7,
+            RoomKind::Temple => 8,
+            RoomKind::Casino => 9,
+            RoomKind::Prison => 22,
+            RoomKind::Treasury
+            | RoomKind::Lair
+            | RoomKind::CombatPit
+            | RoomKind::Graveyard
+            | RoomKind::WoodenBridge
+            | RoomKind::StoneBridge => 0,
         }
     }
 
@@ -5710,12 +5794,12 @@ pub const TEMPLE_IMP_LEVEL: u8 = 5;
 /// The special's body `0x49b5a0` loads `DAT_006dd63c` as a budget and walks
 /// the user's rooms. A Treasury (kind 1) has free space of
 /// `word[room+0xa4] * DAT_006dd62c` (tiles times 3000) minus the room's
-/// `GoldTally` (`room+0x49`); a Dungeon Heart (kind 5) reads
-/// `DAT_006dd630 << 4`, but slot 25 has no writer and starts zero, so the
-/// shipped heart adds nothing. Any budget left after the rooms is dropped as
-/// a loose gold pile at the special's tile by `0x449c50`. FreeDKII pools gold
-/// per Keeper, so it tops up owned Treasury tiles to `tiles * 3000` and drops
-/// the remainder at the special's tile.
+/// `GoldTally` (`room+0x49`); an intact Dungeon Heart (kind 5) reads
+/// `DAT_006dd630 << 4`, where slot 25 is variable 178 (setter `0x51113a`,
+/// shipped 1000) and adds 16000. Any budget left after the rooms is dropped
+/// as a loose gold pile at the special's tile by `0x449c50`. FreeDKII pools
+/// gold per Keeper, so it tops up owned Treasury tiles and an intact Heart,
+/// then drops the remainder at the special's tile.
 pub const SPECIAL_GOLD: u32 = 10_000;
 /// Ticks a placed `Stun Imps` special leaves every enemy imp jobless.
 ///
@@ -6151,6 +6235,10 @@ pub struct World {
     pub payday_interval: u64,
     /// Gold a placed `Increase Gold` special adds, variable 27.
     pub special_gold: u32,
+    /// Heart `Increase Gold` capacity units, variable 178 (global slot 25,
+    /// `0x6dd630`). The shipped value is 1000 and the Heart takes
+    /// `heart_gold_slots << 4` gold. Saved as `heart_gold_slots <units>`.
+    pub heart_gold_slots: u32,
     /// Decompose points of each graveyard room (`room+0x49`), keyed by
     /// `(owner, anchor_x, anchor_y)` where the anchor is the room's
     /// scan-order first tile. Saved as `decompose <owner> <x> <y> <points>`.
@@ -7092,6 +7180,7 @@ impl World {
             hero_dig_field: None,
             payday_interval: PAYDAY_INTERVAL,
             special_gold: SPECIAL_GOLD,
+            heart_gold_slots: HEART_INCREASE_GOLD_SLOTS,
             graveyard_decompose: BTreeMap::new(),
             map_rng: MAP_RNG_INITIAL,
             graveyard_crypts: BTreeMap::new(),
@@ -10822,15 +10911,24 @@ impl World {
         ));
     }
 
-    /// Set the spell target picker's cone, clamped to a full circle.
-    ///
-    /// The shipped global is [`SPELL_TARGET_CONE`]; a level's `Variables.kld`
-    /// overrides variable 187, and two shipped maps set it to zero.
     /// Set the `Increase Gold` budget from variable 27.
     pub fn configure_special_gold(&mut self, gold: u32) {
         self.special_gold = gold;
     }
 
+    /// Set the Heart's `Increase Gold` capacity units from variable 178.
+    ///
+    /// The shipped global is [`HEART_INCREASE_GOLD_SLOTS`] (1000) and no
+    /// shipped level overrides variable 178. Slot 25 (`0x6dd630`) holds it,
+    /// and the `Increase Gold` body shifts it left four.
+    pub fn configure_heart_gold_slots(&mut self, slots: u32) {
+        self.heart_gold_slots = slots;
+    }
+
+    /// Set the spell target picker's cone, clamped to a full circle.
+    ///
+    /// The shipped global is [`SPELL_TARGET_CONE`]; a level's `Variables.kld`
+    /// overrides variable 187, and two shipped maps set it to zero.
     pub fn configure_spell_cone(&mut self, cone: i32) {
         self.spell_cone = cone.clamp(0, 360);
     }
@@ -11877,28 +11975,45 @@ impl World {
 
     /// Apply `side`'s `Increase Gold` budget (`0x49b5a0`).
     ///
-    /// The original tops each owned Treasury room up to
-    /// `tiles * TREASURY_TILE_CAPACITY` minus that room's `GoldTally`, and
-    /// reads `slot 25 << 4` for a Heart. Slot 25 (`0x6dd630`) has no writer
-    /// and starts zero, so the Heart adds nothing to the shipped special.
-    /// Any budget left over is dropped as a loose gold pile at the special's
-    /// tile (`0x449c50`). The port pools a Keeper's gold and treats unowned
-    /// ground as the human Keeper's, like [`World::gold_capacity`].
+    /// The original loops the owner's room list and credits up to each
+    /// Treasury's `tiles * 3000` free space plus, for a kind-5 Dungeon Heart,
+    /// `slot 25 << 4` (variable 178, global `0x6dd630`, shipped 1000 ->
+    /// 16000). Its writer is the variable-table setter `0x51113a`. Any budget
+    /// left over is dropped as a loose gold pile at the special's tile
+    /// (`0x449c50`). The port pools a Keeper's gold and treats unowned ground
+    /// as the human Keeper's, like [`World::gold_capacity`].
     fn increase_gold(&mut self, side: u8, at: (i32, i32)) -> (u32, u32) {
         let keeper = self.keeper_id();
         let mut treasury_tiles = 0u32;
+        let mut owns_heart = false;
         for y in 0..self.grid.height() {
             for x in 0..self.grid.width() {
                 let owner = self.grid.owner(x, y);
                 if owner != side && !(owner == 0 && side == keeper) {
                     continue;
                 }
-                if self.grid.get(x, y) == Some(Tile::Treasury) {
-                    treasury_tiles = treasury_tiles.saturating_add(1);
+                match self.grid.get(x, y) {
+                    Some(Tile::Treasury) => {
+                        treasury_tiles = treasury_tiles.saturating_add(1);
+                    }
+                    Some(Tile::Heart) => owns_heart = true,
+                    _ => {}
                 }
             }
         }
-        let capacity = treasury_tiles.saturating_mul(TREASURY_TILE_CAPACITY);
+        let heart_intact = if side == keeper {
+            self.heart_hp > 0
+        } else {
+            self.rivals
+                .iter()
+                .find(|rival| rival.id == side)
+                .map(RivalKeeper::alive)
+                .unwrap_or(false)
+        };
+        let mut capacity = treasury_tiles.saturating_mul(TREASURY_TILE_CAPACITY);
+        if owns_heart && heart_intact {
+            capacity = capacity.saturating_add(self.heart_gold_slots.saturating_mul(16));
+        }
         let free = capacity.saturating_sub(self.stored_gold(side));
         let added = self.special_gold.min(free);
         if added > 0 {
@@ -12175,7 +12290,6 @@ impl World {
                                         possessed,
                                         tile_now,
                                     );
-                                    c.animation_ticks = WORK_ANIMATION_TICKS;
                                     if outcome.gain > 0 {
                                         if human {
                                             self.gold_mined = self
@@ -12399,7 +12513,6 @@ impl World {
                                         possessed,
                                         tile_now,
                                     );
-                                    c.animation_ticks = WORK_ANIMATION_TICKS;
                                     if outcome.gain > 0 {
                                         collect_mined_gold(
                                             c,
@@ -12710,9 +12823,6 @@ impl World {
         creature.refresh_work_enhancement();
         if creature.work_faster_timer > 0 {
             creature.work_faster_timer -= 1;
-        }
-        if creature.animation_ticks > 0 {
-            creature.animation_ticks -= 1;
         }
         if creature.spell_cooldown > 0 {
             creature.spell_cooldown -= 1;
@@ -13123,6 +13233,8 @@ impl World {
         let mut pending_spell_hits: Vec<(u32, u32, CreatureSpell)> = Vec::new();
 
         for creature in creatures.iter_mut() {
+            let room_tile = grid.get(creature.at.0, creature.at.1);
+            creature.refresh_room_work_bonus(room_tile);
             if self.tick_creature_clock(
                 creature,
                 &allies,
@@ -16333,7 +16445,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 64\n");
+        out.push_str("freedkii-save 65\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -16354,6 +16466,7 @@ impl World {
         out.push_str(&format!("mana_max {}\n", self.mana_max));
         out.push_str(&format!("payday {}\n", self.payday_interval));
         out.push_str(&format!("special_gold {}\n", self.special_gold));
+        out.push_str(&format!("heart_gold_slots {}\n", self.heart_gold_slots));
         out.push_str(&format!("spell_cone {}\n", self.spell_cone));
         out.push_str("flags");
         for flag in self.script_state.flags {
@@ -16961,6 +17074,7 @@ impl World {
                 | "freedkii-save 62"
                 | "freedkii-save 63"
                 | "freedkii-save 64"
+                | "freedkii-save 65"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -16990,6 +17104,7 @@ impl World {
         let mut mana_max = MANA_MAX;
         let mut payday_interval = PAYDAY_INTERVAL;
         let mut special_gold = SPECIAL_GOLD;
+        let mut heart_gold_slots = HEART_INCREASE_GOLD_SLOTS;
         let mut spell_cone = SPELL_TARGET_CONE;
         let mut portal_walk_base = PORTAL_WALK_BASE;
         let mut portal_walk_interval = PORTAL_WALK_INTERVAL;
@@ -17191,6 +17306,8 @@ impl World {
                 "mana_max" => mana_max = take_num(&mut parts, key)?,
                 "payday" => payday_interval = take_num(&mut parts, key)? as u64,
                 "special_gold" => special_gold = take_num(&mut parts, key)?,
+                // Appended in v65; older saves keep the shipped 1000 units.
+                "heart_gold_slots" => heart_gold_slots = take_num(&mut parts, key)?,
                 // Appended in v50; older saves keep the shipped cone.
                 "spell_cone" => spell_cone = (take_num(&mut parts, key)? as i32).clamp(0, 360),
                 "flags" => {
@@ -17778,7 +17895,8 @@ impl World {
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
                     // Appended in v64; older saves use the default 0xCCC
-                    // modifier and no enhancement or possessed multiplier.
+                    // modifier, no enhancement, and the creature kind's
+                    // shipped possessed multiplier from `Creatures.kwd`.
                     let work_modifier = parts
                         .next()
                         .and_then(|value| value.parse().ok())
@@ -17790,7 +17908,7 @@ impl World {
                     let possessed_work_factor = parts
                         .next()
                         .and_then(|value| value.parse().ok())
-                        .unwrap_or(0);
+                        .unwrap_or_else(|| kind.possessed_work_factor());
                     let work_faster_timer = parts
                         .next()
                         .and_then(|value| value.parse().ok())
@@ -17846,7 +17964,6 @@ impl World {
                         action_timer: 0,
                         action_flags: 0,
                         action_target: (0, 0),
-                        animation_ticks: 0,
                     });
                 }
                 "group" => {
@@ -18365,6 +18482,7 @@ impl World {
             mana_max,
             payday_interval,
             special_gold,
+            heart_gold_slots,
             spell_cone,
             imp_minimum: MINIMUM_IMPS,
             free_imp_interval: FREE_IMP_INTERVAL,
@@ -21858,7 +21976,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 64", "freedkii-save 17", 1);
+            .replacen("freedkii-save 65", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -21906,7 +22024,7 @@ mod tests {
             }
             legacy.push('\n');
         }
-        let legacy = legacy.replacen("freedkii-save 64", "freedkii-save 63", 1);
+        let legacy = legacy.replacen("freedkii-save 65", "freedkii-save 63", 1);
         let old = World::load_text(&legacy).unwrap();
         let old_imp = old
             .creatures
@@ -21915,11 +22033,16 @@ mod tests {
             .expect("the legacy imp");
         assert_eq!(old_imp.work_modifier, WORK_MODIFIER_BASE);
         assert_eq!(old_imp.work_enhancement, 0);
-        assert_eq!(old_imp.possessed_work_factor, 0);
+        assert_eq!(
+            old_imp.possessed_work_factor,
+            CreatureKind::Imp.possessed_work_factor(),
+            "old saves take the kind's shipped possessed multiplier"
+        );
         assert_eq!(old_imp.work_faster_timer, 0);
         assert!(!old_imp.imp_work_bonus);
         assert!(!old_imp.room_work_bonus);
         assert_eq!(old_imp.action_id, 0);
+        assert_eq!(old.heart_gold_slots, HEART_INCREASE_GOLD_SLOTS);
     }
 
     #[test]
@@ -22774,7 +22897,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 64\n"));
+        assert!(saved.starts_with("freedkii-save 65\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -24510,7 +24633,7 @@ mod tests {
         // graveyard room on load and leaves the state identical.
         let legacy = world
             .save_text()
-            .replace("freedkii-save 64", "freedkii-save 60")
+            .replace("freedkii-save 65", "freedkii-save 60")
             .replace("decompose 3 4 3 440", "decompose 3 440");
         let legacy = World::load_text(&legacy).unwrap();
         assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
@@ -26372,10 +26495,10 @@ mod tests {
         assert_eq!(world.grid.get(6, 5), Some(Tile::Rock));
         let swing = DIG_WORK_ENEMY;
         assert_eq!(world.grid.wall(6, 5), Some(660 - swing));
-        // 660 health at `swing` a turn; the action cycle gates one swing per
-        // `WORK_SWING_CYCLE` ticks.
+        // 660 health at `swing` a turn. The dispatcher clears the action on
+        // the same call and the AI reissues it, so one swing lands each tick.
         let turns = 660u32.div_ceil(swing as u32);
-        for _ in 0..(turns - 1) * WORK_SWING_CYCLE {
+        for _ in 0..(turns - 1) {
             world.step();
         }
         assert!(matches!(
@@ -26469,7 +26592,7 @@ mod tests {
         world.step();
         let message = world.use_special_at((6, 5)).unwrap();
         assert!(message.contains("loose pile"), "{message}");
-        assert_eq!(world.gold, 0, "the heart reads unwritten slot 25");
+        assert_eq!(world.gold, 0, "no Heart tile is owned, so capacity is 0");
         assert_eq!(
             world
                 .gold_piles
@@ -26555,6 +26678,57 @@ mod tests {
                 .map(|pile| pile.amount),
             Some(500)
         );
+    }
+
+    #[test]
+    fn increase_gold_credits_the_heart_with_slot_25_capacity() {
+        let mut world = world_with_specials(&[(6, 5, 121), (7, 5, 121), (8, 5, 121)]);
+        let keeper = world.keeper_id();
+        world.grid.set(2, 2, Tile::Heart);
+        world.grid.set_owner(2, 2, keeper);
+        assert_eq!(world.heart_gold_slots, 1000);
+        assert_eq!(HEART_INCREASE_GOLD_CAPACITY, 16000);
+
+        world.gold = 0;
+        world.configure_special_gold(20000);
+        assert_eq!(
+            world.use_special_at((6, 5)).unwrap(),
+            "Increase Gold: 16000 gold is added to your treasury and 4000 \
+             falls to the floor as a loose pile."
+        );
+        assert_eq!(world.gold, HEART_INCREASE_GOLD_CAPACITY);
+        assert_eq!(
+            world
+                .gold_piles
+                .iter()
+                .find(|pile| pile.at == (6, 5))
+                .map(|pile| pile.amount),
+            Some(4000)
+        );
+
+        world.gold = 0;
+        world.gold_piles.clear();
+        world.configure_heart_gold_slots(5);
+        world.configure_special_gold(100);
+        assert_eq!(
+            world.use_special_at((7, 5)).unwrap(),
+            "Increase Gold: 80 gold is added to your treasury and 20 falls \
+             to the floor as a loose pile."
+        );
+        assert_eq!(world.gold, 80);
+
+        world.gold = 0;
+        world.gold_piles.clear();
+        world.heart_hp = 0;
+        assert_eq!(
+            world.use_special_at((8, 5)).unwrap(),
+            "Increase Gold: 100 gold falls to the floor as a loose pile."
+        );
+        assert_eq!(world.gold, 0, "a fallen heart holds nothing");
+
+        world.configure_heart_gold_slots(7);
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.heart_gold_slots, 7);
     }
 
     #[test]
@@ -28055,18 +28229,26 @@ mod tests {
         assert_eq!(imp.work_modifier, 0xCCC);
         assert_eq!(imp.work_enhancement, 0);
         assert_eq!(imp.work_factor(), 0xCCC);
-        assert_eq!(imp.possessed_work_scale(), 0);
+        assert_eq!(imp.possessed_work_factor, 4);
+        assert_eq!(imp.possessed_work_scale(), 4);
+        assert_eq!(
+            CreatureKind::BileDemon.possessed_work_factor(),
+            14
+        );
+        assert_eq!(CreatureKind::Warlock.possessed_work_factor(), 9);
         assert_eq!(dig_work_for_creature(&imp, 3, 4, false), DIG_WORK_ENEMY);
         assert_eq!(
             dig_work_for_creature(&imp, 3, 4, true),
-            0,
-            "the shipped possessed multiplier is zero"
+            DIG_WORK_ENEMY * 4,
+            "the shipped Imp possessed multiplier is 4"
         );
 
         imp.work_modifier = 0x1000;
         imp.refresh_work_enhancement();
         assert_eq!(dig_work_for_creature(&imp, 3, 4, false), 8);
         assert_eq!(mine_work_for_creature(&imp, false), 300);
+        assert_eq!(dig_work_for_creature(&imp, 3, 4, true), 32);
+        assert_eq!(mine_work_for_creature(&imp, true), 1200);
         imp.possessed_work_factor = 1;
         assert_eq!(dig_work_for_creature(&imp, 3, 4, true), 8);
         assert_eq!(mine_work_for_creature(&imp, true), 300);
@@ -28094,6 +28276,22 @@ mod tests {
         imp.refresh_work_enhancement();
         assert_eq!(imp.work_enhancement, 0x199);
 
+        assert!(CreatureKind::Imp.work_bonus_uses_byte());
+        assert!(!CreatureKind::Goblin.work_bonus_uses_byte());
+        assert_eq!(RoomKind::Hatchery.work_bonus_permission(), 2);
+        assert_eq!(RoomKind::Library.work_bonus_permission(), 3);
+        assert_eq!(RoomKind::TrainingRoom.work_bonus_permission(), 4);
+        assert_eq!(RoomKind::Workshop.work_bonus_permission(), 5);
+        assert_eq!(RoomKind::GuardRoom.work_bonus_permission(), 6);
+        assert_eq!(RoomKind::TortureChamber.work_bonus_permission(), 7);
+        assert_eq!(RoomKind::Temple.work_bonus_permission(), 8);
+        assert_eq!(RoomKind::Casino.work_bonus_permission(), 9);
+        assert_eq!(RoomKind::Prison.work_bonus_permission(), 22);
+        assert_eq!(RoomKind::Treasury.work_bonus_permission(), 0);
+        assert_eq!(RoomKind::Lair.work_bonus_permission(), 0);
+        assert_eq!(RoomKind::Graveyard.work_bonus_permission(), 0);
+        assert_eq!(RoomKind::CombatPit.work_bonus_permission(), 0);
+
         let mut goblin = Creature::new(2, CreatureKind::Goblin, (0, 0));
         goblin.imp_work_bonus = true;
         goblin.refresh_work_enhancement();
@@ -28101,6 +28299,12 @@ mod tests {
         goblin.room_work_bonus = true;
         goblin.refresh_work_enhancement();
         assert_eq!(goblin.work_enhancement, 0x199);
+        goblin.refresh_room_work_bonus(Some(Tile::Treasury));
+        assert!(!goblin.room_work_bonus);
+        goblin.refresh_room_work_bonus(Some(Tile::Library));
+        assert!(goblin.room_work_bonus);
+        goblin.refresh_room_work_bonus(Some(Tile::Rock));
+        assert!(!goblin.room_work_bonus);
 
         let mut world = world_with_specials(&[]);
         world.creatures.clear();
@@ -28124,7 +28328,7 @@ mod tests {
     }
 
     #[test]
-    fn work_action_cycle_gates_swings_on_the_animation_timer() {
+    fn work_action_clears_same_call_and_swings_every_tick() {
         let mut world = world_with_specials(&[]);
         world.creatures.clear();
         world.imp_minimum = 0;
@@ -28146,33 +28350,22 @@ mod tests {
         let swing = DIG_WORK_ENEMY;
         let first_wall = 660u16 - swing;
         assert_eq!(world.grid.wall(6, 5), Some(first_wall));
-        assert_eq!(world.creatures[0].action_id, 1);
-        assert_eq!(world.creatures[0].action_target, (6, 5));
-        assert_eq!(world.creatures[0].action_bits & 1, 1);
         assert_eq!(
-            world.creatures[0].animation_ticks,
-            WORK_ANIMATION_TICKS - 1
+            world.creatures[0].action_id, 0,
+            "handler bit 0 and immediate gate bit 1 clear the block"
         );
+        assert_eq!(world.creatures[0].action_bits, 0);
+        assert_eq!(world.creatures[0].action_target, (0, 0));
 
-        let mut wait = 0;
-        while world.creatures[0].action_id != 0 && wait < 64 {
-            world.step();
-            wait += 1;
-            assert_eq!(
-                world.grid.wall(6, 5),
-                Some(first_wall),
-                "the animation gate holds the next swing"
-            );
-        }
-        assert_eq!(world.creatures[0].action_id, 0);
-        assert_eq!(wait, WORK_ANIMATION_TICKS);
         world.step();
         assert_eq!(
             world.grid.wall(6, 5),
             Some(first_wall - swing),
             "the AI reissues the action and swings on the next tick"
         );
-        assert_eq!(world.creatures[0].action_id, 1);
+        assert_eq!(world.creatures[0].action_id, 0);
+        world.step();
+        assert_eq!(world.grid.wall(6, 5), Some(first_wall - 2 * swing));
     }
 
     #[test]
@@ -28210,12 +28403,11 @@ mod tests {
         assert_eq!(world.grid.get(5, 5), Some(Tile::Rock));
         assert_eq!(world.grid.terrain_code(5, 5), 2, "the row's collapse is Rock");
         assert_eq!(world.grid.wall(5, 5), Some(660));
-        // The imp is already beside the wall, so the first swing lands at once
-        // and each later one a movement turn after the last.
-        assert!(
-            ((turns - 1) * WORK_SWING_CYCLE + 1..=turns * WORK_SWING_CYCLE)
-                .contains(&ticks),
-            "900 health at {swing} a swing is {turns} action cycles, took {ticks}"
+        // The imp is already beside the wall: the first swing lands at once
+        // and the AI reissues the cleared action every tick.
+        assert_eq!(
+            ticks, turns,
+            "900 health at {swing} a swing is {turns} ticks, took {ticks}"
         );
         assert_eq!(
             world.dig_orders.first().copied(),
@@ -28230,7 +28422,7 @@ mod tests {
             more += 1;
         }
         assert_ne!(world.grid.get(5, 5), Some(Tile::Rock));
-        assert_eq!(more, 660u32.div_ceil(swing) * WORK_SWING_CYCLE);
+        assert_eq!(more, 660u32.div_ceil(swing));
         assert!(world.dig_orders.is_empty());
     }
 
@@ -28268,9 +28460,9 @@ mod tests {
         assert_eq!(world.grid.wall(5, 5), Some(660 - swing));
         assert_eq!(world.script_state.walls_breached, 0);
 
-        // A travelling imp swings once per action cycle, so 660 health at
-        // `swing` a blow needs `660 / swing` cycles.
-        let ticks = (660 / swing as u32) * WORK_SWING_CYCLE + 8;
+        // A travelling imp swings every tick once in reach, so 660 health
+        // at `swing` a blow needs `660 / swing` ticks plus the walk.
+        let ticks = 660u32.div_ceil(swing as u32) + 8;
         for _ in 0..ticks {
             world.step();
         }
@@ -29148,14 +29340,16 @@ mod tests {
                 (RoomKind::Hatchery, 4),
                 (RoomKind::Lair, 4),
                 (RoomKind::Library, 6),
-                (RoomKind::GuardRoom, 2),
+                // One swing per tick lets hero pressure reach the Heart sooner,
+                // so the harness keeps a stronger Guard and Temple detail.
+                (RoomKind::GuardRoom, 4),
                 (RoomKind::Workshop, 1),
                 (RoomKind::Prison, 1),
                 // Vampire and Dark Angel are the only kinds with a room
                 // requirement, and the harness used to summon both into a
                 // dungeon that never built their Graveyard or Temple, so those
                 // two summons failed on every pass of every level.
-                (RoomKind::Temple, 1),
+                (RoomKind::Temple, 2),
                 (RoomKind::Graveyard, 2),
             ];
 
@@ -29233,9 +29427,10 @@ mod tests {
                 while world.cast(Spell::CreateGold).is_ok() {}
                 // A caster now releases its shot on its slot's clock - up to
                 // 34 ticks from issue - so a blank 20-tick pass re-targets the
-                // army after the shot has already left. Ten ticks is the
-                // cadence a player who keeps clicking actually keeps to.
-                for _ in 0..10 {
+                // army after the shot has already left. With one work swing
+                // per tick the dungeon advances faster, so the harness polls
+                // every five ticks, the cadence an active player keeps.
+                for _ in 0..5 {
                     world.step();
                 }
             }
@@ -29542,7 +29737,7 @@ mod tests {
             sleep: 0,
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 64\n"));
+        assert!(text.starts_with("freedkii-save 65\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);

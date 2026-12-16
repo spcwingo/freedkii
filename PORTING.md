@@ -186,26 +186,46 @@ Each `Creature` now stores its own work state: `work_modifier` (0xCCC at
 birth), `work_enhancement` (refreshed every tick from the
 `work_faster_timer` at `creature+0x4ca` and the two bonus flags at
 `+0x2ea`/`+0x2bb`), and `possessed_work_factor`. `refresh_work_enhancement`
-adds 0x199 while the timer runs or the matching flag is set: the Imp flag
-for an Imp, the other flag for the remaining kinds. The writers of the
-timer and flags are unrecovered, so the port exposes and saves them rather
-than inventing room logic for them. The possessed arm multiplies through
-`definition+0x5c6` (`Creatures.kwd` `+0x12e8`), stored per creature and
-applied to dig and mine work only while possessed; all 44 shipped rows
-carry zero there, so possessed work is zero under the shipped table.
+adds 0x199 while the timer runs or the selected flag is set. The selector
+is `definition+0x686` bit 0, loaded from `Creatures.kwd` record `+0xEFC`
+behind presence flag `+0x25C`: bit 0 chooses the byte `+0x2ea`, clear
+chooses the dword `+0x2bb`. In the shipped 44 rows only the Imp and the
+Dwarf hero set bit 0; among the 13 Keeper kinds that is the Imp alone.
+`creature+0x2ea` is read at `0x481b03`, but no instruction in the shipped
+executable writes it, so it stays zero unless a save sets it.
+`creature+0x2bb` has two writers, `0x4de1ff`/`0x4de214` inside
+`0x4ddf30(creature, mode)` on its mode-0 path: it indexes the 0x29-byte
+room descriptor table at `0x693d37` by the room kind, reads row `+0x25`,
+and writes that id, or zero when the row has none. The nonzero shipped
+values are Hatchery 2, Library 3, Training Room 4, Workshop 5, Guard
+Room 6, Torture Chamber 7, Temple 8, Casino 9 and Prison 22; Treasury,
+Lair, Heart, Bridges, Graveyard and Combat Pit are zero. The port exposes
+`RoomKind::work_bonus_permission`, refreshes `room_work_bonus` from the
+room tile each tick, and records honestly that the original's `+0x3f1`,
+ownership and `0x48c1f0` permission-list gates are not modelled.
 
-The re-fire pacing is now an explicit action block rather than a movement
+The possessed arm multiplies through `definition+0x5c6`, which `0x48b566`
+loads from `Creatures.kwd` record `+0xEF8` (presence flag `+0x1B4`) as
+`(record * cadence) >> 12`; the shipped cadence is 4. Every one of the 44
+rows is nonzero: the Keeper kinds are Imp 4, Goblin 5, Skeleton 5,
+Warlock 9, Dark Elf 8, Mistress 7, Troll 5, Salamander 5, Vampire 10,
+Bile Demon 14, Black Knight 6, Dark Angel 7 and Horny 6. The port stores
+that factor per creature, initialises it from the kind's shipped value,
+and applies it to dig and mine work only while possessed.
+
+The re-fire pacing is now the explicit action block rather than a movement
 cooldown. Ordered digs, burrows, imp mining and rival mining hold
-`action_id`, `action_bits`, `action_timer`, `action_flags`, `action_target`
-and `animation_ticks`; `start_work_action` issues the table entry and
+`action_id`, `action_bits`, `action_timer`, `action_flags` and
+`action_target`; `start_work_action` issues the table entry and
 `dispatch_work_action` follows the recovered untimed path of `0x48e7d0`.
-A swing sets bit 0, and after `WORK_ANIMATION_TICKS` (7) ticks the stand-in
-for the unrecovered `+0xdc` animation producer sets bit 1 and clears the
-block, and the AI re-issues on the next tick. That yields
-`WORK_SWING_CYCLE` (8) ticks per swing, preserving the old cadence while
-making the gate explicit. The animation producer and duration are still
-unrecovered; the hero tunnelling stand-in (`hero_route_step`, below) uses
-the recovered non-Imp arm -624. Imps do not step across an unclaimed portal
+No shipped code writes the creature animation field `+0xdc` or bits 1-2 of
+`+0xf0`, so with `+0xdc == 0` the dispatcher opens the animation bit 1
+immediately when the entry flag is nonzero, skips the countdown, and with
+the handler's bit 0 set clears the whole block on the same call. The AI
+re-issues the action on the next tick, giving one swing per tick; the
+port therefore has no animation stand-in constants or `animation_ticks`
+field. The hero tunnelling stand-in (`hero_route_step`, below) uses the
+recovered non-Imp arm -624. Imps do not step across an unclaimed portal
 tile on the way to another target, so a portal is only claimed by an
 explicit order to dig it.
 
@@ -1132,13 +1152,14 @@ standing on the clicked object's tile; it kills a rival's creature and spares
 the player's own. Locate Hidden Land marks its map overlay, which
 this port does not have. Increase Gold spends the level's variable-27 budget
 (10000 shipped, 50000 in Level17) topping owned Treasury rooms up to
-`tiles × 3000` (slot 24), reading `slot 25 << 4` for the Heart; slot 25 has
-no setter in the shipped image and starts zero, so the Heart adds nothing
-(while job `0x1d` uses slot 24 for its `16 × 3000` Heart cap). Any budget
-left over is dropped as a loose gold pile at the special's tile, the
-`0x449c50` path. Because the port pools a Keeper's gold, it caps the top-up
-against the summed owned Treasury capacity minus the pool rather than each
-room's `GoldTally`. Stun Imps holds the
+`tiles × 3000` (slot 24) and `slot 25 << 4` for an intact Heart, where slot
+25 (`0x6dd630`) is variable 178, setter `0x51113a`, shipped 1000 and
+overridden by no level, so the Heart adds 16000. Any budget left over is
+dropped as a loose gold pile at the special's tile, the `0x449c50` path.
+Because the port pools a Keeper's gold, it caps the top-up against the
+summed owned Treasury and intact Heart capacity minus the pool rather than
+each room's `GoldTally`. (Job `0x1d` still uses slot 24 for its `16 × 3000`
+Heart cap.) Stun Imps holds the
 enemy imp's stun timer for ten seconds in place of job `0xce`, and Receive Imps reuses the
 temple's ten level-5 arrivals (variable 188). All nine placed `Spell Book` objects
 (`Objects.kwd` record 3) are staged where the author painted them, on
@@ -2656,11 +2677,11 @@ removing it is port policy.
 An ordered imp dig now uses that health. Each action swing subtracts the
 recovered ownership power scaled by the creature's work factor — -104 own,
 -4000 neutral, -7 enemy, -624 non-Imp — through `dig_work_for_creature`,
-and the wall opens only when the word reaches zero. The action block is
-gated by the animation stand-in (`WORK_ANIMATION_TICKS`; one swing per
-`WORK_SWING_CYCLE` ticks), not by `CREATURE_MOVE_COOLDOWN`, and breach
-awards still happen only on the collapse. Seam payouts follow the recovered
-mine handler described above instead.
+and the wall opens only when the word reaches zero. The dispatcher clears
+its action block on the same call and the AI reissues it, so one swing
+lands per tick rather than waiting on `CREATURE_MOVE_COOLDOWN` or an
+animation stand-in; breach awards still happen only on the collapse. Seam
+payouts follow the recovered mine handler described above instead.
 
 An imp travelling to a distant order digs the same way (`burrow_step`). Rock
 in its path is worn down at the same per-turn rate and only opens when its

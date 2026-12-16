@@ -78,7 +78,7 @@ use freedkii_core::{
     PortalGem,
     ResearchStep as WorldResearchStep,
     ResearchTarget, RoomKind, SacrificeItem, SacrificeRecipe, Scenario, Spell, Tile, TrapKind, World,
-    MANA_MAX, PAYDAY_INTERVAL, SPECIAL_GOLD, TICKS_PER_SECOND,
+    HEART_INCREASE_GOLD_SLOTS, MANA_MAX, PAYDAY_INTERVAL, SPECIAL_GOLD, TICKS_PER_SECOND,
 };
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -1194,6 +1194,15 @@ impl LoadedLevel {
                 .map(|value| value as u32)
                 .unwrap_or(SPECIAL_GOLD);
             world.configure_special_gold(special_gold);
+            // The Heart's `Increase Gold` capacity is variable 178 (slot 25,
+            // `0x6dd630`), shipped as 1000 units and shifted left four by
+            // the special. No shipped level overrides it.
+            let heart_gold_slots = variables
+                .value(variables::id::HEART_INCREASE_GOLD_SLOTS)
+                .filter(|value| *value > 0)
+                .map(|value| value as u32)
+                .unwrap_or(HEART_INCREASE_GOLD_SLOTS);
+            world.configure_heart_gold_slots(heart_gold_slots);
             // The original keeps a dungeon supplied with imps even when its
             // level file places none: minimum imps, then one every few
             // seconds until that minimum is met.
