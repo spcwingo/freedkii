@@ -1107,12 +1107,15 @@ player's own ground up to its terrain maximum, Destroy Walls brings down every
 Reinforced Wall outside the player's ground. Kill Creatures takes the creature
 standing on the clicked object's tile; it kills a rival's creature and spares
 the player's own. Locate Hidden Land marks its map overlay, which
-this port does not have. Increase Gold adds the level's variable-27 budget
-(10000 shipped, 50000 in Level17) in one go, since the port does not model
-this special's room top-up; the original spends the budget topping treasury
-rooms up to `tiles × 3000` (slot 24) and the heart to `slot 25 << 4` (slot 25
-has no setter in the shipped image, while job `0x1d` uses slot 24 for its
-`16 × 3000` Heart cap). Stun Imps holds the
+this port does not have. Increase Gold spends the level's variable-27 budget
+(10000 shipped, 50000 in Level17) topping owned Treasury rooms up to
+`tiles × 3000` (slot 24), reading `slot 25 << 4` for the Heart; slot 25 has
+no setter in the shipped image and starts zero, so the Heart adds nothing
+(while job `0x1d` uses slot 24 for its `16 × 3000` Heart cap). Any budget
+left over is dropped as a loose gold pile at the special's tile, the
+`0x449c50` path. Because the port pools a Keeper's gold, it caps the top-up
+against the summed owned Treasury capacity minus the pool rather than each
+room's `GoldTally`. Stun Imps holds the
 enemy imp's stun timer for ten seconds in place of job `0xce`, and Receive Imps reuses the
 temple's ten level-5 arrivals (variable 188). All nine placed `Spell Book` objects
 (`Objects.kwd` record 3) are staged where the author painted them, on

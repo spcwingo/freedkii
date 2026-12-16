@@ -5089,15 +5089,18 @@ pub const TEMPLE_MANA_BOOST: u32 = 50_000;
 pub const TEMPLE_RECEIVE_IMPS: u32 = 10;
 /// Level a `Receive Imps` arrival starts at: one, raised four times.
 pub const TEMPLE_IMP_LEVEL: u8 = 5;
-/// Gold a placed `Increase Gold` special adds, unless the level's variable
-/// 27 overrides it.
+/// Gold a placed `Increase Gold` special has to spend, unless the level's
+/// variable 27 overrides it.
 ///
-/// The special's body `0x49b5a0` holds a budget of `DAT_006dd63c` and spends
-/// it topping up each treasury room (tiles times the gold-per-tile global
-/// `DAT_006dd62c`) and the heart (`0x6dd630 << 4`), handing any leftover
-/// straight to the player. `DAT_006dd63c` is variable 27 (setter `0x510b92`),
-/// shipped as 10000; `Level17` overrides it to 50000. FreeDKII has no treasury
-/// capacity model, so it adds the whole budget in one go.
+/// The special's body `0x49b5a0` loads `DAT_006dd63c` as a budget and walks
+/// the user's rooms. A Treasury (kind 1) has free space of
+/// `word[room+0xa4] * DAT_006dd62c` (tiles times 3000) minus the room's
+/// `GoldTally` (`room+0x49`); a Dungeon Heart (kind 5) reads
+/// `DAT_006dd630 << 4`, but slot 25 has no writer and starts zero, so the
+/// shipped heart adds nothing. Any budget left after the rooms is dropped as
+/// a loose gold pile at the special's tile by `0x449c50`. FreeDKII pools gold
+/// per Keeper, so it tops up owned Treasury tiles to `tiles * 3000` and drops
+/// the remainder at the special's tile.
 pub const SPECIAL_GOLD: u32 = 10_000;
 /// Ticks a placed `Stun Imps` special leaves every enemy imp jobless.
 ///
@@ -8058,8 +8061,18 @@ impl World {
                 }
             }
             121 => {
-                self.gold = self.gold.saturating_add(self.special_gold);
-                format!("{} gold is added to your treasury.", self.special_gold)
+                let (added, overflow) = self.increase_gold(keeper, at);
+                match (added, overflow) {
+                    (0, 0) => "there is no gold to add or room to hold it".to_string(),
+                    (0, overflow) => {
+                        format!("{overflow} gold falls to the floor as a loose pile.")
+                    }
+                    (added, 0) => format!("{added} gold is added to your treasury."),
+                    (added, overflow) => format!(
+                        "{added} gold is added to your treasury and {overflow} falls \
+                         to the floor as a loose pile."
+                    ),
+                }
             }
             122 => {
                 let cap = self.mana_max.max(self.mana);
@@ -10270,6 +10283,42 @@ impl World {
             capacity = capacity.saturating_add(HEART_TREASURY_CAPACITY);
         }
         capacity
+    }
+
+    /// Apply `side`'s `Increase Gold` budget (`0x49b5a0`).
+    ///
+    /// The original tops each owned Treasury room up to
+    /// `tiles * TREASURY_TILE_CAPACITY` minus that room's `GoldTally`, and
+    /// reads `slot 25 << 4` for a Heart. Slot 25 (`0x6dd630`) has no writer
+    /// and starts zero, so the Heart adds nothing to the shipped special.
+    /// Any budget left over is dropped as a loose gold pile at the special's
+    /// tile (`0x449c50`). The port pools a Keeper's gold and treats unowned
+    /// ground as the human Keeper's, like [`World::gold_capacity`].
+    fn increase_gold(&mut self, side: u8, at: (i32, i32)) -> (u32, u32) {
+        let keeper = self.keeper_id();
+        let mut treasury_tiles = 0u32;
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                let owner = self.grid.owner(x, y);
+                if owner != side && !(owner == 0 && side == keeper) {
+                    continue;
+                }
+                if self.grid.get(x, y) == Some(Tile::Treasury) {
+                    treasury_tiles = treasury_tiles.saturating_add(1);
+                }
+            }
+        }
+        let capacity = treasury_tiles.saturating_mul(TREASURY_TILE_CAPACITY);
+        let free = capacity.saturating_sub(self.stored_gold(side));
+        let added = self.special_gold.min(free);
+        if added > 0 {
+            self.credit_gold(side, added);
+        }
+        let overflow = self.special_gold - added;
+        if overflow > 0 {
+            self.add_gold_pile(at, overflow);
+        }
+        (added, overflow)
     }
 
     /// Bank carried gold at `side`'s rooms, returning the amount that fit.
@@ -23362,6 +23411,49 @@ mod tests {
         assert_eq!(world.grid.terrain_code(10, 5), 2);
         assert_eq!(world.grid.terrain_code(8, 5), 9, "your own wall stands");
         assert_eq!(world.grid.wall(8, 5), Some(900));
+    }
+
+    #[test]
+    fn increase_gold_tops_up_treasuries_and_drops_the_rest_as_a_pile() {
+        let mut world = world_with_specials(&[(6, 5, 121), (7, 5, 121)]);
+        let keeper = world.keeper_id();
+        world.gold = 0;
+        world.configure_special_gold(SPECIAL_GOLD);
+        world.step();
+        let message = world.use_special_at((6, 5)).unwrap();
+        assert!(message.contains("loose pile"), "{message}");
+        assert_eq!(world.gold, 0, "the heart reads unwritten slot 25");
+        assert_eq!(
+            world
+                .gold_piles
+                .iter()
+                .find(|pile| pile.at == (6, 5))
+                .map(|pile| pile.amount),
+            Some(SPECIAL_GOLD),
+            "leftover gold is dropped at the special's tile"
+        );
+
+        world.grid.set(1, 1, Tile::Treasury);
+        world.grid.set_owner(1, 1, keeper);
+        world.grid.set(2, 1, Tile::Treasury);
+        world.grid.set_owner(2, 1, keeper);
+        world.gold = 1000;
+        let message = world.use_special_at((7, 5)).unwrap();
+        assert!(message.contains("treasury"), "{message}");
+        assert_eq!(
+            world.gold,
+            2 * TREASURY_TILE_CAPACITY,
+            "two owned Treasury tiles top up to 6000"
+        );
+        assert_eq!(
+            world
+                .gold_piles
+                .iter()
+                .find(|pile| pile.at == (7, 5))
+                .map(|pile| pile.amount),
+            Some(5000),
+            "the budget past the Treasury capacity falls as a pile"
+        );
     }
 
     #[test]

@@ -116,8 +116,9 @@ pub mod id {
     /// overrides it to 50000.
     ///
     /// Setter `0x510b92` (table entry 24, variable id 27) stores the dword at
-    /// `0x6dd63c`; the special's body `0x49b5a0` loads it, spends it filling
-    /// treasury rooms and the heart, and hands any remainder to the player.
+    /// `0x6dd63c`; the special's body `0x49b5a0` loads it, spends it topping
+    /// up Treasury rooms (heart uses unwritten slot 25), and drops any
+    /// remainder as a loose gold pile at the special's tile via `0x449c50`.
     pub const SPECIAL_OBJECT_GOLD: u16 = 27;
     /// Mana the `Mana Boost` special adds. Global 50000, overridden nowhere.
     ///

@@ -1387,7 +1387,7 @@ numbers; every case matches its name:
 | 118 | Reveal Map | inline: when the user is the local player (`DAT_006cfee0` vtable `+0x264`), `FUN_0044aa40` sets bit `0x20` of every tile's flag byte (`tile+9`), redraws each tile and rebuilds the minimap; the reveal is per client |
 | 119 | Make Safe | `FUN_0049b270`: for a tile owned by the user, each of the eight neighbours that is diggable (`FUN_0044c860`) and owned by the user or by `DAT_006dd5d0` has its wall health (`tile+6`) raised to the terrain row's `+0x1ad` through `FUN_0044bab0` |
 | 120 | Destroy Walls | `FUN_0049b480`: every diggable tile outside the user's ownership whose terrain definition `+0x17b` has bit `0x800` is drained to zero wall health (`FUN_0044bab0(-health)`, so the wall collapses) |
-| 121 | Increase Gold | `FUN_0049b5a0`: fills the user's rooms of kind 1 (Treasury) and kind 5 (Dungeon Heart) to capacity — treasury tiles times the gold-per-tile global, `DAT_006dd630 << 4` for the heart — dropping the difference as gold with `FUN_004e8860` |
+| 121 | Increase Gold | `FUN_0049b5a0`: walks the user's rooms, filling kind 1 (Treasury) to `word[+0xa4] × DAT_006dd62c` (tiles × 3000) and kind 5 (Dungeon Heart) to `DAT_006dd630 << 4` (slot 25, unwritten and zero) less the room's `GoldTally`, through `FUN_004e8860`; any budget left is dropped as loose gold at the special's tile with `0x449c50` |
 | 122 | Mana Boost | inline: `FUN_004b7c90` adds `DAT_006dd640` to the user's mana at `player+0x82`, clamped to `+0xfee`, and the same amount to `+0xff2` (`OneShotManaGain`) |
 | 123 | Stun Imps | `FUN_0049b700`: every other player's imps (definition `+0x686` bit 0) not standing on the reward tile are given job `0xce` |
 | 124 | Receive Imps | `FUN_0049b810`: spawns `DAT_006dd9fa` imps around the tile, copies the species of an existing imp, levels each four times and gives job `0xd3` |
@@ -1440,9 +1440,10 @@ Destroy Walls collapses every Reinforced Wall outside it. Kill Creatures takes
 the creature standing on the object's tile, kills a rival's and spares the
 player's, and Locate Hidden Land marks a map overlay the port does not have;
 the latter is consumed with a log line. Increase Gold spends variable 27's
-budget (`0x6dd63c`, shipped 10000; Level17 raises it to 50000) filling the
-player's treasury rooms and heart, handing any remainder over; the port adds
-the whole budget, since it has no treasury capacity. Stun Imps uses a
+budget (`0x6dd63c`, shipped 10000; Level17 raises it to 50000) topping owned
+Treasury rooms up to `tiles × 3000`; the Heart reads unwritten slot 25 (zero)
+and adds nothing, and any leftover budget is dropped as a loose pile at the
+special's tile (`0x449c50`). Stun Imps uses a
 ten-second stun timer in place of the unrecovered job `0xce`. The dword immediates stored to `+0x139` in the
 `0x496xxx`–`0x499xxx` creature-AI region are `0, 3, 6, 9, 0xd, 0xe, 0xf,
 0x10, 0x13, 0x20, 0x26` (an image-wide `movl imm, 0x139(reg)` scan;
@@ -5885,41 +5886,45 @@ left, and `0x471e90` calls `+0x14` on each AI think, so the three slots are
 the state's enter, think and leave handlers. The table is written by the
 constructor at `0x4745b0` and its neighbours; entry 0's leave handler is
 `0x475450`, the store at `0x4745df` that earlier notes took for a base
-pointer.
+pointer. The 32 entries were audited against `0x4745b0` and the initial
+`.data`: every `+0x04`, `+0x14` and `+0x24` handler pointer matches the table
+below, `+0x38` is `k` on every row, and `+0x00` holds `1<<k` (entry 0's `1`
+is initialized at `0x689c10`; the constructor writes entries 1..31). The
+`+0x34` masks are shown verbatim.
 
 | kind | enter | think | leave | +0x34 | +0x3c |
 |------|-------|-------|-------|-------|-------|
-|  0 | - | - | `0x475450` | - | 2 |
-|  1 | - | - | - | - | 5 |
-|  2 | - | - | - | - | 5 |
+|  0 | - | - | `0x475450` | `0` | 2 |
+|  1 | - | - | - | `0xffffffff` | 5 |
+|  2 | - | - | - | `0` | 5 |
 |  3 | - | - | `0x462f60` | `0x3` | 29 |
 |  4 | `0x4756d0` | `0x475ce0` | `0x4765d0` | `0x8002383b` | 20 |
 |  5 | `0x475d80` | `0x475e50` | `0x475e00` | `0x8002383b` | 20 |
 |  6 | `0x475660` | `0x475980` | - | `0x800a3c3b` | 6 |
-|  7 | - | - | - | - | 6 |
+|  7 | - | - | - | `0xffffffff` | 6 |
 |  8 | - | `0x475660` | - | `0x800a3c3b` | 6 |
 |  9 | `0x475660` | `0x475940` | `0x4758d0` | `0x800a3c3b` | 12 |
 | 10 | `0x475660` | `0x4759b0` | - | `0x8002383b` | 5 |
 | 11 | `0x4756d0` | - | `0x4765d0` | `0x8002383b` | 22 |
 | 12 | `0x476570` | `0x476600` | `0x4765d0` | `0x8002383b` | 18 |
 | 13 | `0x475ef0` | `0x475f90` | `0x4765d0` | `0x8002383b` | 21 |
-| 14 | `0x476400` | `0x476480` | `0x4765d0` | - | 16 |
-| 15 | `0x4760f0` | `0x476230` | `0x476160` | - | 17 |
-| 16 | `0x475820` | `0x475660` | `0x4765d0` | - | 21 |
+| 14 | `0x476400` | `0x476480` | `0x4765d0` | `0` | 16 |
+| 15 | `0x4760f0` | `0x476230` | `0x476160` | `0` | 17 |
+| 16 | `0x475820` | `0x475660` | `0x4765d0` | `0` | 21 |
 | 17 | `0x4759f0` | `0x475ab0` | `0x475c70` | `0x8002383b` | 19 |
 | 18 | - | - | - | `0x3` | 6 |
 | 19 | - | - | - | `0x8002383b` | 5 |
 | 20 | - | - | - | `0x800a3c3b` | 6 |
 | 21 | - | - | - | `0x80123b7b` | 6 |
-| 22 | `0x4754e0` | `0x475550` | `0x475670` | - | 4 |
-| 23 | - | `0x475660` | - | - | 5 |
-| 24 | - | - | `0x458a80` | - | 6 |
+| 22 | `0x4754e0` | `0x475550` | `0x475670` | `0xffffffff` | 4 |
+| 23 | - | `0x475660` | - | `0xffffffff` | 5 |
+| 24 | - | - | `0x458a80` | `0xffffffff` | 6 |
 | 25 | `0x457920` | - | `0x457940` | `0x801a3f7b` | 6 |
-| 26 | - | - | `0x470a80` | - | 5 |
-| 27 | - | - | - | - | 5 |
-| 28 | - | `0x4756a0` | - | - | 5 |
-| 29 | - | - | - | - | 5 |
-| 30 | - | - | - | - | 5 |
+| 26 | - | - | `0x470a80` | `0xffffffff` | 5 |
+| 27 | - | - | - | `0xffffffff` | 5 |
+| 28 | - | `0x4756a0` | - | `0xffffffff` | 5 |
+| 29 | - | - | - | `0xffffffff` | 5 |
+| 30 | - | - | - | `0xffffffff` | 5 |
 | 31 | `0x475720` | `0x4757b0` | `0x4765d0` | `0x8002383b` | 21 |
 
 Entry 13 is the training state PORTING describes, and its three handlers match
@@ -5938,7 +5943,7 @@ load the new entry's `+0x34`, and:
 - otherwise it is a bitmask over the current entry's `+0x00` bit (`1<<kind`),
   and the change is allowed only when `flags & (1 << current kind)` is set.
 
-The five non-zero values are four related masks plus one pair mask:
+The five finite non-zero masks are four related masks plus one pair mask:
 
     0x8002383b  bits 0,1,3,4,5,11,12,13,17,31
     0x800a3c3b  the same plus 10,19
@@ -5946,10 +5951,12 @@ The five non-zero values are four related masks plus one pair mask:
     0x801a3f7b  the same plus 6,8,9,10,19,20
     0x00000003  bits 0,1
 
-So states 4, 5, 10, 11, 12, 13, 17, 19, 25 and 31 can preempt the shared core
-of early and timer states, 6/8/9/20 add the `0x800a3c3b` group, 21 narrows it,
-and 25 takes the full set. Zero (states 0..3, 7, 14..16, 22..24, 26..30) is
-unrestricted. `+0x38` is always the entry's own index: both checks do
+`0xffffffff` (states 1, 7, 22, 23, 24, 26, 27, 28, 29, 30) contains every
+bit, so it is unrestricted too; zero (states 0, 2, 14, 15, 16) is the
+explicit unrestricted value. States 4, 5, 10, 11, 12, 13, 17, 19 and 31 can
+preempt the shared core of early and timer states, 6/8/9/20 use
+`0x800a3c3b`, 3 and 18 use `0x3`, 21 narrows it, and 25 takes the full set.
+`+0x38` is always the entry's own index: both checks do
 `entry[entry[k].+0x38].+0x38 == entry[cur].+0x38`, which today is just "same
 kind".
 
@@ -8047,7 +8054,14 @@ casino (`0x8e`..`0x96`). Each handler is named below with its address.
 
 Kind 3 is the per-job state machine (`0x0a`..`0x34`, plus the trailing
 `0x33`/`0x34` pair). Its leave `0x462f60` cancels the active job and
-releases carried or dragged ids. Most handlers drive a small job-record
+releases carried or dragged ids. The 43 rows were audited against the
+message-table constructor `0x476850`: every `+0` handler address below
+matches the stored row, `+4`/`+8`/`+12` are zero, `+16` copies the row id,
+`+20` is the listed word, `+22` is 8 and `+23` is kind 3 on all of them.
+The `+24` flags byte is 1 on `0a`..`0c` and `1b`..`31`, and 0 on
+`0d`..`1a`, `32`, `33` and `34`. The kind-3 state-table entry at
+`0x689c10` (`0x689c10 + 3*0x40`) holds leave `0x462f60`, preemption mask 3
+and class 29. Most handlers drive a small job-record
 manager reached through the creature's `+0x2a` pointer: `0x4fcae0(mgr,
 id, slot)` selects or allocates a record, `0x4fcab0(mgr, id)` releases it,
 `0x4fcbd0(mgr, id, a, b, c)` configures it, `0x4fcc30(mgr, id, &out)` reads
