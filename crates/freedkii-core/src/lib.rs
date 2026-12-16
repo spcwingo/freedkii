@@ -2275,6 +2275,52 @@ impl CreatureKind {
         matches!(self, CreatureKind::Imp)
     }
 
+    /// The four-byte work-bonus permission list `0x48bddd` builds.
+    ///
+    /// The loader copies the low byte of four `Creatures.kwd` dwords from
+    /// record `+0xE74`, `+0xE78`, `+0x14E1` and `+0x14E5` through settings
+    /// `+0x1264..` (presence `+0x2b4..`) into definition `+0x66e`, with the
+    /// count at `+0x78e`. In every shipped row the last two dwords are
+    /// `0xF0000000` and `0x4C00E872`, so the list always ends `[0, 0x72]`.
+    /// The Keeper kinds' first two entries are Imp `[0, 0]`, Goblin
+    /// `[3, 5]`, Skeleton `[5, 3]`, Warlock `[5, 0]`, Dark Elf `[3, 5]`,
+    /// Mistress `[3, 5]`, Troll `[3, 0]`, Salamander `[3, 5]`, Vampire
+    /// `[5, 0]`, Bile Demon `[3, 0]`, Black Knight `[5, 3]`, Dark Angel
+    /// `[5, 9]` and Horny `[0, 0]`.
+    pub fn work_bonus_permissions(self) -> [u8; 4] {
+        match self {
+            CreatureKind::Imp => [0, 0, 0, 0x72],
+            CreatureKind::Goblin => [3, 5, 0, 0x72],
+            CreatureKind::Skeleton => [5, 3, 0, 0x72],
+            CreatureKind::Warlock => [5, 0, 0, 0x72],
+            CreatureKind::DarkElf => [3, 5, 0, 0x72],
+            CreatureKind::Mistress => [3, 5, 0, 0x72],
+            CreatureKind::Troll => [3, 0, 0, 0x72],
+            CreatureKind::Salamander => [3, 5, 0, 0x72],
+            CreatureKind::Vampire => [5, 0, 0, 0x72],
+            CreatureKind::BileDemon => [3, 0, 0, 0x72],
+            CreatureKind::BlackKnight => [5, 3, 0, 0x72],
+            CreatureKind::DarkAngel => [5, 9, 0, 0x72],
+            CreatureKind::Horny => [0, 0, 0, 0x72],
+        }
+    }
+
+    /// Whether `0x48c1f0(definition, permission)` accepts this creature.
+    ///
+    /// The helper returns false for a zero argument, then scans the four
+    /// definition bytes and returns true on the first equal byte. The
+    /// `0x4ddf30` room-work path calls it with the room row's `+0x25`
+    /// permission (2..22), so the shipped tail bytes 0 and 0x72 never hit
+    /// a room permission; a nonzero hit makes mode 0 return without
+    /// touching `creature+0x2bb`.
+    pub fn has_work_bonus_permission(self, permission: u32) -> bool {
+        permission != 0
+            && self
+                .work_bonus_permissions()
+                .iter()
+                .any(|&entry| u32::from(entry) == permission)
+    }
+
     /// The possessed work multiplier stored at `definition+0x5c6`.
     ///
     /// `0x48b566` loads `Creatures.kwd` `+0xEF8` (presence flag `+0x1B4`),
@@ -3654,10 +3700,19 @@ pub struct Creature {
     /// writes it, so it stays zero unless a test or save sets it.
     pub imp_work_bonus: bool,
     /// Non-Imp room-work dword (`creature+0x2bb`); nonzero adds `0x199`.
-    /// `0x4ddf30` writes it from room descriptor table `0x693d37` row `+0x25`
-    /// through [`RoomKind::work_bonus_permission`], and writes zero when the
-    /// room has no value. A bool holds the nonzero/zero distinction.
+    /// `0x4ddf30` writes it from room descriptor table `0x693d37` row
+    /// `+0x25` through [`RoomKind::work_bonus_permission`], after the
+    /// `+0x3f1` early return, the Good/Neutral owner bypass and the
+    /// `0x48c1f0` permission-list gate, and only when the message posts
+    /// succeed. A bool holds the nonzero/zero distinction.
     pub room_work_bonus: bool,
+    /// Casino big-winner countdown (`creature+0x3f1`), in ticks.
+    ///
+    /// `0x4ccb50` writes it and `0x4ccd60` serves it. While nonzero,
+    /// `0x4ddf30`'s mode-0 path returns without touching `+0x2bb`. It is
+    /// transient, so the port's save format does not carry it; the port
+    /// does not yet run the Casino wager whose settings 272..282 are absent.
+    pub casino_big_winner_game_tick_remaining: u16,
     /// Possessed work multiplier (`definition+0x5c6`), loaded by `0x48b566`
     /// from `Creatures.kwd` `+0xEF8` as `(record * cadence) >> 12`. All 44
     /// shipped rows are nonzero; see [`CreatureKind::possessed_work_factor`].
@@ -3821,6 +3876,7 @@ impl Creature {
             work_faster_timer: 0,
             imp_work_bonus: false,
             room_work_bonus: false,
+            casino_big_winner_game_tick_remaining: 0,
             possessed_work_factor: kind.possessed_work_factor(),
             action_id: 0,
             action_bits: 0,
@@ -3851,19 +3907,33 @@ impl Creature {
         self.work_enhancement = value;
     }
 
-    /// Refresh `creature+0x2bb` from the room under the creature.
+    /// Refresh `creature+0x2bb != 0` from the room under the creature.
     ///
-    /// `0x4ddf30(creature, mode)` reads the room descriptor's `+0x25` word
-    /// through [`RoomKind::work_bonus_permission`], writes the nonzero id to
-    /// `creature+0x2bb`, and clears the field when the tile is not a room or
-    /// the row value is zero. The executable also gates this on action mode,
-    /// creature state `+0x3f1` and the room permission list `0x48c1f0`; the
-    /// port refreshes the room-bonus distinction from the tile alone and does
-    /// not claim to model that permission list.
+    /// `0x4ddf30(creature, 0)` returns before touching `+0x2bb` while
+    /// `creature+0x3f1` (`CasinoBigWinnerGameTickRemaining`) is nonzero.
+    /// Otherwise it reads the room descriptor row's `+0x25` permission
+    /// through [`RoomKind::work_bonus_permission`]. Good and Neutral owners
+    /// (`0x6dd5d4`/`0x6dd5d0`) skip the permission test; every other owner
+    /// calls `0x48c1f0`, and a hit returns before the write. When the path
+    /// writes, it does so only after posting message 1 and the row's `+0x19`
+    /// use action through `0x483240`, which this port's tile refresh does
+    /// not reproduce. The port recomputes the flag from the tile each tick
+    /// as a stand-in, applying the `+0x3f1`, owner and permission-list gates.
     pub fn refresh_room_work_bonus(&mut self, tile: Option<Tile>) {
-        self.room_work_bonus = tile
-            .and_then(Tile::room)
-            .map_or(false, |room| room.work_bonus_permission() != 0);
+        if self.casino_big_winner_game_tick_remaining != 0 {
+            return;
+        }
+        let Some(room) = tile.and_then(Tile::room) else {
+            self.room_work_bonus = false;
+            return;
+        };
+        let permission = room.work_bonus_permission();
+        let bypass = self.owner == GOOD_PLAYER || self.owner == NEUTRAL_PLAYER;
+        if !bypass && permission != 0 && self.kind.has_work_bonus_permission(permission) {
+            self.room_work_bonus = false;
+            return;
+        }
+        self.room_work_bonus = permission != 0;
     }
 
     /// Possessed multiplier returned by `0x48cc60` with neutral session
@@ -17958,6 +18028,7 @@ impl World {
                         work_faster_timer,
                         imp_work_bonus,
                         room_work_bonus,
+                        casino_big_winner_game_tick_remaining: 0,
                         possessed_work_factor,
                         action_id: 0,
                         action_bits: 0,
@@ -28301,8 +28372,18 @@ mod tests {
         assert_eq!(goblin.work_enhancement, 0x199);
         goblin.refresh_room_work_bonus(Some(Tile::Treasury));
         assert!(!goblin.room_work_bonus);
-        goblin.refresh_room_work_bonus(Some(Tile::Library));
+        goblin.refresh_room_work_bonus(Some(Tile::TrainingRoom));
         assert!(goblin.room_work_bonus);
+        goblin.refresh_room_work_bonus(Some(Tile::Library));
+        assert!(
+            !goblin.room_work_bonus,
+            "Goblin's shipped list contains Library permission 3"
+        );
+        goblin.refresh_room_work_bonus(Some(Tile::Workshop));
+        assert!(
+            !goblin.room_work_bonus,
+            "Goblin's shipped list contains Workshop permission 5"
+        );
         goblin.refresh_room_work_bonus(Some(Tile::Rock));
         assert!(!goblin.room_work_bonus);
 
@@ -28325,6 +28406,90 @@ mod tests {
             world.creatures[0].work_enhancement, 0,
             "the enhancement clears when the timer does"
         );
+    }
+
+    #[test]
+    fn room_work_bonus_permissions_and_gates() {
+        assert_eq!(CreatureKind::Imp.work_bonus_permissions(), [0, 0, 0, 0x72]);
+        assert_eq!(
+            CreatureKind::Goblin.work_bonus_permissions(),
+            [3, 5, 0, 0x72]
+        );
+        assert_eq!(
+            CreatureKind::Skeleton.work_bonus_permissions(),
+            [5, 3, 0, 0x72]
+        );
+        assert_eq!(
+            CreatureKind::Warlock.work_bonus_permissions(),
+            [5, 0, 0, 0x72]
+        );
+        assert_eq!(
+            CreatureKind::BileDemon.work_bonus_permissions(),
+            [3, 0, 0, 0x72]
+        );
+        assert_eq!(
+            CreatureKind::BlackKnight.work_bonus_permissions(),
+            [5, 3, 0, 0x72]
+        );
+        assert_eq!(
+            CreatureKind::DarkAngel.work_bonus_permissions(),
+            [5, 9, 0, 0x72]
+        );
+        assert_eq!(
+            CreatureKind::Horny.work_bonus_permissions(),
+            [0, 0, 0, 0x72]
+        );
+        for kind in CreatureKind::ALL {
+            assert!(!kind.has_work_bonus_permission(0));
+            assert!(kind.has_work_bonus_permission(0x72));
+        }
+        assert!(CreatureKind::Goblin.has_work_bonus_permission(3));
+        assert!(CreatureKind::Goblin.has_work_bonus_permission(5));
+        assert!(!CreatureKind::Goblin.has_work_bonus_permission(4));
+        assert!(CreatureKind::DarkAngel.has_work_bonus_permission(9));
+        assert!(!CreatureKind::Warlock.has_work_bonus_permission(3));
+
+        let mut warlock = Creature::new(1, CreatureKind::Warlock, (0, 0));
+        warlock.refresh_room_work_bonus(Some(Tile::Library));
+        assert!(warlock.room_work_bonus, "Warlock is not barred from Library");
+        warlock.refresh_room_work_bonus(Some(Tile::Workshop));
+        assert!(!warlock.room_work_bonus, "Warlock's list has Workshop 5");
+
+        let mut bile = Creature::new(2, CreatureKind::BileDemon, (0, 0));
+        bile.refresh_room_work_bonus(Some(Tile::Library));
+        assert!(!bile.room_work_bonus, "Bile Demon's list has Library 3");
+        bile.refresh_room_work_bonus(Some(Tile::Workshop));
+        assert!(bile.room_work_bonus);
+
+        let mut goblin = Creature::new(3, CreatureKind::Goblin, (0, 0));
+        goblin.owner = GOOD_PLAYER;
+        goblin.refresh_room_work_bonus(Some(Tile::Library));
+        assert!(
+            goblin.room_work_bonus,
+            "the Good owner bypasses the permission list"
+        );
+        goblin.owner = NEUTRAL_PLAYER;
+        goblin.refresh_room_work_bonus(Some(Tile::Workshop));
+        assert!(
+            goblin.room_work_bonus,
+            "the Neutral owner bypasses the permission list"
+        );
+        goblin.owner = 3;
+        goblin.refresh_room_work_bonus(Some(Tile::Library));
+        assert!(!goblin.room_work_bonus);
+
+        let mut timer = Creature::new(4, CreatureKind::Warlock, (0, 0));
+        timer.refresh_room_work_bonus(Some(Tile::Library));
+        assert!(timer.room_work_bonus);
+        timer.casino_big_winner_game_tick_remaining = 12;
+        timer.refresh_room_work_bonus(Some(Tile::Rock));
+        assert!(
+            timer.room_work_bonus,
+            "the +0x3f1 gate returns before touching +0x2bb"
+        );
+        timer.casino_big_winner_game_tick_remaining = 0;
+        timer.refresh_room_work_bonus(Some(Tile::Rock));
+        assert!(!timer.room_work_bonus);
     }
 
     #[test]

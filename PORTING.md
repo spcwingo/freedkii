@@ -194,15 +194,29 @@ Dwarf hero set bit 0; among the 13 Keeper kinds that is the Imp alone.
 `creature+0x2ea` is read at `0x481b03`, but no instruction in the shipped
 executable writes it, so it stays zero unless a save sets it.
 `creature+0x2bb` has two writers, `0x4de1ff`/`0x4de214` inside
-`0x4ddf30(creature, mode)` on its mode-0 path: it indexes the 0x29-byte
-room descriptor table at `0x693d37` by the room kind, reads row `+0x25`,
-and writes that id, or zero when the row has none. The nonzero shipped
-values are Hatchery 2, Library 3, Training Room 4, Workshop 5, Guard
-Room 6, Torture Chamber 7, Temple 8, Casino 9 and Prison 22; Treasury,
-Lair, Heart, Bridges, Graveyard and Combat Pit are zero. The port exposes
-`RoomKind::work_bonus_permission`, refreshes `room_work_bonus` from the
-room tile each tick, and records honestly that the original's `+0x3f1`,
-ownership and `0x48c1f0` permission-list gates are not modelled.
+`0x4ddf30(creature, mode)` on its mode-0 path: it returns before touching
+`+0x2bb` while `creature+0x3f1` (`CasinoBigWinnerGameTickRemaining`, kept
+as the transient `casino_big_winner_game_tick_remaining` field) is
+nonzero. Otherwise it indexes the 0x29-byte room descriptor table at
+`0x693d37` by room kind, reads row `+0x25`, and writes that id (or zero
+when the row lookup fails) only after posting message 1 and the row's
+`+0x19` use action through `0x483240`. Good and Neutral owners
+(`0x6dd5d4`/`0x6dd5d0`) skip the permission test; every other owner calls
+`0x48c1f0`, which returns true when the room permission is in the
+four-byte definition list at `definition+0x66e` (count `+0x78e`), and a
+hit returns without the write. `0x48bddd` fills that list from the low
+bytes of `Creatures.kwd` record `+0xE74`, `+0xE78`, `+0x14E1` and
+`+0x14E5`; the last two dwords are `0xF0000000` and `0x4C00E872` in
+every shipped row, so the list always ends `[0, 0x72]`. The nonzero room
+permissions are Hatchery 2, Library 3, Training Room 4, Workshop 5,
+Guard Room 6, Torture Chamber 7, Temple 8, Casino 9 and Prison 22;
+Treasury, Lair, Heart, Bridges, Graveyard and Combat Pit are zero. The
+port exposes `RoomKind::work_bonus_permission`,
+`CreatureKind::work_bonus_permissions` and
+`CreatureKind::has_work_bonus_permission`, applies the `+0x3f1`, owner
+and list gates in `refresh_room_work_bonus`, and records that its
+tile-by-tick refresh is a stand-in for the message posts and that the
+brain message table remains unmodelled.
 
 The possessed arm multiplies through `definition+0x5c6`, which `0x48b566`
 loads from `Creatures.kwd` record `+0xEF8` (presence flag `+0x1B4`) as

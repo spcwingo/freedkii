@@ -5675,8 +5675,9 @@ The `+0x1d` word equals `+0x19` in each of the four rows where it is set. The
 `+0x25` word runs 2..9 in build order for Hatchery, Library, Training, Workshop,
 Guard, Torture, Temple and Casino and is 22 for the Prison, which reads like a
 slot index rather than a rule. `+0x1d` is read by the getter at `0x4dbe70`,
-which takes a room and looks the row up by its kind byte; `+0x25` has no
-recovered reader yet. Both are recorded as values, not names.
+which takes a room and looks the row up by its kind byte; `+0x25` is read by
+`0x4ddf30`'s mode-0 room-work path and tested against the creature's
+permission list by `0x48c1f0`. Both are recorded as values, not names.
 
 The dispatch code addresses a row as `kind * 0x29 + 0x693d37`, an anchor four
 rows before the first real row (`0x693ddb`). Kinds 0..3 therefore resolve into
@@ -9063,21 +9064,50 @@ rows is nonzero; the Keeper kinds are Imp 4, Goblin 5, Skeleton 5, Warlock
 per creature (`possessed_work_factor`), initialized from the kind's shipped
 value, and applies it to possessed dig and mine work.
 
-The two work-bonus flags are settled. `0x481b20` selects between them by
-definition `+0x686` bit 0, loaded by `0x48ba92` from `Creatures.kwd` record
-`+0xEFC` behind presence `+0x25c`; only Imp and Dwarf have bit 0 set in the
-shipped 44 rows. The byte `creature+0x2ea` is read at `0x481b03`, but an
-exhaustive scan finds no writer in the executable, so it stays zero. The
-dword `creature+0x2bb` is written only at `0x4de1ff` and `0x4de214` inside
-`0x4ddf30(creature, mode)`'s mode-0 path: it indexes the 0x29-byte room
-descriptor table `0x693d37` by room kind, takes row `+0x25`, and writes
-that id or zero when the row is null. Nonzero shipped values are Hatchery
-2, Library 3, Training Room 4, Workshop 5, Guard Room 6, Torture Chamber 7,
-Temple 8, Casino 9 and Prison 22; Treasury, Lair, Heart, Bridges, Graveyard
-and Combat Pit are zero. The port models the room-table value via
-`RoomKind::work_bonus_permission` and refreshes the flag from the tile each
-creature tick, while documenting that the original's `+0x3f1`, ownership
-and `0x48c1f0` permission-list gates are not fully modelled.
+The work-bonus gate around `creature+0x2bb` is now recovered. `0x481b20`
+selects between the two flags by definition `+0x686` bit 0, loaded by
+`0x48ba92` from `Creatures.kwd` record `+0xEFC` behind presence `+0x25c`;
+only Imp and Dwarf have bit 0 set in the shipped 44 rows. The byte
+`creature+0x2ea` is read at `0x481b03`, but an exhaustive scan finds no
+writer in the executable, so it stays zero. The dword `creature+0x2bb` is
+written only at `0x4de1ff` and `0x4de214` inside `0x4ddf30(creature,
+mode)`'s mode-0 path. That path first returns untouched when word
+`creature+0x3f1` (`CasinoBigWinnerGameTickRemaining`) is nonzero. It
+resolves the room descriptor from the tile, looks up the 0x29-byte table
+row at `0x693d37 + kind * 0x29`, and reads the row's `+0x19` use action
+and `+0x25` permission id. A Torture Chamber row also runs `0x4e6d60`.
+Nonzero shipped permissions are Hatchery 2, Library 3, Training Room 4,
+Workshop 5, Guard Room 6, Torture Chamber 7, Temple 8, Casino 9 and
+Prison 22; Treasury, Lair, Heart, Bridges, Graveyard and Combat Pit are
+zero.
+
+Good and Neutral owners (`0x6dd5d4` and `0x6dd5d0`) skip the permission
+check. Every other owner calls `0x48c1f0(definition, row+0x25)`, which
+returns false for a zero argument and otherwise scans the four-byte list
+at `definition+0x66e` (count `definition+0x78e`) for a matching byte; a
+hit returns 0 without touching `+0x2bb`. `0x48bddd` fills that list from
+the low bytes of `Creatures.kwd` record `+0xE74`, `+0xE78`, `+0x14E1`
+and `+0x14E5`, which the filler `0x55fd1a`/`0x55fd47` copies through
+settings `+0x1264..` with presence `+0x2b4..`. In every shipped row the
+last two dwords are `0xF0000000` and `0x4C00E872`, so their low bytes are
+0 and 0x72 and never match a room permission. The effective first two
+bytes for the Keeper kinds are Imp `[0,0]`, Goblin `[3,5]`, Skeleton
+`[5,3]`, Warlock `[5,0]`, Dark Elf `[3,5]`, Mistress `[3,5]`, Troll
+`[3,0]`, Salamander `[3,5]`, Vampire `[5,0]`, Bile Demon `[3,0]`,
+Black Knight `[5,3]`, Dark Angel `[5,9]` and Horny `[0,0]`; the hero
+rows repeat the same groups and every unique row is `[0,0]`.
+
+If the gate lets the path continue, it posts message 1 and the row's
+`+0x19` action through `0x483240(creature, id)`, which calls
+`0x471c10(creature+0x24d, id, 0)`. The action post's result gates the
+write: only when it returns nonzero does the code store row `+0x25` at
+`0x4de1ff` (or zero at `0x4de214` when the row lookup failed) and return
+1. The port models the `+0x3f1`, owner and permission-list gates in
+`Creature::refresh_room_work_bonus`, exposes the room permission via
+`RoomKind::work_bonus_permission` and the definition list via
+`CreatureKind::work_bonus_permissions`, and recomputes the boolean flag
+from the tile each tick; it does not model the 270-row brain message
+table or the `0x483240` acceptance check.
 
 No creature animation timer is produced: no shipped instruction writes
 `creature+0xdc` for a creature or bits 1-2 of `+0xf0`, so the dispatcher's
