@@ -57,12 +57,12 @@ What is implemented and verified:
   research by a researcher creature, guard-room damage bonus, workshop-gated
   traps and workshop-manufactured doors, temple
   heart healing and resurrection, prison capture and conversion, graveyard and
-  torture-chamber prerequisites (the graveyard collects a decompose meter
-  from each fallen creature or hero standing on it, adding the `Creatures.kwd`
-  `+0xF22` value — 200 for most, 5000 for the Dark Angel, 0 for imps and the
-  undead — and spending 60 points to raise a Vampire on a free graveyard tile;
-  the port pools the meter per owner and skips the original's dead-body
-  capacity gate and crypt placement, since it keeps no dead-body things);
+  torture-chamber prerequisites (a fallen creature or hero leaves a dead body
+  for 60 seconds, then its `Creatures.kwd` `+0xF22` value — 200 for most,
+  5000 for the Dark Angel, 0 for imps and the undead — feeds the graveyard
+  room it lies in; 60 points raise a Vampire on a free tile once the owner's
+  summed graveyard capacity admits the room's dead bodies; crypt objects are
+  not modelled yet, so the Vampire always takes a free tile);
 - 13 creature types with distinct hit points, damage, range, speed, mana cost
   and research tier; shipped health/damage/pay values; experience and levelling
   to 10; a claimed portal that attracts them according to the rooms built, and
@@ -2086,14 +2086,14 @@ level's gold row (stat 6), which is the top layer's `0x491d09` calculation. 12
 is the port's own approximation:
 the executable's raiser is unfound and the top layer reports zero, but the
 port counts the first victim of a fear trap, the only thing in its simulation
-that makes a creature afraid. What a 1:1 replacement
-still has to close is condition 44's corpse window (the original subtracts the
-things still in the level, so a member's corpse holds the count back until it
-rots; the core has no corpse thing and counts the death at once) and condition
-68's furniture objects (the core cannot see furniture that failed
-to place or a tile held by a creature, and it does not build the Heart,
-bridges or hero gates as rooms, so a record naming their kinds reports 0),
-and the per-event identity of the bare hooks. Per-creature mana is now
+that makes a creature afraid. Condition 44's corpse window is now
+modelled: a fallen party member leaves a dead body that holds the kill count
+back until it rots, matching the original's subtraction of things still in
+the level. What remains for a 1:1 replacement is condition 68's furniture
+objects (the core counts occupied tiles for the Temple, Combat Pit and
+Graveyard, but cannot see furniture that failed to place, has no crypt
+objects, and does not build hero gates as rooms), and the per-event identity
+of the bare hooks. Per-creature mana is now
 shipped too: every Keeper creature pays 250 a second scaled by row 10, with
 the original's 500 cap on that payment, so the port no longer relies on room
 income alone. A `Turncoat` convert is now
@@ -2357,13 +2357,14 @@ through `FUN_004bcf50(kind)`, or over every room when the byte is zero. Level
 1's script uses both forms — `Lair < 15`, `Hatchery >= 9` and a zero kind at
 `<= 10`.
 
-Two gaps remain. A single-tile Workshop or Casino on the unfurnished side of
-the parity stores 0 in the original and 1 here, so level 3's `>= 1` Workshop
-check would wait one more tile there. Values above one part company: the four
-object kinds carry the extra `+1`, Workshop and Casino furnish only every
-other tile, the Prison reports `0xffff`, the Graveyard counts the tiles the
-gate still reports as free (the opposite of the Temple's), and the Temple,
-Combat Pit and Graveyard report tile subsets. The Wooden and Stone Bridges
+The gate's occupied-tile test is modelled: a tile holding a living creature,
+hero, chicken, prisoner, dead body, loose pickup, trap or door is not free, so
+the Temple and Combat Pit count those tiles and the Graveyard counts the free
+ones. Furniture objects themselves are still absent: the Library, Training
+Room, Workshop and Casino count tiles plus one rather than placed objects, a
+single-tile Workshop or Casino on the unfurnished side of the parity still
+differs, and the Graveyard has no crypt objects to occupy its tiles. The
+Wooden and Stone Bridges
 (records 8 and 17) are now rooms too: their `WoodenBridge`/`StoneBridge` tiles
 join the room list as connected rooms and report their tile count. No shipped
 record reads a bridge room, but conditions 24 and 68 count them like any
@@ -3585,8 +3586,10 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
     `portal_block` word is ignored. Format 60 wrote `decompose <owner>
     <points>` for each side's pooled graveyard meter; format 61 writes
     `decompose <owner> <x> <y> <points>` keyed by the room's first tile and
-    seeds a format 60 line into the first owned graveyard room on load. Older
-    saves start every meter empty.
+    seeds a format 60 line into the first owned graveyard room on load. Format
+    62 writes each live dead body as `dead_body <x> <y> <side> <kind> <level>
+    <health> <party>`; older saves start with none. Older saves start every
+    meter empty.
 
 15. The player's command interface. The port has selection only where the
     shipped manual describes it — the possessed group (7 and clicks, Ctrl+G) —

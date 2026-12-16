@@ -1652,8 +1652,21 @@ impl World {
             39..=42 | 62 | 69 => return false,
             // Party created.
             43 => self.script_state.parties_spawned.len() as u32,
-            // Party members killed, optionally of one authored party.
-            44 => self.script_state.party_kills(node.param_u8(1)),
+            // Party members killed, optionally of one authored party. The
+            // original subtracts every thing still in the level whose party
+            // byte matches, and a corpse remains a thing until its rot
+            // health reaches zero, so a dead body holds the count back.
+            44 => {
+                let party = node.param_u8(1);
+                let corpses = self
+                    .dead_bodies
+                    .iter()
+                    .filter(|body| body.party == Some(party))
+                    .count() as u32;
+                self.script_state
+                    .party_kills(party)
+                    .saturating_sub(corpses)
+            }
             // Party members captured.
             45 => self.script_state.party_captures(node.param_u8(1)),
             // Level payday: a periodic event, not a state to compare.
@@ -1751,8 +1764,9 @@ impl World {
             // thing whose `+0x28` equals `DAT_006dd5d4` (a corpse) and every
             // thing with bit `0x200000` of `+0x3e5` set, which is why a corpse
             // that case `0x2c` still sees does not hold case `0x40` back. The
-            // core keeps no corpse things, so it counts the fates it observed
-            // and remembers a `Turncoat` convert as still in its roster.
+            // core counts the fates it observed, skips its dead bodies the
+            // same way, and remembers a `Turncoat` convert as still in its
+            // roster.
             64 => self.party_incapacitated(node.param_u8(1)),
             // A possessed creature entered: the point's own walk owns it.
             70 => return false,
@@ -4692,6 +4706,30 @@ mod tests {
             !world.script_holds(&installed(&world, 2)),
             "a convert is not a party kill"
         );
+    }
+
+    #[test]
+    fn a_party_deaths_corpse_window_holds_condition_44() {
+        let mut world = world();
+        let mut script = Script::new();
+        script.add(node(1, CONDITION, 44, 0, [5, 1, 0, 0, 1, 0, 0, 0]));
+        script.finish();
+        world.install_script(script);
+        world.script_state.party_kills.insert(1, 1);
+        assert!(world.script_holds(&installed(&world, 1)));
+        world.dead_bodies.push(crate::DeadBody {
+            at: (4, 4),
+            kind: crate::DeadBodyKind::Hero(crate::HeroKind::Guard),
+            level: 1,
+            health: 1,
+            party: Some(1),
+        });
+        assert!(
+            !world.script_holds(&installed(&world, 1)),
+            "the corpse still in the level holds the kill count back"
+        );
+        world.dead_bodies.clear();
+        assert!(world.script_holds(&installed(&world, 1)));
     }
 
     #[test]

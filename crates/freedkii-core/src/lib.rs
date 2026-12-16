@@ -270,6 +270,15 @@ pub const CHICKEN_CAP_PER_SIDE: u32 = 12;
 /// `FUN_004d27b0` makes the Vampire. No shipped level overrides it.
 pub const GRAVEYARD_DECOMPOSE_COST: u32 = 60;
 
+/// Rot health a dead body starts with: variable 23 (60 s) times the
+/// level cadence (4 engine turns) = 240, as `0x4a7b25`..`0x4a7b3b`
+/// computes it. It drains one point per engine turn (three port ticks),
+/// so a corpse lasts 60 seconds before it leaves play.
+pub const DEAD_BODY_HEALTH: u16 = 240;
+
+/// Port ticks between dead-body rot steps: one engine turn.
+pub const DEAD_BODY_ROT_TICKS: u64 = TICKS_PER_ENGINE_TURN as u64;
+
 /// The walk scheduler's flat base, game setting slot 3 (`0x6dd5d8`).
 ///
 /// `FUN_004d10a0` fires a portal room's walk when the level clock reaches
@@ -4709,6 +4718,65 @@ pub struct Prisoner {
     pub progress: u8,
 }
 
+/// What a dead body in the dungeon used to be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeadBodyKind {
+    /// A fallen Keeper or wild creature.
+    Creature(CreatureKind),
+    /// A fallen hero or chicken.
+    Hero(HeroKind),
+}
+
+impl DeadBodyKind {
+    /// Decompose points this corpse gives a graveyard when it leaves play.
+    pub fn corpse_value(self) -> u32 {
+        match self {
+            DeadBodyKind::Creature(kind) => kind.corpse_value(),
+            DeadBodyKind::Hero(kind) => kind.corpse_value(),
+        }
+    }
+
+    /// Save token pair: `"c"` or `"h"` and the creature or hero token.
+    pub fn save_words(self) -> (&'static str, &'static str) {
+        match self {
+            DeadBodyKind::Creature(kind) => ("c", kind.token()),
+            DeadBodyKind::Hero(kind) => ("h", kind.token()),
+        }
+    }
+
+    /// Parse the save token pair back into a corpse kind.
+    pub fn parse(side: &str, token: &str) -> Option<DeadBodyKind> {
+        match side {
+            "c" => CreatureKind::parse(token).map(DeadBodyKind::Creature),
+            "h" => HeroKind::parse(token).map(DeadBodyKind::Hero),
+            _ => None,
+        }
+    }
+}
+
+/// A dead body lying in the dungeon until it rots away.
+///
+/// The original makes one at creature or hero death (`0x4aeb20`), stamps
+/// the creature type and level, and starts its rot health at 240
+/// (`0x4a7b25`). While it is in play the thing remains in the level list,
+/// which is why condition 44 still sees a fallen member's corpse; when its
+/// health reaches zero the removal path feeds a graveyard if it lies in
+/// one (`0x4a7c88`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeadBody {
+    /// Tile where the body lies.
+    pub at: (i32, i32),
+    /// Who the body was.
+    pub kind: DeadBodyKind,
+    /// Experience level, used by the original's corpse-value curve.
+    pub level: u8,
+    /// Rot health left, starting at [`DEAD_BODY_HEALTH`].
+    pub health: u16,
+    /// Authored hero party id, held so condition 44 keeps the death open
+    /// until the body leaves play.
+    pub party: Option<u8>,
+}
+
 /// How the game ended.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Outcome {
@@ -5443,6 +5511,8 @@ pub struct World {
     pub bridge_under: Vec<((i32, i32), Tile)>,
     /// Captured heroes.
     pub prisoners: Vec<Prisoner>,
+    /// Dead bodies still in play, in death order.
+    pub dead_bodies: Vec<DeadBody>,
     /// Where the heart is.
     pub heart_at: (i32, i32),
     /// Where heroes arrive.
@@ -6284,6 +6354,7 @@ impl World {
             spares: Vec::new(),
             bridge_under: Vec::new(),
             prisoners: Vec::new(),
+            dead_bodies: Vec::new(),
             heart_at,
             gate_at,
             curves,
@@ -7175,13 +7246,64 @@ impl World {
         *count = count.saturating_add(1);
     }
 
-    /// Count a party member's fate against the party that brought it in.
-    fn note_party_casualty(&mut self, hero_id: u32, captured: bool) {
-        let party = self
-            .script_state
+    /// The authored party a hero belongs to, if any.
+    fn hero_party(&self, hero_id: u32) -> Option<u8> {
+        self.script_state
             .party_members
             .iter()
-            .find_map(|(party, members)| members.contains(&hero_id).then_some(*party));
+            .find_map(|(party, members)| members.contains(&hero_id).then_some(*party))
+    }
+
+    /// Put one dead body in play until its rot health drains away.
+    fn spawn_dead_body(
+        &mut self,
+        at: (i32, i32),
+        kind: DeadBodyKind,
+        level: u8,
+        party: Option<u8>,
+    ) {
+        self.dead_bodies.push(DeadBody {
+            at,
+            kind,
+            level,
+            health: DEAD_BODY_HEALTH,
+            party,
+        });
+    }
+
+    /// Drain every corpse's rot health and feed graveyards for the bodies
+    /// that leave play. The original drains one point per engine turn, so
+    /// a corpse lasts 60 seconds.
+    fn tick_dead_bodies(&mut self) {
+        if self.dead_bodies.is_empty() {
+            return;
+        }
+        if self.tick % DEAD_BODY_ROT_TICKS == 0 {
+            for body in &mut self.dead_bodies {
+                body.health = body.health.saturating_sub(1);
+            }
+        }
+        let expired: Vec<DeadBody> = {
+            let mut keep = Vec::with_capacity(self.dead_bodies.len());
+            let mut gone = Vec::new();
+            for body in std::mem::take(&mut self.dead_bodies) {
+                if body.health == 0 {
+                    gone.push(body);
+                } else {
+                    keep.push(body);
+                }
+            }
+            self.dead_bodies = keep;
+            gone
+        };
+        for body in expired {
+            self.graveyard_corpse(body.at, body.kind.corpse_value());
+        }
+    }
+
+    /// Count a party member's fate against the party that brought it in.
+    fn note_party_casualty(&mut self, hero_id: u32, captured: bool) {
+        let party = self.hero_party(hero_id);
         let Some(party) = party else {
             return;
         };
@@ -7373,39 +7495,80 @@ impl World {
     ///
     /// `FUN_004d8fc0` recomputes `room+0x64` per room. The Portal reports
     /// zero; the Prison `0xffff`; the Temple and Combat Pit the number of
-    /// tiles that cannot take furniture, which is zero for a healthy room
-    /// because `FUN_0044cc60` accepts every tile; the Library, Training Room,
-    /// Workshop and Casino one more than their furniture objects; and the
-    /// Torture Chamber, Graveyard and every other kind their tiles (the Guard
-    /// Room, Hatchery, Heart and bridges report `room+0xa4`). Furniture goes
-    /// on the tiles the gate accepts, which for the Workshop and Casino is the
-    /// half whose `(x + y) & 1` matches `room+0x7d`; `FUN_004e43c0` sets that
-    /// byte to the parity of the room's leftmost free tile.
+    /// tiles where `FUN_0044cc60` reports zero, which is the number holding a
+    /// thing (a healthy empty room reports zero); the Graveyard the tiles
+    /// where it reports nonzero, which is the free ones until a crypt object
+    /// stands on them; the Library, Training Room, Workshop and Casino one
+    /// more than their furniture objects; and the Torture Chamber and every
+    /// other kind their tiles (the Guard Room, Hatchery, Heart and bridges
+    /// report `room+0xa4`). Furniture goes on the tiles the gate accepts,
+    /// which for the Workshop and Casino is the half whose `(x + y) & 1`
+    /// matches `room+0x7d`; `FUN_004e43c0` sets that byte to the parity of
+    /// the room's leftmost free tile.
     ///
     /// The count is summed over each room of the kind, so two libraries report
-    /// two `+ 1`s. The core has no furniture objects and treats every tile as
-    /// free, so a tile holding a creature still counts as a spot.
+    /// two `+ 1`s. The core has no furniture objects yet, so the object-based
+    /// kinds approximate their objects with tiles and the Graveyard sees no
+    /// crypt objects.
     pub fn furniture_of_kind(&self, kind: u8) -> u32 {
         self.room_list()
             .iter()
             .filter(|(record, _)| kind == 0 || *record == kind)
-            .map(|(record, tiles)| World::furniture_in(*record, tiles))
+            .map(|(record, tiles)| self.furniture_in(*record, tiles))
             .sum()
     }
 
+    /// Whether a thing occupies `(x, y)`, which makes the tile not free
+    /// for the placement gate `FUN_0044cc60`.
+    fn tile_has_thing(&self, at: (i32, i32)) -> bool {
+        self.creatures
+            .iter()
+            .any(|creature| creature.hp > 0 && creature.at == at)
+            || self
+                .heroes
+                .iter()
+                .any(|hero| hero.hp > 0 && hero.at == at)
+            || self.chickens.iter().any(|bird| bird.at == at)
+            || self.prisoners.iter().any(|prisoner| prisoner.at == at)
+            || self.dead_bodies.iter().any(|body| body.at == at)
+            || self.gold_piles.iter().any(|pile| pile.at == at)
+            || self.portal_gems.iter().any(|gem| gem.at == at)
+            || self.crates.iter().any(|crate_| crate_.at == at)
+            || self.specials.iter().any(|special| special.at == at)
+            || self.spellbooks.iter().any(|book| book.at == at)
+            || self.traps.iter().any(|trap| trap.at == at)
+            || self.doors.iter().any(|door| door.at == at)
+    }
+
+    /// Number of tiles in `tiles` whose placement gate for `room` reports
+    /// nonzero (or zero for Temple and Combat Pit, as `FUN_004d8fc0`
+    /// counts them).
+    fn gated_tiles(&self, room: RoomKind, tiles: &[(i32, i32)]) -> u32 {
+        let free = tiles
+            .iter()
+            .filter(|&&at| !self.tile_has_thing(at))
+            .count() as u32;
+        let count = tiles.len() as u32;
+        match room {
+            RoomKind::Temple | RoomKind::CombatPit => count - free,
+            RoomKind::Graveyard => free,
+            _ => count,
+        }
+    }
+
     /// The furniture count `FUN_004d8fc0` stores for one room.
-    fn furniture_in(kind: u8, tiles: &[(i32, i32)]) -> u32 {
+    fn furniture_in(&self, kind: u8, tiles: &[(i32, i32)]) -> u32 {
         match kind {
             3 => 0,
             5 => tiles.len() as u32,
             _ => RoomKind::from_kwd_index(u32::from(kind))
-                .map(|room| World::furniture_for(room, tiles))
+                .map(|room| self.furniture_for(room, tiles))
                 .unwrap_or(0),
         }
     }
 
     /// The furniture count for a room the build menu offers.
-    fn furniture_for(room: RoomKind, tiles: &[(i32, i32)]) -> u32 {
+    fn furniture_for(&self, room: RoomKind, tiles: &[(i32, i32)]) -> u32 {
         let count = tiles.len() as u32;
         match room {
             RoomKind::Prison => {
@@ -7415,7 +7578,9 @@ impl World {
                     0xffff
                 }
             }
-            RoomKind::Temple | RoomKind::CombatPit => 0,
+            RoomKind::Temple | RoomKind::CombatPit | RoomKind::Graveyard => {
+                self.gated_tiles(room, tiles)
+            }
             RoomKind::Library | RoomKind::TrainingRoom => {
                 if count == 0 {
                     0
@@ -9212,6 +9377,7 @@ impl World {
         self.run_traps();
         self.run_boulders();
         self.run_prisoners();
+        self.tick_dead_bodies();
         self.cleanup();
         self.check_outcome();
     }
@@ -10000,7 +10166,7 @@ impl World {
         let mut weight = 0i64;
         for (kind, tiles) in self.room_list_for(owner) {
             if kind == info.room {
-                let rooms = World::portal_room_weight(kind, &tiles) as i64;
+                let rooms = self.portal_room_weight(kind, &tiles) as i64;
                 weight += if shifted { rooms << 12 } else { rooms };
             }
         }
@@ -10017,7 +10183,7 @@ impl World {
     /// qualifying free tiles; the port treats every tile as free. Temple (13)
     /// returns 2 only while an altar is present; the port has no furniture
     /// objects and approximates any owned Temple as holding its altar.
-    fn portal_room_weight(kind: u8, tiles: &[(i32, i32)]) -> u32 {
+    fn portal_room_weight(&self, kind: u8, tiles: &[(i32, i32)]) -> u32 {
         match kind {
             11 | 16 => tiles.len() as u32,
             13 => {
@@ -10027,7 +10193,7 @@ impl World {
                     2
                 }
             }
-            _ => World::furniture_in(kind, tiles),
+            _ => self.furniture_in(kind, tiles),
         }
     }
 
@@ -14079,7 +14245,7 @@ impl World {
         let capacity =
             self.room_count(RoomKind::Prison) + self.room_count(RoomKind::TortureChamber);
         let mut gold_gain = 0u32;
-        let mut corpses: Vec<((i32, i32), u32)> = Vec::new();
+        let mut remains: Vec<((i32, i32), DeadBodyKind, u8, Option<u8>)> = Vec::new();
 
         let mut survivors = Vec::with_capacity(self.heroes.len());
         let mut dying_heroes = Vec::new();
@@ -14089,6 +14255,9 @@ impl World {
                 survivors.push(hero);
                 continue;
             }
+            let party = self.hero_party(hero.id);
+            let body_kind = DeadBodyKind::Hero(hero.kind);
+            let body_level = hero.level.min(255) as u8;
             dying_heroes.push(hero.id);
             if self
                 .gem_carriers
@@ -14114,7 +14283,7 @@ impl World {
                     .saturating_add(hero.bounty * 20 + self.level * 100);
                 self.note_party_casualty(hero.id, false);
                 self.event(GameEvent::HeroFell);
-                corpses.push((hero.at, hero.kind.corpse_value()));
+                remains.push((hero.at, body_kind, body_level, party));
             } else if hero.kind != HeroKind::Chicken
                 && self.prisoners.len() < capacity
                 && self.rng.percent() < 45
@@ -14138,7 +14307,7 @@ impl World {
                     .saturating_add(hero.bounty * 10 + self.waves_spawned * 5);
                 self.note_party_casualty(hero.id, false);
                 self.event(GameEvent::HeroFell);
-                corpses.push((hero.at, hero.kind.corpse_value()));
+                remains.push((hero.at, body_kind, body_level, party));
                 self.log(format!("A {} falls.", hero.kind.name()));
             }
         }
@@ -14183,7 +14352,7 @@ impl World {
                 yours += 1;
             }
         }
-        let fallen: Vec<(u32, &'static str, (i32, i32), CreatureKind)> = self
+        let fallen: Vec<(u32, &'static str, (i32, i32), CreatureKind, u8)> = self
             .creatures
             .iter()
             .filter(|creature| creature.hp <= 0)
@@ -14193,13 +14362,14 @@ impl World {
                     creature.kind.name(),
                     creature.at,
                     creature.kind,
+                    creature.level().min(255) as u8,
                 )
             })
             .collect();
-        for (id, name, at, kind) in fallen {
+        for (id, name, at, kind, level) in fallen {
             self.script_raise(script::Subject::Creature(id), 16);
             self.script_raise(script::Subject::Creature(id), 4);
-            corpses.push((at, kind.corpse_value()));
+            remains.push((at, DeadBodyKind::Creature(kind), level, None));
             if self
                 .gem_carriers
                 .remove(&script::Subject::Creature(id))
@@ -14209,8 +14379,8 @@ impl World {
             }
         }
         self.creatures.retain(|creature| creature.hp > 0);
-        for (at, value) in corpses {
-            self.graveyard_corpse(at, value);
+        for (at, kind, level, party) in remains {
+            self.spawn_dead_body(at, kind, level, party);
         }
         if yours > 0 {
             self.script_state.creatures_killed = self.script_state.creatures_killed.saturating_add(yours);
@@ -14231,11 +14401,13 @@ impl World {
     /// `CorpseValue`); the level scaling table `game+0x225` ships 100 %
     /// everywhere, so the raw value is added. At the shipped 60 (variable 26)
     /// the meter subtracts 60 and raises one Vampire (`FUN_004d27b0`). The
-    /// original keeps one meter per room and gates the spawn on that room's
-    /// corpse capacity; the port pools the meter per owner and skips that
-    /// capacity gate because it keeps no dead-body things.
+    /// original keeps one meter per room, gates the spawn on the owner's
+    /// summed graveyard capacity against the room's dead bodies, and raises
+    /// on a crypt tile when the room holds one; the port keeps the meter per
+    /// room, counts its dead bodies against the gate-counted free tiles, and
+    /// raises on a free tile because it has no crypt objects yet.
     fn graveyard_corpse(&mut self, at: (i32, i32), value: u32) {
-        if value == 0 || self.grid.get(at.0, at.1) != Some(Tile::Graveyard) {
+        if self.grid.get(at.0, at.1) != Some(Tile::Graveyard) {
             return;
         }
         let keeper = self.keeper_id();
@@ -14266,14 +14438,30 @@ impl World {
         let meter = carried.saturating_add(contribution);
         let key = (owner, anchor.0, anchor.1);
         if meter < GRAVEYARD_DECOMPOSE_COST {
+            if meter == 0 {
+                self.graveyard_decompose.remove(&key);
+            } else {
+                self.graveyard_decompose.insert(key, meter);
+            }
+            return;
+        }
+        // Gate 1 (`FUN_004d2c10`): the owner's summed graveyard capacity
+        // against the dead bodies this room holds. The gate runs before the
+        // threshold is spent, so a full graveyard keeps its whole meter.
+        let used = self
+            .dead_bodies
+            .iter()
+            .filter(|body| room_tiles.contains(&body.at))
+            .count() as u32;
+        let capacity = self.owner_graveyard_capacity(owner);
+        if used >= capacity {
             self.graveyard_decompose.insert(key, meter);
             return;
         }
-        let spawn_at = room_tiles.into_iter().find(|(x, y)| {
-            !self.creatures.iter().any(|creature| creature.at == (*x, *y))
-                && !self.heroes.iter().any(|hero| hero.at == (*x, *y))
-                && !self.chickens.iter().any(|bird| bird.at == (*x, *y))
-        });
+        let spawn_at = room_tiles
+            .iter()
+            .copied()
+            .find(|at| !self.tile_has_thing(*at));
         let Some(spawn_at) = spawn_at else {
             self.graveyard_decompose.insert(key, meter);
             return;
@@ -14285,6 +14473,36 @@ impl World {
             creature.owner = owner;
         }
         self.log("A graveyard's decomposing dead raise a Vampire.");
+    }
+
+    /// Summed furniture count of every graveyard room `owner` holds, the
+    /// `TotalCapacity` sum `FUN_004d2c10` compares dead bodies against.
+    fn owner_graveyard_capacity(&self, owner: u8) -> u32 {
+        let keeper = self.keeper_id();
+        let mut seen = BTreeSet::new();
+        let mut capacity = 0u32;
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                if seen.contains(&(x, y))
+                    || self.grid.get(x, y) != Some(Tile::Graveyard)
+                {
+                    continue;
+                }
+                let side_owner = self.grid.owner(x, y);
+                let side = if side_owner == 0 { keeper } else { side_owner };
+                if side != owner {
+                    continue;
+                }
+                let tiles = self.graveyard_room_tiles((x, y), owner);
+                for tile in &tiles {
+                    seen.insert(*tile);
+                }
+                capacity = capacity.saturating_add(
+                    self.furniture_for(RoomKind::Graveyard, &tiles),
+                );
+            }
+        }
+        capacity
     }
 
     /// The connected tiles of the graveyard room containing `at` for `owner`.
@@ -14614,6 +14832,23 @@ impl World {
             mix(prisoner.at.1 as u64);
             mix(prisoner.progress as u64);
         }
+        for body in &self.dead_bodies {
+            mix(body.at.0 as u64);
+            mix(body.at.1 as u64);
+            match body.kind {
+                DeadBodyKind::Creature(kind) => {
+                    mix(1);
+                    mix(kind as u64);
+                }
+                DeadBodyKind::Hero(kind) => {
+                    mix(2);
+                    mix(kind as u64);
+                }
+            }
+            mix(body.level as u64);
+            mix(body.health as u64);
+            mix(body.party.map_or(255, u64::from));
+        }
         hash
     }
 
@@ -14624,7 +14859,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 61\n");
+        out.push_str("freedkii-save 62\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -15116,6 +15351,17 @@ impl World {
                 prisoner.progress
             ));
         }
+        for body in &self.dead_bodies {
+            let (side, token) = body.kind.save_words();
+            out.push_str(&format!(
+                "dead_body {} {} {side} {token} {} {} {}\n",
+                body.at.0,
+                body.at.1,
+                body.level,
+                body.health,
+                body.party.unwrap_or(255)
+            ));
+        }
         for pile in &self.gold_piles {
             out.push_str(&format!(
                 "goldpile {} {} {}\n",
@@ -15224,6 +15470,7 @@ impl World {
                 | "freedkii-save 59"
                 | "freedkii-save 60"
                 | "freedkii-save 61"
+                | "freedkii-save 62"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -15298,6 +15545,7 @@ impl World {
         let mut script_objective_marks: Vec<(script::Subject, u8)> = Vec::new();
         let mut script_keeper_spells = std::collections::BTreeMap::new();
         let mut script_gui_buttons = std::collections::BTreeMap::new();
+        let mut dead_bodies: Vec<DeadBody> = Vec::new();
         let mut script_party_members = std::collections::BTreeMap::new();
         let mut script_party_kills = std::collections::BTreeMap::new();
         let mut script_party_captures = std::collections::BTreeMap::new();
@@ -16403,6 +16651,26 @@ impl World {
                     let progress = take_num(&mut parts, key)? as u8;
                     prisoners.push(Prisoner { kind, at, progress });
                 }
+                "dead_body" => {
+                    let at = (
+                        take_num(&mut parts, key)? as i32,
+                        take_num(&mut parts, key)? as i32,
+                    );
+                    let side = parts.next().ok_or("dead_body: missing side")?;
+                    let token = parts.next().ok_or("dead_body: missing kind")?;
+                    let kind = DeadBodyKind::parse(side, token)
+                        .ok_or_else(|| format!("dead_body: unknown kind '{side} {token}'"))?;
+                    let level = take_num(&mut parts, key)? as u8;
+                    let health = take_num(&mut parts, key)? as u16;
+                    let party = take_num(&mut parts, key)? as u8;
+                    dead_bodies.push(DeadBody {
+                        at,
+                        kind,
+                        level,
+                        health,
+                        party: if party == 255 { None } else { Some(party) },
+                    });
+                }
                 // Written since format 52; older saves lay no chickens.
                 "chicken" => {
                     let id = take_num(&mut parts, key)?;
@@ -16619,6 +16887,7 @@ impl World {
             spares,
             bridge_under,
             prisoners,
+            dead_bodies,
             heart_at,
             gate_at,
             curves,
@@ -20040,7 +20309,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 61", "freedkii-save 17", 1);
+            .replacen("freedkii-save 62", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -20900,7 +21169,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 61\n"));
+        assert!(saved.starts_with("freedkii-save 62\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -22616,7 +22885,7 @@ mod tests {
         // graveyard room on load and leaves the state identical.
         let legacy = world
             .save_text()
-            .replace("freedkii-save 61", "freedkii-save 60")
+            .replace("freedkii-save 62", "freedkii-save 60")
             .replace("decompose 3 4 3 440", "decompose 3 440");
         let legacy = World::load_text(&legacy).unwrap();
         assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
@@ -22658,6 +22927,124 @@ mod tests {
                 && (3..=3).contains(&world.creatures[0].at.1),
             "the Vampire is raised inside the spent room"
         );
+    }
+
+    /// A fallen hero becomes a dead body that lasts 60 seconds (240 rot
+    /// health, one point per engine turn), survives a save, and feeds the
+    /// graveyard when it leaves play.
+    #[test]
+    fn dead_bodies_rot_for_sixty_seconds_before_feeding_a_graveyard() {
+        let mut grid = Grid::filled(10, 7, Tile::Floor);
+        grid.set(1, 3, Tile::Heart);
+        grid.set_owner(1, 3, 3);
+        grid.set(4, 3, Tile::Graveyard);
+        grid.set_owner(4, 3, 3);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+        world.campaign = false;
+        world.waves_total = 0;
+        world.script = None;
+        world.creatures.clear();
+        world.chickens.clear();
+        world.imp_minimum = 0;
+        let id = world.next_id;
+        world.next_id += 1;
+        world.heroes.push(Hero {
+            id,
+            kind: HeroKind::Guard,
+            level: 2,
+            at: (4, 3),
+            hp: 0,
+            max_hp: 10,
+            boss: false,
+            damage: 1,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            panic: 0,
+            slow: 0,
+            sleep: 0,
+        });
+        world.script_state.party_members.insert(1, vec![id]);
+        world.step();
+        assert_eq!(world.tick, 1);
+        assert_eq!(world.dead_bodies.len(), 1);
+        assert_eq!(
+            world.dead_bodies[0],
+            DeadBody {
+                at: (4, 3),
+                kind: DeadBodyKind::Hero(HeroKind::Guard),
+                level: 2,
+                health: DEAD_BODY_HEALTH,
+                party: Some(1),
+            }
+        );
+        assert_eq!(world.script_state.party_kills(1), 1);
+        assert!(world.graveyard_decompose.is_empty());
+        assert!(world.creatures.is_empty());
+
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.dead_bodies, world.dead_bodies);
+        assert_eq!(loaded.state_hash(), world.state_hash());
+        let mut world = loaded;
+        world.imp_minimum = 0;
+        world.free_imp_interval = u64::MAX;
+        while !world.dead_bodies.is_empty() && world.tick < 1_000 {
+            world.step();
+        }
+        assert_eq!(world.tick, 720, "sixty seconds at twelve ticks a second");
+        assert!(world.dead_bodies.is_empty());
+        let keeper = world.keeper_id();
+        assert_eq!(world.graveyard_decompose.get(&(keeper, 4, 3)), Some(&140));
+        assert_eq!(world.creatures.len(), 1);
+        assert_eq!(world.creatures[0].kind, CreatureKind::Vampire);
+        assert_eq!(world.creatures[0].at, (4, 3));
+    }
+
+    /// The placement gate's occupied-tile counts: Temple and Combat Pit count
+    /// non-free tiles, the Graveyard free ones.
+    #[test]
+    fn furniture_gate_counts_tiles_with_things() {
+        let mut grid = Grid::filled(10, 7, Tile::Floor);
+        grid.set(1, 3, Tile::Heart);
+        grid.set_owner(1, 3, 3);
+        grid.set(4, 3, Tile::Temple);
+        grid.set_owner(4, 3, 3);
+        grid.set(6, 3, Tile::Graveyard);
+        grid.set_owner(6, 3, 3);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+        world.creatures.clear();
+        assert_eq!(world.room_furniture(RoomKind::Temple), 0);
+        assert_eq!(world.room_furniture(RoomKind::Graveyard), 1);
+
+        let body = |at| DeadBody {
+            at,
+            kind: DeadBodyKind::Creature(CreatureKind::Goblin),
+            level: 1,
+            health: DEAD_BODY_HEALTH,
+            party: None,
+        };
+        world.dead_bodies.push(body((4, 3)));
+        assert_eq!(world.room_furniture(RoomKind::Temple), 1);
+        assert_eq!(world.room_furniture(RoomKind::Graveyard), 1);
+        world.dead_bodies.push(body((6, 3)));
+        assert_eq!(world.room_furniture(RoomKind::Temple), 1);
+        assert_eq!(world.room_furniture(RoomKind::Graveyard), 0);
     }
 
     /// Wooden and Stone Bridge tiles are rooms in the player's room list,
@@ -26906,7 +27293,7 @@ mod tests {
             sleep: 0,
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 61\n"));
+        assert!(text.starts_with("freedkii-save 62\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);
