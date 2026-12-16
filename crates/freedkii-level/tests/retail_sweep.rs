@@ -10,10 +10,9 @@
 //! `docs/TREMOR_INFERNO_NOTES.md`). So mana alone can claim such a Gem before
 //! its wave. A victory here is therefore not the same as clearing every wave,
 //! and a defeat records the generic strategy's limits rather than an
-//! unwinnable map. Its block builder searches only contiguous plain `Floor`,
-//! while `World::build` also accepts `Dirt`, so several retail heart areas
-//! leave it unable to build the rooms its summon plan expects; those defeats
-//! record that limitation as much as the shipped waves. Set `DK2_DATA` to the
+//! unwinnable map. Its block builder searches contiguous `Floor` or `Dirt`,
+//! the terrain `World::build` accepts, so a heart area that offers either can
+//! raise the rooms its summon plan expects. Set `DK2_DATA` to the
 //! game's `Data` directory and run with `--ignored`; the sweep takes about
 //! twenty-five minutes and exists to record a baseline, not to gate the
 //! ordinary suite.
@@ -33,15 +32,20 @@ fn maps_dir() -> Option<PathBuf> {
 /// The old harness laid every room as a single tile, which counts as one
 /// room but gives no room its area effect. A player digs a room out as a
 /// block, so this searches the map for `w`x`h` floor whose top-left corner is
-/// closest to the heart and builds the whole block at once. Only plain
-/// `Floor` is searched, not `Dirt`, so a heart surrounded by dirt cannot
-/// build here even though `World::build` would accept it.
+/// closest to the heart and builds the whole block at once. It accepts
+/// `Floor` or `Dirt`, matching what `World::build` allows for an ordinary
+/// room.
 fn build_block_near_heart(world: &mut World, room: RoomKind, w: i32, h: i32) -> bool {
     let mut best: Option<((i32, i32), i32)> = None;
     for y in 0..=freedkii_core::MAP_HEIGHT - h {
         for x in 0..=freedkii_core::MAP_WIDTH - w {
             let free = (y..y + h).all(|ty| {
-                (x..x + w).all(|tx| world.grid.get(tx, ty) == Some(Tile::Floor))
+                (x..x + w).all(|tx| {
+                    matches!(
+                        world.grid.get(tx, ty),
+                        Some(Tile::Floor | Tile::Dirt)
+                    )
+                })
             });
             if !free {
                 continue;

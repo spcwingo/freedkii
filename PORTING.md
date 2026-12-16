@@ -2973,15 +2973,17 @@ heart (at tick 1 069 here), so the sweep wins that realm before its first
 wave.
 
 The defeats are a record of what one generic strategy can do on the shipped
-maps, not a claim that those realms are unwinnable. Its block builder searches
-only for contiguous plain `Floor`, while `World::build` also accepts `Dirt`;
-on most of the losing maps the heart area offers no such block. Level 15
-therefore builds no rooms at all, level 13 only a Hatchery and Guard Room,
-level 17 only a Guard Room, level 19 starts with only its authored Treasury
-and later adds a Hatchery, Lair, Guard Room, Temple and Graveyard but no
-Library or Training Room, level 16 a Hatchery and later a Lair (running out of
-gold before a Library), and level 20 a Hatchery, Lair, Library and Guard Room
-but no Training Room, Temple or Graveyard. Without a Library the sweep cannot
+maps, not a claim that those realms are unwinnable. Its block builder searched
+only for contiguous plain `Floor` when this baseline was recorded, while
+`World::build` also accepts `Dirt`; on most of the losing maps the heart area
+offered no such block. The harness now accepts either terrain, but this
+baseline predates that change and has not yet been re-recorded. Level 15
+built no rooms at all, level 13 only a Hatchery and Guard Room, level 17 only
+a Guard Room, level 19 started with only its authored Treasury and later
+added a Hatchery, Lair, Guard Room, Temple and Graveyard but no Library or
+Training Room, level 16 a Hatchery and later a Lair (running out of gold
+before a Library), and level 20 a Hatchery, Lair, Library and Guard Room but
+no Training Room, Temple or Graveyard. Without a Library the sweep cannot
 research past the tier-0 creatures it otherwise summons, and without those
 rooms it cannot train or raise its higher-tier creatures; it then faces the
 shipped garrisons and later waves mostly with goblins and imps. Levels 13 and
