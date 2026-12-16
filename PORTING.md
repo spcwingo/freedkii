@@ -2357,17 +2357,17 @@ through `FUN_004bcf50(kind)`, or over every room when the byte is zero. Level
 1's script uses both forms — `Lair < 15`, `Hatchery >= 9` and a zero kind at
 `<= 10`.
 
-Three gaps remain. A single-tile Workshop or Casino on the unfurnished side of
+Two gaps remain. A single-tile Workshop or Casino on the unfurnished side of
 the parity stores 0 in the original and 1 here, so level 3's `>= 1` Workshop
 check would wait one more tile there. Values above one part company: the four
 object kinds carry the extra `+1`, Workshop and Casino furnish only every
 other tile, the Prison reports `0xffff`, the Graveyard counts the tiles the
 gate still reports as free (the opposite of the Temple's), and the Temple,
 Combat Pit and Graveyard report tile subsets. The Wooden and Stone Bridges
-(records 8 and 17) are not rooms the core can see: their terrain now loads as
-`WoodenBridge`/`StoneBridge` tiles, but there is no bridge `RoomKind`, so the
-grid still cannot tell a bridge room from the path around it. No shipped
-record reads a bridge room.
+(records 8 and 17) are now rooms too: their `WoodenBridge`/`StoneBridge` tiles
+join the room list as connected rooms and report their tile count. No shipped
+record reads a bridge room, but conditions 24 and 68 count them like any
+other room of the player's list.
 
 ## Recovered: flashing an area for the player
 

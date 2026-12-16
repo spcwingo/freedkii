@@ -1116,6 +1116,8 @@ impl Tile {
             Tile::CombatPit => Some(RoomKind::CombatPit),
             Tile::Graveyard => Some(RoomKind::Graveyard),
             Tile::TortureChamber => Some(RoomKind::TortureChamber),
+            Tile::WoodenBridge => Some(RoomKind::WoodenBridge),
+            Tile::StoneBridge => Some(RoomKind::StoneBridge),
             _ => None,
         }
     }
@@ -7341,9 +7343,8 @@ impl World {
     /// kind with rock between them stay two rooms. Rooms come back in scan
     /// order, top row first.
     ///
-    /// The Wooden and Stone Bridges (records 8 and 17) are the one room kind
-    /// missing: the loader folds their terrain into floor, so the grid cannot
-    /// tell a bridge room from the path around it.
+    /// The Wooden and Stone Bridges (records 8 and 17) are room kinds too,
+    /// so authored and built bridge tiles join the list as connected rooms.
     pub fn room_list(&self) -> Vec<(u8, Vec<(i32, i32)>)> {
         self.room_list_for(self.keeper_id())
     }
@@ -22657,6 +22658,39 @@ mod tests {
                 && (3..=3).contains(&world.creatures[0].at.1),
             "the Vampire is raised inside the spent room"
         );
+    }
+
+    /// Wooden and Stone Bridge tiles are rooms in the player's room list,
+    /// as `FUN_004d8fc0` reports their `room+0xa4` tile count.
+    #[test]
+    fn bridges_join_the_room_list() {
+        let mut grid = Grid::filled(10, 7, Tile::Floor);
+        grid.set(1, 3, Tile::Heart);
+        grid.set_owner(1, 3, 3);
+        grid.set(4, 3, Tile::WoodenBridge);
+        grid.set_owner(4, 3, 3);
+        grid.set(5, 3, Tile::WoodenBridge);
+        grid.set_owner(5, 3, 3);
+        grid.set(7, 5, Tile::StoneBridge);
+        grid.set_owner(7, 5, 3);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            ..Scenario::default()
+        };
+        let world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+        assert_eq!(world.room_count(RoomKind::WoodenBridge), 2);
+        assert_eq!(world.room_count(RoomKind::StoneBridge), 1);
+        assert_eq!(world.room_furniture(RoomKind::WoodenBridge), 2);
+        assert_eq!(world.room_furniture(RoomKind::StoneBridge), 1);
+        let rooms = world.rooms();
+        assert!(rooms.iter().any(|(kind, tiles)| {
+            *kind == RoomKind::WoodenBridge && tiles.len() == 2
+        }));
+        assert!(rooms.iter().any(|(kind, tiles)| {
+            *kind == RoomKind::StoneBridge && tiles == &vec![(7, 5)]
+        }));
     }
 
     /// A rival short of workers receives the same free imp as the human
