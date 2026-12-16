@@ -43,20 +43,72 @@ pub const FIRST_WAVE_GRACE: u64 = 3_600;
 
 // Ticks between hero attacks.
 pub const ATTACK_COOLDOWN: u32 = 18;
-/// How much wall work one swing does, as a multiple of the creature's damage.
+
+/// Fixed-point factor the shipped action handlers use (12.12).
 ///
-/// Port policy. The executable's own per-hit wall amount is recovered (see
-/// `PORTING.md`): one swing lands `slot * 0xCCC >> 12` (-104 own, -4000
-/// neutral, -7 enemy) and re-fires once per animation-paced action cycle.
-/// The port has no animation to hang that cycle on, so with nothing but the
-/// creature's combat damage a plain
-/// rock tile stands for about 88 seconds under one imp. A realm that starts
-/// with no gold and no rooms (level 7's authored state) then cannot open the
-/// couple of tiles it needs to raise a treasury before the first wave and is
-/// lost without a fight. Eight puts a rock tile at roughly ten seconds for one
-/// imp, the speed the manual's imps work at, and four imps clear a seam in
-/// seconds.
-pub const DIG_WORK_SCALE: u16 = 8;
+/// `WorkModifier` starts at `0xCCC` and `WorkEnhancement` at zero, and the
+/// level-up gain is zero in all 44 shipped `Creatures.kwd` rows, so the
+/// campaign's per-call factor is the constant `0xCCC`.
+const WORK_MODIFIER_BASE: u32 = 0xCCC;
+/// Fractional bits of the fixed-point factor.
+const WORK_FIXED_SHIFT: u32 = 12;
+
+/// Action-table slot 16: the dig handler's own-ground power.
+const DIG_SLOT_OWN: i32 = -130;
+/// Action-table slot 8: the Neutral Player (and unowned) dig power.
+const DIG_SLOT_NEUTRAL: i32 = -5000;
+/// Action-table slot 17: the enemy-ground dig power.
+const DIG_SLOT_ENEMY: i32 = -8;
+/// Action-table slot 7: the mine-gold work power.
+const MINE_SLOT: i32 = -300;
+
+/// Apply the shipped fixed-point step to one signed action-table power.
+///
+/// The handler lifts the power to 12.12 (`lift` 12 for the ownership arm,
+/// 13 on top of the six-times own-slot product for the non-Imp arm),
+/// multiplies by `0xCCC` at `0x42f650`, and shifts down twice by 12 with
+/// floor rounding. The wall amount is the magnitude.
+const fn scaled_slot_work(slot: i32, lift: u32) -> u16 {
+    let lifted = (slot as i64) << lift;
+    let scaled = (lifted * (WORK_MODIFIER_BASE as i64)) >> WORK_FIXED_SHIFT;
+    let charged = scaled >> WORK_FIXED_SHIFT;
+    let magnitude = if charged < 0 { -charged } else { charged };
+    if magnitude > u16::MAX as i64 {
+        u16::MAX
+    } else {
+        magnitude as u16
+    }
+}
+
+/// One Imp swing on its own ground: slot 16 × 0xCCC >> 12 = 104.
+pub const DIG_WORK_OWN: u16 = scaled_slot_work(DIG_SLOT_OWN, WORK_FIXED_SHIFT);
+/// One Imp swing on neutral/unowned ground: slot 8 × 0xCCC >> 12 = 4000.
+pub const DIG_WORK_NEUTRAL: u16 = scaled_slot_work(DIG_SLOT_NEUTRAL, WORK_FIXED_SHIFT);
+/// One Imp swing on enemy ground: slot 17 × 0xCCC >> 12 = 7.
+pub const DIG_WORK_ENEMY: u16 = scaled_slot_work(DIG_SLOT_ENEMY, WORK_FIXED_SHIFT);
+/// One non-Imp swing: `(3 × slot 16 << 13) × 0xCCC >> 12 >> 12 = 624`.
+pub const DIG_WORK_OTHER: u16 = scaled_slot_work(DIG_SLOT_OWN * 3, WORK_FIXED_SHIFT + 1);
+
+/// The wall work one dig swing delivers against `tile_owner`.
+///
+/// The handler checks the creature's `TypeId` first: value 1 (the Imp) takes
+/// the ownership-split arm, and every other type takes the six-times arm.
+/// The ownership arm compares the tile's owner with `creature+0x28` for slot
+/// 16, then with the Neutral Player id (`0x6dd5d0`, the second player record)
+/// for slot 8, else slot 17. The port stores no owner on neutral rock, so
+/// zero is read as neutral beside the Neutral Player's explicit id 2.
+fn dig_work_for(kind: CreatureKind, side: u8, tile_owner: u8) -> u16 {
+    if kind != CreatureKind::Imp {
+        return DIG_WORK_OTHER;
+    }
+    if tile_owner == side {
+        DIG_WORK_OWN
+    } else if tile_owner == NEUTRAL_PLAYER || tile_owner == 0 {
+        DIG_WORK_NEUTRAL
+    } else {
+        DIG_WORK_ENEMY
+    }
+}
 
 /// The pro-rata gold one seam swing pays out: `floor(old * yield / max) -
 /// floor(new * yield / max)`, as `0x48eec0` computes it.
@@ -121,11 +173,6 @@ fn clear_dig_order(orders: &mut Vec<(i32, i32)>, at: (i32, i32)) {
     if let Some(index) = orders.iter().position(|order| *order == at) {
         orders.remove(index);
     }
-}
-
-    /// The wall work one ordered swing delivers.
-    fn dig_work(creature: &Creature) -> u16 {
-    (creature.damage().max(1) as u16).saturating_mul(DIG_WORK_SCALE)
 }
 
 /// Ticks a summoned creature takes to answer before another can be called.
@@ -435,7 +482,7 @@ pub const TREASURY_TILE_CAPACITY: u32 = 3000;
 pub const HEART_TREASURY_CAPACITY: u32 = 16 * TREASURY_TILE_CAPACITY;
 /// Wall work one gold-seam swing lands, from the mine handler's fixed-point
 /// scaling of slot 7 (`-300 * 0xCCC >> 12`, arithmetic floor = `-240`).
-pub const MINE_WORK: u16 = 240;
+pub const MINE_WORK: u16 = scaled_slot_work(MINE_SLOT, WORK_FIXED_SHIFT);
 /// Gold a gem tile pays over its port lifetime. The shipped Gems branch
 /// (`0x48eec0`) pays slot 20 (25) per swing and never damages the tile; the
 /// port keeps the 250-gold lifetime its old flat award used, spread as ten
@@ -1623,10 +1670,11 @@ fn borders_other_player(grid: &Grid, at: (i32, i32), side: u8) -> bool {
 /// heart or the hero gate.
 ///
 /// A rock tile in the way is worked exactly like an ordered dig: the step
-/// subtracts `damage` from the wall's shipped `Terrain.kwd` health and the
-/// tile only opens once that word reaches zero, so a travelling imp does not
-/// phase through rock in a single step. Rock, gold and gem tiles are the
-/// diggable kinds; walking onto gold or gems leaves the seam for a dig order.
+/// subtracts the shipped slot power for `kind` and that tile's owner from the
+/// wall's `Terrain.kwd` health, and the tile only opens once that word
+/// reaches zero, so a travelling imp does not phase through rock in a single
+/// step. Rock, gold and gem tiles are the diggable kinds; walking onto gold or
+/// gems leaves the seam for a dig order.
 ///
 /// Returns the new position and whether opening the tile broke into another
 /// player's ground, which the caller counts as a wall breach.
@@ -1635,7 +1683,7 @@ pub fn burrow_step(
     from: (i32, i32),
     to: (i32, i32),
     side: u8,
-    damage: u16,
+    kind: CreatureKind,
 ) -> ((i32, i32), bool) {
     if from == to {
         return (from, false);
@@ -1652,6 +1700,7 @@ pub fn burrow_step(
         match grid.get(next.0, next.1) {
             None | Some(Tile::Heart) | Some(Tile::HeroGate) => continue,
             Some(Tile::Rock) => {
+                let damage = dig_work_for(kind, side, grid.owner(next.0, next.1));
                 if !grid.weaken_wall(next.0, next.1, damage.max(1)).unwrap_or(true) {
                     return (from, false);
                 }
@@ -11641,11 +11690,12 @@ impl World {
                     }
                     if creature.at == target {
                     match grid.get(target.0, target.1) {
-                        // Rock wears down by the imp's shipped damage rate;
-                        // gold uses the recovered mine swing (slot 7 scaled by
-                        // 0xCCC = 240) and pays pro rata from wall health;
-                        // gems pay the recovered 25 a swing and spend 10 wall
-                        // health so the port's 250-gold seam still depletes.
+                        // Rock wears down by the shipped action-table power
+                        // for the tile's owner; gold uses the recovered mine
+                        // swing (slot 7 scaled by 0xCCC = 240) and pays pro
+                        // rata from wall health; gems pay the recovered 25 a
+                        // swing and spend 10 wall health so the port's
+                        // 250-gold seam still depletes.
                         Some(tile @ (Tile::Rock | Tile::Gold | Tile::Gems)) => {
                             let code = grid.terrain_code(target.0, target.1);
                             let old_wall = grid.wall(target.0, target.1).unwrap_or(0);
@@ -11656,7 +11706,12 @@ impl World {
                                     let swings = (GEMS_PER_TILE / GEM_SWING_YIELD).max(1);
                                     max_wall.div_ceil(swings as u16).max(1)
                                 }
-                                _ => dig_work(creature),
+                                Tile::Rock => dig_work_for(
+                                    creature.kind,
+                                    side,
+                                    grid.owner(target.0, target.1),
+                                ),
+                                _ => unreachable!(),
                             };
                             let collapsed = grid
                                 .weaken_wall(target.0, target.1, damage)
@@ -11742,9 +11797,13 @@ impl World {
                         }
                     }
                     } else {
-                        let damage = dig_work(creature);
-                        let (at, breached) =
-                            burrow_step(&mut grid, creature.at, target, side, damage);
+                        let (at, breached) = burrow_step(
+                            &mut grid,
+                            creature.at,
+                            target,
+                            side,
+                            creature.kind,
+                        );
                         creature.at = at;
                         if breached {
                             self.script_state.walls_breached =
@@ -11807,9 +11866,13 @@ impl World {
                             continue;
                         }
                         if creature.move_cooldown == 0 {
-                            let damage = dig_work(creature);
-                            let (at, breached) =
-                                burrow_step(&mut grid, creature.at, deposit, side, damage);
+                            let (at, breached) = burrow_step(
+                                &mut grid,
+                                creature.at,
+                                deposit,
+                                side,
+                                creature.kind,
+                            );
                             creature.at = at;
                             if breached {
                                 self.script_state.walls_breached =
@@ -11864,9 +11927,13 @@ impl World {
                         }
                         creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                     } else if creature.move_cooldown == 0 {
-                        let damage = dig_work(creature);
-                        let (at, breached) =
-                            burrow_step(&mut grid, creature.at, target, side, damage);
+                        let (at, breached) = burrow_step(
+                            &mut grid,
+                            creature.at,
+                            target,
+                            side,
+                            creature.kind,
+                        );
                         creature.at = at;
                         if breached {
                             self.script_state.walls_breached =
@@ -11905,9 +11972,13 @@ impl World {
                         continue;
                     }
                     if creature.move_cooldown == 0 {
-                        let damage = dig_work(creature);
-                        let (at, breached) =
-                            burrow_step(&mut grid, creature.at, deposit, side, damage);
+                        let (at, breached) = burrow_step(
+                            &mut grid,
+                            creature.at,
+                            deposit,
+                            side,
+                            creature.kind,
+                        );
                         creature.at = at;
                         if breached {
                             self.script_state.walls_breached =
@@ -11946,8 +12017,13 @@ impl World {
             };
             if let Some(target) = haul {
                 if creature.move_cooldown == 0 {
-                    let damage = dig_work(creature);
-                    let (at, breached) = burrow_step(&mut grid, creature.at, target, side, damage);
+                    let (at, breached) = burrow_step(
+                        &mut grid,
+                        creature.at,
+                        target,
+                        side,
+                        creature.kind,
+                    );
                     creature.at = at;
                     if breached {
                         self.script_state.walls_breached =
@@ -11985,8 +12061,13 @@ impl World {
             }
             if let Some(dirt) = grid.find_nearest(creature.at, Tile::Dirt) {
                 if creature.move_cooldown == 0 {
-                    let damage = dig_work(creature);
-                    let (at, breached) = burrow_step(&mut grid, creature.at, dirt, side, damage);
+                    let (at, breached) = burrow_step(
+                        &mut grid,
+                        creature.at,
+                        dirt,
+                        side,
+                        creature.kind,
+                    );
                     creature.at = at;
                     if breached {
                         self.script_state.walls_breached =
@@ -14734,11 +14815,9 @@ impl World {
                     // stall the realm forever. The original's heroes tunnel
                     // into a sealed dungeon, so this is the port's stand-in,
                     // and it only runs when the ordinary path fails. It uses
-                    // the same [`DIG_WORK_SCALE`] the imps do, or a hero would
-                    // spend an hour on one tile and the realm would stall all
-                    // the same.
-                    let damage = (hero.damage_now().max(5) as u32 * u32::from(DIG_WORK_SCALE))
-                        .min(u32::from(u16::MAX)) as u16;
+                    // the recovered non-Imp arm [`DIG_WORK_OTHER`] (624), the
+                    // value every shipped type other than the Imp gets.
+                    let damage = DIG_WORK_OTHER;
                     let field = dig_field
                         .get_or_insert_with(|| hero_dig_field(&grid, self.heart_at));
                     if let Some(at) = hero_route_step(&mut grid, field, hero.at, damage) {
@@ -25682,6 +25761,7 @@ mod tests {
     fn digging_wears_a_wall_down_before_it_opens() {
         let mut world = world_with_specials(&[]);
         world.grid.set(6, 5, Tile::Rock);
+        world.grid.set_owner(6, 5, 5);
         let id = world.next_id;
         world.next_id += 1;
         let mut imp = Creature::new(id, CreatureKind::Imp, (6, 5));
@@ -25692,10 +25772,10 @@ mod tests {
 
         world.step();
         assert_eq!(world.grid.get(6, 5), Some(Tile::Rock));
-        let swing = 3 * DIG_WORK_SCALE;
+        let swing = DIG_WORK_ENEMY;
         assert_eq!(world.grid.wall(6, 5), Some(660 - swing));
         // 660 health at `swing` a turn, one turn every eight ticks.
-        let turns = 660 / swing as u32;
+        let turns = 660u32.div_ceil(swing as u32);
         for _ in 0..(turns - 1) * CREATURE_MOVE_COOLDOWN {
             world.step();
         }
@@ -25704,6 +25784,47 @@ mod tests {
             Some(Tile::Dirt) | Some(Tile::Floor)
         ));
         assert!(world.dig_orders.is_empty());
+    }
+
+    #[test]
+    fn imp_dig_power_follows_ownership_and_the_fixed_point_factor() {
+        assert_eq!((DIG_WORK_OWN, DIG_WORK_NEUTRAL), (104, 4000));
+        assert_eq!((DIG_WORK_ENEMY, DIG_WORK_OTHER), (7, 624));
+        assert_eq!(MINE_WORK, 240);
+        assert_eq!(dig_work_for(CreatureKind::Imp, 3, 3), DIG_WORK_OWN);
+        assert_eq!(dig_work_for(CreatureKind::Imp, 3, 2), DIG_WORK_NEUTRAL);
+        assert_eq!(dig_work_for(CreatureKind::Imp, 3, 0), DIG_WORK_NEUTRAL);
+        assert_eq!(dig_work_for(CreatureKind::Imp, 3, 1), DIG_WORK_ENEMY);
+        assert_eq!(dig_work_for(CreatureKind::Imp, 3, 4), DIG_WORK_ENEMY);
+        assert_eq!(dig_work_for(CreatureKind::Goblin, 3, 3), DIG_WORK_OTHER);
+
+        // Neutral rock breaks in one swing, while own rock loses 104.
+        let mut neutral = world_with_specials(&[]);
+        neutral.grid.set(6, 5, Tile::Rock);
+        let id = neutral.next_id;
+        neutral.next_id += 1;
+        let mut imp = Creature::new(id, CreatureKind::Imp, (6, 5));
+        imp.curves = neutral.curves;
+        neutral.creatures.push(imp);
+        neutral.dig_orders.clear();
+        neutral.dig_orders.push((6, 5));
+        neutral.step();
+        assert_ne!(neutral.grid.get(6, 5), Some(Tile::Rock));
+
+        let mut own = world_with_specials(&[]);
+        let keeper = own.keeper_id();
+        own.grid.set(6, 5, Tile::Rock);
+        own.grid.set_owner(6, 5, keeper);
+        let id = own.next_id;
+        own.next_id += 1;
+        let mut imp = Creature::new(id, CreatureKind::Imp, (6, 5));
+        imp.curves = own.curves;
+        own.creatures.push(imp);
+        own.dig_orders.clear();
+        own.dig_orders.push((6, 5));
+        own.step();
+        assert_eq!(own.grid.get(6, 5), Some(Tile::Rock));
+        assert_eq!(own.grid.wall(6, 5), Some(660 - DIG_WORK_OWN));
     }
 
     #[test]
@@ -27342,6 +27463,7 @@ mod tests {
         world.waves_total = 0;
         world.heroes.clear();
         world.grid.set(5, 5, Tile::Rock);
+        world.grid.set_owner(5, 5, 5);
         world.grid.set_terrain_code(5, 5, 9);
         assert_eq!(world.grid.wall(5, 5), Some(900));
         let id = world.next_id;
@@ -27351,9 +27473,9 @@ mod tests {
         world.creatures.push(imp);
         world.dig_orders.push((5, 5));
 
-        // 900 health at `3 * DIG_WORK_SCALE` a swing, one swing per eight-tick
-        // turn, then the facing comes off.
-        let swing = 3 * DIG_WORK_SCALE as u32;
+        // 900 health at 7 an enemy swing, one swing per eight-tick turn,
+        // then the facing comes off.
+        let swing = u32::from(DIG_WORK_ENEMY);
         let turns = 900u32.div_ceil(swing);
         let mut ticks = 0;
         while world.grid.terrain_code(5, 5) == 9 && ticks < 4_000 {
@@ -27404,6 +27526,7 @@ mod tests {
         world.grid.set(6, 5, Tile::Dirt);
         world.grid.set_owner(6, 5, 5);
         world.grid.set(5, 5, Tile::Rock);
+        world.grid.set_owner(5, 5, 5);
         let id = world.next_id;
         world.next_id += 1;
         let mut imp = Creature::new(id, CreatureKind::Imp, (4, 5));
@@ -27416,7 +27539,7 @@ mod tests {
             Some(Tile::Rock),
             "one swing does not open a rock wall"
         );
-        let swing = 3 * DIG_WORK_SCALE;
+        let swing = DIG_WORK_ENEMY;
         assert_eq!(world.grid.wall(5, 5), Some(660 - swing));
         assert_eq!(world.script_state.walls_breached, 0);
 
@@ -27448,6 +27571,7 @@ mod tests {
         world.grid.set(5, 5, Tile::Floor);
         world.grid.set_owner(5, 5, 5);
         world.grid.set(6, 5, Tile::Rock);
+        world.grid.set_owner(6, 5, 5);
         let id = world.next_id;
         world.next_id += 1;
         let mut imp = Creature::new(id, CreatureKind::Imp, (6, 5));
@@ -27456,8 +27580,8 @@ mod tests {
         world.dig_orders.clear();
         world.dig_orders.push((6, 5));
 
-        // Rock ships 660 health and an imp deals 3 a work turn, so the wall
-        // opens after 220 turns of eight ticks, not on the first swing.
+        // Rock ships 660 health and an imp deals 7 a work turn on enemy
+        // ground, so the wall opens after 95 turns of eight ticks.
         for _ in 0..1_800 {
             world.step();
         }

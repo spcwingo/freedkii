@@ -168,29 +168,29 @@ How often it re-fires is recovered too: the nine paying actions all carry
 duration 0, and the dispatcher's untimed path runs one full-power swing per
 action cycle, clearing the cycle only through the animation gate
 (`creature+0xdc`, the `+0x3ad` countdown, `+0xf0` bits) before the AI
-re-issues. The port used the
-creature's own melee damage, which is the shipped `+0x69a` value, and that made
-a plain rock tile stand for about 88 seconds under one imp. Level 7's authored
-start is a heart, three portals and no gold and no rooms at all, so the player
-has to open seams before they can raise a treasury; at that rate the first
-wave arrived before the first seam had paid, and the realm was lost without a
-fight.
+re-issues. The two cached player words name the branches: `0x6dd5d4` is
+the Good Player's id and `0x6dd5d0` the Neutral Player's, so the three
+ownership arms are own ground, Neutral Player ground, and everyone else.
 
-`DIG_WORK_SCALE` multiplies the swing by eight, which puts a rock tile at about
-ten seconds for one imp and a few seconds for a working party. The multiplier
-is the port's own number, chosen so a bare start can dig itself out, and the
-tests that pin the digging rate (`digging_wears_a_wall_down_before_it_opens`,
-`a_dug_reinforced_wall_collapses_into_rock_first`,
-`a_travelling_imp_wears_a_wall_down_and_counts_the_breach`) now derive their
-expected turn counts from it, so a later recovery of the real per-swing amount
-moves them with the constant. The stand-in is now bounded precisely: the
-original never scales melee damage for digging — every work step scales one
-of the shipped slot powers — so replacing the multiplier means routing the
-slot powers through the fixed-point step with the 0xCCC factor *and* the
-animation-paced re-fire, not re-tuning the constant. Taking the amounts
-without the gate would break a neutral rock tile in one port tick, so the
-transplant waits on an animation (or equivalent pacing) the port can hang a
-cycle on.
+Ordered digging and burrowing now use the recovered powers through
+`dig_work_for`: -104 on a tile owned by the working side, -4000 on
+neutral or unowned ground (neutral rock drops its owner byte on load, so
+zero maps here beside the Neutral Player's explicit id 2), -7 on enemy
+ground, and -624 on the non-Imp arm. Gold seams use slot 7's scaled
+-240. Enemy walls therefore hold: 660-health rock takes 95 swings and a
+900-health reinforced wall 129, while neutral rock opens in one. The
+tests that pin wall wear give their walls an enemy owner and derive their
+turn counts from these constants.
+
+The re-fire pacing remains a port approximation. The original re-issues
+an untimed work action after its animation gate finishes; the port has
+no animation, so ordered digs and burrows spend one swing per existing
+eight-tick `CREATURE_MOVE_COOLDOWN` action turn. That keeps neutral rock
+from opening on every tick and leaves the per-swing amounts intact. The
+campaign's constant 0xCCC factor is modeled; the possessed
+`WorkEnhancement` path and per-creature `WorkModifier` storage remain
+open. The hero tunnelling stand-in (`hero_route_step`, below) uses the
+recovered non-Imp arm -624.
 
 A gold seam now follows the recovered mine yield. Its shipped `Terrain.kwd`
 yield is 3000; the mine handler scales slot 7 through the `0xCCC` factor to
@@ -254,8 +254,8 @@ A hero with no road to the heart now breaks the rock in its way
 tunnelling into a sealed dungeon. It runs when neither the heart nor the
 nearest door can be walked to, so it costs nothing in an open realm; it exists
 because a Keeper could otherwise wall the gate off and every wave would stand
-still for ever. It works at `DIG_WORK_SCALE` too, so a sealed realm is invaded
-inside a wave rather than an afternoon.
+still for ever. It uses the recovered non-Imp arm `DIG_WORK_OTHER` (624), so
+a sealed realm is invaded inside a wave rather than an afternoon.
 
 The route is a shortest-work field to the heart (`hero_dig_field`), not a
 greedy step: walking costs a tile, a wall six, a door three, and water and lava

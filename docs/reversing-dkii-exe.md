@@ -8538,15 +8538,15 @@ steps — so slot 14 belongs to shipped id `0x88`, not to a (3, 5, 1000)
 triple. The three dig slots are ids 8, 9 and 10, which is why the shipped
 -5000, -130 and -8 land on the branches `0x48eb10` reads.
 
-Open, in one place: what player slot 1 is (the Hero side or a neutral
-owner — the slot word `0x6dd5d0` names it), `creature+0x28` identity, the
-possessed factor's runtime source (below), and the slot-25 writer. The
-`Level+0x1ed4` registry, its appliers
+The two cached player globals settle the branch names: `0x6dd5d4` is
+the Good Player's id and `0x6dd5d0` the Neutral Player's, while
+`creature+0x28` is the creature's owner id, so the three branches read
+own, neutral and enemy. The port now routes Rock work through these slot
+powers and the 0xCCC factor in ordered digs, burrowing and the hero
+tunnelling stand-in, paced by its eight-tick action turn rather than the
+animation gate below. Open still: the possessed factor's runtime source
+(below) and the slot-25 writer. The `Level+0x1ed4` registry, its appliers
 and its dispatch are now mechanism and semantics, not inference (below).
-The port's melee-damage-based swing matches none of the three power paths,
-possessed included, so replacing `DIG_WORK_SCALE` means
-routing the shipped slot powers through the fixed-point step with the
-factor and the animation-paced re-fire below — not re-tuning the constant.
 
 The per-call factor is `WorkModifier + WorkEnhancement`. `0x436980` adds
 `[creature+0x3ae]` (`WorkModifier`, the name the shipped thing dump prints)
@@ -8922,9 +8922,7 @@ Among the 29 substantive handlers, the per-tick paths in this section cover
 1, 2, 4..15, 16/31 (in the cast section above), 17..18, 30, 32, 36..38,
 40, 45, 50, 52, 60 and 61. Still open:
 
-- **`creature+0x28`** and the owner word **`0x6dd5d0`** (player slot 1)
-  keep their gameplay identities open (own/neutral/enemy reading is design-
-  coherent only); the **possessed dig factor** source at `creature+0x5c6`
+- The **possessed dig factor** source at `creature+0x5c6`
   is unrecovered (`0x48cc60` reads it, shipped rows leave it zero); **slot
   25** (`0x6dd630`) has no writer; the **`[0x749814]`** cell guarding the
   early portal branch has no writer in the image; and the **global pool
