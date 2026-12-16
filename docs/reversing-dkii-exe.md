@@ -1404,6 +1404,10 @@ Temple constructor `0x4e63c0` (row 12), so kind = row + 1. Kind 1's pointer
 family (`0x4e8480`, `0x4e8760`, `0x4e8840`, `0x4e8860`) is the gold code, which
 pins kind 1 as Treasury.
 
+Job `0x1d` (`0x4652f0`) uses slot 24 (`0x6dd62c`) for both treasury tiles and
+the heart (shifted left four), while Increase Gold (`0x49b5f1`) reads slot 25
+(`0x6dd630`) for the heart; no setter writes slot 25 in the shipped image.
+
 Two pieces around the table stay open. The Temple's reward applier
 `FUN_004e64d0` resets the three slots and the FIFO and switches on the reward
 kind — 1 spawns a creature with `FUN_004ae430`, 2 creates the `Objects.kwd`
@@ -8424,8 +8428,11 @@ callers span the dig/mine/claim family (`0x464d75`, `0x464de4`, `0x48ebed`,
 The dig step proper is `0x48eb10`, action-table entry 1 (the table at
 `0x6cf088` holds 80 29-byte entries, installed by `0x48ce30`: entry 1 holds
 `0x48eb10`, entry 9 the wall step `0x490890`). The port's table in
-`creature_actions.rs` has been checked against all 80 handler writes in that
-installer, and every pointer agrees. It gates on the tile being
+`creature_actions.rs` has been checked against all 80 rows of that installer:
+every handler pointer, flag, type, sound, duration and id copy agrees, as do
+the constant fields (`ThisOffset` 0 at `+0x04`, zero dword at `+0x08`, the
+`-1` sentinel at `+0x0c` on handler-less rows and the trailing `+0x1c` byte
+1). It gates on the tile being
 diggable, pays experience (variable 179's word, shipped 8) before the mode
 split, then picks a signed power by ownership: slot 16 (`0x6dd60c`, file
 record 9, shipped -130) when the tile-owner word equals `creature+0x28`,

@@ -5,8 +5,10 @@
 //! address at `+0x00` (zero when empty, with sentinel `-1` at `+0x0c`),
 //! `ThisOffset` 0 at `+0x04`, the action id copy at `+0x10`, flag at
 //! `+0x14`, type dword at `+0x15`, sound word at `+0x19`, duration byte at
-//! `+0x1b`, and byte 1 at `+0x1c`. Only the fields that vary are stored in
-//! [`ActionDescriptor`].
+//! `+0x1b`, and byte 1 at `+0x1c`. All ten fields were audited for every row
+//! in the installer: `+0x04` is 0, `+0x08` is 0, `+0x0c` is `-1` exactly when
+//! the handler is zero, and `+0x1c` is 1. Only the fields that vary are
+//! stored in [`ActionDescriptor`].
 //!
 //! Thirty rows name a handler slot: twenty-nine substantive handlers and
 //! id 3's `0x6172d0`, which is a bare `xor eax,eax; ret` in `.text`.

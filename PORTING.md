@@ -197,9 +197,15 @@ gold fills the working creature's GoldHeld up to its level-scaled capacity
 (1400 for a level-1 imp) and the overflow becomes a loose pile on the seam
 tile, matching `0x48eec0`'s `0x483380`/`0x449c50` split. Imps bank carried
 GoldHeld at a Treasury or beside the Heart as the explicit `Job::Deposit`
-state; the walk and bank are still a port simplification of the original's
-deposit job `0x1d`. Rivals use the same seam yield, cap and deposit job even
-though their mining action itself remains instant port policy.
+state. The bank applies job `0x1d`'s recovered cap (`0x4652f0`): each owned
+Treasury tile holds 3000 gold (variable 24, global `0x6dd62c`) and an intact
+Heart holds 16 times that (48 000), so a deposit accepts at most the free
+space and leaves the rest in GoldHeld. The port pools a Keeper's gold in one
+number, so it caps against the summed capacity of its owned Treasuries and
+Heart minus that pool, rather than per-room `GoldTally` values; the walk and
+beside-the-Heart shortcut remain port simplifications. Rivals use the same
+seam yield, cap and deposit job even though their mining action itself remains
+instant port policy.
 
 Gem seams keep the port's 250-gold lifetime and the recovered Gems branch's
 slot 20 value, 25 gold a swing. The executable's Gems branch neither damages
@@ -1102,9 +1108,11 @@ Reinforced Wall outside the player's ground. Kill Creatures takes the creature
 standing on the clicked object's tile; it kills a rival's creature and spares
 the player's own. Locate Hidden Land marks its map overlay, which
 this port does not have. Increase Gold adds the level's variable-27 budget
-(10000 shipped, 50000 in Level17) in one go, since the port has no treasury
-capacity to fill first; the original spends the same budget topping treasury
-rooms up to `tiles × 3000` and the heart to `3000 × 16`. Stun Imps holds the
+(10000 shipped, 50000 in Level17) in one go, since the port does not model
+this special's room top-up; the original spends the budget topping treasury
+rooms up to `tiles × 3000` (slot 24) and the heart to `slot 25 << 4` (slot 25
+has no setter in the shipped image, while job `0x1d` uses slot 24 for its
+`16 × 3000` Heart cap). Stun Imps holds the
 enemy imp's stun timer for ten seconds in place of job `0xce`, and Receive Imps reuses the
 temple's ten level-5 arrivals (variable 188). All nine placed `Spell Book` objects
 (`Objects.kwd` record 3) are staged where the author painted them, on

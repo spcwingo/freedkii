@@ -411,6 +411,12 @@ pub const HERO_MOVE_COOLDOWN: u32 = 6;
 /// max)`, so a 660-health Gold row with yield 3000 pays exactly 3000 over
 /// its lifetime. The port keeps that recovered amount and formula.
 pub const GOLD_PER_TILE: u32 = 3000;
+/// Gold one owned Treasury tile holds: shipped `Variables.kld` variable 24
+/// (`MAX_GOLD_PER_TREASURY_TILE`), global `0x6dd62c` = 3000.
+pub const TREASURY_TILE_CAPACITY: u32 = 3000;
+/// Gold an intact Dungeon Heart holds. Job `0x1d` (`0x465342`) loads the
+/// Treasury global (`0x6dd62c`) and shifts it left four, so 16 * 3000.
+pub const HEART_TREASURY_CAPACITY: u32 = 16 * TREASURY_TILE_CAPACITY;
 /// Wall work one gold-seam swing lands, from the mine handler's fixed-point
 /// scaling of slot 7 (`-300 * 0xCCC >> 12`, arithmetic floor = `-240`).
 pub const MINE_WORK: u16 = 240;
@@ -10211,6 +10217,77 @@ impl World {
         }
     }
 
+    /// Gold `side` already has in its pooled treasury.
+    fn stored_gold(&self, side: u8) -> u32 {
+        if side == self.keeper_id() {
+            self.gold
+        } else {
+            self.rivals
+                .iter()
+                .find(|rival| rival.id == side)
+                .map(|rival| rival.gold)
+                .unwrap_or(0)
+        }
+    }
+
+    /// Total gold `side`'s owned Treasuries and intact Heart can hold.
+    ///
+    /// Job `0x1d` (`0x4652f0`) caps a deposit at the target room's free
+    /// space: `word[room+0xa4] * 3000` for a Treasury and `16 * 3000` for an
+    /// intact Heart, less that room's `GoldTally`. The port pools a Keeper's
+    /// gold, so it sums the same capacities across its owned rooms and caps
+    /// against the pooled bank.
+    fn gold_capacity(&self, grid: &Grid, side: u8) -> u32 {
+        let keeper = self.keeper_id();
+        let mut treasury_tiles = 0u32;
+        let mut owns_heart = false;
+        for y in 0..grid.height() {
+            for x in 0..grid.width() {
+                let owner = grid.owner(x, y);
+                if owner != side && !(owner == 0 && side == keeper) {
+                    continue;
+                }
+                match grid.get(x, y) {
+                    Some(Tile::Treasury) => {
+                        treasury_tiles = treasury_tiles.saturating_add(1);
+                    }
+                    Some(Tile::Heart) => owns_heart = true,
+                    _ => {}
+                }
+            }
+        }
+        let heart_intact = if side == keeper {
+            self.heart_hp > 0
+        } else {
+            self.rivals
+                .iter()
+                .find(|rival| rival.id == side)
+                .map(RivalKeeper::alive)
+                .unwrap_or(false)
+        };
+        let mut capacity = treasury_tiles.saturating_mul(TREASURY_TILE_CAPACITY);
+        if owns_heart && heart_intact {
+            capacity = capacity.saturating_add(HEART_TREASURY_CAPACITY);
+        }
+        capacity
+    }
+
+    /// Bank carried gold at `side`'s rooms, returning the amount that fit.
+    ///
+    /// Job `0x1d` deposits `min(GoldHeld, free room space)` and leaves the
+    /// remainder in the creature's hands, so a full treasury keeps the rest
+    /// carried instead of crediting it.
+    fn deposit_carried_gold(&mut self, grid: &Grid, side: u8, amount: u32) -> u32 {
+        let free = self
+            .gold_capacity(grid, side)
+            .saturating_sub(self.stored_gold(side));
+        let banked = amount.min(free);
+        if banked > 0 {
+            self.credit_gold(side, banked);
+        }
+        banked
+    }
+
     /// Imps dig ordered tiles, then claim dirt into floor.
     /// Remove one of `side`'s chickens from `at`, reporting whether a bird
     /// was there to eat. Meals only pay out over a real bird: with none
@@ -10588,10 +10665,13 @@ impl World {
                         let distance = (deposit.0 - creature.at.0).abs()
                             + (deposit.1 - creature.at.1).abs();
                         if creature.at == deposit || (on_heart && distance <= 1) {
+                            if creature.move_cooldown > 0 {
+                                continue;
+                            }
                             let carried = creature.purse;
-                            creature.purse = 0;
+                            let banked = self.deposit_carried_gold(&grid, side, carried);
+                            creature.purse = carried - banked;
                             creature.job = Job::Idle;
-                            self.credit_gold(side, carried);
                             creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                             continue;
                         }
@@ -10677,14 +10757,19 @@ impl World {
                     let distance = (deposit.0 - creature.at.0).abs()
                         + (deposit.1 - creature.at.1).abs();
                     if creature.at == deposit || (on_heart && distance <= 1) {
+                        if creature.move_cooldown > 0 {
+                            continue;
+                        }
                         let carried = creature.purse;
-                        creature.purse = 0;
+                        let banked = self.deposit_carried_gold(&grid, side, carried);
+                        creature.purse = carried - banked;
                         creature.job = Job::Idle;
-                        self.credit_gold(side, carried);
-                        self.log(format!(
-                            "An imp banks {carried} carried gold at ({}, {}).",
-                            deposit.0, deposit.1
-                        ));
+                        if banked > 0 {
+                            self.log(format!(
+                                "An imp banks {banked} carried gold at ({}, {}).",
+                                deposit.0, deposit.1
+                            ));
+                        }
                         creature.move_cooldown = CREATURE_MOVE_COOLDOWN;
                         continue;
                     }
@@ -17410,6 +17495,116 @@ mod tests {
             .expect("the worker");
         assert_eq!(imp.job, Job::Idle, "the deposit job ends at the bank");
         assert_eq!(Job::parse(Job::Deposit.token()), Some(Job::Deposit));
+    }
+
+    #[test]
+    fn deposit_job_caps_at_treasury_capacity_and_leaves_the_rest_carried() {
+        let mut grid = Grid::filled(8, 5, Tile::Floor);
+        grid.set(1, 2, Tile::Treasury);
+        grid.set_owner(1, 2, 3);
+        let scenario = Scenario {
+            starting_gold: Some(TREASURY_TILE_CAPACITY - 100),
+            starting_mana: Some(0),
+            creatures: vec![PlacedCreature {
+                kind: CreatureKind::Imp,
+                level: 1,
+                at: (1, 2),
+                health_percent: 100,
+                gold: 0,
+                trigger: 0,
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(0, 1, Difficulty::Normal, grid, (1, 2), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        world.campaign = false;
+        world.script = None;
+        world.waves_total = 0;
+        world.heroes.clear();
+        assert_eq!(
+            world.gold_capacity(&world.grid, 3),
+            TREASURY_TILE_CAPACITY,
+            "one owned Treasury tile holds 3000 gold"
+        );
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.kind == CreatureKind::Imp)
+            .expect("the worker");
+        world.creatures[index].purse = 1400;
+        world.creatures[index].job = Job::Deposit;
+        world.creatures[index].move_cooldown = 0;
+        world.step();
+        assert_eq!(world.gold, TREASURY_TILE_CAPACITY, "the room fills to its cap");
+        assert_eq!(
+            world.creatures[index].purse, 1300,
+            "gold that does not fit stays in GoldHeld"
+        );
+        assert_eq!(world.creatures[index].job, Job::Idle);
+        assert!(
+            world
+                .log
+                .iter()
+                .any(|line| line.contains("banks 100 carried gold")),
+            "the log reports the amount actually banked"
+        );
+        world.grid.set(2, 2, Tile::Treasury);
+        world.grid.set_owner(2, 2, 3);
+        world.creatures[index].move_cooldown = 0;
+        world.step();
+        assert_eq!(
+            world.gold,
+            TREASURY_TILE_CAPACITY + 1300,
+            "a second owned Treasury tile takes the remainder"
+        );
+        assert_eq!(world.creatures[index].purse, 0);
+    }
+
+    #[test]
+    fn deposit_job_uses_recovered_heart_capacity() {
+        let mut grid = Grid::filled(8, 5, Tile::Floor);
+        grid.set(1, 2, Tile::Heart);
+        grid.set_owner(1, 2, 3);
+        let scenario = Scenario {
+            starting_gold: Some(HEART_TREASURY_CAPACITY - 100),
+            starting_mana: Some(0),
+            creatures: vec![PlacedCreature {
+                kind: CreatureKind::Imp,
+                level: 1,
+                at: (1, 2),
+                health_percent: 100,
+                gold: 0,
+                trigger: 0,
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(0, 1, Difficulty::Normal, grid, (1, 2), (0, 0), scenario);
+        world.configure_imps(0, 100_000);
+        world.campaign = false;
+        world.script = None;
+        world.waves_total = 0;
+        world.heroes.clear();
+        assert_eq!(
+            world.gold_capacity(&world.grid, 3),
+            HEART_TREASURY_CAPACITY,
+            "16 * 3000 for the intact Heart, per job 0x1d"
+        );
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.kind == CreatureKind::Imp)
+            .expect("the worker");
+        world.creatures[index].purse = 300;
+        world.creatures[index].job = Job::Deposit;
+        world.creatures[index].move_cooldown = 0;
+        world.step();
+        assert_eq!(world.gold, HEART_TREASURY_CAPACITY);
+        assert_eq!(world.creatures[index].purse, 200);
+        assert_eq!(world.creatures[index].job, Job::Idle);
+        world.heart_hp = 0;
+        assert_eq!(world.gold_capacity(&world.grid, 3), 0);
     }
 
     #[test]
