@@ -2814,17 +2814,20 @@ mod tests {
     #[test]
     fn rooms_of_one_kind_are_counted_one_by_one() {
         let mut world = world();
-        // Two 2x2 libraries with rock between them. The grid only stores the
-        // room tile, so connectivity is what tells them apart.
-        for (x, y) in [(6, 6), (7, 6), (6, 7), (7, 7)] {
-            world.grid.set(x, y, crate::Tile::Library);
-        }
-        for (x, y) in [(12, 6), (13, 6), (12, 7), (13, 7)] {
-            world.grid.set(x, y, crate::Tile::Library);
+        // Two 3x3 libraries with rock between them. The grid only stores the
+        // room tile, so connectivity is what tells them apart. A 3x3 room
+        // has its centre interior gate tile and one book there, so each
+        // room's furniture is its one object plus one.
+        for (x0, y0) in [(6, 6), (12, 6)] {
+            for y in y0..y0 + 3 {
+                for x in x0..x0 + 3 {
+                    world.grid.set(x, y, crate::Tile::Library);
+                }
+            }
         }
         assert_eq!(
             world.room_count(crate::RoomKind::Library),
-            8,
+            18,
             "room_count is still an area, in tiles"
         );
         assert_eq!(world.rooms().len(), 2, "rock between them makes two rooms");
@@ -2839,15 +2842,15 @@ mod tests {
             "no lair has been built"
         );
         // Condition 26 is the biggest single room, not the kind's total.
-        assert!(world.script_holds(&node(4, CONDITION, 26, 0, [3, library, 0, 0, 4, 0, 0, 0])));
-        assert!(!world.script_holds(&node(5, CONDITION, 26, 0, [3, library, 0, 0, 3, 0, 0, 0])));
+        assert!(world.script_holds(&node(4, CONDITION, 26, 0, [3, library, 0, 0, 9, 0, 0, 0])));
+        assert!(!world.script_holds(&node(5, CONDITION, 26, 0, [3, library, 0, 0, 8, 0, 0, 0])));
         assert!(
             !world.script_holds(&node(8, CONDITION, 26, 0, [5, lair, 0, 0, 1, 0, 0, 0])),
             "the kind byte filters the largest room too"
         );
-        // Condition 68 sums each room's furniture: (4 + 1) twice.
-        assert_eq!(world.room_furniture(crate::RoomKind::Library), 10);
-        assert!(world.script_holds(&node(6, CONDITION, 68, 0, [3, library, 0, 0, 10, 0, 0, 0])));
+        // Condition 68 sums each room's furniture: (1 + 1) twice.
+        assert_eq!(world.room_furniture(crate::RoomKind::Library), 4);
+        assert!(world.script_holds(&node(6, CONDITION, 68, 0, [3, library, 0, 0, 4, 0, 0, 0])));
         assert!(!world.script_holds(&node(7, CONDITION, 68, 0, [3, library, 0, 0, 5, 0, 0, 0])));
     }
 
@@ -2964,11 +2967,14 @@ mod tests {
     #[test]
     fn touching_rooms_of_one_kind_merge() {
         let mut world = world();
-        for (x, y) in [(6, 6), (7, 6), (8, 6), (6, 7), (7, 7), (8, 7)] {
-            world.grid.set(x, y, crate::Tile::Library);
+        for y in 6..9 {
+            for x in 6..9 {
+                world.grid.set(x, y, crate::Tile::Library);
+            }
         }
         assert_eq!(world.rooms().len(), 1, "no gap means one room");
-        assert_eq!(world.room_furniture(crate::RoomKind::Library), 7);
+        // One interior book object plus the room's own one.
+        assert_eq!(world.room_furniture(crate::RoomKind::Library), 2);
     }
 
     #[test]
@@ -4808,24 +4814,34 @@ mod tests {
         assert!(!world.script_holds(&furniture(5, 6, 1)));
         assert!(world.script_holds(&furniture(1, 6, 1)));
 
-        world.grid.set(4, 4, crate::Tile::Library);
-        world.grid.set(5, 4, crate::Tile::Library);
-        world.grid.set(6, 4, crate::Tile::TrainingRoom);
+        // A 3x3 Library has one interior gate tile and one Book object, and a
+        // 3x3 Training Room has one interior Target object; each adds the
+        // room's own +1, so both rooms report two furniture.
+        for y in 4..7 {
+            for x in 4..7 {
+                world.grid.set(x, y, crate::Tile::Library);
+            }
+        }
+        for y in 4..7 {
+            for x in 8..11 {
+                world.grid.set(x, y, crate::Tile::TrainingRoom);
+            }
+        }
 
         assert!(world.script_holds(&furniture(5, 6, 1)));
         assert!(
-            world.script_holds(&furniture(3, 6, 3)),
-            "two library shelves and the room's own +1"
+            world.script_holds(&furniture(3, 6, 2)),
+            "one library shelf and the room's own +1"
         );
-        assert!(!world.script_holds(&furniture(3, 6, 2)));
+        assert!(!world.script_holds(&furniture(3, 6, 3)));
         assert!(world.script_holds(&furniture(3, 7, 2)));
         assert!(
             !world.script_holds(&furniture(5, 7, 3)),
-            "one training shelf is not two"
+            "one training target is not two"
         );
         assert!(
-            world.script_holds(&furniture(3, 0, 5 + heart)),
-            "kind zero sums the rooms: three for the library, two for training and the heart's tiles"
+            world.script_holds(&furniture(3, 0, 4 + heart)),
+            "kind zero sums the rooms: two for the library, two for training and the heart's tiles"
         );
         // A portal is a room only once it is the player's, and the evaluator
         // stores zero furniture for it.
@@ -4847,22 +4863,30 @@ mod tests {
             "the heart's furniture is its tiles"
         );
 
-        // A workshop furnishes one parity of tiles, anchored at its leftmost
-        // free tile, and adds one to the count.
-        world.grid.set(10, 10, crate::Tile::Workshop);
-        world.grid.set(11, 10, crate::Tile::Workshop);
-        world.grid.set(10, 11, crate::Tile::Workshop);
-        world.grid.set(11, 11, crate::Tile::Workshop);
+        // A 3x3 workshop furnishes its one interior parity tile with a
+        // Workshop item object and adds one to the count. Its Floor neighbours
+        // are not aligned Rock walls, so the second auto-list block adds
+        // nothing.
+        for y in 9..14 {
+            for x in 9..14 {
+                world.grid.set(x, y, crate::Tile::Floor);
+            }
+        }
+        for y in 10..13 {
+            for x in 10..13 {
+                world.grid.set(x, y, crate::Tile::Workshop);
+            }
+        }
         assert!(
-            world.script_holds(&furniture(3, 10, 3)),
-            "two alternate tiles and the +1"
+            world.script_holds(&furniture(3, 10, 2)),
+            "one parity object and the +1"
         );
-        // The prison reports the original's sentinel, and a temple rejects
-        // every tile, so its count stays zero.
-        world.grid.set(12, 10, crate::Tile::Prison);
+        // The prison reports the original's sentinel, and the temple counts
+        // tiles its gate rejects: a 1x1 room rejects its only tile.
+        world.grid.set(15, 10, crate::Tile::Prison);
         assert!(world.script_holds(&furniture(3, 11, 0xffff)));
-        world.grid.set(12, 12, crate::Tile::Temple);
-        assert!(world.script_holds(&furniture(3, 13, 0)));
+        world.grid.set(15, 12, crate::Tile::Temple);
+        assert!(world.script_holds(&furniture(3, 13, 1)));
     }
 
     /// An action point `(6, 6)..(7, 6)` whose chain tests one condition and,

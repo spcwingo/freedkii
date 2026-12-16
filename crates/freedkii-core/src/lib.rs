@@ -5352,7 +5352,41 @@ pub struct RoomObject {
     pub owner: u8,
     /// Room kind that placed the object.
     pub room: RoomKind,
+    /// Facing angle (`thing+0xf3`), in 1/2048 turns.
+    pub facing: u16,
+    /// Offset from the tile centre in 12-bit tile units.
+    pub offset: (i32, i32),
 }
+
+/// Initial state of the level's map RNG (`game+0x15a0`).
+const MAP_RNG_INITIAL: u32 = 0;
+
+/// One step of the level map RNG's LCG (`*0x19660d + 0x3c6ef35f`).
+fn map_rng_step(state: u32) -> u32 {
+    state.wrapping_mul(0x19660d).wrapping_add(0x3c6ef35f)
+}
+
+/// The map RNG's output word after stepping: the state rotated right 13.
+fn map_rng_draw(state: u32) -> u32 {
+    state.rotate_right(13)
+}
+
+/// Neighbour offsets in the order the engine's tile mask numbers them:
+/// N, NE, E, SE, S, SW, W, NW.
+const RING: [(i32, i32); 8] = [
+    (0, -1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (-1, -1),
+];
+
+/// The four corner masks `[0xf8, 0xe3, 0x8f, 0x3e]` used by the Guard Room,
+/// Workshop and Temple structural handlers.
+const CORNER_MASKS: [u8; 4] = [0xf8, 0xe3, 0x8f, 0x3e];
 
 fn push_room_object(
     objects: &mut Vec<RoomObject>,
@@ -5360,6 +5394,8 @@ fn push_room_object(
     kind: u8,
     at: (i32, i32),
     owner: u8,
+    facing: u16,
+    offset: (i32, i32),
 ) {
     if kind != 0 {
         objects.push(RoomObject {
@@ -5367,21 +5403,45 @@ fn push_room_object(
             at,
             owner,
             room,
+            facing,
+            offset,
         });
     }
 }
 
 /// The six auto-list bytes at `Rooms.kwd` record `+0x39a` (runtime definition
-/// `+0x431`) for the kinds FreeDKII models.
+/// `+0x431`).
 fn room_object_list(room: RoomKind) -> [u8; 6] {
     match room {
+        RoomKind::Hatchery => [35, 0, 0, 0, 0, 0],
         RoomKind::Library => [64, 0, 0, 58, 0, 0],
         RoomKind::TrainingRoom => [14, 0, 0, 29, 0, 0],
+        RoomKind::GuardRoom => [71, 112, 0, 0, 0, 0],
         RoomKind::Workshop => [16, 15, 46, 15, 16, 0],
         RoomKind::Casino => [87, 59, 67, 68, 0, 0],
-        RoomKind::TortureChamber => [8, 8, 61, 8, 62, 63],
+        RoomKind::Prison => [49, 50, 51, 0, 0, 0],
+        RoomKind::CombatPit => [49, 50, 0, 0, 0, 0],
         RoomKind::Graveyard => [31, 32, 33, 34, 0, 0],
+        RoomKind::TortureChamber => [8, 8, 61, 8, 62, 63],
         _ => [0; 6],
+    }
+}
+
+/// Raw `Rooms.kwd` room-definition flags that gate the two auto-list blocks.
+fn room_auto_flags(room: RoomKind) -> u32 {
+    match room {
+        RoomKind::Treasury | RoomKind::Lair | RoomKind::Hatchery => 0x128c,
+        RoomKind::Library => 0x11ac,
+        RoomKind::TrainingRoom
+        | RoomKind::Workshop
+        | RoomKind::Prison
+        | RoomKind::TortureChamber
+        | RoomKind::Casino => 0x13ac,
+        RoomKind::GuardRoom => 0x10a4,
+        RoomKind::Temple => 0x108c,
+        RoomKind::Graveyard => 0x10ac,
+        RoomKind::CombatPit => 0x12ac,
+        RoomKind::WoodenBridge | RoomKind::StoneBridge => 0x1083,
     }
 }
 
@@ -5390,18 +5450,56 @@ fn auto_object_is_furniture(room: RoomKind, kind: u8) -> bool {
     kind != 0 && room_object_list(room).contains(&kind)
 }
 
-/// `FUN_004e2fd0`'s deterministic auto-object pick for one tile. The
-/// executable hashes the tile x and y through an LCG, mixes the two moduli
-/// `0x16f2` and `0x2286`, hashes again and takes the remainder modulo the
-/// nonzero prefix length of the list.
-fn auto_room_object(list: [u8; 6], x: i32, y: i32) -> u8 {
-    let mut count = 0usize;
-    while count < 4 && list[count] != 0 {
-        count += 1;
+/// The 8-bit same-room neighbour mask of one room tile (`tile+0xc`).
+fn room_tile_mask(tiles: &BTreeSet<(i32, i32)>, at: (i32, i32)) -> u8 {
+    let mut mask = 0u8;
+    for (bit, (dx, dy)) in RING.iter().enumerate() {
+        if tiles.contains(&(at.0 + dx, at.1 + dy)) {
+            mask |= 1 << bit;
+        }
     }
-    if count == 0 {
-        return 0;
+    mask
+}
+
+/// `room+0x7d` for the kinds with alternating-tile placement: the parity of
+/// the room's leftmost interior tile (smallest x, then y).
+fn room_interior_parity(
+    sorted: &[(i32, i32)],
+    tiles: &BTreeSet<(i32, i32)>,
+) -> u8 {
+    sorted
+        .iter()
+        .find(|&&at| room_tile_mask(tiles, at) == 0xff)
+        .map(|&(x, y)| ((x + y) & 1) as u8)
+        .unwrap_or(0)
+}
+
+/// The placement gate `FUN_0044cc60`. A room tile is free when all eight of
+/// its neighbours are room tiles (`tile+0xc == -1`), with the parity and
+/// graveyard-crypt exceptions.
+fn room_gate(
+    room: RoomKind,
+    tiles: &BTreeSet<(i32, i32)>,
+    at: (i32, i32),
+    crypts: &BTreeSet<(i32, i32)>,
+    parity: u8,
+) -> bool {
+    if !tiles.contains(&at) || room_tile_mask(tiles, at) != 0xff {
+        return false;
     }
+    match room {
+        RoomKind::WoodenBridge | RoomKind::StoneBridge => false,
+        RoomKind::GuardRoom | RoomKind::Workshop | RoomKind::Casino => {
+            ((at.0 + at.1) & 1) == i32::from(parity & 1)
+        }
+        RoomKind::Graveyard => !crypts.contains(&at),
+        _ => true,
+    }
+}
+
+/// The deterministic tile hash used by `FUN_004e2fd0` and its helpers,
+/// before the final rotate-right 13.
+fn auto_tile_hash_raw(x: i32, y: i32) -> u32 {
     let hx = (x as u32)
         .wrapping_mul(0x19660d)
         .wrapping_add(0x3c6ef35f)
@@ -5411,11 +5509,96 @@ fn auto_room_object(list: [u8; 6], x: i32, y: i32) -> u8 {
         .wrapping_add(0x3c6ef35f)
         .rotate_right(13);
     let mix = (hx % 0x16f2) ^ (hy % 0x2286);
-    let hash = mix
-        .wrapping_mul(0x19660d)
-        .wrapping_add(0x3c6ef35f)
-        .rotate_right(13);
-    list[hash as usize % count]
+    mix.wrapping_mul(0x19660d).wrapping_add(0x3c6ef35f)
+}
+
+/// The final deterministic tile hash after the rotate-right 13.
+fn auto_tile_hash(x: i32, y: i32) -> u32 {
+    auto_tile_hash_raw(x, y).rotate_right(13)
+}
+
+/// Pick from a nonzero prefix of a list using the tile hash.
+fn auto_pick(slice: &[u8], x: i32, y: i32) -> u8 {
+    let mut count = 0usize;
+    while count < slice.len() && slice[count] != 0 {
+        count += 1;
+    }
+    if count == 0 {
+        return 0;
+    }
+    slice[(auto_tile_hash(x, y) as usize) % count]
+}
+
+/// Offset from the tile centre along a cardinal direction (`dist` in 12-bit
+/// tile units).
+fn dir_offset(dir: u8, dist: i32) -> (i32, i32) {
+    match dir & 3 {
+        0 => (0, -dist),
+        1 => (dist, 0),
+        2 => (0, dist),
+        _ => (-dist, 0),
+    }
+}
+
+/// `FUN_004e7510`: the Torture Wheel's facing from the engine clock.
+fn wheel_facing(tick: u64, x: i32, y: i32) -> u16 {
+    let sum = x + y;
+    let mult = (sum & 3) + 4;
+    let sign = if sum & 1 != 0 { 1 } else { -1 };
+    ((tick as i32)
+        .wrapping_mul(mult)
+        .wrapping_mul(sign)
+        & 0x7ff) as u16
+}
+
+/// `FUN_004d2550` and `FUN_004d2940`: roll up to `tiles / 10` crypts from
+/// the currently eligible interior tiles, advancing the map RNG for each
+/// roll that finds at least one candidate.
+fn graveyard_crypt_tiles(
+    sorted: &[(i32, i32)],
+    tiles: &BTreeSet<(i32, i32)>,
+    rng: &mut u32,
+) -> Vec<(i32, i32)> {
+    let attempts = sorted.len() / 10;
+    let mut crypts = Vec::new();
+    let mut crypt_set: BTreeSet<(i32, i32)> = BTreeSet::new();
+    for _ in 0..attempts {
+        let mut eligible = Vec::new();
+        for &at in sorted {
+            if !room_gate(
+                RoomKind::Graveyard,
+                tiles,
+                at,
+                &crypt_set,
+                0,
+            ) {
+                continue;
+            }
+            let free = RING.iter().all(|&(dx, dy)| {
+                let next = (at.0 + dx, at.1 + dy);
+                tiles.contains(&next)
+                    && room_gate(
+                        RoomKind::Graveyard,
+                        tiles,
+                        next,
+                        &crypt_set,
+                        0,
+                    )
+            });
+            if free {
+                eligible.push(at);
+            }
+        }
+        if eligible.is_empty() {
+            break;
+        }
+        *rng = map_rng_step(*rng);
+        let draw = map_rng_draw(*rng);
+        let pick = eligible[(draw as usize) % eligible.len()];
+        crypts.push(pick);
+        crypt_set.insert(pick);
+    }
+    crypts
 }
 
 /// The game.
@@ -5459,6 +5642,14 @@ pub struct World {
     /// `(owner, anchor_x, anchor_y)` where the anchor is the room's
     /// scan-order first tile. Saved as `decompose <owner> <x> <y> <points>`.
     pub graveyard_decompose: BTreeMap<(u8, i32, i32), u32>,
+    /// The level's persistent map RNG (`game+0x15a0`), used by Graveyard
+    /// crypt placement and the Training Target's hidden roll. Saved as
+    /// `map_rng <state>`.
+    pub map_rng: u32,
+    /// Crypts placed by the latest room-object rebuild, keyed by
+    /// `(owner, anchor_x, anchor_y)` and kept in placement order. Saved as
+    /// one `crypt <owner> <anchor_x> <anchor_y> <x> <y>` line each.
+    pub graveyard_crypts: BTreeMap<(u8, i32, i32), Vec<(i32, i32)>>,
     /// Imps the free-imp rule keeps in the dungeon.
     pub imp_minimum: u32,
     /// Ticks between free imps while below [`World::imp_minimum`].
@@ -6389,6 +6580,8 @@ impl World {
             payday_interval: PAYDAY_INTERVAL,
             special_gold: SPECIAL_GOLD,
             graveyard_decompose: BTreeMap::new(),
+            map_rng: MAP_RNG_INITIAL,
+            graveyard_crypts: BTreeMap::new(),
             imp_minimum: MINIMUM_IMPS,
             free_imp_interval: FREE_IMP_INTERVAL,
             training_max_level: TRAINING_ROOM_MAX_LEVEL,
@@ -6685,6 +6878,7 @@ impl World {
         let objective = world.objective();
         world.log(objective);
         world.log("Type 'help' for commands.");
+        world.refresh_room_objects();
         world
     }
 
@@ -7572,32 +7766,31 @@ impl World {
     /// with zero summing every room in the player's list.
     ///
     /// `FUN_004d8fc0` recomputes `room+0x64` per room. The Portal reports
-    /// zero; the Prison `0xffff`; the Temple and Combat Pit the number of
-    /// tiles where `FUN_0044cc60` reports zero, which is the number holding a
-    /// thing (a healthy empty room reports zero); the Graveyard the tiles
-    /// where it reports nonzero, which is the free ones until a crypt object
-    /// stands on them; the Library, Training Room, Workshop and Casino one
-    /// more than their furniture objects; and the Torture Chamber and every
-    /// other kind their tiles (the Guard Room, Hatchery, Heart and bridges
-    /// report `room+0xa4`). Furniture goes on the tiles the gate accepts,
-    /// which for the Workshop and Casino is the half whose `(x + y) & 1`
-    /// matches `room+0x7d`; `FUN_004e43c0` sets that byte to the parity of
-    /// the room's leftmost free tile.
+    /// zero; the Prison `0xffff`; the Temple and Combat Pit count the tiles
+    /// where `FUN_0044cc60` rejects placement, which is the outer ring and
+    /// anything else outside the room's interior; the Graveyard counts the
+    /// tiles where it accepts (the interior minus tiles holding a crypt);
+    /// the Library, Training Room, Workshop and Casino one more than their
+    /// furniture objects; and the Torture Chamber and every other kind the
+    /// room's tiles (`room+0xa4`). Furniture goes on the tiles the gate
+    /// accepts: a tile is free when all eight neighbours are room tiles
+    /// (`tile+0xc == -1`), with alternating parity on Guard Room, Workshop
+    /// and Casino, and Graveyard crypts excluded.
     ///
     /// The count is summed over each room of the kind, so two libraries report
-    /// two `+ 1`s. Furniture objects are derived from each room's tile layout
-    /// through the same auto-list and placement rules the original uses; the
-    /// Graveyard's crypts occupy tiles and are excluded from its free count.
+    /// two `+ 1`s. The objects are rebuilt every tick in the original and
+    /// stored here only for the current crypt layout and placement order.
     pub fn furniture_of_kind(&self, kind: u8) -> u32 {
+        let owner = self.keeper_id();
         self.room_list()
             .iter()
             .filter(|(record, _)| kind == 0 || *record == kind)
-            .map(|(record, tiles)| self.furniture_in(*record, tiles))
+            .map(|(record, tiles)| self.furniture_in(*record, tiles, owner))
             .sum()
     }
 
-    /// Whether a thing occupies `(x, y)`, which makes the tile not free
-    /// for the placement gate `FUN_0044cc60`.
+    /// Whether a thing occupies `(x, y)`, used by the fallback free-tile
+    /// search when a Graveyard has no crypt.
     fn tile_has_thing(&self, at: (i32, i32)) -> bool {
         self.creatures
             .iter()
@@ -7620,14 +7813,12 @@ impl World {
 
     /// Every auto-placed object in the player's rooms.
     ///
-    /// The original attaches these to each room's list at `room+0xe`;
-    /// FreeDKII derives them from the room's tile layout, so a save and
-    /// reload rebuilds the same objects. Library, Training Room, Torture
-    /// Chamber, Workshop and Casino place one object from their `Rooms.kwd`
-    /// auto list on every tile the placement gate accepts. Graveyard places
-    /// a Graveyard Crypt (75) on each non-adjacent interior tile and
-    /// tombstones (31..34) on the other tiles. Temple places its altar (66)
-    /// on the first interior tile. Other kinds have no modelled objects yet.
+    /// The original destroys every room's list each tick (`FUN_004dbd60`)
+    /// and `FUN_004e2fd0` rebuilds it: the per-kind structural handler first,
+    /// then the first auto-list block, then the second block gated on
+    /// `FUN_0044cd80`. FreeDKII derives the same objects from the room's
+    /// tiles and the saved current crypt list; `refresh_room_objects` keeps
+    /// the map RNG and crypt placement in step with the original tick order.
     pub fn room_objects(&self) -> Vec<RoomObject> {
         let owner = self.keeper_id();
         let mut objects = Vec::new();
@@ -7639,8 +7830,246 @@ impl World {
         objects
     }
 
-    /// Auto-placed objects for one room of any owner. Geometry depends only
-    /// on the tiles; `owner` is carried on the returned records.
+    /// Rebuild the transient room-object state the way the original does
+    /// once per update: all auto objects are discarded and re-placed in
+    /// room order, advancing the persistent map RNG for Hatchery coops,
+    /// Graveyard crypts and Training Targets.
+    pub(crate) fn refresh_room_objects(&mut self) {
+        let keeper = self.keeper_id();
+        let mut rooms: Vec<(u8, u8, Vec<(i32, i32)>)> = Vec::new();
+        let mut seen: BTreeSet<(i32, i32)> = BTreeSet::new();
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                let raw_owner = self.grid.owner(x, y);
+                let owner = if raw_owner == 0 { keeper } else { raw_owner };
+                if seen.contains(&(x, y)) {
+                    continue;
+                }
+                let Some(kind) =
+                    self.room_index_at_for(x, y, owner, owner == keeper)
+                else {
+                    continue;
+                };
+                let accept_unowned = owner == keeper;
+                let mut tiles = vec![(x, y)];
+                seen.insert((x, y));
+                let mut at = 0;
+                while at < tiles.len() {
+                    let (tx, ty) = tiles[at];
+                    at += 1;
+                    for next in [
+                        (tx + 1, ty),
+                        (tx - 1, ty),
+                        (tx, ty + 1),
+                        (tx, ty - 1),
+                    ] {
+                        if seen.contains(&next) {
+                            continue;
+                        }
+                        if self.room_index_at_for(
+                            next.0,
+                            next.1,
+                            owner,
+                            accept_unowned,
+                        ) == Some(kind)
+                        {
+                            seen.insert(next);
+                            tiles.push(next);
+                        }
+                    }
+                }
+                rooms.push((owner, kind, tiles));
+            }
+        }
+        let mut rng = self.map_rng;
+        let mut crypts = BTreeMap::new();
+        for (owner, record, mut tiles) in rooms {
+            let Some(room) = RoomKind::from_kwd_index(u32::from(record))
+            else {
+                continue;
+            };
+            tiles.sort_unstable();
+            let set: BTreeSet<(i32, i32)> =
+                tiles.iter().copied().collect();
+            match room {
+                RoomKind::Hatchery => {
+                    let coops = self.hatchery_coops(&tiles, &set);
+                    for _ in 0..coops.len() {
+                        rng = map_rng_step(rng);
+                    }
+                }
+                RoomKind::Graveyard => {
+                    let placed =
+                        graveyard_crypt_tiles(&tiles, &set, &mut rng);
+                    if !placed.is_empty() {
+                        let anchor = tiles[0];
+                        crypts.insert(
+                            (owner, anchor.0, anchor.1),
+                            placed,
+                        );
+                    }
+                }
+                _ => {}
+            }
+            for (_, _, kind) in
+                self.block2_placements(room, &tiles, &set)
+            {
+                if kind == 0x1d {
+                    rng = map_rng_step(rng);
+                }
+            }
+        }
+        self.map_rng = rng;
+        self.graveyard_crypts = crypts;
+    }
+
+    /// Hatchery coop positions used both for their objects and to count the
+    /// map RNG steps `FUN_004d3090` consumes while placing them.
+    fn hatchery_coops(
+        &self,
+        sorted: &[(i32, i32)],
+        tiles: &BTreeSet<(i32, i32)>,
+    ) -> Vec<(i32, i32)> {
+        let no_crypts = BTreeSet::new();
+        let attempts = (sorted.len() / 6).min(36);
+        let mut coops: Vec<(i32, i32)> = Vec::new();
+        for _ in 0..attempts {
+            let chosen = sorted.iter().copied().find(|&at| {
+                if !room_gate(
+                    RoomKind::Hatchery,
+                    tiles,
+                    at,
+                    &no_crypts,
+                    0,
+                ) {
+                    return false;
+                }
+                coops.iter().all(|&coop| {
+                    let dx = i64::from(at.0 - coop.0);
+                    let dy = i64::from(at.1 - coop.1);
+                    dx * dx + dy * dy >= 3
+                })
+            });
+            let Some(at) = chosen else {
+                break;
+            };
+            coops.push(at);
+        }
+        coops
+    }
+
+    /// The crypts `FUN_004d2550` rolls for one Graveyard: `tiles / 10`
+    /// attempts, each picking uniformly from the eligible interior tiles
+    /// whose eight neighbours are all free Graveyard tiles.
+    fn room_crypts_for(
+        &self,
+        room: RoomKind,
+        sorted: &[(i32, i32)],
+        tiles: &BTreeSet<(i32, i32)>,
+        owner: u8,
+    ) -> Vec<(i32, i32)> {
+        if room != RoomKind::Graveyard {
+            return Vec::new();
+        }
+        if let Some(&anchor) = sorted.first() {
+            if let Some(crypts) =
+                self.graveyard_crypts.get(&(owner, anchor.0, anchor.1))
+            {
+                return crypts.clone();
+            }
+        }
+        let mut rng = self.map_rng;
+        graveyard_crypt_tiles(sorted, tiles, &mut rng)
+    }
+
+    /// `FUN_0044cd80`: the outer wall plus both side cardinals and diagonals
+    /// must qualify, then the room's alternating alignment decides.
+    fn block2_wall(&self, x: i32, y: i32) -> bool {
+        matches!(self.grid.get(x, y), Some(Tile::Rock))
+            && matches!(self.grid.terrain_code(x, y), 1 | 9 | 30)
+    }
+
+    fn block2_dir(
+        &self,
+        tiles: &BTreeSet<(i32, i32)>,
+        at: (i32, i32),
+        align_x: &mut i32,
+        align_y: &mut i32,
+    ) -> Option<u8> {
+        let (x, y) = at;
+        for dir in 0u8..4 {
+            let ci = dir as usize * 2;
+            let (dx, dy) = RING[ci];
+            if !self.block2_wall(x + dx, y + dy) {
+                continue;
+            }
+            let (pdx, pdy) = RING[(ci + 6) & 7];
+            if !tiles.contains(&(x + pdx, y + pdy)) {
+                continue;
+            }
+            let (ddx, ddy) = RING[(ci + 7) & 7];
+            if !self.block2_wall(x + ddx, y + ddy) {
+                continue;
+            }
+            let (ndx, ndy) = RING[(ci + 2) & 7];
+            if !tiles.contains(&(x + ndx, y + ndy)) {
+                continue;
+            }
+            let (ddx, ddy) = RING[(ci + 1) & 7];
+            if !self.block2_wall(x + ddx, y + ddy) {
+                continue;
+            }
+            if dir & 1 == 0 {
+                if *align_x < 0 {
+                    *align_x = x & 1;
+                }
+            } else if *align_y < 0 {
+                *align_y = 1 - (y & 1);
+            }
+            let accepted = if dir & 1 == 0 {
+                *align_x >= 0 && (*align_x + x) & 1 == 0
+            } else {
+                *align_y >= 0 && (*align_y + y) & 1 == 1
+            };
+            if accepted {
+                return Some(dir);
+            }
+        }
+        None
+    }
+
+    /// Tiles accepted by the second auto-list block, with the direction and
+    /// selected object kind.
+    fn block2_placements(
+        &self,
+        room: RoomKind,
+        sorted: &[(i32, i32)],
+        tiles: &BTreeSet<(i32, i32)>,
+    ) -> Vec<((i32, i32), u8, u8)> {
+        let list = room_object_list(room);
+        let flags = room_auto_flags(room);
+        if list[3] == 0 || flags & 0x100 == 0 {
+            return Vec::new();
+        }
+        let mut align_x = -1i32;
+        let mut align_y = -1i32;
+        let mut out = Vec::new();
+        for &at in sorted {
+            let Some(dir) =
+                self.block2_dir(tiles, at, &mut align_x, &mut align_y)
+            else {
+                continue;
+            };
+            let kind = auto_pick(&list[3..6], at.0, at.1);
+            if kind != 0 {
+                out.push((at, dir, kind));
+            }
+        }
+        out
+    }
+
+    /// Auto-placed objects for one room of any owner, in the original's
+    /// structural-handler, first-block and second-block order.
     fn room_objects_for(
         &self,
         room: RoomKind,
@@ -7649,113 +8078,358 @@ impl World {
     ) -> Vec<RoomObject> {
         let mut sorted = tiles.to_vec();
         sorted.sort_unstable();
-        let list = room_object_list(room);
+        let set: BTreeSet<(i32, i32)> = sorted.iter().copied().collect();
+        let parity = if matches!(
+            room,
+            RoomKind::GuardRoom | RoomKind::Workshop | RoomKind::Casino
+        ) {
+            room_interior_parity(&sorted, &set)
+        } else {
+            0
+        };
+        let crypts = self.room_crypts_for(room, &sorted, &set, owner);
+        let crypt_set: BTreeSet<(i32, i32)> =
+            crypts.iter().copied().collect();
+        let empty = BTreeSet::new();
         let mut objects = Vec::new();
+        let mut casino_adjuster = None;
         match room {
-            RoomKind::Graveyard => {
-                let crypts = self.graveyard_crypt_tiles(tiles);
-                for &at in &crypts {
-                    push_room_object(&mut objects, room, 75, at, owner);
-                }
-                for &(x, y) in &sorted {
-                    if crypts.contains(&(x, y)) {
-                        continue;
-                    }
-                    let kind = auto_room_object(list, x, y);
-                    push_room_object(&mut objects, room, kind, (x, y), owner);
-                }
-            }
-            RoomKind::Library | RoomKind::TrainingRoom | RoomKind::TortureChamber => {
-                for &(x, y) in &sorted {
-                    let kind = auto_room_object(list, x, y);
-                    push_room_object(&mut objects, room, kind, (x, y), owner);
-                }
-            }
-            RoomKind::Workshop | RoomKind::Casino => {
-                let parity = sorted
-                    .iter()
-                    .copied()
-                    .filter(|&at| !self.tile_has_thing(at))
-                    .min()
-                    .map(|(x, y)| (x + y) & 1);
-                if let Some(parity) = parity {
-                    for &(x, y) in &sorted {
-                        if (x + y) & 1 != parity {
+            RoomKind::GuardRoom | RoomKind::Workshop => {
+                const SIN: [i32; 4] = [48015, 44603, -48015, -44603];
+                const COS: [i32; 4] = [44603, -48015, -44603, 48015];
+                let kind = if room == RoomKind::GuardRoom { 70 } else { 80 };
+                for &at in &sorted {
+                    let mask = room_tile_mask(&set, at);
+                    for c in 0..4 {
+                        let req = CORNER_MASKS[c];
+                        if (mask | req) != req {
                             continue;
                         }
-                        let kind = auto_room_object(list, x, y);
-                        push_room_object(&mut objects, room, kind, (x, y), owner);
+                        let angle =
+                            ((c as u16 * 0x200) + 0x10c) & 0x7ff;
+                        let dx = ((i64::from(SIN[c]) * 0x82a) >> 16)
+                            as i32;
+                        let dy = -(((i64::from(COS[c]) * 0x82a)
+                            >> 16) as i32);
+                        push_room_object(
+                            &mut objects,
+                            room,
+                            kind,
+                            at,
+                            owner,
+                            angle,
+                            (dx, dy),
+                        );
                     }
+                }
+            }
+            RoomKind::Hatchery => {
+                for at in self.hatchery_coops(&sorted, &set) {
+                    let raw = auto_tile_hash_raw(at.0, at.1);
+                    let facing = (((raw >> 13) & 3) << 9) as u16;
+                    push_room_object(
+                        &mut objects,
+                        room,
+                        0x23,
+                        at,
+                        owner,
+                        facing,
+                        (0, 0),
+                    );
                 }
             }
             RoomKind::Temple => {
-                let set: BTreeSet<(i32, i32)> = tiles.iter().copied().collect();
-                if let Some(&at) = sorted.iter().find(|&&(x, y)| {
-                    let mut interior = true;
-                    for dy in -1..=1 {
-                        for dx in -1..=1 {
-                            if (dx != 0 || dy != 0)
-                                && !set.contains(&(x + dx, y + dy))
-                            {
-                                interior = false;
-                            }
+                const CANDLES: [(i32, i32); 4] = [
+                    (0x400, -0x400),
+                    (0x400, 0x400),
+                    (-0x400, 0x400),
+                    (-0x400, -0x400),
+                ];
+                for &at in &sorted {
+                    let mask = room_tile_mask(&set, at);
+                    for &req in &CORNER_MASKS {
+                        if (mask | req) != req {
+                            continue;
+                        }
+                        for offset in CANDLES {
+                            push_room_object(
+                                &mut objects,
+                                room,
+                                0x6f,
+                                at,
+                                owner,
+                                0,
+                                offset,
+                            );
                         }
                     }
-                    interior
-                }) {
-                    push_room_object(&mut objects, room, 66, at, owner);
+                }
+                let altar = sorted.iter().copied().find(|&at| {
+                    if !room_gate(
+                        RoomKind::Temple,
+                        &set,
+                        at,
+                        &empty,
+                        0,
+                    ) {
+                        return false;
+                    }
+                    RING.iter().all(|&(dx, dy)| {
+                        let next = (at.0 + dx, at.1 + dy);
+                        set.contains(&next)
+                            && room_gate(
+                                RoomKind::Temple,
+                                &set,
+                                next,
+                                &empty,
+                                0,
+                            )
+                    })
+                });
+                if let Some(at) = altar {
+                    push_room_object(
+                        &mut objects,
+                        room,
+                        0x42,
+                        at,
+                        owner,
+                        0x400,
+                        (0, 0),
+                    );
+                }
+            }
+            RoomKind::Prison => {
+                let at = sorted
+                    .iter()
+                    .copied()
+                    .find(|&(x, y)| {
+                        room_gate(
+                            RoomKind::Prison,
+                            &set,
+                            (x, y),
+                            &empty,
+                            0,
+                        ) && !room_gate(
+                            RoomKind::Prison,
+                            &set,
+                            (x, y - 1),
+                            &empty,
+                            0,
+                        ) && !room_gate(
+                            RoomKind::Prison,
+                            &set,
+                            (x - 1, y - 1),
+                            &empty,
+                            0,
+                        ) && !room_gate(
+                            RoomKind::Prison,
+                            &set,
+                            (x + 1, y - 1),
+                            &empty,
+                            0,
+                        )
+                    })
+                    .unwrap_or((0, 0));
+                for kind in [0x6d, 0x74] {
+                    push_room_object(
+                        &mut objects,
+                        room,
+                        kind,
+                        at,
+                        owner,
+                        0x400,
+                        (0, 0),
+                    );
+                }
+            }
+            RoomKind::Casino => {
+                let at = sorted
+                    .iter()
+                    .copied()
+                    .find(|&(x, y)| {
+                        room_gate(
+                            RoomKind::Casino,
+                            &set,
+                            (x, y),
+                            &empty,
+                            parity,
+                        ) && !room_gate(
+                            RoomKind::Casino,
+                            &set,
+                            (x, y - 1),
+                            &empty,
+                            parity,
+                        ) && !room_gate(
+                            RoomKind::Casino,
+                            &set,
+                            (x - 1, y - 1),
+                            &empty,
+                            parity,
+                        ) && !room_gate(
+                            RoomKind::Casino,
+                            &set,
+                            (x + 1, y - 1),
+                            &empty,
+                            parity,
+                        )
+                    })
+                    .unwrap_or((0, 0));
+                casino_adjuster = Some(at);
+                push_room_object(
+                    &mut objects,
+                    room,
+                    0x5f,
+                    at,
+                    owner,
+                    0x400,
+                    (0, 0),
+                );
+            }
+            RoomKind::Graveyard => {
+                for &(x, y) in &crypts {
+                    push_room_object(
+                        &mut objects,
+                        room,
+                        0x4b,
+                        (x, y),
+                        owner,
+                        0x200,
+                        (0, 0),
+                    );
                 }
             }
             _ => {}
         }
-        objects
-    }
-
-    /// Interior tiles where `FUN_004d2550` places Graveyard Crypts. A crypt
-    /// needs all eight neighbours in the same Graveyard and no adjacent
-    /// crypt, so the deterministic placement walks the tiles in scan order
-    /// and keeps each still-eligible interior tile.
-    fn graveyard_crypt_tiles(&self, tiles: &[(i32, i32)]) -> Vec<(i32, i32)> {
-        let set: BTreeSet<(i32, i32)> = tiles.iter().copied().collect();
-        let mut sorted = tiles.to_vec();
-        sorted.sort_unstable();
-        let mut crypts = BTreeSet::new();
-        for (x, y) in sorted {
-            let mut eligible = true;
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    if dx == 0 && dy == 0 {
-                        continue;
+        let list = room_object_list(room);
+        let flags = room_auto_flags(room);
+        if list[0] != 0 && flags & 0x20 != 0 {
+            let mut count = 0usize;
+            while count < 4 && list[count] != 0 {
+                count += 1;
+            }
+            if flags & 0x100 != 0 && count == 4 {
+                count = 3;
+            }
+            for &at in &sorted {
+                if !room_gate(
+                    room,
+                    &set,
+                    at,
+                    &crypt_set,
+                    parity,
+                ) {
+                    continue;
+                }
+                if room == RoomKind::Casino
+                    && casino_adjuster == Some(at)
+                {
+                    continue;
+                }
+                let kind = auto_pick(&list[..count], at.0, at.1);
+                let facing = if kind == 8 {
+                    wheel_facing(self.tick, at.0, at.1)
+                } else {
+                    0
+                };
+                push_room_object(
+                    &mut objects,
+                    room,
+                    kind,
+                    at,
+                    owner,
+                    facing,
+                    (0, 0),
+                );
+            }
+        }
+        if list[3] != 0 && flags & 0x100 != 0 {
+            for (at, dir, kind) in
+                self.block2_placements(room, &sorted, &set)
+            {
+                let base_facing =
+                    (((u16::from(dir) + 2) & 3) * 0x200) as u16;
+                match kind {
+                    8 => {
+                        let facing =
+                            wheel_facing(self.tick, at.0, at.1);
+                        push_room_object(
+                            &mut objects,
+                            room,
+                            8,
+                            at,
+                            owner,
+                            facing,
+                            dir_offset(dir, 0x7c0),
+                        );
                     }
-                    let next = (x + dx, y + dy);
-                    if !set.contains(&next) || crypts.contains(&next) {
-                        eligible = false;
+                    0x3e | 0x3f => {
+                        push_room_object(
+                            &mut objects,
+                            room,
+                            kind,
+                            at,
+                            owner,
+                            base_facing,
+                            dir_offset(dir, 0x480),
+                        );
+                        push_room_object(
+                            &mut objects,
+                            room,
+                            8,
+                            at,
+                            owner,
+                            base_facing,
+                            dir_offset(dir, 0x7c0),
+                        );
+                    }
+                    _ => {
+                        push_room_object(
+                            &mut objects,
+                            room,
+                            kind,
+                            at,
+                            owner,
+                            base_facing,
+                            dir_offset(dir, 0x700),
+                        );
                     }
                 }
             }
-            if eligible {
-                crypts.insert((x, y));
-            }
         }
-        crypts.into_iter().collect()
+        objects
     }
 
     /// The furniture count `FUN_004d8fc0` stores for one room.
-    fn furniture_in(&self, kind: u8, tiles: &[(i32, i32)]) -> u32 {
+    fn furniture_in(&self, kind: u8, tiles: &[(i32, i32)], owner: u8) -> u32 {
         match kind {
             3 => 0,
             5 => tiles.len() as u32,
             _ => RoomKind::from_kwd_index(u32::from(kind))
-                .map(|room| self.furniture_for(room, tiles))
+                .map(|room| self.furniture_for(room, tiles, owner))
                 .unwrap_or(0),
         }
     }
 
     /// The furniture count for a room the build menu offers.
-    fn furniture_for(&self, room: RoomKind, tiles: &[(i32, i32)]) -> u32 {
+    fn furniture_for(&self, room: RoomKind, tiles: &[(i32, i32)], owner: u8) -> u32 {
         let count = tiles.len() as u32;
+        let mut sorted = tiles.to_vec();
+        sorted.sort_unstable();
+        let set: BTreeSet<(i32, i32)> = sorted.iter().copied().collect();
+        let parity = if matches!(
+            room,
+            RoomKind::GuardRoom | RoomKind::Workshop | RoomKind::Casino
+        ) {
+            room_interior_parity(&sorted, &set)
+        } else {
+            0
+        };
+        let crypts = self.room_crypts_for(room, &sorted, &set, owner);
+        let crypt_set: BTreeSet<(i32, i32)> =
+            crypts.iter().copied().collect();
+        let empty = BTreeSet::new();
         let object_count = |room: RoomKind| -> u32 {
-            self.room_objects_for(room, tiles, self.keeper_id())
+            self.room_objects_for(room, tiles, owner)
                 .iter()
                 .filter(|object| auto_object_is_furniture(room, object.kind))
                 .count() as u32
@@ -7768,19 +8442,18 @@ impl World {
                     0xffff
                 }
             }
-            RoomKind::Temple | RoomKind::CombatPit => tiles
+            RoomKind::Temple | RoomKind::CombatPit => sorted
                 .iter()
-                .filter(|&&at| self.tile_has_thing(at))
+                .filter(|&&at| {
+                    !room_gate(room, &set, at, &empty, parity)
+                })
                 .count() as u32,
-            RoomKind::Graveyard => {
-                let crypts = self.graveyard_crypt_tiles(tiles);
-                tiles
-                    .iter()
-                    .filter(|&&at| {
-                        !self.tile_has_thing(at) && !crypts.contains(&at)
-                    })
-                    .count() as u32
-            }
+            RoomKind::Graveyard => sorted
+                .iter()
+                .filter(|&&at| {
+                    room_gate(room, &set, at, &crypt_set, 0)
+                })
+                .count() as u32,
             RoomKind::Library | RoomKind::TrainingRoom
             | RoomKind::Workshop | RoomKind::Casino => {
                 let objects = object_count(room);
@@ -8760,6 +9433,7 @@ impl World {
             room.name(),
             tiles
         ));
+        self.refresh_room_objects();
         self.event(GameEvent::Build);
         Ok(())
     }
@@ -9029,6 +9703,7 @@ impl World {
             };
             self.grid.set(x, y, under);
             self.gold = self.gold.saturating_add(refund);
+            self.refresh_room_objects();
             self.log(format!("Sold a tile of bridge at ({x}, {y}) for {refund} gold."));
             return Ok(());
         }
@@ -9038,6 +9713,7 @@ impl World {
                 let refund = room.cost() / 2;
                 self.grid.set(x, y, Tile::Floor);
                 self.gold = self.gold.saturating_add(refund);
+                self.refresh_room_objects();
                 self.log(format!(
                     "Sold a tile of {} at ({x}, {y}) for {refund} gold.",
                     room.name()
@@ -9550,6 +10226,7 @@ impl World {
         self.rival_payday();
         self.run_rival_economy();
         self.run_rival_builders();
+        self.refresh_room_objects();
         self.run_rival_defences();
         self.run_rival_spells();
         self.run_portal();
@@ -10354,7 +11031,8 @@ impl World {
         let mut weight = 0i64;
         for (kind, tiles) in self.room_list_for(owner) {
             if kind == info.room {
-                let rooms = self.portal_room_weight(kind, &tiles) as i64;
+                let rooms =
+                    self.portal_room_weight(owner, kind, &tiles) as i64;
                 weight += if shifted { rooms << 12 } else { rooms };
             }
         }
@@ -10371,19 +11049,24 @@ impl World {
     /// qualifying free tiles; the port treats every tile as free. Temple (13)
     /// returns 2 only while its altar object (type `0x42`, Temple Hand) is
     /// present.
-    fn portal_room_weight(&self, kind: u8, tiles: &[(i32, i32)]) -> u32 {
+    fn portal_room_weight(
+        &self,
+        owner: u8,
+        kind: u8,
+        tiles: &[(i32, i32)],
+    ) -> u32 {
         match kind {
             11 | 16 => tiles.len() as u32,
             13 => {
                 let objects =
-                    self.room_objects_for(RoomKind::Temple, tiles, self.keeper_id());
+                    self.room_objects_for(RoomKind::Temple, tiles, owner);
                 if objects.iter().any(|object| object.kind == 0x42) {
                     2
                 } else {
                     0
                 }
             }
-            _ => self.furniture_in(kind, tiles),
+            _ => self.furniture_in(kind, tiles, owner),
         }
     }
 
@@ -14648,13 +15331,26 @@ impl World {
             self.graveyard_decompose.insert(key, meter);
             return;
         }
-        let crypts = self.graveyard_crypt_tiles(&room_tiles);
-        let spawn_at = crypts.first().copied().or_else(|| {
-            room_tiles
+        let mut sorted_room = room_tiles.clone();
+        sorted_room.sort_unstable();
+        let room_set: BTreeSet<(i32, i32)> =
+            sorted_room.iter().copied().collect();
+        let crypts = self.room_crypts_for(
+            RoomKind::Graveyard,
+            &sorted_room,
+            &room_set,
+            owner,
+        );
+        let spawn_at = if crypts.is_empty() {
+            sorted_room
                 .iter()
                 .copied()
-                .find(|at| !self.tile_has_thing(*at) && !crypts.contains(at))
-        });
+                .find(|at| !self.tile_has_thing(*at))
+        } else {
+            self.map_rng = map_rng_step(self.map_rng);
+            let draw = map_rng_draw(self.map_rng);
+            Some(crypts[(draw as usize) % crypts.len()])
+        };
         let Some(spawn_at) = spawn_at else {
             self.graveyard_decompose.insert(key, meter);
             return;
@@ -14691,7 +15387,7 @@ impl World {
                     seen.insert(*tile);
                 }
                 capacity = capacity.saturating_add(
-                    self.furniture_for(RoomKind::Graveyard, &tiles),
+                    self.furniture_for(RoomKind::Graveyard, &tiles, owner),
                 );
             }
         }
@@ -14909,6 +15605,17 @@ impl World {
             mix(*y as i64 as u64);
             mix(*meter as u64);
         }
+        mix(self.map_rng as u64);
+        for ((owner, ax, ay), crypts) in &self.graveyard_crypts {
+            mix(*owner as u64);
+            mix(*ax as i64 as u64);
+            mix(*ay as i64 as u64);
+            mix(crypts.len() as u64);
+            for &(cx, cy) in crypts {
+                mix(cx as i64 as u64);
+                mix(cy as i64 as u64);
+            }
+        }
         for (at, walk) in &self.portal_walks {
             mix(at.0 as u64);
             mix(at.1 as u64);
@@ -15052,7 +15759,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 62\n");
+        out.push_str("freedkii-save 63\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -15379,6 +16086,14 @@ impl World {
         for ((owner, x, y), meter) in &self.graveyard_decompose {
             out.push_str(&format!("decompose {owner} {x} {y} {meter}\n"));
         }
+        out.push_str(&format!("map_rng {}\n", self.map_rng));
+        for ((owner, ax, ay), crypts) in &self.graveyard_crypts {
+            for &(cx, cy) in crypts {
+                out.push_str(&format!(
+                    "crypt {owner} {ax} {ay} {cx} {cy}\n"
+                ));
+            }
+        }
         out.push_str("group");
         for id in &self.group {
             out.push_str(&format!(" {id}"));
@@ -15664,6 +16379,7 @@ impl World {
                 | "freedkii-save 60"
                 | "freedkii-save 61"
                 | "freedkii-save 62"
+                | "freedkii-save 63"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -15771,6 +16487,11 @@ impl World {
         // format 60's per-owner line seeds one owned graveyard room.
         let mut graveyard_decompose: std::collections::BTreeMap<(u8, i32, i32), u32> =
             Default::default();
+        let mut map_rng = MAP_RNG_INITIAL;
+        let mut graveyard_crypts: std::collections::BTreeMap<
+            (u8, i32, i32),
+            Vec<(i32, i32)>,
+        > = Default::default();
         let mut decompose_pooled: std::collections::BTreeMap<u8, u32> =
             Default::default();
         let mut _legacy_portal_block = 0u32;
@@ -16149,6 +16870,18 @@ impl World {
                         let meter = take_num(&mut parts, key)?;
                         graveyard_decompose.insert((owner, x, y), meter);
                     }
+                }
+                "map_rng" => map_rng = take_num(&mut parts, key)?,
+                "crypt" => {
+                    let owner = take_num(&mut parts, key)? as u8;
+                    let ax = take_num(&mut parts, key)? as i32;
+                    let ay = take_num(&mut parts, key)? as i32;
+                    let x = take_num(&mut parts, key)? as i32;
+                    let y = take_num(&mut parts, key)? as i32;
+                    graveyard_crypts
+                        .entry((owner, ax, ay))
+                        .or_default()
+                        .push((x, y));
                 }
                 "rival_portal_walks" => {
                     let id = take_num(&mut parts, key)? as u8;
@@ -17102,6 +17835,8 @@ impl World {
             chicken_cap,
             hatchery_last,
             graveyard_decompose,
+            map_rng,
+            graveyard_crypts,
             heroes_slain,
             score,
             events: Vec::new(),
@@ -20502,7 +21237,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 62", "freedkii-save 17", 1);
+            .replacen("freedkii-save 63", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -21362,7 +22097,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 62\n"));
+        assert!(saved.starts_with("freedkii-save 63\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -22374,8 +23109,10 @@ mod tests {
         world.configure_imps(0, 100_000);
         let portal = (world.heart_at.0 + 3, world.heart_at.1);
         world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
-        for (x, y) in [(2, 2), (3, 2)] {
-            world.grid.set(x, y, Tile::Workshop);
+        for y in 2..5 {
+            for x in 2..5 {
+                world.grid.set(x, y, Tile::Workshop);
+            }
         }
         let mut pool = PortalPool::new();
         pool.add(CreatureKind::BileDemon, 1);
@@ -22965,10 +23702,12 @@ mod tests {
         let mut grid = Grid::filled(10, 7, Tile::Floor);
         grid.set(1, 3, Tile::Heart);
         grid.set_owner(1, 3, 3);
-        grid.set(4, 3, Tile::Graveyard);
-        grid.set_owner(4, 3, 3);
-        grid.set(5, 3, Tile::Graveyard);
-        grid.set_owner(5, 3, 3);
+        for x in 4..7 {
+            for y in 3..6 {
+                grid.set(x, y, Tile::Graveyard);
+                grid.set_owner(x, y, 3);
+            }
+        }
         let scenario = Scenario {
             starting_gold: Some(0),
             starting_mana: Some(0),
@@ -23009,8 +23748,12 @@ mod tests {
         grid.set_owner(1, 4, 3);
         grid.set(5, 4, Tile::Heart);
         grid.set_owner(5, 4, 4);
-        grid.set(6, 4, Tile::Graveyard);
-        grid.set_owner(6, 4, 4);
+        for x in 6..9 {
+            for y in 4..7 {
+                grid.set(x, y, Tile::Graveyard);
+                grid.set_owner(x, y, 4);
+            }
+        }
         let scenario = Scenario {
             starting_gold: Some(0),
             starting_mana: Some(0),
@@ -23037,7 +23780,15 @@ mod tests {
             .any(|creature| creature.kind == CreatureKind::Vampire && creature.owner == 4));
         assert_eq!(world.graveyard_decompose.get(&(world.keeper_id(), 4, 3)), None);
 
-        // The only graveyard tile is occupied, so the next corpse waits.
+        // A dead body fills the room's one interior capacity, so the next
+        // corpse waits and keeps the whole meter.
+        world.dead_bodies.push(DeadBody {
+            at: (7, 5),
+            kind: DeadBodyKind::Creature(CreatureKind::Goblin),
+            level: 1,
+            health: DEAD_BODY_HEALTH,
+            party: None,
+        });
         world.graveyard_corpse((6, 4), 200);
         assert_eq!(world.graveyard_decompose.get(&(4, 6, 4)), Some(&340));
         assert_eq!(
@@ -23056,8 +23807,12 @@ mod tests {
         let mut grid = Grid::filled(10, 7, Tile::Floor);
         grid.set(1, 3, Tile::Heart);
         grid.set_owner(1, 3, 3);
-        grid.set(4, 3, Tile::Graveyard);
-        grid.set_owner(4, 3, 3);
+        for x in 4..7 {
+            for y in 3..6 {
+                grid.set(x, y, Tile::Graveyard);
+                grid.set_owner(x, y, 3);
+            }
+        }
         let scenario = Scenario {
             starting_gold: Some(0),
             starting_mana: Some(0),
@@ -23078,7 +23833,7 @@ mod tests {
         // graveyard room on load and leaves the state identical.
         let legacy = world
             .save_text()
-            .replace("freedkii-save 62", "freedkii-save 60")
+            .replace("freedkii-save 63", "freedkii-save 60")
             .replace("decompose 3 4 3 440", "decompose 3 440");
         let legacy = World::load_text(&legacy).unwrap();
         assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
@@ -23088,13 +23843,21 @@ mod tests {
     /// room never spends another room's points.
     #[test]
     fn separate_graveyards_keep_separate_meters() {
-        let mut grid = Grid::filled(10, 7, Tile::Floor);
+        let mut grid = Grid::filled(13, 7, Tile::Floor);
         grid.set(1, 3, Tile::Heart);
         grid.set_owner(1, 3, 3);
-        grid.set(4, 3, Tile::Graveyard);
-        grid.set_owner(4, 3, 3);
-        grid.set(6, 3, Tile::Graveyard);
-        grid.set_owner(6, 3, 3);
+        for x in 4..7 {
+            for y in 3..6 {
+                grid.set(x, y, Tile::Graveyard);
+                grid.set_owner(x, y, 3);
+            }
+        }
+        for x in 8..11 {
+            for y in 3..6 {
+                grid.set(x, y, Tile::Graveyard);
+                grid.set_owner(x, y, 3);
+            }
+        }
         let scenario = Scenario {
             starting_gold: Some(0),
             starting_mana: Some(0),
@@ -23105,14 +23868,14 @@ mod tests {
         world.creatures.clear();
         let keeper = world.keeper_id();
         world.graveyard_corpse((4, 3), 40);
-        world.graveyard_corpse((6, 3), 40);
+        world.graveyard_corpse((8, 3), 40);
         assert_eq!(world.graveyard_decompose.get(&(keeper, 4, 3)), Some(&40));
-        assert_eq!(world.graveyard_decompose.get(&(keeper, 6, 3)), Some(&40));
+        assert_eq!(world.graveyard_decompose.get(&(keeper, 8, 3)), Some(&40));
         assert!(world.creatures.is_empty(), "neither room has reached sixty");
 
         world.graveyard_corpse((4, 3), 40);
         assert_eq!(world.graveyard_decompose.get(&(keeper, 4, 3)), Some(&20));
-        assert_eq!(world.graveyard_decompose.get(&(keeper, 6, 3)), Some(&40));
+        assert_eq!(world.graveyard_decompose.get(&(keeper, 8, 3)), Some(&40));
         assert_eq!(world.creatures.len(), 1);
         assert_eq!(world.creatures[0].kind, CreatureKind::Vampire);
         assert!(
@@ -23130,8 +23893,12 @@ mod tests {
         let mut grid = Grid::filled(10, 7, Tile::Floor);
         grid.set(1, 3, Tile::Heart);
         grid.set_owner(1, 3, 3);
-        grid.set(4, 3, Tile::Graveyard);
-        grid.set_owner(4, 3, 3);
+        for x in 4..7 {
+            for y in 3..6 {
+                grid.set(x, y, Tile::Graveyard);
+                grid.set_owner(x, y, 3);
+            }
+        }
         let scenario = Scenario {
             starting_gold: Some(0),
             starting_mana: Some(0),
@@ -23203,17 +23970,30 @@ mod tests {
         assert_eq!(world.creatures[0].at, (4, 3));
     }
 
-    /// The placement gate's occupied-tile counts: Temple and Combat Pit count
-    /// non-free tiles, the Graveyard free ones.
+    /// The placement gate counts interior tiles: Temple and Combat Pit count
+    /// rejected tiles, the Graveyard accepted ones; external things do not
+    /// change the gate because `tile+0xc` is the neighbour mask.
     #[test]
-    fn furniture_gate_counts_tiles_with_things() {
-        let mut grid = Grid::filled(10, 7, Tile::Floor);
+    fn furniture_gate_counts_interior_tiles_and_crypts() {
+        let mut grid = Grid::filled(14, 10, Tile::Floor);
         grid.set(1, 3, Tile::Heart);
         grid.set_owner(1, 3, 3);
-        grid.set(4, 3, Tile::Temple);
-        grid.set_owner(4, 3, 3);
-        grid.set(6, 3, Tile::Graveyard);
-        grid.set_owner(6, 3, 3);
+        for x in 3..=5 {
+            for y in 3..=5 {
+                grid.set(x, y, Tile::Temple);
+                grid.set_owner(x, y, 3);
+            }
+        }
+        for x in 7..=9 {
+            for y in 3..=5 {
+                grid.set(x, y, Tile::Graveyard);
+                grid.set_owner(x, y, 3);
+            }
+        }
+        grid.set(11, 3, Tile::Graveyard);
+        grid.set_owner(11, 3, 3);
+        grid.set(11, 5, Tile::Temple);
+        grid.set_owner(11, 5, 3);
         let scenario = Scenario {
             starting_gold: Some(0),
             starting_mana: Some(0),
@@ -23222,7 +24002,11 @@ mod tests {
         let mut world =
             World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
         world.creatures.clear();
-        assert_eq!(world.room_furniture(RoomKind::Temple), 0);
+        // 3x3 Temple has one accepted interior tile and eight rejected;
+        // 1x1 has none accepted and one rejected. A 3x3 Graveyard has one
+        // accepted interior tile and no crypt (9 / 10 == 0 attempts); a 1x1
+        // has none.
+        assert_eq!(world.room_furniture(RoomKind::Temple), 9);
         assert_eq!(world.room_furniture(RoomKind::Graveyard), 1);
 
         let body = |at| DeadBody {
@@ -23232,62 +24016,51 @@ mod tests {
             health: DEAD_BODY_HEALTH,
             party: None,
         };
-        world.dead_bodies.push(body((4, 3)));
-        assert_eq!(world.room_furniture(RoomKind::Temple), 1);
+        world.dead_bodies.push(body((4, 4)));
+        world.dead_bodies.push(body((8, 4)));
+        world.dead_bodies.push(body((11, 3)));
+        assert_eq!(world.room_furniture(RoomKind::Temple), 9);
         assert_eq!(world.room_furniture(RoomKind::Graveyard), 1);
-        world.dead_bodies.push(body((6, 3)));
-        assert_eq!(world.room_furniture(RoomKind::Temple), 1);
-        assert_eq!(world.room_furniture(RoomKind::Graveyard), 0);
     }
 
-    /// Auto furniture objects follow the room's `Rooms.kwd` list and the
-    /// placement gate: Library/Training/Torture place on every tile,
-    /// Workshop/Casino on the leftmost-free parity, and the Temple puts its
-    /// altar on an interior tile.
+    /// Every structural room-object handler, both auto-list blocks and the
+    /// recovered gate/orientation rules are exercised on separate rooms.
     #[test]
-    fn room_objects_follow_the_auto_lists_and_gate() {
-        let mut grid = Grid::filled(16, 12, Tile::Floor);
-        grid.set(1, 3, Tile::Heart);
-        grid.set_owner(1, 3, 3);
-        for x in 4..=5 {
-            for y in 3..=4 {
-                grid.set(x, y, Tile::Library);
-                grid.set_owner(x, y, 3);
+    fn room_objects_follow_structural_handlers_and_both_auto_lists() {
+        let mut grid = Grid::filled(26, 18, Tile::Rock);
+        for y in 0..18 {
+            for x in 0..26 {
+                grid.set_terrain_code(x, y, 1);
             }
         }
-        for x in 7..=8 {
-            grid.set(x, 3, Tile::TrainingRoom);
-            grid.set_owner(x, 3, 3);
-        }
-        for x in 4..=5 {
-            for y in 6..=7 {
-                grid.set(x, y, Tile::Workshop);
-                grid.set_owner(x, y, 3);
+        grid.set(1, 1, Tile::Heart);
+        grid.set_owner(1, 1, 3);
+        let carve = |grid: &mut Grid, x0: i32, y0: i32, w: i32, h: i32, tile: Tile| {
+            for y in y0..y0 + h {
+                for x in x0..x0 + w {
+                    grid.set(x, y, tile);
+                    grid.set_owner(x, y, 3);
+                }
             }
-        }
-        for x in 7..=8 {
-            for y in 6..=7 {
-                grid.set(x, y, Tile::Casino);
-                grid.set_owner(x, y, 3);
-            }
-        }
-        for x in 4..=5 {
-            grid.set(x, 9, Tile::TortureChamber);
-            grid.set_owner(x, 9, 3);
-        }
-        for x in 11..=13 {
-            for y in 3..=5 {
-                grid.set(x, y, Tile::Temple);
-                grid.set_owner(x, y, 3);
-            }
-        }
+        };
+        carve(&mut grid, 4, 3, 3, 3, Tile::Library);
+        carve(&mut grid, 8, 3, 3, 3, Tile::TrainingRoom);
+        carve(&mut grid, 12, 3, 3, 3, Tile::Workshop);
+        carve(&mut grid, 16, 3, 3, 3, Tile::Casino);
+        carve(&mut grid, 20, 3, 3, 3, Tile::TortureChamber);
+        carve(&mut grid, 4, 7, 3, 3, Tile::GuardRoom);
+        carve(&mut grid, 8, 7, 3, 3, Tile::Hatchery);
+        carve(&mut grid, 12, 7, 3, 3, Tile::Prison);
+        carve(&mut grid, 16, 7, 5, 5, Tile::Temple);
+        carve(&mut grid, 22, 7, 3, 3, Tile::CombatPit);
+        carve(&mut grid, 4, 11, 5, 5, Tile::Graveyard);
         let scenario = Scenario {
             starting_gold: Some(0),
             starting_mana: Some(0),
             ..Scenario::default()
         };
         let world =
-            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 1), (0, 0), scenario);
         let objects = world.room_objects();
         let of = |room: RoomKind| -> Vec<RoomObject> {
             objects
@@ -23296,48 +24069,197 @@ mod tests {
                 .filter(|object| object.room == room)
                 .collect()
         };
+        let find = |objs: &[RoomObject], kind: u8, at: (i32, i32)| -> RoomObject {
+            objs.iter()
+                .copied()
+                .find(|object| object.kind == kind && object.at == at)
+                .unwrap_or_else(|| panic!("missing kind {kind} at {at:?}"))
+        };
+        // Library: block 1 places 64 on the interior tile, block 2 places
+        // 58 against all four walls with the recovered directions/offsets.
         let library = of(RoomKind::Library);
-        assert_eq!(library.len(), 4);
-        assert!(library.iter().all(|object| object.kind == 64));
-        assert_eq!(world.room_furniture(RoomKind::Library), 5);
+        assert_eq!(library.len(), 5);
+        assert_eq!(find(&library, 64, (5, 4)).facing, 0);
+        assert_eq!(find(&library, 64, (5, 4)).offset, (0, 0));
+        let lib_edges = [
+            ((4, 4), 0x200u16, (-0x700, 0)),
+            ((5, 3), 0x400, (0, -0x700)),
+            ((5, 5), 0x000, (0, 0x700)),
+            ((6, 4), 0x600, (0x700, 0)),
+        ];
+        for (at, facing, offset) in lib_edges {
+            let objs: Vec<_> = library
+                .iter()
+                .filter(|object| object.at == at && object.kind == 58)
+                .collect();
+            assert_eq!(objs.len(), 1, "one Book at {at:?}");
+            assert_eq!(objs[0].facing, facing);
+            assert_eq!(objs[0].offset, offset);
+        }
+        assert_eq!(world.room_furniture(RoomKind::Library), 6);
+
+        // Training: block 1 target 14 and block 2 target 29 on the edges.
         let training = of(RoomKind::TrainingRoom);
-        assert_eq!(training.len(), 2);
-        assert!(training.iter().all(|object| object.kind == 14));
-        assert_eq!(world.room_furniture(RoomKind::TrainingRoom), 3);
+        assert_eq!(training.len(), 5);
+        assert_eq!(find(&training, 14, (9, 4)).offset, (0, 0));
+        for at in [(8, 4), (9, 3), (9, 5), (10, 4)] {
+            assert!(training
+                .iter()
+                .any(|object| object.kind == 29 && object.at == at));
+        }
+        assert_eq!(world.room_furniture(RoomKind::TrainingRoom), 6);
+
+        // Workshop: four corner pillars with exact sin/cos offsets, block 1
+        // on the interior parity tile, block 2 on the four edges.
         let workshop = of(RoomKind::Workshop);
-        assert_eq!(workshop.len(), 2);
-        assert!(workshop
+        assert_eq!(workshop.len(), 9);
+        let pillars = [
+            ((12, 3), 0x70c, (-1423, -1531)),
+            ((14, 3), 0x10c, (1531, -1422)),
+            ((14, 5), 0x30c, (1422, 1532)),
+            ((12, 5), 0x50c, (-1532, 1423)),
+        ];
+        for (at, facing, offset) in pillars {
+            let pillar = find(&workshop, 80, at);
+            assert_eq!(pillar.facing, facing);
+            assert_eq!(pillar.offset, offset);
+        }
+        let center_kind = workshop
             .iter()
-            .all(|object| [16, 15, 46].contains(&object.kind)));
-        assert_eq!(world.room_furniture(RoomKind::Workshop), 3);
+            .find(|object| object.at == (13, 4))
+            .unwrap()
+            .kind;
+        let center = find(&workshop, center_kind, (13, 4));
+        assert!([16, 15, 46].contains(&center.kind));
+        for at in [(12, 4), (13, 3), (13, 5), (14, 4)] {
+            assert!(workshop.iter().any(|object| {
+                object.at == at && [15, 16].contains(&object.kind)
+            }));
+        }
+        assert_eq!(world.room_furniture(RoomKind::Workshop), 6);
+
+        // Casino: the adjuster is placed on the interior tile and block 1
+        // skips that tile; block 2 places 68 on the four edges.
         let casino = of(RoomKind::Casino);
-        assert_eq!(casino.len(), 2);
-        assert!(casino
-            .iter()
-            .all(|object| [87, 59, 67, 68].contains(&object.kind)));
-        assert_eq!(world.room_furniture(RoomKind::Casino), 3);
+        assert_eq!(casino.len(), 5);
+        let adjuster = find(&casino, 95, (17, 4));
+        assert_eq!(adjuster.facing, 0x400);
+        assert_eq!(adjuster.offset, (0, 0));
+        assert!(casino.iter().filter(|object| object.kind == 87 || object.kind == 59 || object.kind == 67).count() == 0);
+        for at in [(16, 4), (17, 3), (17, 5), (18, 4)] {
+            assert!(casino
+                .iter()
+                .any(|object| object.kind == 68 && object.at == at));
+        }
+        assert_eq!(world.room_furniture(RoomKind::Casino), 5);
+
+        // Torture: block 1 and block 2; a selected 62/63 spawns the hidden
+        // kind-8 wheel child at the same tile.
         let torture = of(RoomKind::TortureChamber);
-        assert_eq!(torture.len(), 2);
+        assert!(torture.iter().all(|object| [8, 61, 62, 63].contains(&object.kind)));
         assert!(torture
             .iter()
-            .all(|object| [8, 61].contains(&object.kind)));
-        assert_eq!(world.room_furniture(RoomKind::TortureChamber), 2);
+            .any(|object| object.at == (21, 4) && [8, 61].contains(&object.kind)));
+        for at in [(20, 4), (21, 3), (21, 5), (22, 4)] {
+            assert!(torture.iter().any(|object| object.at == at));
+        }
+        for object in torture.iter().filter(|object| [62, 63].contains(&object.kind)) {
+            assert!(torture.iter().any(|child| {
+                child.at == object.at && child.kind == 8
+            }));
+        }
+        assert_eq!(world.room_furniture(RoomKind::TortureChamber), torture.len() as u32);
+
+        // Guard Room: four kind-70 structural posts plus block 1.
+        let guard = of(RoomKind::GuardRoom);
+        assert_eq!(guard.len(), 5);
+        let guard_pillars = [
+            ((4, 7), 0x70c, (-1423, -1531)),
+            ((6, 7), 0x10c, (1531, -1422)),
+            ((6, 9), 0x30c, (1422, 1532)),
+            ((4, 9), 0x50c, (-1532, 1423)),
+        ];
+        for (at, facing, offset) in guard_pillars {
+            let post = find(&guard, 70, at);
+            assert_eq!(post.facing, facing);
+            assert_eq!(post.offset, offset);
+        }
+        assert!(guard
+            .iter()
+            .any(|object| object.at == (5, 8) && [71, 112].contains(&object.kind)));
+        assert_eq!(world.room_furniture(RoomKind::GuardRoom), 9);
+
+        // Hatchery: one kind-35 coop and one map RNG step for the 3x3 room.
+        let hatchery = of(RoomKind::Hatchery);
+        assert_eq!(hatchery.len(), 1);
+        assert_eq!(hatchery[0].kind, 35);
+        assert_eq!(hatchery[0].at, (9, 8));
+        assert_eq!(hatchery[0].offset, (0, 0));
+        assert_eq!(hatchery[0].facing % 0x200, 0);
+        assert_eq!(world.room_furniture(RoomKind::Hatchery), 9);
+
+        // Prison: door and bar plus block 1 on the interior tile.
+        let prison = of(RoomKind::Prison);
+        assert_eq!(prison.len(), 3);
+        assert_eq!(find(&prison, 0x6d, (13, 8)).facing, 0x400);
+        assert_eq!(find(&prison, 0x74, (13, 8)).facing, 0x400);
+        assert!(prison
+            .iter()
+            .any(|object| [49, 50, 51].contains(&object.kind) && object.at == (13, 8)));
+        assert_eq!(world.room_furniture(RoomKind::Prison), 0xffff);
+
+        // Temple: 16 candlesticks on the corners and altar 66 at the centre
+        // of a 5x5 room, which also makes it count for portal attraction.
         let temple = of(RoomKind::Temple);
-        assert_eq!(temple, vec![RoomObject {
-            kind: 66,
-            at: (12, 4),
-            owner: world.keeper_id(),
-            room: RoomKind::Temple,
-        }]);
-        assert_eq!(world.portal_room_weight(13, &vec![
-            (11, 3), (12, 3), (13, 3),
-            (11, 4), (12, 4), (13, 4),
-            (11, 5), (12, 5), (13, 5),
-        ]), 2);
+        assert_eq!(temple.len(), 17);
+        assert_eq!(temple.iter().filter(|object| object.kind == 0x6f).count(), 16);
+        for at in [(16, 7), (20, 7), (16, 11), (20, 11)] {
+            assert_eq!(temple.iter().filter(|object| object.kind == 0x6f && object.at == at).count(), 4);
+        }
+        let altar = find(&temple, 0x42, (18, 9));
+        assert_eq!(altar.facing, 0x400);
+        assert_eq!(altar.offset, (0, 0));
+        assert_eq!(world.room_furniture(RoomKind::Temple), 16);
+        let temple_tiles: Vec<(i32, i32)> = (7..12)
+            .flat_map(|y| (16..21).map(move |x| (x, y)))
+            .collect();
+        assert_eq!(
+            world.portal_room_weight(world.keeper_id(), 13, &temple_tiles),
+            2
+        );
+
+        // Graveyard: one crypt at the 5x5 room's centre and tombstones 31..34
+        // on the other eight interior tiles; boundary tiles get nothing.
+        let graveyard = of(RoomKind::Graveyard);
+        assert_eq!(graveyard.len(), 9);
+        let crypt = find(&graveyard, 75, (6, 13));
+        assert_eq!(crypt.facing, 0x200);
+        assert_eq!(crypt.offset, (0, 0));
+        let tombstones: Vec<_> = graveyard
+            .iter()
+            .filter(|object| [31, 32, 33, 34].contains(&object.kind))
+            .collect();
+        assert_eq!(tombstones.len(), 8);
+        assert!(tombstones.iter().all(|object| {
+            (5..=7).contains(&object.at.0) && (12..=14).contains(&object.at.1)
+        }));
+        assert_eq!(world.room_furniture(RoomKind::Graveyard), 8);
+
+        // Combat Pit: block 1 on its interior tile, gate-zero furniture count.
+        let combat = of(RoomKind::CombatPit);
+        assert_eq!(combat.len(), 1);
+        assert!([49, 50].contains(&combat[0].kind));
+        assert_eq!(combat[0].at, (23, 8));
+        assert_eq!(world.room_furniture(RoomKind::CombatPit), 8);
+
+        // Four Training Targets in the Training Room plus one Hatchery coop
+        // plus the first Graveyard roll advance the persistent map RNG.
+        assert_ne!(world.map_rng, 0);
     }
 
-    /// Graveyard crypts occupy non-adjacent interior tiles, reduce the free
-    /// capacity, and become the Vampire's spawn tile.
+    /// Graveyard crypts roll from the persistent map RNG, occupy non-adjacent
+    /// interior tiles, reduce the free capacity, and become the Vampire's
+    /// spawn tile. The 5x5 room's only eligible tile is its centre.
     #[test]
     fn graveyard_crypts_occupy_tiles_and_raise_vampires_on_them() {
         let mut grid = Grid::filled(14, 10, Tile::Floor);
@@ -23365,14 +24287,73 @@ mod tests {
             })
             .map(|object| object.at)
             .collect();
-        assert_eq!(crypts, vec![(5, 4), (5, 6), (7, 4), (7, 6)]);
-        assert_eq!(world.room_furniture(RoomKind::Graveyard), 21);
+        assert_eq!(crypts, vec![(6, 5)]);
+        assert_eq!(world.room_furniture(RoomKind::Graveyard), 8);
         let keeper = world.keeper_id();
         world.graveyard_corpse((6, 5), 200);
         assert_eq!(world.graveyard_decompose.get(&(keeper, 4, 3)), Some(&140));
         assert_eq!(world.creatures.len(), 1);
         assert_eq!(world.creatures[0].kind, CreatureKind::Vampire);
-        assert_eq!(world.creatures[0].at, crypts[0]);
+        assert_eq!(world.creatures[0].at, (6, 5));
+    }
+
+    /// A larger Graveyard rerolls from the saved map RNG each tick and keeps
+    /// the crypts and RNG state across save/load.
+    #[test]
+    fn graveyard_crypts_persist_and_reroll_with_the_map_rng() {
+        let mut grid = Grid::filled(13, 13, Tile::Floor);
+        grid.set(1, 1, Tile::Heart);
+        grid.set_owner(1, 1, 3);
+        for x in 3..=11 {
+            for y in 3..=11 {
+                grid.set(x, y, Tile::Graveyard);
+                grid.set_owner(x, y, 3);
+            }
+        }
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            ..Scenario::default()
+        };
+        let world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 1), (0, 0), scenario);
+        let crypts = |world: &World| -> Vec<(i32, i32)> {
+            world
+                .room_objects()
+                .iter()
+                .filter(|object| {
+                    object.room == RoomKind::Graveyard && object.kind == 75
+                })
+                .map(|object| object.at)
+                .collect()
+        };
+        let first = crypts(&world);
+        assert!(!first.is_empty() && first.len() <= 8);
+        for (i, &(x, y)) in first.iter().enumerate() {
+            assert!((4..=10).contains(&x) && (4..=10).contains(&y));
+            for &(ox, oy) in first.iter().skip(i + 1) {
+                assert!(
+                    (x - ox).abs().max((y - oy).abs()) >= 2,
+                    "crypts stay non-adjacent"
+                );
+            }
+        }
+        let rng_before = world.map_rng;
+        assert_ne!(rng_before, 0);
+        let saved = world.save_text();
+        assert!(saved.contains(&format!("map_rng {rng_before}")));
+        assert!(saved.contains("crypt "));
+        let loaded = World::load_text(&saved).unwrap();
+        assert_eq!(loaded.map_rng, world.map_rng);
+        assert_eq!(loaded.graveyard_crypts, world.graveyard_crypts);
+        assert_eq!(loaded.state_hash(), world.state_hash());
+        assert_eq!(crypts(&loaded), first);
+        let mut world = loaded;
+        world.step();
+        assert_ne!(world.map_rng, rng_before);
+        let second = crypts(&world);
+        assert!(!second.is_empty() && second.len() <= 8);
+        assert_ne!(second, first, "the next tick rerolls the crypts");
     }
 
     /// Wooden and Stone Bridge tiles are rooms in the player's room list,
@@ -27621,7 +28602,7 @@ mod tests {
             sleep: 0,
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 62\n"));
+        assert!(text.starts_with("freedkii-save 63\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);

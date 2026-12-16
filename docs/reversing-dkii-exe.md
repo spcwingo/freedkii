@@ -126,48 +126,66 @@ the recovered structures belong.
   `thing+0x129`, type at `thing+0x12b`, matched against the six bytes at
   `room_type+0x431`) for Library, Training Room, Workshop and Casino; the
   objects without the `+1` for the Torture Chamber; `0xffff` for the Prison;
-  and counts of tiles passing `FUN_0044cc60` for the Graveyard (nonzero) and
-  the Temple and Combat Pit (zero). `FUN_0044cc60` is the placement gate: it
-  reports a room tile that still wants furniture, so furniture ends up one
-  object per qualifying tile, with Guard Rooms, Workshops and Casinos using
-  alternate tiles (`(x + y + room+0x7d) & 1 == 0`), the Graveyard skipping a
-  tile that already holds a type-`'K'` thing, and the Portal, Heart and both
-  bridges never wanting any. The gate itself switches on the room kind byte:
-  kinds 3, 5, 8 and 0x11 (Portal, Heart, Wooden Bridge, Stone Bridge) never
-  want furniture; kinds 9, 10 and 0xf (Guard Room, Workshop, Casino) want the
-  tiles whose `(x + y + room+0x7d) & 1 == 0`; kind 0xe (Graveyard) wants a
-  tile until a type-`'K'` thing already sits on it; every other kind wants
-  every free tile. A tile is free when its room id is nonzero and its thing
-  byte at `tile+0xc` is `-1`. `room+0x7d` has two writers: the room constructor
-  zeroes it, and `FUN_004e43c0` sets it, for kinds 9, 10 and 0xf only, to the
-  parity of the room's leftmost free tile — it scans the room's tile chain
-  (`room+0x2d`/`room+0x2e`) and keeps the first tile with the smallest x, which
-  makes the alternate-tile pattern start at the room's left edge.
+  and counts of tiles passing `FUN_0044cc60` for the Graveyard (nonzero)
+  and the Temple and Combat Pit (zero). `FUN_0044cc60` is the placement gate:
+  it reports whether a room tile still wants furniture. It first requires
+  `tile+0xc == 0xff`, the 8-bit same-room neighbour mask covering all eight
+  neighbours; external things do not affect it. Portal (3), Heart (5) and
+  both bridges (8, 17) always return zero. Guard Room (9), Workshop (10)
+  and Casino (15) require `(x + y) & 1 == room+0x7d`; Graveyard (14)
+  rejects a tile already holding a crypt; every other kind accepts any
+  interior tile. `room+0x7d` has two writers: the room constructor zeroes
+  it, and `FUN_004e43c0` sets it, for kinds 9, 10 and 15 only, to the parity
+  of the room's leftmost interior tile — it scans the room's tile chain
+  (`room+0x2d`/`room+0x2e`) for the first tile with the full neighbour
+  mask, smallest x then y.
 
   The runtime room definition is built from the loader record by
   `FUN_004dfd50`: it copies the eight auto-list bytes at loader `+0x46e` to
   runtime `+0x431`, sets the `+0x43d`/`+0x43e` flag bits from the raw
   definition and room kind, and copies `+0x466`..`+0x46a` into the runtime
-  fields. `FUN_004e2fd0` then runs the per-kind placement handlers and two
-  auto-list blocks: when list byte `+0x431` is nonzero and bit 5 of the
-  word at `+0x43d` is set, it walks the room tiles whose gate accepts, picks
-  an object from the list's nonzero prefix (up to four entries, or three
-  when bit 8 is set) with the deterministic tile-coordinate LCG hash at
-  `0x4e318c`..`0x4e3204`, spawns it through `FUN_004ae5f0`, links it to the
-  room list and sets thing `+0x132 = 1`. When list byte `+0x434` is nonzero
-  and bit 8 of `+0x43d` is set, a second block walks tiles accepted by
-  `FUN_0044cd80` (a neighbouring-room/edge check) and places from list bytes
-  `+0x434`..`+0x436` with a second hash.
+  fields. `FUN_004e2fd0` then runs the per-kind structural handlers and two
+  auto-list blocks. The first block runs when list[0] is nonzero and bit 5
+  of `+0x43d` is set: it walks the room tiles whose gate accepts, picks an
+  object from the list's nonzero prefix (up to four entries, clamped to
+  three when bit 8 is set and the prefix has four) with the deterministic
+  tile-coordinate LCG hash at `0x4e318c`..`0x4e3204`, spawns it through
+  `FUN_004ae5f0`, links it to the room list and sets thing `+0x132 = 1`.
+  It places at offset zero with facing zero, except Torture Wheel (kind 8),
+  whose facing comes from `FUN_004e7510(tick, x, y)`.
 
-  The port's `World::room_objects` derives these objects from the room tiles:
-  Library, Training Room and Torture Chamber place one object per tile,
-  Workshop and Casino place on the parity gate, Graveyard places crypts (75)
-  on interior tiles with no adjacent crypt and tombstones (31..34) elsewhere,
-  and Temple places its altar (66) on the first interior tile. The second
-  auto-list block and the per-kind structural objects (Guard Post, Workshop
-  Pillar, Prison door, Temple candlesticks, Casino adjuster) are not yet
-  modelled, and crypt placement uses scan order instead of the original's
-  random interior pick.
+  The second block runs when list[3] is nonzero and bit 8 of `+0x43d` is
+  set. Its tile test is `FUN_0044cd80`: a cardinal neighbour must be an
+  in-bounds aligned wall (Rock with terrain definition `+0x17b` bit `0x10000`,
+  terrain codes 1, 9 and 30), both side cardinals must belong to the room,
+  and both diagonals must be wall-aligned; alignment is lazy on the first
+  qualifying direction (even sets `align_x = x & 1`, odd sets
+  `align_y = 1 - (y & 1)`), and the direction is accepted when even
+  `(align_x + x) & 1 == 0` or odd `(align_y + y) & 1 == 1`; the first
+  accepted cardinal direction wins. It picks from list[3..6], faces
+  `((dir + 2) & 3) * 0x200`, and offsets by `±0x700` along `dir`.
+  Kinds 62 and 63 use `±0x480` and spawn a child kind 8 at `±0x7c0` with
+  the same facing; a selected kind 8 uses the wheel facing and offset
+  `±0x7c0`; kind 29 advances the persistent map RNG once per placement.
+
+  The structural handlers run before those blocks: Guard Room and Workshop
+  place corner posts/pillars (kinds 70 and 80) from room tile corner masks
+  using sin/cos offsets; Hatchery places `min(tiles/6, 36)` coops (35) with
+  squared spacing of at least 3; Temple places four candlesticks (111) per
+  corner mask match and an altar (66) on the first interior tile whose
+  neighbours all qualify; Prison places door 109 and bar 116 and Casino
+  places adjuster 95 on the first gate tile whose north three tiles fail
+  the gate; Graveyard rolls `tiles/10` crypts (75) uniformly over eligible
+  interior tiles with the persistent map RNG (`state*0x19660d+0x3c6ef35f`,
+  draw `ror 13`, `% count`), one step per successful roll.
+
+  The port's `World::refresh_room_objects` rebuilds every owner's list each
+  tick in global scan order, simulates the same map RNG consumption for
+  Hatchery, Graveyard and kind-29 placements, and stores the rolled crypts.
+  `World::room_objects` reports structural, first-block and second-block
+  objects with facing and offset; furniture counts and Graveyard Vampire
+  placement follow the same lists. Save format 63 stores the persistent
+  `map_rng` and each room's `crypt` tiles.
 
   The list is the local player's, and the Portal and the Heart are in it.
   `FUN_004d8fc0`'s cases for kinds 3 and 5 prove both are room objects, and the
@@ -1300,12 +1318,12 @@ object ids already follow, so type 8 is row 7 of `Creatures.kwd` — the
 `Objects.kwd`, the **Graveyard Crypt**. The shipped rule is therefore: a
 Graveyard collects 60 decompose points and raises a vampire, on a crypt tile
 when it has one and on a free tile otherwise. `FUN_004d2550` places those
-crypts by looping `room_tiles / 10` times over `FUN_004d2940`, which finds a
-free tile whose eight neighbours are all free tiles of the same owner's
-Graveyard; the port models the resulting non-adjacent interior crypts, which
-block the placement gate `FUN_0044cc60` (its Graveyard branch rejects a tile
-whose thing chain already holds a type-`'K'` thing) and are preferred by
-`FUN_004d27b0` when `[room_type+0x44f]` is nonzero.
+crypts by looping `room_tiles / 10` times over `FUN_004d2940`, which picks a
+tile whose eight neighbours are all free eligible tiles of the same owner's
+Graveyard using the persistent map RNG; the resulting non-adjacent interior
+crypts block the placement gate `FUN_0044cc60` (its Graveyard branch rejects
+a tile already holding a crypt) and are preferred by `FUN_004d27b0` when
+`[room_type+0x44f]` is nonzero.
 
 ## The temple's sacrifice table
 

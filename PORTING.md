@@ -60,9 +60,11 @@ What is implemented and verified:
   torture-chamber prerequisites (a fallen creature or hero leaves a dead body
   for 60 seconds, then its `Creatures.kwd` `+0xF22` value — 200 for most,
   5000 for the Dark Angel, 0 for imps and the undead — feeds the graveyard
-  room it lies in; 60 points raise a Vampire on a free tile once the owner's
-  summed graveyard capacity admits the room's dead bodies; crypt objects are
-  not modelled yet, so the Vampire always takes a free tile);
+  room it lies in; 60 points raise a Vampire on a rolled crypt tile when the
+  room has crypts and on a free tile otherwise once the owner's summed
+  graveyard capacity admits the room's dead bodies; crypts, structural room
+  objects and furniture follow the shipped handlers and are rebuilt each tick
+  from the saved persistent map RNG);
 - 13 creature types with distinct hit points, damage, range, speed, mana cost
   and research tier; shipped health/damage/pay values; experience and levelling
   to 10; a claimed portal that attracts them according to the rooms built, and
@@ -2081,19 +2083,18 @@ nothing else consumes the tag. Leaving possession clears the order too
 `World::group_count` is the number of living Keeper creatures still in it, so
 mpd3's `>= 5` record is satisfiable.
 37 likewise reads the creature's carried gold — the treat purse, seeded from a
-placed creature's record gold — against `Creatures.kwd` `+0xF1E` scaled by the
-level's gold row (stat 6), which is the top layer's `0x491d09` calculation. 12
+placed creature's record gold — against `Creatures.kwd` `+0xF1E` scaled by
+the level's gold row (stat 6), which is the top layer's `0x491d09`
+calculation. 12
 is the port's own approximation:
 the executable's raiser is unfound and the top layer reports zero, but the
 port counts the first victim of a fear trap, the only thing in its simulation
 that makes a creature afraid. Condition 44's corpse window is now
 modelled: a fallen party member leaves a dead body that holds the kill count
 back until it rots, matching the original's subtraction of things still in
-the level. What remains for a 1:1 replacement is condition 68's furniture
-objects (the core counts occupied tiles for the Temple, Combat Pit and
-Graveyard, but cannot see furniture that failed to place, has no crypt
-objects, and does not build hero gates as rooms), and the per-event identity
-of the bare hooks. Per-creature mana is now
+the level. What remains for a 1:1 replacement is hero gates as rooms (the
+core does not add hero-gate tiles to the room list) and the per-event
+identity of the bare hooks. Per-creature mana is now
 shipped too: every Keeper creature pays 250 a second scaled by row 10, with
 the original's 500 cap on that payment, so the port no longer relies on room
 income alone. A `Turncoat` convert is now
@@ -2298,8 +2299,7 @@ one measure per kind:
 | `Rooms.kwd` | room | stored value |
 | --- | --- | --- |
 | 3 | Portal | 0 |
-| 6, 7, 15 | Library, Training Room, Casino | 1 + furniture objects |
-| 10 | Workshop | 1 + furniture objects, and `3 ×` the rejected tiles in `room+0x59` |
+| 6,7,10,15 | Library/Training/Workshop/Casino | 1 + objects (0 if none) |
 | 12 | Torture Chamber | furniture objects |
 | 11 | Prison | `0xffff` |
 | 14 | Graveyard | tiles where the placement gate returns nonzero |
@@ -2310,14 +2310,17 @@ A furniture object is an entry in the room's own list at `room+0xe`; entries
 link on at `thing+0x129`, carry their type at `thing+0x12b`, and count when
 that byte is one of the six at the room definition's `+0x431`. The placement
 gate `FUN_0044cc60` explains the counts: it reports a room tile that still
-wants furniture, which is a tile with a room and no thing on it, except that
-Portal, Heart and both bridge kinds never want any, Guard Rooms, Workshops
-and Casinos only want them when `(x + y + room+0x7d) & 1 == 0` (alternate
-tiles), and a Graveyard declines a tile that already holds a type-`'K'`
-thing. Furniture therefore lands one object per qualifying tile — the same
-one-per-tile the level's own lines promise ("Every bookcase in your Library
-will attract another Warlock"; build the Training Room four by four "so that
-there'll be targets").
+wants furniture. It first requires `tile+0xc == 0xff`, the 8-bit same-room
+neighbour mask covering all eight neighbours; things standing on the tile
+play no part. Portal, Heart and both bridge kinds never want any; Guard
+Rooms, Workshops and Casinos only want alternate tiles
+(`(x + y) & 1 == room+0x7d`, the parity of the room's leftmost interior
+tile); a Graveyard rejects a tile already holding a crypt; every other kind
+accepts any interior tile. Furniture therefore lands on qualifying interior
+tiles — the same one-per-tile the level's own lines promise ("Every bookcase
+in your Library will attract another Warlock"; build the Training Room four
+by four "so that there'll be targets") — while the second auto-list block
+adds wall-edge objects.
 
 The five shipped records name rooms 6, 7 and 10 — Library, Training Room and
 Workshop — and compare the sum with one, so they only ask whether the room
@@ -2328,8 +2331,9 @@ The core recovers the player's room list from the grid: each room is an
 orthogonally connected group of tiles of one kind, so touching rooms merge and
 two rooms of one kind with rock between them stay two, and it sums
 `FUN_004d8fc0`'s value over every room of the kind, so two separate libraries
-report two `+ 1`s. The tile count agrees at that boundary, since a built
-Library or Training Room holds a furniture object on every tile.
+report two `+ 1`s. Only interior tiles with all eight neighbours in the room
+pass the gate; the second auto-list block adds more objects against aligned
+rock walls.
 
 A tile joins the list only when it is the human Keeper's (`owner ==
 keeper_id`) or carries no owner byte at all — the levels FreeDKII generates
@@ -2357,24 +2361,28 @@ through `FUN_004bcf50(kind)`, or over every room when the byte is zero. Level
 1's script uses both forms — `Lair < 15`, `Hatchery >= 9` and a zero kind at
 `<= 10`.
 
-The gate's occupied-tile test is modelled: a tile holding a living creature,
-hero, chicken, prisoner, dead body, loose pickup, trap or door is not free, so
-the Temple and Combat Pit count those tiles and the Graveyard counts the free
-ones. Rooms now place objects from their `Rooms.kwd` auto list: Library,
-Training Room and Torture Chamber place one object per tile, Workshop and
-Casino place on the leftmost-free parity tiles, the Temple places its altar
-(66) on the first interior tile, and the Graveyard places crypts (75) on
-non-adjacent interior tiles with tombstones (31..34) on the other tiles. The
+The neighbour-mask gate is modelled, including the Graveyard's crypt exclusion
+and the parity of the room's leftmost interior tile. Structural handlers run
+before the two auto-list blocks: Guard Room posts (70) and Workshop pillars
+(80) sit on corner masks with exact sin/cos offsets; Hatchery coops (35) use
+`min(tiles/6, 36)` attempts and squared spacing of at least 3; Temple
+candlesticks (111) spawn four per matching corner plus an altar (66) on a
+fully interior qualifying tile; Prison places door 109 and bar 116 and Casino
+places adjuster 95 on the first gate tile whose north three fail the gate.
+The first block places from the handwritten auto list on gate tiles (with the
+Torture Wheel's angle from the clock), and the second places wall-edge objects
+from `FUN_0044cd80`'s aligned-rock rule with the recovered cardinal facing and
+offsets, including the kind-62/63 wheel child and kind-29 map-RNG step. The
 Library, Training Room, Workshop, Casino and Torture Chamber furniture counts
-come from those objects; Graveyard crypts are excluded from free capacity and
-a raised Vampire stands on a crypt tile when one exists.
+come from those objects; Graveyard crypts are excluded from free capacity.
 
-The auto objects are derived deterministically from the room's tile layout,
-so saves need no new record and reload the same objects. The original picks
-crypt tiles with a random search and tries `tiles / 10` times per tile change,
-and it has a second auto-list block gated on `FUN_0044cd80` whose extra
-objects and orientations are not yet modelled; the port walks tiles in scan
-order and places the first block's one object per qualifying tile.
+All of these objects are rebuilt every tick in global scan order, consuming
+the persistent map RNG (`state*0x19660d+0x3c6ef35f`, draw `ror 13`) for
+Hatchery coops, Graveyard crypts (`tiles/10` rolls over qualifying interior
+tiles) and kind-29 placements. A raised Vampire picks a rolled crypt tile when
+one exists and otherwise takes a free tile. Save format 63 stores `map_rng`
+and each room's `crypt <owner> <anchor_x> <anchor_y> <x> <y>` lines, so a
+reload restores the same crypts and RNG state.
 
 The Wooden and Stone Bridges
 (records 8 and 17) are now rooms too: their `WoodenBridge`/`StoneBridge` tiles
@@ -3600,8 +3608,10 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
     `decompose <owner> <x> <y> <points>` keyed by the room's first tile and
     seeds a format 60 line into the first owned graveyard room on load. Format
     62 writes each live dead body as `dead_body <x> <y> <side> <kind> <level>
-    <health> <party>`; older saves start with none. Older saves start every
-    meter empty.
+    <health> <party>`; older saves start with none. Format 63 writes
+    `map_rng <state>` and one `crypt <owner> <anchor_x> <anchor_y> <x> <y>`
+    line per rolled Graveyard crypt; older saves default to zero and no
+    crypts. Older saves start every meter empty.
 
 15. The player's command interface. The port has selection only where the
     shipped manual describes it — the possessed group (7 and clicks, Ctrl+G) —
