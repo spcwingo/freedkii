@@ -11,11 +11,11 @@
 //! its wave. A victory here is therefore not the same as clearing every wave,
 //! and a defeat records the generic strategy's limits rather than an
 //! unwinnable map. Its block builder searches contiguous `Floor` or `Dirt`,
-//! the terrain `World::build` accepts, so a heart area that offers either can
-//! raise the rooms its summon plan expects. Set `DK2_DATA` to the
-//! game's `Data` directory and run with `--ignored`; the sweep takes about
-//! twenty-five minutes and exists to record a baseline, not to gate the
-//! ordinary suite.
+//! the terrain `World::build` accepts, across the realm's actual grid, so a
+//! heart area that offers either can raise the rooms its summon plan expects.
+//! Set `DK2_DATA` to the game's `Data` directory and run with `--ignored`; in
+//! release mode the sweep takes about a minute and exists to record a
+//! baseline, not to gate the ordinary suite.
 
 use freedkii_core::{CreatureKind, Difficulty, Outcome, RoomKind, Spell, Tile, World};
 use freedkii_level::load;
@@ -27,18 +27,19 @@ fn maps_dir() -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
-/// Build a rectangular room on the nearest block of free floor.
+/// Build a rectangular room on the nearest block of free ground.
 ///
 /// The old harness laid every room as a single tile, which counts as one
 /// room but gives no room its area effect. A player digs a room out as a
-/// block, so this searches the map for `w`x`h` floor whose top-left corner is
-/// closest to the heart and builds the whole block at once. It accepts
-/// `Floor` or `Dirt`, matching what `World::build` allows for an ordinary
-/// room.
+/// block, so this searches the whole realm grid for `w`x`h` floor whose
+/// top-left corner is closest to the heart and builds the whole block at once.
+/// It uses the grid's own dimensions because retail realms are much larger
+/// than the 40x24 generated campaign maps. It accepts `Floor` or `Dirt`,
+/// matching what `World::build` allows for an ordinary room.
 fn build_block_near_heart(world: &mut World, room: RoomKind, w: i32, h: i32) -> bool {
     let mut best: Option<((i32, i32), i32)> = None;
-    for y in 0..=freedkii_core::MAP_HEIGHT - h {
-        for x in 0..=freedkii_core::MAP_WIDTH - w {
+    for y in 0..=world.grid.height() - h {
+        for x in 0..=world.grid.width() - w {
             let free = (y..y + h).all(|ty| {
                 (x..x + w).all(|tx| {
                     matches!(
@@ -64,6 +65,44 @@ fn build_block_near_heart(world: &mut World, room: RoomKind, w: i32, h: i32) -> 
 }
 
 #[test]
+fn block_builder_accepts_dirt_and_floor() {
+    let mut world = World::start(23, 0);
+    for y in 0..world.grid.height() {
+        for x in 0..world.grid.width() {
+            world.grid.set(x, y, Tile::Rock);
+        }
+    }
+    world
+        .grid
+        .set(world.heart_at.0, world.heart_at.1, Tile::Heart);
+    for y in 3..5 {
+        for x in 3..5 {
+            world.grid.set(x, y, Tile::Dirt);
+        }
+    }
+    world.gold = 10_000;
+    world.make_room_available(RoomKind::Hatchery);
+    assert!(
+        build_block_near_heart(&mut world, RoomKind::Hatchery, 2, 2),
+        "a dirt block should be buildable"
+    );
+    assert_eq!(world.grid.get(3, 3), Some(Tile::Hatchery));
+    assert_eq!(world.grid.get(4, 4), Some(Tile::Hatchery));
+    for y in 6..8 {
+        for x in 6..8 {
+            world.grid.set(x, y, Tile::Floor);
+        }
+    }
+    world.make_room_available(RoomKind::Lair);
+    assert!(
+        build_block_near_heart(&mut world, RoomKind::Lair, 2, 2),
+        "a floor block should still be buildable"
+    );
+    assert_eq!(world.grid.get(6, 6), Some(Tile::Lair));
+    assert_eq!(world.grid.get(7, 7), Some(Tile::Lair));
+}
+
+#[test]
 #[ignore = "long: plays all twenty retail realms for up to 20000 ticks"]
 fn every_retail_realm_reaches_a_decisive_outcome() {
     let Some(dir) = maps_dir() else {
@@ -77,10 +116,16 @@ fn every_retail_realm_reaches_a_decisive_outcome() {
         let mut world = map
             .to_world(level, 23, Difficulty::Normal)
             .unwrap_or_else(|error| panic!("level {}: {error}", level + 1));
-        let seams: Vec<(i32, i32)> = (0..freedkii_core::MAP_HEIGHT)
-            .flat_map(|y| (0..freedkii_core::MAP_WIDTH).map(move |x| (x, y)))
+        let mut seams: Vec<(i32, i32)> = (0..world.grid.height())
+            .flat_map(|y| (0..world.grid.width()).map(move |x| (x, y)))
             .filter(|&(x, y)| matches!(world.grid.get(x, y), Some(Tile::Gold) | Some(Tile::Gems)))
             .collect();
+        // Row-major discovery order starves the seams beside the heart when
+        // the realm is large. Queue the nearest seams first so the imps dig
+        // the closer income before the distant ones.
+        seams.sort_by_key(|&(x, y)| {
+            (x - world.heart_at.0).abs() + (y - world.heart_at.1).abs()
+        });
         // Room, how many, and the block size a player would dig. Training
         // and guard rooms are in the plan because the old harness left them
         // out while still expecting an army to hold the heart.
@@ -103,6 +148,17 @@ fn every_retail_realm_reaches_a_decisive_outcome() {
                     let _ = world.dig(x, y);
                 }
                 for (room, want, w, h) in plan {
+                    if !world.room_available(room)
+                        || world.room_count(room) >= want
+                    {
+                        continue;
+                    }
+                    // Hold the gold for this higher-priority room instead of
+                    // spending it on a cheaper room later in the plan.
+                    let cost = room.cost().saturating_mul((w * h) as u32);
+                    if world.gold < cost {
+                        break;
+                    }
                     let mut guard = 0;
                     while world.room_count(room) < want && guard < want * 4 {
                         guard += 1;
@@ -111,31 +167,34 @@ fn every_retail_realm_reaches_a_decisive_outcome() {
                         }
                     }
                 }
-                let imps = world
-                    .creatures
-                    .iter()
-                    .filter(|creature| creature.kind == CreatureKind::Imp)
-                    .count();
                 for kind in [
-                    CreatureKind::BlackKnight,
                     CreatureKind::DarkAngel,
-                    CreatureKind::Mistress,
-                    CreatureKind::Salamander,
+                    CreatureKind::BlackKnight,
+                    CreatureKind::BileDemon,
                     CreatureKind::Vampire,
+                    CreatureKind::Salamander,
                     CreatureKind::Troll,
+                    CreatureKind::Mistress,
                     CreatureKind::Warlock,
-                    CreatureKind::Goblin,
+                    CreatureKind::DarkElf,
                     CreatureKind::Skeleton,
+                    CreatureKind::Goblin,
                 ] {
                     let _ = world.summon(kind);
                 }
-                if imps < 12 {
-                    let _ = world.summon(CreatureKind::Imp);
-                }
-                if let Some(at) = world.heroes.first().map(|hero| hero.at) {
+                let target = world
+                    .heroes
+                    .iter()
+                    .filter(|hero| hero.hp > 0)
+                    .min_by_key(|hero| {
+                        (hero.at.0 - world.heart_at.0).abs()
+                            + (hero.at.1 - world.heart_at.1).abs()
+                    })
+                    .map(|hero| hero.at);
+                if let Some(at) = target {
                     while world.cast_at(Spell::Thunderbolt, at).is_ok() {}
                     while world.cast_at(Spell::Inferno, at).is_ok() {}
-                    if world.heroes.len() > 8 {
+                    if world.heroes.iter().filter(|hero| hero.hp > 0).count() > 8 {
                         while world.cast_at(Spell::Turncoat, at).is_ok() {}
                     }
                 }
