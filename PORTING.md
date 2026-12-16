@@ -2360,11 +2360,23 @@ through `FUN_004bcf50(kind)`, or over every room when the byte is zero. Level
 The gate's occupied-tile test is modelled: a tile holding a living creature,
 hero, chicken, prisoner, dead body, loose pickup, trap or door is not free, so
 the Temple and Combat Pit count those tiles and the Graveyard counts the free
-ones. Furniture objects themselves are still absent: the Library, Training
-Room, Workshop and Casino count tiles plus one rather than placed objects, a
-single-tile Workshop or Casino on the unfurnished side of the parity still
-differs, and the Graveyard has no crypt objects to occupy its tiles. The
-Wooden and Stone Bridges
+ones. Rooms now place objects from their `Rooms.kwd` auto list: Library,
+Training Room and Torture Chamber place one object per tile, Workshop and
+Casino place on the leftmost-free parity tiles, the Temple places its altar
+(66) on the first interior tile, and the Graveyard places crypts (75) on
+non-adjacent interior tiles with tombstones (31..34) on the other tiles. The
+Library, Training Room, Workshop, Casino and Torture Chamber furniture counts
+come from those objects; Graveyard crypts are excluded from free capacity and
+a raised Vampire stands on a crypt tile when one exists.
+
+The auto objects are derived deterministically from the room's tile layout,
+so saves need no new record and reload the same objects. The original picks
+crypt tiles with a random search and tries `tiles / 10` times per tile change,
+and it has a second auto-list block gated on `FUN_0044cd80` whose extra
+objects and orientations are not yet modelled; the port walks tiles in scan
+order and places the first block's one object per qualifying tile.
+
+The Wooden and Stone Bridges
 (records 8 and 17) are now rooms too: their `WoodenBridge`/`StoneBridge` tiles
 join the room list as connected rooms and report their tile count. No shipped
 record reads a bridge room, but conditions 24 and 68 count them like any
@@ -3517,8 +3529,8 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
     `FUN_004d2250` returns the furniture word at `+0x64`, except Prison (11)
     and Combat Pit (16), which count tiles through the level vtable, and
     Temple (13), which returns 2 only while it holds the thing with
-    `+0x12b == 0x42`; the port counts all tiles for the first two and
-    approximates any nonempty owned Temple as holding its altar. The
+    `+0x12b == 0x42`; the port counts all tiles for the first two and checks
+    for the Temple Hand altar object the Temple placement creates. The
     availability filter `0x4d1c50` checks every row of the two-row table at
     `+0x788` and fails if any row fails; only Bile Demon has a nonzero
     threshold among Keeper definitions, `(room 4, 25)`, so the port requires

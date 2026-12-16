@@ -144,6 +144,31 @@ the recovered structures belong.
   (`room+0x2d`/`room+0x2e`) and keeps the first tile with the smallest x, which
   makes the alternate-tile pattern start at the room's left edge.
 
+  The runtime room definition is built from the loader record by
+  `FUN_004dfd50`: it copies the eight auto-list bytes at loader `+0x46e` to
+  runtime `+0x431`, sets the `+0x43d`/`+0x43e` flag bits from the raw
+  definition and room kind, and copies `+0x466`..`+0x46a` into the runtime
+  fields. `FUN_004e2fd0` then runs the per-kind placement handlers and two
+  auto-list blocks: when list byte `+0x431` is nonzero and bit 5 of the
+  word at `+0x43d` is set, it walks the room tiles whose gate accepts, picks
+  an object from the list's nonzero prefix (up to four entries, or three
+  when bit 8 is set) with the deterministic tile-coordinate LCG hash at
+  `0x4e318c`..`0x4e3204`, spawns it through `FUN_004ae5f0`, links it to the
+  room list and sets thing `+0x132 = 1`. When list byte `+0x434` is nonzero
+  and bit 8 of `+0x43d` is set, a second block walks tiles accepted by
+  `FUN_0044cd80` (a neighbouring-room/edge check) and places from list bytes
+  `+0x434`..`+0x436` with a second hash.
+
+  The port's `World::room_objects` derives these objects from the room tiles:
+  Library, Training Room and Torture Chamber place one object per tile,
+  Workshop and Casino place on the parity gate, Graveyard places crypts (75)
+  on interior tiles with no adjacent crypt and tombstones (31..34) elsewhere,
+  and Temple places its altar (66) on the first interior tile. The second
+  auto-list block and the per-kind structural objects (Guard Post, Workshop
+  Pillar, Prison door, Temple candlesticks, Casino adjuster) are not yet
+  modelled, and crypt placement uses scan order instead of the original's
+  random interior pick.
+
   The list is the local player's, and the Portal and the Heart are in it.
   `FUN_004d8fc0`'s cases for kinds 3 and 5 prove both are room objects, and the
   shipped scripts test them: level 1's `Portal = 0` holds only while no imp has
@@ -1274,7 +1299,13 @@ object ids already follow, so type 8 is row 7 of `Creatures.kwd` — the
 **Vampire** (the Skeleton is row 8, type 9). `0x4b` is 75, row 74 of
 `Objects.kwd`, the **Graveyard Crypt**. The shipped rule is therefore: a
 Graveyard collects 60 decompose points and raises a vampire, on a crypt tile
-when it has one and on a free tile otherwise.
+when it has one and on a free tile otherwise. `FUN_004d2550` places those
+crypts by looping `room_tiles / 10` times over `FUN_004d2940`, which finds a
+free tile whose eight neighbours are all free tiles of the same owner's
+Graveyard; the port models the resulting non-adjacent interior crypts, which
+block the placement gate `FUN_0044cc60` (its Graveyard branch rejects a tile
+whose thing chain already holds a type-`'K'` thing) and are preferred by
+`FUN_004d27b0` when `[room_type+0x44f]` is nonzero.
 
 ## The temple's sacrifice table
 
