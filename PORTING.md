@@ -3582,9 +3582,11 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
     format 59 writes `portal_pool`/`portal_slots` for the human Keeper and
     `rival_portal_pool`/`rival_portal_slots` for rivals; legacy
     `portal_roster`/`rival_roster` lines load as counts and the old
-    `portal_block` word is ignored. Format 60 writes `decompose <owner>
-    <points>` for each side's graveyard meter; older saves start every meter
-    empty.
+    `portal_block` word is ignored. Format 60 wrote `decompose <owner>
+    <points>` for each side's pooled graveyard meter; format 61 writes
+    `decompose <owner> <x> <y> <points>` keyed by the room's first tile and
+    seeds a format 60 line into the first owned graveyard room on load. Older
+    saves start every meter empty.
 
 15. The player's command interface. The port has selection only where the
     shipped manual describes it — the possessed group (7 and clicks, Ctrl+G) —

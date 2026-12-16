@@ -23,7 +23,7 @@ pub mod hiscores;
 pub mod script;
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
 /// Map width in tiles.
 pub const MAP_WIDTH: i32 = 40;
@@ -5307,10 +5307,10 @@ pub struct World {
     pub payday_interval: u64,
     /// Gold a placed `Increase Gold` special adds, variable 27.
     pub special_gold: u32,
-    /// Decompose points collected by each side's graveyards (`room+0x49`).
-    /// The original keeps the meter on each graveyard room; the port pools it
-    /// per owner. Saved as `decompose <owner> <points>`.
-    pub graveyard_decompose: BTreeMap<u8, u32>,
+    /// Decompose points of each graveyard room (`room+0x49`), keyed by
+    /// `(owner, anchor_x, anchor_y)` where the anchor is the room's
+    /// scan-order first tile. Saved as `decompose <owner> <x> <y> <points>`.
+    pub graveyard_decompose: BTreeMap<(u8, i32, i32), u32>,
     /// Imps the free-imp rule keeps in the dungeon.
     pub imp_minimum: u32,
     /// Ticks between free imps while below [`World::imp_minimum`].
@@ -14243,36 +14243,78 @@ impl World {
         if owner != keeper && !self.rivals.iter().any(|rival| rival.id == owner) {
             return;
         }
+        let room_tiles = self.graveyard_room_tiles(at, owner);
+        let Some(anchor) = room_tiles.iter().copied().min() else {
+            return;
+        };
+        // A room that has merged or been reshaped carries its meter to the
+        // surviving component anchor with the same owner.
+        let mut carried = 0u32;
+        let stale: Vec<(u8, i32, i32)> = self
+            .graveyard_decompose
+            .keys()
+            .copied()
+            .filter(|key| key.0 == owner && room_tiles.contains(&(key.1, key.2)))
+            .collect();
+        for key in stale {
+            carried = carried.saturating_add(
+                self.graveyard_decompose.remove(&key).unwrap_or(0),
+            );
+        }
         let contribution = value.min(u16::MAX as u32);
-        let meter = self.graveyard_decompose.entry(owner).or_insert(0);
-        *meter = meter.saturating_add(contribution);
-        if *meter < GRAVEYARD_DECOMPOSE_COST {
+        let meter = carried.saturating_add(contribution);
+        let key = (owner, anchor.0, anchor.1);
+        if meter < GRAVEYARD_DECOMPOSE_COST {
+            self.graveyard_decompose.insert(key, meter);
             return;
         }
-        let spawn_at = (0..self.grid.height())
-            .flat_map(|y| (0..self.grid.width()).map(move |x| (x, y)))
-            .find(|(x, y)| {
-                if self.grid.get(*x, *y) != Some(Tile::Graveyard) {
-                    return false;
-                }
-                let side_owner = self.grid.owner(*x, *y);
-                let side = if side_owner == 0 { keeper } else { side_owner };
-                side == owner
-                    && !self.creatures.iter().any(|creature| creature.at == (*x, *y))
-                    && !self.heroes.iter().any(|hero| hero.at == (*x, *y))
-                    && !self.chickens.iter().any(|bird| bird.at == (*x, *y))
-            });
-        let Some(spawn_at) = spawn_at else { return };
-        let meter = self.graveyard_decompose.entry(owner).or_insert(0);
-        if *meter < GRAVEYARD_DECOMPOSE_COST {
+        let spawn_at = room_tiles.into_iter().find(|(x, y)| {
+            !self.creatures.iter().any(|creature| creature.at == (*x, *y))
+                && !self.heroes.iter().any(|hero| hero.at == (*x, *y))
+                && !self.chickens.iter().any(|bird| bird.at == (*x, *y))
+        });
+        let Some(spawn_at) = spawn_at else {
+            self.graveyard_decompose.insert(key, meter);
             return;
-        }
-        *meter -= GRAVEYARD_DECOMPOSE_COST;
+        };
+        self.graveyard_decompose
+            .insert(key, meter - GRAVEYARD_DECOMPOSE_COST);
         let id = self.spawn_creature_at(CreatureKind::Vampire, spawn_at, 1);
         if let Some(creature) = self.creatures.iter_mut().find(|creature| creature.id == id) {
             creature.owner = owner;
         }
         self.log("A graveyard's decomposing dead raise a Vampire.");
+    }
+
+    /// The connected tiles of the graveyard room containing `at` for `owner`.
+    fn graveyard_room_tiles(&self, at: (i32, i32), owner: u8) -> Vec<(i32, i32)> {
+        let keeper = self.keeper_id();
+        let mut seen = BTreeSet::new();
+        let mut tiles = Vec::new();
+        if self.grid.get(at.0, at.1) != Some(Tile::Graveyard) {
+            return tiles;
+        }
+        seen.insert(at);
+        tiles.push(at);
+        let mut index = 0;
+        while index < tiles.len() {
+            let (x, y) = tiles[index];
+            index += 1;
+            for next in [(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)] {
+                if seen.contains(&next)
+                    || self.grid.get(next.0, next.1) != Some(Tile::Graveyard)
+                {
+                    continue;
+                }
+                let side_owner = self.grid.owner(next.0, next.1);
+                let side = if side_owner == 0 { keeper } else { side_owner };
+                if side == owner {
+                    seen.insert(next);
+                    tiles.push(next);
+                }
+            }
+        }
+        tiles
     }
 
     fn check_outcome(&mut self) {
@@ -14449,8 +14491,10 @@ impl World {
             mix(*side as u64);
             mix(*stamp);
         }
-        for (owner, meter) in &self.graveyard_decompose {
+        for ((owner, x, y), meter) in &self.graveyard_decompose {
             mix(*owner as u64);
+            mix(*x as i64 as u64);
+            mix(*y as i64 as u64);
             mix(*meter as u64);
         }
         for (at, walk) in &self.portal_walks {
@@ -14579,7 +14623,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 60\n");
+        out.push_str("freedkii-save 61\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -14903,8 +14947,8 @@ impl World {
             out.push_str(&format!(" {side}:{stamp}"));
         }
         out.push('\n');
-        for (owner, meter) in &self.graveyard_decompose {
-            out.push_str(&format!("decompose {owner} {meter}\n"));
+        for ((owner, x, y), meter) in &self.graveyard_decompose {
+            out.push_str(&format!("decompose {owner} {x} {y} {meter}\n"));
         }
         out.push_str("group");
         for id in &self.group {
@@ -15178,6 +15222,7 @@ impl World {
                 | "freedkii-save 58"
                 | "freedkii-save 59"
                 | "freedkii-save 60"
+                | "freedkii-save 61"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -15280,8 +15325,11 @@ impl World {
         // Format 58; an older save leaves every heart standing with no killer
         // recorded, which is what those versions kept.
         let mut rival_killed_by: std::collections::BTreeMap<u8, u8> = Default::default();
-        // Format 60; older saves start every graveyard meter empty.
-        let mut graveyard_decompose: std::collections::BTreeMap<u8, u32> =
+        // Format 61; older saves start every graveyard meter empty, while
+        // format 60's per-owner line seeds one owned graveyard room.
+        let mut graveyard_decompose: std::collections::BTreeMap<(u8, i32, i32), u32> =
+            Default::default();
+        let mut decompose_pooled: std::collections::BTreeMap<u8, u32> =
             Default::default();
         let mut _legacy_portal_block = 0u32;
         let mut next_id = 1u32;
@@ -15650,8 +15698,15 @@ impl World {
                 }
                 "decompose" => {
                     let owner = take_num(&mut parts, key)? as u8;
-                    let meter = take_num(&mut parts, key)?;
-                    graveyard_decompose.insert(owner, meter);
+                    if parts.clone().count() == 1 {
+                        let meter = take_num(&mut parts, key)?;
+                        decompose_pooled.insert(owner, meter);
+                    } else {
+                        let x = take_num(&mut parts, key)? as i32;
+                        let y = take_num(&mut parts, key)? as i32;
+                        let meter = take_num(&mut parts, key)?;
+                        graveyard_decompose.insert((owner, x, y), meter);
+                    }
                 }
                 "rival_portal_walks" => {
                     let id = take_num(&mut parts, key)? as u8;
@@ -16608,6 +16663,27 @@ impl World {
                         admitted: 0,
                     },
                 );
+            }
+        }
+        // Format 60 pooled one meter per owner; seed the first owned
+        // graveyard room with it on load.
+        for (owner, meter) in decompose_pooled {
+            let start = (0..world.grid.height())
+                .flat_map(|y| (0..world.grid.width()).map(move |x| (x, y)))
+                .find(|(x, y)| {
+                    world.grid.get(*x, *y) == Some(Tile::Graveyard)
+                        && {
+                            let tile_owner = world.grid.owner(*x, *y);
+                            (if tile_owner == 0 { keeper } else { tile_owner }) == owner
+                        }
+                });
+            if let Some(start) = start {
+                let tiles = world.graveyard_room_tiles(start, owner);
+                if let Some(anchor) = tiles.into_iter().min() {
+                    world
+                        .graveyard_decompose
+                        .insert((owner, anchor.0, anchor.1), meter);
+                }
             }
         }
         for rival in &mut world.rivals {
@@ -19963,7 +20039,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 60", "freedkii-save 17", 1);
+            .replacen("freedkii-save 61", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -20823,7 +20899,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 60\n"));
+        assert!(saved.starts_with("freedkii-save 61\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -22444,13 +22520,13 @@ mod tests {
 
         world.graveyard_corpse((4, 3), CreatureKind::Goblin.corpse_value());
         let keeper = world.keeper_id();
-        assert_eq!(world.graveyard_decompose.get(&keeper), Some(&140));
+        assert_eq!(world.graveyard_decompose.get(&(keeper, 4, 3)), Some(&140));
         assert_eq!(world.creatures.len(), 1);
         assert_eq!(world.creatures[0].kind, CreatureKind::Vampire);
         assert_eq!(world.creatures[0].owner, keeper);
 
         world.graveyard_corpse((4, 3), CreatureKind::DarkAngel.corpse_value());
-        assert_eq!(world.graveyard_decompose.get(&keeper), Some(&5080));
+        assert_eq!(world.graveyard_decompose.get(&(keeper, 4, 3)), Some(&5080));
         assert_eq!(
             world
                 .creatures
@@ -22491,16 +22567,16 @@ mod tests {
             World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 4), (0, 0), scenario);
         world.creatures.clear();
         world.graveyard_corpse((6, 4), 200);
-        assert_eq!(world.graveyard_decompose.get(&4), Some(&140));
+        assert_eq!(world.graveyard_decompose.get(&(4, 6, 4)), Some(&140));
         assert!(world
             .creatures
             .iter()
             .any(|creature| creature.kind == CreatureKind::Vampire && creature.owner == 4));
-        assert_eq!(world.graveyard_decompose.get(&world.keeper_id()), None);
+        assert_eq!(world.graveyard_decompose.get(&(world.keeper_id(), 4, 3)), None);
 
         // The only graveyard tile is occupied, so the next corpse waits.
         world.graveyard_corpse((6, 4), 200);
-        assert_eq!(world.graveyard_decompose.get(&4), Some(&340));
+        assert_eq!(world.graveyard_decompose.get(&(4, 6, 4)), Some(&340));
         assert_eq!(
             world
                 .creatures
@@ -22528,10 +22604,59 @@ mod tests {
             World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
         world.creatures.clear();
         world.graveyard_corpse((4, 3), 500);
-        assert_eq!(world.graveyard_decompose.get(&world.keeper_id()), Some(&440));
+        assert_eq!(
+            world.graveyard_decompose.get(&(world.keeper_id(), 4, 3)),
+            Some(&440)
+        );
         let loaded = World::load_text(&world.save_text()).unwrap();
         assert_eq!(loaded.graveyard_decompose, world.graveyard_decompose);
         assert_eq!(loaded.state_hash(), world.state_hash());
+        // A format 60 save pooled one meter per owner; it seeds the owned
+        // graveyard room on load and leaves the state identical.
+        let legacy = world
+            .save_text()
+            .replace("freedkii-save 61", "freedkii-save 60")
+            .replace("decompose 3 4 3 440", "decompose 3 440");
+        let legacy = World::load_text(&legacy).unwrap();
+        assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
+    }
+
+    /// The original keeps one meter on each graveyard room; a corpse in one
+    /// room never spends another room's points.
+    #[test]
+    fn separate_graveyards_keep_separate_meters() {
+        let mut grid = Grid::filled(10, 7, Tile::Floor);
+        grid.set(1, 3, Tile::Heart);
+        grid.set_owner(1, 3, 3);
+        grid.set(4, 3, Tile::Graveyard);
+        grid.set_owner(4, 3, 3);
+        grid.set(6, 3, Tile::Graveyard);
+        grid.set_owner(6, 3, 3);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
+        world.creatures.clear();
+        let keeper = world.keeper_id();
+        world.graveyard_corpse((4, 3), 40);
+        world.graveyard_corpse((6, 3), 40);
+        assert_eq!(world.graveyard_decompose.get(&(keeper, 4, 3)), Some(&40));
+        assert_eq!(world.graveyard_decompose.get(&(keeper, 6, 3)), Some(&40));
+        assert!(world.creatures.is_empty(), "neither room has reached sixty");
+
+        world.graveyard_corpse((4, 3), 40);
+        assert_eq!(world.graveyard_decompose.get(&(keeper, 4, 3)), Some(&20));
+        assert_eq!(world.graveyard_decompose.get(&(keeper, 6, 3)), Some(&40));
+        assert_eq!(world.creatures.len(), 1);
+        assert_eq!(world.creatures[0].kind, CreatureKind::Vampire);
+        assert!(
+            (4..=4).contains(&world.creatures[0].at.0)
+                && (3..=3).contains(&world.creatures[0].at.1),
+            "the Vampire is raised inside the spent room"
+        );
     }
 
     /// A rival short of workers receives the same free imp as the human
@@ -26747,7 +26872,7 @@ mod tests {
             sleep: 0,
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 60\n"));
+        assert!(text.starts_with("freedkii-save 61\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);
