@@ -7984,13 +7984,15 @@ pub struct World {
     pub placed_heroes: u32,
     /// Ticks until the next summon may be called.
     pub summon_cooldown: u32,
-    /// The heroes' dig route to the heart: the cost, in tiles of work, of
-    /// reaching the heart from every tile a hero could dig its way from.
+    /// The heroes' dig route to their target heart, with that target:
+    /// the cost, in tiles of work, of reaching it from every tile a hero
+    /// could dig its way from.
     ///
-    /// Worked out the first time a hero has no road, then reused: walls only
-    /// come down, so a route through them stays good. It is derived state, not
-    /// part of the save — a reloaded game works it out again when it needs it.
-    pub hero_dig_field: Option<Vec<u32>>,
+    /// Worked out the first time a hero has no road, then reused while the
+    /// target stands: walls only come down, so a route through them stays
+    /// good. It is derived state, not part of the save — a reloaded game
+    /// works it out again when it needs it.
+    pub hero_dig_field: Option<((i32, i32), Vec<u32>)>,
     /// Flee destination from source dread, by hero id. Transient.
     pub hero_flee_points: BTreeMap<u32, (i32, i32)>,
     /// Triggered traps whose lingering dread area walks every tick.
@@ -18042,10 +18044,12 @@ impl World {
             .map(|hero| (hero.id, hero.at, hero.effective_side()))
             .collect();
         let mut pending_hero_hits: Vec<(u32, i32)> = Vec::new();
-        // The heroes' dig route, worked out once and reused: walls only ever
-        // come down, so a route through them stays good. A hero that needs it
-        // walks to the neighbour the field marks closest to the heart.
-        let mut dig_field = self.hero_dig_field.take();
+        // The heroes' dig route, worked out once per target heart and
+        // reused: walls only ever come down, so a route through them stays
+        // good. A hero that needs it walks to the neighbour the field marks
+        // closest to the heart.
+        let mut dig_field: Option<((i32, i32), Vec<u32>)> =
+            self.hero_dig_field.take();
         let mut flee_points = std::mem::take(&mut self.hero_flee_points);
         let mut attacked: Vec<u32> = Vec::new();
         for (index, hero) in heroes.iter_mut().enumerate() {
@@ -18502,17 +18506,47 @@ impl World {
                 continue;
             }
 
+            // The recovered target search treats every non-allied thing as a
+            // candidate and names Keeper hearts among them; nothing keeps a
+            // hero off a rival Keeper's heart. The port's simpler scorer
+            // takes the nearest living Keeper heart, the player's first on a
+            // tie, so a rival's heart no longer passes the heroes by.
+            let Some((heart_target, heart_at)) = hero_heart_target(
+                self.heart_hp,
+                self.heart_at,
+                &self.rivals,
+                hero.at,
+            ) else {
+                continue;
+            };
             let heart_distance =
-                (self.heart_at.0 - hero.at.0).abs() + (self.heart_at.1 - hero.at.1).abs();
+                (heart_at.0 - hero.at.0).abs() + (heart_at.1 - hero.at.1).abs();
             if heart_distance <= 1 {
                 if hero.cooldown == 0 {
-                    self.heart_hp -= hero.damage_now();
+                    let damage = hero.damage_now();
                     hero.cooldown = ATTACK_COOLDOWN;
-                    if self.heart_hp <= 0 {
-                        self.heart_hp = 0;
-                        // The heroes' blow fells the heart, so the Keeper's
-                        // `KilledByPlayerId` names the good player.
-                        self.heart_killed_by = Some(GOOD_PLAYER);
+                    match heart_target {
+                        HeroHeartTarget::Keeper => {
+                            self.heart_hp -= damage;
+                            if self.heart_hp <= 0 {
+                                self.heart_hp = 0;
+                                // The heroes' blow fells the heart, so the
+                                // Keeper's `KilledByPlayerId` names the good
+                                // player.
+                                self.heart_killed_by = Some(GOOD_PLAYER);
+                            }
+                        }
+                        HeroHeartTarget::Rival(index) => {
+                            self.rivals[index].heart_hp -= damage;
+                            if self.rivals[index].heart_hp <= 0 {
+                                self.rivals[index].heart_hp = 0;
+                                self.rivals[index].killed_by = Some(GOOD_PLAYER);
+                                let name = self.rivals[index].name.clone();
+                                let message =
+                                    self.felled_heart_message(&name, GOOD_PLAYER);
+                                self.log(message);
+                            }
+                        }
                     }
                 }
                 continue;
@@ -18528,7 +18562,7 @@ impl World {
                 // untouched while 187 of them queued behind.
                 let mut moved = false;
                 if let Some(step) =
-                    path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, self.heart_at)
+                    path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, heart_at)
                 {
                     hero.at = step;
                     hero.move_cooldown = hero.kind.move_cooldown();
@@ -18581,8 +18615,13 @@ impl World {
                     // the recovered non-Imp arm [`DIG_WORK_OTHER`] (624), the
                     // value every shipped type other than the Imp gets.
                     let damage = DIG_WORK_OTHER;
-                    let field = dig_field
-                        .get_or_insert_with(|| hero_dig_field(&grid, self.heart_at));
+                    if dig_field.as_ref().map(|(target, _)| *target) != Some(heart_at) {
+                        dig_field = Some((heart_at, hero_dig_field(&grid, heart_at)));
+                    }
+                    let field = &mut dig_field
+                        .as_mut()
+                        .expect("the dig field was just built")
+                        .1;
                     if let Some(at) = hero_route_step(&mut grid, field, hero.at, damage) {
                         hero.at = at;
                         hero.move_cooldown = hero.kind.move_cooldown();
@@ -23476,6 +23515,56 @@ pub fn rival_room_target(room: RoomKind, army: usize) -> usize {
         RoomKind::Hatchery => RIVAL_ROOM_SIZE.max((army + 1) / 2),
         _ => RIVAL_ROOM_SIZE,
     }
+}
+
+/// Which Keeper heart a hero has chosen to march on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeroHeartTarget {
+    /// The human Keeper's heart.
+    Keeper,
+    /// A living rival Keeper's heart, by index in [`World::rivals`].
+    Rival(usize),
+}
+
+/// The nearest living Keeper heart to `at`, the human Keeper's on a tie.
+///
+/// The original target search scores every non-allied candidate and names
+/// Keeper hearts among them; it has no rule that keeps a hero off a rival
+/// Keeper's heart. This port stands in with Manhattan distance and a stable
+/// main-heart tie break rather than the original scorers and ring order.
+fn hero_heart_target(
+    keeper_heart_hp: i32,
+    keeper_heart_at: (i32, i32),
+    rivals: &[RivalKeeper],
+    at: (i32, i32),
+) -> Option<(HeroHeartTarget, (i32, i32))> {
+    let distance = |point: (i32, i32)| {
+        (point.0 - at.0).abs() + (point.1 - at.1).abs()
+    };
+    let mut best: Option<(HeroHeartTarget, (i32, i32), i32)> =
+        if keeper_heart_hp > 0 {
+            Some((
+                HeroHeartTarget::Keeper,
+                keeper_heart_at,
+                distance(keeper_heart_at),
+            ))
+        } else {
+            None
+        };
+    for (index, rival) in rivals.iter().enumerate() {
+        if !rival.alive() {
+            continue;
+        }
+        let d = distance(rival.heart_at);
+        if best.map_or(true, |(_, _, best_d)| d < best_d) {
+            best = Some((
+                HeroHeartTarget::Rival(index),
+                rival.heart_at,
+                d,
+            ));
+        }
+    }
+    best.map(|(target, point, _)| (target, point))
 }
 
 /// The rival whose dungeon-heart tile stands on or next to `at`.
@@ -31169,6 +31258,65 @@ mod tests {
         assert!(
             hp(&world, troll) < troll_before,
             "the wild creature fights back"
+        );
+    }
+
+    /// Heroes march on the nearest living Keeper heart, including a rival
+    /// Keeper's, as the recovered target search allows.
+    #[test]
+    fn heroes_fell_a_rival_keepers_heart() {
+        let mut grid = Grid::filled(15, 5, Tile::Floor);
+        grid.set(1, 2, Tile::Heart);
+        grid.set_owner(1, 2, 3);
+        grid.set(11, 2, Tile::Heart);
+        grid.set_owner(11, 2, 4);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Belial".to_string(),
+                personality: 4,
+                gold: 0,
+                mana: 0,
+                heart_at: (11, 2),
+                creatures: Vec::new(),
+                portal_pool: PortalPool::new(),
+            }],
+            heroes: vec![PlacedHero {
+                kind: HeroKind::Knight,
+                level: 1,
+                at: (7, 2),
+                health_percent: 100,
+                boss: false,
+                gold: 0,
+                trigger: 0,
+                species: HeroKind::Knight.kwd_index(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world =
+            World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 2), (0, 0), scenario)
+                .as_skirmish("Rivals");
+        world.configure_imps(0, 100_000);
+        world.waves_total = 1;
+        world.waves_spawned = 1;
+        world.rivals[0].heart_hp = 1;
+        let keeper_hp = world.heart_hp;
+        for _ in 0..500 {
+            world.step();
+            if world.rivals[0].heart_hp == 0 {
+                break;
+            }
+        }
+        assert!(!world.rivals[0].alive(), "the rival's heart is rubble");
+        assert_eq!(world.rivals[0].killed_by, Some(GOOD_PLAYER));
+        assert_eq!(world.heart_hp, keeper_hp, "the nearer heart was ignored");
+        assert!(
+            world.log.iter().any(|line| line
+                == "The heroes destroy Belial's dungeon heart."),
+            "the hero's blow is named: {:?}",
+            world.log
         );
     }
 

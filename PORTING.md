@@ -348,9 +348,10 @@ and the ring's free-slot flag, and the only candidates it names by kind are the
 four scoring variants reject while the seeker's `+0x52e` is set; nothing
 recovered keeps a hero off a rival Keeper's heart. The category byte
 `+0x67e` only picks which scorer runs and how it weights an already-engaged
-target. The port has not ported that: `run_heroes` walks a hero to the
-Keeper's heart alone and a rival's heart passes it by. That is a port choice,
-not a recovered rule.
+target. The port still uses a simplified scorer: `run_heroes` picks the
+nearest living Keeper heart, the player's first on a tie, and walks to or
+strikes it; a rival Keeper's heart is now a valid target and its fall records
+the good player as killer. The full rules and ring scoring remain unported.
 
 ## Verified: DWFB archive format
 
