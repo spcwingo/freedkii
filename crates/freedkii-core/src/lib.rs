@@ -1236,6 +1236,17 @@ pub fn terrain_breaks_with_special(code: u8) -> bool {
     code == 9
 }
 
+/// Whether a tile of `Terrain.kwd` row `code` lets an element-4 impact
+/// set a creature alight.
+///
+/// `0x565020` copies the record's dword at `+0x190` into the runtime
+/// terrain definition at `+0x17b`; `FUN_004a33f0` lights the target only
+/// when bit 7 (`0x80`) of that dword is clear. Only Water (row 4) ships
+/// the bit set, so every other terrain allows an impact to start a fire.
+pub fn terrain_allows_fire(code: u8) -> bool {
+    code != 4
+}
+
 /// The tile a dug-out `Terrain.kwd` row collapses to.
 ///
 /// The byte at `+0x1DA` is the 1-based terrain code the row leaves behind:
@@ -11524,7 +11535,10 @@ impl World {
                     99
                 };
                 let owner = self.keeper_id();
-                self.shoot_hero(index, damage, 0, true, owner);
+                let at = self.heroes[index].at;
+                let tile_allows_fire =
+                    terrain_allows_fire(self.grid.terrain_code(at.0, at.1));
+                self.shoot_hero(index, damage, 0, tile_allows_fire, owner);
                 self.log(format!(
                     "{} hits a {} for {damage}.",
                     spell.name(),
@@ -11622,7 +11636,9 @@ impl World {
                             && dy.abs() <= radius
                             && dx * dx + dy * dy <= radius * radius
                         {
-                            self.shoot_hero(index, damage, 4, true, owner);
+                            let tile_allows_fire =
+                                terrain_allows_fire(self.grid.terrain_code(at.0, at.1));
+                            self.shoot_hero(index, damage, 4, tile_allows_fire, owner);
                             struck += 1;
                         }
                     }
@@ -14153,11 +14169,14 @@ impl World {
                                     creature.add_xp(COMBAT_XP);
                                 }
                             } else {
+                                let at = self.heroes[index].at;
+                                let tile_allows_fire =
+                                    terrain_allows_fire(self.grid.terrain_code(at.0, at.1));
                                 self.shoot_hero(
                                     index,
                                     cast.spell.damage(),
                                     cast.spell.element(),
-                                    true,
+                                    tile_allows_fire,
                                     creature.owner,
                                 );
                                 if self.heroes[index].hp <= 0 {
@@ -15991,7 +16010,16 @@ impl World {
                 }
                 continue;
             } else {
-                creatures[target].take_damage(spell.damage());
+                let at = creatures[target].at;
+                let tile_allows_fire =
+                    terrain_allows_fire(grid.terrain_code(at.0, at.1));
+                let owner = creatures[caster].owner;
+                creatures[target].take_shot_damage(
+                    spell.damage(),
+                    spell.element(),
+                    tile_allows_fire,
+                    owner,
+                );
             }
             if creatures[target].hp <= 0 {
                 creatures[caster].kills += 1;
@@ -16689,14 +16717,16 @@ impl World {
             }
             Spell::Thunderbolt => {
                 if let Some((_, at)) = self.rival_spell_target(side, heart) {
+                    let tile_allows_fire =
+                        terrain_allows_fire(self.grid.terrain_code(at.0, at.1));
                     if let Some(index) = self.heroes.iter().position(|hero| hero.at == at) {
-                        self.shoot_hero(index, 200, 0, true, side);
+                        self.shoot_hero(index, 200, 0, tile_allows_fire, side);
                     } else if let Some(creature) = self
                         .creatures
                         .iter_mut()
                         .find(|creature| creature.at == at && creature.owner != side)
                     {
-                        creature.take_shot_damage(200, 0, true, side);
+                        creature.take_shot_damage(200, 0, tile_allows_fire, side);
                     }
                     self.log(format!("{name} calls down a thunderbolt."));
                 }
@@ -17591,10 +17621,13 @@ impl World {
                                 if doors[index].kind == DoorKind::Magic
                                     && doors[index].retaliate == 0
                                 {
+                                    let tile_allows_fire = terrain_allows_fire(
+                                        grid.terrain_code(hero.at.0, hero.at.1),
+                                    );
                                     hero.take_shot_damage(
                                         MAGIC_DOOR_DAMAGE,
                                         4,
-                                        true,
+                                        tile_allows_fire,
                                         doors[index].owner,
                                     );
                                     doors[index].retaliate = MAGIC_DOOR_RECHARGE;
@@ -17682,7 +17715,14 @@ impl World {
             // A sentry shoots the nearest intruder in range rather than
             // waiting for it to step on the trap, then recharges.
             if kind == TrapKind::Sentry {
-                if !fire_sentry(at, owner, keeper, &mut heroes, &mut creatures) {
+                if !fire_sentry(
+                    at,
+                    owner,
+                    keeper,
+                    &self.grid,
+                    &mut heroes,
+                    &mut creatures,
+                ) {
                     continue;
                 }
                 logs.push("A sentry bolt cracks out.");
@@ -17751,6 +17791,7 @@ impl World {
                 at,
                 owner,
                 keeper,
+                &self.grid,
                 &mut heroes,
                 &mut creatures,
                 &mut boulders,
@@ -17784,7 +17825,14 @@ impl World {
                     traps[index].cooldown = kind.recharge_ticks();
                 }
                 TrapKind::Sentry => {
-                    if fire_sentry(at, owner, keeper, &mut heroes, &mut creatures) {
+                    if fire_sentry(
+                        at,
+                        owner,
+                        keeper,
+                        &self.grid,
+                        &mut heroes,
+                        &mut creatures,
+                    ) {
                         logs.push("A sentry bolt cracks out.");
                         self.record_trap_dread(at, kind, owner);
                     }
@@ -17804,6 +17852,7 @@ impl World {
                         target,
                         owner,
                         keeper,
+                        &self.grid,
                         &mut heroes,
                         &mut creatures,
                         &mut boulders,
@@ -21325,9 +21374,12 @@ fn fire_sentry(
     at: (i32, i32),
     owner: u8,
     keeper: u8,
+    grid: &Grid,
     heroes: &mut [Hero],
     creatures: &mut [Creature],
 ) -> bool {
+    let allows_fire =
+        |at: (i32, i32)| terrain_allows_fire(grid.terrain_code(at.0, at.1));
     let distance = |pos: (i32, i32)| (pos.0 - at.0).abs() + (pos.1 - at.1).abs();
     let hero_target = if owner != GOOD_PLAYER {
         heroes
@@ -21351,16 +21403,18 @@ fn fire_sentry(
         return false;
     }
     if let Some(target) = hero_target {
+        let tile_allows_fire = allows_fire(target);
         for hero in heroes.iter_mut().filter(|hero| hero.at == target) {
-            hero.take_shot_damage(SENTRY_DAMAGE, 4, true, owner);
+            hero.take_shot_damage(SENTRY_DAMAGE, 4, tile_allows_fire, owner);
         }
     }
     if let Some(target) = creature_target {
+        let tile_allows_fire = allows_fire(target);
         for creature in creatures
             .iter_mut()
             .filter(|creature| creature.at == target)
         {
-            creature.take_shot_damage(SENTRY_DAMAGE, 4, true, owner);
+            creature.take_shot_damage(SENTRY_DAMAGE, 4, tile_allows_fire, owner);
         }
     }
     true
@@ -21373,11 +21427,14 @@ fn fire_trap_effect(
     at: (i32, i32),
     owner: u8,
     keeper: u8,
+    grid: &Grid,
     heroes: &mut Vec<Hero>,
     creatures: &mut Vec<Creature>,
     boulders: &mut Vec<RollingBoulder>,
     logs: &mut Vec<&'static str>,
 ) -> bool {
+    let allows_fire =
+        |at: (i32, i32)| terrain_allows_fire(grid.terrain_code(at.0, at.1));
     let radius = kind.radius();
     let within = |pos: (i32, i32)| (pos.0 - at.0).abs() + (pos.1 - at.1).abs() <= radius;
     // A trap only ever hurts the other side. The gate and the damage loops
@@ -21395,38 +21452,42 @@ fn fire_trap_effect(
     match kind {
         TrapKind::Spike => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.take_shot_damage(kind.damage(), 13, true, owner);
+                hero.take_shot_damage(kind.damage(), 13, allows_fire(hero.at), owner);
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
-                creature.take_shot_damage(kind.damage(), 13, true, owner);
+                let tile_allows_fire = allows_fire(creature.at);
+                creature.take_shot_damage(kind.damage(), 13, tile_allows_fire, owner);
             }
             logs.push("Spikes erupt from the floor.");
         }
         TrapKind::Lightning => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.take_shot_damage(kind.damage(), 6, true, owner);
+                hero.take_shot_damage(kind.damage(), 6, allows_fire(hero.at), owner);
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
-                creature.take_shot_damage(kind.damage(), 6, true, owner);
+                let tile_allows_fire = allows_fire(creature.at);
+                creature.take_shot_damage(kind.damage(), 6, tile_allows_fire, owner);
             }
             logs.push("A lightning trap discharges.");
         }
         TrapKind::Gas => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.take_shot_damage(kind.damage(), 7, true, owner);
+                hero.take_shot_damage(kind.damage(), 7, allows_fire(hero.at), owner);
                 hero.poison = 14;
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
-                creature.take_shot_damage(kind.damage(), 7, true, owner);
+                let tile_allows_fire = allows_fire(creature.at);
+                creature.take_shot_damage(kind.damage(), 7, tile_allows_fire, owner);
             }
             logs.push("Poison gas floods the corridor.");
         }
         TrapKind::Fireburst => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.take_shot_damage(kind.damage(), 4, true, owner);
+                hero.take_shot_damage(kind.damage(), 4, allows_fire(hero.at), owner);
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
-                creature.take_shot_damage(kind.damage(), 4, true, owner);
+                let tile_allows_fire = allows_fire(creature.at);
+                creature.take_shot_damage(kind.damage(), 4, tile_allows_fire, owner);
             }
             logs.push("A fireburst trap detonates.");
         }
@@ -21501,14 +21562,14 @@ fn fire_trap_effect(
             // shot carries the shipped 5 damage, but a hero's own alarm never
             // hurts the heroes it is warning.
             for hero in heroes.iter_mut().filter(|_| owner != GOOD_PLAYER) {
-                hero.take_shot_damage(kind.damage(), 14, true, owner);
+                hero.take_shot_damage(kind.damage(), 14, allows_fire(hero.at), owner);
                 hero.enraged = 200;
             }
             logs.push("An alarm trap shrieks; the heroes fly into a rage.");
         }
         TrapKind::Freeze => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.take_shot_damage(kind.damage(), 5, true, owner);
+                hero.take_shot_damage(kind.damage(), 5, allows_fire(hero.at), owner);
                 // A weak intruder shatters in the ice instead of thawing.
                 if hero.hp * 100 <= hero.max_hp * FREEZE_SHATTER_PERCENT {
                     hero.hp = 0;
@@ -21517,7 +21578,8 @@ fn fire_trap_effect(
                 }
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
-                creature.take_shot_damage(kind.damage(), 5, true, owner);
+                let tile_allows_fire = allows_fire(creature.at);
+                creature.take_shot_damage(kind.damage(), 5, tile_allows_fire, owner);
                 if creature.hp * 100 <= creature.max_hp() * FREEZE_SHATTER_PERCENT {
                     creature.hp = 0;
                 } else {
@@ -24013,6 +24075,7 @@ mod tests {
             (5, 11),
             keeper,
             keeper,
+            &world.grid,
             &mut world.heroes,
             &mut world.creatures,
             &mut boulders,
@@ -24533,6 +24596,36 @@ mod tests {
         dry.hp = dry.max_hp() / 5;
         dry.take_shot_damage(10, 4, false, 2);
         assert_eq!(dry.on_fire_counter, 0, "the tile blocks the fire");
+    }
+
+    #[test]
+    fn inferno_reads_the_target_tiles_fire_flag() {
+        let mut world = open_world();
+        world.mana = 100_000;
+        world.research = 200;
+        world.set_available_spells(&[Spell::Inferno]);
+        world.creatures.clear();
+        world.heroes.clear();
+        world.grid.set(20, 11, Tile::Water);
+        world.grid.set_terrain_code(20, 11, 4);
+        let mut target = statue(40, (20, 11), 5_000);
+        target.hp = 500;
+        world.heroes.push(target);
+        world.cast_at(Spell::Inferno, (20, 11)).unwrap();
+        assert_eq!(world.heroes[0].hp, 375);
+        assert_eq!(
+            world.heroes[0].on_fire_counter, 0,
+            "Water's +0x190 bit 7 blocks ignition"
+        );
+
+        world.grid.set(20, 11, Tile::Floor);
+        world.heroes[0].hp = 500;
+        world.cast_at(Spell::Inferno, (20, 11)).unwrap();
+        assert_eq!(world.heroes[0].hp, 375);
+        assert_eq!(
+            world.heroes[0].on_fire_counter, ON_FIRE_COUNTER_TURNS,
+            "a land impact lights a target at or under 20% health"
+        );
     }
 
     #[test]

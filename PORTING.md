@@ -930,8 +930,10 @@ the recovered 128 scale, freeze +32, armour -64, trap-victim brain message
 `take_shot_damage` refuses damage under `InvulnerableTimer` and fires the
 element-4 trigger at 20% health or below, setting ten turns and the shot
 owner. Keeper spells, creature spells and traps pass their known shot
-elements; the tile `+0x17b` bit-7 test is not modelled yet and passes true.
-Possession, the `+0x3e5` held/dying bits, the vtable `+0x94` gate, the
+elements and test the target tile's authored `Terrain.kwd` code: the row's
+`+0x190` dword, copied to definition `+0x17b`, has bit 7 clear except on
+Water (row 4), which blocks ignition. Possession, the `+0x3e5` held/dying
+bits, the vtable `+0x94` gate, the
 `0x45ded0` trap-victim side effect and `OnFireCounter` expiry visuals/audio
 remain recorded but not modelled. There is still no generic shot object or
 class-2/class-4 target layer in the port.

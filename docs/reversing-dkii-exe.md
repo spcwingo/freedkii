@@ -3246,8 +3246,9 @@ bit `0x4000` refuses every health change (Horny alone ships it) and bit
 vtable `+0x94` gate are not modelled. `Creature::take_shot_damage` and
 `Hero::take_shot_damage_with_flags` add the `InvulnerableTimer` refusal and
 the element-4 on-fire trigger. Known shot elements are passed for creature
-spells, keeper spells and traps; the tile fire permission is passed true
-because the terrain definition table at `+0x17b` is not loaded yet. The
+spells, keeper spells and traps; each shot tests the target tile's authored
+`Terrain.kwd` code, where the `+0x190` dword copied to the definition at
+`+0x17b` leaves bit 7 clear on every row except Water (row 4). The
 `+0x402` cap is the same level scaling the port already computes in
 `Creature::max_hp`, and a creature already at zero takes nothing more.
 
