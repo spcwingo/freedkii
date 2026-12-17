@@ -735,3 +735,97 @@ fn keeper_creature_spell_slots_match_the_shipped_tables() {
         );
     }
 }
+
+#[test]
+fn creature_flags_and_immunity_bits_match_the_kwd_table() {
+    use freedkii_core::{
+        creature_record_flags, Creature, CHICKEN_IMMUNE_FLAG,
+        TURNCOAT_IMMUNE_FLAG,
+    };
+
+    let Some(bytes) = creature_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+    let flags_at = |index: usize| -> u32 {
+        let record = table.record(index).unwrap();
+        u32::from_le_bytes([
+            record[0x0EFC],
+            record[0x0EFD],
+            record[0x0EFE],
+            record[0x0EFF],
+        ])
+    };
+
+    assert_eq!(table.count(), 44, "the table ships 44 creature records");
+    for index in 0..table.count() as usize {
+        let id = index as u8 + 1;
+        assert_eq!(
+            creature_record_flags(id),
+            Some(flags_at(index)),
+            "record {id} +0xEFC"
+        );
+    }
+
+    let names = |mask: u32| -> Vec<(u8, String)> {
+        (0..table.count() as usize)
+            .filter_map(|index| {
+                (flags_at(index) & mask != 0).then(|| {
+                    (
+                        index as u8 + 1,
+                        table.name(index).unwrap().trim().to_string(),
+                    )
+                })
+            })
+            .collect()
+    };
+    let both = [
+        (2, "Prince Tristran"),
+        (21, "King Reginald"),
+        (26, "Prince Felix"),
+        (27, "Horny"),
+        (28, "Stone Knight"),
+        (29, "Lord Of The Land"),
+        (31, "Prince Balder"),
+    ];
+    let turncoat: Vec<(u8, String)> = both
+        .into_iter()
+        .map(|(id, name)| (id, name.to_string()))
+        .collect();
+    let chicken: Vec<(u8, String)> = both
+        .into_iter()
+        .chain([(32, "Unique Firefly"), (40, "Unique Rogue")])
+        .map(|(id, name)| (id, name.to_string()))
+        .collect();
+    assert_eq!(names(TURNCOAT_IMMUNE_FLAG), turncoat);
+    assert_eq!(names(CHICKEN_IMMUNE_FLAG), chicken);
+
+    for kind in CreatureKind::ALL {
+        let index = kind.kwd_index() as usize - 1;
+        let flags = flags_at(index);
+        assert_eq!(kind.scoring_flags(), flags, "{} flags", kind.name());
+        let creature = Creature::new(1, kind, (0, 0));
+        assert_eq!(
+            creature.is_turncoat_immune(),
+            flags & TURNCOAT_IMMUNE_FLAG != 0,
+            "{} turncoat immunity",
+            kind.name()
+        );
+        assert_eq!(
+            creature.is_chicken_immune(),
+            flags & CHICKEN_IMMUNE_FLAG != 0,
+            "{} chicken immunity",
+            kind.name()
+        );
+    }
+    for kind in HeroKind::ALL {
+        let index = kind.kwd_index() as usize - 1;
+        assert_eq!(
+            kind.scoring_flags(),
+            flags_at(index),
+            "{} flags",
+            kind.name()
+        );
+    }
+}

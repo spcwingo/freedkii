@@ -690,6 +690,10 @@ pub const CHICKEN_DURATION_BARE: u32 = 60 * TICKS_PER_SECOND;
 pub const TURNCOAT_DURATION: u32 = 40 * TICKS_PER_SECOND;
 /// Bare-cast Turncoat duration.
 pub const TURNCOAT_DURATION_BARE: u32 = 25 * TICKS_PER_SECOND;
+/// `definition+0x686` bit 9 (`tests dh,2` at `0x4a54b1`): Turncoat immune.
+pub const TURNCOAT_IMMUNE_FLAG: u32 = 0x200;
+/// `definition+0x686` bit 17 (tested at `0x4a5217`): Chicken immune.
+pub const CHICKEN_IMMUNE_FLAG: u32 = 0x20000;
 /// Ticks of a slowed creature's movement clock that only advance one tick in
 /// four, the quarter pace [`SLOW_DURATION`] describes.
 pub const SLOW_TICKS_PER_STEP: u32 = 4;
@@ -2402,6 +2406,68 @@ fn hero_route_step(
     Some(next)
 }
 
+/// Shipped `Creatures.kwd` record `+0xEFC` words, in 1-based id order.
+///
+/// Read from `Data/editor/Creatures.kwd` (44 rows, stride 5449) and pinned
+/// by `freedkii-kwd`'s `creature_stats` test when `DK2_DATA` is set.
+const CREATURE_RECORD_FLAGS: [u32; 44] = [
+    0xb000089f,
+    0xa00b9316,
+    0xa2098c96,
+    0x22098c96,
+    0xa2099496,
+    0xa2098c96,
+    0xa2098c96,
+    0xb2bd0886,
+    0xa20d0896,
+    0xa6098c96,
+    0xa2098cb6,
+    0xb201acb6,
+    0xe2098916,
+    0xe2098917,
+    0xe2098936,
+    0xe2099116,
+    0xe2098916,
+    0xf6198916,
+    0xe2098916,
+    0x7209a936,
+    0xa00e8b16,
+    0xa2098c96,
+    0xb2098c96,
+    0xa6098cd6,
+    0xe6098916,
+    0xa00b9316,
+    0xa00652b0,
+    0xa04f0b16,
+    0xa00b8b16,
+    0xa2098916,
+    0xa00b8b16,
+    0xba03acb6,
+    0xaa098c96,
+    0xaa098c96,
+    0xaa098c96,
+    0xaa098c96,
+    0xaa0d0896,
+    0x2a098c96,
+    0xaa098cb6,
+    0xaa0b8cd6,
+    0xaa098c96,
+    0xbab90886,
+    0xaa098c96,
+    0xba098c96,
+];
+
+/// The raw `Creatures.kwd` `+0xEFC` flags word for a 1-based record id.
+///
+/// The filler `0x55f974` reads record `+0xEFC` into settings `+0x12ec`, and
+/// the definition copier `0x48ba8c` stores it at definition `+0x686` behind
+/// presence flag `+0x25c`. Bits 0-2 select imp work and the alignment cut;
+/// bits 9 (`0x200`) and 17 (`0x20000`) gate Turncoat and Chicken.
+pub fn creature_record_flags(kwd_index: u8) -> Option<u32> {
+    let index = usize::from(kwd_index).checked_sub(1)?;
+    CREATURE_RECORD_FLAGS.get(index).copied()
+}
+
 /// The creature types available to the Keeper. Names are the shipped DK2
 /// creature names; the statistics are FreeDKII's own.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -2629,24 +2695,12 @@ impl CreatureKind {
         }
     }
 
-    /// The shipped `Creatures.kwd` `+0xEFC` flags word, used by the target
-    /// scorer for its bit `0x80`/`0x100` stealth-alignment cut.
+    /// The shipped `Creatures.kwd` `+0xEFC` flags word for this kind.
+    ///
+    /// The target scorer reads its bits `0x80`/`0x100`; Turncoat and
+    /// Chicken immunity use bits `0x200`/`0x20000` of the same word.
     pub fn scoring_flags(self) -> u32 {
-        match self {
-            CreatureKind::Imp => 0xa00b_9316,
-            CreatureKind::Goblin => 0xb2bd_0886,
-            CreatureKind::Skeleton => 0xa609_8c96,
-            CreatureKind::Warlock => 0xa209_8c96,
-            CreatureKind::DarkElf => 0xa209_8c96,
-            CreatureKind::Mistress => 0xa209_9496,
-            CreatureKind::Troll => 0xa209_8cb6,
-            CreatureKind::Salamander => 0xb201_acb6,
-            CreatureKind::Vampire => 0xa20d_0896,
-            CreatureKind::BileDemon => 0x2209_8c96,
-            CreatureKind::BlackKnight => 0xb209_8c96,
-            CreatureKind::DarkAngel => 0xa609_8cd6,
-            CreatureKind::Horny => 0xa04f_0b16,
-        }
+        creature_record_flags(self.kwd_index()).unwrap_or(0)
     }
 
     /// Attack range in tiles.
@@ -4338,18 +4392,18 @@ impl Creature {
         self.owner != 0 && self.owner != keeper
     }
 
-    /// Approximate `definition+0x686` bit `0x200`.
+    /// Whether `definition+0x686` bit 9 (`0x200`) resists Turncoat.
     ///
-    /// The shipped `Creatures.kwd` flag marks Imp and Horny (and some
-    /// hero records) immune to Turncoat; the port carries no raw flag word,
-    /// so the known Keeper rows are matched here.
+    /// `0x4a54b1` tests the target definition word with `test dh,2`.
     pub fn is_turncoat_immune(&self) -> bool {
-        matches!(self.kind, CreatureKind::Imp | CreatureKind::Horny)
+        self.kind.scoring_flags() & TURNCOAT_IMMUNE_FLAG != 0
     }
 
-    /// Approximate `definition+0x686` bit `0x20000`.
+    /// Whether `definition+0x686` bit 17 (`0x20000`) resists Chicken.
+    ///
+    /// `0x4a5217` tests the target definition word with this immediate.
     pub fn is_chicken_immune(&self) -> bool {
-        false
+        self.kind.scoring_flags() & CHICKEN_IMMUNE_FLAG != 0
     }
 
     /// Apply the original's drop stun. Imps pick themselves up at once;
@@ -4600,24 +4654,12 @@ impl HeroKind {
         }
     }
 
-    /// The shipped `Creatures.kwd` `+0xEFC` flags word, used by the target
-    /// scorer for its bit `0x80`/`0x100` stealth-alignment cut.
+    /// The shipped `Creatures.kwd` `+0xEFC` word for this hero's record.
+    ///
+    /// The Chicken form has no row and returns zero; placed heroes resolve
+    /// their exact record through `World::hero_species` for immunity.
     pub fn scoring_flags(self) -> u32 {
-        match self {
-            HeroKind::Firefly => 0xe209_8916,
-            HeroKind::Knight => 0xe209_8917,
-            HeroKind::Dwarf => 0xe209_8936,
-            HeroKind::Giant => 0xe209_9116,
-            HeroKind::Wizard => 0xe209_9116,
-            HeroKind::ElvenArcher => 0xf619_8916,
-            HeroKind::Thief => 0xe209_8916,
-            HeroKind::Monk => 0x7209_a936,
-            HeroKind::Fairy => 0xa00e_8b16,
-            HeroKind::BlackKnight => 0xb209_8c96,
-            HeroKind::Rogue => 0xe609_8916,
-            HeroKind::Guard => 0xa00b_9316,
-            HeroKind::Chicken => 0xb000_089f,
-        }
+        creature_record_flags(self.kwd_index()).unwrap_or(0)
     }
 
     /// Attack range in tiles.
@@ -4842,14 +4884,18 @@ impl Hero {
         self.damage + if self.enraged > 0 { 2 } else { 0 }
     }
 
-    /// Approximate the delivered Turncoat immunity bit.
+    /// Whether this kind's canonical row sets the Turncoat immunity bit.
+    ///
+    /// Named and Unique heroes use their own record word through
+    /// `World::hero_species`; this method is the fallback for the folded
+    /// `HeroKind`.
     pub fn is_turncoat_immune(&self) -> bool {
-        matches!(self.kind, HeroKind::Chicken)
+        self.kind.scoring_flags() & TURNCOAT_IMMUNE_FLAG != 0
     }
 
-    /// Approximate the delivered Chicken immunity bit.
+    /// Whether this kind's canonical row sets the Chicken immunity bit.
     pub fn is_chicken_immune(&self) -> bool {
-        matches!(self.kind, HeroKind::Chicken)
+        self.kind.scoring_flags() & CHICKEN_IMMUNE_FLAG != 0
     }
 
     /// Side this hero currently fights for.
@@ -11382,8 +11428,7 @@ impl World {
                     CHICKEN_DURATION_BARE
                 };
                 if let Some(index) = hero_index {
-                    let immune = self.heroes[index].boss
-                        || self.heroes[index].is_chicken_immune();
+                    let immune = self.hero_is_chicken_immune(index);
                     let name = self.heroes[index].kind.name();
                     if immune {
                         self.log(format!(
@@ -11459,8 +11504,7 @@ impl World {
                     TURNCOAT_DURATION_BARE
                 };
                 if let Some(index) = hero_index {
-                    let immune = self.heroes[index].boss
-                        || self.heroes[index].is_turncoat_immune();
+                    let immune = self.hero_is_turncoat_immune(index);
                     let name = self.heroes[index].kind.name();
                     if immune {
                         self.log(format!(
@@ -11545,6 +11589,30 @@ impl World {
         } else {
             self.gold_piles.push(GoldPile { at, amount });
         }
+    }
+
+    /// Raw `Creatures.kwd` `+0xEFC` word for a hero.
+    ///
+    /// Placed and party heroes remember their exact record id in
+    /// `hero_species`, so named lords and Unique variants use their own
+    /// flags even though their stats fold into a common `HeroKind`.
+    fn hero_record_flags(&self, hero: &Hero) -> u32 {
+        let id = self
+            .hero_species
+            .get(&hero.id)
+            .copied()
+            .unwrap_or_else(|| hero.kind.kwd_index());
+        creature_record_flags(id).unwrap_or_else(|| hero.kind.scoring_flags())
+    }
+
+    fn hero_is_turncoat_immune(&self, index: usize) -> bool {
+        let flags = self.hero_record_flags(&self.heroes[index]);
+        flags & TURNCOAT_IMMUNE_FLAG != 0
+    }
+
+    fn hero_is_chicken_immune(&self, index: usize) -> bool {
+        let flags = self.hero_record_flags(&self.heroes[index]);
+        flags & CHICKEN_IMMUNE_FLAG != 0
     }
 
     /// Index of the living hero standing on `at`, when one does. A body
@@ -16304,8 +16372,7 @@ impl World {
                     if let Some(index) = self.heroes.iter().position(|hero| {
                         hero.at == at && hero.hp > 0
                     }) {
-                        let immune = self.heroes[index].boss
-                            || self.heroes[index].is_turncoat_immune();
+                        let immune = self.hero_is_turncoat_immune(index);
                         let hero_name = self.heroes[index].kind.name();
                         if immune {
                             self.log(format!(
@@ -33245,18 +33312,32 @@ mod tests {
         assert_eq!(world.creatures[0].turncoat_timer, 0);
         assert_eq!(creature_side(&world.creatures[0], keeper), 4);
 
-        // Imp and Horny are Turncoat-immune; mana is already spent.
-        let mut imp = Creature::new(2, CreatureKind::Imp, (20, 11));
-        imp.curves = world.curves;
-        world.creatures.push(imp);
+        // Horny alone among Keeper kinds has bit 0x200 and 0x20000.
+        let mut horny = Creature::new(2, CreatureKind::Horny, (20, 11));
+        horny.curves = world.curves;
+        world.creatures.push(horny);
         let mana = world.mana;
         world.cast_at(Spell::Turncoat, (20, 11)).unwrap();
         assert_eq!(world.creatures[1].turncoat_timer, 0);
-        assert_eq!(world.mana, mana - Spell::Turncoat.cost());
+        world.cast_at(Spell::Chicken, (20, 11)).unwrap();
+        assert_eq!(world.creatures[1].chicken_timer, 0);
+        assert_eq!(
+            world.mana,
+            mana - Spell::Turncoat.cost() - Spell::Chicken.cost()
+        );
+
+        // Imp has neither immunity bit, so both spells land.
+        let mut imp = Creature::new(3, CreatureKind::Imp, (20, 12));
+        imp.curves = world.curves;
+        world.creatures.push(imp);
+        world.cast_at(Spell::Turncoat, (20, 12)).unwrap();
+        assert_eq!(world.creatures[2].turncoat_timer, TURNCOAT_DURATION);
+        world.cast_at(Spell::Chicken, (20, 12)).unwrap();
+        assert_eq!(world.creatures[2].chicken_timer, CHICKEN_DURATION);
     }
 
     #[test]
-    fn chicken_hero_keeps_stats_and_restores_and_boss_resists() {
+    fn chicken_hero_keeps_stats_and_restores_and_species_resists() {
         let mut world = open_world();
         world.creatures.clear();
         world.heroes.clear();
@@ -33286,14 +33367,39 @@ mod tests {
         world.cast(Spell::Chicken).unwrap();
         assert_eq!(world.heroes[0].chicken_timer, CHICKEN_DURATION_BARE);
 
+        // A named lord uses its own record word through hero_species even
+        // though its kind folds to Knight. Stone Knight (28) resists both.
         world.heroes[0].kind = HeroKind::Knight;
         world.heroes[0].chicken_timer = 0;
-        world.heroes[0].boss = true;
+        let id = world.heroes[0].id;
+        world.hero_species.insert(id, 28);
         let mana = world.mana;
         world.cast_at(Spell::Chicken, (20, 10)).unwrap();
         assert_eq!(world.heroes[0].kind, HeroKind::Knight);
         assert_eq!(world.heroes[0].chicken_timer, 0);
         assert_eq!(world.mana, mana - Spell::Chicken.cost());
+        world.cast_at(Spell::Turncoat, (20, 10)).unwrap();
+        assert_eq!(world.heroes[0].turncoat_timer, 0);
+
+        // Unique Firefly (32) resists Chicken but not Turncoat.
+        world.hero_species.insert(id, 32);
+        world.heroes[0].chicken_timer = 0;
+        world.heroes[0].turncoat_timer = 0;
+        world.cast_at(Spell::Chicken, (20, 10)).unwrap();
+        assert_eq!(world.heroes[0].chicken_timer, 0);
+        world.cast_at(Spell::Turncoat, (20, 10)).unwrap();
+        assert_eq!(world.heroes[0].turncoat_timer, TURNCOAT_DURATION);
+
+        // A plain Knight with no lord species is vulnerable, and the
+        // campaign boss flag alone is not a retail immunity bit.
+        world.hero_species.remove(&id);
+        world.heroes[0].kind = HeroKind::Knight;
+        world.heroes[0].turncoat_timer = 0;
+        world.heroes[0].turncoat_player = 0;
+        world.heroes[0].boss = true;
+        world.cast_at(Spell::Chicken, (20, 10)).unwrap();
+        assert_eq!(world.heroes[0].kind, HeroKind::Chicken);
+        assert_eq!(world.heroes[0].chicken_timer, CHICKEN_DURATION);
     }
 
     #[test]

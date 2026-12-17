@@ -1363,10 +1363,22 @@ a target:
 
 The core now reads the first word of both tier pairs as seconds for Turncoat
 (25/40 s) and Chicken (60/90 s), targeted and bare respectively, and applies
-the timer to the target. `Creature::is_turncoat_immune` and
-`Hero::is_chicken_immune`/`is_turncoat_immune` approximate the raw `+0x686`
-bits from known rows (Imp and Horny for Turncoat, bosses and the Chicken form
-for both), because the port carries no raw flag word.
+the timer to the target. The immunity checks read the raw definition
+`+0x686` word. `0x55f974` loads `Creatures.kwd` record `+0xEFC` into settings
+`+0x12ec`, and `0x48ba8c`/`0x48ba92` copies it to definition `+0x686` behind
+presence `+0x25c` (set at `0x55f97a`); the settings clear at `0x55f139`
+zeroes `+0x3f0..+0x1939` before the filler runs, so the OR at `0x55f98c` keeps
+the record word. The Turncoat
+handler `0x4a5470` tests bit 9 (`0x200`) with `test dh,2` at `0x4a54b1`; the
+Chicken handler `0x4a51c0` tests bit 17 (`0x20000`) at `0x4a5217`. In the 44
+shipped rows Turncoat's bit is set on Prince Tristran, King Reginald, Prince
+Felix, Horny, Stone Knight, Lord Of The Land and Prince Balder (ids 2, 21,
+26, 27, 28, 29, 31); Chicken's bit adds Unique Firefly (32) and Unique Rogue
+(40). Only Horny among the Keeper creatures carries either bit. The port
+carries the full 44-word table (`creature_record_flags`), checks the two bits,
+and resolves placed and party heroes through `hero_species` so named and
+Unique rows keep their own words; the Chicken form has no row and uses the
+hero's original species word. The `boss` flag is not a blanket immunity.
 
 The `+0xDC` word (4, 8, 16, 20 or 0 per row) may be an effect code, and
 `+0x11C` is the shop price already pinned by `freedkii-kwd`'s `spell_costs`.
@@ -9215,9 +9227,10 @@ value, and applies it to possessed dig and mine work.
 The work-bonus gate around `creature+0x2bb` is now recovered. `0x481b20`
 selects between the two flags by definition `+0x686` bit 0, loaded by
 `0x48ba92` from `Creatures.kwd` record `+0xEFC` behind presence `+0x25c`;
-only Imp and Dwarf have bit 0 set in the shipped 44 rows. The byte
-`creature+0x2ea` is read at `0x481b03`, but an exhaustive scan finds no
-writer in the executable, so it stays zero. The dword `creature+0x2bb` is
+only Imp and Dwarf have bit 0 set in the shipped 44 rows. The same word's
+bits 9 and 17 gate Turncoat and Chicken immunity (see the spell section).
+The byte `creature+0x2ea` is read at `0x481b03`, but an exhaustive scan
+finds no writer in the executable, so it stays zero. The dword `creature+0x2bb` is
 written only at `0x4de1ff` and `0x4de214` inside `0x4ddf30(creature,
 mode)`'s mode-0 path. That path first returns untouched when word
 `creature+0x3f1` (`CasinoBigWinnerGameTickRemaining`) is nonzero. It

@@ -1040,22 +1040,29 @@ statistics from their own records with no new field mapping:
 
 The named lords (`Prince Tristran`, `King Reginald`, `Lord Of The Land`, …)
 and the `Unique` variants each have their own record too, but `freedkii-level`
-still folds them into the closest hero type, so they keep that type's values.
-The Chicken spell's form has no `Creatures.kwd` record and keeps the port's own
-120 health. The Chicken and Turncoat spells now use timed effects instead of
-the old permanent conversion: Chicken keeps the hero's stats and restores its
-original kind when the timer expires, while Turncoat sets the timer and caster
-and the target fights for that side until expiry. Durations of 90/60 s and
-40/25 s (targeted/bare) come from the two spell-definition tier fields. Raw
-`+0x686` immunity bits are not carried, so immunity is approximated: Imp and
-Horny resist Turncoat, and boss heroes and the Chicken form resist both. A
-hero's Turncoat attacks the nearest non-allied hero; creature targeting and
-dread side checks use the effective side. The creature `+0xf1` clear on
-Chicken expiry and Turncoat's posted message 1 for active state `0x16` are
-likewise approximated. `crates/freedkii-kwd/tests/creature_stats.rs` reads the
-shipped table and asserts every one of these values against the core
-constants, so the
-two cannot drift.
+still folds them into the closest hero type, so they keep that type's values
+except for immunity, where `World::hero_record_flags` resolves their exact
+`hero_species` id. The Chicken spell's form has no `Creatures.kwd` record and
+keeps the port's own 120 health. The Chicken and Turncoat spells now use timed
+effects instead of the old permanent conversion: Chicken keeps the hero's
+stats and restores its original kind when the timer expires, while Turncoat
+sets the timer and caster and the target fights for that side until expiry.
+Durations of 90/60 s and 40/25 s (targeted/bare) come from the two
+spell-definition tier fields. The immunity checks read definition `+0x686`,
+which `0x48ba92` fills from `Creatures.kwd` `+0xEFC`: bit 9 (`0x200`) resists
+Turncoat (`0x4a54b1` tests `dh,2`) and bit 17 (`0x20000`) resists Chicken
+(`0x4a5217`). Among the Keeper rows only Horny carries either bit; the hero
+rows add Prince Tristran, King Reginald, Prince Felix, Stone Knight, Lord Of
+The Land, Prince Balder and Horny, and Chicken also checks Unique Firefly and
+Unique Rogue. The port now carries the full 44-word table, and the `boss`
+flag is no longer a blanket immunity (the shipped named-lord rows set the
+bits themselves). A hero's Turncoat attacks the nearest non-allied hero;
+creature targeting and dread side checks use the effective side. The creature
+`+0xf1` clear on Chicken expiry and Turncoat's posted message 1 for active
+state `0x16` are likewise approximated. The retail test
+`crates/freedkii-kwd/tests/creature_stats.rs` reads the shipped table and
+asserts every one of these values against the core constants, so the two
+cannot drift.
 
 Heroes placed by a retail map fight with these values scaled only by their
 placed level and the difficulty. The **generated** campaign, whose waves and
