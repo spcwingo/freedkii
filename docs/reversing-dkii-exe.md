@@ -2010,16 +2010,19 @@ adds shares with wraparound to class-0 ring targets that pass
 every 1440 port ticks and applies the clamps, comparison, group-fear list
 check and immunity early return above. The `+0x528` threshold is modelled
 as its shipped zero value. `World::run_dread_source_flee` runs right after
-`run_dread` on every sample and implements the creature branch of the
-source-based flee below. Panic 3 still uses the port's heart/gate flight
-branch. The port samples globally on the cadence instead of only from the
-three brain-state callers, stands in with the fear trap's `fear` countdown
-and `HeroKind::Chicken` for the trap-message/ChickenTimer skip, and uses
-tile Bresenham `line_is_clear` for `0x449e70`. Human/rival owner positions
-come from their heart tiles; Good, Neutral and wild sides use the record's
-zero-initialised `(0, 0)` fallback. Heroes are broadcast sources and class-0
-targets too, with `GOOD_PLAYER` as their side, and fall back on their gate
-at panic 3. Hero source-flee, the possessed-object/trap branch
+`run_dread` on every sample and implements the creature and hero branches
+of the source-based flee below. Panic 3 still uses the port's heart/gate
+flight branch. The port samples globally on the cadence instead of only
+from the three brain-state callers, stands in with the fear trap's `fear`
+countdown and `HeroKind::Chicken` for the trap-message/ChickenTimer skip,
+and uses tile Bresenham `line_is_clear` for `0x449e70`. Human/rival owner
+positions come from their heart tiles; Good, Neutral and wild sides use
+the record's zero-initialised `(0, 0)` fallback. Heroes are broadcast
+sources and class-0 targets too, with `GOOD_PLAYER` as their side; they
+keep their source-flee point in `World::hero_flee_points` and step toward
+it in `run_heroes`, with no port brain or outer-message re-post yet. A live
+boulder or live trap source is resolved to its tile; `DreadSource::Trap`
+names the trap by tile and kind. The possessed-object/trap branch
 (`0x482343`) and the original sub-tile motion component remain unported.
 The port's message-6 body steps tile by tile toward `brain.point` and, on
 arrival, posts the saved outer message, resets `outer` to 1 and clears the
@@ -2391,6 +2394,37 @@ The `+0x20D` byte sits just before the record's sound-bank name at `+0x20E`
 (`:TRAP_GAS`, `*TRAP_SENTRY`, ...), which the same copier copies as a 33-byte
 blob into `+0x2B6` onward; the two are separate fields, and `+0x20A`..`+0x20C`
 are copied as three more bytes (`+0x2B2`..`+0x2B4`).
+
+The trap record also carries a lingering dread area. The shipped trap copier
+`0x567010` maps record `+0x1DC` to definition `+0x284`, record `+0x20B` to
+definition `+0x2B3`, record `+0x1EA` (u16) to definition `+0x292`, and record
+`+0x1D0` (dword) to definition `+0x278`. The builder `0x4A1440` copies
+`+0x2B3` to settings `+0xBD` (behavior), `+0x284` to `+0x70` (radius),
+`+0x292` to `+0x8C` (amount), and computes settings `+0x8E` as
+`(def+0x278 * DAT_006dd618) >> 12`; `DAT_006dd618` is the level cadence 4.
+The trigger routine `0x49F194` writes the low byte of `+0x8E` to `+0x10D`
+and writes `+0x10E = 0` when that duration is zero, otherwise the u16
+`+0x8C` into `+0x10E`. Trap tick `0x49F510` checks `+0x10E` at `0x49FD20`:
+when nonzero it calls `0x4A9E20` with the trap's owner id, the amount, and
+radius `(settings+0x70 + 1) << 12` for behavior 1 or the fixed `0x5000`
+otherwise. `0x4A9E20` counts opposing live things with the strict subtile
+squared test against `radius * (radius >> 12)` and a `0x449E70` line check,
+splits the amount by that count, then applies the share to targets inside
+the inner strict radius `max(1, r-1)`. `0x45B970` adds the share to the
+target's `+0x517` and records the trap id in target `+0x526` when the share
+beats the `+0x528` threshold. The shipped nonzero rows are Fear 600 over 4
+tiles, Fireburst 185 over 2, Sentry 74 over 6, Gas 74, Lightning 74, Freeze
+37 and Spike 74 (the non-behavior-1 rows use the fixed 5-tile radius);
+Alarm, Boulder, Trigger and Guard Post carry zero.
+
+**Port status.** `TrapKind` carries those duration, amount, radius and
+active rows; a successful trap firing records a transient `TrapDreadField`,
+and `run_trap_dread_fields` repeats the two-pass outer/inner area walk,
+storing `DreadSource::Trap { at, kind }` through the same share adder. The
+field is pruned when the matching port trap runs out of charges, while the
+original's `+0x10E` has no clearing write in the tick and so lasts with the
+trap object. The port's earlier direct fear countdown for a Fear trap stays
+alongside the field as a stand-in.
 
 The trap table's last rows are not traps. Record 12 is **`Magic Door`**, which
 is how the magic door fires back: `Doors.kwd +0x227` holds 12 for that door and

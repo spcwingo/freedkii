@@ -770,27 +770,28 @@ and the fear trap's `fear` countdown plus the four message ids and
 `HeroKind::Chicken` for the trap-reaction/ChickenTimer skip. The `+0x528`
 threshold is modelled as its shipped zero value: a positive share always
 records the source. `World::run_dread_source_flee` runs right after
-`run_dread` on each sample and implements the creature branch of the
-source-based flee from `+0x526` (`0x481fb2`..`0x482331`). It skips a
+`run_dread` on each sample and implements the creature and hero branches of
+the source-based flee from `+0x526` (`0x481fb2`..`0x482331`). It skips a
 possessed creature, a dead one, one whose sample does not exceed its fear,
 `0xfc`, a full combat ring, and `0xda` inside message 6. Otherwise it
-raises event 12 and counts the creature in `creatures_afraid` when its
-`fear` is zero and `panic` is at most 1 (a documented transition stand-in).
+raises event 12 and counts the thing in `creatures_afraid` when its `fear`
+is zero and `panic` is at most 1 (a documented transition stand-in).
 Kind 22 keeps the source; every other path consumes it. Class-0 creature
-and hero sources are cleared without fleeing, because only the shipped
-rolling boulder carries a non-zero `+0x12` class among dread sources. A live
-boulder source within five tiles is chased with five LCG attempts for a
-point away from it; an accepted message 1 and a walkable tile lead to
-point message 6 with `outer = 0xda`. The port's stand-in for the original
-motion component is tile-by-tile stepping toward `brain.point` in
-`run_creatures`; on arrival it posts the saved outer message, resets
-`outer` to 1 and clears the point. Panic 3 still sends a creature home on
-the fear trap's flight branch and a hero to its gate. Heroes are broadcast
+and hero sources are cleared without fleeing. A live boulder, or a live
+trap source (matched by tile and kind), within five tiles is chased with
+five LCG attempts for a point away from it; an accepted message 1 and a
+walkable tile lead to point message 6 with `outer = 0xda` for a creature.
+Heroes store the chosen point in the transient `World::hero_flee_points`
+and `run_heroes` steps them toward it; they have no port brain, so there is
+no message-6 outer post or arrival re-post for them yet. The port's stand-in
+for the original motion component is tile-by-tile stepping toward the point
+for both creatures and heroes. Panic 3 still sends a creature home on the
+fear trap's flight branch and a hero to its gate. Heroes are broadcast
 sources and class-0 targets too, with `GOOD_PLAYER` as their side. The
 creature's `fear` field remains the fear trap's tick count; the dread
-comparison lives in `panic`. Hero source-flee, the possessed-object/trap
-source branch (`0x482343`), and the original sub-tile motion and velocity
-remain unported and are called out here.
+comparison lives in `panic`. The possessed-object/trap reaction branch
+(`0x482343`) and the original sub-tile motion and velocity remain unported
+and are called out here.
 
 `+0xF0E` is **health per chicken**: the
 definition word `+0x694` that all four eating paths heal by, capped by the
@@ -1350,7 +1351,17 @@ A freeze trap senses intruders within one tile and catches everyone in that
 already at or below a quarter of its health shatters outright. A fear trap
 covers the same blast and sends intruders running for home for ten seconds.
 The manual gives neither a radius nor a duration, so both are FreeDKII's own
-scale; the freeze trap's 12 damage is the `Freeze Trap Shot` row's. A trigger
+scale; the freeze trap's 12 damage is the `Freeze Trap Shot` row's. The
+recovered trap tick also arms a lingering dread field for every fired trap
+whose `Traps.kwd +0x1D0` duration and `+0x1EA` amount are nonzero: the
+recovered amount/radius rows are Fear 600 over 4 tiles, Fireburst 185 over
+2, Sentry 74 over 6, Gas/Lightning/Spike 74, Freeze 37, and the rest none,
+with the non-behavior-1 rows using the fixed 5-tile radius. Each tick the
+field counts opposing live things inside the outer strict squared radius
+with a clear line, splits the amount by that count, and applies the share
+inside the inner `radius - 1` strict radius, recording `DreadSource::Trap`.
+The port models this with transient `trap_dread_fields`; the direct fear
+countdown remains alongside it as the earlier stand-in. A trigger
 trap fires the trap on the next tile
 (the four orthogonal neighbours of the same owner) at the intruder that
 stepped on it, and a trigger that is set off passes the chain on, matching
@@ -3951,11 +3962,15 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   `+0xF03` group-fear byte (zero only for the Imp), and the 480-engine-turn
   sample of `FUN_0045df40` — 120 seconds, or 1440 port ticks at three ticks
   an engine turn. A creature whose sampled dread exceeds its fear runs the
-  recovered source-flee branch: a boulder within five tiles is chased through
-  a deterministic point message 6, and a creature whose panic reaches 3 runs
-  for its heart on the fear trap's flight branch. Heroes carry the same panic
-  counter and shipped fear/group-fear bytes, and fall back on their gate at
-  panic 3. Each tick
+  recovered source-flee branch: a live boulder or trap within five tiles is
+  chased through a deterministic point message 6, and a creature whose panic
+  reaches 3 runs for its heart on the fear trap's flight branch. Heroes take
+  the same source-flee point branch (kept in `hero_flee_points` until they
+  reach it), carry the same panic counter and shipped fear/group-fear bytes,
+  and fall back on their gate at panic 3. Triggered traps whose shipped
+  duration and amount are nonzero run the recovered lingering dread field
+  each tick, splitting the amount over the outer radius and applying the
+  share inside the inner radius. Each tick
   rolls `+0x517` into `+0x519` against the owner's heart position and
   broadcasts threat over the combat ring, while the Imp's group fear scans
   only the two lists for a live non-Imp. `CombatRing` stores the two

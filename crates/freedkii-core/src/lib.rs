@@ -364,14 +364,23 @@ pub struct CombatRing {
 /// Where a thing's dread share came from (`+0x526`).
 ///
 /// A class-0 threat broadcast names a creature or hero target. The rolling
-/// boulder's area shove names the boulder object instead; a live id is what
-/// the source-flee branch resolves and its class check separates the two.
+/// boulder's area shove names the boulder object instead, and a triggered
+/// trap's lingering dread field names the trap by tile and kind. The
+/// source-flee branch clears class-0 sources without fleeing and resolves
+/// the object sources to the tile they stand on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DreadSource {
     /// A class-0 creature or hero threat broadcaster.
     Thing(CombatTarget),
     /// A rolling boulder's object id (`RollingBoulder::id`).
     Boulder(u32),
+    /// A triggered trap's lingering dread field, named by its tile and kind.
+    Trap {
+        /// Trap tile.
+        at: (i32, i32),
+        /// Trap kind.
+        kind: TrapKind,
+    },
 }
 
 /// One thing's recovered dread accumulators and sample.
@@ -5432,6 +5441,70 @@ impl TrapKind {
         }
     }
 
+    /// The recovered trap dread duration byte (`+0x10D`).
+    ///
+    /// The builder scales `Traps.kwd +0x1D0` by the level cadence `4` and
+    /// shifts twelve bits: 184320 becomes 180 and 245760 becomes 240. The
+    /// remaining rows are zero.
+    pub fn dread_duration(self) -> u8 {
+        match self {
+            TrapKind::Fear => 240,
+            TrapKind::Gas
+            | TrapKind::Sentry
+            | TrapKind::Fireburst
+            | TrapKind::Lightning
+            | TrapKind::Freeze
+            | TrapKind::Spike => 180,
+            TrapKind::Boulder
+            | TrapKind::Alarm
+            | TrapKind::Trigger
+            | TrapKind::GuardPost => 0,
+        }
+    }
+
+    /// The recovered trap dread share (`Traps.kwd +0x1EA` -> `+0x10E`).
+    ///
+    /// The trap tick hands this amount to the area walk `0x4A9E20` once its
+    /// duration is nonzero. A nonzero duration is what arms the walk; the
+    /// amount is the shipped `u16` column.
+    pub fn dread_amount(self) -> u16 {
+        match self {
+            TrapKind::Gas | TrapKind::Sentry | TrapKind::Lightning
+            | TrapKind::Spike => 74,
+            TrapKind::Fireburst => 185,
+            TrapKind::Freeze => 37,
+            TrapKind::Fear => 600,
+            TrapKind::Boulder
+            | TrapKind::Alarm
+            | TrapKind::Trigger
+            | TrapKind::GuardPost => 0,
+        }
+    }
+
+    /// The recovered dread field radius in tiles.
+    ///
+    /// Behavior byte `+0x20B == 1` uses `(record+0x1DC + 1)` tiles; the
+    /// other behavior rows pass the fixed `0x5000` sub-tile radius, which
+    /// compares as a five-tile squared threshold.
+    pub fn dread_radius(self) -> i32 {
+        match self {
+            TrapKind::Fireburst => 2,
+            TrapKind::Boulder | TrapKind::Fear => 4,
+            TrapKind::Lightning | TrapKind::Alarm => 5,
+            TrapKind::Sentry => 6,
+            TrapKind::Gas
+            | TrapKind::Freeze
+            | TrapKind::Trigger
+            | TrapKind::GuardPost
+            | TrapKind::Spike => 5,
+        }
+    }
+
+    /// Whether triggering this trap arms the lingering dread area.
+    pub fn has_dread_field(self) -> bool {
+        self.dread_duration() > 0 && self.dread_amount() > 0
+    }
+
     /// The `Shots.kwd` row this trap fires, as the shot table's 1-based
     /// index, or `None` for a trap with no shot.
     ///
@@ -5743,6 +5816,18 @@ pub struct Trap {
     pub owner: u8,
     /// Ticks until a sentry can fire again; 0 when ready.
     pub cooldown: u32,
+}
+
+/// One triggered trap's active dread field (`trap+0x10E`).
+///
+/// The original keeps the field on the trap object and walks it every tick
+/// while the trap exists; the port keeps it transiently and prunes it when
+/// the matching trap runs out of charges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TrapDreadField {
+    at: (i32, i32),
+    kind: TrapKind,
+    owner: u8,
 }
 
 /// A rolling `Boulder` object, the thing a boulder trap spawns.
@@ -6899,6 +6984,11 @@ pub struct World {
     /// come down, so a route through them stays good. It is derived state, not
     /// part of the save — a reloaded game works it out again when it needs it.
     pub hero_dig_field: Option<Vec<u32>>,
+    /// Flee destination from source dread, by hero id. Transient.
+    pub hero_flee_points: BTreeMap<u32, (i32, i32)>,
+    /// Triggered traps whose lingering dread area walks every tick.
+    /// Transient like the trap runtime fields it mirrors.
+    trap_dread_fields: Vec<TrapDreadField>,
     /// Recent events, newest last.
     pub log: Vec<String>,
     /// Set once the game ends.
@@ -7654,6 +7744,8 @@ impl World {
         let mut world = World {
             combat_links: BTreeMap::new(),
             dread: BTreeMap::new(),
+            hero_flee_points: BTreeMap::new(),
+            trap_dread_fields: Vec::new(),
             level,
             level_code: None,
             map_name: None,
@@ -13862,8 +13954,10 @@ impl World {
     /// source; inside-map and line-of-sight acceptance lead to message 1
     /// and the point-target message 6 with outer `0xda`. The source is then
     /// consumed. Creature sources (class 0) are cleared without fleeing.
-    /// Traps and other object sources are not modelled yet; heroes do not
-    /// have a port brain or motion, so only creatures take this branch.
+    /// A trap source resolves to its live trap tile. Heroes take this branch
+    /// too and keep their point in `World::hero_flee_points`; `run_heroes`
+    /// steps them toward it tile by tile, the same stand-in used for the
+    /// creature's message-6 motion.
     fn run_dread_source_flee(&mut self) {
         let tick = self.tick;
         let possessed = self.possessed;
@@ -13925,55 +14019,14 @@ impl World {
                 continue;
             }
             let at = snapshot.at;
-            let source_pos = match state.source {
-                Some(DreadSource::Thing(_)) | None => {
-                    self.clear_dread_source(target);
-                    continue;
-                }
-                Some(DreadSource::Boulder(source_id)) => self
-                    .rolling_boulders
-                    .iter()
-                    .find(|boulder| {
-                        boulder.id == source_id && boulder.health > 0
-                    })
-                    .map(|boulder| boulder.at),
-            };
-            let Some(source_pos) = source_pos else {
+            let Some(source_pos) =
+                self.resolve_dread_source(state.source)
+            else {
                 self.clear_dread_source(target);
                 continue;
             };
-            let mut dx = source_pos.0 - at.0;
-            let mut dy = source_pos.1 - at.1;
-            if dx * dx + dy * dy >= 25 {
-                self.clear_dread_source(target);
-                continue;
-            }
-            if dx == 0 {
-                dx = if self.dread_rng_draw() & 1 == 1 { 1 } else { -1 };
-            }
-            if dy == 0 {
-                dy = if self.dread_rng_draw() & 1 == 1 { 1 } else { -1 };
-            }
-            let mut chosen = None;
-            for _ in 0..5 {
-                let draw_x = self.dread_rng_draw();
-                let limit_x = (dx * 4).abs() as u32;
-                let offset_x = (draw_x % limit_x) as i32;
-                let draw_y = self.dread_rng_draw();
-                let limit_y = (dy * 4).abs() as u32;
-                let offset_y = (draw_y % limit_y) as i32;
-                let cx = at.0 + if dx > 0 { -offset_x } else { offset_x };
-                let cy = at.1 + if dy > 0 { -offset_y } else { offset_y };
-                if self.grid.get(cx, cy).is_none() {
-                    continue;
-                }
-                if !line_is_clear(&self.grid, at, (cx, cy)) {
-                    continue;
-                }
-                chosen = Some((cx, cy));
-                break;
-            }
-            let Some(point) = chosen else {
+            let Some(point) = self.pick_dread_flee_point(at, source_pos)
+            else {
                 self.clear_dread_source(target);
                 continue;
             };
@@ -14009,6 +14062,135 @@ impl World {
             }
             self.clear_dread_source(target);
         }
+        let hero_ids: Vec<u32> = self
+            .heroes
+            .iter()
+            .filter(|hero| hero.hp > 0)
+            .map(|hero| hero.id)
+            .collect();
+        for id in hero_ids {
+            let target = CombatTarget::Hero(id);
+            let Some(state) = self.dread.get(&target).copied() else {
+                continue;
+            };
+            let Some(snapshot) = self.heroes.iter().find(|h| h.id == id)
+            else {
+                continue;
+            };
+            if snapshot.hp <= 0
+                || i32::from(state.sample)
+                    <= snapshot.fear_threshold(&self.curves)
+            {
+                continue;
+            }
+            let ring = self
+                .combat_links
+                .get(&target)
+                .copied()
+                .unwrap_or_default();
+            if !ring.has_free_slot() {
+                continue;
+            }
+            let was_afraid = snapshot.fear > 0 || snapshot.panic > 1;
+            self.script_raise(script::Subject::Hero(id), 12);
+            if !was_afraid {
+                self.script_state.creatures_afraid = self
+                    .script_state
+                    .creatures_afraid
+                    .saturating_add(1);
+            }
+            let Some(snapshot) = self.heroes.iter().find(|h| h.id == id)
+            else {
+                continue;
+            };
+            if snapshot.hp <= 0 {
+                continue;
+            }
+            let at = snapshot.at;
+            let Some(source_pos) =
+                self.resolve_dread_source(state.source)
+            else {
+                self.clear_dread_source(target);
+                continue;
+            };
+            let Some(point) = self.pick_dread_flee_point(at, source_pos)
+            else {
+                self.clear_dread_source(target);
+                continue;
+            };
+            let Some(tile) = self.grid.get(point.0, point.1) else {
+                self.clear_dread_source(target);
+                continue;
+            };
+            if !tile.is_walkable() {
+                self.clear_dread_source(target);
+                continue;
+            }
+            self.hero_flee_points.insert(id, point);
+            self.clear_dread_source(target);
+        }
+    }
+
+    /// Resolve a dread source to the tile it stands on.
+    ///
+    /// Class-0 broadcast sources clear without fleeing. A boulder or trap is
+    /// an object source: it must still be live when the flee branch runs.
+    fn resolve_dread_source(
+        &self,
+        source: Option<DreadSource>,
+    ) -> Option<(i32, i32)> {
+        match source {
+            Some(DreadSource::Thing(_)) | None => None,
+            Some(DreadSource::Boulder(source_id)) => self
+                .rolling_boulders
+                .iter()
+                .find(|boulder| boulder.id == source_id && boulder.health > 0)
+                .map(|boulder| boulder.at),
+            Some(DreadSource::Trap { at, kind }) => self
+                .traps
+                .iter()
+                .find(|trap| {
+                    trap.at == at && trap.kind == kind && trap.charges > 0
+                })
+                .map(|trap| trap.at),
+        }
+    }
+
+    /// Pick a deterministic line-of-sight-clear point away from a source.
+    fn pick_dread_flee_point(
+        &mut self,
+        at: (i32, i32),
+        source_pos: (i32, i32),
+    ) -> Option<(i32, i32)> {
+        let mut dx = source_pos.0 - at.0;
+        let mut dy = source_pos.1 - at.1;
+        if dx * dx + dy * dy >= 25 {
+            return None;
+        }
+        if dx == 0 {
+            dx = if self.dread_rng_draw() & 1 == 1 { 1 } else { -1 };
+        }
+        if dy == 0 {
+            dy = if self.dread_rng_draw() & 1 == 1 { 1 } else { -1 };
+        }
+        for _ in 0..5 {
+            let draw_x = self.dread_rng_draw();
+            let limit_x = (dx * 4).abs() as u32;
+            let offset_x = (draw_x % limit_x) as i32;
+            let draw_y = self.dread_rng_draw();
+            let limit_y = (dy * 4).abs() as u32;
+            let offset_y = (draw_y % limit_y) as i32;
+            let cx = at.0 + if dx > 0 { -offset_x } else { offset_x };
+            let cy = at.1 + if dy > 0 { -offset_y } else { offset_y };
+            if self.grid.get(cx, cy).is_none() {
+                continue;
+            }
+            if !line_is_clear(&self.grid, at, (cx, cy)) {
+                continue;
+            }
+            return Some((cx, cy));
+        }
+        None
     }
 
     fn clear_dread_source(&mut self, target: CombatTarget) {
@@ -16322,6 +16504,7 @@ impl World {
         // come down, so a route through them stays good. A hero that needs it
         // walks to the neighbour the field marks closest to the heart.
         let mut dig_field = self.hero_dig_field.take();
+        let mut flee_points = std::mem::take(&mut self.hero_flee_points);
         let mut attacked: Vec<u32> = Vec::new();
         for (index, hero) in heroes.iter_mut().enumerate() {
             if hero.cooldown > 0 {
@@ -16355,6 +16538,27 @@ impl World {
             // their gate.
             if hero.frozen > 0 {
                 hero.frozen -= 1;
+                continue;
+            }
+            if let Some(point) = flee_points.get(&hero.id).copied() {
+                if hero.fear > 0 {
+                    hero.fear -= 1;
+                }
+                if hero.move_cooldown == 0 {
+                    if hero.at == point {
+                        flee_points.remove(&hero.id);
+                    } else if let Some(step) =
+                        path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, point)
+                    {
+                        hero.at = step;
+                        hero.move_cooldown = hero.kind.move_cooldown();
+                        if hero.at == point {
+                            flee_points.remove(&hero.id);
+                        }
+                    } else {
+                        flee_points.remove(&hero.id);
+                    }
+                }
                 continue;
             }
             if hero.fear > 0 || hero.panic >= 3 {
@@ -16610,6 +16814,7 @@ impl World {
         self.heroes = heroes;
         self.creatures = creatures;
         self.hero_dig_field = dig_field;
+        self.hero_flee_points = flee_points;
         // Kind 6 is raised on the creature a hero struck, once the taken
         // lists are back in the world.
         for id in attacked {
@@ -16619,6 +16824,7 @@ impl World {
 
     fn run_traps(&mut self) {
         if self.traps.is_empty() {
+            self.trap_dread_fields.clear();
             return;
         }
         let keeper = self.keeper_id();
@@ -16651,6 +16857,7 @@ impl World {
                     continue;
                 }
                 logs.push("A sentry bolt cracks out.");
+                self.record_trap_dread(at, kind, owner);
                 traps[index].cooldown = SENTRY_COOLDOWN;
                 traps[index].charges -= 1;
                 continue;
@@ -16712,6 +16919,7 @@ impl World {
                 &mut boulders,
                 &mut logs,
             ) {
+                self.record_trap_dread(at, kind, owner);
                 traps[index].charges -= 1;
             }
         }
@@ -16733,6 +16941,7 @@ impl World {
                 TrapKind::Sentry => {
                     if fire_sentry(at, owner, keeper, &mut heroes, &mut creatures) {
                         logs.push("A sentry bolt cracks out.");
+                        self.record_trap_dread(at, kind, owner);
                     }
                     traps[index].cooldown = SENTRY_COOLDOWN;
                 }
@@ -16745,7 +16954,7 @@ impl World {
                 _ => {
                     // A triggered trap fires at the intruder the trigger
                     // caught, not at its own empty tile.
-                    fire_trap_effect(
+                    if fire_trap_effect(
                         kind,
                         target,
                         owner,
@@ -16755,7 +16964,9 @@ impl World {
                         &mut newly_afraid,
                         &mut boulders,
                         &mut logs,
-                    );
+                    ) {
+                        self.record_trap_dread(at, kind, owner);
+                    }
                 }
             }
             traps[index].charges -= 1;
@@ -16778,6 +16989,103 @@ impl World {
         for line in logs {
             self.log(line);
         }
+        self.run_trap_dread_fields();
+        let live_traps = &self.traps;
+        self.trap_dread_fields.retain(|field| {
+            live_traps.iter().any(|trap| {
+                trap.charges > 0
+                    && trap.at == field.at
+                    && trap.kind == field.kind
+                    && trap.owner == field.owner
+            })
+        });
+    }
+
+    /// Arm a triggered trap's lingering dread area once per trap object.
+    fn record_trap_dread(&mut self, at: (i32, i32), kind: TrapKind, owner: u8) {
+        if !kind.has_dread_field() {
+            return;
+        }
+        if self.trap_dread_fields.iter().any(|field| {
+            field.at == at && field.kind == kind && field.owner == owner
+        }) {
+            return;
+        }
+        self.trap_dread_fields.push(TrapDreadField { at, kind, owner });
+    }
+
+    /// Run every active trap dread area (`0x49F510` -> `0x4A9E20`).
+    ///
+    /// The first pass counts opposing live things inside the field radius
+    /// with a clear line. The share is `amount / count`; the second pass
+    /// applies it only inside `max(1, radius - 1)` tiles. Both passes use
+    /// the recovered strict squared-tile comparison and the area-walk side
+    /// filter.
+    fn run_trap_dread_fields(&mut self) {
+        let fields = std::mem::take(&mut self.trap_dread_fields);
+        let keeper = self.keeper_id();
+        for field in &fields {
+            let radius = field.kind.dread_radius().max(1);
+            let outer = radius * radius;
+            let inner = (radius - 1).max(1);
+            let inner_sq = inner * inner;
+            let mut accepted: Vec<((i32, i32), CombatTarget)> = Vec::new();
+            for creature in self.creatures.iter().filter(|c| c.hp > 0) {
+                let side = creature_side(creature, keeper);
+                if side == field.owner
+                    || self.script_state.allied(field.owner, side)
+                {
+                    continue;
+                }
+                let dx = creature.at.0 - field.at.0;
+                let dy = creature.at.1 - field.at.1;
+                if dx * dx + dy * dy >= outer
+                    || !line_is_clear(&self.grid, field.at, creature.at)
+                {
+                    continue;
+                }
+                accepted.push((
+                    creature.at,
+                    CombatTarget::Creature(creature.id),
+                ));
+            }
+            for hero in self.heroes.iter().filter(|h| h.hp > 0) {
+                if field.owner == GOOD_PLAYER
+                    || self.script_state.allied(field.owner, GOOD_PLAYER)
+                {
+                    continue;
+                }
+                let dx = hero.at.0 - field.at.0;
+                let dy = hero.at.1 - field.at.1;
+                if dx * dx + dy * dy >= outer
+                    || !line_is_clear(&self.grid, field.at, hero.at)
+                {
+                    continue;
+                }
+                accepted.push((hero.at, CombatTarget::Hero(hero.id)));
+            }
+            if accepted.is_empty() {
+                continue;
+            }
+            let share = i32::from(field.kind.dread_amount())
+                / accepted.len() as i32;
+            let source = DreadSource::Trap {
+                at: field.at,
+                kind: field.kind,
+            };
+            for (at, target) in accepted {
+                let dx = at.0 - field.at.0;
+                let dy = at.1 - field.at.1;
+                if dx * dx + dy * dy >= inner_sq {
+                    continue;
+                }
+                if !line_is_clear(&self.grid, field.at, at) {
+                    continue;
+                }
+                self.add_dread_share(target, share, source);
+            }
+        }
+        self.trap_dread_fields = fields;
     }
 
     /// Whether a rolling boulder treats `cell` as a wall.
@@ -19688,6 +19996,8 @@ impl World {
             combat_links: BTreeMap::new(),
             dread: BTreeMap::new(),
             hero_dig_field: None,
+            hero_flee_points: BTreeMap::new(),
+            trap_dread_fields: Vec::new(),
             level,
             level_code,
             map_name,
@@ -31603,6 +31913,125 @@ mod tests {
             !world.dread.contains_key(&CombatTarget::Hero(42)),
             "a target past three tiles is untouched"
         );
+    }
+
+    #[test]
+    fn trap_dread_tables_match_the_shipped_rows() {
+        let fear = TrapKind::Fear;
+        assert_eq!(fear.dread_duration(), 240);
+        assert_eq!(fear.dread_amount(), 600);
+        assert_eq!(fear.dread_radius(), 4);
+        assert!(fear.has_dread_field());
+        let boulder = TrapKind::Boulder;
+        assert_eq!(boulder.dread_duration(), 0);
+        assert_eq!(boulder.dread_amount(), 0);
+        assert!(!boulder.has_dread_field());
+        assert_eq!(TrapKind::Sentry.dread_radius(), 6);
+        assert_eq!(TrapKind::Fireburst.dread_radius(), 2);
+        assert_eq!(TrapKind::Freeze.dread_amount(), 37);
+        assert_eq!(TrapKind::Spike.dread_amount(), 74);
+    }
+
+    #[test]
+    fn fired_fear_trap_splits_its_dread_field_and_records_the_trap() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.heroes.push(statue(40, (21, 10), 100));
+        world.heroes.push(statue(41, (22, 10), 100));
+        world.heroes.push(statue(42, (23, 10), 100));
+        let owner = world.keeper_id();
+        world.traps.push(Trap {
+            at: (20, 10),
+            kind: TrapKind::Fear,
+            charges: 1,
+            owner,
+            cooldown: 0,
+        });
+        world.run_traps();
+        let source = DreadSource::Trap {
+            at: (20, 10),
+            kind: TrapKind::Fear,
+        };
+        for id in [40, 41] {
+            let state = &world.dread[&CombatTarget::Hero(id)];
+            assert_eq!(state.accumulated, 200, "600 split three ways");
+            assert_eq!(state.source, Some(source));
+        }
+        assert!(
+            !world.dread.contains_key(&CombatTarget::Hero(42)),
+            "the third target only counts in the outer pass"
+        );
+        assert!(world.trap_dread_fields.is_empty());
+    }
+
+    #[test]
+    fn hero_source_flee_picks_a_point_and_steps_toward_it() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut hero = statue(40, (20, 10), 100);
+        hero.kind = HeroKind::Dwarf;
+        world.heroes.push(hero);
+        let target = CombatTarget::Hero(40);
+        world.dread.insert(
+            target,
+            DreadState {
+                accumulated: 0,
+                sample: 100,
+                source: Some(DreadSource::Boulder(5)),
+            },
+        );
+        world.rolling_boulders.push(RollingBoulder {
+            at: (22, 12),
+            id: 5,
+            dir: (1, 0),
+            step: 0,
+            health: BOULDER_HEALTH,
+            wear: 0,
+            owner: world.keeper_id(),
+        });
+        world.map_rng = 0x1234_5678;
+        let mut rng = world.map_rng;
+        rng = map_rng_step(rng);
+        let expected_x = 20 - (map_rng_draw(rng) % 8) as i32;
+        rng = map_rng_step(rng);
+        let expected_y = 10 - (map_rng_draw(rng) % 8) as i32;
+        world.run_dread_source_flee();
+        assert_eq!(
+            world.hero_flee_points.get(&40),
+            Some(&(expected_x, expected_y))
+        );
+        assert_eq!(world.dread[&target].source, None);
+        assert_eq!(world.script_state.creatures_afraid, 1);
+        world.heroes[0].move_cooldown = 0;
+        world.run_heroes();
+        assert_ne!(world.heroes[0].at, (20, 10));
+    }
+
+    #[test]
+    fn source_flee_clears_a_spent_trap_source_without_moving() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (20, 10));
+        goblin.curves = world.curves;
+        world.creatures.push(goblin);
+        let target = CombatTarget::Creature(1);
+        world.dread.insert(
+            target,
+            DreadState {
+                accumulated: 0,
+                sample: 100,
+                source: Some(DreadSource::Trap {
+                    at: (21, 10),
+                    kind: TrapKind::Fear,
+                }),
+            },
+        );
+        world.run_dread_source_flee();
+        assert_eq!(world.creatures[0].brain.current, 0);
+        assert_eq!(world.dread[&target].source, None);
     }
 
     #[test]
