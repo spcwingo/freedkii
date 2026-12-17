@@ -2466,11 +2466,85 @@ active rows; a successful trap firing records a `TrapDreadField`, and
 `run_trap_dread_fields` repeats the two-pass outer/inner area walk, storing
 `DreadSource::Trap { at, kind }` through the same share adder. The original's
 `+0x10E` has no clearing write in the tick and lasts with the trap object;
-FreeDKII keeps the field after the port's charge model removes the trap
-entry and resolves the source through the armed field. The Fear shot's
-impact handler slot 21 (`0x6172d0`) is a no-op, so the port no longer sets a
-direct `fear` countdown there; the field drives the next dread sample, event
-12 and the source-flee branch.
+FreeDKII keeps traps persistent and resolves the source through the armed
+field or the live trap entry. The Fear shot's impact handler slot 21
+(`0x6172d0`) is a no-op, so the port no longer sets a direct `fear` countdown
+there; the field drives the next dread sample, event 12 and the source-flee
+branch.
+
+**Recovered: trap tick, lifetime and recharge.** The trap constructor
+`0x49E770` initialises `+0x10A = 0`, `+0x10D = 0`, `+0x10E = 0`, `+0x10C = 0`,
+`+0x114 = 0`, `+0x116 = 0`, `+0x106 = 0`, `+0xFE = 0`, `+0x10B = 0`, and sets
+health `+0x40` to the maximum in settings `+0xA2` (builder mapping definition
+`+0x298` from record `+0x1F0`, 2000 to 8000 in health tenths across the
+shipped rows). No instruction outside the trap code writes an authored map
+`shots` value into a trap field, and `+0x10A` is only reset and incremented
+by `0x49F000`/`0x49F510`; the record's `shots` byte is not a runtime charge
+count.
+
+Trap fire `0x49F000` runs on every successful shot. It resets `+0x10A = 0`,
+writes the low byte of settings `+0x8E` to `+0x10D` and settings `+0x8C` to
+`+0x10E` when the duration is nonzero (otherwise `+0x10E = 0`), and sets
+`+0xFE = now + settings+0x74`. Behavior 3 (Trigger) also records the target
+id in `+0x116` and draws a pulse countdown into `+0x10C`. The builder
+`0x4A1440` maps record `+0x1C8` through cadence 4 into settings `+0x74`:
+Gas 16, Boulder 4, Sentry 24, Alarm 4, Fireburst 48, Lightning 48, Freeze
+24, Fear 24, Trigger 16, Spike 16 and Guard Post 4 engine turns.
+
+The trap tick `0x49F510` decrements `+0x10D` each tick, then skips firing
+while `+0x114` is nonzero (a creature is disarming it) or `+0x10B` bit 5 is
+set (dead or disabled). It dispatches the trap behavior through the table
+at `0x6CFE68` only when `now >= +0xFE`. On a handler success it increments
+`+0x10A`, plays the trap sound and compares `+0x10A` against settings
+`+0x78`; every shipped real trap row has that threshold zero, so cleanup
+runs after every shot (the `Spare Door 1` row is 2). On handler failure it
+resets `+0x10A = 0`.
+
+**Trap fields traced from the tick and helpers.**
+
+* `+0x10A` is the burst/streak counter compared with settings `+0x78`.
+* `+0x10B` holds state/flag bits 0..3 (`0x4A02B0`), the timer/auto bit 4
+  (`0x49E859`, cleared at `0x49F257`), and the dead/disabled bit 5
+  (`0x49E806`, tested at `0x49F530` and `0x49F5C1`).
+* `+0x10C` is Trigger's pulse countdown. `0x49FED0` consumes it to propagate
+  the trigger to nearby traps within a shrinking radius
+  (`(0x4000 - count*0x1000) / 4`); `+0x116` is Trigger's stored target id
+  and is cleared when that target is gone.
+* `+0x10D` is the dread duration countdown. `0x49FD20` gates the lingering
+  dread walk on `+0x10E` only, so `+0x10D` is a decorative/simulation timer.
+* `+0x10E` is the lingering dread amount; while nonzero the tick runs
+  `0x4A9E20` every tick.
+* `+0x114` is the id of the creature trying to disarm the trap. `0x49F3A0`
+  sets it: the attempt requires settings `+0x88` bit `0x10`, a live creature
+  with player flag `0x40`, state not `0x16`, `now > creature+0x43E`, and a
+  random skill check, then records the creature id and puts the trap's id at
+  creature `+0x43C`. On an invalid target the link is cleared, and the tick
+  skips firing while it is set.
+* `+0x106` is the last periodic health-adjustment timestamp. While
+  `now > +0x106`, if settings `+0xA4` (record `+0x2E9` through definition
+  `+0x2E9`) is nonzero, the tick heals `min(settings+0xA2 - +0x40,
+  settings+0xA4)` through `0x4A98B0` and advances `+0x106` by the cadence.
+  The shipped `+0xA4` values are 6, 16, 6, 4, 16, 12, 12, 12, 4, 8 and 4.
+* `+0x102` is the last ambient/periodic effect timestamp; the tick checks
+  settings `+0xB5` (record `+0x29E` through definition `+0x29E`), settings
+  `+0x84` (record `+0x1D8` through definition `+0x280`, including the
+  shipped intervals Gas 160, Sentry 40, Fireburst 120, Lightning 80 and
+  Freeze 8 turns), and settings `+0xB9` (record `+0x1F8` through definition
+  `+0x2A0`).
+* Behavior 1 handler `0x49EBA0` covers Boulder, Sentry, Alarm, Fireburst and
+  Lightning; behavior 2 handler `0x49EDA0` covers Gas, Freeze, Spike and
+  Guard Post; behavior 3 is Trigger, whose state helper `0x49EB20` returns
+  0 recharging, 1 dead, 2 owner-invalid/destroy and 4 ready. `0x49F330` is
+  the destroy notification, and `0x4A0F00` refreshes state/visibility and
+  owner conditions.
+
+**Port status.** FreeDKII traps are persistent and use the shipped recharge:
+`TrapKind::recharge_turns` holds the table and `recharge_ticks` converts it
+at three port ticks an engine turn. Every trap's `cooldown` gates firing and
+Trigger chains check it to terminate; the `Trap::charges` field is authored
+map metadata kept only for saves. Trap health and self-repair, creature
+disarming, the `+0x102` ambient effect branch and Trigger's `+0x10C` pulse
+delay are documented here and not yet modelled.
 
 The trap table's last rows are not traps. Record 12 is **`Magic Door`**, which
 is how the magic door fires back: `Doors.kwd +0x227` holds 12 for that door and

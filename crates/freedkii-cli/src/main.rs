@@ -1139,10 +1139,10 @@ fn print_rooms(world: &World) {
     println!("Traps need a workshop; then: trap <kind> X Y");
     for trap in TrapKind::ALL {
         println!(
-            "  {:<16} {:>3} gold, {} charges",
+            "  {:<16} {:>3} gold, {}s recharge",
             trap.name(),
             trap.cost(),
-            trap.charges()
+            trap.recharge_seconds()
         );
     }
     println!("Doors need a workshop; then: door <kind> X Y");

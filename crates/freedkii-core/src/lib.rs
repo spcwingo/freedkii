@@ -600,8 +600,8 @@ pub fn hatchery_generation_ticks(tiles: u32, base: u32) -> u64 {
 /// `[session vtable]+0x160` and spawns the shot at its `+0xBB`. Record 12 of
 /// `Traps.kwd` is `Magic Door`, whose `+0x20D` names shot 57, `Door Fireball`.
 pub const MAGIC_DOOR_DAMAGE: i32 = 50;
-/// Ticks between a sentry trap's bolts.
-pub const SENTRY_COOLDOWN: u32 = TICKS_PER_SECOND;
+/// Ticks between a sentry trap's bolts: the shipped 24 engine turns.
+pub const SENTRY_COOLDOWN: u32 = 24 * TICKS_PER_ENGINE_TURN;
 /// Damage one sentry bolt deals: the `Cannon Ball` row `Traps.kwd` names at
 /// `+0x20D` carries 50 at `Shots.kwd +0x98`.
 /// The boulder trap's rolling object health: settings variable 157, shipped
@@ -5486,24 +5486,38 @@ impl TrapKind {
         }
     }
 
-    /// Uses before the trap is spent.
-    pub fn charges(self) -> u8 {
+    /// Engine turns between shots, recovered from `Traps.kwd +0x1C8`.
+    ///
+    /// The builder `0x4A1440` scales the record's dword by the level
+    /// cadence 4 and shifts twelve bits into settings `+0x74`, and trap
+    /// fire `0x49F000` writes `now + settings+0x74` to the trap's next-fire
+    /// field `+0xFE`. The shipped rows are Gas 16, Boulder 4, Sentry 24,
+    /// Alarm 4, Fireburst 48, Lightning 48, Freeze 24, Fear 24, Trigger 16,
+    /// Spike 16 and Guard Post 4 turns.
+    pub fn recharge_turns(self) -> u32 {
         match self {
-            TrapKind::Spike => 4,
-            TrapKind::Lightning => 3,
-            TrapKind::Gas => 4,
-            TrapKind::Fireburst => 3,
-            TrapKind::Boulder => 2,
-            TrapKind::Alarm => 3,
-            TrapKind::Sentry => 8,
-            TrapKind::Freeze => 3,
-            TrapKind::Fear => 3,
-            // Four uses, like a line of four triggers walking a trap four
-            // tiles away, as the manual's example places them.
-            TrapKind::Trigger => 4,
-            // A guard post is never spent; one charge marks it standing.
-            TrapKind::GuardPost => 1,
+            TrapKind::Spike => 16,
+            TrapKind::Lightning => 48,
+            TrapKind::Gas => 16,
+            TrapKind::Fireburst => 48,
+            TrapKind::Boulder => 4,
+            TrapKind::Alarm => 4,
+            TrapKind::Sentry => 24,
+            TrapKind::Freeze => 24,
+            TrapKind::Fear => 24,
+            TrapKind::Trigger => 16,
+            TrapKind::GuardPost => 4,
         }
+    }
+
+    /// Port ticks between shots: the recovered turns at three ticks a turn.
+    pub fn recharge_ticks(self) -> u32 {
+        self.recharge_turns() * TICKS_PER_ENGINE_TURN
+    }
+
+    /// Shipped recharge in whole seconds, for the workshop listings.
+    pub fn recharge_seconds(self) -> u32 {
+        self.recharge_turns() / 4
     }
 
     /// Tiles from the trap at which it senses intruders. Every trap but the
@@ -5921,19 +5935,19 @@ pub struct Trap {
     pub at: (i32, i32),
     /// Type.
     pub kind: TrapKind,
-    /// Uses left.
+    /// Authored map `shots` byte, kept for saves; the trap tick ignores it.
     pub charges: u8,
     /// The player whose side it defends. A trap fires for the other side.
     pub owner: u8,
-    /// Ticks until a sentry can fire again; 0 when ready.
+    /// Port ticks until the trap can fire again; 0 when ready.
     pub cooldown: u32,
 }
 
 /// One triggered trap's active dread field (`trap+0x10E`).
 ///
 /// The original keeps the field on the trap object and walks it every tick
-/// while the trap exists, with no clearing write in the tick. The port keeps
-/// it once a trap fires, even after its charge model removes the trap entry.
+/// while the trap exists, with no clearing write in the tick. Traps are now
+/// persistent, so the field stays with its trap for the trap's lifetime.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TrapDreadField {
     at: (i32, i32),
@@ -7527,7 +7541,7 @@ pub struct PlacedTrap {
     pub at: (i32, i32),
     /// Trap type, from the `Traps.kwd` record the map stores.
     pub kind: TrapKind,
-    /// Uses the author gave it, `Things.kld`'s shots byte.
+    /// Authored `Things.kld` shots byte; the trap tick ignores it.
     pub charges: u8,
     /// The player the record names as its owner.
     pub owner: u8,
@@ -10782,7 +10796,7 @@ impl World {
         self.traps.push(Trap {
             at: (x, y),
             kind,
-            charges: kind.charges(),
+            charges: 0,
             owner: self.keeper_id(),
             cooldown: 0,
         });
@@ -14461,14 +14475,13 @@ impl World {
     ///
     /// Class-0 broadcast sources clear without fleeing. A boulder or trap is
     /// an object source: it must still be live when the flee branch runs.
-    /// A trap stays resolvable through its armed dread field after the port's
-    /// charge model removes the trap entry, matching the original trap
-    /// object whose `+0x10E` field has no clearing write in its tick.
+    /// A trap stays resolvable through its armed dread field or its live
+    /// entry, matching the original trap object.
     fn trap_source_is_live(&self, at: (i32, i32), kind: TrapKind) -> bool {
         self.trap_dread_fields.iter().any(|field| {
             field.at == at && field.kind == kind
         }) || self.traps.iter().any(|trap| {
-            trap.at == at && trap.kind == kind && trap.charges > 0
+            trap.at == at && trap.kind == kind
         })
     }
 
@@ -16084,7 +16097,7 @@ impl World {
                         self.traps.push(Trap {
                             at,
                             kind,
-                            charges: kind.charges(),
+                            charges: 0,
                             owner: id,
                             cooldown: 0,
                         });
@@ -17300,9 +17313,6 @@ impl World {
 
     fn run_traps(&mut self) {
         if self.traps.is_empty() {
-            // A fired trap's `+0x10E` field has no clearing write in the
-            // original tick, so keep running fields even after the port's
-            // charge model has removed the trap entry.
             self.run_trap_dread_fields();
             return;
         }
@@ -17318,38 +17328,31 @@ impl World {
         let mut pending: Vec<(usize, (i32, i32))> = Vec::new();
 
         for index in 0..traps.len() {
-            if traps[index].charges == 0 {
+            if traps[index].cooldown > 0 {
                 continue;
             }
             let kind = traps[index].kind;
             let at = traps[index].at;
             let owner = traps[index].owner;
             // A sentry shoots the nearest intruder in range rather than
-            // waiting for it to step on the trap, and then needs to recharge
-            // before it can fire again.
+            // waiting for it to step on the trap, then recharges.
             if kind == TrapKind::Sentry {
-                if traps[index].cooldown > 0 {
-                    continue;
-                }
                 if !fire_sentry(at, owner, keeper, &mut heroes, &mut creatures) {
                     continue;
                 }
                 logs.push("A sentry bolt cracks out.");
                 self.record_trap_dread(at, kind, owner);
-                traps[index].cooldown = SENTRY_COOLDOWN;
-                traps[index].charges -= 1;
+                traps[index].cooldown = kind.recharge_ticks();
                 continue;
             }
             // A guard post never fires: it watches its sphere and warns the
             // defenders, who answer in `run_creatures`.
             if kind == TrapKind::GuardPost {
-                if traps[index].cooldown > 0 {
-                    continue;
-                }
                 let spotted = if owner == keeper {
                     heroes.iter().any(|hero| {
                         hero.hp > 0
-                            && (hero.at.0 - at.0).abs() + (hero.at.1 - at.1).abs()
+                            && (hero.at.0 - at.0).abs()
+                                + (hero.at.1 - at.1).abs()
                                 <= GUARD_POST_RADIUS
                     })
                 } else {
@@ -17358,14 +17361,17 @@ impl World {
                     creatures.iter().any(|creature| {
                         creature.hp > 0
                             && creature_side(creature, keeper) != owner
-                            && (creature.at.0 - at.0).abs() + (creature.at.1 - at.1).abs()
+                            && (creature.at.0 - at.0).abs()
+                                + (creature.at.1 - at.1).abs()
                                 <= GUARD_POST_RADIUS
                     })
                 };
                 if !spotted {
                     continue;
                 }
-                logs.push("A guard post spots an intruder and raises the alarm.");
+                logs.push(
+                    "A guard post spots an intruder and raises the alarm.",
+                );
                 traps[index].cooldown = GUARD_POST_ALERT_TIME;
                 continue;
             }
@@ -17373,14 +17379,23 @@ impl World {
             // next tile, as the manual describes, and that trap may be another
             // trigger, so a line of them walks the chain along.
             if kind == TrapKind::Trigger {
-                let Some(target) = intruder_at(at, owner, keeper, &heroes, &creatures) else {
+                let Some(target) =
+                    intruder_at(at, owner, keeper, &heroes, &creatures)
+                else {
                     continue;
                 };
-                if activate_neighbours(&traps, index, owner, target, &mut pending) == 0 {
+                let queued = activate_neighbours(
+                    &traps,
+                    index,
+                    owner,
+                    target,
+                    &mut pending,
+                );
+                if queued == 0 {
                     continue;
                 }
                 logs.push("A trigger trap sets off the trap beside it.");
-                traps[index].charges -= 1;
+                traps[index].cooldown = kind.recharge_ticks();
                 continue;
             }
             // A trap fires only for the other side: the Keeper's traps are set
@@ -17397,14 +17412,15 @@ impl World {
                 &mut logs,
             ) {
                 self.record_trap_dread(at, kind, owner);
-                traps[index].charges -= 1;
+                traps[index].cooldown = kind.recharge_ticks();
             }
         }
 
-        // A trigger's chain. Each activation spends a charge, so the walk
-        // always ends even when two triggers face each other.
+        // A trigger's chain. Traps stay in place and recharge instead of
+        // spending a charge, so the cooldown check ends the walk even when
+        // two triggers face each other.
         while let Some((index, target)) = pending.pop() {
-            if traps[index].charges == 0 {
+            if traps[index].cooldown > 0 {
                 continue;
             }
             let kind = traps[index].kind;
@@ -17412,15 +17428,22 @@ impl World {
             let owner = traps[index].owner;
             match kind {
                 TrapKind::Trigger => {
-                    activate_neighbours(&traps, index, owner, target, &mut pending);
+                    activate_neighbours(
+                        &traps,
+                        index,
+                        owner,
+                        target,
+                        &mut pending,
+                    );
                     logs.push("A trigger trap sets off the trap beside it.");
+                    traps[index].cooldown = kind.recharge_ticks();
                 }
                 TrapKind::Sentry => {
                     if fire_sentry(at, owner, keeper, &mut heroes, &mut creatures) {
                         logs.push("A sentry bolt cracks out.");
                         self.record_trap_dread(at, kind, owner);
                     }
-                    traps[index].cooldown = SENTRY_COOLDOWN;
+                    traps[index].cooldown = kind.recharge_ticks();
                 }
                 TrapKind::GuardPost => {
                     // A guard post never fires; a trigger beside one merely
@@ -17442,13 +17465,12 @@ impl World {
                         &mut logs,
                     ) {
                         self.record_trap_dread(at, kind, owner);
+                        traps[index].cooldown = kind.recharge_ticks();
                     }
                 }
             }
-            traps[index].charges -= 1;
         }
 
-        traps.retain(|trap| trap.charges > 0);
         self.heroes = heroes;
         self.creatures = creatures;
         self.traps = traps;
@@ -20883,7 +20905,7 @@ fn activate_neighbours(
     let at = traps[index].at;
     let mut queued = 0;
     for (other, trap) in traps.iter().enumerate() {
-        if other == index || trap.charges == 0 || trap.owner != owner {
+        if other == index || trap.cooldown > 0 || trap.owner != owner {
             continue;
         }
         if (trap.at.0 - at.0).abs() + (trap.at.1 - at.1).abs() == 1 {
@@ -20941,7 +20963,7 @@ fn fire_sentry(
 }
 
 /// Resolve one trap's effect on the intruders in its reach. Returns whether it
-/// found anyone to affect, which is when a charge is spent.
+/// found anyone to affect, which is when the trap fires and recharges.
 fn fire_trap_effect(
     kind: TrapKind,
     at: (i32, i32),
@@ -23332,7 +23354,11 @@ mod tests {
             cooldown: 0,
         });
         world.step();
-        assert!(world.traps.is_empty(), "the trap spent its only charge");
+        assert_eq!(world.traps.len(), 1, "the trap persists after firing");
+        assert_eq!(
+            world.traps[0].cooldown,
+            TrapKind::Spike.recharge_ticks()
+        );
         assert!(world.creatures.iter().all(|creature| creature.hp < before));
     }
 
@@ -23530,7 +23556,6 @@ mod tests {
         world.step();
         assert_ne!(world.creatures[0].at, before, "the alarm sends it in");
         assert_eq!(world.creatures[0].job, Job::Fight);
-        assert_eq!(world.traps[0].charges, 1, "a guard post is never spent");
         assert_eq!(world.traps[0].cooldown, GUARD_POST_ALERT_TIME);
 
         let loaded = World::load_text(&world.save_text()).unwrap();
@@ -23565,7 +23590,7 @@ mod tests {
             &mut boulders,
             &mut logs,
         );
-        assert!(!fired, "a corpse does not spend a charge");
+        assert!(!fired, "a corpse does not trigger the trap");
         assert!(logs.is_empty());
     }
 
@@ -23814,14 +23839,15 @@ mod tests {
         });
         world.step();
         assert_eq!(world.heroes[0].hp, 500 - SENTRY_DAMAGE);
-        assert_eq!(world.traps[0].charges, 1);
+        assert_eq!(world.traps[0].cooldown, SENTRY_COOLDOWN);
         world.step();
         assert_eq!(world.heroes[0].hp, 500 - SENTRY_DAMAGE, "still recharging");
-        for _ in 0..SENTRY_COOLDOWN {
+        for _ in 0..SENTRY_COOLDOWN - 1 {
             world.step();
         }
         assert_eq!(world.heroes[0].hp, 500 - 2 * SENTRY_DAMAGE);
-        assert!(world.traps.is_empty(), "the last bolt spent the sentry");
+        assert_eq!(world.traps.len(), 1, "the sentry persists");
+        assert_eq!(world.traps[0].cooldown, SENTRY_COOLDOWN);
     }
 
     #[test]
@@ -23906,7 +23932,11 @@ mod tests {
         });
         world.step();
         assert_eq!(world.heroes[0].frozen, FREEZE_DURATION);
-        assert_eq!(world.traps[0].charges, 1);
+        assert_eq!(
+            world.traps[0].cooldown,
+            TrapKind::Freeze.recharge_ticks()
+        );
+        assert_eq!(world.traps.len(), 1, "the freeze trap persists");
 
         let mut weak = open_world();
         weak.creatures.clear();
@@ -24243,7 +24273,11 @@ mod tests {
             "the linger amount lands on the target"
         );
         assert_eq!(world.trap_dread_fields.len(), 1);
-        assert!(world.traps.is_empty());
+        assert_eq!(world.traps.len(), 1, "the fear trap persists");
+        assert_eq!(
+            world.traps[0].cooldown,
+            TrapKind::Fear.recharge_ticks()
+        );
 
         // The next broadcast rolls the accumulator into the sample; the
         // sample-driven branch raises event 12 and starts the source flee.
@@ -24306,8 +24340,37 @@ mod tests {
             "the spike fires its shipped 50 at the trigger's target"
         );
         assert_eq!(world.traps.len(), 2);
-        assert_eq!(world.traps[0].charges, 3);
-        assert_eq!(world.traps[1].charges, 3);
+        assert_eq!(
+            world.traps[0].cooldown,
+            TrapKind::Trigger.recharge_ticks()
+        );
+        assert_eq!(
+            world.traps[1].cooldown,
+            TrapKind::Spike.recharge_ticks()
+        );
+    }
+
+    #[test]
+    fn facing_triggers_rearm_without_a_chain_loop() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.heroes.push(statue(84, (20, 11), 100));
+        let keeper = world.keeper_id();
+        for at in [(20, 11), (20, 10)] {
+            world.traps.push(Trap {
+                at,
+                kind: TrapKind::Trigger,
+                charges: 0,
+                owner: keeper,
+                cooldown: 0,
+            });
+        }
+        world.step();
+        for trap in &world.traps {
+            assert_eq!(trap.kind, TrapKind::Trigger);
+            assert_eq!(trap.cooldown, TrapKind::Trigger.recharge_ticks());
+        }
     }
 
     #[test]
@@ -32596,6 +32659,39 @@ mod tests {
     }
 
     #[test]
+    fn trap_recharge_table_matches_shipped_rows() {
+        let rows = [
+            (TrapKind::Gas, 16, 4),
+            (TrapKind::Boulder, 4, 1),
+            (TrapKind::Sentry, 24, 6),
+            (TrapKind::Alarm, 4, 1),
+            (TrapKind::Fireburst, 48, 12),
+            (TrapKind::Lightning, 48, 12),
+            (TrapKind::Freeze, 24, 6),
+            (TrapKind::Fear, 24, 6),
+            (TrapKind::Trigger, 16, 4),
+            (TrapKind::Spike, 16, 4),
+            (TrapKind::GuardPost, 4, 1),
+        ];
+        for (kind, turns, seconds) in rows {
+            assert_eq!(kind.recharge_turns(), turns, "{} turns", kind.name());
+            assert_eq!(
+                kind.recharge_seconds(),
+                seconds,
+                "{} seconds",
+                kind.name()
+            );
+            assert_eq!(
+                kind.recharge_ticks(),
+                turns * TICKS_PER_ENGINE_TURN,
+                "{} ticks",
+                kind.name()
+            );
+        }
+        assert_eq!(SENTRY_COOLDOWN, TrapKind::Sentry.recharge_ticks());
+    }
+
+    #[test]
     fn trap_dread_tables_match_the_shipped_rows() {
         let fear = TrapKind::Fear;
         assert_eq!(fear.dread_duration(), 240);
@@ -32876,10 +32972,10 @@ mod tests {
 
     #[test]
     fn possessed_creature_ignores_weak_or_unqualified_sources() {
-        for (sample, kind, charges) in [
-            (40i32, TrapKind::Fear, 1u8),
-            (100, TrapKind::Spike, 1),
-            (100, TrapKind::Fear, 0),
+        for (sample, kind, has_trap) in [
+            (40i32, TrapKind::Fear, true),
+            (100, TrapKind::Spike, true),
+            (100, TrapKind::Fear, false),
         ] {
             let mut world = open_world();
             world.creatures.clear();
@@ -32888,11 +32984,11 @@ mod tests {
             goblin.curves = world.curves;
             world.creatures.push(goblin);
             world.possessed = Some(1);
-            if charges > 0 {
+            if has_trap {
                 world.traps.push(Trap {
                     at: (21, 10),
                     kind,
-                    charges,
+                    charges: 0,
                     owner: world.keeper_id(),
                     cooldown: 0,
                 });

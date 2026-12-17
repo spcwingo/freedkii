@@ -6981,7 +6981,10 @@ impl Game {
                                 self.withheld(ResearchTarget::Trap(trap))
                             }
                         ),
-                        format!("{} charges   needs a workshop", trap.charges()),
+                        format!(
+                            "{}s recharge   needs a workshop",
+                            trap.recharge_seconds()
+                        ),
                     )
                 } else {
                     let index =

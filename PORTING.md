@@ -1211,9 +1211,10 @@ steel (2), braced (3), magic (4), secret (5), barricade (6), hero barricade
 (7) and hero portcullis (8). All eleven `Traps.kwd` rows the maps use are
 modelled too: a trap record (1 gas, 2 boulder, 3 sentry, 4 alarm, 5
 fireburst, 6 lightning, 7 freeze, 8 fear, 9 trigger, 10 spike, 11 guard
-post) is laid with the `shots` byte as its charges and the same owner; rows
-14 and 15 are the good side's own sentry and alarm and stage as those models
-under its ownership. Across the campaign's maps this stages 566 doors (237
+post) is laid with the same owner and keeps the `shots` byte as authored
+metadata; the trap tick ignores that byte. Rows 14 and 15 are the good
+side's own sentry and alarm and stage as those models under its
+ownership. Across the campaign's maps this stages 566 doors (237
 wooden, 71 steel, 49 braced, 15 magic, 4 secret, 41 barricade, 112 hero
 barricade, 37 hero portcullis) and 573 traps: 57 gas, 34 boulder, 319
 sentry, 14 alarm, 1 fireburst, 33 lightning, 40 spike, 37 freeze, 25 fear,
@@ -1313,8 +1314,9 @@ against the files, and `spell_costs` pins the thirteen keeper spells to
 `KeeperSpells.kwd +0x11C`, so the shop's prices are the shipped ones and
 cannot drift.
 A sentry sees three tiles (Manhattan), fires one bolt at the nearest
-intruder for 50 damage, and needs a second between shots; its `shots` byte
-gives it eight charges.
+intruder for 50 damage, and recharges for the shipped 24 engine turns
+(six seconds) between shots; its `shots` byte is authored metadata, not
+a charge count.
 
 A trap's damage is no longer FreeDKII's own scale. `Traps.kwd` names a shot
 at `+0x20D`; the trap copier `0x566410` moves it to definition `+0x2B5`, the
@@ -1408,16 +1410,30 @@ trap fires the trap on the next tile
 (the four orthogonal neighbours of the same owner) at the intruder that
 stepped on it, and a trigger that is set off passes the chain on, matching
 the manual's line of four triggers walking a trap four tiles away. Each
-activation spends a charge of the trigger and of the trap it fires. Every
-blast also checks sides: a trap's area picks out only things whose `owner` is
+activation sets the trigger and the trap it fires on their recovered
+recharge timers; both stay in place and can fire again later. Every blast
+also checks sides: a trap's area picks out only things whose `owner` is
 not the trap's own, so a Keeper's freeze or fear trap never catches the
 Keeper's creatures standing beside the hero that set it off, and a good-side
 trap never hurts heroes (the alarm's damage is skipped when the good player
 owns it). The freeze/fear radius and duration remain FreeDKII's own scale. A
 trap's trigger and its area sensing only count the living: a creature or hero
 at zero health that cleanup has not yet removed neither sets a trap off nor
-spends its charge. The same living check gates combat targeting, so neither
+arms a trap's field. The same living check gates combat targeting, so neither
 side wastes a swing or a shot on a body still awaiting cleanup.
+
+Traps are persistent. The trap constructor `0x49E770` initialises its burst
+counter `+0x10A` to zero, and no trap field gates firing or deletion on the
+map's `shots` byte. Trap fire `0x49F000` sets the next-fire deadline `+0xFE`
+to `now + settings+0x74`, where the builder `0x4A1440` computes
+`+0x74` from `Traps.kwd +0x1C8` scaled by cadence 4: Gas 16, Boulder 4,
+Sentry 24, Alarm 4, Fireburst 48, Lightning 48, Freeze 24, Fear 24,
+Trigger 16, Spike 16 and Guard Post 4 engine turns. FreeDKII stores these
+as `TrapKind::recharge_turns` and converts them through `recharge_ticks`
+at three port ticks per turn. Every fired trap stays in `World::traps` and
+its `cooldown` stops another firing until the deadline. The map `shots`
+byte and `Trap::charges` remain only for save round-trip. Trigger chains
+use the same cooldown check to terminate.
 
 A guard post is the manual's alarm without the damage: it watches a sphere
 of five tiles (FreeDKII's own scale, the guard room's reach, since the
@@ -1425,11 +1441,14 @@ manual draws the sphere but does not size it) and when an intruder enters
 it, its owner's creatures inside the same sphere go after that intruder even
 from beyond their usual aggro. It watches only the other side: a post's own
 creatures are never the intruder it reports, so a rival's post does not alarm
-itself. It never fires and is never spent; its one
-charge only marks it standing. Only the Keeper keeps creature state, so a
-guard post another player owns still raises the alarm in the log but has no
-creatures of its own for the sighting to reach. The good side's posts are
-ordinary guard posts in the good player's hands.
+itself. It never fires and is never spent; its existing alert cooldown is
+the port's own scale. Only the Keeper keeps creature state, so a guard post
+another player owns still raises the alarm in the log but has no creatures
+of its own for the sighting to reach. The good side's posts are ordinary
+guard posts in the good player's hands. The original trap also carries
+health and self-repair, a creature disarm timer, a periodic health/effect
+branch and Trigger's delayed pulse; those fields are documented in
+`docs/reversing-dkii-exe.md` and are not modelled yet.
 
 Door costs are shipped data: a `Doors.kwd` record holds a plain `u16` price at
 `0x22E` — 500 wooden, 1000 braced, 1500 steel, 6000 magic, 3000 secret, 400
@@ -2429,7 +2448,8 @@ vaults already owned by a player cannot be taken this way.
 Format 17 adds the map's identity: `level_code` (such as `11c`) and
 `map_part`. Format 18 adds the owning player beside every saved door and
 trap. Format 19 adds a magic door's remaining recharge; older saves load it
-as ready. Format 20 adds a sentry's recharge beside each saved trap. Format
+as ready. Format 20 adds a trap's remaining recharge beside each saved
+trap; older saves load it ready. Format
 21 adds a creature's fear timer and a hero's frozen and fear timers. Format
 33 adds the party members a `Turncoat` spell converted, beside the roster it
 subtracts them from; older saves load that list empty. Format 34 appends row

@@ -1087,7 +1087,10 @@ fn the_other_players_doors_and_traps_are_staged_with_their_owner() {
             for trap in &world.traps {
                 if trap.owner != 3 {
                     others += 1;
-                    assert!(trap.charges >= 1, "a staged trap keeps its charges");
+                    assert!(
+                        trap.charges >= 1,
+                        "a staged trap keeps its authored shots byte"
+                    );
                 }
             }
         }
