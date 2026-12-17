@@ -2531,7 +2531,11 @@ resets `+0x10A = 0`.
   with player flag `0x40`, state not `0x16`, `now > creature+0x43E`, and a
   random skill check, then records the creature id and puts the trap's id at
   creature `+0x43C`. On an invalid target the link is cleared, and the tick
-  skips firing while it is set.
+  skips firing while it is set. The loader at `0x55F63C` copies the skill
+  byte from `Creatures.kwd` record `+0xF51` into settings `+0x1341`,
+  which `0x48B690` moves to definition `+0x5E0`. Rogue and Unique Rogue
+  both ship 100. For levels above 1, row 20 at `+0x237` scales that byte;
+  every shipped cell is 100, so the chance stays 100 (clamped to `0xFE`).
 * `+0x106` is the last periodic health-adjustment timestamp. While
   `now > +0x106`, if settings `+0xA4` (record `+0x2E9` through definition
   `+0x2E9`) is nonzero, the tick heals `min(settings+0xA2 - +0x40,
@@ -2563,10 +2567,19 @@ port has no sound or visual consumer for the `+0x1F6` effect. Trigger's
 `+0x10C` four-step pulse is modelled by `Trap::pulse`/`pulse_timer`: firing
 runs step 1 immediately, then one step every engine turn, and only step 4
 reaches the orthogonal neighbours (nine port ticks after firing).
-`Trap::trigger_target` stores the `+0x116` target. All new trap fields are
-saved in format 71. Creature disarming (`+0x114`, `0x49F3A0`) and the Rogue
-trap-tag handlers (`0x458700`, `0x4587C0`, `0x458880`, `0x458A80`, job
-`0xD`) are documented but not modelled, so traps cannot yet be disarmed.
+`Trap::trigger_target` stores the `+0x116` target. Trap disarming is now
+modelled: `Trap::disarmer` holds the `+0x114` hero id, the Rogue's brain
+carries the trap tag, stage and deadlines, and the kind-24 chain runs
+`0xc9`/`0xca`/`0xcb` over the port's ticks (wait `roll % 200 + 50` turns
+scaled to three ticks per turn; `+0x43E` success cooldown `0x32` turns
+scaled the same way). Solicitation uses the loader-verified skill byte and
+LCG at `map_rng`, and a Rogue's sensing reach follows the port's existing
+trap branches. `0xd9` and `0xd0` are posted on success and failure; job
+`0xD` is a standstill rather than a hero action-table entry, and the
+port's success branch gives the trap its recharge cooldown so the port's
+area radii cannot immediately catch the Rogue. Failure destroys the trap.
+The Rogue fields and trap disarmer round-trip in save format 72; older
+saves load with no disarmer.
 
 The trap table's last rows are not traps. Record 12 is **`Magic Door`**, which
 is how the magic door fires back: `Doors.kwd +0x227` holds 12 for that door and

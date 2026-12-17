@@ -191,6 +191,13 @@ pub struct MessageBrain {
     /// 12.12 world coordinates for the kind-2 chase messages. Transient
     /// and not saved, like the rest of the brain.
     pub point: Option<(i32, i32)>,
+    /// Trap tile this Rogue is working on (`creature+0x43C`). Saved with
+    /// the Rogue's kind-24 state in format 72.
+    pub trap_tag: Option<(i32, i32)>,
+    /// Engine turn the Rogue finishes its `0xCB` wait (`brain+0xA7`).
+    pub disarm_deadline: u64,
+    /// Port tick before this Rogue may tackle another trap (`+0x43E`).
+    pub disarm_cooldown: u64,
 }
 
 impl Default for MessageBrain {
@@ -202,6 +209,9 @@ impl Default for MessageBrain {
             enter_tick: 0,
             think_count: 0,
             point: None,
+            trap_tag: None,
+            disarm_deadline: 0,
+            disarm_cooldown: 0,
         }
     }
 }

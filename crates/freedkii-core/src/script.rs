@@ -3473,6 +3473,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         world.step();
         assert_eq!(

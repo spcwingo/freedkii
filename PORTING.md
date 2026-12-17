@@ -1494,11 +1494,30 @@ ticks) and stops at maximum health. The `+0x1D8` ambient period
 keeps the timer but has no sound or visual consumer for the `+0x1F6` effect
 id. `Trap::pulse` and `Trap::pulse_timer` drive Trigger's delayed pulse and
 `Trap::trigger_target` keeps the `+0x116` target id; all of these fields
-round-trip in save format 71. The original's `+0x106` timestamp starts at
+round-trip in save format 72. The original's `+0x106` timestamp starts at
 zero and catches up by four turns per tick until it reaches the current
 clock; the port's periodic repair timer intentionally does not reproduce
-that catch-up burst. Creature disarming (`+0x114`) and the Rogue trap-tag
-AI that drives it are still not modelled, so a trap cannot be disarmed.
+that catch-up burst. Trap disarming is modelled: `Trap::disarmer` is the
+`+0x114` hero id, `MessageBrain` carries the Rogue's trap tag, kind-24
+stage `0xC9`/`0xCA`/`0xCB`, `0xCB` deadline and `+0x43E` cooldown, and
+`run_traps` solicits an eligible Rogue when that trap's existing sensing
+branch finds one (skipping cooldown, non-Rogue, busy state `0x16` and
+saved cooldown). The chance byte comes from `Creatures.kwd +0xF51` via
+settings `+0x1341` to definition `+0x5E0`, 100 for Rogue and Unique Rogue,
+scaled by row 20 (`LevelCurves::disarm_percent`, shipped 100 at every
+level) and clamped to `0xFE`. The port uses the same `map_rng` LCG. A
+solicited Rogue walks to the trap tile, posts `0xCA`, waits a random
+`roll % 200 + 50` engine turns (three port ticks each) for job `0xD`,
+then rolls `roll % 100` against the chance. Success posts `0xD9`, clears
+both links,
+starts the 50-turn cooldown and gives the trap its normal recharge
+cooldown so the port's area radii cannot immediately hit the Rogue;
+failure removes the trap and posts `0xD0` (or message 1 if rejected).
+Job `0xD` is a standstill and the `0xD9`/`0xD0` side effects are reduced
+to their posts; invalid links, hero death, frozen/chicken transitions and
+kind-24 leave clear `Trap::disarmer` and the tag. All Rogue fields and the
+trap disarmer are saved in format 72, with older saves defaulting to no
+link.
 
 Door costs are shipped data: a `Doors.kwd` record holds a plain `u16` price at
 `0x22E` — 500 wooden, 1000 braced, 1500 steel, 6000 magic, 3000 secret, 400

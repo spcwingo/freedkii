@@ -1091,6 +1091,7 @@ pub struct LevelCurves {
     manufacturing: [u16; MAX_LEVEL as usize + 1],
     mana: [u16; MAX_LEVEL as usize + 1],
     gold: [u16; MAX_LEVEL as usize + 1],
+    disarm: [u16; MAX_LEVEL as usize + 1],
 }
 
 impl Default for LevelCurves {
@@ -1105,6 +1106,7 @@ impl Default for LevelCurves {
             manufacturing: [100; MAX_LEVEL as usize + 1],
             mana: [100; MAX_LEVEL as usize + 1],
             gold: [100; MAX_LEVEL as usize + 1],
+            disarm: [100; MAX_LEVEL as usize + 1],
         }
     }
 }
@@ -1133,6 +1135,7 @@ impl LevelCurves {
             13 => &mut self.experience,
             17 => &mut self.research,
             18 => &mut self.manufacturing,
+            20 => &mut self.disarm,
             _ => return false,
         };
         row[slot] = value;
@@ -1196,6 +1199,15 @@ impl LevelCurves {
         u32::from(self.gold[level.min(MAX_LEVEL) as usize])
     }
 
+    /// Trap-disarm skill percentage at `level` (row 20, cell `+0x237`).
+    ///
+    /// The Rogue's disarm roll at `0x458880` multiplies its definition byte
+    /// `+0x5E0` by this row for levels above 1. Every shipped cell is 100,
+    /// so the Rogue's `Creatures.kwd +0xF51` chance of 100 stays 100.
+    pub fn disarm_percent(&self, level: u32) -> u32 {
+        u32::from(self.disarm[level.min(MAX_LEVEL) as usize])
+    }
+
     /// Mana-contribution percentage at `level` (row 10, definition `+0x6a2`).
     ///
     /// The shipped cells are 100 % at every level but 4, where the global
@@ -1217,7 +1229,8 @@ impl LevelCurves {
     }
 
     /// The percentages in save order: health, damage, experience, research,
-    /// manufacturing, mana and gold capacity for levels 1..=10.
+    /// manufacturing, mana, gold speed, fear, threat and disarm for levels
+    /// 1..=10.
     ///
     /// Each row is appended after the earlier ones so a save written before
     /// it maps the words it has and leaves the rest at 100.
@@ -1233,6 +1246,7 @@ impl LevelCurves {
             &self.gold,
             &self.fear,
             &self.threat,
+            &self.disarm,
         ] {
             for level in 1..=MAX_LEVEL as usize {
                 out.push_str(&format!(" {}", row[level]));
@@ -1245,7 +1259,8 @@ impl LevelCurves {
     /// row carry 30 words and keep the research default of 100; saves from
     /// before the manufacturing row carry 40 and keep its default of 100;
     /// saves from before the mana row carry 50 and keep its default of 100;
-    /// saves from before the gold row carry 60 and keep its default of 100.
+    /// saves from before the gold row carry 60 and keep its default of 100;
+    /// saves from before the disarm row carry 90 and keep its default of 100.
     pub fn set_save_words(&mut self, words: &[u16]) -> bool {
         let width = MAX_LEVEL as usize;
         if words.len() < 3 * width || words.len() % width != 0 {
@@ -1261,6 +1276,7 @@ impl LevelCurves {
             &mut self.gold,
             &mut self.fear,
             &mut self.threat,
+            &mut self.disarm,
         ];
         for (row, slot) in rows.into_iter().enumerate() {
             if row * width >= words.len() {
@@ -5253,6 +5269,17 @@ impl HeroKind {
         }
     }
 
+    /// Base disarm chance percent at level 1 (`Creatures.kwd +0xF51`).
+    ///
+    /// Rogue and Unique Rogue both ship 100; every other hero row is zero,
+    /// so only the Rogue is selected by the `+0x686` bit `0x40` test.
+    pub fn disarm_chance(self) -> u8 {
+        match self {
+            HeroKind::Rogue => 100,
+            _ => 0,
+        }
+    }
+
     /// Display name.
     pub fn name(self) -> &'static str {
         match self {
@@ -6284,6 +6311,14 @@ impl TrapKind {
         }
     }
 
+    /// Whether a Rogue may try to disarm this trap.
+    ///
+    /// The builder copies record dword `+0x1EC` into settings `+0x88`; all
+    /// eleven shipped trap rows carry the disarm bit `0x10`.
+    pub fn disarmable(self) -> bool {
+        true
+    }
+
     /// Display name.
     pub fn name(self) -> &'static str {
         match self {
@@ -6706,6 +6741,8 @@ pub struct Trap {
     pub pulse_timer: u32,
     /// The thing a Trigger caught when it fired (`+0x116`).
     pub trigger_target: Option<CombatTarget>,
+    /// Hero id of the Rogue trying to disarm this trap (`+0x114`).
+    pub disarmer: Option<u32>,
 }
 
 impl Trap {
@@ -6728,6 +6765,7 @@ impl Trap {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         }
     }
 }
@@ -8985,6 +9023,7 @@ impl World {
                     pulse: 0,
                     pulse_timer: 0,
                     trigger_target: None,
+                    disarmer: None,
                 });
             }
         }
@@ -11674,6 +11713,7 @@ impl World {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         if spare.is_some() {
             self.log(format!(
@@ -17175,6 +17215,7 @@ impl World {
                             pulse: 0,
                             pulse_timer: 0,
                             trigger_target: None,
+                            disarmer: None,
                         });
                         self.log(format!(
                             "{name} sets a {} at ({}, {}).",
@@ -17993,6 +18034,7 @@ impl World {
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut doors = std::mem::take(&mut self.doors);
         let mut grid = std::mem::take(&mut self.grid);
+        let mut traps = std::mem::take(&mut self.traps);
         let keeper = self.keeper_id();
         let hero_sides: Vec<(u32, (i32, i32), u8)> = heroes
             .iter()
@@ -18048,6 +18090,13 @@ impl World {
             }
             if hero.lightning_timer > 0 {
                 hero.lightning_timer -= 1;
+            }
+            if hero.brain.trap_tag.is_some()
+                && (hero.hp <= 0
+                    || hero.kind != HeroKind::Rogue
+                    || !matches!(hero.brain.current, 0xc9 | 0xca | 0xcb))
+            {
+                clear_hero_trap_link(hero, &mut traps);
             }
             if hero.sleep > 0 {
                 hero.sleep -= 1;
@@ -18138,6 +18187,135 @@ impl World {
                     }
                 }
                 continue;
+            }
+
+            // Kind 24 (`0x458700`/`0x4587C0`/`0x458880`): a tagged Rogue
+            // walks to its trap, waits out the random deadline, then rolls
+            // the disarm chance. The port stands still for job `0xD` instead
+            // of running the hero action table.
+            if hero.brain.trap_tag.is_some() {
+                let tag_at = match hero.brain.trap_tag {
+                    Some(at) => at,
+                    None => continue,
+                };
+                let trap_index = traps.iter().position(|trap| {
+                    trap.at == tag_at && trap.disarmer == Some(hero.id)
+                });
+                let Some(trap_index) = trap_index else {
+                    hero.brain.trap_tag = None;
+                    hero.brain.disarm_deadline = 0;
+                    let _ = hero.brain.post(1, self.tick);
+                    continue;
+                };
+                match hero.brain.current {
+                    0xc9 => {
+                        if hero.at == tag_at {
+                            if !hero.brain.post(0xca, self.tick).accepted {
+                                clear_hero_trap_link(hero, &mut traps);
+                                let _ = hero.brain.post(1, self.tick);
+                            }
+                        } else if hero.move_cooldown == 0 {
+                            if let Some(step) = path_step_for(
+                                &grid,
+                                &doors,
+                                GOOD_PLAYER,
+                                hero.at,
+                                tag_at,
+                            ) {
+                                hero.at = step;
+                                hero.move_cooldown =
+                                    hero.kind.move_cooldown();
+                            }
+                        }
+                        continue;
+                    }
+                    0xca => {
+                        if hero.at != tag_at {
+                            if hero.move_cooldown == 0 {
+                                if let Some(step) = path_step_for(
+                                    &grid,
+                                    &doors,
+                                    GOOD_PLAYER,
+                                    hero.at,
+                                    tag_at,
+                                ) {
+                                    hero.at = step;
+                                    hero.move_cooldown =
+                                        hero.kind.move_cooldown();
+                                }
+                            }
+                            continue;
+                        }
+                        self.map_rng = map_rng_step(self.map_rng);
+                        let roll = map_rng_draw(self.map_rng);
+                        let wait = u64::from(roll % 200 + 50)
+                            * u64::from(TICKS_PER_ENGINE_TURN);
+                        hero.brain.disarm_deadline = self.tick + wait;
+                        let _ = hero.brain.post(0xcb, self.tick);
+                        continue;
+                    }
+                    0xcb => {
+                        if hero.at != tag_at {
+                            if hero.move_cooldown == 0 {
+                                if let Some(step) = path_step_for(
+                                    &grid,
+                                    &doors,
+                                    GOOD_PLAYER,
+                                    hero.at,
+                                    tag_at,
+                                ) {
+                                    hero.at = step;
+                                    hero.move_cooldown =
+                                        hero.kind.move_cooldown();
+                                }
+                            }
+                            continue;
+                        }
+                        if self.tick <= hero.brain.disarm_deadline {
+                            continue;
+                        }
+                        self.map_rng = map_rng_step(self.map_rng);
+                        let roll = map_rng_draw(self.map_rng) % 100;
+                        let chance = trap_disarm_chance(
+                            hero.kind,
+                            hero.level,
+                            &self.curves,
+                        );
+                        if roll < chance {
+                            let kind = traps[trap_index].kind;
+                            traps[trap_index].disarmer = None;
+                            traps[trap_index].cooldown =
+                                kind.recharge_ticks();
+                            hero.brain.trap_tag = None;
+                            hero.brain.disarm_deadline = 0;
+                            hero.brain.disarm_cooldown = self.tick
+                                + 0x32 * u64::from(TICKS_PER_ENGINE_TURN);
+                            let _ = hero.brain.post(0xd9, self.tick);
+                            self.log(format!(
+                                "A rogue disarms a {}.",
+                                kind.name()
+                            ));
+                        } else {
+                            let kind = traps[trap_index].kind;
+                            traps.remove(trap_index);
+                            hero.brain.trap_tag = None;
+                            hero.brain.disarm_deadline = 0;
+                            if !hero.brain.post(0xd0, self.tick).accepted {
+                                let _ = hero.brain.post(1, self.tick);
+                            }
+                            self.log(format!(
+                                "A rogue botches the {} and destroys it.",
+                                kind.name()
+                            ));
+                        }
+                        continue;
+                    }
+                    _ => {
+                        clear_hero_trap_link(hero, &mut traps);
+                        let _ = hero.brain.post(1, self.tick);
+                        continue;
+                    }
+                }
             }
 
             // A spell-casting hero spends its next attack on the shipped slot
@@ -18427,6 +18605,7 @@ impl World {
         self.doors = doors;
         self.heroes = heroes;
         self.creatures = creatures;
+        self.traps = traps;
         self.hero_dig_field = dig_field;
         self.hero_flee_points = flee_points;
         // Kind 6 is raised on the creature a hero struck, once the taken
@@ -18497,11 +18676,13 @@ impl World {
         // Traps a trigger pulse has set off: index, target tile and target.
         let mut pending: Vec<(usize, (i32, i32), Option<CombatTarget>)> =
             Vec::new();
+        let now = self.tick;
+        cleanup_trap_disarmers(&mut traps, &mut heroes);
 
         // Existing Trigger pulses step on their timer. A pulse fired this
         // tick runs its immediate first step in the firing loop below.
         for index in 0..traps.len() {
-            if traps[index].pulse == 0 {
+            if traps[index].pulse == 0 || traps[index].disarmer.is_some() {
                 continue;
             }
             if traps[index].pulse_timer > 0 {
@@ -18530,7 +18711,7 @@ impl World {
         }
 
         for index in 0..traps.len() {
-            if traps[index].cooldown > 0 {
+            if traps[index].disarmer.is_some() || traps[index].cooldown > 0 {
                 continue;
             }
             let kind = traps[index].kind;
@@ -18539,6 +18720,26 @@ impl World {
             // A sentry shoots the nearest intruder in range rather than
             // waiting for it to step on the trap, then recharges.
             if kind == TrapKind::Sentry {
+                if owner != GOOD_PLAYER {
+                    if let Some(slot) =
+                        nearest_hero_index(&heroes, at, SENTRY_RANGE)
+                    {
+                        if heroes[slot].kind == HeroKind::Rogue
+                            && solicit_trap_disarm(
+                                &mut traps[index],
+                                &mut heroes[slot],
+                                &mut self.map_rng,
+                                &self.curves,
+                                now,
+                            )
+                        {
+                            logs.push(
+                                "A rogue starts to disarm a sentry trap.",
+                            );
+                            continue;
+                        }
+                    }
+                }
                 if !fire_sentry(
                     at,
                     owner,
@@ -18557,6 +18758,26 @@ impl World {
             // A guard post never fires: it watches its sphere and warns the
             // defenders, who answer in `run_creatures`.
             if kind == TrapKind::GuardPost {
+                if owner != GOOD_PLAYER {
+                    if let Some(slot) =
+                        nearest_hero_index(&heroes, at, GUARD_POST_RADIUS)
+                    {
+                        if heroes[slot].kind == HeroKind::Rogue
+                            && solicit_trap_disarm(
+                                &mut traps[index],
+                                &mut heroes[slot],
+                                &mut self.map_rng,
+                                &self.curves,
+                                now,
+                            )
+                        {
+                            logs.push(
+                                "A rogue starts to disarm a guard post.",
+                            );
+                            continue;
+                        }
+                    }
+                }
                 let spotted = if owner == keeper {
                     heroes.iter().any(|hero| {
                         hero.hp > 0
@@ -18592,6 +18813,29 @@ impl World {
                 else {
                     continue;
                 };
+                if owner != GOOD_PLAYER {
+                    if let CombatTarget::Hero(id) = caught {
+                        if let Some(slot) = heroes
+                            .iter()
+                            .position(|hero| hero.id == id && hero.hp > 0)
+                        {
+                            if heroes[slot].kind == HeroKind::Rogue
+                                && solicit_trap_disarm(
+                                    &mut traps[index],
+                                    &mut heroes[slot],
+                                    &mut self.map_rng,
+                                    &self.curves,
+                                    now,
+                                )
+                            {
+                                logs.push(
+                                    "A rogue starts to disarm a trigger.",
+                                );
+                                continue;
+                            }
+                        }
+                    }
+                }
                 traps[index].cooldown = kind.recharge_ticks();
                 traps[index].trigger_target = Some(caught);
                 traps[index].pulse = TRAP_PULSE_STEPS;
@@ -18609,6 +18853,26 @@ impl World {
                     logs.push("A trigger trap fires.");
                 }
                 continue;
+            }
+            // A Rogue whose sensing reach includes this trap may tackle it
+            // before it fires; the trap stays busy while the link is set.
+            if owner != GOOD_PLAYER {
+                if let Some(slot) =
+                    nearest_hero_index(&heroes, at, kind.radius())
+                {
+                    if heroes[slot].kind == HeroKind::Rogue
+                        && solicit_trap_disarm(
+                            &mut traps[index],
+                            &mut heroes[slot],
+                            &mut self.map_rng,
+                            &self.curves,
+                            now,
+                        )
+                    {
+                        logs.push("A rogue starts to disarm a trap.");
+                        continue;
+                    }
+                }
             }
             // A trap fires only for the other side: the Keeper's traps are set
             // against heroes, and every other player's against the Keeper's
@@ -18635,7 +18899,7 @@ impl World {
         // caught. A triggered Trigger draws its own pulse instead of passing
         // the chain on immediately.
         while let Some((index, target, caught)) = pending.pop() {
-            if traps[index].cooldown > 0 {
+            if traps[index].disarmer.is_some() || traps[index].cooldown > 0 {
                 continue;
             }
             let kind = traps[index].kind;
@@ -18701,6 +18965,7 @@ impl World {
             }
         }
 
+        cleanup_trap_disarmers(&mut traps, &mut heroes);
         self.heroes = heroes;
         self.creatures = creatures;
         self.traps = traps;
@@ -19656,6 +19921,21 @@ impl World {
             mix(hero.on_fire_player as u64);
             mix(hero.lightning_timer as u64);
             mix(hero.fear as u64);
+            let (tag, x, y) = match hero.brain.trap_tag {
+                Some((x, y)) => (1u64, x as i64 as u64, y as i64 as u64),
+                None => (0, 0, 0),
+            };
+            mix(tag);
+            mix(x);
+            mix(y);
+            mix(hero.brain.disarm_deadline);
+            mix(hero.brain.disarm_cooldown);
+            let stage = if matches!(hero.brain.current, 0xc9 | 0xca | 0xcb) {
+                hero.brain.current as u64
+            } else {
+                0
+            };
+            mix(stage);
         }
         for trap in &self.traps {
             mix(trap.at.0 as u64);
@@ -19676,6 +19956,7 @@ impl World {
             };
             mix(tag);
             mix(id);
+            mix(trap.disarmer.map_or(0, |id| id as u64 + 1));
         }
         for door in &self.doors {
             mix(door.at.0 as u64);
@@ -19746,7 +20027,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 71\n");
+        out.push_str("freedkii-save 72\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -20201,11 +20482,21 @@ impl World {
             }
         }
         for hero in &self.heroes {
+            let trap_tag = match hero.brain.trap_tag {
+                Some((x, y)) => format!("{x}:{y}"),
+                None => "-".to_string(),
+            };
+            let rogue_stage =
+                if matches!(hero.brain.current, 0xc9 | 0xca | 0xcb) {
+                    hero.brain.current
+                } else {
+                    0
+                };
             out.push_str(&format!(
                 concat!(
                     "hero {} {} {} {} {} {} {} {} {} {} ",
                     "{} {} {} {} {} {} {} {} {} {} ",
-                    "{} {} {} {} {} {} {} {}\n"
+                    "{} {} {} {} {} {} {} {} {} {} {} {}\n"
                 ),
                 hero.id,
                 hero.kind.token(),
@@ -20234,7 +20525,11 @@ impl World {
                 hero.on_fire_player,
                 hero.slow,
                 hero.sleep,
-                hero.lightning_timer
+                hero.lightning_timer,
+                trap_tag,
+                rogue_stage,
+                hero.brain.disarm_deadline,
+                hero.brain.disarm_cooldown
             ));
         }
         out.push_str("hero_trees");
@@ -20262,8 +20557,12 @@ impl World {
                 Some(CombatTarget::Creature(id)) => format!("c{id}"),
                 None => "-".to_string(),
             };
+            let disarmer = match trap.disarmer {
+                Some(id) => id.to_string(),
+                None => "-".to_string(),
+            };
             out.push_str(&format!(
-                "trap {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                "trap {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 trap.at.0,
                 trap.at.1,
                 trap.kind.token(),
@@ -20275,7 +20574,8 @@ impl World {
                 trap.ambient_timer,
                 trap.pulse,
                 trap.pulse_timer,
-                target
+                target,
+                disarmer
             ));
         }
         for door in &self.doors {
@@ -20425,6 +20725,7 @@ impl World {
                 | "freedkii-save 68"
                 | "freedkii-save 70"
                 | "freedkii-save 71"
+                | "freedkii-save 72"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -21655,6 +21956,57 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    // Appended in v72: the Rogue's trap tag and timers.
+                    let trap_tag = if version >= 72 {
+                        match parts.next().unwrap_or("-") {
+                            "-" => None,
+                            token => {
+                                let (x, y) = token
+                                    .split_once(':')
+                                    .ok_or("hero: bad trap tag")?;
+                                let x = x
+                                    .parse()
+                                    .map_err(|_| "hero: bad trap x")?;
+                                let y = y
+                                    .parse()
+                                    .map_err(|_| "hero: bad trap y")?;
+                                Some((x, y))
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let rogue_stage = if version >= 72 {
+                        parts
+                            .next()
+                            .and_then(|value| value.parse().ok())
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let disarm_deadline = if version >= 72 {
+                        parts
+                            .next()
+                            .and_then(|value| value.parse().ok())
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let disarm_cooldown = if version >= 72 {
+                        parts
+                            .next()
+                            .and_then(|value| value.parse().ok())
+                            .unwrap_or(0)
+                    } else {
+                        0
+                    };
+                    let mut brain = MessageBrain::default();
+                    brain.trap_tag = trap_tag;
+                    brain.disarm_deadline = disarm_deadline;
+                    brain.disarm_cooldown = disarm_cooldown;
+                    if rogue_stage != 0 {
+                        brain.current = rogue_stage;
+                    }
                     heroes.push(Hero {
                         id,
                         kind,
@@ -21681,7 +22033,7 @@ impl World {
                         on_fire_counter,
                         on_fire_player,
                         lightning_timer,
-                        brain: MessageBrain::default(),
+                        brain,
                         fear,
                         panic,
                     });
@@ -21795,6 +22147,18 @@ impl World {
                     } else {
                         None
                     };
+                    let disarmer = if version >= 72 {
+                        match parts.next().unwrap_or("-") {
+                            "-" => None,
+                            token => Some(
+                                token
+                                    .parse()
+                                    .map_err(|_| "trap: bad disarmer")?,
+                            ),
+                        }
+                    } else {
+                        None
+                    };
                     traps.push(Trap {
                         at,
                         kind,
@@ -21807,6 +22171,7 @@ impl World {
                         pulse,
                         pulse_timer,
                         trigger_target,
+                        disarmer,
                     });
                 }
                 "door" => {
@@ -22413,6 +22778,115 @@ fn step_trigger_pulse(
         }
     }
     queued
+}
+
+/// Clear a Rogue's trap tag and release that trap's disarmer slot.
+fn clear_hero_trap_link(hero: &mut Hero, traps: &mut [Trap]) {
+    if let Some(at) = hero.brain.trap_tag.take() {
+        for trap in traps.iter_mut() {
+            if trap.at == at && trap.disarmer == Some(hero.id) {
+                trap.disarmer = None;
+            }
+        }
+    }
+    hero.brain.disarm_deadline = 0;
+}
+
+/// Release any trap whose Rogue link no longer matches a live kind-24 tag.
+fn cleanup_trap_disarmers(traps: &mut [Trap], heroes: &mut [Hero]) {
+    for index in 0..traps.len() {
+        let Some(hero_id) = traps[index].disarmer else {
+            continue;
+        };
+        let at = traps[index].at;
+        let valid = heroes.iter().any(|hero| {
+            hero.id == hero_id
+                && hero.hp > 0
+                && hero.kind == HeroKind::Rogue
+                && hero.brain.trap_tag == Some(at)
+                && matches!(hero.brain.current, 0xc9 | 0xca | 0xcb)
+        });
+        if !valid {
+            traps[index].disarmer = None;
+            for hero in heroes.iter_mut() {
+                if hero.id == hero_id && hero.brain.trap_tag == Some(at) {
+                    hero.brain.trap_tag = None;
+                    hero.brain.disarm_deadline = 0;
+                }
+            }
+        }
+    }
+}
+
+/// The Rogue's disarm chance from definition `+0x5E0` and row 20.
+fn trap_disarm_chance(
+    kind: HeroKind,
+    level: u32,
+    curves: &LevelCurves,
+) -> u32 {
+    let base = i32::from(kind.disarm_chance());
+    if base == 0 {
+        return 0;
+    }
+    if level <= 1 {
+        return base as u32;
+    }
+    let scaled = curves.disarm_percent(level) as i32 * base / 100;
+    scaled.clamp(0, 0xfe) as u32
+}
+
+/// Nearest living hero inside `radius`, ties keeping table order.
+fn nearest_hero_index(
+    heroes: &[Hero],
+    at: (i32, i32),
+    radius: i32,
+) -> Option<usize> {
+    heroes
+        .iter()
+        .enumerate()
+        .filter(|(_, hero)| {
+            hero.hp > 0
+                && (hero.at.0 - at.0).abs() + (hero.at.1 - at.1).abs()
+                    <= radius
+        })
+        .min_by_key(|(_, hero)| {
+            (hero.at.0 - at.0).abs() + (hero.at.1 - at.1).abs()
+        })
+        .map(|(index, _)| index)
+}
+
+/// `0x49F3A0`: ask a nearby Rogue to disarm a trap.
+fn solicit_trap_disarm(
+    trap: &mut Trap,
+    hero: &mut Hero,
+    rng: &mut u32,
+    curves: &LevelCurves,
+    now: u64,
+) -> bool {
+    if !trap.kind.disarmable()
+        || trap.disarmer.is_some()
+        || hero.hp <= 0
+        || hero.kind != HeroKind::Rogue
+        || hero.brain.active_kind() == Some(0x16)
+        || hero.brain.trap_tag.is_some()
+        || matches!(hero.brain.current, 0xc9 | 0xca | 0xcb)
+        || now <= hero.brain.disarm_cooldown
+    {
+        return false;
+    }
+    let chance = trap_disarm_chance(hero.kind, hero.level, curves);
+    *rng = map_rng_step(*rng);
+    let roll = map_rng_draw(*rng) % 100;
+    if roll >= chance {
+        return false;
+    }
+    if !hero.brain.post(0xc9, now).accepted {
+        return false;
+    }
+    trap.disarmer = Some(hero.id);
+    hero.brain.trap_tag = Some(trap.at);
+    hero.brain.disarm_deadline = 0;
+    true
 }
 
 /// The thing of `owner`'s opposite side standing on `at`, as a combat id.
@@ -24441,7 +24915,7 @@ mod tests {
         for line in text.lines() {
             if let Some(words) = line.strip_prefix("curves") {
                 let words: Vec<&str> = words.split_whitespace().collect();
-                assert_eq!(words.len(), 90, "nine rows of ten levels");
+                assert_eq!(words.len(), 100, "ten rows of ten levels");
                 legacy.push_str("curves");
                 for word in &words[..30] {
                     legacy.push(' ');
@@ -25104,6 +25578,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         world.step();
         assert_eq!(world.traps.len(), 1, "the trap persists after firing");
@@ -25176,6 +25651,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         world.step();
         assert_eq!(world.heroes[0].hp, 500 - 12, "the hero takes the blast");
@@ -25282,6 +25758,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         world.step();
         assert_eq!(world.heroes[0].hp, 500 - 50);
@@ -25343,6 +25820,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         world.step();
         assert_ne!(world.creatures[0].at, before, "the alarm sends it in");
@@ -25625,6 +26103,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         world.step();
         assert_eq!(world.traps[0].cooldown, 0, "own creature is no intruder");
@@ -25686,6 +26165,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         world.step();
         assert_eq!(world.heroes[0].hp, 500 - SENTRY_DAMAGE);
@@ -25799,6 +26279,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         world.step();
         assert_eq!(world.heroes[0].frozen, FREEZE_DURATION);
@@ -25855,6 +26336,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         weak.step();
         assert!(
@@ -25883,6 +26365,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         world.step();
         assert_eq!(world.creatures[0].frozen, FREEZE_DURATION);
@@ -26002,6 +26485,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         let record = world.hero_record_index(&world.heroes[0]);
         let cost = creature_record_message_cost(record).unwrap() as i32;
@@ -26154,7 +26638,7 @@ mod tests {
             brain: MessageBrain::default(),
         });
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 71\n"));
+        assert!(saved.starts_with("freedkii-save 72\n"));
         let loaded = World::load_text(&saved).unwrap();
         assert_eq!(loaded.creatures[0].armour_timer, 7);
         assert_eq!(loaded.creatures[0].invulnerable_timer, 8);
@@ -26443,6 +26927,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         world.step();
         assert_eq!(world.heroes[0].fear, 0, "shot 25 has a no-op handler");
@@ -26519,6 +27004,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         world.traps.push(Trap {
             at: (20, 10),
@@ -26532,6 +27018,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         world.step();
         assert_eq!(world.heroes[0].hp, 100, "step 1 stays on the trigger tile");
@@ -26578,6 +27065,7 @@ mod tests {
                 pulse: 0,
                 pulse_timer: 0,
                 trigger_target: None,
+                disarmer: None,
             });
         }
         world.step();
@@ -26618,6 +27106,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         world.traps[0].hp = 10;
         assert_eq!(TrapKind::Gas.hp(), 30);
@@ -26652,9 +27141,116 @@ mod tests {
         assert_eq!(TrapKind::Boulder.ambient_period_ticks(), 0);
     }
 
+    fn rogue_at(id: u32, at: (i32, i32)) -> Hero {
+        let mut hero = statue(id, at, 500);
+        hero.kind = HeroKind::Rogue;
+        hero
+    }
+
+    #[test]
+    fn rogue_and_trap_tables_carry_the_disarm_skill() {
+        assert_eq!(HeroKind::Rogue.disarm_chance(), 100);
+        assert_eq!(HeroKind::Guard.disarm_chance(), 0);
+        assert!(TrapKind::ALL.iter().all(|kind| kind.disarmable()));
+        let curves = LevelCurves::default();
+        assert_eq!(curves.disarm_percent(2), 100);
+        assert_eq!(curves.disarm_percent(10), 100);
+    }
+
+    #[test]
+    fn a_rogue_tags_waits_for_and_disarms_a_trap() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let keeper = world.keeper_id();
+        world.heroes.push(rogue_at(60, (20, 10)));
+        world.traps.push(Trap::new((20, 10), TrapKind::Spike, 0, keeper));
+        world.step();
+        assert_eq!(world.heroes[0].hp, 500);
+        assert_eq!(world.traps[0].disarmer, Some(60));
+        assert_eq!(world.traps[0].cooldown, 0);
+        assert_eq!(world.heroes[0].brain.current, 0xc9);
+        assert_eq!(world.heroes[0].brain.trap_tag, Some((20, 10)));
+        world.step();
+        assert_eq!(world.heroes[0].brain.current, 0xca);
+        assert_eq!(world.traps[0].disarmer, Some(60));
+        world.step();
+        assert_eq!(world.heroes[0].brain.current, 0xcb);
+        assert!(world.heroes[0].brain.disarm_deadline > world.tick);
+        assert_eq!(world.traps[0].disarmer, Some(60));
+        let deadline = world.heroes[0].brain.disarm_deadline;
+        world.tick = deadline;
+        world.step();
+        assert_eq!(world.heroes[0].hp, 500);
+        assert_eq!(world.heroes[0].brain.current, 0xd9);
+        assert_eq!(world.heroes[0].brain.trap_tag, None);
+        assert_eq!(
+            world.heroes[0].brain.disarm_cooldown,
+            world.tick + 150
+        );
+        assert_eq!(world.traps.len(), 1);
+        assert_eq!(world.traps[0].disarmer, None);
+        assert_eq!(world.traps[0].cooldown, TrapKind::Spike.recharge_ticks());
+    }
+
+    #[test]
+    fn a_rogue_in_cooldown_or_a_busy_state_does_not_tackle_a_trap() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let keeper = world.keeper_id();
+        let mut hero = rogue_at(61, (20, 10));
+        hero.brain.disarm_cooldown = 1_000;
+        world.heroes.push(hero);
+        world.traps.push(Trap::new((20, 10), TrapKind::Spike, 0, keeper));
+        world.step();
+        assert_eq!(world.traps[0].disarmer, None);
+        assert_eq!(world.heroes[0].brain.trap_tag, None);
+        assert_eq!(world.heroes[0].hp, 450);
+        assert_eq!(world.traps[0].cooldown, TrapKind::Spike.recharge_ticks());
+
+        let mut busy = open_world();
+        busy.creatures.clear();
+        busy.heroes.clear();
+        let keeper = busy.keeper_id();
+        let mut hero = rogue_at(62, (20, 10));
+        hero.brain.current = 0xc4;
+        busy.heroes.push(hero);
+        busy.traps.push(Trap::new((20, 10), TrapKind::Spike, 0, keeper));
+        busy.step();
+        assert_eq!(busy.traps[0].disarmer, None);
+        assert_eq!(busy.heroes[0].brain.trap_tag, None);
+        assert_eq!(busy.heroes[0].hp, 450);
+    }
+
+    #[test]
+    fn a_botched_disarm_destroys_the_trap() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let keeper = world.keeper_id();
+        world.heroes.push(rogue_at(63, (20, 10)));
+        world.traps.push(Trap::new((20, 10), TrapKind::Spike, 0, keeper));
+        world.step();
+        assert_eq!(world.traps[0].disarmer, Some(63));
+        world.step();
+        world.step();
+        assert_eq!(world.heroes[0].brain.current, 0xcb);
+        assert!(world.curves.set(20, 2, 0));
+        world.heroes[0].level = 2;
+        let deadline = world.heroes[0].brain.disarm_deadline;
+        world.tick = deadline;
+        world.step();
+        assert_eq!(world.heroes[0].hp, 500);
+        assert_eq!(world.heroes[0].brain.current, 0xd0);
+        assert_eq!(world.heroes[0].brain.trap_tag, None);
+        assert!(world.traps.is_empty());
+    }
+
     #[test]
     fn trap_lifecycle_state_survives_a_save() {
         let mut world = open_world();
+        world.heroes.clear();
         let keeper = world.keeper_id();
         world.traps.push(Trap::new((20, 6), TrapKind::Lightning, 0, keeper));
         world.traps[0].hp = 17;
@@ -26663,7 +27259,16 @@ mod tests {
         world.traps[0].pulse = 2;
         world.traps[0].pulse_timer = 1;
         world.traps[0].trigger_target = Some(CombatTarget::Hero(77));
-        let loaded = World::load_text(&world.save_text()).unwrap();
+        world.traps[0].disarmer = Some(55);
+        let mut rogue = rogue_at(55, (20, 6));
+        rogue.brain.current = 0xcb;
+        rogue.brain.trap_tag = Some((20, 6));
+        rogue.brain.disarm_deadline = 12_345;
+        rogue.brain.disarm_cooldown = 67_890;
+        world.heroes.push(rogue);
+        let saved = world.save_text();
+        assert!(saved.starts_with("freedkii-save 72\n"));
+        let loaded = World::load_text(&saved).unwrap();
         let trap = &loaded.traps[0];
         assert_eq!(trap.hp, 17);
         assert_eq!(trap.repair_timer, 31);
@@ -26671,6 +27276,12 @@ mod tests {
         assert_eq!(trap.pulse, 2);
         assert_eq!(trap.pulse_timer, 1);
         assert_eq!(trap.trigger_target, Some(CombatTarget::Hero(77)));
+        assert_eq!(trap.disarmer, Some(55));
+        let hero = &loaded.heroes[0];
+        assert_eq!(hero.brain.current, 0xcb);
+        assert_eq!(hero.brain.trap_tag, Some((20, 6)));
+        assert_eq!(hero.brain.disarm_deadline, 12_345);
+        assert_eq!(hero.brain.disarm_cooldown, 67_890);
     }
 
     #[test]
@@ -26680,7 +27291,7 @@ mod tests {
         world.traps.push(Trap::new((20, 6), TrapKind::Gas, 0, keeper));
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 71", "freedkii-save 70", 1);
+            .replacen("freedkii-save 72", "freedkii-save 70", 1);
         let line_start = text.find("trap 20 6 gas ").unwrap();
         let line_end = text[line_start..].find('\n').unwrap() + line_start;
         let replacement = "trap 20 6 gas 0 3 0\n";
@@ -26690,6 +27301,7 @@ mod tests {
         assert_eq!(trap.hp, TrapKind::Gas.hp());
         assert_eq!(trap.ambient_timer, TrapKind::Gas.ambient_period_ticks());
         assert_eq!(trap.trigger_target, None);
+        assert_eq!(trap.disarmer, None);
     }
 
     #[test]
@@ -26751,7 +27363,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 71", "freedkii-save 17", 1);
+            .replacen("freedkii-save 72", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -26801,7 +27413,7 @@ mod tests {
             legacy.push('\n');
         }
         let legacy = legacy
-            .replacen("freedkii-save 71", "freedkii-save 63", 1);
+            .replacen("freedkii-save 72", "freedkii-save 63", 1);
         let old = World::load_text(&legacy).unwrap();
         let old_imp = old
             .creatures
@@ -27749,7 +28361,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 71\n"));
+        assert!(saved.starts_with("freedkii-save 72\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -29509,7 +30121,7 @@ mod tests {
         // graveyard room on load and leaves the state identical.
         let legacy = world
             .save_text()
-            .replace("freedkii-save 71", "freedkii-save 60")
+            .replace("freedkii-save 72", "freedkii-save 60")
             .replace("decompose 3 4 3 440", "decompose 3 440");
         let legacy = World::load_text(&legacy).unwrap();
         assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
@@ -35273,6 +35885,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         world.run_traps();
         let source = DreadSource::Trap {
@@ -35503,6 +36116,7 @@ mod tests {
             pulse: 0,
             pulse_timer: 0,
             trigger_target: None,
+            disarmer: None,
         });
         let target = CombatTarget::Creature(1);
         world.dread.insert(
@@ -35553,6 +36167,7 @@ mod tests {
                     pulse: 0,
                     pulse_timer: 0,
                     trigger_target: None,
+                    disarmer: None,
                 });
             }
             world.dread.insert(
@@ -35664,7 +36279,7 @@ mod tests {
             brain: MessageBrain::default(),
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 71\n"));
+        assert!(text.starts_with("freedkii-save 72\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);
