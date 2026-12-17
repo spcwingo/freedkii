@@ -2710,6 +2710,10 @@ impl World {
                 panic: 0,
                 slow: 0,
                 sleep: 0,
+                chicken_timer: 0,
+                chicken_original: None,
+                turncoat_timer: 0,
+                turncoat_player: 0,
             });
             self.hero_species.insert(id, member.species);
             if member.trigger != 0 {
@@ -4711,6 +4715,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.script_state.party_members.insert(1, vec![id]);
         assert!(
@@ -4722,8 +4730,11 @@ mod tests {
         world.research = 100_000;
         world.cast(crate::Spell::Turncoat).unwrap();
         assert!(
-            world.heroes.iter().all(|hero| hero.id != id),
-            "the convert joins the dungeon as a creature"
+            world
+                .heroes
+                .iter()
+                .any(|hero| hero.id == id && hero.turncoat_timer > 0),
+            "the convert is temporarily turned against its party"
         );
         assert!(
             !world.script_holds(&installed(&world, 1)),
@@ -4949,6 +4960,10 @@ mod tests {
                 panic: 0,
                 slow: 0,
                 sleep: 0,
+                chicken_timer: 0,
+                chicken_original: None,
+                turncoat_timer: 0,
+                turncoat_player: 0,
             });
             // A named lord that folds to Knight but keeps species 26.
             world.hero_species.insert(id, 26);

@@ -34,9 +34,12 @@ record fields" below), as are room costs, Keeper spell mana costs and the
 heroes' own health and damage (their `Creatures.kwd` rows `0x0F0C`/`0x0F14`,
 for example Guard 3000/40 and Rogue 1650/40); wave pacing, room effects and
 research tiers remain FreeDKII's own. `Heal` names the one creature it is cast on, as in the original, and
-`Thunderbolt`, `Chicken`, `Turncoat`, `Create Gold` and `Call to Arms` act on the clicked tile
-too, and Thunderbolt now uses the shipped pair (200 at a clicked creature, 150
-on a bare cast). A bare `Call to Arms` keeps the port's beside-the-heart stand-in;
+`Thunderbolt`, `Chicken`, `Turncoat`, `Create Gold` and `Call to Arms` act on
+the clicked tile too, and Thunderbolt now uses the shipped pair (200 at a
+clicked creature, 150 on a bare cast). Chicken runs for 90 s targeted and 60 s
+bare, and Turncoat for 40 s and 25 s, restoring the target at expiry; save
+format 67 appends both timers and the caster to creatures and heroes. A bare
+`Call to Arms` keeps the port's beside-the-heart stand-in;
 the rally destination is unrecovered, so both the click point and the bare-heart
 fallback are port policy. The whole-dungeon spells (Tremor, Inferno) keep
 their own area as a port policy: the original's Tremor and Inferno handlers
@@ -766,8 +769,10 @@ hero updates each tick and implements the roll, decay against the owner
 heart, 17-slot occupancy, share division, line-of-sight check and wrapping
 adder above; `add_dread_share` mirrors `0x45b970`. The port's stand-ins are
 `line_is_clear` (tile Bresenham blocking rock and doors) for `0x449e70`,
-and the fear trap's `fear` countdown plus the four message ids and
-`HeroKind::Chicken` for the trap-reaction/ChickenTimer skip. The `+0x528`
+and the fear trap's `fear` countdown plus the four message ids for the
+trap-reaction skip; the new `chicken_timer` and `HeroKind::Chicken` cover the
+ChickenTimer skip, and turned sides use `effective_side`/`creature_side`.
+The `+0x528`
 threshold is modelled as its shipped zero value: a positive share always
 records the source. `World::run_dread_source_flee` runs right after
 `run_dread` on each sample and implements the creature and hero branches of
@@ -790,11 +795,12 @@ fear trap's flight branch and a hero to its gate. Heroes are broadcast
 sources and class-0 targets too, with `GOOD_PLAYER` as their side. The
 creature's `fear` field remains the fear trap's tick count; the dread
 comparison lives in `panic`. The possessed-object/trap tail (`0x482343`) is
-ported for its Fear trap branch: on a sample above the threshold with a
-live Fear trap source, the possessed creature releases possession (the
-effect type `0x15` clearing the owner's possession bit) and logs sound cue
-`0x317`. The TurncoatTimer/ChickenTimer repeats, the `0x3da` marker and the
-never-set fearless bit have no port fields. The recovered sub-tile helpers
+ported for its Fear trap branch and now also for live TurncoatTimer and
+ChickenTimer fields: on a sample above the threshold with a live Fear trap
+source or either timer nonzero, the possessed creature releases possession
+(the effect type `0x15` clearing the owner's possession bit) and logs sound
+cue `0x317`. The `0x3da` marker, the never-set fearless bit and the `+0xf1`
+byte remain unmodelled. The recovered sub-tile helpers
 in `motion.rs` reproduce `0x4C70C0`'s flags, `0x4CBAD0`'s endpoints,
 `0x4CB600`'s progress and `0x46DA70`'s `0x200` arrival and stop bit; the
 message-6 body uses the threshold and stop bit but still steps tile by
@@ -1036,8 +1042,19 @@ The named lords (`Prince Tristran`, `King Reginald`, `Lord Of The Land`, …)
 and the `Unique` variants each have their own record too, but `freedkii-level`
 still folds them into the closest hero type, so they keep that type's values.
 The Chicken spell's form has no `Creatures.kwd` record and keeps the port's own
-120 health. `crates/freedkii-kwd/tests/creature_stats.rs` reads the shipped
-table and asserts every one of these values against the core constants, so the
+120 health. The Chicken and Turncoat spells now use timed effects instead of
+the old permanent conversion: Chicken keeps the hero's stats and restores its
+original kind when the timer expires, while Turncoat sets the timer and caster
+and the target fights for that side until expiry. Durations of 90/60 s and
+40/25 s (targeted/bare) come from the two spell-definition tier fields. Raw
+`+0x686` immunity bits are not carried, so immunity is approximated: Imp and
+Horny resist Turncoat, and boss heroes and the Chicken form resist both. A
+hero's Turncoat attacks the nearest non-allied hero; creature targeting and
+dread side checks use the effective side. The creature `+0xf1` clear on
+Chicken expiry and Turncoat's posted message 1 for active state `0x16` are
+likewise approximated. `crates/freedkii-kwd/tests/creature_stats.rs` reads the
+shipped table and asserts every one of these values against the core
+constants, so the
 two cannot drift.
 
 Heroes placed by a retail map fight with these values scaled only by their

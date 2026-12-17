@@ -195,7 +195,7 @@ fn every_retail_realm_reaches_a_decisive_outcome() {
                     while world.cast_at(Spell::Thunderbolt, at).is_ok() {}
                     while world.cast_at(Spell::Inferno, at).is_ok() {}
                     if world.heroes.iter().filter(|hero| hero.hp > 0).count() > 8 {
-                        while world.cast_at(Spell::Turncoat, at).is_ok() {}
+                        let _ = world.cast_at(Spell::Turncoat, at);
                     }
                 }
                 let army: Vec<u32> = world

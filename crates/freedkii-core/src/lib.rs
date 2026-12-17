@@ -682,6 +682,14 @@ pub const SLEEP_DURATION: u32 = 10 * TICKS_PER_SECOND;
 /// percentage lands on the quarter floor and the target walks at a quarter
 /// pace for twenty game seconds.
 pub const SLOW_DURATION: u32 = 20 * TICKS_PER_SECOND;
+/// Targeted Chicken duration (`Effects.kwd` row + 0x22).
+pub const CHICKEN_DURATION: u32 = 90 * TICKS_PER_SECOND;
+/// Bare-cast Chicken duration.
+pub const CHICKEN_DURATION_BARE: u32 = 60 * TICKS_PER_SECOND;
+/// Targeted Turncoat duration.
+pub const TURNCOAT_DURATION: u32 = 40 * TICKS_PER_SECOND;
+/// Bare-cast Turncoat duration.
+pub const TURNCOAT_DURATION_BARE: u32 = 25 * TICKS_PER_SECOND;
 /// Ticks of a slowed creature's movement clock that only advance one tick in
 /// four, the quarter pace [`SLOW_DURATION`] describes.
 pub const SLOW_TICKS_PER_STEP: u32 = 4;
@@ -3953,6 +3961,12 @@ pub struct Creature {
     /// with the shipped `0x400` position offset, and state 31's enter handler
     /// `0x475720` clears it. Transient and not saved.
     pub combat_pit_fighter: bool,
+    /// Ticks left on ChickenTimer (`creature+0x44a`).
+    pub chicken_timer: u32,
+    /// Ticks left on TurncoatTimer (`creature+0x452`).
+    pub turncoat_timer: u32,
+    /// Keeper id that turned this creature (`creature+0x454`).
+    pub turncoat_player: u8,
 }
 
 impl Creature {
@@ -4113,6 +4127,9 @@ impl Creature {
             brain: MessageBrain::default(),
             room_member: None,
             combat_pit_fighter: false,
+            chicken_timer: 0,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         }
     }
 
@@ -4315,7 +4332,24 @@ impl Creature {
     /// Whether this creature belongs to another Keeper. Zero is the human
     /// Keeper, so saves and tests that never set an owner stay the player's.
     pub fn is_rival(&self, keeper: u8) -> bool {
+        if self.turncoat_timer > 0 && self.turncoat_player != 0 {
+            return self.turncoat_player != keeper;
+        }
         self.owner != 0 && self.owner != keeper
+    }
+
+    /// Approximate `definition+0x686` bit `0x200`.
+    ///
+    /// The shipped `Creatures.kwd` flag marks Imp and Horny (and some
+    /// hero records) immune to Turncoat; the port carries no raw flag word,
+    /// so the known Keeper rows are matched here.
+    pub fn is_turncoat_immune(&self) -> bool {
+        matches!(self.kind, CreatureKind::Imp | CreatureKind::Horny)
+    }
+
+    /// Approximate `definition+0x686` bit `0x20000`.
+    pub fn is_chicken_immune(&self) -> bool {
+        false
     }
 
     /// Apply the original's drop stun. Imps pick themselves up at once;
@@ -4780,6 +4814,14 @@ pub struct Hero {
     /// Ticks left asleep in a Bile Demon's gas. A sleeping hero neither moves
     /// nor fights. Port policy, like [`Hero::slow`].
     pub sleep: u32,
+    /// Ticks left on ChickenTimer (`creature+0x44a`).
+    pub chicken_timer: u32,
+    /// Original hero kind restored when Chicken expires.
+    pub chicken_original: Option<HeroKind>,
+    /// Ticks left on TurncoatTimer (`creature+0x452`).
+    pub turncoat_timer: u32,
+    /// Keeper id that turned this hero (`creature+0x454`).
+    pub turncoat_player: u8,
 }
 
 impl Hero {
@@ -4798,6 +4840,25 @@ impl Hero {
 
     fn damage_now(&self) -> i32 {
         self.damage + if self.enraged > 0 { 2 } else { 0 }
+    }
+
+    /// Approximate the delivered Turncoat immunity bit.
+    pub fn is_turncoat_immune(&self) -> bool {
+        matches!(self.kind, HeroKind::Chicken)
+    }
+
+    /// Approximate the delivered Chicken immunity bit.
+    pub fn is_chicken_immune(&self) -> bool {
+        matches!(self.kind, HeroKind::Chicken)
+    }
+
+    /// Side this hero currently fights for.
+    pub fn effective_side(&self) -> u8 {
+        if self.turncoat_timer > 0 && self.turncoat_player != 0 {
+            self.turncoat_player
+        } else {
+            GOOD_PLAYER
+        }
     }
 }
 
@@ -5282,12 +5343,12 @@ impl Spell {
             Spell::OneShotReaper => "99 damage to the nearest hero",
             Spell::Heal => "restore your creatures' health",
             Spell::Tremor => "shakes heroes near the landing point",
-            Spell::Chicken => "turn the nearest hero into a chicken",
+            Spell::Chicken => "turn a target into a chicken for a time",
             Spell::CreateGold => "conjure a 300-gold pile",
             Spell::Possession => "take control of one of your creatures",
             Spell::CreateImp => "summon a new imp",
             Spell::Inferno => "sears heroes around the landing point",
-            Spell::Turncoat => "the nearest hero joins you",
+            Spell::Turncoat => "turn a target against its allies",
             Spell::SummonHorny => "summon the Horned Reaper",
         }
     }
@@ -7966,6 +8027,10 @@ impl World {
                 panic: 0,
                 slow: 0,
                 sleep: 0,
+                chicken_timer: 0,
+                chicken_original: None,
+                turncoat_timer: 0,
+                turncoat_player: 0,
             });
             world.hero_species.insert(id, placed.species);
             if placed.trigger != 0 {
@@ -11277,41 +11342,158 @@ impl World {
                 }
             }
             Spell::Chicken => {
-                let index = match target {
-                    Some(at) => self.hero_at(at).ok_or_else(|| {
-                        format!("no hero stands on {}, {}", at.0, at.1)
-                    })?,
-                    None => self
-                        .nearest_hero_index()
-                        .ok_or_else(|| "there is no hero to strike".to_string())?,
+                let hero_index = match target {
+                    Some(at) => self.hero_at(at),
+                    None => self.nearest_hero_index(),
                 };
+                let creature_index = if hero_index.is_some() {
+                    None
+                } else {
+                    match target {
+                        Some(at) => self
+                            .creatures
+                            .iter()
+                            .position(|c| c.hp > 0 && c.at == at),
+                        None => self
+                            .creatures
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, c)| c.hp > 0 && c.chicken_timer == 0)
+                            .min_by_key(|(_, c)| {
+                                (c.at.0 - self.heart_at.0).abs()
+                                    + (c.at.1 - self.heart_at.1).abs()
+                            })
+                            .map(|(index, _)| index),
+                    }
+                };
+                if hero_index.is_none() && creature_index.is_none() {
+                    return match target {
+                        Some(at) => Err(format!(
+                            "no hero stands on {}, {}",
+                            at.0, at.1
+                        )),
+                        None => Err("there is no hero to strike".to_string()),
+                    };
+                }
                 self.mana -= spell.cost();
-                let hero = &mut self.heroes[index];
-                hero.kind = HeroKind::Chicken;
-                hero.hp = hero.hp.min(HeroKind::Chicken.base_hp());
-                hero.damage = 0;
-                hero.bounty = 0;
-                self.log("A hero squawks: the Chicken spell lands.");
+                let duration = if target.is_some() {
+                    CHICKEN_DURATION
+                } else {
+                    CHICKEN_DURATION_BARE
+                };
+                if let Some(index) = hero_index {
+                    let immune = self.heroes[index].boss
+                        || self.heroes[index].is_chicken_immune();
+                    let name = self.heroes[index].kind.name();
+                    if immune {
+                        self.log(format!(
+                            "A {name} shrugs off the Chicken spell."
+                        ));
+                        return Ok(());
+                    }
+                    let hero = &mut self.heroes[index];
+                    if hero.kind != HeroKind::Chicken {
+                        hero.chicken_original = Some(hero.kind);
+                    }
+                    hero.kind = HeroKind::Chicken;
+                    hero.chicken_timer = duration;
+                    self.log("A hero squawks: the Chicken spell lands.");
+                } else if let Some(index) = creature_index {
+                    let immune = self.creatures[index].is_chicken_immune();
+                    let name = self.creatures[index].kind.name();
+                    if immune {
+                        self.log(format!(
+                            "A {name} shrugs off the Chicken spell."
+                        ));
+                        return Ok(());
+                    }
+                    let creature = &mut self.creatures[index];
+                    creature.chicken_timer = duration;
+                    let _ = creature.post_message(0x60, self.tick);
+                    self.log(format!(
+                        "The {name} is turned into a chicken."
+                    ));
+                }
             }
             Spell::Turncoat => {
-                let index = match target {
-                    Some(at) => self.hero_at(at).ok_or_else(|| {
-                        format!("no hero stands on {}, {}", at.0, at.1)
-                    })?,
-                    None => self
-                        .nearest_hero_index()
-                        .ok_or_else(|| "there is no hero to strike".to_string())?,
+                let hero_index = match target {
+                    Some(at) => self.hero_at(at),
+                    None => self.nearest_hero_index(),
                 };
+                let creature_index = if hero_index.is_some() {
+                    None
+                } else {
+                    match target {
+                        Some(at) => self
+                            .creatures
+                            .iter()
+                            .position(|c| c.hp > 0 && c.at == at),
+                        None => self
+                            .creatures
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, c)| {
+                                c.hp > 0 && c.turncoat_timer == 0
+                            })
+                            .min_by_key(|(_, c)| {
+                                (c.at.0 - self.heart_at.0).abs()
+                                    + (c.at.1 - self.heart_at.1).abs()
+                            })
+                            .map(|(index, _)| index),
+                    }
+                };
+                if hero_index.is_none() && creature_index.is_none() {
+                    return match target {
+                        Some(at) => Err(format!(
+                            "no hero stands on {}, {}",
+                            at.0, at.1
+                        )),
+                        None => Err("there is no hero to strike".to_string()),
+                    };
+                }
                 self.mana -= spell.cost();
-                self.note_party_turncoat(self.heroes[index].id);
-                let hero = self.heroes.remove(index);
-                self.unlink_combat_target(CombatTarget::Hero(hero.id));
-                let kind = creature_for_hero(hero.kind);
-                self.spawn_creature(kind, hero.at);
-                self.log(format!(
-                    "A {} throws down its arms and joins you.",
-                    hero.kind.name()
-                ));
+                let keeper = self.keeper_id();
+                let duration = if target.is_some() {
+                    TURNCOAT_DURATION
+                } else {
+                    TURNCOAT_DURATION_BARE
+                };
+                if let Some(index) = hero_index {
+                    let immune = self.heroes[index].boss
+                        || self.heroes[index].is_turncoat_immune();
+                    let name = self.heroes[index].kind.name();
+                    if immune {
+                        self.log(format!(
+                            "A {name} resists the Turncoat spell."
+                        ));
+                        return Ok(());
+                    }
+                    let id = self.heroes[index].id;
+                    self.heroes[index].turncoat_timer = duration;
+                    self.heroes[index].turncoat_player = keeper;
+                    self.note_party_turncoat(id);
+                    self.log(format!(
+                        "A {name} is turned against its allies."
+                    ));
+                } else if let Some(index) = creature_index {
+                    let immune = self.creatures[index].is_turncoat_immune();
+                    let name = self.creatures[index].kind.name();
+                    if immune {
+                        self.log(format!(
+                            "A {name} resists the Turncoat spell."
+                        ));
+                        return Ok(());
+                    }
+                    let creature = &mut self.creatures[index];
+                    creature.turncoat_timer = duration;
+                    creature.turncoat_player = keeper;
+                    if creature.brain.active_kind() == Some(0x16) {
+                        let _ = creature.post_message(1, self.tick);
+                    }
+                    self.log(format!(
+                        "The {name} is turned against its allies."
+                    ));
+                }
             }
             Spell::CallToArms => {
                 // A click names the rally point; a bare cast keeps the
@@ -12478,6 +12660,10 @@ impl World {
                 panic: 0,
                 slow: 0,
                 sleep: 0,
+                chicken_timer: 0,
+                chicken_original: None,
+                turncoat_timer: 0,
+                turncoat_player: 0,
             });
         }
 
@@ -13419,6 +13605,7 @@ impl World {
         // ahead, gated by the sibling lists' squared distances. The port
         // reads the facing the creature last turned to.
         let facing = creature.facing;
+        let caster_side = creature_side(creature, keeper);
         let aim = if spell.heals() {
             // Beneficial: bit 2 of the spell record's `+0x27` inverts
             // `FUN_004b58c0`'s friend/foe answer, so the picker walks the
@@ -13431,7 +13618,7 @@ impl World {
                 facing,
                 allies
                     .iter()
-                    .filter(|ally| ally.1 == creature.owner && ally.3 > 0)
+                    .filter(|ally| ally.1 == caster_side && ally.3 > 0)
                     .filter(|ally| {
                         squared_distance(creature.at, ally.2) < SPELL_TARGET_NEAR_SQUARED
                             && line_is_clear(grid, creature.at, ally.2)
@@ -13443,9 +13630,10 @@ impl World {
             // Hostile: the picker's friend/foe test keeps everything not on
             // the caster's side, so a rival Keeper's creatures are candidates
             // beside the heroes (`0x509080`).
-            let caster_side = creature_side(creature, keeper);
             let heroes = self.heroes.iter().filter(|hero| {
                 hero.hp > 0
+                    && hero.chicken_timer == 0
+                    && hero.effective_side() != caster_side
                     && squared_distance(creature.at, hero.at) < SPELL_TARGET_RANGE_SQUARED
                     && line_is_clear(grid, creature.at, hero.at)
             });
@@ -13523,6 +13711,21 @@ impl World {
         if creature.stun > 0 {
             creature.stun -= 1;
             return true;
+        }
+        if creature.chicken_timer > 0 {
+            creature.chicken_timer -= 1;
+            if creature.chicken_timer == 0 {
+                let _ = creature.post_message(1, self.tick);
+            }
+        }
+        if creature.turncoat_timer > 0 {
+            creature.turncoat_timer -= 1;
+            if creature.turncoat_timer == 0 {
+                creature.turncoat_player = 0;
+                if creature.brain.active_kind() == Some(0x16) {
+                    let _ = creature.post_message(1, self.tick);
+                }
+            }
         }
         if creature.frozen > 0 {
             creature.frozen -= 1;
@@ -13689,21 +13892,28 @@ impl World {
                     self.creatures.iter().find(|creature| creature.id == id).map(
                         |creature| {
                             let skipped = creature.fear > 0
+                                || creature.chicken_timer > 0
                                 || matches!(
                                     creature.brain.current,
                                     0xce | 0xfc | 0xfd | 0xfe
                                 );
-                            (creature.at, creature.owner, creature.threat(), skipped)
+                            (
+                                creature.at,
+                                creature_side(creature, keeper),
+                                creature.threat(),
+                                skipped,
+                            )
                         },
                     )
                 }
                 CombatTarget::Hero(id) => {
                     self.heroes.iter().find(|hero| hero.id == id).map(|hero| {
-                        let skipped =
-                            hero.fear > 0 || hero.kind == HeroKind::Chicken;
+                        let skipped = hero.fear > 0
+                            || hero.chicken_timer > 0
+                            || hero.kind == HeroKind::Chicken;
                         (
                             hero.at,
-                            GOOD_PLAYER,
+                            hero.effective_side(),
                             hero.threat(&self.curves),
                             skipped,
                         )
@@ -13840,6 +14050,9 @@ impl World {
             else {
                 continue;
             };
+            if creature.chicken_timer > 0 {
+                continue;
+            }
             if creature.panic > 5 {
                 creature.panic = 0;
             }
@@ -13860,6 +14073,9 @@ impl World {
             let Some(hero) = self.heroes.iter_mut().find(|hero| hero.id == id) else {
                 continue;
             };
+            if hero.chicken_timer > 0 {
+                continue;
+            }
             if hero.panic > 5 {
                 hero.panic = 0;
             }
@@ -13998,14 +14214,21 @@ impl World {
                             && trap.charges > 0
                     })
                 );
+                let timer_break = creature.turncoat_timer > 0
+                    || creature.chicken_timer > 0;
                 if creature.hp > 0
                     && i32::from(state.sample) > creature.fear_threshold()
-                    && fear_trap
+                    && (fear_trap || timer_break)
                 {
                     let name = creature.kind.name();
+                    let why = if fear_trap {
+                        "a fear trap"
+                    } else {
+                        "a spell timer"
+                    };
                     self.release_possession();
                     self.log(format!(
-                        "The possessed {name} is broken by a fear trap \
+                        "The possessed {name} is broken by {why} \
                          (cue 0x317)."
                     ));
                 }
@@ -14301,11 +14524,7 @@ impl World {
             .iter()
             .filter(|creature| creature.job == Job::Research)
             .fold(BTreeMap::new(), |mut staff, creature| {
-                let owner = if creature.owner == 0 {
-                    keeper
-                } else {
-                    creature.owner
-                };
+                let owner = creature_side(creature, keeper);
                 *staff.entry(owner).or_insert(0) += 1;
                 staff
             });
@@ -14350,9 +14569,17 @@ impl World {
         let rival_units: Vec<(u32, (i32, i32), u8, CreatureKind)> = creatures
             .iter()
             .filter(|creature| {
-                creature.is_rival(keeper) && !self.script_state.allied(keeper, creature.owner)
+                let side = creature_side(creature, keeper);
+                side != keeper && !self.script_state.allied(keeper, side)
             })
-            .map(|creature| (creature.id, creature.at, creature.owner, creature.kind))
+            .map(|creature| {
+                (
+                    creature.id,
+                    creature.at,
+                    creature_side(creature, keeper),
+                    creature.kind,
+                )
+            })
             .collect();
         let creature_view: Vec<CreatureSnapshot> = creatures
             .iter()
@@ -14421,7 +14648,7 @@ impl World {
             .map(|creature| {
                 (
                     creature.id,
-                    creature.owner,
+                    creature_side(creature, keeper),
                     creature.at,
                     creature.hp,
                     creature.max_hp(),
@@ -14495,8 +14722,44 @@ impl World {
                 }
                 continue;
             }
+            if creature.chicken_timer > 0 {
+                let side = creature_side(creature, keeper);
+                let retreat = grid
+                    .find_nearest_usable(
+                        creature.at,
+                        Tile::Hatchery,
+                        side,
+                        keeper,
+                    )
+                    .or_else(|| {
+                        if side == keeper {
+                            Some(self.heart_at)
+                        } else {
+                            self.rivals
+                                .iter()
+                                .find(|rival| rival.id == side)
+                                .map(|rival| rival.heart_at)
+                        }
+                    });
+                if creature.move_cooldown == 0 {
+                    if let Some(goal) = retreat {
+                        if goal != creature.at {
+                            if let Some(step) = path_step_for(
+                                &grid, &doors, side, creature.at, goal,
+                            ) {
+                                face_step(creature, step);
+                                creature.at = step;
+                                creature.move_cooldown =
+                                    creature.kind.move_cooldown();
+                            }
+                        }
+                    }
+                }
+                creature.job = Job::Idle;
+                continue;
+            }
             if creature.is_rival(keeper) {
-                let owner = creature.owner;
+                let owner = creature_side(creature, keeper);
                 // A rival's unpaid creature walks to its own Keeper's portal
                 // and leaves there, the same departure the human Keeper's
                 // creatures use (`0x4510e0` / `0x4d1c20`).
@@ -14870,7 +15133,21 @@ impl World {
             // while it is still within aggro.
             let seeker_category = creature.kind.group_fear();
             let seeker_flags = creature.kind.scoring_flags();
-            let mut hero_target = nearest_hero(&self.heroes, creature.at);
+            let mut hero_target = self
+                .heroes
+                .iter()
+                .enumerate()
+                .filter(|(_, hero)| {
+                    hero.hp > 0
+                        && hero.chicken_timer == 0
+                        && hero.kind != HeroKind::Chicken
+                        && hero.effective_side() != side
+                })
+                .min_by_key(|(_, hero)| {
+                    (hero.at.0 - creature.at.0).abs()
+                        + (hero.at.1 - creature.at.1).abs()
+                })
+                .map(|(index, _)| index);
             if let Some((linked, distance)) = self
                 .combat_links
                 .get(&CombatTarget::Creature(creature.id))
@@ -14881,7 +15158,12 @@ impl World {
                             CombatTarget::Hero(id) => self
                                 .heroes
                                 .iter()
-                                .position(|hero| hero.id == id && hero.hp > 0),
+                                .position(|hero| {
+                                    hero.id == id
+                                        && hero.hp > 0
+                                        && hero.chicken_timer == 0
+                                        && hero.effective_side() != side
+                                }),
                             CombatTarget::Creature(_) => None,
                         })
                         .map(|index| {
@@ -14998,11 +15280,7 @@ impl World {
             if let Some(index) = rival_heart_under(&grid, &self.rivals, creature.at) {
                 // A Keeper's creatures do not strike their own heart, nor an
                 // allied one's.
-                let creature_owner = if creature.owner == 0 {
-                    keeper
-                } else {
-                    creature.owner
-                };
+                let creature_owner = side;
                 let heart_owner = self.rivals[index].id;
                 if heart_owner != creature_owner
                     && !self.script_state.allied(creature_owner, heart_owner)
@@ -15040,7 +15318,7 @@ impl World {
                                 CombatTarget::Creature(id) => rival_units
                                     .iter()
                                     .find(|(unit, _, owner, _)| {
-                                        *unit == id && *owner != creature.owner
+                                        *unit == id && *owner != side
                                     })
                                     .map(|(id, at, _, _)| {
                                         (
@@ -15059,7 +15337,7 @@ impl World {
                     let mut best: Option<(u32, (i32, i32), i32, i64)> = None;
                     for (id, at, owner, kind) in &rival_units {
                         // Own Keeper creatures are allies, not enemies.
-                        if *owner == creature.owner {
+                        if *owner == side {
                             continue;
                         }
                         let target = CombatTarget::Creature(*id);
@@ -15185,11 +15463,7 @@ impl World {
             if creature.kind.research_rate() > 0 {
                 // A creature nobody has claimed is the human Keeper's, as in
                 // `Creature::is_rival`.
-                let owner = if creature.owner == 0 {
-                    keeper
-                } else {
-                    creature.owner
-                };
+                let owner = side;
                 let seats = library_seats.get(&owner).copied().unwrap_or(0);
                 let employed = researchers.entry(owner).or_insert(0);
                 let was_researching = creature.job == Job::Research;
@@ -16027,15 +16301,24 @@ impl World {
             }
             Spell::Turncoat => {
                 if let Some((true, at)) = self.rival_spell_target(side, heart) {
-                    if let Some(index) = self.heroes.iter().position(|hero| hero.at == at) {
-                        let hero = self.heroes.remove(index);
-                        self.unlink_combat_target(CombatTarget::Hero(hero.id));
-                        let kind = creature_for_hero(hero.kind);
-                        self.spawn_owned_creature(kind, at, side);
-                        self.log(format!(
-                            "{name} bends a {} to its service.",
-                            hero.kind.name()
-                        ));
+                    if let Some(index) = self.heroes.iter().position(|hero| {
+                        hero.at == at && hero.hp > 0
+                    }) {
+                        let immune = self.heroes[index].boss
+                            || self.heroes[index].is_turncoat_immune();
+                        let hero_name = self.heroes[index].kind.name();
+                        if immune {
+                            self.log(format!(
+                                "{name}'s Turncoat is resisted."
+                            ));
+                        } else {
+                            self.heroes[index].turncoat_timer =
+                                TURNCOAT_DURATION;
+                            self.heroes[index].turncoat_player = side;
+                            self.log(format!(
+                                "{name} turns a {hero_name}."
+                            ));
+                        }
                     }
                 }
             }
@@ -16280,7 +16563,7 @@ impl World {
             .map(|creature| {
                 (
                     creature.id,
-                    creature.owner,
+                    creature_side(creature, keeper),
                     creature.at,
                     creature.hp,
                     creature.max_hp(),
@@ -16299,7 +16582,7 @@ impl World {
             // The stun, freeze and cooldown clocks already ran for every
             // creature in `run_creatures` this tick; decrementing them here
             // as well made rival timers run at double speed.
-            let owner = creatures[index].owner;
+            let owner = creature_side(&creatures[index], keeper);
             let at = creatures[index].at;
             // The human Keeper's heart is the mirror of a rival's: a creature
             // of an unallied side standing beside one of its heart tiles
@@ -16391,7 +16674,10 @@ impl World {
             let mut nearest = i32::MAX;
             let mut best_score: Option<i64> = None;
             for (slot, hero) in heroes.iter().enumerate() {
-                if hero.hp <= 0 {
+                if hero.hp <= 0
+                    || hero.chicken_timer > 0
+                    || hero.effective_side() == owner
+                {
                     continue;
                 }
                 let candidate = CombatTarget::Hero(hero.id);
@@ -16419,11 +16705,9 @@ impl World {
                 // Another rival is a target too, unless the script allied the
                 // two Keepers; the human Keeper is an enemy unless a script
                 // allied it as well.
-                let hostile = if unit.is_rival(keeper) {
-                    unit.owner != owner && !self.script_state.allied(owner, unit.owner)
-                } else {
-                    !self.script_state.allied(owner, keeper)
-                };
+                let unit_side = creature_side(unit, keeper);
+                let hostile = unit_side != owner
+                    && !self.script_state.allied(owner, unit_side);
                 if !hostile {
                     continue;
                 }
@@ -16547,6 +16831,13 @@ impl World {
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut doors = std::mem::take(&mut self.doors);
         let mut grid = std::mem::take(&mut self.grid);
+        let keeper = self.keeper_id();
+        let hero_sides: Vec<(u32, (i32, i32), u8)> = heroes
+            .iter()
+            .filter(|hero| hero.hp > 0 && hero.chicken_timer == 0)
+            .map(|hero| (hero.id, hero.at, hero.effective_side()))
+            .collect();
+        let mut pending_hero_hits: Vec<(u32, i32)> = Vec::new();
         // The heroes' dig route, worked out once and reused: walls only ever
         // come down, so a route through them stays good. A hero that needs it
         // walks to the neighbour the field marks closest to the heart.
@@ -16577,6 +16868,20 @@ impl World {
                     hero.move_cooldown += 1;
                 }
             }
+            if hero.chicken_timer > 0 {
+                hero.chicken_timer -= 1;
+                if hero.chicken_timer == 0 {
+                    if let Some(original) = hero.chicken_original.take() {
+                        hero.kind = original;
+                    }
+                }
+            }
+            if hero.turncoat_timer > 0 {
+                hero.turncoat_timer -= 1;
+                if hero.turncoat_timer == 0 {
+                    hero.turncoat_player = 0;
+                }
+            }
             if hero.sleep > 0 {
                 hero.sleep -= 1;
                 continue;
@@ -16587,6 +16892,51 @@ impl World {
                 hero.frozen -= 1;
                 continue;
             }
+            if hero.chicken_timer > 0 {
+                if hero.move_cooldown == 0 {
+                    if let Some(step) = path_step_for(
+                        &grid, &doors, GOOD_PLAYER, hero.at, self.gate_at,
+                    ) {
+                        hero.at = step;
+                        hero.move_cooldown = hero.kind.move_cooldown();
+                    }
+                }
+                continue;
+            }
+            if hero.turncoat_timer > 0 && hero.turncoat_player != 0 {
+                let side = hero.turncoat_player;
+                let reach = hero.kind.range() as i32;
+                let target = hero_sides
+                    .iter()
+                    .filter(|(id, _, other_side)| {
+                        *id != hero.id && *other_side != side
+                    })
+                    .min_by_key(|(_, at, _)| {
+                        (at.0 - hero.at.0).abs() + (at.1 - hero.at.1).abs()
+                    })
+                    .map(|(id, at, _)| (*id, *at));
+                if let Some((id, at)) = target {
+                    let distance =
+                        (at.0 - hero.at.0).abs() + (at.1 - hero.at.1).abs();
+                    if distance <= reach {
+                        if hero.cooldown == 0 {
+                            pending_hero_hits.push((id, hero.damage_now()));
+                            hero.cooldown = ATTACK_COOLDOWN;
+                        }
+                        continue;
+                    }
+                    if hero.move_cooldown == 0 {
+                        if let Some(step) = path_step_for(
+                            &grid, &doors, side, hero.at, at,
+                        ) {
+                            hero.at = step;
+                            hero.move_cooldown = hero.kind.move_cooldown();
+                        }
+                    }
+                }
+                continue;
+            }
+            let hero_side = hero.effective_side();
             if let Some(point) = flee_points.get(&hero.id).copied() {
                 if hero.fear > 0 {
                     hero.fear -= 1;
@@ -16661,6 +17011,8 @@ impl World {
                         let range = hero.kind.range();
                         let target = creatures.iter().position(|creature| {
                             creature.hp > 0
+                                && creature_side(creature, keeper)
+                                    != hero_side
                                 && (creature.at.0 - hero.at.0).abs()
                                     + (creature.at.1 - hero.at.1).abs()
                                     <= range
@@ -16676,7 +17028,10 @@ impl World {
 
             let adjacent = creatures.iter().position(|creature| {
                 creature.hp > 0
-                    && (creature.at.0 - hero.at.0).abs() + (creature.at.1 - hero.at.1).abs() <= 1
+                    && creature_side(creature, keeper) != hero_side
+                    && (creature.at.0 - hero.at.0).abs()
+                        + (creature.at.1 - hero.at.1).abs()
+                        <= 1
             });
             if let Some(index) = adjacent {
                 if hero.cooldown == 0 {
@@ -16693,6 +17048,7 @@ impl World {
             if range > 1 {
                 let in_range = creatures.iter().position(|creature| {
                     creature.hp > 0
+                        && creature_side(creature, keeper) != hero_side
                         && (creature.at.0 - hero.at.0).abs()
                             + (creature.at.1 - hero.at.1).abs()
                             <= range
@@ -16855,6 +17211,13 @@ impl World {
             }
         }
 
+        for (id, damage) in pending_hero_hits {
+            if let Some(target) =
+                heroes.iter_mut().find(|hero| hero.id == id)
+            {
+                target.hp -= damage;
+            }
+        }
         doors.retain(|door| door.hp > 0);
         self.grid = grid;
         self.doors = doors;
@@ -17990,7 +18353,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 66\n");
+        out.push_str("freedkii-save 67\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -18275,7 +18638,12 @@ impl World {
         }
         for creature in &self.creatures {
             out.push_str(&format!(
-                "creature {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                concat!(
+                    "creature {} {} {} {} {} {} {} {} {} {} ",
+                    "{} {} {} {} {} {} {} {} {} {} ",
+                    "{} {} {} {} {} {} {} {} {} {} ",
+                    "{} {} {} {} {}\n"
+                ),
                 creature.id,
                 creature.kind.token(),
                 creature.at.0,
@@ -18307,7 +18675,10 @@ impl World {
                 creature.possessed_work_factor,
                 creature.work_faster_timer,
                 creature.imp_work_bonus as u8,
-                creature.room_work_bonus as u8
+                creature.room_work_bonus as u8,
+                creature.chicken_timer,
+                creature.turncoat_timer,
+                creature.turncoat_player
             ));
         }
         for bird in &self.chickens {
@@ -18432,7 +18803,10 @@ impl World {
         }
         for hero in &self.heroes {
             out.push_str(&format!(
-                "hero {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+                concat!(
+                    "hero {} {} {} {} {} {} {} {} {} {} ",
+                    "{} {} {} {} {} {} {} {} {} {} {}\n"
+                ),
                 hero.id,
                 hero.kind.token(),
                 hero.at.0,
@@ -18449,7 +18823,11 @@ impl World {
                 hero.frozen,
                 hero.fear,
                 hero.level,
-                hero.panic
+                hero.panic,
+                hero.chicken_timer,
+                hero.chicken_original.map(|kind| kind.token()).unwrap_or("-"),
+                hero.turncoat_timer,
+                hero.turncoat_player
             ));
         }
         out.push_str("hero_trees");
@@ -18625,7 +19003,7 @@ impl World {
                 | "freedkii-save 63"
                 | "freedkii-save 64"
                 | "freedkii-save 65"
-                | "freedkii-save 66"
+                | "freedkii-save 67"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -19476,6 +19854,18 @@ impl World {
                         .and_then(|value| value.parse::<u8>().ok())
                         .map(|value| value != 0)
                         .unwrap_or(false);
+                    let chicken_timer = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let turncoat_timer = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let turncoat_player = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     creatures.push(Creature {
                         id,
                         kind,
@@ -19524,6 +19914,9 @@ impl World {
                         brain: MessageBrain::default(),
                         room_member: None,
                         combat_pit_fighter: false,
+                        chicken_timer,
+                        turncoat_timer,
+                        turncoat_player,
                     });
                 }
                 "group" => {
@@ -19754,6 +20147,32 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    let chicken_timer = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let chicken_original = match parts.next() {
+                        Some("-") | None => None,
+                        Some(token) => Some(
+                            HeroKind::parse(token).ok_or_else(|| {
+                                format!(
+                                    concat!(
+                                        "hero: unknown original ",
+                                        "kind '{}'"
+                                    ),
+                                    token
+                                )
+                            })?,
+                        ),
+                    };
+                    let turncoat_timer = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let turncoat_player = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     heroes.push(Hero {
                         id,
                         kind,
@@ -19773,6 +20192,10 @@ impl World {
                         // text, so a loaded hero starts clear-headed.
                         slow: 0,
                         sleep: 0,
+                        chicken_timer,
+                        chicken_original,
+                        turncoat_timer,
+                        turncoat_player,
                         fear,
                         panic,
                     });
@@ -20392,7 +20815,9 @@ fn intruder_at(
 /// The Keeper a creature fights for. Zero is the human Keeper, which is how
 /// saves written before rival Keepers existed read.
 fn creature_side(creature: &Creature, keeper: u8) -> u8 {
-    if creature.owner == 0 {
+    if creature.turncoat_timer > 0 && creature.turncoat_player != 0 {
+        creature.turncoat_player
+    } else if creature.owner == 0 {
         keeper
     } else {
         creature.owner
@@ -20833,6 +21258,11 @@ fn nearest_hero(heroes: &[Hero], from: (i32, i32)) -> Option<usize> {
     heroes
         .iter()
         .enumerate()
+        .filter(|(_, hero)| {
+            hero.hp > 0
+                && hero.chicken_timer == 0
+                && hero.kind != HeroKind::Chicken
+        })
         .min_by_key(|(_, hero)| (hero.at.0 - from.0).abs() + (hero.at.1 - from.1).abs())
         .map(|(index, _)| index)
 }
@@ -21101,18 +21531,6 @@ fn nearest_door_index(doors: &[Door], from: (i32, i32), side: u8) -> Option<usiz
         .filter(|(_, door)| door.kind.blocks_everyone() || door.owner != side)
         .min_by_key(|(_, door)| (door.at.0 - from.0).abs() + (door.at.1 - from.1).abs())
         .map(|(index, _)| index)
-}
-
-fn creature_for_hero(kind: HeroKind) -> CreatureKind {
-    match kind {
-        HeroKind::Guard | HeroKind::Thief | HeroKind::Rogue => CreatureKind::Goblin,
-        HeroKind::Dwarf | HeroKind::Giant => CreatureKind::Troll,
-        HeroKind::ElvenArcher | HeroKind::Fairy | HeroKind::Firefly => CreatureKind::DarkElf,
-        HeroKind::Knight => CreatureKind::BlackKnight,
-        HeroKind::Monk | HeroKind::Chicken => CreatureKind::Skeleton,
-        HeroKind::Wizard => CreatureKind::Warlock,
-        HeroKind::BlackKnight => CreatureKind::DarkAngel,
-    }
 }
 
 /// How many heroes wave `wave` sends on campaign `level`.
@@ -21458,6 +21876,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.script_state.party_members.insert(2, vec![id]);
         world.step();
@@ -22718,6 +23140,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         // The hero walks two tiles to the door at the Knight's shipped 24
         // ticks a tile, then needs its move cooldown to run out before it
@@ -22778,6 +23204,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.step();
         assert!(world.gold_piles.is_empty(), "the thief took the pile");
@@ -22906,6 +23336,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.traps.push(Trap {
             at: (20, 11),
@@ -22994,6 +23428,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -23034,6 +23472,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         let before = world.creatures[0].at;
         world.step();
@@ -23130,6 +23572,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         let spent = world.mana;
         assert!(world.cast_at(Spell::CreateImp, (9, 9)).is_err());
@@ -23186,6 +23632,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.step();
         assert_eq!(world.creatures[0].cooldown, 0, "no swing at the body");
@@ -23215,6 +23665,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         assert_eq!(
             world.rival_spell_target(7, (5, 5)),
@@ -23246,6 +23700,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         assert_eq!(world.hero_at((5, 5)), None);
         assert_eq!(world.nearest_hero_index(), None);
@@ -23305,6 +23763,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -23352,6 +23814,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.creature_attack(id).unwrap();
         assert_eq!(world.creatures[0].xp, 0, "a hit pays nothing");
@@ -23389,6 +23855,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -23424,6 +23894,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         let keeper = weak.keeper_id();
         weak.traps.push(Trap {
@@ -23548,6 +24022,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.cast_at(Spell::Thunderbolt, world.heart_at).unwrap();
         assert_eq!(
@@ -23650,6 +24128,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         };
         world.heroes.push(hero(1, (20, 11)));
         world.heroes.push(hero(2, (30, 11)));
@@ -23703,6 +24185,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -23748,6 +24234,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -23806,6 +24296,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         let loaded = World::load_text(&world.save_text()).unwrap();
         assert_eq!(loaded.traps[0].owner, GOOD_PLAYER);
@@ -23822,7 +24316,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 66", "freedkii-save 17", 1);
+            .replacen("freedkii-save 67", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -23858,19 +24352,20 @@ mod tests {
         assert!(kept.imp_work_bonus);
         assert!(kept.room_work_bonus);
 
-        // A v63 creature line ends at panic: strip the six appended fields.
+        // A v63 creature line ends at panic: strip the nine appended fields.
         let mut legacy = String::new();
         for line in saved.lines() {
             if let Some(rest) = line.strip_prefix("creature ") {
                 let fields: Vec<&str> = rest.split(' ').collect();
                 legacy.push_str("creature ");
-                legacy.push_str(&fields[..fields.len() - 6].join(" "));
+                legacy.push_str(&fields[..fields.len() - 9].join(" "));
             } else {
                 legacy.push_str(line);
             }
             legacy.push('\n');
         }
-        let legacy = legacy.replacen("freedkii-save 66", "freedkii-save 63", 1);
+        let legacy = legacy
+            .replacen("freedkii-save 67", "freedkii-save 63", 1);
         let old = World::load_text(&legacy).unwrap();
         let old_imp = old
             .creatures
@@ -23916,6 +24411,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.step();
         assert!(world.heroes[0].hp < 100);
@@ -23952,6 +24451,10 @@ mod tests {
                 panic: 0,
                 slow: 0,
                 sleep: 0,
+                chicken_timer: 0,
+                chicken_original: None,
+                turncoat_timer: 0,
+                turncoat_player: 0,
             });
         }
         world.step();
@@ -23989,6 +24492,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         }
     }
 
@@ -24130,6 +24637,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         // The hero will only march on the door once a wave is called.
         world.waves_spawned = 1;
@@ -24247,6 +24758,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         // A reinforced row sheds its facing and leaves rock behind, so the
         // tile is not simply opened: what matters is that the hero works its
@@ -24329,6 +24844,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         let mut ticks = 0;
         while world.heart_hp == 3_900 && ticks < 8_000 {
@@ -24746,7 +25265,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 66\n"));
+        assert!(saved.starts_with("freedkii-save 67\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -24883,6 +25402,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
 
         world
@@ -24967,6 +25490,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world
             .order_possessed_attack(PossessedTarget::Hero(80))
@@ -26482,7 +27009,7 @@ mod tests {
         // graveyard room on load and leaves the state identical.
         let legacy = world
             .save_text()
-            .replace("freedkii-save 66", "freedkii-save 60")
+            .replace("freedkii-save 67", "freedkii-save 60")
             .replace("decompose 3 4 3 440", "decompose 3 440");
         let legacy = World::load_text(&legacy).unwrap();
         assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
@@ -26673,6 +27200,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.script_state.party_members.insert(1, vec![id]);
         world.step();
@@ -28894,6 +29425,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.step();
         let caster = world
@@ -28954,6 +29489,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.step();
         let caster = world
@@ -29015,6 +29554,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.step();
         let caster = world
@@ -29423,6 +29966,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.step();
         let caster = world
@@ -29481,6 +30028,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.step();
         let caster = world
@@ -29607,6 +30158,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         // Level 1 has only Fireball open, so the last passing row is damage.
         world.step();
@@ -29664,6 +30219,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         }
     }
 
@@ -29687,6 +30246,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         }
     }
 
@@ -30550,6 +31113,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.hero_trees.insert(id, 10);
         world.gold_piles.push(GoldPile {
@@ -31383,7 +31950,7 @@ mod tests {
                     while world.cast_at(Spell::Thunderbolt, at).is_ok() {}
                     while world.cast_at(Spell::Inferno, at).is_ok() {}
                     if world.heroes.len() > 8 {
-                        while world.cast_at(Spell::Turncoat, at).is_ok() {}
+                        let _ = world.cast_at(Spell::Turncoat, at);
                     }
                 }
                 // A player sends the whole army at the intruders; the harness
@@ -31600,6 +32167,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.heart_at = (0, 0);
         assert!(world.link_combat_between(
@@ -31651,6 +32222,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.heart_at = (0, 0);
         for x in 20..=30 {
@@ -31759,6 +32334,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         let mut survivor = Creature::new(2, CreatureKind::Goblin, (22, 10));
         survivor.claim_target = Some(50);
@@ -31810,6 +32389,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         world.heart_at = (0, 0);
         assert_eq!(world.heroes[0].fear_threshold(&world.curves), 50);
@@ -31907,6 +32490,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         };
         world.creatures = vec![source, trapped, chained];
         world.heroes.push(chicken);
@@ -32356,9 +32943,13 @@ mod tests {
             panic: 2,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 66\n"));
+        assert!(text.starts_with("freedkii-save 67\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);
@@ -32443,6 +33034,10 @@ mod tests {
                 panic: 0,
                 slow: 0,
                 sleep: 0,
+                chicken_timer: 0,
+                chicken_original: None,
+                turncoat_timer: 0,
+                turncoat_player: 0,
             });
         }
         world.run_creatures();
@@ -32519,6 +33114,10 @@ mod tests {
                 panic: 0,
                 slow: 0,
                 sleep: 0,
+                chicken_timer: 0,
+                chicken_original: None,
+                turncoat_timer: 0,
+                turncoat_player: 0,
             });
         }
         world.run_rivals();
@@ -32606,5 +33205,178 @@ mod tests {
         other.enter_message_state(16, Some(Tile::Library));
         assert_eq!(other.room_member, Some(RoomKind::Library));
         assert!(!other.combat_pit_fighter);
+    }
+
+    #[test]
+    fn chicken_and_turncoat_timers_and_restore_kinds() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.available_spells = Spell::ALL.to_vec();
+        world.research = 100_000;
+        world.mana = 100_000;
+
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (20, 10));
+        goblin.curves = world.curves;
+        goblin.owner = 4;
+        world.creatures.push(goblin);
+        world.cast_at(Spell::Chicken, (20, 10)).unwrap();
+        assert_eq!(world.creatures[0].chicken_timer, CHICKEN_DURATION);
+        assert_eq!(world.creatures[0].kind, CreatureKind::Goblin);
+        // A chicken creature stands idle and retreats, then recovers.
+        world.creatures[0].chicken_timer = 2;
+        world.step();
+        assert_eq!(world.creatures[0].chicken_timer, 1);
+        world.step();
+        assert_eq!(world.creatures[0].chicken_timer, 0);
+
+        let keeper = world.keeper_id();
+        world.cast_at(Spell::Turncoat, (20, 10)).unwrap();
+        assert_eq!(world.creatures[0].turncoat_timer, TURNCOAT_DURATION);
+        assert_eq!(
+            creature_side(&world.creatures[0], keeper),
+            keeper,
+            "Turncoat makes a rival creature fight for the caster"
+        );
+        world.creatures[0].turncoat_timer = 2;
+        world.step();
+        assert_eq!(world.creatures[0].turncoat_timer, 1);
+        world.step();
+        assert_eq!(world.creatures[0].turncoat_timer, 0);
+        assert_eq!(creature_side(&world.creatures[0], keeper), 4);
+
+        // Imp and Horny are Turncoat-immune; mana is already spent.
+        let mut imp = Creature::new(2, CreatureKind::Imp, (20, 11));
+        imp.curves = world.curves;
+        world.creatures.push(imp);
+        let mana = world.mana;
+        world.cast_at(Spell::Turncoat, (20, 11)).unwrap();
+        assert_eq!(world.creatures[1].turncoat_timer, 0);
+        assert_eq!(world.mana, mana - Spell::Turncoat.cost());
+    }
+
+    #[test]
+    fn chicken_hero_keeps_stats_and_restores_and_boss_resists() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.available_spells = Spell::ALL.to_vec();
+        world.research = 100_000;
+        world.mana = 100_000;
+
+        let mut hero = test_hero(10, (20, 10), 80);
+        hero.kind = HeroKind::Knight;
+        hero.damage = 40;
+        hero.bounty = 100;
+        world.heroes.push(hero);
+        world.cast_at(Spell::Chicken, (20, 10)).unwrap();
+        assert_eq!(world.heroes[0].kind, HeroKind::Chicken);
+        assert_eq!(world.heroes[0].chicken_timer, CHICKEN_DURATION);
+        assert_eq!(world.heroes[0].hp, 80);
+        assert_eq!(world.heroes[0].damage, 40);
+        assert_eq!(world.heroes[0].bounty, 100);
+        assert_eq!(world.heroes[0].chicken_original, Some(HeroKind::Knight));
+        world.heroes[0].chicken_timer = 1;
+        world.step();
+        assert_eq!(world.heroes[0].kind, HeroKind::Knight);
+        assert_eq!(world.heroes[0].chicken_timer, 0);
+        assert_eq!(world.heroes[0].damage, 40);
+
+        // The bare cast uses its shorter duration and picks the hero.
+        world.cast(Spell::Chicken).unwrap();
+        assert_eq!(world.heroes[0].chicken_timer, CHICKEN_DURATION_BARE);
+
+        world.heroes[0].kind = HeroKind::Knight;
+        world.heroes[0].chicken_timer = 0;
+        world.heroes[0].boss = true;
+        let mana = world.mana;
+        world.cast_at(Spell::Chicken, (20, 10)).unwrap();
+        assert_eq!(world.heroes[0].kind, HeroKind::Knight);
+        assert_eq!(world.heroes[0].chicken_timer, 0);
+        assert_eq!(world.mana, mana - Spell::Chicken.cost());
+    }
+
+    #[test]
+    fn turncoat_hero_attacks_former_allies_and_bare_cast_duration() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.available_spells = Spell::ALL.to_vec();
+        world.research = 100_000;
+        world.mana = 100_000;
+        world.waves_spawned = 99;
+        let mut turned = test_hero(20, (20, 10), 100);
+        turned.damage = 5;
+        let ally = test_hero(21, (21, 10), 100);
+        world.heroes.push(turned);
+        world.heroes.push(ally);
+        world.cast_at(Spell::Turncoat, (20, 10)).unwrap();
+        assert_eq!(world.heroes[0].turncoat_timer, TURNCOAT_DURATION);
+        assert_eq!(world.heroes[0].turncoat_player, world.keeper_id());
+        world.step();
+        assert_eq!(world.heroes[1].hp, 95, "the turned hero hits its ally");
+
+        // Bare cast on a lone hero uses the shorter duration.
+        world.heroes.remove(1);
+        world.heroes[0].turncoat_timer = 0;
+        world.heroes[0].turncoat_player = 0;
+        world.cast(Spell::Turncoat).unwrap();
+        assert_eq!(world.heroes[0].turncoat_timer, TURNCOAT_DURATION_BARE);
+    }
+
+    #[test]
+    fn saves_keep_chicken_turncoat_timers() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (20, 10));
+        goblin.curves = world.curves;
+        goblin.chicken_timer = 17;
+        goblin.turncoat_timer = 23;
+        goblin.turncoat_player = 4;
+        world.creatures.push(goblin);
+        let mut hero = test_hero(10, (21, 10), 90);
+        hero.kind = HeroKind::Chicken;
+        hero.chicken_timer = 31;
+        hero.chicken_original = Some(HeroKind::Dwarf);
+        hero.turncoat_timer = 41;
+        hero.turncoat_player = 5;
+        world.heroes.push(hero);
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        let c = &loaded.creatures[0];
+        assert_eq!(
+            (c.chicken_timer, c.turncoat_timer, c.turncoat_player),
+            (17, 23, 4)
+        );
+        let h = &loaded.heroes[0];
+        assert_eq!(h.chicken_timer, 31);
+        assert_eq!(h.chicken_original, Some(HeroKind::Dwarf));
+        assert_eq!(h.turncoat_timer, 41);
+        assert_eq!(h.turncoat_player, 5);
+    }
+
+    #[test]
+    fn possessed_creature_breaks_on_a_spell_timer() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (20, 10));
+        goblin.curves = world.curves;
+        goblin.turncoat_timer = 1;
+        world.creatures.push(goblin);
+        world.possessed = Some(1);
+        world.dread.insert(
+            CombatTarget::Creature(1),
+            DreadState {
+                accumulated: 0,
+                sample: 100,
+                source: None,
+            },
+        );
+        world.run_dread_source_flee();
+        assert_eq!(world.possessed, None);
+        assert!(world.log.iter().any(|line| {
+            line.contains("spell timer") && line.contains("0x317")
+        }));
     }
 }

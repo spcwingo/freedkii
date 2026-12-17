@@ -9293,6 +9293,10 @@ mod tests {
             panic: 0,
             slow: 0,
             sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
         });
         game.possessed_attack_at(hero_at);
         assert_eq!(

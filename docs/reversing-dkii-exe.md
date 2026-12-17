@@ -1361,6 +1361,13 @@ a target:
 | 11 Chicken | 60 | 0 | 90 | 0 |
 | 12 Create Gold | 1 | 1000 | 1 | 2000 |
 
+The core now reads the first word of both tier pairs as seconds for Turncoat
+(25/40 s) and Chicken (60/90 s), targeted and bare respectively, and applies
+the timer to the target. `Creature::is_turncoat_immune` and
+`Hero::is_chicken_immune`/`is_turncoat_immune` approximate the raw `+0x686`
+bits from known rows (Imp and Horny for Turncoat, bosses and the Chicken form
+for both), because the port carries no raw flag word.
+
 The `+0xDC` word (4, 8, 16, 20 or 0 per row) may be an effect code, and
 `+0x11C` is the shop price already pinned by `freedkii-kwd`'s `spell_costs`.
 The cast's choice between the pairs is now pinned (the shot section below has
@@ -2025,8 +2032,11 @@ as its shipped zero value. `World::run_dread_source_flee` runs right after
 of the source-based flee below. Panic 3 still uses the port's heart/gate
 flight branch. The port samples globally on the cadence instead of only
 from the three brain-state callers, stands in with the fear trap's `fear`
-countdown and `HeroKind::Chicken` for the trap-message/ChickenTimer skip,
-and uses tile Bresenham `line_is_clear` for `0x449e70`. Human/rival owner
+countdown plus the four message ids for the trap-message skip, and uses the
+new creature/hero `chicken_timer` alongside `HeroKind::Chicken` for the
+ChickenTimer skip. Turned sides use `creature_side`/`Hero::effective_side`
+for targeting and dread ownership. Tile Bresenham `line_is_clear` stands in
+for `0x449e70`. Human/rival owner
 positions come from their heart tiles; Good, Neutral and wild sides use
 the record's zero-initialised `(0, 0)` fallback. Heroes are broadcast
 sources and class-0 targets too, with `GOOD_PLAYER` as their side; they
@@ -2034,12 +2044,13 @@ keep their source-flee point in `World::hero_flee_points` and step toward
 it in `run_heroes`, with no port brain or outer-message re-post yet. A live
 boulder or live trap source is resolved to its tile; `DreadSource::Trap`
 names the trap by tile and kind. The possessed-object/trap tail
-(`0x482343`) is ported for the Fear trap branch: a possessed creature whose
-sample exceeds its threshold and whose source is a live Fear trap (shot 25)
-releases possession, the effect of type `0x15` clearing the owner's
-possession bit, and logs sound cue `0x317`. The TurncoatTimer/ChickenTimer
-repeats, the `0x3da` marker and the never-set fearless bit have no separate
-port fields and are omitted. The recovered sub-tile arithmetic lives in
+(`0x482343`) is ported for the Fear trap branch and the live TurncoatTimer
+and ChickenTimer fields: a possessed creature whose sample exceeds its
+threshold and whose source is a live Fear trap (shot 25) or whose
+`turncoat_timer`/`chicken_timer` is nonzero releases possession, the effect
+of type `0x15` clearing the owner's possession bit, and logs sound cue
+`0x317`. The `0x3da` marker, the never-set fearless bit and the `+0xf1` clear
+remain unmodelled. The recovered sub-tile arithmetic lives in
 `motion.rs`: `0x4C70C0`'s `+0x3e5` bits, `0x4CBAD0`'s 16.16 endpoints,
 `0x4CB600`'s progress formula and `0x46DA70`'s `0x200` arrival threshold.
 The port's message-6 body still steps tile by tile toward `brain.point`,
