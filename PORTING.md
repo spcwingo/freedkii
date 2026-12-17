@@ -2964,8 +2964,16 @@ shipped but its size is not: the Bile Demon's Gas Cloud and Gas Missile
 row 66 of `Effects.kwd`, `Snorring z's`, and a sleeping target neither moves
 nor fights. That duration ships nowhere, so the constant is FreeDKII's own
 scale, like the freeze and fear traps'. A creature's gas sleep rides the
-existing stun clock. Imp Haste/Teleport, the Fairy's Wind, the Vampire's
-Raise Dead, Dark Elf Knives (its
+existing stun clock. The Vampire's Raise Dead (record 20, level 10) is
+recovered from slot 18 of the shot-impact table (`0x4A57A0`): it walks the
+impact tile's thing list for class-6 dead bodies, calls `0x4AE430` with the
+spell's power 9 (the `Creatures.kwd` Skeleton row) and the shot owner to spawn
+a level-1 Skeleton on the caster's side for each corpse, and destroys every
+corpse whether or not a spawn succeeded. The port models the rise, consumes
+all corpses on the impact tile, and treats the dead bodies' neutral owner as
+hostile in the Raise Dead picker; its own creature pool has no 448-slot cap,
+so it does not model a failed spawn. Imp Haste/Teleport, the Fairy's Wind,
+Dark Elf Knives (its
 `Shots.kwd` row carries zero damage, so a 0-damage `Knives` would only cost
 the Dark Elf its Arrow) and the Dark Angel's Skeleton Army are left out rather
 than given invented effects. The
@@ -2997,7 +3005,7 @@ Dark Elf 18, Salamander 13, Dark Angel 14. The Dark Angel's second row is its
 own `Dark Angel Hail Storm` (record 31), not the Mistress's record 11, and its
 rows 2 and 3 ship a 0 cooldown word; the port gives them the species' 4505 pace
 instead of casting every tick. Imps' shipped rows (Teleport, Haste), Skeleton
-Army, Raise Dead and Knives are left unassigned rather than invented. The
+Army and Knives are left unassigned rather than invented. The
 `Cast Armour` skill (record 15, power 80) sets the target's armour timer to
 80 turns; record 16 `Invulnerable` sets the invulnerability timer to 5
 seconds, though no shipped creature or hero slot selects it. The save carries

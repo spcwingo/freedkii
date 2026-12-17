@@ -3180,8 +3180,23 @@ and as a timer of `Data1 * cadence` — clamps the new speed up to
 stores it at `+0x458`; there it counts
 down once a tick and the base speed returns at zero (`0x48625D`). The
 `Increase Speed` and `Descrease Speed` `Shots.kwd` rows both name slot 4, so
-the spell's own power decides which way the speed moves. Slot 5 (`0x4A5000`)
-sets `ArmourTimer` (`+0x442`) straight from `Data1`; slot 10 (`0x4A50B0`) sets
+the spell's own power decides which way the speed moves. Slot 18 (`0x4A57A0`)
+is `Raise Dead`: it walks the shot's target cell (`shot+0x130`, via map
+vtable `+0x1d4` and chain `0x6d95c8`) for things whose byte `+0x12` is 6 (dead
+bodies). For each corpse it calls `0x4AE430(Data1 & 0xff, shot owner
+shot+0x28, corpse position +0x1a, &out)`: `0x4AE460` takes a creature slot
+from the 448-entry pool, resolves the `Data1` species id (9, Skeleton),
+honours the definition's `0x08000000` override, writes the new thing's type
+at `+0x36e`, places it with `0x47F730` and increments the count. On success
+it sends message 1 via `0x483240`, calls `0x487DB0` with `{0x1000}`, sets
+`new_thing+0x3cc = 1`, and notifies the player vtable `+0x388` with event
+`0x144`. Every corpse it inspected is then destroyed through its vtable
+`+0x20` whether the spawn succeeded or failed. Dead bodies are created with
+the neutral owner (`0x6dd5d0`), so `0x4B58C0` returns hostile for a Keeper
+caster and the shot picker can select them; the port records this as
+`CreatureSpell::RaiseDead` and slots it at the Vampire's level 10. Slot 5
+(`0x4A5000`) sets `ArmourTimer` (`+0x442`) straight from `Data1`; slot 10
+(`0x4A50B0`) sets
 the invulnerability word `+0x444` to `Data1 * cadence`; slot 11 (`0x4A5100`)
 plays the freeze effect and calls `0x4850A0` with `Data1 * cadence`, which
 stores that word in `FreezeTimer` (`+0x446`); slot 12 (`0x4A5050`) plays sound

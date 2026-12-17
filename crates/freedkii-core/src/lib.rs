@@ -3483,6 +3483,7 @@ const DARK_ANGEL_SPELLS: &[SpellSlot] = &[
 const VAMPIRE_SPELLS: &[SpellSlot] = &[
     SpellSlot { spell: CreatureSpell::Slow, level: 4, cooldown: 2_990 },
     SpellSlot { spell: CreatureSpell::Drain, level: 8, cooldown: 2_990 },
+    SpellSlot { spell: CreatureSpell::RaiseDead, level: 10, cooldown: 2_990 },
 ];
 // Horny carries one row, Reaper Fireball, open from level 1.
 const HORNY_SPELLS: &[SpellSlot] =
@@ -3536,6 +3537,8 @@ pub enum CreatureSpell {
     GasMissile,
     /// `Slow`, record 8.
     Slow,
+    /// `Raise Dead`, record 20; power 9 is the Skeleton species id.
+    RaiseDead,
     /// `Haste Creature`, record 13.
     HasteCreature,
     /// `Wizard Fireball`, record 25.
@@ -3582,6 +3585,7 @@ impl CreatureSpell {
             CreatureSpell::GasCloud => 5,
             CreatureSpell::GasMissile => 6,
             CreatureSpell::Slow => 8,
+            CreatureSpell::RaiseDead => 20,
             CreatureSpell::HasteCreature => 13,
             CreatureSpell::WizardFireball => 25,
             CreatureSpell::WizardFirebomb1 => 27,
@@ -3617,6 +3621,7 @@ impl CreatureSpell {
             CreatureSpell::GasCloud => "Gas Cloud",
             CreatureSpell::GasMissile => "Gas Missile",
             CreatureSpell::Slow => "Slow",
+            CreatureSpell::RaiseDead => "Raise Dead",
             CreatureSpell::HasteCreature => "Haste Creature",
             CreatureSpell::WizardFireball => "Wizard Fireball",
             CreatureSpell::WizardFirebomb1 => "Wizard Firebomb 1",
@@ -3663,6 +3668,7 @@ impl CreatureSpell {
             CreatureSpell::GasCloud => 60,
             CreatureSpell::GasMissile => 100,
             CreatureSpell::Slow => 20,
+            CreatureSpell::RaiseDead => 9,
             CreatureSpell::HasteCreature => 150,
             CreatureSpell::WizardFireball => 300,
             CreatureSpell::WizardFirebomb1 => 450,
@@ -3719,6 +3725,7 @@ impl CreatureSpell {
             | CreatureSpell::GasCloud
             | CreatureSpell::GasMissile
             | CreatureSpell::Slow
+            | CreatureSpell::RaiseDead
             | CreatureSpell::HasteCreature => 0,
         }
     }
@@ -3768,6 +3775,7 @@ impl CreatureSpell {
             | CreatureSpell::Invulnerable
             | CreatureSpell::GasCloud
             | CreatureSpell::GasMissile
+            | CreatureSpell::RaiseDead
             | CreatureSpell::HasteCreature => 0,
         }
     }
@@ -3842,6 +3850,17 @@ impl CreatureSpell {
         self == CreatureSpell::Slow
     }
 
+    /// Whether the spell raises corpses on its impact tile as Skeletons.
+    ///
+    /// Slot 18 of the shot-impact table (`0x4a57a0`) walks the impact
+    /// tile's thing list for dead bodies, raises one level-1 Skeleton from
+    /// each with the shot's `Data1` (9, the `Creatures.kwd` Skeleton record)
+    /// owned by the caster, and destroys every corpse whether or not the
+    /// creature pool accepted the spawn.
+    pub fn raises(self) -> bool {
+        self == CreatureSpell::RaiseDead
+    }
+
     /// Whether the spell is the Monk's Haste.
     pub fn hastes(self) -> bool {
         self == CreatureSpell::HasteCreature
@@ -3888,6 +3907,8 @@ pub enum CastTarget {
     Creature(u32),
     /// An enemy creature, by stable id.
     EnemyCreature(u32),
+    /// A dead body's tile, for Raise Dead.
+    DeadBody((i32, i32)),
 }
 
 /// A cast the caster has issued but not yet released.
@@ -14687,9 +14708,21 @@ impl World {
                     && squared_distance(creature.at, ally.2) < SPELL_TARGET_RANGE_SQUARED
                     && line_is_clear(grid, creature.at, ally.2)
             });
+            // Raise Dead's shot impact (`0x4a57a0`) acts on the dead bodies
+            // on its landing tile, so its picker can select a corpse
+            // (`thing+0x12 == 6`), whose neutral owner is not on the
+            // caster's side (`0x4b58c0`).
+            let from = creature.at;
+            let bodies = self.dead_bodies.iter().filter(move |body| {
+                spell.raises()
+                    && !self.script_state.allied(caster_side, NEUTRAL_PLAYER)
+                    && squared_distance(from, body.at)
+                        < SPELL_TARGET_RANGE_SQUARED
+                    && line_is_clear(grid, from, body.at)
+            });
             pick_along_facing_with(
                 self.spell_cone,
-                creature.at,
+                from,
                 facing,
                 heroes
                     .map(|hero| (hero.id, hero.at, CastTarget::Hero(hero.id)))
@@ -14697,7 +14730,12 @@ impl World {
                         enemies.map(|ally| {
                             (ally.0, ally.2, CastTarget::EnemyCreature(ally.0))
                         }),
-                    ),
+                    )
+                    .chain(bodies.map(|body| {
+                        let id = (body.at.1 as u32) << 16
+                            | (body.at.0 as u32 & 0xffff);
+                        (id, body.at, CastTarget::DeadBody(body.at))
+                    })),
             )
             .map(|(_, target)| target)
         };
@@ -14727,6 +14765,7 @@ impl World {
         pending_heals: &mut Vec<(u32, i32)>,
         pending_status: &mut Vec<(u32, CreatureSpell)>,
         pending_spell_hits: &mut Vec<(u32, u32, CreatureSpell)>,
+        pending_raises: &mut Vec<((i32, i32), u8)>,
         snapshot: &TrapCombatSnapshot,
         lightning_reactions: &mut Vec<CombatTarget>,
     ) -> bool {
@@ -14791,6 +14830,34 @@ impl World {
         // shot.
         if creature.spell_cooldown == 0 {
             if let Some(cast) = creature.casting.take() {
+                if cast.spell.raises() {
+                    let impact = match cast.target {
+                        CastTarget::Hero(id) => self
+                            .heroes
+                            .iter()
+                            .find(|hero| hero.id == id && hero.hp > 0)
+                            .map(|hero| hero.at),
+                        CastTarget::Creature(id)
+                        | CastTarget::EnemyCreature(id) => allies
+                            .iter()
+                            .find(|ally| ally.0 == id && ally.3 > 0)
+                            .map(|ally| ally.2),
+                        CastTarget::DeadBody(at) => self
+                            .dead_bodies
+                            .iter()
+                            .find(|body| body.at == at)
+                            .map(|body| body.at),
+                    };
+                    if let Some(at) = impact {
+                        let owner = if creature.owner == 0 {
+                            self.keeper_id()
+                        } else {
+                            creature.owner
+                        };
+                        pending_raises.push((at, owner));
+                    }
+                    return false;
+                }
                 match cast.target {
                     CastTarget::Hero(id) => {
                         if let Some(index) = self
@@ -14873,6 +14940,7 @@ impl World {
                     CastTarget::EnemyCreature(id) => {
                         pending_spell_hits.push((id, creature.id, cast.spell));
                     }
+                    CastTarget::DeadBody(_) => {}
                 }
             }
         }
@@ -15805,6 +15873,7 @@ impl World {
         // twice, so it is recorded with its caster and applied after the walk
         // like the heals and the rival hits.
         let mut pending_spell_hits: Vec<(u32, u32, CreatureSpell)> = Vec::new();
+        let mut pending_raises: Vec<((i32, i32), u8)> = Vec::new();
         let mut lightning_reactions: Vec<CombatTarget> = Vec::new();
 
         for creature in creatures.iter_mut() {
@@ -15829,6 +15898,7 @@ impl World {
                 &mut pending_heals,
                 &mut pending_status,
                 &mut pending_spell_hits,
+                &mut pending_raises,
                 &snapshot,
                 &mut lightning_reactions,
             ) {
@@ -16810,6 +16880,22 @@ impl World {
         self.grid = grid;
         self.doors = doors;
         self.creatures = creatures;
+        // Raise Dead's impact raises one level-1 Skeleton for every corpse
+        // on its tile and removes each corpse even if the spawn fails. The
+        // port has no 448-slot creature cap, so every corpse yields one.
+        for (at, owner) in pending_raises {
+            while let Some(index) =
+                self.dead_bodies.iter().position(|body| body.at == at)
+            {
+                self.dead_bodies.remove(index);
+                let id = self.spawn_creature_at(CreatureKind::Skeleton, at, 1);
+                if let Some(spawned) =
+                    self.creatures.iter_mut().find(|creature| creature.id == id)
+                {
+                    spawned.owner = owner;
+                }
+            }
+        }
         for target in lightning_reactions {
             match target {
                 CombatTarget::Creature(id) => {
@@ -32487,6 +32573,7 @@ mod tests {
             CreatureSpell::GasCloud,
             CreatureSpell::GasMissile,
             CreatureSpell::Slow,
+            CreatureSpell::RaiseDead,
             CreatureSpell::CastArmour,
             CreatureSpell::Invulnerable,
         ]
@@ -32514,6 +32601,7 @@ mod tests {
                 (5, "Gas Cloud", 60),
                 (6, "Gas Missile", 100),
                 (8, "Slow", 20),
+                (20, "Raise Dead", 9),
                 (15, "Cast Armour", 80),
                 (16, "Invulnerable", 5),
             ]
@@ -32614,13 +32702,18 @@ mod tests {
                 }
             ]
         );
-        // The Vampire's shipped rows are Slow at level 4 and Drain at 8;
-        // Raise Dead (10) stays unmodelled.
+        // The Vampire's shipped rows are Slow at level 4, Drain at 8 and
+        // Raise Dead at 10.
         assert_eq!(
             CreatureKind::Vampire.spell_slots(),
             &[
                 SpellSlot { spell: CreatureSpell::Slow, level: 4, cooldown: 2_990 },
-                SpellSlot { spell: CreatureSpell::Drain, level: 8, cooldown: 2_990 }
+                SpellSlot { spell: CreatureSpell::Drain, level: 8, cooldown: 2_990 },
+                SpellSlot {
+                    spell: CreatureSpell::RaiseDead,
+                    level: 10,
+                    cooldown: 2_990
+                }
             ]
         );
         // The Bile Demon's shipped rows are Gas Cloud at level 4 and Gas
@@ -33398,6 +33491,68 @@ mod tests {
             "Drain moves 25% of the caster's level-scaled health"
         );
         assert_eq!(caster.hp, hp_before + moved, "and it lands on the caster");
+    }
+
+    /// Slot 18 (`0x4a57a0`) walks the impact tile's thing list for dead
+    /// bodies, raises one level-1 Skeleton per corpse on the caster's side,
+    /// and destroys every corpse it found.
+    #[test]
+    fn a_vampire_raises_every_corpse_on_its_impact_tile() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.heroes.clear();
+        world.dead_bodies.clear();
+        let keeper = world.keeper_id();
+        let vampire = world.spawn_creature(CreatureKind::Vampire, (5, 5));
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == vampire)
+            .unwrap();
+        // Raise Dead is the Vampire's level-10 row.
+        world.creatures[index].xp = world.curves.total_xp_for(10);
+        world.creatures[index].facing = (1, 0);
+        world.spawn_dead_body(
+            (7, 5),
+            DeadBodyKind::Hero(HeroKind::Guard),
+            1,
+            None,
+        );
+        world.spawn_dead_body(
+            (7, 5),
+            DeadBodyKind::Creature(CreatureKind::Goblin),
+            1,
+            None,
+        );
+        world.step();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == vampire)
+            .unwrap();
+        assert_eq!(
+            caster.casting.map(|cast| (cast.spell, cast.target)),
+            Some(
+                (CreatureSpell::RaiseDead, CastTarget::DeadBody((7, 5)))
+            ),
+            "the neutral corpse is a valid hostile target"
+        );
+        let wait = CreatureKind::Vampire.spell_slots()[2].cooldown_ticks();
+        for _ in 0..wait {
+            world.step();
+        }
+        assert!(world.dead_bodies.is_empty(), "both corpses are consumed");
+        let skeletons: Vec<_> = world
+            .creatures
+            .iter()
+            .filter(|creature| creature.kind == CreatureKind::Skeleton)
+            .collect();
+        assert_eq!(skeletons.len(), 2);
+        for skeleton in skeletons {
+            assert_eq!(skeleton.owner, keeper, "the Skeleton joins its caster");
+            assert_eq!(skeleton.level(), 1);
+            assert_eq!(skeleton.hp, skeleton.max_hp());
+        }
     }
 
     #[test]
