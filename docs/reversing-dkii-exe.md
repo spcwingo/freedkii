@@ -5057,12 +5057,22 @@ Rows with zero speed use 2048 as a fallback so every blind cast travels.
 The port's collision is tile-grid based and doors block even when open;
 shots, SniperMode and the charm flags are transient.
 
-Dwarf Chucking is ported in `World::possessed_chuck`: the pick uses the
-same definition-flag, ownership and one-tile range gates, and the throw
-travels along the click ray up to four tiles. The original's velocity and
-bounce are not simulated; the port resolves the landing at once with the
-velocity-derived 128 hit damage and 50 ground damage, and the held word is
-transient like the other possessed state.
+Dwarf Chucking is ported in `World::possessed_chuck` and
+`World::advance_thrown_creature`: the pick uses the same definition-flag,
+ownership and one-tile range gates, and the throw creates a transient
+`ThrownCreature` at the held tile centre with `vx`/`vy` from the click ray
+and `vz = 0x4000`. Each port tick advances the 12.12 velocity in eight
+substeps against walls, flips the blocked axis, rolls the per-level LCG
+`% 2000 - 1000` into `WallHitFlipIt`, adds the Imp's current health to
+`DamageFromWallHit`, deals `max(|vx|,|vy|) >> 6` to a hero or creature on
+its tile and reverses both axes, and on `z <= 0` deals
+`50 + DamageFromWallHit` before clearing the flight. Gravity is a port
+choice (`-8 << 8` per turn), and the exact original collision box is not
+recovered. The GUI maps `Space` to firing the selected attack or spell,
+`Shift`/`Ctrl` while moving to the movement-mode and Creeping fields, and
+`Insert` to a zoomed sniper camera; `Shift`/`Ctrl` do not yet load the
+`+0x5b8`/`+0x5bc` speed words into tile-step movement. The held word and
+flight are transient like the other possessed state.
 
 ## Recovered: what fills the three creature-spell rows
 

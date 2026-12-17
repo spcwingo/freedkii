@@ -57,13 +57,15 @@ cycles 1x, 2x and 4x speed.
 | `1`–`4` | Creatures, Rooms, Spells, Workshop tabs |
 | `5` / `6` | sell tool / dig tool |
 | `Q` / `E`, `Tab` | previous / next palette entry |
-| `WASD`, arrows, middle-drag, minimap click | pan the camera (`WASD` moves a possessed creature) |
+| WASD/arrows, drag, minimap | pan the camera; WASD also moves a possessed creature |
+| `Shift` / `Ctrl` (possessed) | run / creep while moving |
 | `Z` / `X`, mouse wheel | zoom out / in |
 | `C` or `Home` | centre the camera on the dungeon heart |
 | `V` | possess the creature under the cursor, or release it |
 | `H` | pick up the gold pile or creature under the cursor, or drop what is carried; a dropped creature is stunned, a pile dropped on a treasury or the heart is banked, and a pile dropped on a creature is a treat that prepays its next wage |
 | `B` | slap the creature under the cursor |
-| `Space` | pause and resume |
+| `Space` | pause; while possessing, fire the selected attack or spell |
+| `Insert` | toggle sniper view (closest zoom, restored on next press) |
 | `F` | cycle speed |
 | `G` / `L`, `F5` / `F9` | quicksave / quickload |
 | `N` / `R` | next level after a win / restart the level |
@@ -74,9 +76,13 @@ While possessing, manual 15.2's keys take over: `1` selects melee, `2`–`4`
 select spell slots 1–3, and `5`/`6` run the creature's primary and secondary
 abilities (Dark Elf Sniper Mode, Vampire bat form and Hypnotise, and Bile
 Demon Dwarf Chucking: press `5`, click an Imp, then click a tile to throw
-it). Left click strikes or casts the selected spell toward the clicked tile;
-a possessed blind aim launches a physical shot at the shipped `Shots.kwd`
-speed that stops at walls, creatures, heroes and dead bodies.
+it; the Imp flies in 12.12 fixed point, bounces off walls and creatures, and
+damages what it hits and itself on landing). Left click or `Space` strikes
+or casts the selected spell toward the clicked or hovered tile; a possessed
+blind aim launches a physical shot at the shipped `Shots.kwd` speed that
+stops at walls, creatures, heroes and dead bodies. Holding `Shift` sets the
+run mode and `Ctrl` sets the Creep bit; the run/creep speed words are
+recorded but not yet loaded into the tile-step movement.
 
 With FFmpeg installed, every realm opens with its own `CutSceneLevelN.tgq`,
 decoded from `Data/Movies` and skippable with any key; the outro plays when all

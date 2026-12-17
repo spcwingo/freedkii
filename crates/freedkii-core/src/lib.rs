@@ -4587,6 +4587,11 @@ pub struct Creature {
     /// Bit 12 of `creature+0x3e5`, Creeping/Cloak. Command `0x22`
     /// (`0x50b1d0`) toggles it for Rogues and Thieves. Transient.
     pub creeping: bool,
+    /// Run/walk movement mode (`creature+0x3ba`), written by the
+    /// movement-mode handler `0x480ce0` through command `0x21`
+    /// (`0x50b180`). Zero is walk, one is the run word `+0x5b8`.
+    /// Transient.
+    pub movement_mode: u8,
     /// Bit 13 of `creature+0x3e5`, Praying. Command `0x1f` (`0x50b0e0`)
     /// toggles it for Monks and Fairies. Transient.
     pub praying: bool,
@@ -4773,6 +4778,7 @@ impl Creature {
             sniper_mode: false,
             vampire_is_bat: false,
             creeping: false,
+            movement_mode: 0,
             praying: false,
             hypnotised: false,
             hypnotise_target: None,
@@ -8068,6 +8074,41 @@ pub struct Projectile {
     pub sniper: bool,
 }
 
+/// One creature in flight from a possessed Bile Demon's Dwarf
+/// Chucking, the brain kinds `f4`/`f5` (`0x47dc00`/`0x47ddf0`).
+///
+/// Coordinates and velocities are 12.12 fixed point. The launch vector
+/// is `{cos, -sin, 0x4000}` from `ThrownDirection` scaled by `0x20000`,
+/// held in engine-turn units and advanced by one third of that each
+/// port tick. A wall or thing collision reverses velocity and adds the
+/// creature's current health to `wall_damage`; grounding deals
+/// `50 + wall_damage` and stuns. Transient and not saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThrownCreature {
+    /// Creature in flight.
+    pub id: u32,
+    /// Bile Demon that threw it.
+    pub thrower_id: u32,
+    /// X position in 12.12 tiles.
+    pub x: i32,
+    /// Y position in 12.12 tiles.
+    pub y: i32,
+    /// Z position in 12.12 tiles.
+    pub z: i32,
+    /// Horizontal x velocity in engine-turn units.
+    pub vx: i32,
+    /// Horizontal y velocity in engine-turn units.
+    pub vy: i32,
+    /// Vertical velocity in engine-turn units.
+    pub vz: i32,
+    /// Accumulated `DamageFromWallHit` (`+0x482`).
+    pub wall_damage: i32,
+    /// Last `WallHitFlipIt` roll (`+0x486`).
+    pub wall_flip: i32,
+    /// Ticks before the same tile can hit another thing again.
+    pub hit_cooldown: u8,
+}
+
 /// The game.
 #[derive(Clone, Debug)]
 pub struct World {
@@ -8359,6 +8400,9 @@ pub struct World {
     /// The creature a possessed Bile Demon holds, the player's `+0x136`
     /// word. Transient and not saved.
     held_creature: Option<u32>,
+    /// The creature currently flying from Dwarf Chucking, the brain's
+    /// `f4`/`f5` state. Transient and not saved.
+    thrown_creature: Option<ThrownCreature>,
     next_id: u32,
     rng: Rng,
 }
@@ -9153,6 +9197,7 @@ impl World {
             dig_orders: Vec::new(),
             projectiles: Vec::new(),
             held_creature: None,
+            thrown_creature: None,
             next_id: 1,
             rng: Rng(rng.next_u32() as u64 | 1),
         };
@@ -10045,12 +10090,12 @@ impl World {
     /// With nothing held, a click on a tile picks the nearest living Imp
     /// of the caster's side within one tile of that tile, matching the
     /// definition `+0x686` bit 0 test and squared-distance range check of
-    /// `0x50af41`..`0x50b033`. With an Imp held, a click throws it along
-    /// the ray from the caster to that tile, stopping at the first wall,
-    /// hero or other creature within four tiles. The original keeps a
-    /// velocity vector and bounces (`0x47dc00`/`0x47ddf0`); the port
-    /// resolves the flight at once and uses the velocity-derived hit
-    /// damage (128) and ground damage (50).
+    /// `0x50af41`..`0x50b033`. With an Imp held, a click launches it in
+    /// the ray from the caster to that tile: the brain's `f4`
+    /// (`0x47dc00`) injects `{cos, -sin, 0x4000}` and `f5` (`0x47ddf0`)
+    /// steps it, reversing on walls and things, adding the Imp's health to
+    /// `DamageFromWallHit` on each collision, damaging what it strikes by
+    /// `velocity >> 6`, and taking `50 + DamageFromWallHit` on grounding.
     pub fn possessed_chuck(
         &mut self,
         creature_id: u32,
@@ -10069,6 +10114,11 @@ impl World {
         }
         let keeper = self.keeper_id();
         if self.held_creature.is_none() {
+            if self.thrown_creature.is_some() {
+                return Err(
+                    "a thrown creature is still in the air".to_string()
+                );
+            }
             let mut best: Option<(i32, u32)> = None;
             for candidate in &self.creatures {
                 if candidate.id == creature_id
@@ -10116,71 +10166,175 @@ impl World {
             self.held_creature = Some(held_id);
             return Err("a throw needs a direction".to_string());
         };
-        let mut hit_hero: Option<usize> = None;
-        let mut hit_creature: Option<usize> = None;
-        let mut landing: Option<(i32, i32)> = None;
-        for step in 1..=4i64 {
-            let x = origin.0 + ((ux * step) >> 12) as i32;
-            let y = origin.1 + ((uy * step) >> 12) as i32;
-            if x < 0
-                || y < 0
-                || x >= self.grid.width()
-                || y >= self.grid.height()
-            {
-                break;
-            }
-            let walkable = matches!(
-                self.grid.get(x, y),
-                Some(tile) if tile.is_walkable()
-            );
-            if !walkable {
-                break;
-            }
-            if let Some(door) =
-                self.doors.iter().find(|door| door.at == (x, y))
-            {
-                if door.owner != keeper || door.kind.blocks_everyone() {
-                    break;
-                }
-            }
-            if let Some(index) =
-                self.heroes.iter().position(|hero| hero.at == (x, y))
-            {
-                hit_hero = Some(index);
-                break;
-            }
-            if let Some(index) = self.creatures.iter().position(|creature| {
-                creature.at == (x, y)
-                    && creature.id != held_id
-                    && creature.id != creature_id
-            }) {
-                hit_creature = Some(index);
-                break;
-            }
-            landing = Some((x, y));
+        let center = |tile: (i32, i32)| {
+            ((tile.0 << 12) + 2048, (tile.1 << 12) + 2048)
+        };
+        let (x, y) = center(old_at);
+        self.thrown_creature = Some(ThrownCreature {
+            id: held_id,
+            thrower_id: creature_id,
+            x,
+            y,
+            z: 2048,
+            vx: (ux * 2) as i32,
+            vy: (uy * 2) as i32,
+            vz: 0x4000,
+            wall_damage: 0,
+            wall_flip: 0,
+            hit_cooldown: 0,
+        });
+        Ok("The Imp is hurled through the air.".to_string())
+    }
+
+    /// Whether a tile accepts a thrown creature: walkable ground, and a
+    /// door only when it belongs to the human Keeper and lets everyone
+    /// through.
+    fn throw_cell_open(&self, x: i32, y: i32, keeper: u8) -> bool {
+        if x < 0
+            || y < 0
+            || x >= self.grid.width()
+            || y >= self.grid.height()
+        {
+            return false;
         }
-        let mut message = String::from("The Imp hits the ground.");
-        if let Some(index) = hit_hero {
-            let name = self.heroes[index].kind.name().to_string();
-            self.damage_hero(index, 128);
-            message = format!(
-                "The Imp is hurled into the {name} for 128 damage."
-            );
-        } else if let Some(index) = hit_creature {
-            let name = self.creatures[index].kind.name().to_string();
-            self.creatures[index].take_damage(128);
-            message = format!(
-                "The Imp is hurled into the {name} for 128 damage."
-            );
+        if !matches!(self.grid.get(x, y), Some(tile) if tile.is_walkable()) {
+            return false;
         }
-        let held_at = landing.unwrap_or(old_at);
+        !self.doors.iter().any(|door| {
+            door.at == (x, y)
+                && (door.owner != keeper || door.kind.blocks_everyone())
+        })
+    }
+
+    /// Roll the per-level LCG for `WallHitFlipIt` (`+0x486`).
+    fn throw_wall_flip(&mut self) -> i32 {
+        self.map_rng = map_rng_step(self.map_rng);
+        (map_rng_draw(self.map_rng) % 2000) as i32 - 1000
+    }
+
+    /// Advance one Dwarf Chucking flight by a port tick. The throw runs
+    /// the `f4`/`f5` body (`0x47dc00`/`0x47ddf0`): velocity advances in
+    /// 12.12 at one third per tick, wall contact flips the axis, rolls
+    /// `WallHitFlipIt` and adds current health to `DamageFromWallHit`,
+    /// contact deals `velocity >> 6`, and grounding deals
+    /// `50 + DamageFromWallHit` before clearing the flight.
+    fn advance_thrown_creature(&mut self) {
+        let Some(mut flight) = self.thrown_creature.take() else {
+            return;
+        };
+        let Some(held_index) = self
+            .creatures
+            .iter()
+            .position(|creature| creature.id == flight.id && creature.hp > 0)
+        else {
+            return;
+        };
+        let keeper = self.keeper_id();
+        let held_hp = self.creatures[held_index].hp.max(0);
+        let turn = TICKS_PER_ENGINE_TURN as i32;
+        let step_x = flight.vx / turn;
+        let step_y = flight.vy / turn;
+        let mut bounced = false;
+        for _ in 0..8 {
+            let nx = flight.x + step_x / 8;
+            if self.throw_cell_open(nx >> 12, flight.y >> 12, keeper) {
+                flight.x = nx;
+            } else {
+                flight.vx = -flight.vx;
+                bounced = true;
+            }
+            let ny = flight.y + step_y / 8;
+            if self.throw_cell_open(flight.x >> 12, ny >> 12, keeper) {
+                flight.y = ny;
+            } else {
+                flight.vy = -flight.vy;
+                bounced = true;
+            }
+        }
+        if bounced {
+            flight.wall_damage =
+                flight.wall_damage.saturating_add(held_hp);
+            flight.wall_flip = self.throw_wall_flip();
+        }
+        if flight.hit_cooldown > 0 {
+            flight.hit_cooldown -= 1;
+        }
+        flight.z += flight.vz / turn;
+        // Gravity is a negative z acceleration, `-8 << 8` per turn.
+        flight.vz -= 8 * 256 * turn;
+
+        let tile = (flight.x >> 12, flight.y >> 12);
+        let thrown_name = self.creatures[held_index].kind.name();
+        let mut hit = false;
+        if flight.hit_cooldown == 0 {
+            if let Some(index) = self
+                .heroes
+                .iter()
+                .position(|hero| hero.hp > 0 && hero.at == tile)
+            {
+                let speed = flight.vx.abs().max(flight.vy.abs());
+                let damage = (speed >> 6).max(1);
+                let name = self.heroes[index].kind.name().to_string();
+                self.damage_hero(index, damage);
+                self.log(format!(
+                    "The thrown {thrown_name} hits the {name} for \
+                     {damage} damage."
+                ));
+                hit = true;
+            } else if let Some(index) = self
+                .creatures
+                .iter()
+                .position(|creature| {
+                    creature.hp > 0
+                        && creature.at == tile
+                        && creature.id != flight.id
+                        && creature.id != flight.thrower_id
+                })
+            {
+                let speed = flight.vx.abs().max(flight.vy.abs());
+                let damage = (speed >> 6).max(1);
+                let name = self.creatures[index].kind.name().to_string();
+                self.creatures[index].take_damage(damage);
+                self.log(format!(
+                    "The thrown {thrown_name} hits the {name} for \
+                     {damage} damage."
+                ));
+                hit = true;
+            }
+        }
+        if hit {
+            flight.vx = -flight.vx;
+            flight.vy = -flight.vy;
+            flight.wall_damage =
+                flight.wall_damage.saturating_add(held_hp);
+            flight.wall_flip = self.throw_wall_flip();
+            flight.hit_cooldown = 6;
+        }
+
+        let tile_free = self.throw_cell_open(tile.0, tile.1, keeper)
+            && !self.heroes.iter().any(|hero| hero.at == tile)
+            && !self.creatures.iter().any(|creature| {
+                creature.id != flight.id && creature.at == tile
+            });
+        if tile_free {
+            self.creatures[held_index].at = tile;
+        }
+        if flight.z > 0 {
+            self.thrown_creature = Some(flight);
+            return;
+        }
+        let landing = self.creatures[held_index].at;
+        let damage = 50i32.saturating_add(flight.wall_damage);
+        let name = self.creatures[held_index].kind.name().to_string();
         let held = &mut self.creatures[held_index];
-        held.at = held_at;
-        held.take_damage(50);
+        held.at = landing;
+        held.take_damage(damage);
         held.stun = held.stun.max(20);
         held.move_cooldown = held.move_cooldown.max(20);
         held.job = Job::Idle;
-        Ok(message)
+        self.log(format!(
+            "The thrown {name} hits the ground for {damage} damage."
+        ));
     }
 
     /// The enemy the possessed attack order named, while it stands.
@@ -12474,6 +12628,46 @@ impl World {
     }
 
     /// Move one creature a single tile under the Keeper's direct control.
+    /// Set the possessed creature's run/walk mode, command `0x21`
+    /// (`0x50b180`) through `0x480ce0`: zero walks, one runs. The
+    /// original also swaps the pace word to `+0x5b8`; the port's
+    /// tile-step movement keeps the walk cadence and records the mode.
+    pub fn set_possessed_movement(
+        &mut self,
+        id: u32,
+        running: bool,
+    ) -> Result<(), String> {
+        if self.possessed != Some(id) {
+            return Err("that creature is not possessed".to_string());
+        }
+        let index = self
+            .creatures
+            .iter()
+            .position(|creature| creature.id == id && creature.hp > 0)
+            .ok_or("that creature is gone")?;
+        self.creatures[index].movement_mode = u8::from(running);
+        Ok(())
+    }
+
+    /// Set the possessed creature's Creeping/Cloak bit (`+0x3e5` bit 12),
+    /// the field command `0x22` (`0x50b1d0`) toggles.
+    pub fn set_possessed_creeping(
+        &mut self,
+        id: u32,
+        creeping: bool,
+    ) -> Result<(), String> {
+        if self.possessed != Some(id) {
+            return Err("that creature is not possessed".to_string());
+        }
+        let index = self
+            .creatures
+            .iter()
+            .position(|creature| creature.id == id && creature.hp > 0)
+            .ok_or("that creature is gone")?;
+        self.creatures[index].creeping = creeping;
+        Ok(())
+    }
+
     pub fn move_creature(&mut self, id: u32, dx: i32, dy: i32) -> Result<(), String> {
         let index = self
             .creatures
@@ -13330,6 +13524,7 @@ impl World {
             self.run_dread_source_flee();
         }
         self.run_creatures();
+        self.advance_thrown_creature();
         self.run_rivals();
         self.run_heroes();
         self.run_traps();
@@ -16849,7 +17044,14 @@ impl World {
         let mut pending_summons: Vec<((i32, i32), u8)> = Vec::new();
         let mut lightning_reactions: Vec<CombatTarget> = Vec::new();
 
+        let held_id = self.held_creature;
+        let thrown_id = self.thrown_creature.as_ref().map(|flight| flight.id);
         for creature in creatures.iter_mut() {
+            if Some(creature.id) == held_id
+                || Some(creature.id) == thrown_id
+            {
+                continue;
+            }
             let room_tile = grid.get(creature.at.0, creature.at.1);
             let side = creature_side(creature, keeper);
             let tile_owner = grid.owner(creature.at.0, creature.at.1);
@@ -22835,6 +23037,7 @@ impl World {
                         sniper_mode: false,
                         vampire_is_bat: false,
                         creeping: false,
+                        movement_mode: 0,
                         praying: false,
                         hypnotised: false,
                         hypnotise_target: None,
@@ -23653,6 +23856,7 @@ impl World {
             dig_orders,
             projectiles: Vec::new(),
             held_creature: None,
+            thrown_creature: None,
             possessed: None,
             possessed_target: None,
             possessed_target_tick: 0,
@@ -38726,6 +38930,23 @@ mod tests {
         hero.move_cooldown = 1_000_000;
         world.heroes.push(hero);
         world.note_possession(bile);
+        world.set_possessed_movement(bile, true).unwrap();
+        assert_eq!(
+            world
+                .creatures
+                .iter()
+                .find(|c| c.id == bile)
+                .unwrap()
+                .movement_mode,
+            1
+        );
+        world.set_possessed_creeping(bile, true).unwrap();
+        assert!(world
+            .creatures
+            .iter()
+            .find(|c| c.id == bile)
+            .unwrap()
+            .creeping);
         assert!(world
             .possessed_ability(bile, true)
             .unwrap_err()
@@ -38736,17 +38957,21 @@ mod tests {
             .contains("Picked up"));
         assert_eq!(world.held_creature(), Some(imp));
         let thrown = world.possessed_chuck(bile, (9, 5)).unwrap();
-        assert!(thrown.contains("128 damage"), "{thrown}");
+        assert!(thrown.contains("hurled"), "{thrown}");
         assert_eq!(world.held_creature(), None);
+        assert!(world.thrown_creature.is_some(), "the throw is in flight");
+        for _ in 0..40 {
+            world.step();
+            if world.thrown_creature.is_none() {
+                break;
+            }
+        }
+        assert!(world.thrown_creature.is_none(), "the flight landed");
         assert_eq!(world.heroes[0].hp, 1000 - 128);
-        let imp = world
-            .creatures
-            .iter()
-            .find(|creature| creature.id == imp)
-            .unwrap();
-        assert_eq!(imp.at, (7, 5));
-        assert_eq!(imp.hp, 0, "the 50 ground damage fells a base 50-hp Imp");
-        assert!(imp.stun >= 20);
+        assert!(
+            !world.creatures.iter().any(|creature| creature.id == imp),
+            "bounce adds 50 health, so 50 ground damage plus that fells it"
+        );
     }
 
     #[test]

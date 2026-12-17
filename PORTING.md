@@ -3017,15 +3017,23 @@ which takes the nearest enemy creature in the facing cone whose definition
 carries bit 16 of `+0x686`, changes its owner, and restores the previous
 owner on a second press, release, or the caster's death, and `0x1c` runs the
 Bile Demon's Dwarf Chucking. Dwarf Chucking picks a nearby owned Imp on the
-first click and throws it along the click ray on the second, stopping at the
-first wall, hero or other creature; the original's velocity and bounce are
-resolved at once, with 128 hit damage and 50 ground damage (see
-`docs/reversing-dkii-exe.md`). Command `0x21` is not an ability: it sets the
-run/walk movement mode in `+0x3ba` and selects the definition's speed word;
-the port models the possessed movement directly. Command `0x1f` praying and
-`0x22` creeping are modelled as fields but those kinds are not Keeper
-creature rows in this port, and command `0x1d` (Rogue/Thief disguise target)
-is likewise unreachable here. The flags, held word and charm record are
+first click and launches it along the click ray on the second. The Imp is
+a `ThrownCreature` with 12.12 fixed-point position and velocity, launched at
+`{cos, -sin, 0x4000}` scaled by `0x20000`; each tick runs the brain's
+`f4`/`f5` velocity, wall-axis flips, the `LCG % 2000 - 1000` flip roll,
+`DamageFromWallHit` health addition, `velocity >> 6` contact damage and
+`50 + DamageFromWallHit` grounding damage, with a short hit cooldown and
+a sub-tile carve against walls. The port uses eight substeps per tick and
+`-8 << 8` per turn for gravity; the original's gravity constant and exact
+box overlap are not recovered. Command `0x21` sets the run/walk mode in
+`+0x3ba`; the GUI maps held `Shift` to it and `Ctrl` to the Creeping bit,
+but the tile-step movement still uses each kind's walk cadence and does not
+load the `+0x5b8`/`+0x5bc` speed words. While possessing, `Space` fires the
+selected attack or spell and `Insert` toggles zoomed sniper view. Command
+`0x1f` praying and `0x22` creeping are modelled as fields but those kinds
+are not Keeper creature rows in this port, and command `0x1d`
+(Rogue/Thief disguise target) and `NUM 0` lockpick/disarm/jailbreak are
+likewise unreachable here. The flags, held word and charm record are
 transient and not saved.
 The Fairy's Wind remains left out rather than given an invented effect. The
 executable's own choice is recovered (`docs/reversing-dkii-exe.md`): it walks

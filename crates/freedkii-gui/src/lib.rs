@@ -2651,6 +2651,9 @@ pub struct Game {
     cam_x: f64,
     cam_y: f64,
     zoom: usize,
+    /// Whether Insert's sniper view is on, and the zoom to restore.
+    sniper_view: bool,
+    zoom_before_sniper: usize,
     accumulator: f64,
     toast: Option<(String, Instant)>,
     /// The temple tile whose recipe panel is open, while it is open.
@@ -2776,6 +2779,8 @@ impl Game {
             cam_x,
             cam_y,
             zoom: 2,
+            sniper_view: false,
+            zoom_before_sniper: 2,
             accumulator: 0.0,
             toast,
             temple_panel: None,
@@ -3920,6 +3925,53 @@ impl Game {
         self.paused = !self.paused;
     }
 
+    /// Toggle Insert's sniper view: zoom out to the closest view and
+    /// restore the previous zoom on the second press.
+    pub fn toggle_sniper_view(&mut self) {
+        if self.sniper_view {
+            self.zoom = self.zoom_before_sniper;
+            self.sniper_view = false;
+            self.toast =
+                Some(("Sniper view off.".to_string(), Instant::now()));
+        } else {
+            self.zoom_before_sniper = self.zoom;
+            self.zoom = ZOOMS.len() - 1;
+            self.sniper_view = true;
+            self.toast = Some(("Sniper view.".to_string(), Instant::now()));
+        }
+    }
+
+    /// Fire while possessing: use the selected spell, armed Dwarf
+    /// Chucking or melee attack at the hovered tile (manual 15.2's
+    /// Space). Returns false when not possessing, so Space still pauses.
+    pub fn fire_possessed(&mut self) -> bool {
+        let Some(id) = self.possessed else {
+            return false;
+        };
+        let fallback = self
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == id)
+            .map(|creature| {
+                (
+                    creature.at.0 + creature.facing.0,
+                    creature.at.1 + creature.facing.1,
+                )
+            });
+        let Some(at) = self.hover.or(fallback) else {
+            return true;
+        };
+        if self.possessed_chuck {
+            self.possessed_chuck_at(at);
+        } else if let Some(slot) = self.possessed_spell {
+            self.possessed_cast_at(at, slot);
+        } else {
+            self.possessed_attack_at(at);
+        }
+        true
+    }
+
     /// Cycle simulation speed.
     pub fn cycle_speed(&mut self) {
         self.speed_index = (self.speed_index + 1) % 3;
@@ -3990,6 +4042,7 @@ impl Game {
         self.possessed_spell = None;
         self.possessed_chuck = false;
         self.group_select = false;
+        self.sniper_view = false;
         if had {
             self.world.release_possession();
             self.toast = Some(("Possession released.".to_string(), Instant::now()));
@@ -4357,10 +4410,18 @@ impl Game {
         }
     }
 
-    fn move_possessed(&mut self, dx: i32, dy: i32) {
+    fn move_possessed_with(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        shift: bool,
+        control: bool,
+    ) {
         let Some(id) = self.possessed else {
             return;
         };
+        let _ = self.world.set_possessed_movement(id, shift && !control);
+        let _ = self.world.set_possessed_creeping(id, control && !shift);
         match self.world.move_creature(id, dx, dy) {
             Ok(()) => self.toast = None,
             Err(message) => self.toast = Some((message, Instant::now())),
@@ -4657,6 +4718,16 @@ impl Game {
 
     /// React to a character key; returns whether it was consumed.
     pub fn key(&mut self, key: &str) -> bool {
+        self.key_with_modifiers(key, false, false)
+    }
+
+    /// Key handling with Shift and Ctrl held, for run, creep and Ctrl+G.
+    pub fn key_with_modifiers(
+        &mut self,
+        key: &str,
+        shift: bool,
+        control: bool,
+    ) -> bool {
         if self.showing_movie() {
             self.skip_movie();
             return true;
@@ -4743,28 +4814,28 @@ impl Game {
             "c" => self.centre_heart(),
             "w" => {
                 if self.possessed.is_some() {
-                    self.move_possessed(0, -1);
+                    self.move_possessed_with(0, -1, shift, control);
                 } else {
                     self.pan(0.0, -1.5);
                 }
             }
             "a" => {
                 if self.possessed.is_some() {
-                    self.move_possessed(-1, 0);
+                    self.move_possessed_with(-1, 0, shift, control);
                 } else {
                     self.pan(-1.5, 0.0);
                 }
             }
             "s" => {
                 if self.possessed.is_some() {
-                    self.move_possessed(0, 1);
+                    self.move_possessed_with(0, 1, shift, control);
                 } else {
                     self.pan(0.0, 1.5);
                 }
             }
             "d" => {
                 if self.possessed.is_some() {
-                    self.move_possessed(1, 0);
+                    self.move_possessed_with(1, 0, shift, control);
                 } else {
                     self.pan(1.5, 0.0);
                 }
@@ -8386,8 +8457,10 @@ struct App {
     last_frame: Instant,
     cursor: Option<PhysicalPosition<f64>>,
     pan_last: Option<PhysicalPosition<f64>>,
-    /// Whether Ctrl is held, for the original's Ctrl+G release.
+    /// Whether Ctrl is held, for Ctrl+G and creeping.
     control: bool,
+    /// Whether Shift is held, for running.
+    shift: bool,
     shown_level: u32,
     /// The track playing, if any.
     music: Option<Music>,
@@ -8409,6 +8482,7 @@ impl App {
             cursor: None,
             pan_last: None,
             control: false,
+            shift: false,
             shown_level: options.level,
             music: None,
             music_failed: None,
@@ -8578,6 +8652,7 @@ impl ApplicationHandler for App {
             WindowEvent::RedrawRequested => self.present(),
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.control = modifiers.state().control_key();
+                self.shift = modifiers.state().shift_key();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = Some(position);
@@ -8662,7 +8737,14 @@ impl ApplicationHandler for App {
                             event_loop.exit();
                         }
                     }
-                    Key::Named(NamedKey::Space) => self.game.toggle_pause(),
+                    Key::Named(NamedKey::Space) => {
+                        if !self.game.fire_possessed() {
+                            self.game.toggle_pause();
+                        }
+                    }
+                    Key::Named(NamedKey::Insert) => {
+                        self.game.toggle_sniper_view();
+                    }
                     Key::Named(NamedKey::Tab) => self.game.cycle_selection(1),
                     Key::Named(NamedKey::F5) => self.game.quicksave(),
                     Key::Named(NamedKey::F9) => self.game.quickload(),
@@ -8675,7 +8757,11 @@ impl ApplicationHandler for App {
                         if self.control && text.eq_ignore_ascii_case("g") {
                             self.game.release_possessed_group();
                         } else {
-                            self.game.key(text);
+                            self.game.key_with_modifiers(
+                                text,
+                                self.shift,
+                                self.control,
+                            );
                         }
                     }
                     _ => {}
@@ -10002,6 +10088,48 @@ mod tests {
             .unwrap();
         assert!(!restored.hypnotised);
         assert_eq!(restored.owner, 1);
+        assert!(game.release_possession());
+    }
+
+    #[test]
+    fn possessed_controls_run_creep_fire_and_sniper_view() {
+        let mut game = game();
+        let (id, at) = game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind != CreatureKind::Imp)
+            .map(|creature| (creature.id, creature.at))
+            .expect("a starting creature");
+        game.hover = Some(at);
+        assert!(game.key("v"));
+        assert!(game.key_with_modifiers("d", true, false));
+        assert_eq!(
+            game.world
+                .creatures
+                .iter()
+                .find(|creature| creature.id == id)
+                .unwrap()
+                .movement_mode,
+            1
+        );
+        assert!(game.key_with_modifiers("a", false, true));
+        let caster = game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == id)
+            .unwrap();
+        assert!(caster.creeping);
+        assert_eq!(caster.movement_mode, 0);
+        assert!(game.fire_possessed(), "Space fires instead of pausing");
+        let before = game.zoom;
+        game.toggle_sniper_view();
+        assert!(game.sniper_view);
+        assert_eq!(game.zoom, ZOOMS.len() - 1);
+        game.toggle_sniper_view();
+        assert!(!game.sniper_view);
+        assert_eq!(game.zoom, before);
         assert!(game.release_possession());
     }
 
