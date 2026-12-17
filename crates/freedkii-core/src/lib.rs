@@ -669,9 +669,11 @@ pub const ARMOUR_DAMAGE_REDUCTION: i32 = 64;
 /// A trap victim's brain message (`0xce`, `0xfc`, `0xfd` or `0xfe`) adds
 /// this to the damage scale in `FUN_004a98b0`.
 pub const TRAP_VICTIM_DAMAGE_SCALE: i32 = 128;
-/// A Combat Pit fighter loses this plus the unrecovered runtime word from
-/// the damage scale. The port has no runtime word to add yet.
-pub const COMBAT_PIT_DAMAGE_REDUCTION: i32 = 128;
+/// A Combat Pit fighter's factor, replacing the base 128.
+/// `GlobalVariables.kwd` variable 239 ships 20 and no shipped level
+/// overrides it; `0x511451` builds the word at `0x6dda7e` as
+/// `20 * 128 / 100 = 25`.
+pub const COMBAT_PIT_DAMAGE_SCALE: i32 = 25;
 /// `definition+0x686` bit 14 (`0x4000`): health changes are ignored. Horny
 /// alone carries it, and the manual calls him invincible.
 pub const HEALTH_CHANGE_IMMUNE_FLAG: u32 = 0x4000;
@@ -718,6 +720,66 @@ pub const CHICKEN_IMMUNE_FLAG: u32 = 0x20000;
 /// Ticks of a slowed creature's movement clock that only advance one tick in
 /// four, the quarter pace [`SLOW_DURATION`] describes.
 pub const SLOW_TICKS_PER_STEP: u32 = 4;
+/// Ticks a Monk's Haste holds its target at 150 percent pace.
+///
+/// The same speed handler uses the spell's power as the amount and timer:
+/// `Haste Creature`'s shipped 150 means `speed * 150 / 100` for 150 game
+/// seconds, with the same quarter-base floor and four-tiles-a-tick cap.
+/// Haste shares `SpeedChangeTimer` with Slow, so only one can be active.
+pub const HASTE_DURATION: u32 = 150 * TICKS_PER_SECOND;
+/// Marks a packed `SpeedChangeTimer` as Haste rather than Slow.
+pub const SPEED_CHANGE_HASTE_BIT: u32 = 1 << 31;
+
+/// Whether a packed speed-change timer is Haste.
+fn speed_change_hasted(timer: u32) -> bool {
+    timer & SPEED_CHANGE_HASTE_BIT != 0
+}
+
+/// Remaining ticks in a packed speed-change timer.
+fn speed_change_remaining(timer: u32) -> u32 {
+    timer & !SPEED_CHANGE_HASTE_BIT
+}
+
+/// Pack a speed-change timer, marking Haste in the top bit.
+fn encode_speed_change(hasted: bool, remaining: u32) -> u32 {
+    if hasted {
+        remaining | SPEED_CHANGE_HASTE_BIT
+    } else {
+        remaining
+    }
+}
+
+/// Advance one speed-change clock and its movement cooldown by one tick.
+///
+/// Slow only lets one movement tick through in four; Haste adds an extra
+/// movement tick every other tick, for three ticks of progress in two.
+fn tick_speed_change(timer: &mut u32, move_cooldown: &mut u32) {
+    if *timer == 0 {
+        return;
+    }
+    let hasted = speed_change_hasted(*timer);
+    let duration = if hasted {
+        HASTE_DURATION
+    } else {
+        SLOW_DURATION
+    };
+    let remaining = speed_change_remaining(*timer).saturating_sub(1);
+    let elapsed = duration.saturating_sub(remaining);
+    if *move_cooldown > 0 {
+        if hasted {
+            if elapsed % 2 == 0 {
+                *move_cooldown -= 1;
+            }
+        } else if elapsed % SLOW_TICKS_PER_STEP != 0 {
+            *move_cooldown += 1;
+        }
+    }
+    *timer = if remaining == 0 {
+        0
+    } else {
+        encode_speed_change(hasted, remaining)
+    };
+}
 /// Tiles from a guard post at which it spots an intruder and rouses the
 /// defenders about it. The manual shows a "sphere of detection" without a
 /// size, so this is FreeDKII's own scale, the guard room's five-tile reach.
@@ -3363,6 +3425,8 @@ pub enum CreatureSpell {
     GasMissile,
     /// `Slow`, record 8.
     Slow,
+    /// `Haste Creature`, record 13.
+    HasteCreature,
     /// `Wizard Fireball`, record 25.
     WizardFireball,
     /// `Wizard Firebomb 1`, record 27.
@@ -3407,6 +3471,7 @@ impl CreatureSpell {
             CreatureSpell::GasCloud => 5,
             CreatureSpell::GasMissile => 6,
             CreatureSpell::Slow => 8,
+            CreatureSpell::HasteCreature => 13,
             CreatureSpell::WizardFireball => 25,
             CreatureSpell::WizardFirebomb1 => 27,
             CreatureSpell::WizardFirebomb2 => 28,
@@ -3441,6 +3506,7 @@ impl CreatureSpell {
             CreatureSpell::GasCloud => "Gas Cloud",
             CreatureSpell::GasMissile => "Gas Missile",
             CreatureSpell::Slow => "Slow",
+            CreatureSpell::HasteCreature => "Haste Creature",
             CreatureSpell::WizardFireball => "Wizard Fireball",
             CreatureSpell::WizardFirebomb1 => "Wizard Firebomb 1",
             CreatureSpell::WizardFirebomb2 => "Wizard Firebomb 2",
@@ -3486,6 +3552,7 @@ impl CreatureSpell {
             CreatureSpell::GasCloud => 60,
             CreatureSpell::GasMissile => 100,
             CreatureSpell::Slow => 20,
+            CreatureSpell::HasteCreature => 150,
             CreatureSpell::WizardFireball => 300,
             CreatureSpell::WizardFirebomb1 => 450,
             CreatureSpell::WizardFirebomb2 => 600,
@@ -3540,7 +3607,8 @@ impl CreatureSpell {
             | CreatureSpell::Invulnerable
             | CreatureSpell::GasCloud
             | CreatureSpell::GasMissile
-            | CreatureSpell::Slow => 0,
+            | CreatureSpell::Slow
+            | CreatureSpell::HasteCreature => 0,
         }
     }
 
@@ -3588,7 +3656,8 @@ impl CreatureSpell {
             | CreatureSpell::CastArmour
             | CreatureSpell::Invulnerable
             | CreatureSpell::GasCloud
-            | CreatureSpell::GasMissile => 0,
+            | CreatureSpell::GasMissile
+            | CreatureSpell::HasteCreature => 0,
         }
     }
 
@@ -3627,7 +3696,7 @@ impl CreatureSpell {
 
     /// Whether the spell picks an ally rather than an enemy.
     pub fn friendly(self) -> bool {
-        self.heals() || self.armours() || self.invulnerable()
+        self.heals() || self.armours() || self.invulnerable() || self.hastes()
     }
 
     /// Whether the spell freezes its target.
@@ -3660,6 +3729,20 @@ impl CreatureSpell {
     /// Whether the spell is the Vampire's Slow.
     pub fn slows(self) -> bool {
         self == CreatureSpell::Slow
+    }
+
+    /// Whether the spell is the Monk's Haste.
+    pub fn hastes(self) -> bool {
+        self == CreatureSpell::HasteCreature
+    }
+
+    /// Ticks Haste holds its target: Data1 150 seconds.
+    pub fn haste_ticks(self) -> u32 {
+        if self.hastes() {
+            self.power() * TICKS_PER_SECOND
+        } else {
+            0
+        }
     }
 
     /// Whether the spell drains health from its target into its caster.
@@ -4128,6 +4211,10 @@ pub struct Creature {
     /// with the shipped `0x400` position offset, and state 31's enter handler
     /// `0x475720` clears it. Transient and not saved.
     pub combat_pit_fighter: bool,
+    /// Bit 7 of `creature+0x3e5`, `Possessed`. Mirrored from
+    /// `World::possessed` when possession begins or ends. Transient and not
+    /// saved.
+    pub possessed: bool,
     /// Ticks left on ChickenTimer (`creature+0x44a`).
     pub chicken_timer: u32,
     /// Ticks left on TurncoatTimer (`creature+0x452`).
@@ -4302,6 +4389,7 @@ impl Creature {
             brain: MessageBrain::default(),
             room_member: None,
             combat_pit_fighter: false,
+            possessed: false,
             chicken_timer: 0,
             turncoat_timer: 0,
             turncoat_player: 0,
@@ -4552,12 +4640,15 @@ impl Creature {
     /// ([`DAMAGE_SCALE`]). `FreezeTimer` raises the factor to
     /// [`FROZEN_DAMAGE_SCALE`]; `ArmourTimer` and possession take
     /// [`ARMOUR_DAMAGE_REDUCTION`] off; a trap-victim brain message adds
-    /// [`TRAP_VICTIM_DAMAGE_SCALE`]; and a Combat Pit fighter loses
-    /// [`COMBAT_PIT_DAMAGE_REDUCTION`] plus the runtime word the port still
-    /// does not model. Definition bit [`HEALTH_CHANGE_IMMUNE_FLAG`] refuses
-    /// every change and [`DAMAGE_IGNORE_FLAG`] refuses damage. A creature
-    /// that is already down takes nothing more, and the result is clamped
-    /// at zero instead of carrying the overkill.
+    /// [`TRAP_VICTIM_DAMAGE_SCALE`]; and a Combat Pit fighter's factor is
+    /// replaced by [`COMBAT_PIT_DAMAGE_SCALE`]. Definition bit
+    /// [`HEALTH_CHANGE_IMMUNE_FLAG`] refuses every change and
+    /// [`DAMAGE_IGNORE_FLAG`] refuses damage. A creature that is already down
+    /// takes nothing more, and the result is clamped at zero instead of
+    /// carrying the overkill. The original also refuses damage while the
+    /// creature is in hand (`+0x3e5` bit 0), dying (bit 21) or being dragged
+    /// (`+0x3c6`, the vtable `+0x94` gate); the port keeps carried creatures
+    /// out of the world, so only the zero-health gate is reachable.
     pub fn take_damage(&mut self, amount: i32) -> i32 {
         let flags = self.kind.scoring_flags();
         self.take_damage_with_flags(amount, flags)
@@ -4585,11 +4676,14 @@ impl Creature {
         if self.armour_timer > 0 {
             scale -= ARMOUR_DAMAGE_REDUCTION;
         }
+        if self.possessed {
+            scale -= ARMOUR_DAMAGE_REDUCTION;
+        }
         if matches!(self.brain.current, 0xce | 0xfc | 0xfd | 0xfe) {
             scale += TRAP_VICTIM_DAMAGE_SCALE;
         }
         if self.combat_pit_fighter {
-            scale -= COMBAT_PIT_DAMAGE_REDUCTION;
+            scale = COMBAT_PIT_DAMAGE_SCALE;
         }
         scale = scale.max(0);
         let damage = (i64::from(amount) * i64::from(scale) / i64::from(DAMAGE_SCALE)) as i32;
@@ -4670,8 +4764,9 @@ const ELVEN_ARCHER_SPELLS: [SpellSlot; 3] = [
     SpellSlot { spell: CreatureSpell::ElvenArcherGuidedBolt, level: 4, cooldown: 2_867 },
     SpellSlot { spell: CreatureSpell::Grenade, level: 8, cooldown: 2_867 },
 ];
-const MONK_SPELLS: [SpellSlot; 2] = [
+const MONK_SPELLS: [SpellSlot; 3] = [
     SpellSlot { spell: CreatureSpell::MonkHealCreature, level: 1, cooldown: 3_563 },
+    SpellSlot { spell: CreatureSpell::HasteCreature, level: 4, cooldown: 3_563 },
     SpellSlot { spell: CreatureSpell::CastArmour, level: 8, cooldown: 3_563 },
 ];
 const FAIRY_SPELLS: [SpellSlot; 2] = [
@@ -4862,9 +4957,9 @@ impl HeroKind {
     /// The engine fills every creature's three rows from this table, heroes
     /// included. The port keeps only the rows whose effects it models:
     /// Wizard Fireball/Firebomb, the Elven Archer's arrows and Grenade, the
-    /// Monk's heal and the Fairy's Lightning. The shipped Haste, Armour,
-    /// Invisible, Wind and Teleport rows have no port effect, so they are
-    /// left out rather than cast for nothing.
+    /// Monk's heal, Haste and Cast Armour, and the Fairy's Lightning and Cast
+    /// Armour. The shipped Wind, Invisible and Teleport rows have no port
+    /// effect, so they are left out rather than cast for nothing.
     pub fn spell_slots(self) -> &'static [SpellSlot] {
         match self {
             HeroKind::Wizard => &WIZARD_SPELLS,
@@ -8918,8 +9013,16 @@ impl World {
     /// The id is the possessed creature, which the action point condition
     /// asks about.
     pub fn note_possession(&mut self, creature_id: u32) {
-        self.possessed = Some(creature_id);
+        self.set_possession(Some(creature_id));
         self.note_keeper_spell(2);
+    }
+
+    /// Move the transient `+0x3e5` possessed bit to one creature or clear it.
+    fn set_possession(&mut self, creature_id: Option<u32>) {
+        self.possessed = creature_id;
+        for creature in &mut self.creatures {
+            creature.possessed = creature_id == Some(creature.id);
+        }
     }
 
     /// The possessed creature, while possession lasts.
@@ -8931,7 +9034,7 @@ impl World {
     /// attack order dies with it. The GUI used to clear only its own
     /// possession flag and the group, leaving this record stale.
     pub fn release_possession(&mut self) {
-        self.possessed = None;
+        self.set_possession(None);
         self.group.clear();
         self.possessed_target = None;
     }
@@ -11463,8 +11566,8 @@ impl World {
                 let id = self.creatures[index].id;
                 // `note_possession` also counts the spell for the script's
                 // cast condition; the shared tail below already does that, so
-                // the field is set here instead of counting twice.
-                self.possessed = Some(id);
+                // the state is set here instead of counting twice.
+                self.set_possession(Some(id));
             }
             Spell::CreateImp => {
                 // `KeeperSpells.kwd` row 4 is priced 1500. The manual's
@@ -14083,15 +14186,8 @@ impl World {
         if creature.move_cooldown > 0 {
             creature.move_cooldown -= 1;
         }
-        if creature.slow > 0 {
-            creature.slow -= 1;
-            // Quarter pace: the shipped Slow clamps the target to a quarter of
-            // its base speed, so its movement clock only advances one tick in
-            // four.
-            let elapsed = SLOW_DURATION - creature.slow;
-            if creature.move_cooldown > 0 && elapsed % SLOW_TICKS_PER_STEP != 0 {
-                creature.move_cooldown += 1;
-            }
+        if creature.slow != 0 {
+            tick_speed_change(&mut creature.slow, &mut creature.move_cooldown);
         }
         if creature.stun > 0 {
             creature.stun -= 1;
@@ -14148,8 +14244,8 @@ impl World {
                             } else if cast.spell.slows() {
                                 // The speed handler refuses while
                                 // `SpeedChangeTimer` is nonzero, so a cast
-                                // landing on a target that is still slowed does
-                                // nothing.
+                                // landing on a target that is still changed
+                                // does nothing.
                                 if self.heroes[index].slow == 0 {
                                     self.heroes[index].slow = SLOW_DURATION;
                                 }
@@ -16003,8 +16099,8 @@ impl World {
                 continue;
             } else if spell.slows() {
                 // The speed handler refuses while `SpeedChangeTimer` is
-                // nonzero, so a cast landing on a target that is still slowed
-                // does nothing.
+                // nonzero, so a cast landing on a target that is still
+                // changed does nothing.
                 if creatures[target].slow == 0 {
                     creatures[target].slow = SLOW_DURATION;
                 }
@@ -16040,6 +16136,11 @@ impl World {
                         target.armour_timer = spell.armour_ticks();
                     } else if spell.invulnerable() {
                         target.invulnerable_timer = spell.invulnerable_ticks();
+                    } else if spell.hastes() && target.slow == 0 {
+                        target.slow = encode_speed_change(
+                            true,
+                            spell.haste_ticks(),
+                        );
                     }
                 }
             }
@@ -17290,15 +17391,8 @@ impl World {
                 hero.poison -= 1;
                 hero.hp -= 2;
             }
-            if hero.slow > 0 {
-                hero.slow -= 1;
-                // Quarter pace: the shipped Slow clamps the target to a quarter
-                // of its base speed, so its movement clock only advances one
-                // tick in four.
-                let elapsed = SLOW_DURATION - hero.slow;
-                if hero.move_cooldown > 0 && elapsed % SLOW_TICKS_PER_STEP != 0 {
-                    hero.move_cooldown += 1;
-                }
+            if hero.slow != 0 {
+                tick_speed_change(&mut hero.slow, &mut hero.move_cooldown);
             }
             if hero.chicken_timer > 0 {
                 hero.chicken_timer -= 1;
@@ -17447,6 +17541,15 @@ impl World {
                         continue;
                     } else if slot.spell.invulnerable() {
                         hero.invulnerable_timer = slot.spell.invulnerable_ticks();
+                        hero.cooldown = pace;
+                        continue;
+                    } else if slot.spell.hastes() {
+                        if hero.slow == 0 {
+                            hero.slow = encode_speed_change(
+                                true,
+                                slot.spell.haste_ticks(),
+                            );
+                        }
                         hero.cooldown = pace;
                         continue;
                     } else if slot.spell.heals() {
@@ -18825,7 +18928,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 68\n");
+        out.push_str("freedkii-save 69\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -19114,7 +19217,7 @@ impl World {
                     "creature {} {} {} {} {} {} {} {} {} {} ",
                     "{} {} {} {} {} {} {} {} {} {} ",
                     "{} {} {} {} {} {} {} {} {} {} ",
-                    "{} {} {} {} {} {} {} {} {}\n"
+                    "{} {} {} {} {} {} {} {} {} {}\n"
                 ),
                 creature.id,
                 creature.kind.token(),
@@ -19154,7 +19257,8 @@ impl World {
                 creature.armour_timer,
                 creature.invulnerable_timer,
                 creature.on_fire_counter,
-                creature.on_fire_player
+                creature.on_fire_player,
+                creature.slow
             ));
         }
         for bird in &self.chickens {
@@ -19281,7 +19385,8 @@ impl World {
             out.push_str(&format!(
                 concat!(
                     "hero {} {} {} {} {} {} {} {} {} {} ",
-                    "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n"
+                    "{} {} {} {} {} {} {} {} {} {} ",
+                    "{} {} {} {} {} {} {}\n"
                 ),
                 hero.id,
                 hero.kind.token(),
@@ -19307,7 +19412,9 @@ impl World {
                 hero.armour_timer,
                 hero.invulnerable_timer,
                 hero.on_fire_counter,
-                hero.on_fire_player
+                hero.on_fire_player,
+                hero.slow,
+                hero.sleep
             ));
         }
         out.push_str("hero_trees");
@@ -19485,6 +19592,7 @@ impl World {
                 | "freedkii-save 65"
                 | "freedkii-save 67"
                 | "freedkii-save 68"
+                | "freedkii-save 69"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -20364,6 +20472,11 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    // Appended in v69; older saves start swift and awake.
+                    let slow = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     creatures.push(Creature {
                         id,
                         kind,
@@ -20373,8 +20486,7 @@ impl World {
                         hp,
                         xp,
                         kills,
-                        // Slow is transient and not part of the save text.
-                        slow: 0,
+                        slow,
                         cooldown,
                         move_cooldown,
                         hunger,
@@ -20412,6 +20524,7 @@ impl World {
                         brain: MessageBrain::default(),
                         room_member: None,
                         combat_pit_fighter: false,
+                        possessed: false,
                         chicken_timer,
                         turncoat_timer,
                         turncoat_player,
@@ -20692,6 +20805,15 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    // Appended in v69; older saves start swift and awake.
+                    let slow = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let sleep = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     heroes.push(Hero {
                         id,
                         kind,
@@ -20707,10 +20829,8 @@ impl World {
                         enraged,
                         poison,
                         frozen,
-                        // Slow and sleep are transient and not in the save
-                        // text, so a loaded hero starts clear-headed.
-                        slow: 0,
-                        sleep: 0,
+                        slow,
+                        sleep,
                         chicken_timer,
                         chicken_original,
                         turncoat_timer,
@@ -24150,11 +24270,18 @@ mod tests {
             .expect("the goblin is yours to take");
         assert_eq!(world.mana, 4_500, "KeeperSpells.kwd row 2 prices it 500");
         assert_eq!(world.possessed_creature(), Some(id));
+        assert!(
+            world.creatures.iter().any(|creature| creature.id == id
+                && creature.possessed),
+            "the creature carries the +0x3e5 bit"
+        );
         // A tile with no creature of yours is refused, and the possession it
         // already has stays.
         assert!(world.cast_at(Spell::Possession, (9, 9)).is_err());
         assert_eq!(world.mana, 4_500);
         assert_eq!(world.possessed_creature(), Some(id));
+        world.release_possession();
+        assert!(world.creatures.iter().all(|creature| !creature.possessed));
     }
 
     #[test]
@@ -24554,10 +24681,15 @@ mod tests {
         assert_eq!(troll.take_damage_with_flags(40, 0), before - 80,
             "a trap victim adds 128, doubling the scale");
         troll.brain.current = 0;
+        troll.possessed = true;
+        let before = troll.hp;
+        assert_eq!(troll.take_damage_with_flags(40, 0), before - 20,
+            "possession takes 64 of 128 off");
+        troll.possessed = false;
         troll.combat_pit_fighter = true;
         let before = troll.hp;
-        assert_eq!(troll.take_damage_with_flags(40, 0), before,
-            "128 - 128 leaves no damage scale");
+        assert_eq!(troll.take_damage_with_flags(40, 0), before - 7,
+            "the pit replaces the scale with 20 percent");
     }
 
     #[test]
@@ -24657,13 +24789,46 @@ mod tests {
         world.creatures[0].invulnerable_timer = 8;
         world.creatures[0].on_fire_counter = 9;
         world.creatures[0].on_fire_player = 2;
+        world.creatures[0].slow = 6;
+        let haste = HASTE_DURATION | SPEED_CHANGE_HASTE_BIT;
+        world.heroes.push(Hero {
+            id: 99,
+            kind: HeroKind::Knight,
+            level: 1,
+            at: (20, 20),
+            hp: 400,
+            max_hp: 400,
+            boss: false,
+            damage: 40,
+            bounty: 100,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            panic: 0,
+            slow: haste,
+            sleep: 5,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
+        });
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 68\n"));
+        assert!(saved.starts_with("freedkii-save 69\n"));
         let loaded = World::load_text(&saved).unwrap();
         assert_eq!(loaded.creatures[0].armour_timer, 7);
         assert_eq!(loaded.creatures[0].invulnerable_timer, 8);
         assert_eq!(loaded.creatures[0].on_fire_counter, 9);
         assert_eq!(loaded.creatures[0].on_fire_player, 2);
+        assert_eq!(loaded.creatures[0].slow, 6);
+        assert_eq!(loaded.heroes[0].slow, haste);
+        assert_eq!(loaded.heroes[0].sleep, 5);
     }
 
     #[test]
@@ -25099,7 +25264,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 68", "freedkii-save 17", 1);
+            .replacen("freedkii-save 69", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -25135,21 +25300,21 @@ mod tests {
         assert!(kept.imp_work_bonus);
         assert!(kept.room_work_bonus);
 
-        // A v63 creature line ends at panic: strip the thirteen appended
+        // A v63 creature line ends at panic: strip the fourteen appended
         // fields.
         let mut legacy = String::new();
         for line in saved.lines() {
             if let Some(rest) = line.strip_prefix("creature ") {
                 let fields: Vec<&str> = rest.split(' ').collect();
                 legacy.push_str("creature ");
-                legacy.push_str(&fields[..fields.len() - 13].join(" "));
+                legacy.push_str(&fields[..fields.len() - 14].join(" "));
             } else {
                 legacy.push_str(line);
             }
             legacy.push('\n');
         }
         let legacy = legacy
-            .replacen("freedkii-save 68", "freedkii-save 63", 1);
+            .replacen("freedkii-save 69", "freedkii-save 63", 1);
         let old = World::load_text(&legacy).unwrap();
         let old_imp = old
             .creatures
@@ -26073,7 +26238,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 68\n"));
+        assert!(saved.starts_with("freedkii-save 69\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -27825,7 +27990,7 @@ mod tests {
         // graveyard room on load and leaves the state identical.
         let legacy = world
             .save_text()
-            .replace("freedkii-save 68", "freedkii-save 60")
+            .replace("freedkii-save 69", "freedkii-save 60")
             .replace("decompose 3 4 3 440", "decompose 3 440");
         let legacy = World::load_text(&legacy).unwrap();
         assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
@@ -30079,6 +30244,12 @@ mod tests {
         assert!(CreatureSpell::GasMissile.sleeps());
         assert!(!CreatureSpell::Slow.sleeps());
         assert!(CreatureSpell::Slow.slows());
+        assert!(CreatureSpell::HasteCreature.hastes());
+        assert_eq!(CreatureSpell::HasteCreature.record(), 13);
+        assert_eq!(CreatureSpell::HasteCreature.power(), 150);
+        assert_eq!(CreatureSpell::HasteCreature.haste_ticks(), HASTE_DURATION);
+        assert!(CreatureSpell::HasteCreature.friendly());
+        assert_eq!(CreatureSpell::HasteCreature.damage(), 0);
         assert_eq!(CreatureSpell::GasMissile.damage(), 0, "the gas is an effect");
         // The cast stamps the spell's `+0xC8` power into the shot, so the
         // impact deals that number instead of the `Shots.kwd` row's `+0x98`.
@@ -30103,6 +30274,26 @@ mod tests {
         assert_eq!(CreatureSpell::Slow.power(), 20);
         assert_eq!(SLOW_DURATION, 20 * TICKS_PER_SECOND);
         assert_eq!(SLOW_TICKS_PER_STEP, 4);
+        // Four ticks of Haste move six ticks' worth; four of Slow move one.
+        let mut timer = encode_speed_change(true, 4);
+        let mut cooldown = 10;
+        for _ in 0..4 {
+            if cooldown > 0 {
+                cooldown -= 1;
+            }
+            tick_speed_change(&mut timer, &mut cooldown);
+        }
+        assert_eq!(timer, 0);
+        assert_eq!(cooldown, 4);
+        let mut timer = SLOW_DURATION;
+        let mut cooldown = 8;
+        for _ in 0..4 {
+            if cooldown > 0 {
+                cooldown -= 1;
+            }
+            tick_speed_change(&mut timer, &mut cooldown);
+        }
+        assert_eq!(cooldown, 7);
         // Slot 35 reads Drain's Data1 as a percentage of the caster's
         // health, not as damage.
         assert!(CreatureSpell::Drain.drains());
@@ -30199,8 +30390,8 @@ mod tests {
                 .iter()
                 .map(|slot| (slot.spell.record(), slot.level, slot.cooldown))
                 .collect::<Vec<_>>(),
-            vec![(32, 1, 3_563), (15, 8, 3_563)],
-            "the Monk's heal and Cast Armour; Haste has no port effect"
+            vec![(32, 1, 3_563), (13, 4, 3_563), (15, 8, 3_563)],
+            "the Monk's heal, Haste and Cast Armour"
         );
         assert_eq!(
             HeroKind::Fairy
@@ -31166,6 +31357,19 @@ mod tests {
         assert_eq!(world.heroes[0].hp, 250, "the shipped 1000 is capped at max");
         assert_eq!(world.creatures[target].hp, 500, "the heal takes the action");
         assert_eq!(world.heroes[0].cooldown, ATTACK_COOLDOWN);
+
+        // At level 4 Haste replaces the heal; it is a self buff for 150
+        // seconds and its 150 percent speed reaches the movement clock.
+        world.heroes[0].level = 4;
+        world.heroes[0].hp = 100;
+        world.heroes[0].cooldown = 0;
+        world.step();
+        assert_eq!(world.heroes[0].hp, 100, "Haste does not heal");
+        assert_eq!(
+            world.heroes[0].slow,
+            HASTE_DURATION | SPEED_CHANGE_HASTE_BIT
+        );
+        assert!(CreatureSpell::HasteCreature.hastes());
 
         // The Fairy's only row opens at level 4, so a level-1 fairy keeps
         // its basic 22-point attack.
@@ -33874,7 +34078,7 @@ mod tests {
             on_fire_player: 0,
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 68\n"));
+        assert!(text.starts_with("freedkii-save 69\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);

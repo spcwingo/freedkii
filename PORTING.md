@@ -925,17 +925,21 @@ The impact now carries the four creature status timers: `armour_timer`,
 `invulnerable_timer`, `on_fire_counter` and `on_fire_player`. They tick on
 creatures and heroes and round-trip in save format 68. `take_damage` applies
 the recovered 128 scale, freeze +32, armour -64, trap-victim brain message
-+128 and Combat Pit -128 (the runtime word still assumed zero); the Horny
++128 and a Combat Pit fighter's factor replaced by 25 (variable 239 ships
+20, scaled by 128/100); the Horny
 `0x4000` change-immunity and `0x400000` damage-immunity flags are honoured.
 `take_shot_damage` refuses damage under `InvulnerableTimer` and fires the
 element-4 trigger at 20% health or below, setting ten turns and the shot
 owner. Keeper spells, creature spells and traps pass their known shot
 elements and test the target tile's authored `Terrain.kwd` code: the row's
 `+0x190` dword, copied to definition `+0x17b`, has bit 7 clear except on
-Water (row 4), which blocks ignition. Possession, the `+0x3e5` held/dying
-bits, the vtable `+0x94` gate, the
-`0x45ded0` trap-victim side effect and `OnFireCounter` expiry visuals/audio
-remain recorded but not modelled. There is still no generic shot object or
+Water (row 4), which blocks ignition. The possessed bit of `+0x3e5` now
+takes the same -64 through each creature's mirrored flag; the held/dying
+bits, the vtable `+0x94` gate (`+0x3c6` being dragged) and the in-hand gate
+are unreachable in the port's model because carried creatures leave the world
+and the interface drags tiles, not creatures. The `0x45ded0` trap-victim side
+effect and `OnFireCounter` expiry visuals/audio remain recorded but not
+modelled. There is still no generic shot object or
 class-2/class-4 target layer in the port.
 
 The Casino's own room object has no gold rule. Its descriptor row is kind
@@ -1014,15 +1018,15 @@ original's only positive source is the settings word the nine work-room handlers
 hand to `0x4501b0`; damaging or killing a creature never touches `+0x3fe`, and
 the penalty variable is 0, so nothing else pays. FreeDKII therefore grants
 experience only from work rooms — eight per tick, because the action table's
-initialiser gives all nine paying actions a duration of 0 while the actions that
-do not pay carry real durations — and pays **nothing** for a hit or a kill; the
-damage- and kill-based amounts it used to add are gone. Combat itself is ported: every hit
-that reaches a creature — a hero's blow, a sentry bolt, a trap's blast, a magic
-door's fireball, hunger and a slap — goes through `take_damage`, as the exe's 72
-call sites funnel into the one function. What the port still cannot apply is the
-half of the damage factor that needs state it lacks: armour, possession, the
-trap victim's doubling and the Combat Pit shift. The level-scaled heal cap is the
-creature's own `max_hp()`.
+initialiser gives all nine paying actions a duration of 0 while the actions
+that do not pay carry real durations — and pays **nothing** for a hit or a
+kill; the damage- and kill-based amounts it used to add are gone. Combat
+itself is ported: every hit that reaches a creature — a hero's blow, a
+sentry bolt, a trap's blast, a magic door's fireball, hunger and a slap —
+goes through `take_damage`, as the exe's 72 call sites funnel into the one
+function. The port now applies every recovered factor: armour, possession,
+the trap victim's doubling and the Combat Pit's replacement factor. The
+level-scaled heal cap is the creature's own `max_hp()`.
 
 The runtime creature's own fields are named as well: `FUN_00488270` prints 164 of
 them and the executable ships the format strings that name each one, so the block
@@ -2896,14 +2900,17 @@ seconds, clamps the result up to a quarter of the definition's base speed
 zero (`0x48625D`). The spell's shipped power is 20, so the target walks at a
 quarter pace for twenty seconds, and a second cast landing while the timer is
 still running does nothing. The port moves at one tick in four while the timer
-runs. One shipped row is still modelled as port policy, because its kind is
+runs. The Monk's Haste Creature (record 13, level 4) uses the same handler
+with power 150: 150 percent speed for 150 seconds, stored in the shared
+SpeedChangeTimer slot and distinguished by a high bit in the port. One shipped
+row is still modelled as port policy, because its kind is
 shipped but its size is not: the Bile Demon's Gas Cloud and Gas Missile
 (records 5 and 6, levels 4 and 8) put the target to sleep for `SLEEP_DURATION`
 (ten seconds). The gas is shipped as a sleep: the Gas Missile's effect word is
 row 66 of `Effects.kwd`, `Snorring z's`, and a sleeping target neither moves
 nor fights. That duration ships nowhere, so the constant is FreeDKII's own
 scale, like the freeze and fear traps'. A creature's gas sleep rides the
-existing stun clock. Imp Haste/Teleport, the Vampire's
+existing stun clock. Imp Haste/Teleport, the Fairy's Wind, the Vampire's
 Raise Dead, Dark Elf Knives (its
 `Shots.kwd` row carries zero damage, so a 0-damage `Knives` would only cost
 the Dark Elf its Arrow) and the Dark Angel's Skeleton Army are left out rather
@@ -2940,8 +2947,8 @@ Army, Raise Dead and Knives are left unassigned rather than invented. The
 `Cast Armour` skill (record 15, power 80) sets the target's armour timer to
 80 turns; record 16 `Invulnerable` sets the invulnerability timer to 5
 seconds, though no shipped creature or hero slot selects it. The save carries
-each creature's spell timer and the four status timers; the transient slow and
-sleep timers are not saved.
+each creature's spell timer, the four status timers, and the slow and sleep
+timers (format 69 keeps the latter; older saves start with them clear).
 
 The executable's cast handler has no target preference of its own: creature
 action ids 16 and 31 both run `0x490550`, which fires at `creature+0x39c`. That
@@ -4009,8 +4016,9 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   order, drop a row whose minimum level is above the caster's, and keep the
   last row that passes. A level-1 Wizard casts Fireball and a level-4 Wizard
   Firebomb; a level-4 Fairy opens Lightning and a level-8 Fairy or Monk opens
-  Cast Armour (Haste and Wind remain unmodelled, so lower Monk levels still
-  heal). Map-placed heroes and hero-party records carry
+  Cast Armour (Haste is modelled at Monk level 4; Wind remains unmodelled,
+  so a level-10 Fairy keeps Cast Armour). Map-placed heroes and hero-party
+  records carry
   their authored level (`PlacedHero::level`, `ScriptHero::level`), which the
   save keeps; a generated wave hero enters at level 1. The cast uses the row's
   shipped power and cooldown, at the hero's own attack range, and its cooldown

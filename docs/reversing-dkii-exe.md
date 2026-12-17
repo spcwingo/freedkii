@@ -3229,21 +3229,26 @@ ground or on a creature carrying that trait.
 `FUN_004a98b0` scales the amount by a factor over 128 before adding it. 128 is
 the base; `FreezeTimer` (`+0x446`) raises it to 160; `ArmourTimer` (`+0x442`) or
 being possessed (`+0x3e5` bit 7) takes 64 off; a further check (`FUN_00487360`)
-adds 128; and a Combat Pit fighter (`+0x3e5` bit 15) loses 128 plus the runtime
-word at `DAT_006dda7c`. Positive amounts are capped by the level-scaled health,
-and damage is refused outright while the creature is held (`+0x3e5` bit 0),
-dying (`+0x3e5` bit 21), invulnerable through its definition, or has no health
-left to take.
+adds 128; and a Combat Pit fighter (`+0x3e5` bit 15) replaces the scale with
+the word at `0x6dda7e`. That word is built by `0x511451` from
+`GlobalVariables.kwd` variable 239 (shipped 20, no shipped level overrides it)
+as `20 * 128 / 100 = 25`, so the branch net factor is 25, not an addition.
+Positive amounts are capped by the level-scaled health, and damage is refused
+outright while the creature is in hand (`+0x3e5` bit 0), dying (`+0x3e5` bit
+21), being dragged (`+0x3c6`, returned by vtable `+0x94` at `0x4ac980`),
+invulnerable through its definition, or has no health left to take.
 
 The port applies that scale in `Creature::take_damage_with_flags` and
 `Hero::take_damage_with_flags`: base 128, freeze 160, `ArmourTimer` -64, the
-trap-victim brain message (`0xce`, `0xfc`, `0xfd`, `0xfe`) +128, and a Combat
-Pit fighter -128 plus the runtime word, which the port still assumes zero.
-The factor is clamped at zero, the multiply truncates toward zero and the
-result clamps at zero. Possession (the same -64) is not modelled. Definition
-bit `0x4000` refuses every health change (Horny alone ships it) and bit
-`0x400000` refuses damage; the `+0x3e5` held, possessed and dying bits and the
-vtable `+0x94` gate are not modelled. `Creature::take_shot_damage` and
+possessed bit (`+0x3e5` bit 7) -64, the trap-victim brain message (`0xce`,
+`0xfc`, `0xfd`, `0xfe`) +128, and a Combat Pit fighter's factor replaced by
+25. The factor is clamped at zero, the multiply truncates toward zero and the
+result clamps at zero. Each `Creature` mirrors the bit from `World::possessed`
+while the spell is active. Definition bit `0x4000` refuses every health change
+(Horny alone ships it) and bit `0x400000` refuses damage. The port keeps a
+carried creature out of the world and the interface drags tiles rather than
+creatures, so the in-hand and being-dragged gates have no reachable spell
+state; zero health carries the dying refusal. `Creature::take_shot_damage` and
 `Hero::take_shot_damage_with_flags` add the `InvulnerableTimer` refusal and
 the element-4 on-fire trigger. Known shot elements are passed for creature
 spells, keeper spells and traps; each shot tests the target tile's authored
