@@ -3468,13 +3468,13 @@ const SALAMANDER_SPELLS: &[SpellSlot] = &[
 ];
 // The Dark Angel's shipped rows are Disruption, `Dark Angel Hail Storm`
 // (record 31, its own row beside the Mistress's record 11) and Skeleton Army at
-// levels 4, 8 and 10. Skeleton Army has no modelled effect, so a level-10 Dark
-// Angel keeps the Hail Storm, the last row the port can cast. The shipped
-// cooldown word is 4505 on the first row and 0 on the other two, so the port
-// gives all three the species' 4505 pace instead of casting every tick.
+// levels 4, 8 and 10. The shipped cooldown word is 4505 on the first row and
+// 0 on the other two, so the port gives all three the species' 4505 pace
+// instead of casting every tick.
 const DARK_ANGEL_SPELLS: &[SpellSlot] = &[
     SpellSlot { spell: CreatureSpell::Disruption, level: 4, cooldown: 4_505 },
     SpellSlot { spell: CreatureSpell::DarkAngelHailStorm, level: 8, cooldown: 4_505 },
+    SpellSlot { spell: CreatureSpell::SkeletonArmy, level: 10, cooldown: 4_505 },
 ];
 // The Vampire's rows are Slow, Drain and Raise Dead at levels 4, 8 and 10.
 // Slow holds the target at a quarter pace for [`SLOW_DURATION`] ticks: the
@@ -3539,6 +3539,8 @@ pub enum CreatureSpell {
     Slow,
     /// `Raise Dead`, record 20; power 9 is the Skeleton species id.
     RaiseDead,
+    /// `Skeleton Army`, record 22; power 9 species, `+0xCC` 3 count.
+    SkeletonArmy,
     /// `Haste Creature`, record 13.
     HasteCreature,
     /// `Wizard Fireball`, record 25.
@@ -3586,6 +3588,7 @@ impl CreatureSpell {
             CreatureSpell::GasMissile => 6,
             CreatureSpell::Slow => 8,
             CreatureSpell::RaiseDead => 20,
+            CreatureSpell::SkeletonArmy => 22,
             CreatureSpell::HasteCreature => 13,
             CreatureSpell::WizardFireball => 25,
             CreatureSpell::WizardFirebomb1 => 27,
@@ -3622,6 +3625,7 @@ impl CreatureSpell {
             CreatureSpell::GasMissile => "Gas Missile",
             CreatureSpell::Slow => "Slow",
             CreatureSpell::RaiseDead => "Raise Dead",
+            CreatureSpell::SkeletonArmy => "Skeleton Army",
             CreatureSpell::HasteCreature => "Haste Creature",
             CreatureSpell::WizardFireball => "Wizard Fireball",
             CreatureSpell::WizardFirebomb1 => "Wizard Firebomb 1",
@@ -3668,7 +3672,7 @@ impl CreatureSpell {
             CreatureSpell::GasCloud => 60,
             CreatureSpell::GasMissile => 100,
             CreatureSpell::Slow => 20,
-            CreatureSpell::RaiseDead => 9,
+            CreatureSpell::RaiseDead | CreatureSpell::SkeletonArmy => 9,
             CreatureSpell::HasteCreature => 150,
             CreatureSpell::WizardFireball => 300,
             CreatureSpell::WizardFirebomb1 => 450,
@@ -3726,6 +3730,7 @@ impl CreatureSpell {
             | CreatureSpell::GasMissile
             | CreatureSpell::Slow
             | CreatureSpell::RaiseDead
+            | CreatureSpell::SkeletonArmy
             | CreatureSpell::HasteCreature => 0,
         }
     }
@@ -3776,6 +3781,7 @@ impl CreatureSpell {
             | CreatureSpell::GasCloud
             | CreatureSpell::GasMissile
             | CreatureSpell::RaiseDead
+            | CreatureSpell::SkeletonArmy
             | CreatureSpell::HasteCreature => 0,
         }
     }
@@ -3859,6 +3865,27 @@ impl CreatureSpell {
     /// creature pool accepted the spawn.
     pub fn raises(self) -> bool {
         self == CreatureSpell::RaiseDead
+    }
+
+    /// Whether the spell's impact raises an army of Skeletons.
+    ///
+    /// `Skeleton Army Shot` (record 54) has impact slot 34 (`0x4a6bc0`),
+    /// which marks the shot and spawns follow-up shot 2 `Create Creature`
+    /// with the caster's `Data1` (record 22's power 9, the Skeleton species)
+    /// and `Data2` (record `+0xCC`, 3). Slot 1 (`0x4a46e0`) then loops that
+    /// count and places one level-1 Skeleton per step in an arc around the
+    /// target, owned by the shot owner.
+    pub fn summons_skeletons(self) -> bool {
+        self == CreatureSpell::SkeletonArmy
+    }
+
+    /// How many Skeletons [`CreatureSpell::summons_skeletons`] creates.
+    pub fn skeleton_count(self) -> u32 {
+        if self.summons_skeletons() {
+            3
+        } else {
+            0
+        }
     }
 
     /// Whether the spell is the Monk's Haste.
@@ -14766,6 +14793,7 @@ impl World {
         pending_status: &mut Vec<(u32, CreatureSpell)>,
         pending_spell_hits: &mut Vec<(u32, u32, CreatureSpell)>,
         pending_raises: &mut Vec<((i32, i32), u8)>,
+        pending_summons: &mut Vec<((i32, i32), u8)>,
         snapshot: &TrapCombatSnapshot,
         lightning_reactions: &mut Vec<CombatTarget>,
     ) -> bool {
@@ -14830,7 +14858,7 @@ impl World {
         // shot.
         if creature.spell_cooldown == 0 {
             if let Some(cast) = creature.casting.take() {
-                if cast.spell.raises() {
+                if cast.spell.raises() || cast.spell.summons_skeletons() {
                     let impact = match cast.target {
                         CastTarget::Hero(id) => self
                             .heroes
@@ -14854,7 +14882,11 @@ impl World {
                         } else {
                             creature.owner
                         };
-                        pending_raises.push((at, owner));
+                        if cast.spell.raises() {
+                            pending_raises.push((at, owner));
+                        } else {
+                            pending_summons.push((at, owner));
+                        }
                     }
                     return false;
                 }
@@ -15874,6 +15906,7 @@ impl World {
         // like the heals and the rival hits.
         let mut pending_spell_hits: Vec<(u32, u32, CreatureSpell)> = Vec::new();
         let mut pending_raises: Vec<((i32, i32), u8)> = Vec::new();
+        let mut pending_summons: Vec<((i32, i32), u8)> = Vec::new();
         let mut lightning_reactions: Vec<CombatTarget> = Vec::new();
 
         for creature in creatures.iter_mut() {
@@ -15899,6 +15932,7 @@ impl World {
                 &mut pending_status,
                 &mut pending_spell_hits,
                 &mut pending_raises,
+                &mut pending_summons,
                 &snapshot,
                 &mut lightning_reactions,
             ) {
@@ -16888,6 +16922,18 @@ impl World {
                 self.dead_bodies.iter().position(|body| body.at == at)
             {
                 self.dead_bodies.remove(index);
+                let id = self.spawn_creature_at(CreatureKind::Skeleton, at, 1);
+                if let Some(spawned) =
+                    self.creatures.iter_mut().find(|creature| creature.id == id)
+                {
+                    spawned.owner = owner;
+                }
+            }
+        }
+        // Skeleton Army's follow-up shot 2 spawns its `Data2` count (3)
+        // of level-1 Skeletons around the target on the caster's side.
+        for (at, owner) in pending_summons {
+            for _ in 0..CreatureSpell::SkeletonArmy.skeleton_count() {
                 let id = self.spawn_creature_at(CreatureKind::Skeleton, at, 1);
                 if let Some(spawned) =
                     self.creatures.iter_mut().find(|creature| creature.id == id)
@@ -32574,6 +32620,7 @@ mod tests {
             CreatureSpell::GasMissile,
             CreatureSpell::Slow,
             CreatureSpell::RaiseDead,
+            CreatureSpell::SkeletonArmy,
             CreatureSpell::CastArmour,
             CreatureSpell::Invulnerable,
         ]
@@ -32602,6 +32649,7 @@ mod tests {
                 (6, "Gas Missile", 100),
                 (8, "Slow", 20),
                 (20, "Raise Dead", 9),
+                (22, "Skeleton Army", 9),
                 (15, "Cast Armour", 80),
                 (16, "Invulnerable", 5),
             ]
@@ -32689,8 +32737,7 @@ mod tests {
         );
         // Record 35 is `Dark Angel Firebomb`, but the Dark Angel's shipped
         // slots name Disruption, its own record-31 Hail Storm and Skeleton
-        // Army instead. Skeleton Army has no modelled effect, so its Hail
-        // Storm stays last.
+        // Army instead.
         assert_eq!(
             CreatureKind::DarkAngel.spell_slots(),
             &[
@@ -32698,6 +32745,11 @@ mod tests {
                 SpellSlot {
                     spell: CreatureSpell::DarkAngelHailStorm,
                     level: 8,
+                    cooldown: 4_505
+                },
+                SpellSlot {
+                    spell: CreatureSpell::SkeletonArmy,
+                    level: 10,
                     cooldown: 4_505
                 }
             ]
@@ -33553,6 +33605,83 @@ mod tests {
             assert_eq!(skeleton.level(), 1);
             assert_eq!(skeleton.hp, skeleton.max_hp());
         }
+    }
+
+    /// `Skeleton Army Shot` (record 54) runs slot 34 (`0x4a6bc0`), whose
+    /// follow-up shot 2 (`0x4a46e0`) spawns `Data2` (3) level-1 Skeletons at
+    /// the target on the caster's side.
+    #[test]
+    fn a_dark_angel_raises_a_skeleton_army_around_its_target() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.heroes.clear();
+        world.dead_bodies.clear();
+        let keeper = world.keeper_id();
+        let angel = world.spawn_creature(CreatureKind::DarkAngel, (5, 5));
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == angel)
+            .unwrap();
+        world.creatures[index].xp = world.curves.total_xp_for(10);
+        world.creatures[index].facing = (1, 0);
+        world.heroes.push(Hero {
+            id: 504,
+            kind: HeroKind::Guard,
+            level: 1,
+            at: (9, 5),
+            hp: 400,
+            max_hp: 400,
+            boss: false,
+            damage: 0,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 100,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            panic: 0,
+            slow: 0,
+            sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
+        });
+        world.step();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == angel)
+            .unwrap();
+        assert_eq!(
+            caster.casting.map(|cast| (cast.spell, cast.target)),
+            Some((CreatureSpell::SkeletonArmy, CastTarget::Hero(504))),
+            "Skeleton Army is the Dark Angel's level-10 row"
+        );
+        let wait = CreatureKind::DarkAngel.spell_slots()[2].cooldown_ticks();
+        for _ in 0..wait {
+            world.step();
+        }
+        let skeletons: Vec<_> = world
+            .creatures
+            .iter()
+            .filter(|creature| creature.kind == CreatureKind::Skeleton)
+            .collect();
+        assert_eq!(skeletons.len(), 3);
+        for skeleton in skeletons {
+            assert_eq!(skeleton.owner, keeper);
+            assert_eq!(skeleton.level(), 1);
+            assert_eq!(skeleton.hp, skeleton.max_hp());
+        }
+        assert!(world.heroes[0].hp > 0);
     }
 
     #[test]

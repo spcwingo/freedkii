@@ -3194,9 +3194,24 @@ it sends message 1 via `0x483240`, calls `0x487DB0` with `{0x1000}`, sets
 `+0x20` whether the spawn succeeded or failed. Dead bodies are created with
 the neutral owner (`0x6dd5d0`), so `0x4B58C0` returns hostile for a Keeper
 caster and the shot picker can select them; the port records this as
-`CreatureSpell::RaiseDead` and slots it at the Vampire's level 10. Slot 5
-(`0x4A5000`) sets `ArmourTimer` (`+0x442`) straight from `Data1`; slot 10
-(`0x4A50B0`) sets
+`CreatureSpell::RaiseDead` and slots it at the Vampire's level 10. Slot 34
+(`0x4A6BC0`) is the impact for `Skeleton Army Shot` (record 54): it reads the
+shot's target thing id at `+0x146`, destroys the shot when that id is absent
+or resolves to a thing of class 9, otherwise calls `0x4AC0D0(shot,
+target+0x1A)` and sets `shot+0x14C = 1`. The shot's collision path then spawns
+its follow-up shot 2 `Create Creature` (record `+0xBF` = 2, copied into the
+compact definition's `+0x5D` by `0x4A254F`), inheriting the parent's `Data1`,
+`Data2`, caster id and target id (`0x4A2609`..`0x4A263D`). Slot 1
+(`0x4A46E0` = Create Creature) loops from `shot+0x140` (`Data2`, stamped from
+spell record `+0xCC`; 3 for Skeleton Army) and calls `0x4AE430` with the low
+byte of `Data1` (`shot+0x13C`, stamped from the spell's `+0xC8` power 9, the
+Skeleton species) at arc positions around the target, retrieving
+`table[angle]` from `0x6B59E8`/`0x6B61E8`; each spawned creature gets the shot
+owner. The
+port records this as `CreatureSpell::SkeletonArmy` at the Dark Angel's level
+10 and spawns three level-1 Skeletons near the target on the caster's side.
+Slot 5 (`0x4A5000`) sets `ArmourTimer` (`+0x442`) straight from `Data1`;
+slot 10 (`0x4A50B0`) sets
 the invulnerability word `+0x444` to `Data1 * cadence`; slot 11 (`0x4A5100`)
 plays the freeze effect and calls `0x4850A0` with `Data1 * cadence`, which
 stores that word in `FreezeTimer` (`+0x446`); slot 12 (`0x4A5050`) plays sound

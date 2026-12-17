@@ -2935,8 +2935,15 @@ is 40 turns, ten game seconds, instead of a flat port value. The freeze *trap*
 lasts its own shipped 12 the same way — the trap fire routine stamps the
 definition's value into the shot's `Data1`, which the freeze impact multiplies
 by the cadence — so the trap holds an intruder for twelve game seconds. The Dark Angel no longer gets a Firebomb: its shipped
-slots are Disruption, Hail Storm and Skeleton Army, and only the Hail Storm is
-modelled. Three generically named rows are modelled because the creature slot
+slots are Disruption, Hail Storm and Skeleton Army, and all three are now
+modelled. Skeleton Army (record 22, level 10, power 9) fires
+`Skeleton Army Shot` (record 54), whose impact slot 34 (`0x4A6BC0`) marks the
+shot and spawns follow-up shot 2 `Create Creature` with the caster's `Data1`
+(9, the Skeleton species) and `Data2` (record `+0xCC`, 3). Slot 1 (`0x4A46E0`)
+loops that count and places one level-1 Skeleton per step on the shot owner's
+side near the target; the port spawns three such Skeletons using its nearest
+free tiles rather than reproducing the engine's trigonometric arc offsets.
+Three generically named rows are modelled because the creature slot
 tables themselves name them: the Vampire's Drain (record 10, slot level 8,
 power 25), the Dark Angel's Disruption (19, level 4, power 990) and Horny's
 Reaper Fireball (38, level 1, power 300, 8 ticks from 2539 in 12.12). Drain is
@@ -2975,8 +2982,7 @@ hostile in the Raise Dead picker; its own creature pool has no 448-slot cap,
 so it does not model a failed spawn. Imp Haste/Teleport, the Fairy's Wind,
 Dark Elf Knives (its
 `Shots.kwd` row carries zero damage, so a 0-damage `Knives` would only cost
-the Dark Elf its Arrow) and the Dark Angel's Skeleton Army are left out rather
-than given invented effects. The
+the Dark Elf its Arrow) are left out rather than given invented effects. The
 executable's own choice is recovered (`docs/reversing-dkii-exe.md`): it walks
 the creature's three-slot table at `player+0x5e1`, skips an empty row, a row whose
 minimum creature level is above the caster's, and a row whose spell bit 0 of
@@ -3004,8 +3010,8 @@ cooldown paces the next cast: Warlock 34 ticks (11345 in 12.12), Mistress 7,
 Dark Elf 18, Salamander 13, Dark Angel 14. The Dark Angel's second row is its
 own `Dark Angel Hail Storm` (record 31), not the Mistress's record 11, and its
 rows 2 and 3 ship a 0 cooldown word; the port gives them the species' 4505 pace
-instead of casting every tick. Imps' shipped rows (Teleport, Haste), Skeleton
-Army and Knives are left unassigned rather than invented. The
+instead of casting every tick. Imps' shipped rows (Teleport, Haste) and Knives
+are left unassigned rather than invented. The
 `Cast Armour` skill (record 15, power 80) sets the target's armour timer to
 80 turns; record 16 `Invulnerable` sets the invulnerability timer to 5
 seconds, though no shipped creature or hero slot selects it. The save carries
