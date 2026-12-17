@@ -1,0 +1,391 @@
+//! The original's 270-row creature message table and 32-state dispatcher.
+//!
+//! `0x6CD5A8` holds 270 rows of 25 bytes; only the snapshot byte at `+0x16`
+//! (group), the state kind at `+0x17`, and the flags byte at `+0x18` are
+//! reproduced here. `0x689C10` holds 32 `0x40`-byte state rows with the
+//! enter/think/leave handler addresses, preemption mask, own index, and
+//! reaction class. All values were recovered from the start-up constructors
+//! at `0x476850` and `0x4745B0`; handler bodies are not ported.
+//!
+//! The dispatcher `0x471C10` checks the new row against the current row and
+//! the state table's preemption mask, fires leave/enter handlers, and updates
+//! the brain's current id and entry tick. Handler calls are recorded in
+//! [`DispatchOutcome`] but assumed to succeed; their bodies remain open.
+
+/// Number of message rows in the original table.
+pub const MESSAGE_COUNT: usize = 270;
+/// Number of creature state entries in the original table.
+pub const STATE_COUNT: usize = 32;
+
+/// One row of the message table, reduced to the fields the dispatcher reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageRow {
+    /// Row id, equal to the index in [`MESSAGE_COUNT`].
+    pub id: u16,
+    /// Snapshot byte at row `+0x16`.
+    pub group: u8,
+    /// State kind at row `+0x17`, indexing [`STATE_TABLE`].
+    pub kind: u8,
+    /// Flags byte at row `+0x18`.
+    pub flags: u8,
+}
+
+/// One entry of the 32-state table at `0x689C10`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StateEntry {
+    /// State index `k`.
+    pub id: u8,
+    /// Preemption mask at `+0x34`; zero means any state.
+    pub preemption_mask: u32,
+    /// Enter handler address at `+0x04`, if present.
+    pub enter: Option<u32>,
+    /// Think handler address at `+0x14`, if present.
+    pub think: Option<u32>,
+    /// Leave handler address at `+0x24`, if present.
+    pub leave: Option<u32>,
+    /// Reaction class at `+0x3C`.
+    pub reaction_class: u32,
+}
+
+const fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
+// Three bytes (group, kind, flags) per message id; 540 hex digits. The
+// literals are generated from the constructor at 0x476850.
+const ROW_HEX: &str = concat!(
+    "640000000100020001020000020000020001090201090201090201090201",
+    "080301080301080301080300080300080300080300080300080300080300",
+    "080300080300080300080300080300080300080300080301080301080301",
+    "080301080301080301080301080301080301080301080301080301080301",
+    "080301080301080301080301080301080301080301080301080301080301",
+    "080300080300080300080400080400080401080400080401080401080401",
+    "020001020001020001080500080500080500080501080501020001020001",
+    "020001030001010003010003010003030704030705030700030700070605",
+    "070605070605070905070904070905060a01320001320001090201000101",
+    "000101070801070801070800070800070800030701080b01080b01020001",
+    "080b01080c01080c01080c01080c01080c01010c01020001080d01080d01",
+    "080d01080d01080d01020001010e03010e03010e03010e03010e03010e03",
+    "010e02010e02010003020003080000080000080000010f02010f02010f02",
+    "010f02010001640000020002011001011001011001011001020001081f01",
+    "081f01081f01081119081119081119081119081119081119081119080019",
+    "08115c02001901001d01001d01001d01005d08121c081201081201081201",
+    "081201081201081201081201081201081201081201080001080001080001",
+    "081201081201081201081201081201081201081201081201081201081201",
+    "0812010812010812010812010714010714010714010a19010a19010a1901",
+    "010746010701010701010701010700010700041603041603041603041603",
+    "0416030c18010c18010c1801030000030000030740030742020000020001",
+    "0200010107010200010317000317000317000315010d1b010d1b01081201",
+    "081201081201081201081201081201011c00011c00011c00011c01011c01",
+    "011c00011c01011c05011c05011c05011c01011c01011c01011c01011c05",
+    "010701010701020001031d01011e00011e00011e00080000041603041603",
+    "0b1a030b1a03030742030742030702020001041603041602081d01020001",
+    "0307420307420d1b03081201081200081200030744030700030700030744"
+);
+
+/// Return a message row by id, or `None` when the id is out of range.
+pub fn message(id: u16) -> Option<MessageRow> {
+    let id = usize::from(id);
+    if id >= MESSAGE_COUNT {
+        return None;
+    }
+    let bytes = ROW_HEX.as_bytes();
+    let base = id * 6;
+    let byte_at = |at: usize| -> u8 {
+        let high = hex_value(bytes[at]).unwrap_or(0);
+        let low = hex_value(bytes[at + 1]).unwrap_or(0);
+        (high << 4) | low
+    };
+    Some(MessageRow {
+        id: id as u16,
+        group: byte_at(base),
+        kind: byte_at(base + 2),
+        flags: byte_at(base + 4),
+    })
+}
+
+/// Return a state entry by kind, or `None` when the kind is out of range.
+pub fn state(kind: u8) -> Option<&'static StateEntry> {
+    STATE_TABLE.get(usize::from(kind))
+}
+
+/// The state table, in state kind order.
+pub const STATE_TABLE: [StateEntry; STATE_COUNT] = [
+    StateEntry { id: 0, preemption_mask: 0, enter: None, think: None, leave: Some(0x00475450), reaction_class: 2 },
+    StateEntry { id: 1, preemption_mask: 0xffffffff, enter: None, think: None, leave: None, reaction_class: 5 },
+    StateEntry { id: 2, preemption_mask: 0, enter: None, think: None, leave: None, reaction_class: 5 },
+    StateEntry { id: 3, preemption_mask: 0x3, enter: None, think: None, leave: Some(0x00462f60), reaction_class: 29 },
+    StateEntry { id: 4, preemption_mask: 0x8002383b, enter: Some(0x004756d0), think: Some(0x00475ce0), leave: Some(0x004765d0), reaction_class: 20 },
+    StateEntry { id: 5, preemption_mask: 0x8002383b, enter: Some(0x00475d80), think: Some(0x00475e50), leave: Some(0x00475e00), reaction_class: 20 },
+    StateEntry { id: 6, preemption_mask: 0x800a3c3b, enter: Some(0x00475660), think: Some(0x00475980), leave: None, reaction_class: 6 },
+    StateEntry { id: 7, preemption_mask: 0xffffffff, enter: None, think: None, leave: None, reaction_class: 6 },
+    StateEntry { id: 8, preemption_mask: 0x800a3c3b, enter: None, think: Some(0x00475660), leave: None, reaction_class: 6 },
+    StateEntry { id: 9, preemption_mask: 0x800a3c3b, enter: Some(0x00475660), think: Some(0x00475940), leave: Some(0x004758d0), reaction_class: 12 },
+    StateEntry { id: 10, preemption_mask: 0x8002383b, enter: Some(0x00475660), think: Some(0x004759b0), leave: None, reaction_class: 5 },
+    StateEntry { id: 11, preemption_mask: 0x8002383b, enter: Some(0x004756d0), think: None, leave: Some(0x004765d0), reaction_class: 22 },
+    StateEntry { id: 12, preemption_mask: 0x8002383b, enter: Some(0x00476570), think: Some(0x00476600), leave: Some(0x004765d0), reaction_class: 18 },
+    StateEntry { id: 13, preemption_mask: 0x8002383b, enter: Some(0x00475ef0), think: Some(0x00475f90), leave: Some(0x004765d0), reaction_class: 21 },
+    StateEntry { id: 14, preemption_mask: 0, enter: Some(0x00476400), think: Some(0x00476480), leave: Some(0x004765d0), reaction_class: 16 },
+    StateEntry { id: 15, preemption_mask: 0, enter: Some(0x004760f0), think: Some(0x00476230), leave: Some(0x00476160), reaction_class: 17 },
+    StateEntry { id: 16, preemption_mask: 0, enter: Some(0x00475820), think: Some(0x00475660), leave: Some(0x004765d0), reaction_class: 21 },
+    StateEntry { id: 17, preemption_mask: 0x8002383b, enter: Some(0x004759f0), think: Some(0x00475ab0), leave: Some(0x00475c70), reaction_class: 19 },
+    StateEntry { id: 18, preemption_mask: 0x3, enter: None, think: None, leave: None, reaction_class: 6 },
+    StateEntry { id: 19, preemption_mask: 0x8002383b, enter: None, think: None, leave: None, reaction_class: 5 },
+    StateEntry { id: 20, preemption_mask: 0x800a3c3b, enter: None, think: None, leave: None, reaction_class: 6 },
+    StateEntry { id: 21, preemption_mask: 0x80123b7b, enter: None, think: None, leave: None, reaction_class: 6 },
+    StateEntry { id: 22, preemption_mask: 0xffffffff, enter: Some(0x004754e0), think: Some(0x00475550), leave: Some(0x00475670), reaction_class: 4 },
+    StateEntry { id: 23, preemption_mask: 0xffffffff, enter: None, think: Some(0x00475660), leave: None, reaction_class: 5 },
+    StateEntry { id: 24, preemption_mask: 0xffffffff, enter: None, think: None, leave: Some(0x00458a80), reaction_class: 6 },
+    StateEntry { id: 25, preemption_mask: 0x801a3f7b, enter: Some(0x00457920), think: None, leave: Some(0x00457940), reaction_class: 6 },
+    StateEntry { id: 26, preemption_mask: 0xffffffff, enter: None, think: None, leave: Some(0x00470a80), reaction_class: 5 },
+    StateEntry { id: 27, preemption_mask: 0xffffffff, enter: None, think: None, leave: None, reaction_class: 5 },
+    StateEntry { id: 28, preemption_mask: 0xffffffff, enter: None, think: Some(0x004756a0), leave: None, reaction_class: 5 },
+    StateEntry { id: 29, preemption_mask: 0xffffffff, enter: None, think: None, leave: None, reaction_class: 5 },
+    StateEntry { id: 30, preemption_mask: 0xffffffff, enter: None, think: None, leave: None, reaction_class: 5 },
+    StateEntry { id: 31, preemption_mask: 0x8002383b, enter: Some(0x00475720), think: Some(0x004757b0), leave: Some(0x004765d0), reaction_class: 21 },
+];
+
+/// What one dispatch attempt did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DispatchOutcome {
+    /// Whether the call returned 1 (accepted).
+    pub accepted: bool,
+    /// State kind whose leave handler was called, if any.
+    pub left: Option<u8>,
+    /// State kind whose enter handler was called, if any.
+    pub entered: Option<u8>,
+    /// Message id that resulted, when accepted.
+    pub current: Option<u16>,
+    /// The out flag the original writes: true when a leave handler ran.
+    pub changed: bool,
+}
+
+/// Per-creature brain message state (`creature+0x24D`).
+///
+/// The original stores three pointers at `+4`/`+8`/`+0xC` that must all be
+/// nonzero; [`MessageBrain`] assumes the creature is live. The `+0xDF` outer
+/// id, `+0x10` current id, `+0x40` saved outer id, `+0x18` entry tick and
+/// `+0x1C` think count are modelled. Not saved, like `combat_links`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MessageBrain {
+    /// Current message id (`+0x10`).
+    pub current: u16,
+    /// Outer message id (`+0xDF`) for the delayed kind-2 state.
+    pub outer: u16,
+    /// Saved outer id (`+0x40`) while a kind-2 message is active.
+    pub saved_outer: u16,
+    /// Tick at which the current message was entered (`+0x18`).
+    pub enter_tick: u64,
+    /// Think count (`+0x1C`).
+    pub think_count: u32,
+}
+
+impl Default for MessageBrain {
+    fn default() -> Self {
+        MessageBrain {
+            current: 0,
+            outer: 0,
+            saved_outer: 0,
+            enter_tick: 0,
+            think_count: 0,
+        }
+    }
+}
+
+impl MessageBrain {
+    /// Run `0x471C10` with `id` as the new message id and `tick` as the
+    /// level clock (`0x50B3C0`). Rejected dispatches leave the brain intact.
+    pub fn post(&mut self, id: u16, tick: u64) -> DispatchOutcome {
+        let rejected = DispatchOutcome {
+            accepted: false,
+            left: None,
+            entered: None,
+            current: None,
+            changed: false,
+        };
+        let Some(new_row) = message(id) else {
+            return rejected;
+        };
+        let Some(old_row) = message(self.current) else {
+            return rejected;
+        };
+        // Same-group rule: group 3 kind 0x17 always passes; otherwise a zero
+        // kind is rejected, and matching kind is the only other pass.
+        let same_group = new_row.group == old_row.group;
+        let allowed = if same_group {
+            if new_row.group == 3 && new_row.kind == 0x17 {
+                true
+            } else if new_row.kind == 0 {
+                false
+            } else {
+                new_row.kind == old_row.kind
+            }
+        } else {
+            let effective_id = if old_row.kind == 2 {
+                self.outer
+            } else {
+                self.current
+            };
+            let Some(effective) = message(effective_id) else {
+                return rejected;
+            };
+            if effective.kind == new_row.kind {
+                true
+            } else {
+                let mask = state(new_row.kind)
+                    .map(|entry| entry.preemption_mask)
+                    .unwrap_or(0);
+                mask == 0
+                    || state(effective.kind)
+                        .map(|entry| (mask & (1_u32 << entry.id)) != 0)
+                        .unwrap_or(false)
+            }
+        };
+        if !allowed {
+            return rejected;
+        }
+        let old_kind = old_row.kind;
+        let new_kind = new_row.kind;
+        // Old kind 2 posting another kind 2 first reposts id 1; a rejection
+        // there aborts the outer dispatch.
+        if old_kind == 2 && new_kind == 2 {
+            let inner = self.post(1, tick);
+            if !inner.accepted {
+                return rejected;
+            }
+        }
+        let mut outcome = DispatchOutcome {
+            accepted: true,
+            left: None,
+            entered: None,
+            current: Some(id),
+            changed: false,
+        };
+        if new_kind == 2 {
+            self.saved_outer = self.current;
+            self.current = id;
+            self.enter_tick = tick;
+            self.think_count = 0;
+            return outcome;
+        }
+        let leave_kind = if old_kind == 2 {
+            let effective_id = self.saved_outer;
+            let Some(effective) = message(effective_id) else {
+                return rejected;
+            };
+            if effective.kind == new_kind {
+                None
+            } else {
+                Some(effective.kind)
+            }
+        } else if old_kind == new_kind {
+            None
+        } else {
+            Some(old_kind)
+        };
+        if let Some(kind) = leave_kind {
+            if state(kind).and_then(|entry| entry.leave).is_some() {
+                outcome.left = Some(kind);
+            }
+            self.current = 1;
+            outcome.changed = true;
+            if state(new_kind).and_then(|entry| entry.enter).is_some() {
+                outcome.entered = Some(new_kind);
+            }
+        }
+        self.current = id;
+        self.enter_tick = tick;
+        self.think_count = 0;
+        outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovered_tables_match_the_constructors() {
+        assert_eq!(MESSAGE_COUNT, 270);
+        assert_eq!(STATE_COUNT, 32);
+        let row0 = message(0).expect("row 0");
+        assert_eq!((row0.group, row0.kind, row0.flags), (0x64, 0, 0));
+        let row1 = message(1).expect("row 1");
+        assert_eq!((row1.group, row1.kind, row1.flags), (0, 1, 0));
+        for id in 0..MESSAGE_COUNT {
+            let row = message(id as u16).expect("row in range");
+            assert_eq!(row.id, id as u16);
+            assert!(row.kind < STATE_COUNT as u8);
+            assert_ne!(row.kind, 19, "kind 19 has no rows");
+        }
+        assert_eq!(message(270), None);
+        let trap = message(0xce).expect("trap row");
+        assert_eq!((trap.group, trap.kind, trap.flags), (3, 7, 0x40));
+        let twin = message(0xfd).expect("trap twin");
+        assert_eq!(twin.flags, 0x42);
+        assert_eq!(message(0x6c).expect("training row").kind, 13);
+        let training = state(13).expect("training state");
+        assert_eq!(training.enter, Some(0x0047_5ef0));
+        assert_eq!(training.think, Some(0x0047_5f90));
+        assert_eq!(training.leave, Some(0x0047_65d0));
+        assert_eq!(training.reaction_class, 21);
+        assert_eq!(state(3).expect("state 3").preemption_mask, 0x3);
+        assert_eq!(state(4).expect("state 4").preemption_mask, 0x8002_383b);
+        assert_eq!(state(25).expect("state 25").preemption_mask, 0x801a_3f7b);
+        assert_eq!(state(31).expect("state 31").preemption_mask, 0x8002_383b);
+        assert_eq!(state(32), None);
+        for (index, entry) in STATE_TABLE.iter().enumerate() {
+            assert_eq!(entry.id as usize, index);
+        }
+        assert_eq!(state(0).expect("state 0").leave, Some(0x0047_5450));
+    }
+
+    #[test]
+    fn dispatcher_rules_and_transition_state() {
+        let mut brain = MessageBrain::default();
+        let out = brain.post(1, 10);
+        assert!(out.accepted);
+        assert_eq!(brain.current, 1);
+        assert_eq!(out.current, Some(1));
+        assert_eq!(out.left, Some(0));
+        assert_eq!(out.entered, None);
+        assert!(out.changed);
+        assert_eq!(brain.enter_tick, 10);
+
+        // Current 53 is kind 4; new 10 is kind 3 with mask 0x3, which does
+        // not contain state 4's bit.
+        brain.current = 53;
+        let rejected = brain.post(10, 20);
+        assert!(!rejected.accepted);
+        assert_eq!(brain.current, 53);
+        assert_eq!(brain.enter_tick, 10);
+
+        // Group 3 kind 0x17 always passes the same-group check.
+        brain.current = 75;
+        let special = brain.post(213, 30);
+        assert!(special.accepted);
+        assert_eq!(brain.current, 213);
+
+        // In the same group a zero kind is rejected even with a nonzero old.
+        brain.current = 75;
+        assert!(!brain.post(71, 31).accepted);
+        assert_eq!(brain.current, 75);
+
+        // When the current row is kind 2, the preemption test resolves the
+        // outer id first. Outer row 2 is kind 0, whose bit is in mask 0x3.
+        brain.current = 6;
+        brain.outer = 2;
+        brain.saved_outer = 2;
+        brain.enter_tick = 1;
+        let outer = brain.post(10, 40);
+        assert!(outer.accepted, "outer row kind 0 admits state 3 mask 3");
+        assert_eq!(brain.current, 10);
+        assert_eq!(brain.enter_tick, 40);
+        assert_eq!(outer.left, Some(0));
+        assert!(outer.changed);
+    }
+}

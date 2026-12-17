@@ -212,11 +212,14 @@ permissions are Hatchery 2, Library 3, Training Room 4, Workshop 5,
 Guard Room 6, Torture Chamber 7, Temple 8, Casino 9 and Prison 22;
 Treasury, Lair, Heart, Bridges, Graveyard and Combat Pit are zero. The
 port exposes `RoomKind::work_bonus_permission`,
-`CreatureKind::work_bonus_permissions` and
-`CreatureKind::has_work_bonus_permission`, applies the `+0x3f1`, owner
-and list gates in `refresh_room_work_bonus`, and records that its
-tile-by-tick refresh is a stand-in for the message posts and that the
-brain message table remains unmodelled.
+`CreatureKind::work_bonus_permissions`,
+`CreatureKind::has_work_bonus_permission` and `RoomKind::use_action`,
+applies the `+0x3f1`, owner and list gates in `refresh_room_work_bonus`,
+and now models the posts: message 1 and the row's use action go through
+the recovered 270-row dispatcher, and the no-action path posts `0xf7`.
+The message table, 32-state table and `0x471c10` transition rules live in
+`freedkii_core::message`; handler bodies remain unported. The tile-by-tick
+flag recomputation is still the port's stand-in for the room member state.
 
 The possessed arm multiplies through `definition+0x5c6`, which `0x48b566`
 loads from `Creatures.kwd` record `+0xEF8` (presence flag `+0x1B4`) as
@@ -3897,22 +3900,27 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   first free slot of the `+0x4f7` or `+0x507` list, `0x45d850` unlinks the
   reciprocal entry, and `0x480772` scans the slots in order to count attacks —
   but which id gets linked is decided by one of five category target-finders
-  dispatched on definition `+0x67e`, and their scoring is now decoded (the
-  `+0x67e == 0` member `0x45b180`, and the range-sized penalties the others
-  add for a target's already-engaged category). The `+0x67e == 0` member is
-  not only a finder: a creature far from its owner whose candidate stands in
-  one of the owner's Guard Posts claims that ground instead of attacking, and
-  `0x45fe30` is the Guard Post containment test (room kind 9, its
-  left/right/top/bottom rectangle at `+0x49`/`+0x4b`/`+0x4d`/`+0x4f`), while
-  `0x4ef960` scores how much of a five-tile disc each owner controls. The
-  finders reach players through `+0x1001`, a player record's pointer to the
-  level's player list, and scan index 0 — the creature list — of each
-  player's eight owned-thing lists; the port has no claim, no ring and no
-  Guard Post containment.
-  The port keeps one eight-slot list per attacker, fills it with the opponent
-  its proximity pick engages, and then follows the recovered scan order: a
-  live linked enemy in aggro wins over a fresh pick. The population rule and
-  the candidate ranking stay port policy. Full job priorities are now decoded
+  dispatched on definition `+0x67e`, and their scoring is implemented in
+  `freedkii-core` (the `+0x67e == 0` member `0x45b180`, and the range-sized
+  penalties the others add for a target's already-engaged category). The
+  `+0x67e == 0` member is not only a finder: an Imp far from its owner whose
+  candidate stands in one of the owner's Guard Posts claims that ground
+  instead of attacking, and the port implements that branch for human-Keeper
+  creatures with the `0x45fe30` Guard Post containment test (room kind 9, its
+  left/right/top/bottom rectangle widened by variable 35, shipped 5) and the
+  `0x4ef960` five-tile ground score. Claim stats live on `Creature`; rival
+  creatures bypass the branch, which is an open gap. The port uses the
+  scorer for rival-side target selection; the hero-facing pick and hero melee
+  pick stay proximity/first-eligible so the deterministic campaign harness
+  keeps its pinned outcomes.
+  The finders reach players through `+0x1001`, a player record's pointer to
+  the level's player list, and scan index 0 — the creature list — of each
+  player's eight owned-thing lists. The port keeps one eight-slot list per
+  attacker, fills it with the scored pick when it engages, and then follows
+  the recovered scan order: a live linked enemy in aggro wins over a fresh
+  pick. The full reciprocal link protocol, the random claim tile at `0x4604b0`
+  and the other seven owned-thing indices remain open. Full job priorities
+  are now decoded
   as data (`Player::ai_job_order`, `AI_JOB_NAMES`), the complete 20-realm map
   set and real combat pacing are still open.
 - **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game

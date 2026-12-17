@@ -698,19 +698,19 @@ fn heart_for(grid: &Grid, player: u8) -> Option<(i32, i32)> {
 /// The player a `.kld` tile records as its owner, or 0 when it records none.
 ///
 /// Byte 1 of a tile is its owner, a `Players.kld` id: 1 is the Good Player,
-/// 2 the Neutral Player and 3 the human Keeper. Only terrain that can be a
-/// claimed slab carries one; rock, earth, water, seams, fog and the gate
-/// variants do not.
+/// 2 the Neutral Player and 3 the human Keeper. Only terrain that carries
+/// the claimable flag (bit 2 of its `Terrain.kwd` `+0x190` word) takes one;
+/// rock, earth, water, seams, fog and the gate variants do not.
 ///
 /// The editor writes the neutral slot on every slab it leaves to nobody, and
 /// the Neutral Player is a real `Players.kld` row (`level1Players.kld` names
 /// it). A room keeps that id: the core's room list leaves the Neutral Player's
 /// rooms out, and the neutral rooms level 7 and level 8 author would otherwise
-/// count as the human Keeper's. Path and wall tiles still report no owner, the
-/// reading the action point conditions were verified against.
+/// count as the human Keeper's. Claimed path and wall tiles still report no
+/// owner, the reading the action point conditions were verified against.
 fn slab_owner(tile: LevelTile) -> u8 {
     let owner = tile.flags;
-    if owner == 0 {
+    if owner == 0 || !freedkii_core::terrain_is_claimable(tile.terrain) {
         return 0;
     }
     match tile.terrain {
@@ -1874,6 +1874,63 @@ mod tests {
             "a room on the neutral slot belongs to the Neutral Player"
         );
         assert_eq!(grid.owner(1, 0), 0, "neutral path still reports no owner");
+    }
+
+    #[test]
+    fn claimable_terrain_codes_match_the_flag_word() {
+        let flag_rows: Vec<u8> = TERRAIN_FLAGS
+            .iter()
+            .enumerate()
+            .filter(|(_, word)| **word & 0x4 != 0)
+            .map(|(index, _)| index as u8 + 1)
+            .collect();
+        assert_eq!(flag_rows.len(), 27);
+        for code in 0..=39u8 {
+            assert_eq!(
+                freedkii_core::terrain_is_claimable(code),
+                flag_rows.contains(&code),
+                "terrain code {code}"
+            );
+        }
+        // Only claimable terrain takes a map owner: Rock 2 stays unowned,
+        // and the shipped bridge 26 and claimable room 11 report theirs.
+        assert_eq!(
+            slab_owner(LevelTile {
+                terrain: 2,
+                flags: 3,
+                value: 0,
+                variant: 0
+            }),
+            0
+        );
+        assert_eq!(
+            slab_owner(LevelTile {
+                terrain: 26,
+                flags: 1,
+                value: 0,
+                variant: 0
+            }),
+            1
+        );
+        assert_eq!(
+            slab_owner(LevelTile {
+                terrain: 9,
+                flags: 3,
+                value: 0,
+                variant: 0
+            }),
+            3
+        );
+        assert_eq!(
+            slab_owner(LevelTile {
+                terrain: 8,
+                flags: 2,
+                value: 0,
+                variant: 0
+            }),
+            0,
+            "neutral claimed path still reports no owner"
+        );
     }
 
     #[test]

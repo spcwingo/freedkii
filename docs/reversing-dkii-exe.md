@@ -1127,8 +1127,9 @@ The evaluator reads the point's rectangle from `in_ECX`, as `u16`s at
   (`FUN_004a7350(player, terrain)`): `params[1]` is the owner (0 = any) and
   `params[2]` the tile's `Terrain.kwd` code (0 = any). With both zero the
   routine returns the point's area outright. With an owner it requires the
-  tile's terrain definition to carry the claimable flag (`bit 4` at
-  `terrainDef+0x17b`) and the tile's slab word (`u16` at `tile+8`, low 12
+  tile's terrain definition to carry the claimable flag (bit 2, mask
+  `0x4`, of the word at `terrainDef+0x17b`) and the tile's slab word (`u16`
+  at `tile+8`, low 12
   bits) to equal the player record's field at `+4`; with a terrain it compares
   the byte at `tile+10`, which is the terrain code. Both filters are
   `AND`ed. Compared with the operator and value. The shipped maps pin the
@@ -1789,17 +1790,25 @@ upward.
 
 Still unread: which things the other seven owned-thing indices hold (only
 index 0 is scanned here, and rooms reach this code through `player+0x36`
-instead). The port therefore does
-not implement the ring or claim protocols, and it does not yet rank
-candidates by the recovered score either — its pick is still plain proximity.
+instead). The port now ranks rival-side candidates with the recovered scorer
+and implements the category-0 claim branch for human-Keeper creatures: an
+eligible Imp marks a Good creature in one of its side's Guard Posts, records
+the ground-score surplus and strength (kept on
+`Creature::claim_target`/`claim_tile`/`claim_strength`), and skips attacking.
+Rival creatures bypass the branch. The hero-facing pick and hero melee pick
+stay proximity/first-eligible so the campaign harness keeps its pinned
+outcomes. Claim containment uses the Guard Post's tile bounding box widened
+by shipped variable 35 = 5, and records the candidate's tile rather than the
+random tile from `0x4604b0`. The full reciprocal ring protocol and the
+return-token cleanup path remain simplified.
 
 The port keeps an eight-slot list per attacker in `World::combat_links`. It
-fills that list with the opponent its proximity pick engages, then follows the
+fills that list with the scored opponent when it engages, then follows the
 recovered scan order: a live linked enemy still within aggro is preferred over
-a fresh nearest pick, for both heroes and rival Keeper creatures. Two lists
-become one, the reciprocal unlink is implicit in the alive checks, and the
-population rule is port policy even though the scorer above is read. The list
-is not saved, like a cast in flight, so a load starts a fresh engagement.
+a fresh pick, for both heroes and rival Keeper creatures. Two lists become
+one, the reciprocal unlink is implicit in the alive checks, and the
+population rule is port policy. The list is not saved, like a cast in
+flight, so a load starts a fresh engagement.
 
 The threat share adder `0x45b970` runs on its own every tick: when the share
 exceeds the occupant's `+0x528` the creature writes its own id into the
@@ -8323,12 +8332,13 @@ id)`, `0x48c160` and `0x48c3c0`.
 ## Still open
 
 Conditions 40..42 read the terrain code and owner kept on each tile: the
-loader copies both from the map, so Reinforced Wall 9 and the bridges 17/26
-keep their own codes even though the simulation folds them into Rock and
-Floor, and the Keeper writes its id as it claims path, portals, rooms and
-doors. A record naming an owner on terrain the loader excludes from slabs
-will still differ from the original. Everything else in the action point walk
-is implemented and tested against the shipped level 1.
+loader copies the claimable terrain owners from the map, so Reinforced Wall
+9 and the bridges 17/26 keep their own codes even though the simulation
+folds them into Rock and Floor, and the Keeper writes its id as it claims
+path, portals, rooms and doors. An owner-only condition requires terrain
+whose shipped `Terrain.kwd` flag word has bit 2 (`0x4`) set; an explicit
+terrain compares codes without that flag test. Everything else in the action
+point walk is implemented and tested against the shipped level 1.
 
 ### Running the retail executable
 
@@ -9100,10 +9110,13 @@ write: only when it returns nonzero does the code store row `+0x25` at
 `0x4de1ff` (or zero at `0x4de214` when the row lookup failed) and return
 1. The port models the `+0x3f1`, owner and permission-list gates in
 `Creature::refresh_room_work_bonus`, exposes the room permission via
-`RoomKind::work_bonus_permission` and the definition list via
-`CreatureKind::work_bonus_permissions`, and recomputes the boolean flag
-from the tile each tick; it does not model the 270-row brain message
-table or the `0x483240` acceptance check.
+`RoomKind::work_bonus_permission`, the definition list via
+`CreatureKind::work_bonus_permissions` and the use action via
+`RoomKind::use_action`; it dispatches message 1, the action and the
+no-action `0xf7` through the recovered 270-row table and `0x471c10` rules
+in `freedkii_core::message`, where the action post's acceptance now gates
+the write. The per-message handler bodies and the room member state remain
+unported, and the flag is still recomputed from the tile each tick.
 
 No creature animation timer is produced: no shipped instruction writes
 `creature+0xdc` for a creature or bits 1-2 of `+0xf0`, so the dispatcher's

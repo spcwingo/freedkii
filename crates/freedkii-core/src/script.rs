@@ -1385,8 +1385,9 @@ impl World {
     /// Byte 1 is the owner (0 = any) and byte 2 the `Terrain.kwd` code (0 =
     /// any). With both zero the routine returns the point's area outright,
     /// which is what makes Claim All Of pass on a point that names neither.
-    /// With an owner it requires a tile the map or the Keeper has marked for
-    /// that player, and with a terrain it compares the tile's code.
+    /// An owner alone also requires the tile's terrain to carry the
+    /// claimable flag; an explicit terrain compares codes instead and adds
+    /// the owner test only when one is given.
     fn terrain_in_rect(&self, rect: ((i32, i32), (i32, i32)), player: u8, terrain: u8) -> u32 {
         let (x0, x1) = (rect.0 .0.min(rect.1 .0), rect.0 .0.max(rect.1 .0));
         let (y0, y1) = (rect.0 .1.min(rect.1 .1), rect.0 .1.max(rect.1 .1));
@@ -1400,7 +1401,12 @@ impl World {
                 if self.grid.get(x, y).is_none() {
                     continue;
                 }
-                if terrain != 0 && self.grid.terrain_code(x, y) != terrain {
+                let code = self.grid.terrain_code(x, y);
+                if terrain != 0 {
+                    if code != terrain {
+                        continue;
+                    }
+                } else if !crate::terrain_is_claimable(code) {
                     continue;
                 }
                 if player != 0 && self.grid.owner(x, y) != player {
@@ -5093,6 +5099,47 @@ mod tests {
         third.install_script(action_point_script(42, [3, 3, 8, 0, 1, 0, 0, 0]));
         third.run_script();
         assert_eq!(third.grid.get(7, 20), Some(crate::Tile::Rock));
+    }
+
+    #[test]
+    fn owner_only_counts_require_the_claimable_terrain_flag() {
+        let mut world = world();
+        world.grid.set(7, 20, crate::Tile::Floor);
+        // A claimed path (code 8, claimable) and a rock (code 2, not), both
+        // owned by player 3: only the path matches an owner-only condition.
+        world.grid.set(6, 6, crate::Tile::Floor);
+        world.grid.set(7, 6, crate::Tile::Rock);
+        world.grid.set_owner(6, 6, 3);
+        world.grid.set_owner(7, 6, 3);
+        world.install_script(action_point_script(40, [3, 3, 0, 0, 1, 0, 0, 0]));
+        world.run_script();
+        assert_eq!(world.grid.get(7, 20), Some(crate::Tile::Rock));
+        let mut rejected = self::world();
+        rejected.grid.set(7, 20, crate::Tile::Floor);
+        rejected.grid.set(6, 6, crate::Tile::Rock);
+        rejected.grid.set(7, 6, crate::Tile::Rock);
+        rejected.grid.set_owner(6, 6, 3);
+        rejected.grid.set_owner(7, 6, 3);
+        rejected.install_script(action_point_script(40, [3, 3, 0, 0, 1, 0, 0, 0]));
+        rejected.run_script();
+        assert_eq!(rejected.grid.get(7, 20), Some(crate::Tile::Floor));
+        // An explicit terrain skips the claimable-flag test: terrain 2 plus
+        // owner 3 counts the owned rock, and terrain alone counts unowned.
+        let mut explicit = self::world();
+        explicit.grid.set(7, 20, crate::Tile::Floor);
+        explicit.grid.set(6, 6, crate::Tile::Rock);
+        explicit.grid.set(7, 6, crate::Tile::Rock);
+        explicit.grid.set_owner(6, 6, 3);
+        explicit.install_script(action_point_script(42, [3, 3, 2, 0, 1, 0, 0, 0]));
+        explicit.run_script();
+        assert_eq!(explicit.grid.get(7, 20), Some(crate::Tile::Rock));
+        let mut unowned = self::world();
+        unowned.grid.set(7, 20, crate::Tile::Floor);
+        unowned.grid.set(6, 6, crate::Tile::Rock);
+        unowned.grid.set(7, 6, crate::Tile::Rock);
+        unowned.install_script(action_point_script(42, [3, 0, 2, 0, 2, 0, 0, 0]));
+        unowned.run_script();
+        assert_eq!(unowned.grid.get(7, 20), Some(crate::Tile::Rock));
     }
 
     #[test]

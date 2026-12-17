@@ -20,9 +20,11 @@
 
 pub mod creature_actions;
 pub mod hiscores;
+pub mod message;
 pub mod script;
 
 use std::cmp::Reverse;
+use message::{DispatchOutcome, MessageBrain};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
 /// Map width in tiles.
@@ -295,17 +297,38 @@ pub const DREAD_PERIOD_TICKS: u64 = DREAD_PERIOD_TURNS * TICKS_PER_ENGINE_TURN a
 /// a target already engaged by a category-1 or category-2 thing, plus a
 /// free-slot gate on the target's own ring — and so is their walk: the owner
 /// record's `+0x1001` pointer names the level's player list, so each finder
-/// scans every registered player's creature list. The claim branch category 0
-/// runs instead of attacking (the `0x45fe30` Guard Post test and the
-/// `0x4ef960` ground score) is decoded too but not ported, so the port fills
-/// its list when it engages by proximity, then prefers a live linked enemy
-/// over a fresh pick. The scan order is recovered, the population rule and the
-/// ranking are port policy.
+/// scans every registered player's creature list. The port ranks rival-side
+/// candidates with [`target_score`] and models category 0's claim branch
+/// for human-Keeper creatures instead of attacking: [`guard_post_claim`] is
+/// the `0x45fe30` Guard Post test widened by variable 35, and
+/// [`ground_score`] is `0x4ef960`. Claim stats are stored on [`Creature`];
+/// rival creatures bypass the branch, and the random claim tile from
+/// `0x4604b0` plus the full reciprocal ring protocol are not modelled.
 pub const DREAD_RADIUS: i32 = 10;
 /// Slots in each of the original's two combat lists (`.data` `+0x4f7` and
 /// `+0x507` on a creature). Both are arrays of 16-bit thing ids, zero meaning
 /// empty.
 pub const COMBAT_LINK_SLOTS: usize = 8;
+
+/// Radius in tiles of the `0x5000` ground score `0x4ef960`: a creature's
+/// level-scaled threat counts toward its side's claim strength when it is
+/// strictly inside this many tiles of the point.
+pub const CLAIM_GROUND_RADIUS: i32 = 5;
+/// Tiles of slack added to a Guard Post's authored rectangle by the claim
+/// test `0x45fe30`. The original reads `GlobalVariables.kwd` variable 35
+/// through `0x6dd9fc & 0xff`, shipped as 5 and overridden by no shipped
+/// level.
+pub const GUARD_POST_CLAIM_SLACK: i32 = 5;
+/// Squared tile distance under which a claim seeker counts as near its own
+/// owner's player position: `0xd000` in 12.12, or 13 tiles squared.
+pub const CLAIM_NEAR_OWNER_DISTANCE: i32 = 13;
+/// Squared radius in tiles of the target scorer's range penalty.
+///
+/// The original's `range` is definition `+0x77b` squared and shifted to
+/// 12.12. Every shipped `Creatures.kwd` row carries `0x4000` at `+0xEC8`,
+/// which the settings copier rounds to 4 tiles, so the penalty unit is
+/// `4 * 4 << 12` for all 44 shipped rows.
+pub const TARGET_SCORE_RADIUS: i64 = 4;
 
 /// One entry of the port's combat list: the thing the attacker is fighting.
 ///
@@ -313,7 +336,7 @@ pub const COMBAT_LINK_SLOTS: usize = 8;
 /// thing table; the port keeps separate hero and creature id spaces, so the
 /// kind travels with the id. Links are rebuilt during play and are not part
 /// of a save, like a cast in flight.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum CombatTarget {
     /// A hero id.
     Hero(u32),
@@ -1127,6 +1150,17 @@ pub enum Tile {
 /// mana (7.8, 10.1.1.3); the per-tile owner says whether it is claimed.
 /// Everything the original uses to build a dungeon — heart, portal, hero gate,
 /// every room, gold and gems — maps exactly.
+/// Whether a `Terrain.kwd` record has the claimable flag, bit 2 (`0x4`) of
+/// the record's `+0x190` word.
+///
+/// The rows carrying it are the rooms, slabs, bridges and paths from 8 to
+/// 37 except the fog, hero-gate, edge-of-map and portal variants the shipped
+/// table leaves clear. `FUN_004a7350` (conditions 40 and 42) tests this bit
+/// when a record names an owner without naming a terrain.
+pub fn terrain_is_claimable(code: u8) -> bool {
+    matches!(code, 8..=26 | 28 | 29 | 32..=37)
+}
+
 pub fn tile_for(terrain: u8) -> Tile {
     match terrain {
         1 | 2 | 9 | 27 | 30 | 34 => Tile::Rock,
@@ -2441,6 +2475,26 @@ impl CreatureKind {
         }
     }
 
+    /// The shipped `Creatures.kwd` `+0xEFC` flags word, used by the target
+    /// scorer for its bit `0x80`/`0x100` stealth-alignment cut.
+    pub fn scoring_flags(self) -> u32 {
+        match self {
+            CreatureKind::Imp => 0xa00b_9316,
+            CreatureKind::Goblin => 0xb2bd_0886,
+            CreatureKind::Skeleton => 0xa609_8c96,
+            CreatureKind::Warlock => 0xa209_8c96,
+            CreatureKind::DarkElf => 0xa209_8c96,
+            CreatureKind::Mistress => 0xa209_9496,
+            CreatureKind::Troll => 0xa209_8cb6,
+            CreatureKind::Salamander => 0xb201_acb6,
+            CreatureKind::Vampire => 0xa20d_0896,
+            CreatureKind::BileDemon => 0x2209_8c96,
+            CreatureKind::BlackKnight => 0xb209_8c96,
+            CreatureKind::DarkAngel => 0xa609_8cd6,
+            CreatureKind::Horny => 0xa04f_0b16,
+        }
+    }
+
     /// Attack range in tiles.
     pub fn range(self) -> i32 {
         match self {
@@ -3729,6 +3783,18 @@ pub struct Creature {
     pub action_flags: u8,
     /// Tile the active action works on (`creature+0x38c`/`+0x390`).
     pub action_target: (i32, i32),
+    /// The good creature this creature is claiming ground around (`+0x4f5`),
+    /// by hero id in the port's split id spaces. Set by the recovered claim
+    /// branch `0x45b180`; transient and not saved, like `combat_links`.
+    pub claim_target: Option<u32>,
+    /// The point recorded by `0x470a90` for the active claim, in tiles.
+    pub claim_tile: Option<(i32, i32)>,
+    /// Claim strength recorded with [`Creature::claim_tile`].
+    pub claim_strength: i64,
+    /// The creature's brain message state (`creature+0x24d`): current
+    /// message id, outer id, saved outer id, entry tick and think count.
+    /// Transient and not saved, like `combat_links`.
+    pub brain: MessageBrain,
 }
 
 impl Creature {
@@ -3883,7 +3949,20 @@ impl Creature {
             action_timer: 0,
             action_flags: 0,
             action_target: (0, 0),
+            claim_target: None,
+            claim_tile: None,
+            claim_strength: 0,
+            brain: MessageBrain::default(),
         }
+    }
+
+    /// Post a message id through the dispatcher `0x471c10` at `tick`.
+    ///
+    /// The leave, enter and think handler bodies are not ported; the outcome
+    /// records which table slots would have run and updates the brain's
+    /// current id, saved outer id, entry tick and think count.
+    pub fn post_message(&mut self, id: u16, tick: u64) -> DispatchOutcome {
+        self.brain.post(id, tick)
     }
 
     /// Summed work factor (`0x436980`): WorkModifier + WorkEnhancement.
@@ -3909,28 +3988,52 @@ impl Creature {
 
     /// Refresh `creature+0x2bb != 0` from the room under the creature.
     ///
-    /// `0x4ddf30(creature, 0)` returns before touching `+0x2bb` while
-    /// `creature+0x3f1` (`CasinoBigWinnerGameTickRemaining`) is nonzero.
-    /// Otherwise it reads the room descriptor row's `+0x25` permission
-    /// through [`RoomKind::work_bonus_permission`]. Good and Neutral owners
-    /// (`0x6dd5d4`/`0x6dd5d0`) skip the permission test; every other owner
-    /// calls `0x48c1f0`, and a hit returns before the write. When the path
-    /// writes, it does so only after posting message 1 and the row's `+0x19`
-    /// use action through `0x483240`, which this port's tile refresh does
-    /// not reproduce. The port recomputes the flag from the tile each tick
-    /// as a stand-in, applying the `+0x3f1`, owner and permission-list gates.
+    /// This is [`Creature::refresh_room_work_bonus_at`] with tick zero, kept
+    /// for callers with no level clock.
     pub fn refresh_room_work_bonus(&mut self, tile: Option<Tile>) {
+        self.refresh_room_work_bonus_at(tile, 0);
+    }
+
+    /// Refresh `creature+0x2bb != 0` the way `0x4ddf30(creature, 0)` does.
+    ///
+    /// Returns before touching `+0x2bb` while `creature+0x3f1`
+    /// (`CasinoBigWinnerGameTickRemaining`) is nonzero. Good and Neutral
+    /// owners (`0x6dd5d4`/`0x6dd5d0`) skip the permission test; every other
+    /// owner calls `0x48c1f0` and a hit returns before the write. When the
+    /// room row's `+0x19` use action is nonzero, the path posts message 1
+    /// (its result is ignored), then posts the action through `0x483240` ->
+    /// `0x471c10`; only an accepted action writes the room row's `+0x25`
+    /// permission to the flag. With no action, an owner other than Good or
+    /// Neutral posts `0xf7` (result ignored) and leaves the flag unchanged;
+    /// Good and Neutral clear it. The flag is the port's recomputed boolean.
+    pub fn refresh_room_work_bonus_at(&mut self, tile: Option<Tile>, tick: u64) {
         if self.casino_big_winner_game_tick_remaining != 0 {
             return;
         }
+        let bypass = self.owner == GOOD_PLAYER || self.owner == NEUTRAL_PLAYER;
         let Some(room) = tile.and_then(Tile::room) else {
+            if !bypass {
+                self.brain.post(0xf7, tick);
+            }
             self.room_work_bonus = false;
             return;
         };
         let permission = room.work_bonus_permission();
-        let bypass = self.owner == GOOD_PLAYER || self.owner == NEUTRAL_PLAYER;
         if !bypass && permission != 0 && self.kind.has_work_bonus_permission(permission) {
             self.room_work_bonus = false;
+            return;
+        }
+        let action = room.use_action();
+        if action == 0 {
+            if !bypass {
+                self.brain.post(0xf7, tick);
+            }
+            self.room_work_bonus = false;
+            return;
+        }
+        let _ = self.brain.post(1, tick);
+        let outcome = self.brain.post(u16::from(action), tick);
+        if !outcome.accepted {
             return;
         }
         self.room_work_bonus = permission != 0;
@@ -4194,6 +4297,26 @@ impl HeroKind {
             HeroKind::Firefly => 8,
             HeroKind::Rogue => 80,
             HeroKind::Chicken => 0,
+        }
+    }
+
+    /// The shipped `Creatures.kwd` `+0xEFC` flags word, used by the target
+    /// scorer for its bit `0x80`/`0x100` stealth-alignment cut.
+    pub fn scoring_flags(self) -> u32 {
+        match self {
+            HeroKind::Firefly => 0xe209_8916,
+            HeroKind::Knight => 0xe209_8917,
+            HeroKind::Dwarf => 0xe209_8936,
+            HeroKind::Giant => 0xe209_9116,
+            HeroKind::Wizard => 0xe209_9116,
+            HeroKind::ElvenArcher => 0xf619_8916,
+            HeroKind::Thief => 0xe209_8916,
+            HeroKind::Monk => 0x7209_a936,
+            HeroKind::Fairy => 0xa00e_8b16,
+            HeroKind::BlackKnight => 0xb209_8c96,
+            HeroKind::Rogue => 0xe609_8916,
+            HeroKind::Guard => 0xa00b_9316,
+            HeroKind::Chicken => 0xb000_089f,
         }
     }
 
@@ -4521,6 +4644,32 @@ impl RoomKind {
     /// Whether this is a bridge, built over water or lava instead of ground.
     pub fn is_bridge(self) -> bool {
         matches!(self, RoomKind::WoodenBridge | RoomKind::StoneBridge)
+    }
+
+    /// The room descriptor row's `+0x19` use-action id.
+    ///
+    /// The `0x693d37 + kind * 0x29` table gives 0x5c Hatchery, 0x35
+    /// Library, 0x6c Training Room, 0x61 Guard Room, 0x3f Workshop, 0x72
+    /// Prison, 0x7f Torture Chamber, 0x65 Temple, 0x8e Casino, 0x86 Combat
+    /// Pit, and zero for Treasury, Lair, Graveyard and both bridges.
+    pub fn use_action(self) -> u8 {
+        match self {
+            RoomKind::Hatchery => 0x5c,
+            RoomKind::Library => 0x35,
+            RoomKind::TrainingRoom => 0x6c,
+            RoomKind::GuardRoom => 0x61,
+            RoomKind::Workshop => 0x3f,
+            RoomKind::Prison => 0x72,
+            RoomKind::TortureChamber => 0x7f,
+            RoomKind::Temple => 0x65,
+            RoomKind::Casino => 0x8e,
+            RoomKind::CombatPit => 0x86,
+            RoomKind::Treasury
+            | RoomKind::Lair
+            | RoomKind::Graveyard
+            | RoomKind::WoodenBridge
+            | RoomKind::StoneBridge => 0,
+        }
     }
 
     /// Tile this room becomes.
@@ -6386,17 +6535,12 @@ pub struct World {
     ///
     /// This is the port's half of the recovered ring: the original keeps two
     /// eight-word lists and its attack pass (`0x480772`) walks them in order,
-    /// taking the first live id. What the original uses to *choose* an id is
-    /// one of the five category target-finders dispatched on definition
-    /// `+0x67e`; their scoring is decoded (squared distance plus a range-sized
-    /// penalty for a target already fighting a category-1 or category-2
-    /// thing) and their walk is decoded too (every registered player's
-    /// creature list, through the owner's `+0x1001` player-list pointer), but
-    /// the claim branch and its `0x45fe30` Guard Post test are not ported, so
-    /// the port fills the list with the opponent it picks by proximity and
-    /// then prefers a live entry over a fresh pick. That keeps an engagement
-    /// stable the way the ring does, without claiming the original's
-    /// population rule or ranking. Not saved.
+    /// taking the first live id. The port ranks rival-side fresh candidates
+    /// with the recovered category scorer and fills the list when it engages,
+    /// then prefers a live linked enemy over a fresh pick. Category 0's Imp
+    /// claim branch is modelled on [`Creature::claim_target`] for human-
+    /// Keeper creatures; rival creatures bypass it, and the random claim
+    /// tile and full reciprocal linking protocol are not. Not saved.
     pub combat_links: BTreeMap<u32, [Option<CombatTarget>; COMBAT_LINK_SLOTS]>,
     /// The Keeper's selected creature group, in selection order.
     ///
@@ -13239,13 +13383,25 @@ impl World {
 
         // Rival creatures are fought by id so this pass can keep its single
         // mutable borrow; the damage is applied once the loop is done.
-        let rival_units: Vec<(u32, (i32, i32), u8)> = creatures
+        let rival_units: Vec<(u32, (i32, i32), u8, CreatureKind)> = creatures
             .iter()
             .filter(|creature| {
                 creature.is_rival(keeper) && !self.script_state.allied(keeper, creature.owner)
             })
-            .map(|creature| (creature.id, creature.at, creature.owner))
+            .map(|creature| (creature.id, creature.at, creature.owner, creature.kind))
             .collect();
+        let creature_view: Vec<CreatureSnapshot> = creatures
+            .iter()
+            .map(|creature| CreatureSnapshot {
+                id: creature.id,
+                at: creature.at,
+                side: creature_side(creature, keeper),
+                hp: creature.hp,
+                threat: i64::from(creature.threat()),
+                claim_target: creature.claim_target,
+            })
+            .collect();
+        let ring_index = ring_index(&self.combat_links, &creatures, &self.heroes);
         let mut rival_hits: Vec<(u32, i32)> = Vec::new();
         let mut fallen_heart: Option<(String, u8)> = None;
         let mut departed: Vec<(u32, &'static str, CreatureKind)> = Vec::new();
@@ -13316,7 +13472,7 @@ impl World {
 
         for creature in creatures.iter_mut() {
             let room_tile = grid.get(creature.at.0, creature.at.1);
-            creature.refresh_room_work_bonus(room_tile);
+            creature.refresh_room_work_bonus_at(room_tile, self.tick);
             if self.tick_creature_clock(
                 creature,
                 &allies,
@@ -13593,8 +13749,8 @@ impl World {
                             .map(|hero| hero.at),
                         PossessedTarget::Creature(id) => rival_units
                             .iter()
-                            .find(|(victim, _, _)| *victim == id)
-                            .map(|(_, at, _)| *at),
+                            .find(|(victim, _, _, _)| *victim == id)
+                            .map(|(_, at, _, _)| *at),
                     };
                     if let Some(goal) = goal {
                         let distance = (goal.0 - creature.at.0).abs()
@@ -13654,10 +13810,93 @@ impl World {
             }
 
             let mut fighting = directed;
+            let side = creature_side(creature, keeper);
+            if let Some(id) = creature.claim_target {
+                let valid = self.heroes.iter().any(|hero| {
+                    hero.id == id
+                        && hero.hp > 0
+                        && guard_post_claim(&grid, keeper, side, hero.at)
+                });
+                if !valid {
+                    creature.claim_target = None;
+                    creature.claim_tile = None;
+                    creature.claim_strength = 0;
+                }
+            }
+            // The recovered category-0 claim branch `0x45b180`: an Imp whose
+            // owner is not Good or Neutral and that is not near its own
+            // player position marks a Good creature inside one of its side's
+            // Guard Posts when the ground there is mostly the enemy's.
+            if !directed
+                && creature.kind.group_fear() == 0
+                && side != GOOD_PLAYER
+                && side != NEUTRAL_PLAYER
+            {
+                let owner_at = if side == keeper {
+                    Some(self.heart_at)
+                } else {
+                    self.rivals
+                        .iter()
+                        .find(|rival| rival.id == side)
+                        .map(|rival| rival.heart_at)
+                };
+                let near_owner = owner_at.map_or(false, |at| {
+                    tile_distance_squared(creature.at, at)
+                        < i64::from(CLAIM_NEAR_OWNER_DISTANCE)
+                });
+                if !near_owner {
+                    let seeker_id = creature.id;
+                    let mut chosen = None;
+                    for hero in &self.heroes {
+                        if hero.hp <= 0
+                            || !guard_post_claim(&grid, keeper, side, hero.at)
+                        {
+                            continue;
+                        }
+                        if creature_view.iter().any(|other| {
+                            other.id != seeker_id && other.claim_target == Some(hero.id)
+                        }) {
+                            continue;
+                        }
+                        let enemy = ground_score(
+                            GOOD_PLAYER,
+                            hero.at,
+                            &creature_view,
+                            &self.heroes,
+                            &self.curves,
+                        );
+                        let own = ground_score(
+                            side,
+                            hero.at,
+                            &creature_view,
+                            &self.heroes,
+                            &self.curves,
+                        );
+                        if own * 3 / 4 >= enemy {
+                            continue;
+                        }
+                        let strength = (enemy - own * 3 / 4) * 3 / 2;
+                        chosen = Some((hero.id, hero.at, strength));
+                        break;
+                    }
+                    if let Some((hero_id, at, strength)) = chosen {
+                        creature.claim_target = Some(hero_id);
+                        creature.claim_tile = Some(at);
+                        creature.claim_strength = strength;
+                        continue;
+                    }
+                    creature.claim_target = None;
+                    creature.claim_tile = None;
+                    creature.claim_strength = 0;
+                }
+            }
             // The original's attack pass walks the combat list in order and
-            // takes the first live entry (`0x480772`). The port fills that
-            // list with the opponents it engages, so a live linked hero wins
-            // over a fresh nearest pick while it is still within aggro.
+            // takes the first live entry (`0x480772`). The hero pick stays
+            // the port's ordered nearest scan (the recovered scorer is used
+            // for rival-side targets), then a live linked hero wins over it
+            // while it is still within aggro.
+            let seeker_category = creature.kind.group_fear();
+            let seeker_flags = creature.kind.scoring_flags();
             let mut hero_target = nearest_hero(&self.heroes, creature.at);
             if let Some((linked, distance)) = self
                 .combat_links
@@ -13818,7 +14057,7 @@ impl World {
             // is closed on. Imps do not pick that fight.
             if !fighting {
                 // Prefer a live creature already on this attacker's combat
-                // list, then fall back to the nearest enemy.
+                // list, then fall back to the lowest-scoring enemy.
                 let linked = self
                     .combat_links
                     .get(&creature.id)
@@ -13829,10 +14068,10 @@ impl World {
                             .filter_map(|link| match *link {
                                 CombatTarget::Creature(id) => rival_units
                                     .iter()
-                                    .find(|(unit, _, owner)| {
+                                    .find(|(unit, _, owner, _)| {
                                         *unit == id && *owner != creature.owner
                                     })
-                                    .map(|(id, at, _)| {
+                                    .map(|(id, at, _, _)| {
                                         (
                                             *id,
                                             *at,
@@ -13846,18 +14085,31 @@ impl World {
                     })
                     .flatten();
                 let enemy = linked.or_else(|| {
-                    rival_units
-                        .iter()
-                        // A Keeper's own creatures are its allies, not its enemies.
-                        .filter(|(_, _, owner)| *owner != creature.owner)
-                        .map(|(id, at, _)| {
-                            (
-                                *id,
-                                *at,
-                                (at.0 - creature.at.0).abs() + (at.1 - creature.at.1).abs(),
-                            )
-                        })
-                        .min_by_key(|(_, _, distance)| *distance)
+                    let mut best: Option<(u32, (i32, i32), i32, i64)> = None;
+                    for (id, at, owner, kind) in &rival_units {
+                        // Own Keeper creatures are allies, not enemies.
+                        if *owner == creature.owner {
+                            continue;
+                        }
+                        let target = CombatTarget::Creature(*id);
+                        let ring = ring_index.get(&target).copied().unwrap_or((0, 0));
+                        let score = target_score(
+                            seeker_category,
+                            seeker_flags,
+                            kind.group_fear(),
+                            kind.scoring_flags(),
+                            creature.at,
+                            *at,
+                            ring.0,
+                            ring.1,
+                        );
+                        let distance = (at.0 - creature.at.0).abs()
+                            + (at.1 - creature.at.1).abs();
+                        if best.map_or(true, |(_, _, _, known)| score < known) {
+                            best = Some((*id, *at, distance, score));
+                        }
+                    }
+                    best.map(|(id, at, distance, _)| (id, at, distance))
                 });
                 if let Some((id, target, distance)) = enemy {
                     if distance <= creature.kind.range() {
@@ -15024,6 +15276,7 @@ impl World {
         let mut heroes = std::mem::take(&mut self.heroes);
         let mut doors = std::mem::take(&mut self.doors);
         let mut grid = std::mem::take(&mut self.grid);
+        let ring_index = ring_index(&self.combat_links, &creatures, &heroes);
         let hearts: Vec<(u8, (i32, i32))> = self
             .rivals
             .iter()
@@ -15105,17 +15358,32 @@ impl World {
                     continue;
                 }
             }
-            // The nearest thing that is not its own: a hero or the human
-            // Keeper's creature.
+            // The lowest-scoring hostile thing: a hero or another side's
+            // creature, ranked by the recovered category scorer.
+            let seeker_category = creatures[index].kind.group_fear();
+            let seeker_flags = creatures[index].kind.scoring_flags();
             let mut target: Option<((i32, i32), Option<usize>, Option<usize>)> = None;
             let mut nearest = i32::MAX;
+            let mut best_score: Option<i64> = None;
             for (slot, hero) in heroes.iter().enumerate() {
                 if hero.hp <= 0 {
                     continue;
                 }
-                let distance = (hero.at.0 - at.0).abs() + (hero.at.1 - at.1).abs();
-                if distance < nearest {
-                    nearest = distance;
+                let candidate = CombatTarget::Hero(hero.id);
+                let ring = ring_index.get(&candidate).copied().unwrap_or((0, 0));
+                let score = target_score(
+                    seeker_category,
+                    seeker_flags,
+                    hero.kind.group_fear(),
+                    hero.kind.scoring_flags(),
+                    at,
+                    hero.at,
+                    ring.0,
+                    ring.1,
+                );
+                if best_score.map_or(true, |known| score < known) {
+                    best_score = Some(score);
+                    nearest = (hero.at.0 - at.0).abs() + (hero.at.1 - at.1).abs();
                     target = Some((hero.at, Some(slot), None));
                 }
             }
@@ -15134,9 +15402,21 @@ impl World {
                 if !hostile {
                     continue;
                 }
-                let distance = (unit.at.0 - at.0).abs() + (unit.at.1 - at.1).abs();
-                if distance < nearest {
-                    nearest = distance;
+                let candidate = CombatTarget::Creature(unit.id);
+                let ring = ring_index.get(&candidate).copied().unwrap_or((0, 0));
+                let score = target_score(
+                    seeker_category,
+                    seeker_flags,
+                    unit.kind.group_fear(),
+                    unit.kind.scoring_flags(),
+                    at,
+                    unit.at,
+                    ring.0,
+                    ring.1,
+                );
+                if best_score.map_or(true, |known| score < known) {
+                    best_score = Some(score);
+                    nearest = (unit.at.0 - at.0).abs() + (unit.at.1 - at.1).abs();
                     target = Some((unit.at, None, Some(slot)));
                 }
             }
@@ -18060,6 +18340,10 @@ impl World {
                         action_timer: 0,
                         action_flags: 0,
                         action_target: (0, 0),
+                        claim_target: None,
+                        claim_tile: None,
+                        claim_strength: 0,
+                        brain: MessageBrain::default(),
                     });
                 }
                 "group" => {
@@ -19366,6 +19650,184 @@ fn nearest_hero(heroes: &[Hero], from: (i32, i32)) -> Option<usize> {
         .enumerate()
         .min_by_key(|(_, hero)| (hero.at.0 - from.0).abs() + (hero.at.1 - from.1).abs())
         .map(|(index, _)| index)
+}
+
+fn tile_distance_squared(a: (i32, i32), b: (i32, i32)) -> i64 {
+    let dx = i64::from(a.0 - b.0);
+    let dy = i64::from(a.1 - b.1);
+    dx * dx + dy * dy
+}
+
+/// Squared distance in the original's 12.12 fixed point, `(dx*dx + dy*dy)
+/// << 12` for tile coordinates.
+fn fixed_distance_squared(a: (i32, i32), b: (i32, i32)) -> i64 {
+    tile_distance_squared(a, b) << 12
+}
+
+/// Count each candidate's current attackers by `+0x67e` category: the map
+/// value is `(category 1 or 2, category 4)`. Built once per tick rather than
+/// rescanning every combat list per candidate.
+fn ring_index(
+    links: &BTreeMap<u32, [Option<CombatTarget>; COMBAT_LINK_SLOTS]>,
+    creatures: &[Creature],
+    heroes: &[Hero],
+) -> BTreeMap<CombatTarget, (u32, u32)> {
+    let mut categories: BTreeMap<u32, u8> = BTreeMap::new();
+    for creature in creatures {
+        categories.insert(creature.id, creature.kind.group_fear());
+    }
+    for hero in heroes {
+        categories.entry(hero.id).or_insert_with(|| hero.kind.group_fear());
+    }
+    let mut counts: BTreeMap<CombatTarget, (u32, u32)> = BTreeMap::new();
+    for (attacker, slots) in links {
+        let Some(category) = categories.get(attacker).copied() else {
+            continue;
+        };
+        for target in slots.iter().flatten() {
+            let entry = counts.entry(*target).or_insert((0, 0));
+            if matches!(category, 1 | 2) {
+                entry.0 += 1;
+            } else if category == 4 {
+                entry.1 += 1;
+            }
+        }
+    }
+    counts
+}
+
+#[derive(Clone, Copy)]
+struct CreatureSnapshot {
+    id: u32,
+    at: (i32, i32),
+    side: u8,
+    hp: i32,
+    threat: i64,
+    claim_target: Option<u32>,
+}
+
+/// The recovered target score: squared 12.12 distance, the cross-alignment
+/// seven-eighths cut on definition `+0x686`, and the category-specific range
+/// penalty from the finder routines `0x45ab90`..`0x45b180`.
+fn target_score(
+    seeker_category: u8,
+    seeker_flags: u32,
+    candidate_category: u8,
+    candidate_flags: u32,
+    from: (i32, i32),
+    to: (i32, i32),
+    ring_twelve: u32,
+    ring_four: u32,
+) -> i64 {
+    let mut score = fixed_distance_squared(from, to);
+    let cut = if seeker_flags & 0x100 != 0 {
+        candidate_flags & 0x80 != 0
+    } else {
+        candidate_flags & 0x100 != 0
+    };
+    if cut {
+        score = score * 7 / 8;
+    }
+    let range = (TARGET_SCORE_RADIUS * TARGET_SCORE_RADIUS) << 12;
+    match seeker_category {
+        1 => {
+            if candidate_category != 4 {
+                score += range;
+            }
+        }
+        3 => {
+            if ring_twelve > 0 {
+                score += range * i64::from(ring_twelve);
+            } else if ring_four > 0 {
+                score += range * (i64::from(ring_four) + 8);
+            } else {
+                score += range * 17;
+            }
+        }
+        4 => {
+            if ring_twelve > 0 {
+                score += range * i64::from(ring_twelve);
+            } else {
+                score += range * 9;
+            }
+        }
+        _ => {}
+    }
+    score
+}
+
+/// `0x45fe30`'s Guard Post containment test: the point must lie strictly
+/// inside an owned Guard Post's bounding rectangle widened by
+/// [`GUARD_POST_CLAIM_SLACK`] tiles.
+fn guard_post_claim(
+    grid: &Grid,
+    keeper: u8,
+    owner: u8,
+    at: (i32, i32),
+) -> bool {
+    let mut rect: Option<(i32, i32, i32, i32)> = None;
+    for y in 0..grid.height() {
+        for x in 0..grid.width() {
+            if grid.get(x, y) != Some(Tile::GuardRoom) {
+                continue;
+            }
+            let tile_owner = grid.owner(x, y);
+            let side = if tile_owner == 0 { keeper } else { tile_owner };
+            if side != owner {
+                continue;
+            }
+            rect = Some(match rect {
+                Some((left, right, top, bottom)) => {
+                    (left.min(x), right.max(x), top.min(y), bottom.max(y))
+                }
+                None => (x, x, y, y),
+            });
+        }
+    }
+    let Some((left, right, top, bottom)) = rect else {
+        return false;
+    };
+    let slack = GUARD_POST_CLAIM_SLACK;
+    at.0 > left - slack
+        && at.0 < right + slack
+        && at.1 > top - slack
+        && at.1 < bottom + slack
+}
+
+/// `0x4ef960`: sum the level-scaled threat of one side's things strictly
+/// inside the five-tile ground-score radius of `at`.
+fn ground_score(
+    owner: u8,
+    at: (i32, i32),
+    creatures: &[CreatureSnapshot],
+    heroes: &[Hero],
+    curves: &LevelCurves,
+) -> i64 {
+    let radius = i64::from(CLAIM_GROUND_RADIUS);
+    let limit = radius * radius;
+    let mut total = 0i64;
+    for creature in creatures {
+        if creature.hp <= 0 || creature.side != owner {
+            continue;
+        }
+        if tile_distance_squared(creature.at, at) < limit {
+            total += creature.threat;
+        }
+    }
+    if owner == GOOD_PLAYER {
+        for hero in heroes {
+            if hero.hp <= 0 {
+                continue;
+            }
+            if tile_distance_squared(hero.at, at) < limit {
+                let weight = i64::from(hero.kind.threat())
+                    * i64::from(curves.threat_percent(hero.level))
+                    / 100;
+                total += weight;
+            }
+        }
+    }
+    total
 }
 
 fn nearest_door_index(doors: &[Door], from: (i32, i32), side: u8) -> Option<usize> {
@@ -29956,5 +30418,137 @@ mod tests {
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);
     }
-}
+    #[test]
+    fn target_scorer_applies_range_penalty_and_alignment_cut() {
+        let range = (TARGET_SCORE_RADIUS * TARGET_SCORE_RADIUS) << 12;
+        // Category 1 seeker: category 2 candidate pays one range unit while
+        // category 4 does not.
+        assert_eq!(
+            target_score(1, 0, 2, 0, (0, 0), (2, 0), 0, 0),
+            (4 << 12) + range
+        );
+        assert_eq!(
+            target_score(1, 0, 4, 0, (0, 0), (3, 0), 0, 0),
+            9 << 12
+        );
+        // Cross-alignment seeker/candidate gets the seven-eighths cut.
+        let full = target_score(2, 0, 2, 0, (0, 0), (4, 0), 0, 0);
+        let cut = target_score(2, 0x100, 2, 0x80, (0, 0), (4, 0), 0, 0);
+        assert_eq!(full, 16 << 12);
+        assert_eq!(cut, (16 << 12) * 7 / 8);
+        assert_eq!(
+            target_score(4, 0, 4, 0x80, (0, 0), (4, 0), 0, 0),
+            (16 << 12) + range * 9,
+            "same-side seeker does not take the cut"
+        );
+        // Category 3 penalties depend on the candidate's current ring.
+        assert_eq!(
+            target_score(3, 0, 4, 0, (0, 0), (0, 0), 2, 5),
+            range * 2
+        );
+        assert_eq!(
+            target_score(3, 0, 4, 0, (0, 0), (0, 0), 0, 5),
+            range * 13
+        );
+        assert_eq!(
+            target_score(3, 0, 4, 0, (0, 0), (0, 0), 0, 0),
+            range * 17
+        );
+        assert_eq!(
+            target_score(4, 0, 4, 0, (0, 0), (0, 0), 0, 0),
+            range * 9
+        );
+    }
 
+    #[test]
+    fn guard_post_slack_and_imp_claim() {
+        let mut world = open_world();
+        let keeper = world.keeper_id();
+        for (x, y) in [(10, 10), (12, 10), (10, 12)] {
+            world.grid.set(x, y, Tile::GuardRoom);
+            world.grid.set_owner(x, y, keeper);
+        }
+        assert!(!guard_post_claim(&world.grid, keeper, keeper, (5, 10)));
+        assert!(guard_post_claim(&world.grid, keeper, keeper, (6, 10)));
+        assert!(guard_post_claim(&world.grid, keeper, keeper, (16, 10)));
+        assert!(!guard_post_claim(&world.grid, keeper, keeper, (17, 10)));
+        assert!(!guard_post_claim(&world.grid, keeper, 1, (10, 10)));
+
+        world.creatures.clear();
+        world.heroes.clear();
+        let imp = Creature::new(500, CreatureKind::Imp, (1, 1));
+        world.creatures.push(imp);
+        for (index, (x, y)) in [(10, 10), (11, 10), (10, 11)].iter().enumerate() {
+            world.heroes.push(Hero {
+                id: 100 + index as u32,
+                kind: HeroKind::Guard,
+                level: 1,
+                at: (*x, *y),
+                hp: 300,
+                max_hp: 300,
+                boss: false,
+                damage: 5,
+                bounty: 10,
+                cooldown: 0,
+                move_cooldown: 0,
+                enraged: 0,
+                poison: 0,
+                frozen: 0,
+                fear: 0,
+                panic: 0,
+                slow: 0,
+                sleep: 0,
+            });
+        }
+        world.run_creatures();
+        let claim = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 500)
+            .expect("imp survives");
+        assert_eq!(claim.claim_target, Some(100));
+        assert_eq!(claim.claim_tile, Some((10, 10)));
+        assert!(claim.claim_strength > 0);
+    }
+
+    #[test]
+    fn room_work_message_posts_reach_the_brain() {
+        assert_eq!(RoomKind::Hatchery.use_action(), 0x5c);
+        assert_eq!(RoomKind::Library.use_action(), 0x35);
+        assert_eq!(RoomKind::TrainingRoom.use_action(), 0x6c);
+        assert_eq!(RoomKind::GuardRoom.use_action(), 0x61);
+        assert_eq!(RoomKind::Workshop.use_action(), 0x3f);
+        assert_eq!(RoomKind::Prison.use_action(), 0x72);
+        assert_eq!(RoomKind::TortureChamber.use_action(), 0x7f);
+        assert_eq!(RoomKind::Temple.use_action(), 0x65);
+        assert_eq!(RoomKind::Casino.use_action(), 0x8e);
+        assert_eq!(RoomKind::CombatPit.use_action(), 0x86);
+        assert_eq!(RoomKind::Treasury.use_action(), 0);
+        assert_eq!(RoomKind::Lair.use_action(), 0);
+        assert_eq!(RoomKind::Graveyard.use_action(), 0);
+        assert_eq!(RoomKind::WoodenBridge.use_action(), 0);
+        assert_eq!(RoomKind::StoneBridge.use_action(), 0);
+
+        let mut warlock = Creature::new(1, CreatureKind::Warlock, (0, 0));
+        warlock.refresh_room_work_bonus_at(Some(Tile::Library), 42);
+        assert!(warlock.room_work_bonus);
+        assert_eq!(warlock.brain.current, 0x35);
+        assert_eq!(warlock.brain.enter_tick, 42);
+
+        let mut blocked = Creature::new(2, CreatureKind::Warlock, (0, 0));
+        blocked.refresh_room_work_bonus_at(Some(Tile::Workshop), 43);
+        assert!(!blocked.room_work_bonus);
+        assert_eq!(blocked.brain.current, 0, "a blocked room posts nothing");
+
+        let mut imp = Creature::new(3, CreatureKind::Imp, (0, 0));
+        imp.refresh_room_work_bonus_at(Some(Tile::Rock), 44);
+        assert!(!imp.room_work_bonus);
+        assert_eq!(imp.brain.current, 0xf7);
+
+        let mut good = Creature::new(4, CreatureKind::Goblin, (0, 0));
+        good.owner = GOOD_PLAYER;
+        good.refresh_room_work_bonus_at(Some(Tile::Library), 45);
+        assert!(good.room_work_bonus);
+        assert_eq!(good.brain.current, 0x35);
+    }
+}
