@@ -2979,10 +2979,11 @@ a level-1 Skeleton on the caster's side for each corpse, and destroys every
 corpse whether or not a spawn succeeded. The port models the rise, consumes
 all corpses on the impact tile, and treats the dead bodies' neutral owner as
 hostile in the Raise Dead picker; its own creature pool has no 448-slot cap,
-so it does not model a failed spawn. Imp Haste/Teleport, the Fairy's Wind,
-Dark Elf Knives (its
-`Shots.kwd` row carries zero damage, so a 0-damage `Knives` would only cost
-the Dark Elf its Arrow) are left out rather than given invented effects. The
+so it does not model a failed spawn. The Dark Elf's level-4 `Knives` (record
+18, power 450) is now cast: the cast overwrites the shot's `Data1` with the
+spell's power (`0x490777`), so the row's zero in `Shots.kwd +0x98` does not
+make it a 0-damage cast. Imp Haste/Teleport and the Fairy's Wind are left out
+rather than given invented effects. The
 executable's own choice is recovered (`docs/reversing-dkii-exe.md`): it walks
 the creature's three-slot table at `player+0x5e1`, skips an empty row, a row whose
 minimum creature level is above the caster's, and a row whose spell bit 0 of
@@ -3010,8 +3011,8 @@ cooldown paces the next cast: Warlock 34 ticks (11345 in 12.12), Mistress 7,
 Dark Elf 18, Salamander 13, Dark Angel 14. The Dark Angel's second row is its
 own `Dark Angel Hail Storm` (record 31), not the Mistress's record 11, and its
 rows 2 and 3 ship a 0 cooldown word; the port gives them the species' 4505 pace
-instead of casting every tick. Imps' shipped rows (Teleport, Haste) and Knives
-are left unassigned rather than invented. The
+instead of casting every tick. Imps' shipped rows (Teleport, Haste) remain
+unassigned rather than invented. The
 `Cast Armour` skill (record 15, power 80) sets the target's armour timer to
 80 turns; record 16 `Invulnerable` sets the invulnerability timer to 5
 seconds, though no shipped creature or hero slot selects it. The save carries

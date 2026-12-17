@@ -3272,7 +3272,9 @@ the damage. That function is short and its whole body is now read:
 | Create Reaper Shot | 20 | Knives | 0 |
 
 `Knives` is the odd row: it is a solid projectile by the `+0xc5` test and still
-carries 0, so the knives trap's damage reaches the victim some other way.
+carries 0 in `+0x98`. That zero is only the shot definition's default: the
+Dark Elf's creature spell (record 18, power 450) overwrites `Data1` at cast
+time (`0x490777`), so its impact still passes 450 to `FUN_004a33f0`.
 
 The magic shots carry 0 in `+0xc5` and do not come through the collision
 handler: `FUN_004a8c00` walks the line from the shot's start towards its target
@@ -4573,8 +4575,9 @@ effect handlers read the same field as their magnitude — the freeze handler
 multiplies it by the cadence into the freeze timer, and the Drain handler reads
 it as a percentage of the caster's health. The field is therefore the spell's
 effect size: Fireball 300, Firebomb 600, Lightning 300, Guided Bolt 300, Arrow
-300, Salamander Fireball 225, Dark Angel Firebomb 600, Salamander Spit 150,
-Disruption 990, Reaper Fireball 300, Drain 25 (percent), Heal Creature 1000.
+300, Knives 450, Salamander Fireball 225, Dark Angel Firebomb 600,
+Salamander Spit 150, Disruption 990, Reaper Fireball 300, Drain 25 (percent),
+Heal Creature 1000.
 
 Two consequences the port follows:
 

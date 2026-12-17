@@ -3445,6 +3445,7 @@ const WARLOCK_SPELLS: &[SpellSlot] = &[
 ];
 const DARK_ELF_SPELLS: &[SpellSlot] = &[
     SpellSlot { spell: CreatureSpell::Arrow, level: 1, cooldown: 6_021 },
+    SpellSlot { spell: CreatureSpell::Knives, level: 4, cooldown: 6_021 },
     SpellSlot { spell: CreatureSpell::GuidedBolt, level: 8, cooldown: 6_021 },
 ];
 const MISTRESS_SPELLS: &[SpellSlot] = &[
@@ -3511,6 +3512,8 @@ pub enum CreatureSpell {
     Lightning,
     /// `Dark Elf Guided Bolt`, record 7.
     GuidedBolt,
+    /// `Knives`, record 18; the Dark Elf's level-4 row.
+    Knives,
     /// `Mistress Hail Storm`, record 11.
     HailStorm,
     /// `Dark Angel Hail Storm`, record 31.
@@ -3574,6 +3577,7 @@ impl CreatureSpell {
             CreatureSpell::Freeze => 3,
             CreatureSpell::Lightning => 4,
             CreatureSpell::GuidedBolt => 7,
+            CreatureSpell::Knives => 18,
             CreatureSpell::HailStorm => 11,
             CreatureSpell::DarkAngelHailStorm => 31,
             CreatureSpell::Arrow => 12,
@@ -3611,6 +3615,7 @@ impl CreatureSpell {
             CreatureSpell::Freeze => "Mistress Freeze",
             CreatureSpell::Lightning => "Mistress Lightning",
             CreatureSpell::GuidedBolt => "Dark Elf Guided Bolt",
+            CreatureSpell::Knives => "Knives",
             CreatureSpell::HailStorm => "Mistress Hail Storm",
             CreatureSpell::DarkAngelHailStorm => "Dark Angel Hail Storm",
             CreatureSpell::Arrow => "Dark Elf Arrow",
@@ -3658,6 +3663,7 @@ impl CreatureSpell {
     pub fn power(self) -> u32 {
         match self {
             CreatureSpell::Fireball | CreatureSpell::Lightning | CreatureSpell::GuidedBolt => 300,
+            CreatureSpell::Knives => 450,
             CreatureSpell::Firebomb | CreatureSpell::DarkAngelFirebomb => 600,
             CreatureSpell::Freeze => 10,
             CreatureSpell::HailStorm => 10,
@@ -3708,6 +3714,7 @@ impl CreatureSpell {
             | CreatureSpell::GuidedBolt
             | CreatureSpell::Arrow
             | CreatureSpell::ReaperFireball => 300,
+            CreatureSpell::Knives => 450,
             CreatureSpell::Firebomb | CreatureSpell::DarkAngelFirebomb => 600,
             CreatureSpell::SalamanderFireball => 225,
             CreatureSpell::SalamanderSpit => 150,
@@ -3769,6 +3776,7 @@ impl CreatureSpell {
             | CreatureSpell::DarkAngelHailStorm
             | CreatureSpell::FairyLightning => 6,
             CreatureSpell::GuidedBolt
+            | CreatureSpell::Knives
             | CreatureSpell::Arrow
             | CreatureSpell::SalamanderSpit
             | CreatureSpell::Disruption
@@ -32606,6 +32614,7 @@ mod tests {
             CreatureSpell::Freeze,
             CreatureSpell::Lightning,
             CreatureSpell::GuidedBolt,
+            CreatureSpell::Knives,
             CreatureSpell::HailStorm,
             CreatureSpell::DarkAngelHailStorm,
             CreatureSpell::Arrow,
@@ -32635,6 +32644,7 @@ mod tests {
                 (3, "Mistress Freeze", 10),
                 (4, "Mistress Lightning", 300),
                 (7, "Dark Elf Guided Bolt", 300),
+                (18, "Knives", 450),
                 (11, "Mistress Hail Storm", 10),
                 (31, "Dark Angel Hail Storm", 12),
                 (12, "Dark Elf Arrow", 300),
@@ -33406,6 +33416,74 @@ mod tests {
         assert!(
             caster.casting.is_none(),
             "an ally is not a hostile target"
+        );
+    }
+
+    /// The Dark Elf's level-4 row is `Knives` (record 18, power 450). Its
+    /// `Shots.kwd` row carries 0 damage, but a creature spell overwrites the
+    /// shot's `Data1` with the spell's own power (`0x490777`), so the thrown
+    /// knives deal 450, not zero.
+    #[test]
+    fn a_level_four_dark_elf_throws_knives_for_450() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        let elf = world.spawn_creature(CreatureKind::DarkElf, (5, 5));
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == elf)
+            .unwrap();
+        world.creatures[index].xp = XP_PER_LEVEL * 3;
+        assert_eq!(world.creatures[index].level(), 4);
+        world.heroes.push(Hero {
+            id: 504,
+            kind: HeroKind::Guard,
+            level: 1,
+            at: (8, 5),
+            hp: 2_000,
+            max_hp: 2_000,
+            boss: false,
+            damage: 0,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            panic: 0,
+            slow: 0,
+            sleep: 0,
+            chicken_timer: 0,
+            chicken_original: None,
+            turncoat_timer: 0,
+            turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
+        });
+        world.step();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == elf)
+            .unwrap();
+        assert_eq!(
+            caster.casting.map(|cast| cast.spell),
+            Some(CreatureSpell::Knives),
+            "a level-4 Dark Elf's last passing row is Knives"
+        );
+        assert_eq!(caster.spell_cooldown, 18, "6021 in 12.12 is 18 ticks");
+        let before = world.heroes[0].hp;
+        for _ in 0..18 {
+            world.step();
+        }
+        assert!(
+            world.heroes[0].hp <= before - 450,
+            "Knives stamps the spell's 450, not the shot row's zero"
         );
     }
 
