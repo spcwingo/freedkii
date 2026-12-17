@@ -215,11 +215,17 @@ port exposes `RoomKind::work_bonus_permission`,
 `CreatureKind::work_bonus_permissions`,
 `CreatureKind::has_work_bonus_permission` and `RoomKind::use_action`,
 applies the `+0x3f1`, owner and list gates in `refresh_room_work_bonus`,
-and now models the posts: message 1 and the row's use action go through
-the recovered 270-row dispatcher, and the no-action path posts `0xf7`.
-The message table, 32-state table and `0x471c10` transition rules live in
-`freedkii_core::message`; handler bodies remain unported. The tile-by-tick
-flag recomputation is still the port's stand-in for the room member state.
+and models the posts: message 1 and the row's use action go through the
+recovered 270-row dispatcher, and the no-action path posts `0xf7`. The
+message table, 32-state table and `0x471c10` transition rules live in
+`freedkii_core::message`; `MessageBrain::think` advances the think count
+like `0x471e90` and `Creature::post_message_at` applies the recovered
+room-member enter/leave bodies. `Creature.room_member` records the room
+entered by states 4, 5, 11, 12, 13, 14, 15, 16, 17 and 31 and is cleared
+when those states are left; state 16 sets `combat_pit_fighter` and state
+31 clears it. The room-work flag now requires that membership instead of
+being recomputed only from the tile. Per-message handler bodies that join
+the job and room-object managers remain unported.
 
 The possessed arm multiplies through `definition+0x5c6`, which `0x48b566`
 loads from `Creatures.kwd` record `+0xEF8` (presence flag `+0x1B4`) as
@@ -3893,33 +3899,34 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   an engine turn. A creature whose panic reaches 3 runs for its heart on the
   fear trap's flight branch. Heroes carry the same panic counter and shipped
   fear/group-fear bytes, and fall back on their gate at panic 3. One stand-in
-  is explicit: the original's combat ring (`+0x4f5` plus the two eight-word
-  lists) is approximated by an eight-slot engagement list filled by proximity.
-  The ring
-  itself is now recovered structurally — `0x459d10` appends an id to the
-  first free slot of the `+0x4f7` or `+0x507` list, `0x45d850` unlinks the
-  reciprocal entry, and `0x480772` scans the slots in order to count attacks —
-  but which id gets linked is decided by one of five category target-finders
-  dispatched on definition `+0x67e`, and their scoring is implemented in
-  `freedkii-core` (the `+0x67e == 0` member `0x45b180`, and the range-sized
-  penalties the others add for a target's already-engaged category). The
-  `+0x67e == 0` member is not only a finder: an Imp far from its owner whose
-  candidate stands in one of the owner's Guard Posts claims that ground
-  instead of attacking, and the port implements that branch for human-Keeper
-  creatures with the `0x45fe30` Guard Post containment test (room kind 9, its
-  left/right/top/bottom rectangle widened by variable 35, shipped 5) and the
-  `0x4ef960` five-tile ground score. Claim stats live on `Creature`; rival
-  creatures bypass the branch, which is an open gap. The port uses the
-  scorer for rival-side target selection; the hero-facing pick and hero melee
-  pick stay proximity/first-eligible so the deterministic campaign harness
-  keeps its pinned outcomes.
+  is now recovered: `CombatRing` stores the two eight-slot lists at `+0x4f7`
+  and `+0x507` plus the scratch target at `+0x4f5` for every thing id.
+  `0x459d10` appends to the first free slot of the selector-0 or nonzero
+  list, `0x45d850`/`0x45b820` unlink an id from either of the actor's lists,
+  and `0x480772` scans slotwise, taking primary before secondary. The port
+  keeps both directions of a pair reciprocal, uses the selector when
+  linking, and unsets both sides when a pair is removed. Target choice is
+  still decided by the recovered category scorer in `freedkii-core` (the
+  `+0x67e == 0` member `0x45b180`, and the range-sized penalties the others
+  add for a target's already-engaged category); the hero-facing and hero
+  melee picks stay proximity/first-eligible so the deterministic campaign
+  harness keeps its pinned outcomes. The `+0x67e == 0` member is not only a
+  finder: an Imp far from its owner whose candidate stands in one of the
+  owner's Guard Posts claims that ground instead of attacking, and the
+  port implements that branch for both human-Keeper and rival-Keeper
+  creatures with the `0x45fe30` Guard Post containment test (room kind 9,
+  its left/right/top/bottom rectangle widened by variable 35, shipped 5)
+  and the `0x4ef960` five-tile ground score. Claim stats live on `Creature`
+  and the marked hero is held in the ring's scratch slot. The port uses the
+  scorer for rival-side target selection.
   The finders reach players through `+0x1001`, a player record's pointer to
   the level's player list, and scan index 0 — the creature list — of each
-  player's eight owned-thing lists. The port keeps one eight-slot list per
-  attacker, fills it with the scored pick when it engages, and then follows
-  the recovered scan order: a live linked enemy in aggro wins over a fresh
-  pick. The full reciprocal link protocol, the random claim tile at `0x4604b0`
-  and the other seven owned-thing indices remain open. Full job priorities
+  player's eight owned-thing lists. The port keeps both eight-slot lists
+  per attacker, fills them with the scored pick when it engages, and then
+  follows the recovered scan order: a live linked enemy in aggro wins over
+  a fresh pick. The random claim tile at `0x4604b0`, the other seven
+  owned-thing indices and the remaining per-message handler bodies remain
+  open. Full job priorities
   are now decoded
   as data (`Player::ai_job_order`, `AI_JOB_NAMES`), the complete 20-realm map
   set and real combat pacing are still open.

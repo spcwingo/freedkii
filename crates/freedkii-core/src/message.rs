@@ -5,12 +5,16 @@
 //! reproduced here. `0x689C10` holds 32 `0x40`-byte state rows with the
 //! enter/think/leave handler addresses, preemption mask, own index, and
 //! reaction class. All values were recovered from the start-up constructors
-//! at `0x476850` and `0x4745B0`; handler bodies are not ported.
+//! at `0x476850` and `0x4745B0`. The dispatcher records the state whose
+//! leave/enter handlers fire; `Creature` applies the recovered room-member
+//! enter/leave bodies. Other per-message bodies still depend on the job and
+//! room-object managers and are not ported.
 //!
 //! The dispatcher `0x471C10` checks the new row against the current row and
 //! the state table's preemption mask, fires leave/enter handlers, and updates
 //! the brain's current id and entry tick. Handler calls are recorded in
-//! [`DispatchOutcome`] but assumed to succeed; their bodies remain open.
+//! [`DispatchOutcome`]; the think count advances through [`MessageBrain::think`]
+//! the way `0x471E90` does.
 
 /// Number of message rows in the original table.
 pub const MESSAGE_COUNT: usize = 270;
@@ -197,6 +201,29 @@ impl Default for MessageBrain {
 }
 
 impl MessageBrain {
+    /// Advance the think counter and return the kind whose think handler
+    /// `0x471E90` calls, if any.
+    ///
+    /// The handler increments `brain+0x1c` and resolves the active row. When
+    /// the row is kind 2 it compares the kind of the outer id (`+0xdf`) with
+    /// the saved outer id (`+0x40`); equal kinds run that state's think slot,
+    /// otherwise no think handler is called.
+    pub fn think(&mut self) -> Option<u8> {
+        self.think_count = self.think_count.saturating_add(1);
+        let current = message(self.current)?;
+        let kind = if current.kind == 2 {
+            let outer = message(self.outer)?;
+            let saved = message(self.saved_outer)?;
+            if outer.kind != saved.kind {
+                return None;
+            }
+            outer.kind
+        } else {
+            current.kind
+        };
+        state(kind).and_then(|entry| entry.think).map(|_| kind)
+    }
+
     /// Run `0x471C10` with `id` as the new message id and `tick` as the
     /// level clock (`0x50B3C0`). Rejected dispatches leave the brain intact.
     pub fn post(&mut self, id: u16, tick: u64) -> DispatchOutcome {

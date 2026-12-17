@@ -9115,8 +9115,13 @@ write: only when it returns nonzero does the code store row `+0x25` at
 `RoomKind::use_action`; it dispatches message 1, the action and the
 no-action `0xf7` through the recovered 270-row table and `0x471c10` rules
 in `freedkii_core::message`, where the action post's acceptance now gates
-the write. The per-message handler bodies and the room member state remain
-unported, and the flag is still recomputed from the tile each tick.
+the write. `MessageBrain::think` advances the think count like `0x471e90`,
+and `Creature::post_message_at` runs the recovered room-member enter/leave
+bodies: states 4, 5, 11, 12, 13, 14, 15, 16, 17 and 31 set
+`Creature.room_member`, leave clears it, state 16 sets `combat_pit_fighter`
+and state 31 clears it. The room-work flag now checks that membership; the
+remaining per-message handler bodies that join the job and room-object
+managers are still unported.
 
 No creature animation timer is produced: no shipped instruction writes
 `creature+0xdc` for a creature or bits 1-2 of `+0xf0`, so the dispatcher's

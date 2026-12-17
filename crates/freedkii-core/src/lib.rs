@@ -343,6 +343,94 @@ pub enum CombatTarget {
     /// A Keeper creature id.
     Creature(u32),
 }
+
+/// One thing's recovered combat ring: the two eight-slot lists at `+0x4f7`
+/// and `+0x507`, plus the scratch target at `+0x4f5`.
+///
+/// `0x459d10(this, id, selector)` fills the first free slot of list 0 when
+/// `selector == 0`, otherwise list 1. `0x480772` scans slot by slot, taking
+/// the primary entry before the secondary one; [`CombatRing::slot_order`]
+/// preserves that order. A pair is reciprocal: `0x45d850` clears an id from
+/// either of the actor's lists and `0x45b820` cleans the opponent's side
+/// when a target is replaced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CombatRing {
+    /// Lists for selector 0 and every nonzero selector.
+    pub lists: [[Option<CombatTarget>; COMBAT_LINK_SLOTS]; 2],
+    /// Scratch target (`+0x4f5`), cleared when the link is unlinked.
+    pub scratch: Option<CombatTarget>,
+}
+
+impl Default for CombatRing {
+    fn default() -> Self {
+        CombatRing {
+            lists: [[None; COMBAT_LINK_SLOTS]; 2],
+            scratch: None,
+        }
+    }
+}
+
+impl CombatRing {
+    /// The list selected by the recovered nibble: zero picks list 0, every
+    /// other value picks list 1.
+    pub fn list(&self, selector: u8) -> &[Option<CombatTarget>; COMBAT_LINK_SLOTS] {
+        &self.lists[usize::from(selector != 0)]
+    }
+
+    fn list_mut(&mut self, selector: u8) -> &mut [Option<CombatTarget>; COMBAT_LINK_SLOTS] {
+        &mut self.lists[usize::from(selector != 0)]
+    }
+
+    /// Both lists in slotwise order: slot 0 primary then secondary, slot 1
+    /// primary then secondary, and so on (`0x480772`).
+    pub fn slot_order(&self) -> impl Iterator<Item = CombatTarget> + '_ {
+        (0..COMBAT_LINK_SLOTS)
+            .flat_map(|slot| [self.lists[0][slot], self.lists[1][slot]])
+            .flatten()
+    }
+
+    /// Both lists in slot order, primary list then secondary.
+    pub fn iter(&self) -> impl Iterator<Item = CombatTarget> + '_ {
+        self.lists.iter().flat_map(|list| list.iter()).flatten().copied()
+    }
+
+    /// Whether either list still has an empty slot, the condition behind
+    /// bit `0x40` of `+0x3e9` (`0x459c10`).
+    pub fn has_free_slot(&self) -> bool {
+        self.lists.iter().flatten().any(|slot| slot.is_none())
+    }
+
+    /// Append to the selected list unless the target is already in either
+    /// list. Returns false only when the selected list is full.
+    pub fn append(&mut self, target: CombatTarget, selector: u8) -> bool {
+        if self.iter().any(|entry| entry == target) {
+            return true;
+        }
+        let list = self.list_mut(selector);
+        let Some(slot) = list.iter_mut().find(|slot| slot.is_none()) else {
+            return false;
+        };
+        *slot = Some(target);
+        true
+    }
+
+    /// Remove `target` from either list (`0x45d850`).
+    pub fn remove(&mut self, target: CombatTarget) -> bool {
+        let mut removed = false;
+        for list in &mut self.lists {
+            for slot in list.iter_mut() {
+                if *slot == Some(target) {
+                    *slot = None;
+                    removed = true;
+                }
+            }
+        }
+        if self.scratch == Some(target) {
+            self.scratch = None;
+        }
+        removed
+    }
+}
 /// Ticks between a magic door's retaliatory fireballs: the guide's 8 seconds.
 pub const MAGIC_DOOR_RECHARGE: u32 = 8 * TICKS_PER_SECOND;
 /// Ticks between automatic door repairs.
@@ -3795,6 +3883,16 @@ pub struct Creature {
     /// message id, outer id, saved outer id, entry tick and think count.
     /// Transient and not saved, like `combat_links`.
     pub brain: MessageBrain,
+    /// The room this creature is a member of through its current message
+    /// state (`room+0x8a` membership). The enter handler at `0x4756d0` adds
+    /// it and the leave handler at `0x4765d0` removes it; kind 5 has its own
+    /// pair at `0x475d80`/`0x475e00`. Transient and not saved.
+    pub room_member: Option<RoomKind>,
+    /// Bit 15 of `creature+0x3e5`, `CombatPitFighter`. State 16's enter
+    /// handler `0x475820` sets it when the creature is on a Combat Pit cell
+    /// with the shipped `0x400` position offset, and state 31's enter handler
+    /// `0x475720` clears it. Transient and not saved.
+    pub combat_pit_fighter: bool,
 }
 
 impl Creature {
@@ -3953,16 +4051,88 @@ impl Creature {
             claim_tile: None,
             claim_strength: 0,
             brain: MessageBrain::default(),
+            room_member: None,
+            combat_pit_fighter: false,
         }
     }
 
-    /// Post a message id through the dispatcher `0x471c10` at `tick`.
-    ///
-    /// The leave, enter and think handler bodies are not ported; the outcome
-    /// records which table slots would have run and updates the brain's
-    /// current id, saved outer id, entry tick and think count.
+    /// Post a message id through `0x471c10` at `tick` with no room tile.
     pub fn post_message(&mut self, id: u16, tick: u64) -> DispatchOutcome {
-        self.brain.post(id, tick)
+        self.post_message_at(id, tick, None)
+    }
+
+    /// Post a message id and run the recovered enter/leave bodies.
+    ///
+    /// `tile` is the creature's current tile, used by the room-member enter
+    /// handlers (`0x4756d0` for kinds 4 and 11, `0x475d80` for kind 5,
+    /// `0x476570` for rest, `0x475ef0` for training, `0x476400` for prison,
+    /// `0x475820` for the Combat Pit, `0x4759f0` for the Casino and
+    /// `0x475720` for state 31). Leaving those states clears the membership.
+    pub fn post_message_at(
+        &mut self,
+        id: u16,
+        tick: u64,
+        tile: Option<Tile>,
+    ) -> DispatchOutcome {
+        let outcome = self.brain.post(id, tick);
+        if !outcome.accepted {
+            return outcome;
+        }
+        if let Some(kind) = outcome.left {
+            self.leave_message_state(kind);
+        }
+        if outcome.changed {
+            if let Some(kind) = outcome.entered {
+                self.enter_message_state(kind, tile);
+            }
+        }
+        outcome
+    }
+
+    /// Recovered leave bodies for the room-member states.
+    ///
+    /// Kinds 4, 5, 11, 12, 13, 14, 15, 16, 17 and 31 all remove the creature
+    /// from its room through `0x4765d0`/`0x475e00`/`0x476160`/`0x475c70`.
+    /// The Combat Pit flag is left alone by those leaves; state 31's enter
+    /// handler is what clears it.
+    pub fn leave_message_state(&mut self, kind: u8) {
+        if matches!(kind, 4 | 5 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 31) {
+            self.room_member = None;
+        }
+    }
+
+    /// Recovered enter bodies for the room-member states.
+    pub fn enter_message_state(&mut self, kind: u8, tile: Option<Tile>) {
+        let room = tile.and_then(Tile::room);
+        if matches!(kind, 4 | 5 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 31) {
+            self.room_member = room;
+        }
+        match kind {
+            16 => {
+                if room == Some(RoomKind::CombatPit) {
+                    self.combat_pit_fighter = true;
+                }
+            }
+            31 => {
+                if room == Some(RoomKind::CombatPit) {
+                    self.combat_pit_fighter = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Advance the current state's think counter (`0x471e90`).
+    ///
+    /// Returns the state kind whose think handler would run. The room-state
+    /// handlers that pay work or tick effects still depend on the job and
+    /// room-object managers; this keeps the brain's think count and state
+    /// resolution faithful for the handlers that are wired.
+    pub fn think_message(&mut self) -> Option<u8> {
+        if self.brain.current == 0 {
+            return None;
+        }
+        self.brain.think()
     }
 
     /// Summed work factor (`0x436980`): WorkModifier + WorkEnhancement.
@@ -4013,7 +4183,7 @@ impl Creature {
         let bypass = self.owner == GOOD_PLAYER || self.owner == NEUTRAL_PLAYER;
         let Some(room) = tile.and_then(Tile::room) else {
             if !bypass {
-                self.brain.post(0xf7, tick);
+                    self.post_message_at(0xf7, tick, tile);
             }
             self.room_work_bonus = false;
             return;
@@ -4026,17 +4196,17 @@ impl Creature {
         let action = room.use_action();
         if action == 0 {
             if !bypass {
-                self.brain.post(0xf7, tick);
+                self.post_message_at(0xf7, tick, tile);
             }
             self.room_work_bonus = false;
             return;
         }
-        let _ = self.brain.post(1, tick);
-        let outcome = self.brain.post(u16::from(action), tick);
+        let _ = self.post_message_at(1, tick, tile);
+        let outcome = self.post_message_at(u16::from(action), tick, tile);
         if !outcome.accepted {
             return;
         }
-        self.room_work_bonus = permission != 0;
+        self.room_work_bonus = permission != 0 && self.room_member == Some(room);
     }
 
     /// Possessed multiplier returned by `0x48cc60` with neutral session
@@ -6530,18 +6700,15 @@ pub struct World {
     pub grid: Grid,
     /// Creatures.
     pub creatures: Vec<Creature>,
-    /// The attacker's combat list: up to [`COMBAT_LINK_SLOTS`] opponents, in
-    /// the order they were engaged.
+    /// The recovered reciprocal combat ring, keyed by the thing that owns
+    /// the two eight-slot lists.
     ///
-    /// This is the port's half of the recovered ring: the original keeps two
-    /// eight-word lists and its attack pass (`0x480772`) walks them in order,
-    /// taking the first live id. The port ranks rival-side fresh candidates
-    /// with the recovered category scorer and fills the list when it engages,
-    /// then prefers a live linked enemy over a fresh pick. Category 0's Imp
-    /// claim branch is modelled on [`Creature::claim_target`] for human-
-    /// Keeper creatures; rival creatures bypass it, and the random claim
-    /// tile and full reciprocal linking protocol are not. Not saved.
-    pub combat_links: BTreeMap<u32, [Option<CombatTarget>; COMBAT_LINK_SLOTS]>,
+    /// Both directions of a pair are stored. The attack pass and the ring
+    /// count walk [`CombatRing::slot_order`], while the category scorer reads
+    /// attacker categories from the opposite direction. Category 0's Imp
+    /// claim branch is shared by human and rival Keepers; its scratch target
+    /// names the marked hero. Not saved.
+    pub combat_links: BTreeMap<CombatTarget, CombatRing>,
     /// The Keeper's selected creature group, in selection order.
     ///
     /// The original keeps a per-player set (`player+0x24d`) plus a cached
@@ -12923,18 +13090,75 @@ impl World {
     /// creature can cast whether or not a hero is in sight. Its beneficial
     /// arm inverts the friend/foe test and walks the caster's own side; its
     /// hostile arm keeps heroes and enemy Keeper creatures alike.
-    /// Add `target` to `attacker`'s combat list unless it is already there.
-    ///
-    /// Mirrors `0x459d10`: the first empty slot takes the pair, and a full
-    /// list drops the new opponent. The port fills a list as it engages, not
-    /// from the original's unrecovered scorer.
+    /// Add `target` to `attacker`'s combat ring, selector 0.
     fn link_combat(&mut self, attacker: u32, target: CombatTarget) {
-        let links = self.combat_links.entry(attacker).or_insert([None; COMBAT_LINK_SLOTS]);
-        if links.contains(&Some(target)) {
-            return;
+        self.link_combat_between(CombatTarget::Creature(attacker), target, 0);
+    }
+
+    /// Add `target` to `attacker`'s ring with the recovered selector, and
+    /// store the reciprocal link on the target.
+    ///
+    /// `0x459d10(this, id, selector)` fills the first free slot of list 0
+    /// when the selector byte is zero and list 1 otherwise, and returns 0
+    /// without storing when that list is full. The pair's other direction is
+    /// kept too; `0x45d850` clears an id from either list and `0x45b820`
+    /// cleans up the opponent's side when the target is replaced. The
+    /// scratch target records the most recent pick.
+    fn link_combat_between(
+        &mut self,
+        attacker: CombatTarget,
+        target: CombatTarget,
+        selector: u8,
+    ) -> bool {
+        if attacker == target {
+            return false;
         }
-        if let Some(slot) = links.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some(target);
+        let ring = self.combat_links.entry(attacker).or_default();
+        if !ring.append(target, selector) {
+            return false;
+        }
+        ring.scratch = Some(target);
+        let reciprocal = self.combat_links.entry(target).or_default();
+        if !reciprocal.iter().any(|entry| entry == attacker) {
+            reciprocal.append(attacker, 0);
+        }
+        true
+    }
+
+    /// Remove a pair from both sides of the reciprocal ring.
+    ///
+    /// `0x45d850` removes an id from either of the actor's lists and
+    /// `0x45b820` clears the same id from the opponent's two lists when the
+    /// actor replaces its target. Both directions and the scratch target are
+    /// cleared here so a dead or replaced pair cannot linger on either side.
+    fn unlink_combat(&mut self, attacker: CombatTarget, target: CombatTarget) {
+        if let Some(ring) = self.combat_links.get_mut(&attacker) {
+            ring.remove(target);
+        }
+        if let Some(ring) = self.combat_links.get_mut(&target) {
+            ring.remove(attacker);
+        }
+        let empty = self
+            .combat_links
+            .get(&attacker)
+            .map_or(true, |ring| ring.iter().next().is_none() && ring.scratch.is_none());
+        if empty {
+            self.combat_links.remove(&attacker);
+        }
+        let empty = self
+            .combat_links
+            .get(&target)
+            .map_or(true, |ring| ring.iter().next().is_none() && ring.scratch.is_none());
+        if empty {
+            self.combat_links.remove(&target);
+        }
+    }
+
+    /// Clear `target` from `attacker`'s scratch slot without touching either
+    /// list (`0x45b820`'s selection cleanup).
+    fn clear_combat_scratch(&mut self, attacker: CombatTarget) {
+        if let Some(ring) = self.combat_links.get_mut(&attacker) {
+            ring.scratch = None;
         }
     }
 
@@ -13473,6 +13697,7 @@ impl World {
         for creature in creatures.iter_mut() {
             let room_tile = grid.get(creature.at.0, creature.at.1);
             creature.refresh_room_work_bonus_at(room_tile, self.tick);
+            let _think_state = creature.think_message();
             if self.tick_creature_clock(
                 creature,
                 &allies,
@@ -13811,84 +14036,43 @@ impl World {
 
             let mut fighting = directed;
             let side = creature_side(creature, keeper);
-            if let Some(id) = creature.claim_target {
-                let valid = self.heroes.iter().any(|hero| {
-                    hero.id == id
-                        && hero.hp > 0
-                        && guard_post_claim(&grid, keeper, side, hero.at)
-                });
-                if !valid {
-                    creature.claim_target = None;
-                    creature.claim_tile = None;
-                    creature.claim_strength = 0;
-                }
-            }
             // The recovered category-0 claim branch `0x45b180`: an Imp whose
             // owner is not Good or Neutral and that is not near its own
             // player position marks a Good creature inside one of its side's
             // Guard Posts when the ground there is mostly the enemy's.
-            if !directed
-                && creature.kind.group_fear() == 0
-                && side != GOOD_PLAYER
-                && side != NEUTRAL_PLAYER
-            {
-                let owner_at = if side == keeper {
-                    Some(self.heart_at)
-                } else {
-                    self.rivals
-                        .iter()
-                        .find(|rival| rival.id == side)
-                        .map(|rival| rival.heart_at)
-                };
-                let near_owner = owner_at.map_or(false, |at| {
-                    tile_distance_squared(creature.at, at)
-                        < i64::from(CLAIM_NEAR_OWNER_DISTANCE)
-                });
-                if !near_owner {
-                    let seeker_id = creature.id;
-                    let mut chosen = None;
-                    for hero in &self.heroes {
-                        if hero.hp <= 0
-                            || !guard_post_claim(&grid, keeper, side, hero.at)
-                        {
-                            continue;
-                        }
-                        if creature_view.iter().any(|other| {
-                            other.id != seeker_id && other.claim_target == Some(hero.id)
-                        }) {
-                            continue;
-                        }
-                        let enemy = ground_score(
-                            GOOD_PLAYER,
-                            hero.at,
-                            &creature_view,
-                            &self.heroes,
-                            &self.curves,
-                        );
-                        let own = ground_score(
-                            side,
-                            hero.at,
-                            &creature_view,
-                            &self.heroes,
-                            &self.curves,
-                        );
-                        if own * 3 / 4 >= enemy {
-                            continue;
-                        }
-                        let strength = (enemy - own * 3 / 4) * 3 / 2;
-                        chosen = Some((hero.id, hero.at, strength));
-                        break;
-                    }
-                    if let Some((hero_id, at, strength)) = chosen {
-                        creature.claim_target = Some(hero_id);
-                        creature.claim_tile = Some(at);
-                        creature.claim_strength = strength;
-                        continue;
-                    }
-                    creature.claim_target = None;
-                    creature.claim_tile = None;
-                    creature.claim_strength = 0;
+            let owner_at = if side == keeper {
+                Some(self.heart_at)
+            } else {
+                self.rivals
+                    .iter()
+                    .find(|rival| rival.id == side)
+                    .map(|rival| rival.heart_at)
+            };
+            let before_claim = creature.claim_target;
+            let (claim_changed, fresh_claim) = update_claim_branch(
+                creature,
+                &grid,
+                keeper,
+                side,
+                owner_at,
+                &self.heroes,
+                &creature_view,
+                &self.curves,
+                directed,
+            );
+            let attacker_key = CombatTarget::Creature(creature.id);
+            if claim_changed {
+                if let Some(old) = before_claim {
+                    self.unlink_combat(attacker_key, CombatTarget::Hero(old));
                 }
+                if let Some(new) = creature.claim_target {
+                    self.link_combat_between(attacker_key, CombatTarget::Hero(new), 0);
+                } else {
+                    self.clear_combat_scratch(attacker_key);
+                }
+            }
+            if fresh_claim {
+                continue;
             }
             // The original's attack pass walks the combat list in order and
             // takes the first live entry (`0x480772`). The hero pick stays
@@ -13900,12 +14084,11 @@ impl World {
             let mut hero_target = nearest_hero(&self.heroes, creature.at);
             if let Some((linked, distance)) = self
                 .combat_links
-                .get(&creature.id)
-                .map(|links| {
-                    links
-                        .iter()
-                        .flatten()
-                        .filter_map(|link| match *link {
+                .get(&CombatTarget::Creature(creature.id))
+                .map(|ring| {
+                    ring
+                        .slot_order()
+                        .filter_map(|link| match link {
                             CombatTarget::Hero(id) => self
                                 .heroes
                                 .iter()
@@ -14060,12 +14243,11 @@ impl World {
                 // list, then fall back to the lowest-scoring enemy.
                 let linked = self
                     .combat_links
-                    .get(&creature.id)
-                    .map(|links| {
-                        links
-                            .iter()
-                            .flatten()
-                            .filter_map(|link| match *link {
+                    .get(&CombatTarget::Creature(creature.id))
+                    .map(|ring| {
+                        ring
+                            .slot_order()
+                            .filter_map(|link| match link {
                                 CombatTarget::Creature(id) => rival_units
                                     .iter()
                                     .find(|(unit, _, owner, _)| {
@@ -15277,6 +15459,17 @@ impl World {
         let mut doors = std::mem::take(&mut self.doors);
         let mut grid = std::mem::take(&mut self.grid);
         let ring_index = ring_index(&self.combat_links, &creatures, &heroes);
+        let snapshots: Vec<CreatureSnapshot> = creatures
+            .iter()
+            .map(|creature| CreatureSnapshot {
+                id: creature.id,
+                at: creature.at,
+                side: creature_side(creature, keeper),
+                hp: creature.hp,
+                threat: i64::from(creature.threat()),
+                claim_target: creature.claim_target,
+            })
+            .collect();
         let hearts: Vec<(u8, (i32, i32))> = self
             .rivals
             .iter()
@@ -15358,6 +15551,42 @@ impl World {
                     continue;
                 }
             }
+            // The same category-0 claim branch runs for rival Keepers: an
+            // Imp not near its own heart marks a Good hero inside one of its
+            // side's Guard Posts when the ground there favors the enemy.
+            if creatures[index].job != Job::Leaving {
+                let side = owner;
+                let heart_at = hearts
+                    .iter()
+                    .find(|(id, _)| *id == side)
+                    .map(|(_, at)| *at);
+                let before_claim = creatures[index].claim_target;
+                let (claim_changed, fresh_claim) = update_claim_branch(
+                    &mut creatures[index],
+                    &grid,
+                    keeper,
+                    side,
+                    heart_at,
+                    &heroes,
+                    &snapshots,
+                    &self.curves,
+                    false,
+                );
+                let attacker_key = CombatTarget::Creature(creatures[index].id);
+                if claim_changed {
+                    if let Some(old) = before_claim {
+                        self.unlink_combat(attacker_key, CombatTarget::Hero(old));
+                    }
+                    if let Some(new) = creatures[index].claim_target {
+                        self.link_combat_between(attacker_key, CombatTarget::Hero(new), 0);
+                    } else {
+                        self.clear_combat_scratch(attacker_key);
+                    }
+                }
+                if fresh_claim {
+                    continue;
+                }
+            }
             // The lowest-scoring hostile thing: a hero or another side's
             // creature, ranked by the recovered category scorer.
             let seeker_category = creatures[index].kind.group_fear();
@@ -15426,6 +15655,15 @@ impl World {
                 // sight.
                 let intruding = grid.owner(target_at.0, target_at.1) == owner;
                 if nearest <= RIVAL_SENSE || intruding {
+                    let picked = if let Some(slot) = hero {
+                        Some(CombatTarget::Hero(heroes[slot].id))
+                    } else {
+                        unit.map(|slot| CombatTarget::Creature(creatures[slot].id))
+                    };
+                    if let Some(picked) = picked {
+                        let attacker = CombatTarget::Creature(creatures[index].id);
+                        self.link_combat_between(attacker, picked, 0);
+                    }
                     if nearest <= creatures[index].kind.range() {
                         if creatures[index].cooldown == 0 {
                             let damage = creatures[index].damage();
@@ -18344,6 +18582,8 @@ impl World {
                         claim_tile: None,
                         claim_strength: 0,
                         brain: MessageBrain::default(),
+                        room_member: None,
+                        combat_pit_fighter: false,
                     });
                 }
                 "group" => {
@@ -19668,24 +19908,24 @@ fn fixed_distance_squared(a: (i32, i32), b: (i32, i32)) -> i64 {
 /// value is `(category 1 or 2, category 4)`. Built once per tick rather than
 /// rescanning every combat list per candidate.
 fn ring_index(
-    links: &BTreeMap<u32, [Option<CombatTarget>; COMBAT_LINK_SLOTS]>,
+    links: &BTreeMap<CombatTarget, CombatRing>,
     creatures: &[Creature],
     heroes: &[Hero],
 ) -> BTreeMap<CombatTarget, (u32, u32)> {
-    let mut categories: BTreeMap<u32, u8> = BTreeMap::new();
+    let mut categories: BTreeMap<CombatTarget, u8> = BTreeMap::new();
     for creature in creatures {
-        categories.insert(creature.id, creature.kind.group_fear());
+        categories.insert(CombatTarget::Creature(creature.id), creature.kind.group_fear());
     }
     for hero in heroes {
-        categories.entry(hero.id).or_insert_with(|| hero.kind.group_fear());
+        categories.insert(CombatTarget::Hero(hero.id), hero.kind.group_fear());
     }
     let mut counts: BTreeMap<CombatTarget, (u32, u32)> = BTreeMap::new();
-    for (attacker, slots) in links {
+    for (attacker, ring) in links {
         let Some(category) = categories.get(attacker).copied() else {
             continue;
         };
-        for target in slots.iter().flatten() {
-            let entry = counts.entry(*target).or_insert((0, 0));
+        for target in ring.iter() {
+            let entry = counts.entry(target).or_insert((0, 0));
             if matches!(category, 1 | 2) {
                 entry.0 += 1;
             } else if category == 4 {
@@ -19792,6 +20032,85 @@ fn guard_post_claim(
         && at.0 < right + slack
         && at.1 > top - slack
         && at.1 < bottom + slack
+}
+
+/// The category-0 claim branch `0x45b180` shared by human and rival passes.
+///
+/// The creature's existing claim is kept only while its target is a live
+/// hero inside the owner side's Guard Post. An Imp with `group_fear() == 0`
+/// on a side other than Good or Neutral, not within the near-owner radius,
+/// marks the first Good hero inside such a post whose ground score beats the
+/// owner's by more than one quarter. Returns whether the claim changed and
+/// whether this call picked a fresh claim (the branch `continue`s on a pick).
+fn update_claim_branch(
+    creature: &mut Creature,
+    grid: &Grid,
+    keeper: u8,
+    side: u8,
+    owner_at: Option<(i32, i32)>,
+    heroes: &[Hero],
+    snapshots: &[CreatureSnapshot],
+    curves: &LevelCurves,
+    directed: bool,
+) -> (bool, bool) {
+    let before = creature.claim_target;
+    if let Some(id) = creature.claim_target {
+        let valid = heroes.iter().any(|hero| {
+            hero.id == id
+                && hero.hp > 0
+                && guard_post_claim(grid, keeper, side, hero.at)
+        });
+        if !valid {
+            creature.claim_target = None;
+            creature.claim_tile = None;
+            creature.claim_strength = 0;
+        }
+    }
+    if directed
+        || creature.kind.group_fear() != 0
+        || side == GOOD_PLAYER
+        || side == NEUTRAL_PLAYER
+    {
+        return (creature.claim_target != before, false);
+    }
+    let near_owner = owner_at.map_or(false, |at| {
+        tile_distance_squared(creature.at, at) < i64::from(CLAIM_NEAR_OWNER_DISTANCE)
+    });
+    if near_owner {
+        return (creature.claim_target != before, false);
+    }
+    let seeker_id = creature.id;
+    let mut chosen = None;
+    for hero in heroes {
+        if hero.hp <= 0 || !guard_post_claim(grid, keeper, side, hero.at) {
+            continue;
+        }
+        if snapshots
+            .iter()
+            .any(|other| other.id != seeker_id && other.claim_target == Some(hero.id))
+        {
+            continue;
+        }
+        let enemy = ground_score(GOOD_PLAYER, hero.at, snapshots, heroes, curves);
+        let own = ground_score(side, hero.at, snapshots, heroes, curves);
+        if own * 3 / 4 >= enemy {
+            continue;
+        }
+        let strength = (enemy - own * 3 / 4) * 3 / 2;
+        chosen = Some((hero.id, hero.at, strength));
+        break;
+    }
+    let fresh = chosen.is_some();
+    if let Some((hero_id, at, strength)) = chosen {
+        creature.claim_target = Some(hero_id);
+        creature.claim_tile = Some(at);
+        creature.claim_strength = strength;
+    } else {
+        creature.claim_target = None;
+        creature.claim_tile = None;
+        creature.claim_strength = 0;
+    }
+    (creature.claim_target != before || fresh, fresh)
 }
 
 /// `0x4ef960`: sum the level-scaled threat of one side's things strictly
@@ -28247,24 +28566,67 @@ mod tests {
     }
 
     #[test]
-    fn combat_links_take_the_first_free_slot() {
+    fn combat_ring_slots_reciprocity_and_scan_order() {
         let mut world = world_with_specials(&[]);
-        world.link_combat(7, CombatTarget::Hero(11));
-        world.link_combat(7, CombatTarget::Hero(11));
-        world.link_combat(7, CombatTarget::Creature(3));
-        let links = world.combat_links[&7];
-        assert_eq!(links[0], Some(CombatTarget::Hero(11)));
-        assert_eq!(links[1], Some(CombatTarget::Creature(3)));
-        assert_eq!(links[2], None, "a duplicate takes no slot");
-        for id in 0..COMBAT_LINK_SLOTS as u32 {
-            world.link_combat(8, CombatTarget::Creature(100 + id));
-        }
-        world.link_combat(8, CombatTarget::Creature(999));
-        let full = world.combat_links[&8];
-        assert!(full.iter().all(|slot| slot.is_some()));
+        let attacker = CombatTarget::Creature(7);
+        let hero = CombatTarget::Hero(11);
+        let creature = CombatTarget::Creature(3);
+        assert!(world.link_combat_between(attacker, hero, 0));
+        assert!(world.link_combat_between(attacker, hero, 0));
+        assert!(world.link_combat_between(attacker, creature, 5));
+        let ring = world.combat_links[&attacker];
+        assert_eq!(ring.lists[0][0], Some(hero), "selector 0 uses primary");
+        assert_eq!(ring.lists[1][0], Some(creature), "other uses secondary");
+        assert_eq!(ring.lists[0][1], None, "a duplicate takes no slot");
+        assert_eq!(ring.scratch, Some(creature));
         assert!(
-            !full.contains(&Some(CombatTarget::Creature(999))),
-            "a full list drops the new opponent"
+            world.combat_links[&hero].lists[0].contains(&Some(attacker)),
+            "the target links back"
+        );
+        assert!(
+            world.combat_links[&creature].lists[0].contains(&Some(attacker))
+        );
+
+        world.unlink_combat(attacker, hero);
+        let ring = world.combat_links[&attacker];
+        assert!(ring.iter().all(|entry| entry != hero));
+        assert!(!world.combat_links.contains_key(&hero));
+        assert!(ring.iter().any(|entry| entry == creature));
+        world.unlink_combat(attacker, creature);
+        assert!(!world.combat_links.contains_key(&attacker));
+        assert!(!world.combat_links.contains_key(&creature));
+
+        let filler = CombatTarget::Creature(8);
+        for id in 0..COMBAT_LINK_SLOTS as u32 {
+            assert!(world.link_combat_between(
+                filler,
+                CombatTarget::Creature(100 + id),
+                1
+            ));
+        }
+        assert!(
+            !world.link_combat_between(filler, CombatTarget::Creature(999), 1),
+            "a full secondary list rejects a new opponent"
+        );
+        assert!(world.link_combat_between(filler, CombatTarget::Creature(100), 0));
+        let full = world.combat_links[&filler];
+        assert!(full.lists[0].iter().all(|slot| slot.is_none()));
+        assert!(full.lists[1].iter().all(|slot| slot.is_some()));
+        assert!(!full.iter().any(|entry| entry == CombatTarget::Creature(999)));
+
+        let mut order = CombatRing::default();
+        order.lists[0][0] = Some(CombatTarget::Hero(1));
+        order.lists[1][0] = Some(CombatTarget::Hero(2));
+        order.lists[0][1] = Some(CombatTarget::Hero(3));
+        let scanned: Vec<CombatTarget> = order.slot_order().collect();
+        assert_eq!(
+            scanned,
+            vec![
+                CombatTarget::Hero(1),
+                CombatTarget::Hero(2),
+                CombatTarget::Hero(3)
+            ],
+            "each slot takes primary before secondary"
         );
     }
 
@@ -30509,6 +30871,85 @@ mod tests {
         assert_eq!(claim.claim_target, Some(100));
         assert_eq!(claim.claim_tile, Some((10, 10)));
         assert!(claim.claim_strength > 0);
+        assert_eq!(
+            world.combat_links[&CombatTarget::Creature(500)].scratch,
+            Some(CombatTarget::Hero(100)),
+            "the claim marks the hero in the ring"
+        );
+        assert!(
+            world.combat_links[&CombatTarget::Hero(100)]
+                .iter()
+                .any(|entry| entry == CombatTarget::Creature(500))
+        );
+    }
+
+    #[test]
+    fn rival_imp_claims_a_hero_in_its_guard_post() {
+        let mut world = open_world();
+        world.grid = Grid::filled(20, 10, Tile::Floor);
+        world.rivals.push(RivalKeeper {
+            id: 5,
+            name: "Rival".to_string(),
+            personality: 0,
+            gold: 0,
+            mana: 0,
+            heart_at: (18, 8),
+            heart_hp: 400,
+            heart_max: 400,
+            killed_by: None,
+            portal_pool: PortalPool::new(),
+            portal_walks: BTreeMap::new(),
+            available_rooms: Vec::new(),
+            available_spells: Vec::new(),
+            available_traps: Vec::new(),
+            available_doors: Vec::new(),
+            research_order: Vec::new(),
+            research_step: 0,
+            research_progress: 0,
+        });
+        for (x, y) in [(8, 4), (10, 4), (8, 6)] {
+            world.grid.set(x, y, Tile::GuardRoom);
+            world.grid.set_owner(x, y, 5);
+        }
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut imp = Creature::new(600, CreatureKind::Imp, (1, 1));
+        imp.owner = 5;
+        world.creatures.push(imp);
+        for (index, (x, y)) in [(8, 4), (9, 4), (8, 5)].iter().enumerate() {
+            world.heroes.push(Hero {
+                id: 200 + index as u32,
+                kind: HeroKind::Guard,
+                level: 1,
+                at: (*x, *y),
+                hp: 300,
+                max_hp: 300,
+                boss: false,
+                damage: 5,
+                bounty: 10,
+                cooldown: 0,
+                move_cooldown: 0,
+                enraged: 0,
+                poison: 0,
+                frozen: 0,
+                fear: 0,
+                panic: 0,
+                slow: 0,
+                sleep: 0,
+            });
+        }
+        world.run_rivals();
+        let imp = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 600)
+            .expect("imp survives");
+        assert_eq!(imp.claim_target, Some(200));
+        assert_eq!(imp.claim_tile, Some((8, 4)));
+        assert_eq!(
+            world.combat_links[&CombatTarget::Creature(600)].scratch,
+            Some(CombatTarget::Hero(200))
+        );
     }
 
     #[test]
@@ -30550,5 +30991,37 @@ mod tests {
         good.refresh_room_work_bonus_at(Some(Tile::Library), 45);
         assert!(good.room_work_bonus);
         assert_eq!(good.brain.current, 0x35);
+        assert_eq!(good.room_member, Some(RoomKind::Library));
+    }
+
+    #[test]
+    fn room_member_state_and_combat_pit_flag_follow_messages() {
+        let mut warlock = Creature::new(1, CreatureKind::Warlock, (0, 0));
+        warlock.refresh_room_work_bonus_at(Some(Tile::Library), 42);
+        assert_eq!(warlock.room_member, Some(RoomKind::Library));
+        assert_eq!(warlock.think_message(), Some(4));
+        assert_eq!(warlock.brain.think_count, 1);
+
+        // Moving to a room state the mask allows leaves the old room.
+        let outcome = warlock.post_message_at(0x72, 43, Some(Tile::Prison));
+        assert!(outcome.accepted);
+        assert_eq!(warlock.room_member, Some(RoomKind::Prison));
+        warlock.leave_message_state(14);
+        assert_eq!(warlock.room_member, None);
+
+        let mut fighter = Creature::new(2, CreatureKind::Goblin, (0, 0));
+        fighter.enter_message_state(16, Some(Tile::CombatPit));
+        assert_eq!(fighter.room_member, Some(RoomKind::CombatPit));
+        assert!(fighter.combat_pit_fighter);
+        fighter.leave_message_state(16);
+        assert_eq!(fighter.room_member, None);
+        assert!(fighter.combat_pit_fighter, "leave does not clear the flag");
+        fighter.enter_message_state(31, Some(Tile::CombatPit));
+        assert!(!fighter.combat_pit_fighter, "state 31 clears the flag");
+
+        let mut other = Creature::new(3, CreatureKind::Goblin, (0, 0));
+        other.enter_message_state(16, Some(Tile::Library));
+        assert_eq!(other.room_member, Some(RoomKind::Library));
+        assert!(!other.combat_pit_fighter);
     }
 }
