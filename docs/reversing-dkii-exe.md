@@ -2552,11 +2552,21 @@ resets `+0x10A = 0`.
 
 **Port status.** FreeDKII traps are persistent and use the shipped recharge:
 `TrapKind::recharge_turns` holds the table and `recharge_ticks` converts it
-at three port ticks an engine turn. Every trap's `cooldown` gates firing and
-Trigger chains check it to terminate; the `Trap::charges` field is authored
-map metadata kept only for saves. Trap health and self-repair, creature
-disarming, the `+0x102` ambient effect branch and Trigger's `+0x10C` pulse
-delay are documented here and not yet modelled.
+at three port ticks an engine turn. Every trap's `cooldown` gates firing;
+the `Trap::charges` field is authored map metadata kept only for saves.
+Trap health and self-repair are modelled through `TrapKind::hp`/`repair`
+and `Trap::hp`/`repair_timer`: the repair word is batched into whole hit
+points every `TRAP_REPAIR_PERIOD_TICKS` (120 port ticks), and the original's
+`+0x106` catch-up burst from a fresh zero timestamp is deliberately not
+reproduced. `Trap::ambient_timer` follows the `+0x1D8` period while the
+port has no sound or visual consumer for the `+0x1F6` effect. Trigger's
+`+0x10C` four-step pulse is modelled by `Trap::pulse`/`pulse_timer`: firing
+runs step 1 immediately, then one step every engine turn, and only step 4
+reaches the orthogonal neighbours (nine port ticks after firing).
+`Trap::trigger_target` stores the `+0x116` target. All new trap fields are
+saved in format 71. Creature disarming (`+0x114`, `0x49F3A0`) and the Rogue
+trap-tag handlers (`0x458700`, `0x4587C0`, `0x458880`, `0x458A80`, job
+`0xD`) are documented but not modelled, so traps cannot yet be disarmed.
 
 The trap table's last rows are not traps. Record 12 is **`Magic Door`**, which
 is how the magic door fires back: `Doors.kwd +0x227` holds 12 for that door and

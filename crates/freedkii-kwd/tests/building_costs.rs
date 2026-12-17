@@ -115,6 +115,37 @@ fn trap_costs_match_the_core() {
             kind.cost(),
             "{name} gold cost is the shipped 0x1F2 field"
         );
+        assert_eq!(
+            word(record, 0x1F0) as i32,
+            kind.hp() * 10,
+            "{name} health is the shipped tenths 0x1F0 field"
+        );
+        assert_eq!(
+            u16::from(record[0x241]) as i32,
+            kind.repair(),
+            "{name} repair is the shipped 0x241 byte"
+        );
+        assert_eq!(
+            word(record, 0x1F6) as u16,
+            kind.ambient_effect(),
+            "{name} ambient effect is the shipped 0x1F6 field"
+        );
+        assert_eq!(
+            word(record, 0x1F8) as u16,
+            kind.idle_sound(),
+            "{name} idle sound is the shipped 0x1F8 field"
+        );
+        let period = u32::from_le_bytes([
+            record[0x1D8],
+            record[0x1D9],
+            record[0x1DA],
+            record[0x1DB],
+        ]);
+        assert_eq!(
+            period,
+            kind.ambient_period_turns(),
+            "{name} ambient period is the shipped 0x1D8 field"
+        );
     }
 
     assert_eq!(table.count(), 15, "the table ships 15 trap records");

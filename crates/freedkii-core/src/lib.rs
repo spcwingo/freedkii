@@ -498,6 +498,17 @@ pub const MAGIC_DOOR_RECHARGE: u32 = 8 * TICKS_PER_SECOND;
 /// `docs/reversing-dkii-exe.md`, "Recovered: what a thing's definition slot
 /// holds".
 pub const DOOR_REPAIR_PERIOD_TICKS: u64 = 10;
+/// Port ticks per trap self-repair batch.
+///
+/// The original adds the `Traps.kwd +0x241` tenths word every four engine
+/// turns. Ten such turns make one whole hit point at the port's scale, so
+/// the batch is `4 * TICKS_PER_ENGINE_TURN * 10`.
+pub const TRAP_REPAIR_PERIOD_TICKS: u32 =
+    4 * TICKS_PER_ENGINE_TURN * 10;
+/// Port ticks between Trigger pulse steps: one engine turn.
+pub const TRAP_PULSE_STEP_TICKS: u32 = TICKS_PER_ENGINE_TURN;
+/// Steps of the Trigger pulse countdown (`+0x10C` starts at 4).
+pub const TRAP_PULSE_STEPS: u8 = 4;
 /// Engine ticks in one level cadence step.
 ///
 /// `Level+0x12b6` is copied from the level record's `+0x1182` word and is 4 in
@@ -6149,6 +6160,119 @@ impl TrapKind {
         self.recharge_turns() / 4
     }
 
+    /// Trap hit points, from the `Traps.kwd` health word at `+0x1F0`.
+    ///
+    /// The file counts health in tenths; the port keeps whole hit points,
+    /// like [`DoorKind::hp`]. The shipped rows are Gas 30, Boulder 80,
+    /// Sentry 30, Alarm 20, Fireburst 80, Lightning 60, Freeze 60, Fear 60,
+    /// Trigger 20, Spike 40 and Guard Post 20.
+    pub fn hp(self) -> i32 {
+        match self {
+            TrapKind::Gas => 30,
+            TrapKind::Boulder => 80,
+            TrapKind::Sentry => 30,
+            TrapKind::Alarm => 20,
+            TrapKind::Fireburst => 80,
+            TrapKind::Lightning => 60,
+            TrapKind::Freeze => 60,
+            TrapKind::Fear => 60,
+            TrapKind::Trigger => 20,
+            TrapKind::Spike => 40,
+            TrapKind::GuardPost => 20,
+        }
+    }
+
+    /// Self-repair word from `Traps.kwd +0x241`.
+    ///
+    /// The shipped values are Gas 6, Boulder 16, Sentry 6, Alarm 4,
+    /// Fireburst 16, Lightning 12, Freeze 12, Fear 12, Trigger 4, Spike 8
+    /// and Guard Post 4. The original adds the tenths word every four
+    /// engine turns; the port batches it into whole points and applies it
+    /// every [`TRAP_REPAIR_PERIOD_TICKS`] ticks.
+    pub fn repair(self) -> i32 {
+        match self {
+            TrapKind::Gas => 6,
+            TrapKind::Boulder => 16,
+            TrapKind::Sentry => 6,
+            TrapKind::Alarm => 4,
+            TrapKind::Fireburst => 16,
+            TrapKind::Lightning => 12,
+            TrapKind::Freeze => 12,
+            TrapKind::Fear => 12,
+            TrapKind::Trigger => 4,
+            TrapKind::Spike => 8,
+            TrapKind::GuardPost => 4,
+        }
+    }
+
+    /// Ambient effect id from `Traps.kwd +0x1F6`.
+    ///
+    /// Only Gas 115, Fireburst 264, Lightning 5 and Freeze 110 are nonzero;
+    /// the trap tick plays the effect every ambient period while active.
+    pub fn ambient_effect(self) -> u16 {
+        match self {
+            TrapKind::Gas => 115,
+            TrapKind::Fireburst => 264,
+            TrapKind::Lightning => 5,
+            TrapKind::Freeze => 110,
+            TrapKind::Boulder
+            | TrapKind::Sentry
+            | TrapKind::Alarm
+            | TrapKind::Fear
+            | TrapKind::Trigger
+            | TrapKind::Spike
+            | TrapKind::GuardPost => 0,
+        }
+    }
+
+    /// Ambient period in engine turns from `Traps.kwd +0x1D8`.
+    ///
+    /// The shipped intervals are Gas 160, Sentry 40, Fireburst 120,
+    /// Lightning 80 and Freeze 8; the other rows carry zero.
+    pub fn ambient_period_turns(self) -> u32 {
+        match self {
+            TrapKind::Gas => 160,
+            TrapKind::Sentry => 40,
+            TrapKind::Fireburst => 120,
+            TrapKind::Lightning => 80,
+            TrapKind::Freeze => 8,
+            TrapKind::Boulder
+            | TrapKind::Alarm
+            | TrapKind::Fear
+            | TrapKind::Trigger
+            | TrapKind::Spike
+            | TrapKind::GuardPost => 0,
+        }
+    }
+
+    /// Port ticks between ambient effects, or zero when the row has none.
+    pub fn ambient_period_ticks(self) -> u32 {
+        if self.ambient_effect() == 0 {
+            return 0;
+        }
+        self.ambient_period_turns() * TICKS_PER_ENGINE_TURN
+    }
+
+    /// Idle sound id from `Traps.kwd +0x1F8`.
+    ///
+    /// Every row but Boulder (0) names a sound: Gas, Sentry, Fireburst,
+    /// Lightning, Freeze, Fear, Spike and Guard Post use 63, while Alarm and
+    /// Trigger use 263.
+    pub fn idle_sound(self) -> u16 {
+        match self {
+            TrapKind::Boulder => 0,
+            TrapKind::Alarm | TrapKind::Trigger => 263,
+            TrapKind::Gas
+            | TrapKind::Sentry
+            | TrapKind::Fireburst
+            | TrapKind::Lightning
+            | TrapKind::Freeze
+            | TrapKind::Fear
+            | TrapKind::Spike
+            | TrapKind::GuardPost => 63,
+        }
+    }
+
     /// Tiles from the trap at which it senses intruders. Every trap but the
     /// freeze and fear blasts waits for a foot on its own tile; a guard post
     /// watches its sphere and passes the sighting to the defenders about it.
@@ -6570,6 +6694,42 @@ pub struct Trap {
     pub owner: u8,
     /// Port ticks until the trap can fire again; 0 when ready.
     pub cooldown: u32,
+    /// Hit points left, from `Traps.kwd +0x1F0` divided by ten.
+    pub hp: i32,
+    /// Port ticks accumulated toward the next self-repair batch.
+    pub repair_timer: u32,
+    /// Port ticks until the next ambient effect; 0 disables it.
+    pub ambient_timer: u32,
+    /// Trigger pulse countdown (`+0x10C`), 0 when idle.
+    pub pulse: u8,
+    /// Port ticks until the next pulse step.
+    pub pulse_timer: u32,
+    /// The thing a Trigger caught when it fired (`+0x116`).
+    pub trigger_target: Option<CombatTarget>,
+}
+
+impl Trap {
+    /// A fresh trap at the world clock's current engine turn.
+    pub fn new(
+        at: (i32, i32),
+        kind: TrapKind,
+        charges: u8,
+        owner: u8,
+    ) -> Trap {
+        Trap {
+            at,
+            kind,
+            charges,
+            owner,
+            cooldown: 0,
+            hp: kind.hp(),
+            repair_timer: 0,
+            ambient_timer: kind.ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
+        }
+    }
 }
 
 /// Per-target trap damage context with the record identity it came from.
@@ -8819,6 +8979,12 @@ impl World {
                     charges: placed.charges.max(1),
                     owner: placed.owner,
                     cooldown: 0,
+                    hp: (placed.kind).hp(),
+                    repair_timer: 0,
+                    ambient_timer: (placed.kind).ambient_period_ticks(),
+                    pulse: 0,
+                    pulse_timer: 0,
+                    trigger_target: None,
                 });
             }
         }
@@ -11502,6 +11668,12 @@ impl World {
             charges: 0,
             owner: self.keeper_id(),
             cooldown: 0,
+            hp: (kind).hp(),
+            repair_timer: 0,
+            ambient_timer: (kind).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         if spare.is_some() {
             self.log(format!(
@@ -16997,6 +17169,12 @@ impl World {
                             charges: 0,
                             owner: id,
                             cooldown: 0,
+                            hp: (kind).hp(),
+                            repair_timer: 0,
+                            ambient_timer: (kind).ambient_period_ticks(),
+                            pulse: 0,
+                            pulse_timer: 0,
+                            trigger_target: None,
                         });
                         self.log(format!(
                             "{name} sets a {} at ({}, {}).",
@@ -18268,11 +18446,46 @@ impl World {
         }
     }
 
+    /// Advance every trap's self-repair batch and ambient timer.
+    ///
+    /// The original adds the tenths repair word every four engine turns and
+    /// fires the ambient effect every settings+0x84 turns while the trap is
+    /// alive. The port batches the repair into whole hit points at
+    /// [`TRAP_REPAIR_PERIOD_TICKS`]; ambient effects have no sound or visual
+    /// consumer in the port, so their timer is still maintained.
+    fn advance_trap_lifecycle(&mut self) {
+        for trap in &mut self.traps {
+            let repair = trap.kind.repair();
+            if repair > 0 {
+                trap.repair_timer += 1;
+                if trap.repair_timer >= TRAP_REPAIR_PERIOD_TICKS {
+                    trap.repair_timer -= TRAP_REPAIR_PERIOD_TICKS;
+                    let max = trap.kind.hp();
+                    if trap.hp < max {
+                        trap.hp = (trap.hp + repair).min(max);
+                    }
+                }
+            }
+            let ambient = trap.kind.ambient_period_ticks();
+            if ambient == 0 {
+                trap.ambient_timer = 0;
+            } else if trap.ambient_timer == 0 {
+                trap.ambient_timer = ambient;
+            } else {
+                trap.ambient_timer -= 1;
+                if trap.ambient_timer == 0 {
+                    trap.ambient_timer = ambient;
+                }
+            }
+        }
+    }
+
     fn run_traps(&mut self) {
         if self.traps.is_empty() {
             self.run_trap_dread_fields();
             return;
         }
+        self.advance_trap_lifecycle();
         let keeper = self.keeper_id();
         let snapshot = self.trap_combat_snapshot();
         let mut reactions: Vec<CombatTarget> = Vec::new();
@@ -18281,10 +18494,40 @@ impl World {
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut boulders = std::mem::take(&mut self.rolling_boulders);
         let mut logs = Vec::new();
-        // Traps a trigger has set off, by index in `traps`, and the tile the
-        // trigger caught its intruder on. Every trap in the chain fires at
-        // that target, as the manual describes.
-        let mut pending: Vec<(usize, (i32, i32))> = Vec::new();
+        // Traps a trigger pulse has set off: index, target tile and target.
+        let mut pending: Vec<(usize, (i32, i32), Option<CombatTarget>)> =
+            Vec::new();
+
+        // Existing Trigger pulses step on their timer. A pulse fired this
+        // tick runs its immediate first step in the firing loop below.
+        for index in 0..traps.len() {
+            if traps[index].pulse == 0 {
+                continue;
+            }
+            if traps[index].pulse_timer > 0 {
+                traps[index].pulse_timer -= 1;
+            }
+            if traps[index].pulse_timer == 0 {
+                let caught = traps[index].trigger_target;
+                let target = trap_target_tile(
+                    caught,
+                    traps[index].at,
+                    &heroes,
+                    &creatures,
+                );
+                let queued = step_trigger_pulse(
+                    &mut traps,
+                    index,
+                    target,
+                    caught,
+                    &mut pending,
+                );
+                traps[index].pulse_timer = TRAP_PULSE_STEP_TICKS;
+                if queued > 0 {
+                    logs.push("A trigger trap sets off the trap beside it.");
+                }
+            }
+        }
 
         for index in 0..traps.len() {
             if traps[index].cooldown > 0 {
@@ -18341,27 +18584,30 @@ impl World {
                 traps[index].cooldown = GUARD_POST_ALERT_TIME;
                 continue;
             }
-            // A trigger has no effect of its own: it sets off the trap on the
-            // next tile, as the manual describes, and that trap may be another
-            // trigger, so a line of them walks the chain along.
+            // A trigger is behavior 3: firing stores the target id at
+            // +0x116, draws the four-step pulse and immediately runs step 1.
             if kind == TrapKind::Trigger {
-                let Some(target) =
-                    intruder_at(at, owner, keeper, &heroes, &creatures)
+                let Some(caught) =
+                    intruder_target_at(at, owner, keeper, &heroes, &creatures)
                 else {
                     continue;
                 };
-                let queued = activate_neighbours(
-                    &traps,
+                traps[index].cooldown = kind.recharge_ticks();
+                traps[index].trigger_target = Some(caught);
+                traps[index].pulse = TRAP_PULSE_STEPS;
+                let queued = step_trigger_pulse(
+                    &mut traps,
                     index,
-                    owner,
-                    target,
+                    at,
+                    Some(caught),
                     &mut pending,
                 );
-                if queued == 0 {
-                    continue;
+                traps[index].pulse_timer = TRAP_PULSE_STEP_TICKS;
+                if queued > 0 {
+                    logs.push("A trigger trap sets off the trap beside it.");
+                } else {
+                    logs.push("A trigger trap fires.");
                 }
-                logs.push("A trigger trap sets off the trap beside it.");
-                traps[index].cooldown = kind.recharge_ticks();
                 continue;
             }
             // A trap fires only for the other side: the Keeper's traps are set
@@ -18385,10 +18631,10 @@ impl World {
             }
         }
 
-        // A trigger's chain. Traps stay in place and recharge instead of
-        // spending a charge, so the cooldown check ends the walk even when
-        // two triggers face each other.
-        while let Some((index, target)) = pending.pop() {
+        // Traps caught by a Trigger's pulse fire at the target the trigger
+        // caught. A triggered Trigger draws its own pulse instead of passing
+        // the chain on immediately.
+        while let Some((index, target, caught)) = pending.pop() {
             if traps[index].cooldown > 0 {
                 continue;
             }
@@ -18397,15 +18643,20 @@ impl World {
             let owner = traps[index].owner;
             match kind {
                 TrapKind::Trigger => {
-                    activate_neighbours(
-                        &traps,
+                    traps[index].trigger_target = caught;
+                    traps[index].pulse = TRAP_PULSE_STEPS;
+                    let queued = step_trigger_pulse(
+                        &mut traps,
                         index,
-                        owner,
                         target,
+                        caught,
                         &mut pending,
                     );
-                    logs.push("A trigger trap sets off the trap beside it.");
+                    traps[index].pulse_timer = TRAP_PULSE_STEP_TICKS;
                     traps[index].cooldown = kind.recharge_ticks();
+                    if queued > 0 {
+                        logs.push("A trigger trap sets off the trap beside it.");
+                    }
                 }
                 TrapKind::Sentry => {
                     if fire_sentry(
@@ -19413,6 +19664,18 @@ impl World {
             mix(trap.charges as u64);
             mix(trap.owner as u64);
             mix(trap.cooldown as u64);
+            mix(trap.hp as u64);
+            mix(trap.repair_timer as u64);
+            mix(trap.ambient_timer as u64);
+            mix(trap.pulse as u64);
+            mix(trap.pulse_timer as u64);
+            let (tag, id) = match trap.trigger_target {
+                Some(CombatTarget::Hero(id)) => (1u64, id as u64),
+                Some(CombatTarget::Creature(id)) => (2u64, id as u64),
+                None => (0, 0),
+            };
+            mix(tag);
+            mix(id);
         }
         for door in &self.doors {
             mix(door.at.0 as u64);
@@ -19483,7 +19746,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 70\n");
+        out.push_str("freedkii-save 71\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -19994,14 +20257,25 @@ impl World {
         }
         out.push('\n');
         for trap in &self.traps {
+            let target = match trap.trigger_target {
+                Some(CombatTarget::Hero(id)) => format!("h{id}"),
+                Some(CombatTarget::Creature(id)) => format!("c{id}"),
+                None => "-".to_string(),
+            };
             out.push_str(&format!(
-                "trap {} {} {} {} {} {}\n",
+                "trap {} {} {} {} {} {} {} {} {} {} {} {}\n",
                 trap.at.0,
                 trap.at.1,
                 trap.kind.token(),
                 trap.charges,
                 trap.owner,
-                trap.cooldown
+                trap.cooldown,
+                trap.hp,
+                trap.repair_timer,
+                trap.ambient_timer,
+                trap.pulse,
+                trap.pulse_timer,
+                target
             ));
         }
         for door in &self.doors {
@@ -20150,6 +20424,7 @@ impl World {
                 | "freedkii-save 67"
                 | "freedkii-save 68"
                 | "freedkii-save 70"
+                | "freedkii-save 71"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -21477,12 +21752,61 @@ impl World {
                     } else {
                         0
                     };
+                    let hp = if version >= 71 {
+                        take_num(&mut parts, key)? as i32
+                    } else {
+                        kind.hp()
+                    };
+                    let repair_timer = if version >= 71 {
+                        take_num(&mut parts, key)? as u32
+                    } else {
+                        0
+                    };
+                    let ambient_timer = if version >= 71 {
+                        take_num(&mut parts, key)? as u32
+                    } else {
+                        kind.ambient_period_ticks()
+                    };
+                    let pulse = if version >= 71 {
+                        take_num(&mut parts, key)? as u8
+                    } else {
+                        0
+                    };
+                    let pulse_timer = if version >= 71 {
+                        take_num(&mut parts, key)? as u32
+                    } else {
+                        0
+                    };
+                    let trigger_target = if version >= 71 {
+                        let token = parts.next().ok_or("trap: missing target")?;
+                        if token == "-" {
+                            None
+                        } else if let Some(id) = token.strip_prefix('h') {
+                            Some(CombatTarget::Hero(
+                                id.parse().map_err(|_| "trap: bad hero target")?,
+                            ))
+                        } else if let Some(id) = token.strip_prefix('c') {
+                            Some(CombatTarget::Creature(
+                                id.parse().map_err(|_| "trap: bad creature target")?,
+                            ))
+                        } else {
+                            return Err(format!("trap: bad target '{token}'"));
+                        }
+                    } else {
+                        None
+                    };
                     traps.push(Trap {
                         at,
                         kind,
                         charges,
                         owner,
                         cooldown,
+                        hp,
+                        repair_timer,
+                        ambient_timer,
+                        pulse,
+                        pulse_timer,
+                        trigger_target,
                     });
                 }
                 "door" => {
@@ -22003,6 +22327,7 @@ fn break_blocking_door(
 }
 
 /// The tile of the first intruder of `owner`'s opposite side standing on `at`.
+#[cfg(test)]
 fn intruder_at(
     at: (i32, i32),
     owner: u8,
@@ -22035,26 +22360,80 @@ fn creature_side(creature: &Creature, keeper: u8) -> u8 {
     }
 }
 
-/// Queue every trap of `owner` on a tile next to `index`, returning how many.
-fn activate_neighbours(
-    traps: &[Trap],
+/// Resolve a Trigger's caught target to its current tile.
+fn trap_target_tile(
+    target: Option<CombatTarget>,
+    fallback: (i32, i32),
+    heroes: &[Hero],
+    creatures: &[Creature],
+) -> (i32, i32) {
+    match target {
+        Some(CombatTarget::Hero(id)) => {
+            heroes.iter().find(|h| h.id == id && h.hp > 0)
+                .map(|h| h.at).unwrap_or(fallback)
+        }
+        Some(CombatTarget::Creature(id)) => {
+            creatures.iter().find(|c| c.id == id && c.hp > 0)
+                .map(|c| c.at).unwrap_or(fallback)
+        }
+        None => fallback,
+    }
+}
+
+/// Advance one Trigger pulse step (`0x49FED0`).
+///
+/// The step decrements `+0x10C`; only the last step, reaching zero, has a
+/// one-tile radius and queues every ready orthogonal neighbour of the same
+/// owner. Steps 3, 2 and 1 stay on the trigger's own tile.
+fn step_trigger_pulse(
+    traps: &mut [Trap],
     index: usize,
-    owner: u8,
     target: (i32, i32),
-    pending: &mut Vec<(usize, (i32, i32))>,
+    caught: Option<CombatTarget>,
+    pending: &mut Vec<(usize, (i32, i32), Option<CombatTarget>)>,
 ) -> usize {
+    if traps[index].pulse == 0 {
+        return 0;
+    }
+    let next = traps[index].pulse - 1;
+    traps[index].pulse = next;
+    if next > 0 {
+        return 0;
+    }
     let at = traps[index].at;
+    let owner = traps[index].owner;
     let mut queued = 0;
     for (other, trap) in traps.iter().enumerate() {
         if other == index || trap.cooldown > 0 || trap.owner != owner {
             continue;
         }
         if (trap.at.0 - at.0).abs() + (trap.at.1 - at.1).abs() == 1 {
-            pending.push((other, target));
+            pending.push((other, target, caught));
             queued += 1;
         }
     }
     queued
+}
+
+/// The thing of `owner`'s opposite side standing on `at`, as a combat id.
+fn intruder_target_at(
+    at: (i32, i32),
+    owner: u8,
+    keeper: u8,
+    heroes: &[Hero],
+    creatures: &[Creature],
+) -> Option<CombatTarget> {
+    if owner != GOOD_PLAYER {
+        if let Some(hero) = heroes.iter().find(|hero| hero.at == at && hero.hp > 0) {
+            return Some(CombatTarget::Hero(hero.id));
+        }
+    }
+    if let Some(creature) = creatures.iter().find(|creature| {
+        creature.at == at && creature.hp > 0 && creature_side(creature, keeper) != owner
+    }) {
+        return Some(CombatTarget::Creature(creature.id));
+    }
+    None
 }
 
 /// Post a reaction message through `0x489760` for a creature: accepted posts
@@ -24719,6 +25098,12 @@ mod tests {
             charges: 1,
             owner: GOOD_PLAYER,
             cooldown: 0,
+            hp: (TrapKind::Spike).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::Spike).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         world.step();
         assert_eq!(world.traps.len(), 1, "the trap persists after firing");
@@ -24785,6 +25170,12 @@ mod tests {
             charges: 1,
             owner: keeper,
             cooldown: 0,
+            hp: (TrapKind::Freeze).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::Freeze).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         world.step();
         assert_eq!(world.heroes[0].hp, 500 - 12, "the hero takes the blast");
@@ -24885,6 +25276,12 @@ mod tests {
             charges: 1,
             owner: keeper,
             cooldown: 0,
+            hp: (TrapKind::Spike).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::Spike).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         world.step();
         assert_eq!(world.heroes[0].hp, 500 - 50);
@@ -24940,6 +25337,12 @@ mod tests {
             charges: 1,
             owner: keeper,
             cooldown: 0,
+            hp: (TrapKind::GuardPost).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::GuardPost).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         world.step();
         assert_ne!(world.creatures[0].at, before, "the alarm sends it in");
@@ -25216,6 +25619,12 @@ mod tests {
             charges: 1,
             owner: rival,
             cooldown: 0,
+            hp: (TrapKind::GuardPost).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::GuardPost).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         world.step();
         assert_eq!(world.traps[0].cooldown, 0, "own creature is no intruder");
@@ -25271,6 +25680,12 @@ mod tests {
             charges: 2,
             owner: keeper,
             cooldown: 0,
+            hp: (TrapKind::Sentry).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::Sentry).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         world.step();
         assert_eq!(world.heroes[0].hp, 500 - SENTRY_DAMAGE);
@@ -25378,6 +25793,12 @@ mod tests {
             charges: 2,
             owner: keeper,
             cooldown: 0,
+            hp: (TrapKind::Freeze).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::Freeze).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         world.step();
         assert_eq!(world.heroes[0].frozen, FREEZE_DURATION);
@@ -25428,6 +25849,12 @@ mod tests {
             charges: 1,
             owner: keeper,
             cooldown: 0,
+            hp: (TrapKind::Freeze).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::Freeze).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         weak.step();
         assert!(
@@ -25450,6 +25877,12 @@ mod tests {
             charges: 1,
             owner: GOOD_PLAYER,
             cooldown: 0,
+            hp: (TrapKind::Freeze).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::Freeze).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         world.step();
         assert_eq!(world.creatures[0].frozen, FREEZE_DURATION);
@@ -25563,6 +25996,12 @@ mod tests {
             charges: 1,
             owner: keeper,
             cooldown: 0,
+            hp: (TrapKind::Lightning).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::Lightning).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         let record = world.hero_record_index(&world.heroes[0]);
         let cost = creature_record_message_cost(record).unwrap() as i32;
@@ -25715,7 +26154,7 @@ mod tests {
             brain: MessageBrain::default(),
         });
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 70\n"));
+        assert!(saved.starts_with("freedkii-save 71\n"));
         let loaded = World::load_text(&saved).unwrap();
         assert_eq!(loaded.creatures[0].armour_timer, 7);
         assert_eq!(loaded.creatures[0].invulnerable_timer, 8);
@@ -25998,6 +26437,12 @@ mod tests {
             charges: 1,
             owner: keeper,
             cooldown: 0,
+            hp: (TrapKind::Fear).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::Fear).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         world.step();
         assert_eq!(world.heroes[0].fear, 0, "shot 25 has a no-op handler");
@@ -26068,6 +26513,12 @@ mod tests {
             charges: 4,
             owner: keeper,
             cooldown: 0,
+            hp: (TrapKind::Trigger).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::Trigger).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         world.traps.push(Trap {
             at: (20, 10),
@@ -26075,17 +26526,32 @@ mod tests {
             charges: 4,
             owner: keeper,
             cooldown: 0,
+            hp: (TrapKind::Spike).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::Spike).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         world.step();
-        assert_eq!(
-            world.heroes[0].hp, 50,
-            "the spike fires its shipped 50 at the trigger's target"
-        );
-        assert_eq!(world.traps.len(), 2);
+        assert_eq!(world.heroes[0].hp, 100, "step 1 stays on the trigger tile");
+        assert_eq!(world.traps[0].pulse, 3);
         assert_eq!(
             world.traps[0].cooldown,
             TrapKind::Trigger.recharge_ticks()
         );
+        assert_eq!(world.traps[1].cooldown, 0);
+        for _ in 0..8 {
+            world.step();
+        }
+        assert_eq!(world.heroes[0].hp, 100, "steps 2 and 3 still wait");
+        world.step();
+        assert_eq!(
+            world.heroes[0].hp, 50,
+            "step 4, nine ticks later, fires the spike"
+        );
+        assert_eq!(world.traps.len(), 2);
+        assert_eq!(world.traps[0].pulse, 0);
         assert_eq!(
             world.traps[1].cooldown,
             TrapKind::Spike.recharge_ticks()
@@ -26106,13 +26572,124 @@ mod tests {
                 charges: 0,
                 owner: keeper,
                 cooldown: 0,
+                hp: (TrapKind::Trigger).hp(),
+                repair_timer: 0,
+                ambient_timer: (TrapKind::Trigger).ambient_period_ticks(),
+                pulse: 0,
+                pulse_timer: 0,
+                trigger_target: None,
             });
         }
         world.step();
+        assert_eq!(world.traps[0].cooldown, TrapKind::Trigger.recharge_ticks());
+        assert_eq!(world.traps[1].cooldown, 0);
+        for _ in 0..9 {
+            world.step();
+        }
         for trap in &world.traps {
             assert_eq!(trap.kind, TrapKind::Trigger);
-            assert_eq!(trap.cooldown, TrapKind::Trigger.recharge_ticks());
+            assert!(trap.cooldown > 0);
         }
+        assert_eq!(world.traps[0].pulse, 0);
+        assert_eq!(world.traps[1].pulse, 3);
+        assert_eq!(
+            world.traps[0].cooldown,
+            TrapKind::Trigger.recharge_ticks() - 9
+        );
+        assert_eq!(
+            world.traps[1].cooldown,
+            TrapKind::Trigger.recharge_ticks()
+        );
+    }
+
+    #[test]
+    fn trap_health_self_repairs_at_the_shipped_rate() {
+        let mut world = open_world();
+        let keeper = world.keeper_id();
+        world.traps.push(Trap {
+            at: (20, 6),
+            kind: TrapKind::Gas,
+            charges: 0,
+            owner: keeper,
+            cooldown: 0,
+            hp: (TrapKind::Gas).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::Gas).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
+        });
+        world.traps[0].hp = 10;
+        assert_eq!(TrapKind::Gas.hp(), 30);
+        assert_eq!(TrapKind::Gas.repair(), 6);
+        for _ in 0..TRAP_REPAIR_PERIOD_TICKS - 1 {
+            world.step();
+        }
+        assert_eq!(world.traps[0].hp, 10);
+        world.step();
+        assert_eq!(world.traps[0].hp, 16);
+        for _ in 0..TRAP_REPAIR_PERIOD_TICKS {
+            world.step();
+        }
+        assert_eq!(world.traps[0].hp, 22);
+    }
+
+    #[test]
+    fn trap_ambient_timer_runs_at_the_shipped_period() {
+        let mut world = open_world();
+        let keeper = world.keeper_id();
+        world.traps.push(Trap::new((20, 6), TrapKind::Freeze, 0, keeper));
+        assert_eq!(TrapKind::Freeze.ambient_effect(), 110);
+        assert_eq!(TrapKind::Freeze.ambient_period_turns(), 8);
+        let period = TrapKind::Freeze.ambient_period_ticks();
+        assert_eq!(world.traps[0].ambient_timer, period);
+        for _ in 0..period - 1 {
+            world.step();
+        }
+        assert_eq!(world.traps[0].ambient_timer, 1);
+        world.step();
+        assert_eq!(world.traps[0].ambient_timer, period);
+        assert_eq!(TrapKind::Boulder.ambient_period_ticks(), 0);
+    }
+
+    #[test]
+    fn trap_lifecycle_state_survives_a_save() {
+        let mut world = open_world();
+        let keeper = world.keeper_id();
+        world.traps.push(Trap::new((20, 6), TrapKind::Lightning, 0, keeper));
+        world.traps[0].hp = 17;
+        world.traps[0].repair_timer = 31;
+        world.traps[0].ambient_timer = 9;
+        world.traps[0].pulse = 2;
+        world.traps[0].pulse_timer = 1;
+        world.traps[0].trigger_target = Some(CombatTarget::Hero(77));
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        let trap = &loaded.traps[0];
+        assert_eq!(trap.hp, 17);
+        assert_eq!(trap.repair_timer, 31);
+        assert_eq!(trap.ambient_timer, 9);
+        assert_eq!(trap.pulse, 2);
+        assert_eq!(trap.pulse_timer, 1);
+        assert_eq!(trap.trigger_target, Some(CombatTarget::Hero(77)));
+    }
+
+    #[test]
+    fn old_saves_get_full_trap_health_and_idle_timers() {
+        let mut world = open_world();
+        let keeper = world.keeper_id();
+        world.traps.push(Trap::new((20, 6), TrapKind::Gas, 0, keeper));
+        let mut text = world
+            .save_text()
+            .replacen("freedkii-save 71", "freedkii-save 70", 1);
+        let line_start = text.find("trap 20 6 gas ").unwrap();
+        let line_end = text[line_start..].find('\n').unwrap() + line_start;
+        let replacement = "trap 20 6 gas 0 3 0\n";
+        text.replace_range(line_start..line_end + 1, replacement);
+        let loaded = World::load_text(&text).unwrap();
+        let trap = &loaded.traps[0];
+        assert_eq!(trap.hp, TrapKind::Gas.hp());
+        assert_eq!(trap.ambient_timer, TrapKind::Gas.ambient_period_ticks());
+        assert_eq!(trap.trigger_target, None);
     }
 
     #[test]
@@ -26174,7 +26751,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 70", "freedkii-save 17", 1);
+            .replacen("freedkii-save 71", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -26224,7 +26801,7 @@ mod tests {
             legacy.push('\n');
         }
         let legacy = legacy
-            .replacen("freedkii-save 70", "freedkii-save 63", 1);
+            .replacen("freedkii-save 71", "freedkii-save 63", 1);
         let old = World::load_text(&legacy).unwrap();
         let old_imp = old
             .creatures
@@ -27172,7 +27749,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 70\n"));
+        assert!(saved.starts_with("freedkii-save 71\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -28932,7 +29509,7 @@ mod tests {
         // graveyard room on load and leaves the state identical.
         let legacy = world
             .save_text()
-            .replace("freedkii-save 70", "freedkii-save 60")
+            .replace("freedkii-save 71", "freedkii-save 60")
             .replace("decompose 3 4 3 440", "decompose 3 440");
         let legacy = World::load_text(&legacy).unwrap();
         assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
@@ -34690,6 +35267,12 @@ mod tests {
             charges: 1,
             owner,
             cooldown: 0,
+            hp: (TrapKind::Fear).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::Fear).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         world.run_traps();
         let source = DreadSource::Trap {
@@ -34914,6 +35497,12 @@ mod tests {
             charges: 1,
             owner: world.keeper_id(),
             cooldown: 0,
+            hp: (TrapKind::Fear).hp(),
+            repair_timer: 0,
+            ambient_timer: (TrapKind::Fear).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         let target = CombatTarget::Creature(1);
         world.dread.insert(
@@ -34958,6 +35547,12 @@ mod tests {
                     charges: 0,
                     owner: world.keeper_id(),
                     cooldown: 0,
+                    hp: (kind).hp(),
+                    repair_timer: 0,
+                    ambient_timer: (kind).ambient_period_ticks(),
+                    pulse: 0,
+                    pulse_timer: 0,
+                    trigger_target: None,
                 });
             }
             world.dread.insert(
@@ -35069,7 +35664,7 @@ mod tests {
             brain: MessageBrain::default(),
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 70\n"));
+        assert!(text.starts_with("freedkii-save 71\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);

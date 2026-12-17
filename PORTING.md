@@ -1442,10 +1442,13 @@ The port keeps these fields in `trap_dread_fields` after a trap fires; since
 `+0x10E` has no clearing write in the original tick, a field lasts with its
 trap object, and the port resolves a trap source through the armed field or
 a live trap entry. A trigger
-trap fires the trap on the next tile
-(the four orthogonal neighbours of the same owner) at the intruder that
-stepped on it, and a trigger that is set off passes the chain on, matching
-the manual's line of four triggers walking a trap four tiles away. Each
+trap runs behavior 3's four-step pulse: firing draws `+0x10C = 4`, runs
+step 1 immediately on the trigger's own tile, then steps every engine turn
+(three port ticks). Steps 3, 2 and 1 still use radius zero; step 4 reaches
+one tile and fires the four orthogonal neighbours of the same owner at the
+intruder the trigger caught, nine port ticks after the trigger fired. A
+neighbouring trigger draws its own pulse, so the chain walks outward a tile
+every nine ticks, matching the manual's line of four triggers. Each
 activation sets the trigger and the trap it fires on their recovered
 recharge timers; both stay in place and can fire again later. Every blast
 also checks sides: a trap's area picks out only things whose `owner` is
@@ -1481,10 +1484,21 @@ itself. It never fires and is never spent; its existing alert cooldown is
 the port's own scale. Only the Keeper keeps creature state, so a guard post
 another player owns still raises the alarm in the log but has no creatures
 of its own for the sighting to reach. The good side's posts are ordinary
-guard posts in the good player's hands. The original trap also carries
-health and self-repair, a creature disarm timer, a periodic health/effect
-branch and Trigger's delayed pulse; those fields are documented in
-`docs/reversing-dkii-exe.md` and are not modelled yet.
+guard posts in the good player's hands. The trap also carries health and
+self-repair: `TrapKind::hp` holds the `Traps.kwd +0x1F0` word divided by ten
+(20 to 80), and `TrapKind::repair`
+holds the `+0x241` word. The port batches the original's tenths repair into
+one whole-point application every `TRAP_REPAIR_PERIOD_TICKS` (120 port
+ticks) and stops at maximum health. The `+0x1D8` ambient period
+(`TrapKind::ambient_period_turns`) drives `Trap::ambient_timer`; the port
+keeps the timer but has no sound or visual consumer for the `+0x1F6` effect
+id. `Trap::pulse` and `Trap::pulse_timer` drive Trigger's delayed pulse and
+`Trap::trigger_target` keeps the `+0x116` target id; all of these fields
+round-trip in save format 71. The original's `+0x106` timestamp starts at
+zero and catches up by four turns per tick until it reaches the current
+clock; the port's periodic repair timer intentionally does not reproduce
+that catch-up burst. Creature disarming (`+0x114`) and the Rogue trap-tag
+AI that drives it are still not modelled, so a trap cannot be disarmed.
 
 Door costs are shipped data: a `Doors.kwd` record holds a plain `u16` price at
 `0x22E` — 500 wooden, 1000 braced, 1500 steel, 6000 magic, 3000 secret, 400

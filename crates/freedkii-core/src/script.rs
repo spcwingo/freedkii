@@ -3467,6 +3467,12 @@ mod tests {
             charges: 1,
             owner: 4,
             cooldown: 0,
+            hp: (crate::TrapKind::Fear).hp(),
+            repair_timer: 0,
+            ambient_timer: (crate::TrapKind::Fear).ambient_period_ticks(),
+            pulse: 0,
+            pulse_timer: 0,
+            trigger_target: None,
         });
         world.step();
         assert_eq!(
