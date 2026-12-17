@@ -3178,9 +3178,13 @@ the damage. That function is short and its whole body is now read:
   between `ArmourTimer` (`+0x442`) and `FreezeTimer` (`+0x446`), the third of
   that timer trio, and `CreatureSpells.kwd` row 15 is named `Invulnerable`;
 * when the shot definition's byte `+0x51` is 4, the target is a creature, the
-  tile record at `+0x17b` has bit 7 clear and the creature is under 21% of its
-  level-scaled health, `FUN_00486be0(10, tile)` runs before the damage — the
-  reading is the Combat Pit's yield, the loser leaving rather than dying;
+  tile definition's dword at `+0x17b` has bit 7 clear, and the creature's
+  health is at or under 21% of its level-scaled maximum (`health * 100 /
+  max <= 20`), `FUN_00486be0(target, 10, shot owner)` runs before the damage.
+  It writes `OnFireCounter` (`+0x45c`) = 10 and `OnFirePlayerId` (`+0x45e`) =
+  the shot owner. It is not a Combat Pit yield: the timer block ticks the
+  counter down, posts the fire effects when it expires, calls `0x4ab1c0`,
+  and clears the owner word; the expiry itself applies no health damage;
 * a thing of class 2 whose byte `+0x12b` is `0x4a` has the amount quartered
   when the shot definition's byte `+0x51` is 4 or 6 and zeroed otherwise; any
   other class-2 thing on the impact tile is skipped;
@@ -3231,16 +3235,21 @@ and damage is refused outright while the creature is held (`+0x3e5` bit 0),
 dying (`+0x3e5` bit 21), invulnerable through its definition, or has no health
 left to take.
 
-The port applies that scale. `Creature::take_damage` multiplies by 128/128 and
-by 160/128 while the creature is frozen (`Creature::frozen`, its
-`FreezeTimer`), and a creature already at zero takes nothing. Only a creature
-is scaled: the function's own test is `*(int *)(thing + 0x12) != 0`, which
-jumps straight to `health += amount` for everything else. The `+0x402` test in
-the cap is the Level field the creature dump names, so at level 1 the cap is
-the definition's own health (`+0x692`) and above it the percent table at
-`DAT_006cf048 + 0xe1` scales that health. Armour and possession (the same
-`-64`), the trap victim's `+128` and the Combat Pit shift have no port state to
-read, so the port records them and applies none.
+The port applies that scale in `Creature::take_damage_with_flags` and
+`Hero::take_damage_with_flags`: base 128, freeze 160, `ArmourTimer` -64, the
+trap-victim brain message (`0xce`, `0xfc`, `0xfd`, `0xfe`) +128, and a Combat
+Pit fighter -128 plus the runtime word, which the port still assumes zero.
+The factor is clamped at zero, the multiply truncates toward zero and the
+result clamps at zero. Possession (the same -64) is not modelled. Definition
+bit `0x4000` refuses every health change (Horny alone ships it) and bit
+`0x400000` refuses damage; the `+0x3e5` held, possessed and dying bits and the
+vtable `+0x94` gate are not modelled. `Creature::take_shot_damage` and
+`Hero::take_shot_damage_with_flags` add the `InvulnerableTimer` refusal and
+the element-4 on-fire trigger. Known shot elements are passed for creature
+spells, keeper spells and traps; the tile fire permission is passed true
+because the terrain definition table at `+0x17b` is not loaded yet. The
+`+0x402` cap is the same level scaling the port already computes in
+`Creature::max_hp`, and a creature already at zero takes nothing more.
 
 The trap victim's test is `FUN_00487360`, twelve bytes of work: it reads the
 dword at `creature+0x25d` and answers yes for `0xce`, `0xfc`, `0xfd` and

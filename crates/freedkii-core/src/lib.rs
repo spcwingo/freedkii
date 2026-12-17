@@ -663,6 +663,24 @@ pub const DAMAGE_SCALE: i32 = 128;
 /// A frozen creature's scale. `FreezeTimer` (`+0x446`) raises the base 128 to
 /// 160, so the blast that froze it also leaves it taking a quarter more.
 pub const FROZEN_DAMAGE_SCALE: i32 = 160;
+/// `ArmourTimer` (`+0x442`) takes this off the damage scale; possessed
+/// creatures share the same per-cent reduction in `FUN_004a98b0`.
+pub const ARMOUR_DAMAGE_REDUCTION: i32 = 64;
+/// A trap victim's brain message (`0xce`, `0xfc`, `0xfd` or `0xfe`) adds
+/// this to the damage scale in `FUN_004a98b0`.
+pub const TRAP_VICTIM_DAMAGE_SCALE: i32 = 128;
+/// A Combat Pit fighter loses this plus the unrecovered runtime word from
+/// the damage scale. The port has no runtime word to add yet.
+pub const COMBAT_PIT_DAMAGE_REDUCTION: i32 = 128;
+/// `definition+0x686` bit 14 (`0x4000`): health changes are ignored. Horny
+/// alone carries it, and the manual calls him invincible.
+pub const HEALTH_CHANGE_IMMUNE_FLAG: u32 = 0x4000;
+/// `definition+0x686` bit 22 (`0x400000`): damage is ignored.
+pub const DAMAGE_IGNORE_FLAG: u32 = 0x400000;
+/// Full-health percent at or below which a fire shot lights a creature.
+pub const ON_FIRE_THRESHOLD_PERCENT: i32 = 20;
+/// Turns the `OnFireCounter` (`+0x45c`) is set to by the fire impact.
+pub const ON_FIRE_COUNTER_TURNS: u32 = 10;
 /// Legacy timed-fear duration kept for old saves and the port's fallback
 /// flight branch. The Fear trap no longer sets it: its fired shot has a
 /// no-op impact handler and its lingering dread field drives the recovered
@@ -3348,6 +3366,10 @@ pub enum CreatureSpell {
     Grenade,
     /// `Monk Heal Creature`, record 32.
     MonkHealCreature,
+    /// `Cast Armour`, record 15; Data1 80 turns.
+    CastArmour,
+    /// `Invulnerable`, record 16; Data1 5 seconds.
+    Invulnerable,
     /// `Fairy Lightning`, record 34.
     FairyLightning,
 }
@@ -3381,6 +3403,8 @@ impl CreatureSpell {
             CreatureSpell::ElvenArcherGuidedBolt => 30,
             CreatureSpell::Grenade => 9,
             CreatureSpell::MonkHealCreature => 32,
+            CreatureSpell::CastArmour => 15,
+            CreatureSpell::Invulnerable => 16,
             CreatureSpell::FairyLightning => 34,
         }
     }
@@ -3413,6 +3437,8 @@ impl CreatureSpell {
             CreatureSpell::ElvenArcherGuidedBolt => "Elven Archer Guided Bolt",
             CreatureSpell::Grenade => "Grenade",
             CreatureSpell::MonkHealCreature => "Monk Heal Creature",
+            CreatureSpell::CastArmour => "Cast Armour",
+            CreatureSpell::Invulnerable => "Invulnerable",
             CreatureSpell::FairyLightning => "Fairy Lightning",
         }
     }
@@ -3456,6 +3482,8 @@ impl CreatureSpell {
             CreatureSpell::ElvenArcherGuidedBolt => 150,
             CreatureSpell::Grenade => 60,
             CreatureSpell::MonkHealCreature => 1_000,
+            CreatureSpell::CastArmour => 80,
+            CreatureSpell::Invulnerable => 5,
             CreatureSpell::FairyLightning => 600,
         }
     }
@@ -3497,6 +3525,8 @@ impl CreatureSpell {
             CreatureSpell::Freeze
             | CreatureSpell::HealCreature
             | CreatureSpell::MonkHealCreature
+            | CreatureSpell::CastArmour
+            | CreatureSpell::Invulnerable
             | CreatureSpell::GasCloud
             | CreatureSpell::GasMissile
             | CreatureSpell::Slow => 0,
@@ -3515,9 +3545,78 @@ impl CreatureSpell {
         }
     }
 
+    /// The shot definition's effect element (record `+0xC8`, compact
+    /// definition `+0x51`). Only element 4 is fire, the value the shot
+    /// impact uses to light a low-health creature.
+    pub fn element(self) -> u8 {
+        match self {
+            CreatureSpell::Fireball
+            | CreatureSpell::Firebomb
+            | CreatureSpell::SalamanderFireball
+            | CreatureSpell::DarkAngelFirebomb
+            | CreatureSpell::WizardFireball
+            | CreatureSpell::WizardFirebomb1
+            | CreatureSpell::WizardFirebomb2
+            | CreatureSpell::ReaperFireball
+            | CreatureSpell::Grenade => 4,
+            CreatureSpell::Freeze
+            | CreatureSpell::Drain
+            | CreatureSpell::Slow => 5,
+            CreatureSpell::Lightning
+            | CreatureSpell::HailStorm
+            | CreatureSpell::DarkAngelHailStorm
+            | CreatureSpell::FairyLightning => 6,
+            CreatureSpell::GuidedBolt
+            | CreatureSpell::Arrow
+            | CreatureSpell::SalamanderSpit
+            | CreatureSpell::Disruption
+            | CreatureSpell::ElfArcherArrow
+            | CreatureSpell::ElvenArcherGuidedBolt => 8,
+            CreatureSpell::HealCreature
+            | CreatureSpell::MonkHealCreature
+            | CreatureSpell::CastArmour
+            | CreatureSpell::Invulnerable
+            | CreatureSpell::GasCloud
+            | CreatureSpell::GasMissile => 0,
+        }
+    }
+
     /// Whether the spell mends its caster instead of striking a target.
     pub fn heals(self) -> bool {
         matches!(self, CreatureSpell::HealCreature | CreatureSpell::MonkHealCreature)
+    }
+
+    /// Whether the spell raises the target's armour timer.
+    pub fn armours(self) -> bool {
+        self == CreatureSpell::CastArmour
+    }
+
+    /// Ticks `Cast Armour` holds its target: Data1 80 turns.
+    pub fn armour_ticks(self) -> u32 {
+        if self.armours() {
+            self.power() * TICKS_PER_ENGINE_TURN
+        } else {
+            0
+        }
+    }
+
+    /// Whether the spell raises the target's invulnerability timer.
+    pub fn invulnerable(self) -> bool {
+        self == CreatureSpell::Invulnerable
+    }
+
+    /// Ticks `Invulnerable` holds its target: Data1 5 seconds.
+    pub fn invulnerable_ticks(self) -> u32 {
+        if self.invulnerable() {
+            self.power() * TICKS_PER_SECOND
+        } else {
+            0
+        }
+    }
+
+    /// Whether the spell picks an ally rather than an enemy.
+    pub fn friendly(self) -> bool {
+        self.heals() || self.armours() || self.invulnerable()
     }
 
     /// Whether the spell freezes its target.
@@ -4024,6 +4123,14 @@ pub struct Creature {
     pub turncoat_timer: u32,
     /// Keeper id that turned this creature (`creature+0x454`).
     pub turncoat_player: u8,
+    /// Ticks left on ArmourTimer (`creature+0x442`).
+    pub armour_timer: u32,
+    /// Ticks left on InvulnerableTimer (`creature+0x444`).
+    pub invulnerable_timer: u32,
+    /// Turns left on OnFireCounter (`creature+0x45c`).
+    pub on_fire_counter: u32,
+    /// Keeper id in OnFirePlayerId (`creature+0x45e`).
+    pub on_fire_player: u8,
 }
 
 impl Creature {
@@ -4187,6 +4294,10 @@ impl Creature {
             chicken_timer: 0,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         }
     }
 
@@ -4427,24 +4538,80 @@ impl Creature {
     /// Take damage, the way `FUN_004a98b0` applies a negative amount.
     ///
     /// Only creatures scale: the amount is multiplied by a factor over 128
-    /// ([`DAMAGE_SCALE`]), and a frozen creature uses
-    /// [`FROZEN_DAMAGE_SCALE`] instead. Armour and possession take 64 off the
-    /// factor and a Combat Pit fighter loses 128 plus the unrecovered runtime
-    /// word at `DAT_006dda7c`; the port has no armour timer or possessed flag
-    /// on this method, so only freezing is applied. A creature that is
-    /// already down takes nothing more, and the result is clamped at zero
-    /// instead of carrying the overkill.
+    /// ([`DAMAGE_SCALE`]). `FreezeTimer` raises the factor to
+    /// [`FROZEN_DAMAGE_SCALE`]; `ArmourTimer` and possession take
+    /// [`ARMOUR_DAMAGE_REDUCTION`] off; a trap-victim brain message adds
+    /// [`TRAP_VICTIM_DAMAGE_SCALE`]; and a Combat Pit fighter loses
+    /// [`COMBAT_PIT_DAMAGE_REDUCTION`] plus the runtime word the port still
+    /// does not model. Definition bit [`HEALTH_CHANGE_IMMUNE_FLAG`] refuses
+    /// every change and [`DAMAGE_IGNORE_FLAG`] refuses damage. A creature
+    /// that is already down takes nothing more, and the result is clamped
+    /// at zero instead of carrying the overkill.
     pub fn take_damage(&mut self, amount: i32) -> i32 {
+        let flags = self.kind.scoring_flags();
+        self.take_damage_with_flags(amount, flags)
+    }
+
+    /// `take_damage` with the exact `Creatures.kwd` `+0xEFC` flags supplied.
+    ///
+    /// [`Creature::take_damage`] looks the folded kind's row up; this entry
+    /// point lets a caller pass the species row it already resolved.
+    pub fn take_damage_with_flags(&mut self, amount: i32, flags: u32) -> i32 {
         if amount <= 0 || self.hp <= 0 {
             return self.hp;
         }
-        let scale = if self.frozen > 0 {
+        if flags & HEALTH_CHANGE_IMMUNE_FLAG != 0 {
+            return self.hp;
+        }
+        if flags & DAMAGE_IGNORE_FLAG != 0 {
+            return self.hp;
+        }
+        let mut scale = if self.frozen > 0 {
             FROZEN_DAMAGE_SCALE
         } else {
             DAMAGE_SCALE
         };
-        self.hp = (self.hp - scale * amount / DAMAGE_SCALE).max(0);
+        if self.armour_timer > 0 {
+            scale -= ARMOUR_DAMAGE_REDUCTION;
+        }
+        if matches!(self.brain.current, 0xce | 0xfc | 0xfd | 0xfe) {
+            scale += TRAP_VICTIM_DAMAGE_SCALE;
+        }
+        if self.combat_pit_fighter {
+            scale -= COMBAT_PIT_DAMAGE_REDUCTION;
+        }
+        scale = scale.max(0);
+        let damage = (i64::from(amount) * i64::from(scale) / i64::from(DAMAGE_SCALE)) as i32;
+        self.hp = (self.hp - damage).max(0);
         self.hp
+    }
+
+    /// Apply the `FUN_004a33f0` shot gate before `FUN_004a98b0`.
+    ///
+    /// `InvulnerableTimer` (`+0x444`) refuses the hit. An element-4 shot on
+    /// a tile whose definition byte `+0x17b` bit 7 is clear lights a creature
+    /// at or under [`ON_FIRE_THRESHOLD_PERCENT`] of its level-scaled health:
+    /// `OnFireCounter` becomes [`ON_FIRE_COUNTER_TURNS`] and
+    /// `OnFirePlayerId` becomes `owner` (`FUN_00486be0`). The damage amount
+    /// is the caller's already doubled `Data1` when sniper mode applied.
+    pub fn take_shot_damage(
+        &mut self,
+        amount: i32,
+        element: u8,
+        tile_allows_fire: bool,
+        owner: u8,
+    ) -> i32 {
+        if amount <= 0 || self.hp <= 0 || self.invulnerable_timer != 0 {
+            return self.hp;
+        }
+        if element == 4 && tile_allows_fire {
+            let max = self.max_hp().max(1);
+            if self.hp * 100 / max <= ON_FIRE_THRESHOLD_PERCENT {
+                self.on_fire_counter = ON_FIRE_COUNTER_TURNS;
+                self.on_fire_player = owner;
+            }
+        }
+        self.take_damage(amount)
     }
 }
 
@@ -4492,10 +4659,14 @@ const ELVEN_ARCHER_SPELLS: [SpellSlot; 3] = [
     SpellSlot { spell: CreatureSpell::ElvenArcherGuidedBolt, level: 4, cooldown: 2_867 },
     SpellSlot { spell: CreatureSpell::Grenade, level: 8, cooldown: 2_867 },
 ];
-const MONK_SPELLS: [SpellSlot; 1] =
-    [SpellSlot { spell: CreatureSpell::MonkHealCreature, level: 1, cooldown: 3_563 }];
-const FAIRY_SPELLS: [SpellSlot; 1] =
-    [SpellSlot { spell: CreatureSpell::FairyLightning, level: 4, cooldown: 4_096 }];
+const MONK_SPELLS: [SpellSlot; 2] = [
+    SpellSlot { spell: CreatureSpell::MonkHealCreature, level: 1, cooldown: 3_563 },
+    SpellSlot { spell: CreatureSpell::CastArmour, level: 8, cooldown: 3_563 },
+];
+const FAIRY_SPELLS: [SpellSlot; 2] = [
+    SpellSlot { spell: CreatureSpell::FairyLightning, level: 4, cooldown: 4_096 },
+    SpellSlot { spell: CreatureSpell::CastArmour, level: 8, cooldown: 4_096 },
+];
 
 impl HeroKind {
     /// The `Creatures.kwd` record this hero uses.
@@ -4867,6 +5038,14 @@ pub struct Hero {
     pub turncoat_timer: u32,
     /// Keeper id that turned this hero (`creature+0x454`).
     pub turncoat_player: u8,
+    /// Ticks left on ArmourTimer (`creature+0x442`).
+    pub armour_timer: u32,
+    /// Ticks left on InvulnerableTimer (`creature+0x444`).
+    pub invulnerable_timer: u32,
+    /// Turns left on OnFireCounter (`creature+0x45c`).
+    pub on_fire_counter: u32,
+    /// Keeper id in OnFirePlayerId (`creature+0x45e`).
+    pub on_fire_player: u8,
 }
 
 impl Hero {
@@ -4908,6 +5087,70 @@ impl Hero {
         } else {
             GOOD_PLAYER
         }
+    }
+
+    /// Take damage through the creature scaling `FUN_004a98b0` applies.
+    ///
+    /// Heroes are creature things in the original, so `ArmourTimer`,
+    /// `FreezeTimer` and the definition immunity flags work the same way.
+    /// The caller supplies the exact species flags; a hero without a resolved
+    /// row falls back to its folded kind's canonical flags.
+    pub fn take_damage_with_flags(&mut self, amount: i32, flags: u32) -> i32 {
+        if amount <= 0 || self.hp <= 0 {
+            return self.hp;
+        }
+        if flags & HEALTH_CHANGE_IMMUNE_FLAG != 0 {
+            return self.hp;
+        }
+        if flags & DAMAGE_IGNORE_FLAG != 0 {
+            return self.hp;
+        }
+        let mut scale = if self.frozen > 0 {
+            FROZEN_DAMAGE_SCALE
+        } else {
+            DAMAGE_SCALE
+        };
+        if self.armour_timer > 0 {
+            scale -= ARMOUR_DAMAGE_REDUCTION;
+        }
+        scale = scale.max(0);
+        let damage = (i64::from(amount) * i64::from(scale) / i64::from(DAMAGE_SCALE)) as i32;
+        self.hp = (self.hp - damage).max(0);
+        self.hp
+    }
+
+    /// Apply the `FUN_004a33f0` shot gate to a hero.
+    pub fn take_shot_damage(
+        &mut self,
+        amount: i32,
+        element: u8,
+        tile_allows_fire: bool,
+        owner: u8,
+    ) -> i32 {
+        let flags = self.kind.scoring_flags();
+        self.take_shot_damage_with_flags(amount, element, tile_allows_fire, owner, flags)
+    }
+
+    /// `take_shot_damage` with the hero's exact species flags.
+    pub fn take_shot_damage_with_flags(
+        &mut self,
+        amount: i32,
+        element: u8,
+        tile_allows_fire: bool,
+        owner: u8,
+        flags: u32,
+    ) -> i32 {
+        if amount <= 0 || self.hp <= 0 || self.invulnerable_timer != 0 {
+            return self.hp;
+        }
+        if element == 4 && tile_allows_fire {
+            let max = self.max_hp.max(1);
+            if self.hp * 100 / max <= ON_FIRE_THRESHOLD_PERCENT {
+                self.on_fire_counter = ON_FIRE_COUNTER_TURNS;
+                self.on_fire_player = owner;
+            }
+        }
+        self.take_damage_with_flags(amount, flags)
     }
 }
 
@@ -8094,6 +8337,10 @@ impl World {
                 chicken_original: None,
                 turncoat_timer: 0,
                 turncoat_player: 0,
+                armour_timer: 0,
+                invulnerable_timer: 0,
+                on_fire_counter: 0,
+                on_fire_player: 0,
             });
             world.hero_species.insert(id, placed.species);
             if placed.trigger != 0 {
@@ -8295,6 +8542,10 @@ impl World {
             creature.job = Job::Idle;
             creature.stun = 0;
             creature.frozen = 0;
+            creature.armour_timer = 0;
+            creature.invulnerable_timer = 0;
+            creature.on_fire_counter = 0;
+            creature.on_fire_player = 0;
             // A trigger root names a node in the level it came from; the
             // next map's trigger file would give that id a different meaning.
             creature.trigger = 0;
@@ -8776,7 +9027,7 @@ impl World {
                     return Err("the creature is still recovering".to_string());
                 }
                 let damage = self.creatures[index].damage();
-                self.heroes[hero_index].hp -= damage;
+                self.damage_hero(hero_index, damage);
                 self.creatures[index].cooldown = CREATURE_ATTACK_COOLDOWN;
                 self.creatures[index].job = Job::Fight;
                 if self.creatures[index].kind == CreatureKind::Vampire {
@@ -10948,7 +11199,7 @@ impl World {
             return Err("the creature is still recovering".to_string());
         }
         let damage = self.creatures[index].damage();
-        self.heroes[hero_index].hp -= damage;
+        self.damage_hero(hero_index, damage);
         self.creatures[index].cooldown = CREATURE_ATTACK_COOLDOWN;
         // No experience for the blow or the kill: `0x4501b0` is the only
         // function that adds to `+0x3fe`, and its positive callers are the nine
@@ -11272,7 +11523,8 @@ impl World {
                 } else {
                     99
                 };
-                self.heroes[index].hp -= damage;
+                let owner = self.keeper_id();
+                self.shoot_hero(index, damage, 0, true, owner);
                 self.log(format!(
                     "{} hits a {} for {damage}.",
                     spell.name(),
@@ -11357,18 +11609,20 @@ impl World {
                     // this pass, and the port has none either.
                     let damage = if target.is_some() { 125 } else { 100 };
                     let radius = damage;
+                    let owner = self.keeper_id();
                     let mut struck = 0;
-                    for hero in &mut self.heroes {
-                        if hero.hp <= 0 {
+                    for index in 0..self.heroes.len() {
+                        if self.heroes[index].hp <= 0 {
                             continue;
                         }
-                        let dx = hero.at.0 - centre.0;
-                        let dy = hero.at.1 - centre.1;
+                        let at = self.heroes[index].at;
+                        let dx = at.0 - centre.0;
+                        let dy = at.1 - centre.1;
                         if dx.abs() <= radius
                             && dy.abs() <= radius
                             && dx * dx + dy * dy <= radius * radius
                         {
-                            hero.hp -= damage;
+                            self.shoot_hero(index, damage, 4, true, owner);
                             struck += 1;
                         }
                     }
@@ -11620,6 +11874,31 @@ impl World {
             .copied()
             .unwrap_or_else(|| hero.kind.kwd_index());
         creature_record_flags(id).unwrap_or_else(|| hero.kind.scoring_flags())
+    }
+
+    /// Apply `FUN_004a98b0` to a hero with its exact record flags.
+    fn damage_hero(&mut self, index: usize, amount: i32) -> i32 {
+        let flags = self.hero_record_flags(&self.heroes[index]);
+        self.heroes[index].take_damage_with_flags(amount, flags)
+    }
+
+    /// Apply the shot gate and damage to a hero with its exact flags.
+    fn shoot_hero(
+        &mut self,
+        index: usize,
+        amount: i32,
+        element: u8,
+        tile_allows_fire: bool,
+        owner: u8,
+    ) -> i32 {
+        let flags = self.hero_record_flags(&self.heroes[index]);
+        self.heroes[index].take_shot_damage_with_flags(
+            amount,
+            element,
+            tile_allows_fire,
+            owner,
+            flags,
+        )
     }
 
     fn hero_is_turncoat_immune(&self, index: usize) -> bool {
@@ -12749,6 +13028,10 @@ impl World {
                 chicken_original: None,
                 turncoat_timer: 0,
                 turncoat_player: 0,
+                armour_timer: 0,
+                invulnerable_timer: 0,
+                on_fire_counter: 0,
+                on_fire_player: 0,
             });
         }
 
@@ -13691,7 +13974,7 @@ impl World {
         // reads the facing the creature last turned to.
         let facing = creature.facing;
         let caster_side = creature_side(creature, keeper);
-        let aim = if spell.heals() {
+        let aim = if spell.friendly() {
             // Beneficial: bit 2 of the spell record's `+0x27` inverts
             // `FUN_004b58c0`'s friend/foe answer, so the picker walks the
             // caster's own side. A heal is the shot's impact, not an effect
@@ -13768,6 +14051,7 @@ impl World {
         creature: &mut Creature,
         allies: &[(u32, u8, (i32, i32), i32, i32)],
         pending_heals: &mut Vec<(u32, i32)>,
+        pending_status: &mut Vec<(u32, CreatureSpell)>,
         pending_spell_hits: &mut Vec<(u32, u32, CreatureSpell)>,
     ) -> bool {
         if creature.cooldown > 0 {
@@ -13806,6 +14090,18 @@ impl World {
         if creature.turncoat_timer > 0 {
             creature.turncoat_timer -= 1;
         }
+        if creature.armour_timer > 0 {
+            creature.armour_timer -= 1;
+        }
+        if creature.invulnerable_timer > 0 {
+            creature.invulnerable_timer -= 1;
+        }
+        if creature.on_fire_counter > 0 {
+            creature.on_fire_counter -= 1;
+            if creature.on_fire_counter == 0 {
+                creature.on_fire_player = 0;
+            }
+        }
         if creature.frozen > 0 {
             creature.frozen -= 1;
             return true;
@@ -13824,22 +14120,22 @@ impl World {
             if let Some(cast) = creature.casting.take() {
                 match cast.target {
                     CastTarget::Hero(id) => {
-                        if let Some(hero) = self
+                        if let Some(index) = self
                             .heroes
-                            .iter_mut()
-                            .find(|hero| hero.id == id && hero.hp > 0)
+                            .iter()
+                            .position(|hero| hero.id == id && hero.hp > 0)
                         {
                             if cast.spell.freezes() {
-                                hero.frozen = cast.spell.freeze_ticks();
+                                self.heroes[index].frozen = cast.spell.freeze_ticks();
                             } else if cast.spell.sleeps() {
-                                hero.sleep = SLEEP_DURATION;
+                                self.heroes[index].sleep = SLEEP_DURATION;
                             } else if cast.spell.slows() {
                                 // The speed handler refuses while
                                 // `SpeedChangeTimer` is nonzero, so a cast
                                 // landing on a target that is still slowed does
                                 // nothing.
-                                if hero.slow == 0 {
-                                    hero.slow = SLOW_DURATION;
+                                if self.heroes[index].slow == 0 {
+                                    self.heroes[index].slow = SLOW_DURATION;
                                 }
                             } else if cast.spell.drains() {
                                 // Slot 35 moves `Data1` percent of the caster's
@@ -13848,17 +14144,23 @@ impl World {
                                 // target still has.
                                 let max = creature.max_hp();
                                 let moved = (max * cast.spell.drain_percent() / 100)
-                                    .min(hero.hp)
+                                    .min(self.heroes[index].hp)
                                     .max(0);
-                                hero.hp -= moved;
+                                self.damage_hero(index, moved);
                                 creature.hp = (creature.hp + moved).min(max);
-                                if hero.hp <= 0 {
+                                if self.heroes[index].hp <= 0 {
                                     creature.kills += 1;
                                     creature.add_xp(COMBAT_XP);
                                 }
                             } else {
-                                hero.hp -= cast.spell.damage();
-                                if hero.hp <= 0 {
+                                self.shoot_hero(
+                                    index,
+                                    cast.spell.damage(),
+                                    cast.spell.element(),
+                                    true,
+                                    creature.owner,
+                                );
+                                if self.heroes[index].hp <= 0 {
                                     creature.kills += 1;
                                     creature.add_xp(COMBAT_XP);
                                 }
@@ -13870,9 +14172,14 @@ impl World {
                             .iter()
                             .any(|ally| ally.0 == id && ally.3 > 0)
                         {
-                            // The impact mends by the spell's own power (1000
-                            // for `Warlock Heal Creature`), not to full.
-                            pending_heals.push((id, cast.spell.heal_amount()));
+                            if cast.spell.heals() {
+                                // The impact mends by the spell's own power
+                                // (1000 for `Warlock Heal Creature`), not to
+                                // full.
+                                pending_heals.push((id, cast.spell.heal_amount()));
+                            } else {
+                                pending_status.push((id, cast.spell));
+                            }
                         }
                     }
                     CastTarget::EnemyCreature(id) => {
@@ -14739,6 +15046,7 @@ impl World {
             })
             .collect();
         let mut pending_heals: Vec<(u32, i32)> = Vec::new();
+        let mut pending_status: Vec<(u32, CreatureSpell)> = Vec::new();
         // A hostile cast at another creature cannot borrow the creature list
         // twice, so it is recorded with its caster and applied after the walk
         // like the heals and the rival hits.
@@ -14764,6 +15072,7 @@ impl World {
                 creature,
                 &allies,
                 &mut pending_heals,
+                &mut pending_status,
                 &mut pending_spell_hits,
             ) {
                 continue;
@@ -15130,7 +15439,7 @@ impl World {
                                         if self.heroes[index].hp > 0 && creature.cooldown == 0
                                         {
                                             let damage = creature.damage();
-                                            self.heroes[index].hp -= damage;
+                                            self.damage_hero(index, damage);
                                             creature.cooldown = CREATURE_ATTACK_COOLDOWN;
                                             if creature.kind == CreatureKind::Vampire {
                                                 let max = creature.max_hp();
@@ -15320,8 +15629,7 @@ impl World {
                             } else {
                                 creature.damage()
                             };
-                            let hero = &mut self.heroes[index];
-                            hero.hp -= damage;
+                            self.damage_hero(index, damage);
                             creature.cooldown = CREATURE_ATTACK_COOLDOWN;
                             // Combat pays no experience in the original (see
                             // `add_xp`: one writer, work-room callers only).
@@ -15329,7 +15637,7 @@ impl World {
                                 let max = creature.max_hp();
                                 creature.hp = (creature.hp + damage / 2).min(max);
                             }
-                            if hero.hp <= 0 {
+                            if self.heroes[index].hp <= 0 {
                                 creature.kills += 1;
                                 creature.add_xp(COMBAT_XP);
                             }
@@ -15694,6 +16002,17 @@ impl World {
             if let Some(target) = creatures.iter_mut().find(|creature| creature.id == id) {
                 if target.hp > 0 {
                     target.hp = (target.hp + amount).min(target.max_hp());
+                }
+            }
+        }
+        for (id, spell) in pending_status {
+            if let Some(target) = creatures.iter_mut().find(|creature| creature.id == id) {
+                if target.hp > 0 {
+                    if spell.armours() {
+                        target.armour_timer = spell.armour_ticks();
+                    } else if spell.invulnerable() {
+                        target.invulnerable_timer = spell.invulnerable_ticks();
+                    }
                 }
             }
         }
@@ -16370,14 +16689,14 @@ impl World {
             }
             Spell::Thunderbolt => {
                 if let Some((_, at)) = self.rival_spell_target(side, heart) {
-                    if let Some(hero) = self.heroes.iter_mut().find(|hero| hero.at == at) {
-                        hero.hp -= 200;
+                    if let Some(index) = self.heroes.iter().position(|hero| hero.at == at) {
+                        self.shoot_hero(index, 200, 0, true, side);
                     } else if let Some(creature) = self
                         .creatures
                         .iter_mut()
                         .find(|creature| creature.at == at && creature.owner != side)
                     {
-                        creature.take_damage(200);
+                        creature.take_shot_damage(200, 0, true, side);
                     }
                     self.log(format!("{name} calls down a thunderbolt."));
                 }
@@ -16830,7 +17149,8 @@ impl World {
                         if creatures[index].cooldown == 0 {
                             let damage = creatures[index].damage();
                             if let Some(slot) = hero {
-                                heroes[slot].hp -= damage;
+                                let flags = heroes[slot].kind.scoring_flags();
+                                heroes[slot].take_damage_with_flags(damage, flags);
                             }
                             if let Some(slot) = unit {
                                 creatures[slot].take_damage(damage);
@@ -16961,6 +17281,18 @@ impl World {
             if hero.turncoat_timer > 0 {
                 hero.turncoat_timer -= 1;
             }
+            if hero.armour_timer > 0 {
+                hero.armour_timer -= 1;
+            }
+            if hero.invulnerable_timer > 0 {
+                hero.invulnerable_timer -= 1;
+            }
+            if hero.on_fire_counter > 0 {
+                hero.on_fire_counter -= 1;
+                if hero.on_fire_counter == 0 {
+                    hero.on_fire_player = 0;
+                }
+            }
             if hero.sleep > 0 {
                 hero.sleep -= 1;
                 continue;
@@ -17079,7 +17411,15 @@ impl World {
                     let power = |base: i32| {
                         ((i64::from(base) * scale / 100).max(1)) as i32
                     };
-                    if slot.spell.heals() {
+                    if slot.spell.armours() {
+                        hero.armour_timer = slot.spell.armour_ticks();
+                        hero.cooldown = pace;
+                        continue;
+                    } else if slot.spell.invulnerable() {
+                        hero.invulnerable_timer = slot.spell.invulnerable_ticks();
+                        hero.cooldown = pace;
+                        continue;
+                    } else if slot.spell.heals() {
                         if hero.hp < hero.max_hp {
                             hero.hp =
                                 (hero.hp + power(slot.spell.heal_amount())).min(hero.max_hp);
@@ -17251,7 +17591,12 @@ impl World {
                                 if doors[index].kind == DoorKind::Magic
                                     && doors[index].retaliate == 0
                                 {
-                                    hero.hp -= MAGIC_DOOR_DAMAGE;
+                                    hero.take_shot_damage(
+                                        MAGIC_DOOR_DAMAGE,
+                                        4,
+                                        true,
+                                        doors[index].owner,
+                                    );
                                     doors[index].retaliate = MAGIC_DOOR_RECHARGE;
                                 }
                                 if doors[index].hp <= 0 {
@@ -18242,6 +18587,10 @@ impl World {
             mix(creature.job as u64);
             mix(creature.stun as u64);
             mix(creature.frozen as u64);
+            mix(creature.armour_timer as u64);
+            mix(creature.invulnerable_timer as u64);
+            mix(creature.on_fire_counter as u64);
+            mix(creature.on_fire_player as u64);
             mix(creature.morale as u64);
             mix(creature.fear as u64);
             mix(creature.purse as u64);
@@ -18344,6 +18693,10 @@ impl World {
             mix(hero.enraged as u64);
             mix(hero.poison as u64);
             mix(hero.frozen as u64);
+            mix(hero.armour_timer as u64);
+            mix(hero.invulnerable_timer as u64);
+            mix(hero.on_fire_counter as u64);
+            mix(hero.on_fire_player as u64);
             mix(hero.fear as u64);
         }
         for trap in &self.traps {
@@ -18423,7 +18776,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 67\n");
+        out.push_str("freedkii-save 68\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -18712,7 +19065,7 @@ impl World {
                     "creature {} {} {} {} {} {} {} {} {} {} ",
                     "{} {} {} {} {} {} {} {} {} {} ",
                     "{} {} {} {} {} {} {} {} {} {} ",
-                    "{} {} {} {} {}\n"
+                    "{} {} {} {} {} {} {} {} {}\n"
                 ),
                 creature.id,
                 creature.kind.token(),
@@ -18748,7 +19101,11 @@ impl World {
                 creature.room_work_bonus as u8,
                 creature.chicken_timer,
                 creature.turncoat_timer,
-                creature.turncoat_player
+                creature.turncoat_player,
+                creature.armour_timer,
+                creature.invulnerable_timer,
+                creature.on_fire_counter,
+                creature.on_fire_player
             ));
         }
         for bird in &self.chickens {
@@ -18875,7 +19232,7 @@ impl World {
             out.push_str(&format!(
                 concat!(
                     "hero {} {} {} {} {} {} {} {} {} {} ",
-                    "{} {} {} {} {} {} {} {} {} {} {}\n"
+                    "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {}\n"
                 ),
                 hero.id,
                 hero.kind.token(),
@@ -18897,7 +19254,11 @@ impl World {
                 hero.chicken_timer,
                 hero.chicken_original.map(|kind| kind.token()).unwrap_or("-"),
                 hero.turncoat_timer,
-                hero.turncoat_player
+                hero.turncoat_player,
+                hero.armour_timer,
+                hero.invulnerable_timer,
+                hero.on_fire_counter,
+                hero.on_fire_player
             ));
         }
         out.push_str("hero_trees");
@@ -19074,6 +19435,7 @@ impl World {
                 | "freedkii-save 64"
                 | "freedkii-save 65"
                 | "freedkii-save 67"
+                | "freedkii-save 68"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -19936,6 +20298,23 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    // Appended in v68; older saves have no extra timers.
+                    let armour_timer = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let invulnerable_timer = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let on_fire_counter = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let on_fire_player = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     creatures.push(Creature {
                         id,
                         kind,
@@ -19987,6 +20366,10 @@ impl World {
                         chicken_timer,
                         turncoat_timer,
                         turncoat_player,
+                        armour_timer,
+                        invulnerable_timer,
+                        on_fire_counter,
+                        on_fire_player,
                     });
                 }
                 "group" => {
@@ -20243,6 +20626,23 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    // Appended in v68; older saves have no extra timers.
+                    let armour_timer = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let invulnerable_timer = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let on_fire_counter = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
+                    let on_fire_player = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     heroes.push(Hero {
                         id,
                         kind,
@@ -20266,6 +20666,10 @@ impl World {
                         chicken_original,
                         turncoat_timer,
                         turncoat_player,
+                        armour_timer,
+                        invulnerable_timer,
+                        on_fire_counter,
+                        on_fire_player,
                         fear,
                         panic,
                     });
@@ -20948,7 +21352,7 @@ fn fire_sentry(
     }
     if let Some(target) = hero_target {
         for hero in heroes.iter_mut().filter(|hero| hero.at == target) {
-            hero.hp -= SENTRY_DAMAGE;
+            hero.take_shot_damage(SENTRY_DAMAGE, 4, true, owner);
         }
     }
     if let Some(target) = creature_target {
@@ -20956,7 +21360,7 @@ fn fire_sentry(
             .iter_mut()
             .filter(|creature| creature.at == target)
         {
-            creature.take_damage(SENTRY_DAMAGE);
+            creature.take_shot_damage(SENTRY_DAMAGE, 4, true, owner);
         }
     }
     true
@@ -20991,38 +21395,38 @@ fn fire_trap_effect(
     match kind {
         TrapKind::Spike => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.hp -= kind.damage();
+                hero.take_shot_damage(kind.damage(), 13, true, owner);
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
-                creature.take_damage(kind.damage());
+                creature.take_shot_damage(kind.damage(), 13, true, owner);
             }
             logs.push("Spikes erupt from the floor.");
         }
         TrapKind::Lightning => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.hp -= kind.damage();
+                hero.take_shot_damage(kind.damage(), 6, true, owner);
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
-                creature.take_damage(kind.damage());
+                creature.take_shot_damage(kind.damage(), 6, true, owner);
             }
             logs.push("A lightning trap discharges.");
         }
         TrapKind::Gas => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.hp -= kind.damage();
+                hero.take_shot_damage(kind.damage(), 7, true, owner);
                 hero.poison = 14;
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
-                creature.take_damage(kind.damage());
+                creature.take_shot_damage(kind.damage(), 7, true, owner);
             }
             logs.push("Poison gas floods the corridor.");
         }
         TrapKind::Fireburst => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.hp -= kind.damage();
+                hero.take_shot_damage(kind.damage(), 4, true, owner);
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
-                creature.take_damage(kind.damage());
+                creature.take_shot_damage(kind.damage(), 4, true, owner);
             }
             logs.push("A fireburst trap detonates.");
         }
@@ -21097,14 +21501,14 @@ fn fire_trap_effect(
             // shot carries the shipped 5 damage, but a hero's own alarm never
             // hurts the heroes it is warning.
             for hero in heroes.iter_mut().filter(|_| owner != GOOD_PLAYER) {
-                hero.hp -= kind.damage();
+                hero.take_shot_damage(kind.damage(), 14, true, owner);
                 hero.enraged = 200;
             }
             logs.push("An alarm trap shrieks; the heroes fly into a rage.");
         }
         TrapKind::Freeze => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.hp -= kind.damage();
+                hero.take_shot_damage(kind.damage(), 5, true, owner);
                 // A weak intruder shatters in the ice instead of thawing.
                 if hero.hp * 100 <= hero.max_hp * FREEZE_SHATTER_PERCENT {
                     hero.hp = 0;
@@ -21113,7 +21517,7 @@ fn fire_trap_effect(
                 }
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
-                creature.take_damage(kind.damage());
+                creature.take_shot_damage(kind.damage(), 5, true, owner);
                 if creature.hp * 100 <= creature.max_hp() * FREEZE_SHATTER_PERCENT {
                     creature.hp = 0;
                 } else {
@@ -21940,6 +22344,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.script_state.party_members.insert(2, vec![id]);
         world.step();
@@ -23204,6 +23612,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         // The hero walks two tiles to the door at the Knight's shipped 24
         // ticks a tile, then needs its move cooldown to run out before it
@@ -23268,6 +23680,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.step();
         assert!(world.gold_piles.is_empty(), "the thief took the pile");
@@ -23404,6 +23820,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.traps.push(Trap {
             at: (20, 11),
@@ -23496,6 +23916,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -23540,6 +23964,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         let before = world.creatures[0].at;
         world.step();
@@ -23637,6 +24065,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         let spent = world.mana;
         assert!(world.cast_at(Spell::CreateImp, (9, 9)).is_err());
@@ -23697,6 +24129,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.step();
         assert_eq!(world.creatures[0].cooldown, 0, "no swing at the body");
@@ -23730,6 +24166,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         assert_eq!(
             world.rival_spell_target(7, (5, 5)),
@@ -23765,6 +24205,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         assert_eq!(world.hero_at((5, 5)), None);
         assert_eq!(world.nearest_hero_index(), None);
@@ -23828,6 +24272,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -23880,6 +24328,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.creature_attack(id).unwrap();
         assert_eq!(world.creatures[0].xp, 0, "a hit pays nothing");
@@ -23921,6 +24373,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -23964,6 +24420,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         let keeper = weak.keeper_id();
         weak.traps.push(Trap {
@@ -24010,6 +24470,107 @@ mod tests {
         let before = troll.hp;
         troll.take_damage(40);
         assert_eq!(troll.hp, before - 50, "the icy blast leaves it brittle");
+    }
+
+    #[test]
+    fn armour_freeze_trap_victim_and_combat_pit_scale_damage() {
+        let mut troll = Creature::new(1, CreatureKind::Troll, (2, 2));
+        troll.hp = 10_000;
+        let full = troll.hp;
+        troll.armour_timer = 1;
+        assert_eq!(troll.take_damage_with_flags(40, 0), full - 20,
+            "ArmourTimer takes 64 of 128 off");
+        troll.frozen = 1;
+        let before = troll.hp;
+        assert_eq!(troll.take_damage_with_flags(40, 0), before - 30,
+            "160 - 64 leaves 96 over 128");
+        troll.armour_timer = 0;
+        troll.frozen = 0;
+        troll.brain.current = 0xce;
+        let before = troll.hp;
+        assert_eq!(troll.take_damage_with_flags(40, 0), before - 80,
+            "a trap victim adds 128, doubling the scale");
+        troll.brain.current = 0;
+        troll.combat_pit_fighter = true;
+        let before = troll.hp;
+        assert_eq!(troll.take_damage_with_flags(40, 0), before,
+            "128 - 128 leaves no damage scale");
+    }
+
+    #[test]
+    fn horny_and_damage_immune_rows_refuse_health_changes() {
+        let mut horny = Creature::new(1, CreatureKind::Horny, (2, 2));
+        let before = horny.hp;
+        assert_eq!(horny.take_damage(400), before,
+            "definition bit 0x4000 ignores the change");
+        assert_ne!(horny.take_damage_with_flags(400, 0), before,
+            "with the flag cleared the same damage lands");
+        let mut troll = Creature::new(2, CreatureKind::Troll, (2, 2));
+        let before = troll.hp;
+        assert_eq!(troll.take_damage_with_flags(40, DAMAGE_IGNORE_FLAG), before,
+            "bit 0x400000 ignores damage");
+    }
+
+    #[test]
+    fn invulnerability_and_fire_gate_the_shot_impact() {
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (2, 2));
+        goblin.invulnerable_timer = 1;
+        let before = goblin.hp;
+        assert_eq!(goblin.take_shot_damage(100, 4, true, 2), before,
+            "InvulnerableTimer refuses the hit");
+        goblin.invulnerable_timer = 0;
+        goblin.hp = goblin.max_hp() / 5;
+        let before = goblin.hp;
+        assert_eq!(goblin.take_shot_damage(10, 4, true, 2), before - 10);
+        assert_eq!(goblin.on_fire_counter, ON_FIRE_COUNTER_TURNS);
+        assert_eq!(goblin.on_fire_player, 2);
+
+        let mut other = Creature::new(2, CreatureKind::Goblin, (2, 2));
+        other.hp = other.max_hp() / 5;
+        other.take_shot_damage(10, 0, true, 2);
+        assert_eq!(other.on_fire_counter, 0, "only element 4 lights it");
+        let mut dry = Creature::new(3, CreatureKind::Goblin, (2, 2));
+        dry.hp = dry.max_hp() / 5;
+        dry.take_shot_damage(10, 4, false, 2);
+        assert_eq!(dry.on_fire_counter, 0, "the tile blocks the fire");
+    }
+
+    #[test]
+    fn status_timers_tick_and_on_fire_clears_its_owner() {
+        let mut world = open_world();
+        world.heroes.clear();
+        world.creatures.clear();
+        let mut goblin = Creature::new(90, CreatureKind::Goblin, (20, 11));
+        goblin.armour_timer = 2;
+        goblin.invulnerable_timer = 1;
+        goblin.on_fire_counter = 2;
+        goblin.on_fire_player = 3;
+        world.creatures.push(goblin);
+        world.step();
+        assert_eq!(world.creatures[0].armour_timer, 1);
+        assert_eq!(world.creatures[0].invulnerable_timer, 0);
+        assert_eq!(world.creatures[0].on_fire_counter, 1);
+        assert_eq!(world.creatures[0].on_fire_player, 3);
+        world.step();
+        assert_eq!(world.creatures[0].armour_timer, 0);
+        assert_eq!(world.creatures[0].on_fire_counter, 0);
+        assert_eq!(world.creatures[0].on_fire_player, 0);
+    }
+
+    #[test]
+    fn status_timers_survive_a_save_round_trip() {
+        let mut world = open_world();
+        world.creatures[0].armour_timer = 7;
+        world.creatures[0].invulnerable_timer = 8;
+        world.creatures[0].on_fire_counter = 9;
+        world.creatures[0].on_fire_player = 2;
+        let saved = world.save_text();
+        assert!(saved.starts_with("freedkii-save 68\n"));
+        let loaded = World::load_text(&saved).unwrap();
+        assert_eq!(loaded.creatures[0].armour_timer, 7);
+        assert_eq!(loaded.creatures[0].invulnerable_timer, 8);
+        assert_eq!(loaded.creatures[0].on_fire_counter, 9);
+        assert_eq!(loaded.creatures[0].on_fire_player, 2);
     }
 
     #[test]
@@ -24092,6 +24653,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.cast_at(Spell::Thunderbolt, world.heart_at).unwrap();
         assert_eq!(
@@ -24198,6 +24763,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         };
         world.heroes.push(hero(1, (20, 11)));
         world.heroes.push(hero(2, (30, 11)));
@@ -24255,6 +24824,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -24318,6 +24891,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -24409,6 +24986,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         let loaded = World::load_text(&world.save_text()).unwrap();
         assert_eq!(loaded.traps[0].owner, GOOD_PLAYER);
@@ -24425,7 +25006,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 67", "freedkii-save 17", 1);
+            .replacen("freedkii-save 68", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -24461,20 +25042,21 @@ mod tests {
         assert!(kept.imp_work_bonus);
         assert!(kept.room_work_bonus);
 
-        // A v63 creature line ends at panic: strip the nine appended fields.
+        // A v63 creature line ends at panic: strip the thirteen appended
+        // fields.
         let mut legacy = String::new();
         for line in saved.lines() {
             if let Some(rest) = line.strip_prefix("creature ") {
                 let fields: Vec<&str> = rest.split(' ').collect();
                 legacy.push_str("creature ");
-                legacy.push_str(&fields[..fields.len() - 9].join(" "));
+                legacy.push_str(&fields[..fields.len() - 13].join(" "));
             } else {
                 legacy.push_str(line);
             }
             legacy.push('\n');
         }
         let legacy = legacy
-            .replacen("freedkii-save 67", "freedkii-save 63", 1);
+            .replacen("freedkii-save 68", "freedkii-save 63", 1);
         let old = World::load_text(&legacy).unwrap();
         let old_imp = old
             .creatures
@@ -24524,6 +25106,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.step();
         assert!(world.heroes[0].hp < 100);
@@ -24564,6 +25150,10 @@ mod tests {
                 chicken_original: None,
                 turncoat_timer: 0,
                 turncoat_player: 0,
+                armour_timer: 0,
+                invulnerable_timer: 0,
+                on_fire_counter: 0,
+                on_fire_player: 0,
             });
         }
         world.step();
@@ -24605,6 +25195,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         }
     }
 
@@ -24750,6 +25344,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         // The hero will only march on the door once a wave is called.
         world.waves_spawned = 1;
@@ -24871,6 +25469,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         // A reinforced row sheds its facing and leaves rock behind, so the
         // tile is not simply opened: what matters is that the hero works its
@@ -24957,6 +25559,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         let mut ticks = 0;
         while world.heart_hp == 3_900 && ticks < 8_000 {
@@ -25374,7 +25980,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 67\n"));
+        assert!(saved.starts_with("freedkii-save 68\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -25515,6 +26121,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
 
         world
@@ -25603,6 +26213,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world
             .order_possessed_attack(PossessedTarget::Hero(80))
@@ -27118,7 +27732,7 @@ mod tests {
         // graveyard room on load and leaves the state identical.
         let legacy = world
             .save_text()
-            .replace("freedkii-save 67", "freedkii-save 60")
+            .replace("freedkii-save 68", "freedkii-save 60")
             .replace("decompose 3 4 3 440", "decompose 3 440");
         let legacy = World::load_text(&legacy).unwrap();
         assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
@@ -27313,6 +27927,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.script_state.party_members.insert(1, vec![id]);
         world.step();
@@ -29329,6 +29947,8 @@ mod tests {
             CreatureSpell::GasCloud,
             CreatureSpell::GasMissile,
             CreatureSpell::Slow,
+            CreatureSpell::CastArmour,
+            CreatureSpell::Invulnerable,
         ]
         .iter()
         .map(|spell| (spell.record(), spell.name(), spell.power()))
@@ -29354,8 +29974,14 @@ mod tests {
                 (5, "Gas Cloud", 60),
                 (6, "Gas Missile", 100),
                 (8, "Slow", 20),
+                (15, "Cast Armour", 80),
+                (16, "Invulnerable", 5),
             ]
         );
+        assert_eq!(CreatureSpell::CastArmour.armour_ticks(), 80 * TICKS_PER_ENGINE_TURN);
+        assert_eq!(CreatureSpell::Invulnerable.invulnerable_ticks(), 5 * TICKS_PER_SECOND);
+        assert!(CreatureSpell::CastArmour.friendly());
+        assert!(!CreatureSpell::Freeze.friendly());
         assert!(CreatureSpell::GasCloud.sleeps());
         assert!(CreatureSpell::GasMissile.sleeps());
         assert!(!CreatureSpell::Slow.sleeps());
@@ -29480,8 +30106,8 @@ mod tests {
                 .iter()
                 .map(|slot| (slot.spell.record(), slot.level, slot.cooldown))
                 .collect::<Vec<_>>(),
-            vec![(32, 1, 3_563)],
-            "the Monk's heal; Haste and Armour have no port effect"
+            vec![(32, 1, 3_563), (15, 8, 3_563)],
+            "the Monk's heal and Cast Armour; Haste has no port effect"
         );
         assert_eq!(
             HeroKind::Fairy
@@ -29489,8 +30115,8 @@ mod tests {
                 .iter()
                 .map(|slot| (slot.spell.record(), slot.level, slot.cooldown))
                 .collect::<Vec<_>>(),
-            vec![(34, 4, 4_096)],
-            "the Fairy's Lightning; Armour and Wind have no port effect"
+            vec![(34, 4, 4_096), (15, 8, 4_096)],
+            "the Fairy's Lightning and Cast Armour; Wind has no effect"
         );
         assert!(HeroKind::Thief.spell_slots().is_empty());
         assert!(HeroKind::Rogue.spell_slots().is_empty());
@@ -29538,6 +30164,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.step();
         let caster = world
@@ -29602,6 +30232,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.step();
         let caster = world
@@ -29667,6 +30301,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.step();
         let caster = world
@@ -30079,6 +30717,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.step();
         let caster = world
@@ -30141,6 +30783,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.step();
         let caster = world
@@ -30271,6 +30917,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         // Level 1 has only Fireball open, so the last passing row is damage.
         world.step();
@@ -30332,6 +30982,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         }
     }
 
@@ -30359,6 +31013,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         }
     }
 
@@ -31226,6 +31884,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.hero_trees.insert(id, 10);
         world.gold_piles.push(GoldPile {
@@ -32280,6 +32942,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.heart_at = (0, 0);
         assert!(world.link_combat_between(
@@ -32335,6 +33001,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.heart_at = (0, 0);
         for x in 20..=30 {
@@ -32447,6 +33117,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         let mut survivor = Creature::new(2, CreatureKind::Goblin, (22, 10));
         survivor.claim_target = Some(50);
@@ -32502,6 +33176,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         world.heart_at = (0, 0);
         assert_eq!(world.heroes[0].fear_threshold(&world.curves), 50);
@@ -32603,6 +33281,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         };
         world.creatures = vec![source, trapped, chained];
         world.heroes.push(chicken);
@@ -33093,9 +33775,13 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 67\n"));
+        assert!(text.starts_with("freedkii-save 68\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);
@@ -33184,6 +33870,10 @@ mod tests {
                 chicken_original: None,
                 turncoat_timer: 0,
                 turncoat_player: 0,
+                armour_timer: 0,
+                invulnerable_timer: 0,
+                on_fire_counter: 0,
+                on_fire_player: 0,
             });
         }
         world.run_creatures();
@@ -33264,6 +33954,10 @@ mod tests {
                 chicken_original: None,
                 turncoat_timer: 0,
                 turncoat_player: 0,
+                armour_timer: 0,
+                invulnerable_timer: 0,
+                on_fire_counter: 0,
+                on_fire_player: 0,
             });
         }
         world.run_rivals();

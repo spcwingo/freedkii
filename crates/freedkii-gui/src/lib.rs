@@ -9300,6 +9300,10 @@ mod tests {
             chicken_original: None,
             turncoat_timer: 0,
             turncoat_player: 0,
+            armour_timer: 0,
+            invulnerable_timer: 0,
+            on_fire_counter: 0,
+            on_fire_player: 0,
         });
         game.possessed_attack_at(hero_at);
         assert_eq!(

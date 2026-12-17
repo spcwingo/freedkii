@@ -921,10 +921,20 @@ keeper spell applies (Fireball 50, Arrow 100). The two words at
 `+0xac`/`+0xae` are a different thing entirely and nothing reads them at
 runtime.
 
-The impact's remaining rules are recorded but not modelled: the invulnerability
-word at `creature+0x444`, the Combat Pit's yield below 21% health, and the
-class-2 and class-4 skips all need state the port does not carry (the port has
-no invulnerable timer and no shot objects, only instant spells).
+The impact now carries the four creature status timers: `armour_timer`,
+`invulnerable_timer`, `on_fire_counter` and `on_fire_player`. They tick on
+creatures and heroes and round-trip in save format 68. `take_damage` applies
+the recovered 128 scale, freeze +32, armour -64, trap-victim brain message
++128 and Combat Pit -128 (the runtime word still assumed zero); the Horny
+`0x4000` change-immunity and `0x400000` damage-immunity flags are honoured.
+`take_shot_damage` refuses damage under `InvulnerableTimer` and fires the
+element-4 trigger at 20% health or below, setting ten turns and the shot
+owner. Keeper spells, creature spells and traps pass their known shot
+elements; the tile `+0x17b` bit-7 test is not modelled yet and passes true.
+Possession, the `+0x3e5` held/dying bits, the vtable `+0x94` gate, the
+`0x45ded0` trap-victim side effect and `OnFireCounter` expiry visuals/audio
+remain recorded but not modelled. There is still no generic shot object or
+class-2/class-4 target layer in the port.
 
 The Casino's own room object has no gold rule. Its descriptor row is kind
 `0xf` in the packed table at `0x693ddb` (stride `0x29`): init `0x4cc380`,
@@ -2925,8 +2935,11 @@ own `Dark Angel Hail Storm` (record 31), not the Mistress's record 11, and its
 rows 2 and 3 ship a 0 cooldown word; the port gives them the species' 4505 pace
 instead of casting every tick. Imps' shipped rows (Teleport, Haste), Skeleton
 Army, Raise Dead and Knives are left unassigned rather than invented. The
-save carries each creature's spell timer but not the transient slow and sleep
-timers, so a loaded hero wakes clear-headed.
+`Cast Armour` skill (record 15, power 80) sets the target's armour timer to
+80 turns; record 16 `Invulnerable` sets the invulnerability timer to 5
+seconds, though no shipped creature or hero slot selects it. The save carries
+each creature's spell timer and the four status timers; the transient slow and
+sleep timers are not saved.
 
 The executable's cast handler has no target preference of its own: creature
 action ids 16 and 31 both run `0x490550`, which fires at `creature+0x39c`. That
@@ -3988,12 +4001,14 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   zero-based sequence for those thirteen kinds, so `CreatureKind::research_tier`
   stays policy.   Heroes fight with their shipped range and damage and now carry
   their shipped `Creatures.kwd +0xDC4` rows through `HeroKind::spell_slots`,
-  with modelled Fireball, Firebomb, arrow, Grenade, heal and Lightning effects.
-  A hero now spends its next attack on the shipped row its level opens, using
-  the engine's own rule: walk the three rows in table order, drop a row whose
-  minimum level is above the caster's, and keep the last row that passes. A
-  level-1 Wizard casts Fireball and a level-4 Wizard Firebomb; a level-4 Fairy
-  opens its only row, Lightning. Map-placed heroes and hero-party records carry
+  with modelled Fireball, Firebomb, arrow, Grenade, heal, Cast Armour and
+  Lightning effects. A hero now spends its next attack on the shipped row its
+  level opens, using the engine's own rule: walk the three rows in table
+  order, drop a row whose minimum level is above the caster's, and keep the
+  last row that passes. A level-1 Wizard casts Fireball and a level-4 Wizard
+  Firebomb; a level-4 Fairy opens Lightning and a level-8 Fairy or Monk opens
+  Cast Armour (Haste and Wind remain unmodelled, so lower Monk levels still
+  heal). Map-placed heroes and hero-party records carry
   their authored level (`PlacedHero::level`, `ScriptHero::level`), which the
   save keeps; a generated wave hero enters at level 1. The cast uses the row's
   shipped power and cooldown, at the hero's own attack range, and its cooldown
