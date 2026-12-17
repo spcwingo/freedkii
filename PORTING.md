@@ -2249,10 +2249,13 @@ Wall 9, Hatchery 13); AP 21 is its 9-tile neighbour with the same `claim all`
 and `tag <9` pair. Every one of the 972 shipped action points names an
 existing node. Condition 39's good-creature byte names a hero creature id
 (`Secret1Triggers.kld` uses 74 with category 6, which matches no shipped
-creature); the core counts heroes by their kind, so those two records count
-zero, as the original does for an id that cannot exist. Condition 42 also
-keeps the terrain the map authors: `Grid` stores the authored `Terrain.kwd`
-code beside the tile type, so Reinforced Wall 9 and the bridges 17/26 answer
+creature, so those two records count zero as the original does). Placed and
+party heroes keep their authored `Things.kld` species id (`hero_species`,
+saved in format 66) and condition 39 compares that exact byte; a generated
+hero with no authored record falls back to its kind's canonical id. Condition
+42 also keeps the terrain the map authors: `Grid` stores the authored
+`Terrain.kwd` code beside the tile type, so Reinforced Wall 9 and the bridges
+17/26 answer
 with their own code; water, lava and bridges are their own tiles now, while
 the rock variants still share `Rock`. The loader copies the map's code, a dig, claim or build writes the
 canonical code of the tile it makes, and an Alter Terrain action writes the

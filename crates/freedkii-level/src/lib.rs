@@ -920,6 +920,7 @@ impl LoadedLevel {
                     boss: is_lord(good.creature.creature_id),
                     gold: good.creature.gold as u32,
                     trigger: good.creature.trigger,
+                    species: good.creature.creature_id,
                 });
             }
             // Doors and traps carry the record id the editor writes, which is
@@ -1074,6 +1075,7 @@ impl LoadedLevel {
                                     boss: is_lord(member.creature_id),
                                     gold: member.gold as u32,
                                     trigger: member.trigger,
+                                    species: member.creature_id,
                                 })
                             })
                             .collect();

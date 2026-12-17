@@ -181,6 +181,9 @@ pub struct ScriptHero {
     /// Condition node the member's own trigger tree starts at, the record's
     /// word at +24. Zero means the member runs no tree.
     pub trigger: u16,
+    /// Exact `Creatures.kwd` id from the record, preserved even when a named
+    /// lord folds to a common [`HeroKind`]. Condition 39 compares this byte.
+    pub species: u8,
 }
 
 /// The authored script plus the level data its actions address.
@@ -1339,16 +1342,22 @@ impl World {
             return 0;
         }
         if heroes {
-            // `params[2]` names a hero party in the good-creature record; the
-            // core keeps no party on a hero, so only zero (any hero) can be
-            // answered.
-            if kind != 0 {
-                return 0;
-            }
+            // `FUN_004a75f0` compares `params[2]` with the good creature's
+            // exact species byte (`thing+0x12b`), a `Creatures.kwd` id; zero
+            // matches any hero.
             return self
                 .heroes
                 .iter()
                 .filter(|hero| Self::in_rect(rect, hero.at))
+                .filter(|hero| {
+                    kind == 0
+                        || self
+                            .hero_species
+                            .get(&hero.id)
+                            .copied()
+                            .unwrap_or_else(|| hero.kind.kwd_index())
+                            == kind
+                })
                 .count() as u32;
         }
         let kind = if kind == 0 {
@@ -2696,6 +2705,7 @@ impl World {
                 slow: 0,
                 sleep: 0,
             });
+            self.hero_species.insert(id, member.species);
             if member.trigger != 0 {
                 self.hero_trees.insert(id, member.trigger);
             }
@@ -3629,6 +3639,7 @@ mod tests {
                     boss: false,
                     gold: 0,
                     trigger: 10,
+                    species: 25,
                 },
                 ScriptHero {
                     kind: HeroKind::Guard,
@@ -3638,6 +3649,7 @@ mod tests {
                     boss: false,
                     gold: 0,
                     trigger: 0,
+                    species: 25,
                 },
             ],
         );
@@ -3974,6 +3986,7 @@ mod tests {
                 boss: false,
                 gold: 250,
                 trigger: 0,
+                species: 25,
             }],
         );
         // Level time >= 0: create hero party 1 in place.
@@ -4629,6 +4642,7 @@ mod tests {
                         boss: false,
                         gold: 0,
                         trigger: 0,
+                        species: 25,
                     })
                     .collect(),
             );
@@ -4664,6 +4678,7 @@ mod tests {
                 boss: false,
                 gold: 0,
                 trigger: 0,
+                species: 25,
             }],
         );
         script.finish();
@@ -4901,6 +4916,47 @@ mod tests {
         script.add(node(11, ACTION, 22, 0, [2, 3, 0, 0, 7, 0, 20, 0]));
         script.finish();
         script
+    }
+
+    #[test]
+    fn condition_39_compares_exact_good_creature_species() {
+        let holds = |kind: u8| {
+            let mut world = world();
+            let id = world.next_id;
+            world.next_id += 1;
+            world.heroes.push(Hero {
+                id,
+                kind: HeroKind::Knight,
+                level: 1,
+                at: (6, 6),
+                hp: 100,
+                max_hp: 100,
+                boss: true,
+                damage: 10,
+                bounty: 0,
+                cooldown: 0,
+                move_cooldown: 0,
+                enraged: 0,
+                poison: 0,
+                frozen: 0,
+                fear: 0,
+                panic: 0,
+                slow: 0,
+                sleep: 0,
+            });
+            // A named lord that folds to Knight but keeps species 26.
+            world.hero_species.insert(id, 26);
+            world.grid.set(7, 20, crate::Tile::Floor);
+            world.install_script(action_point_script(
+                39,
+                [3, 0, kind, 6, 1, 0, 0, 0],
+            ));
+            world.run_script();
+            world.grid.get(7, 20) == Some(crate::Tile::Rock)
+        };
+        assert!(!holds(13), "the folded kind is not the species");
+        assert!(holds(26), "the authored species counts");
+        assert!(holds(0), "zero matches any hero");
     }
 
     #[test]

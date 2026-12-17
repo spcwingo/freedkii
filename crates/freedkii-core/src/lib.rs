@@ -6417,6 +6417,13 @@ pub struct World {
     /// [`Hero`] is a combat record with no tree, so the world keeps it here.
     /// A chain runs every tick with that hero as the subject.
     pub hero_trees: std::collections::BTreeMap<u32, u16>,
+    /// Exact good-creature species id (`thing+0x12b`) by hero id.
+    ///
+    /// The core's [`HeroKind`] folds several named lords into one common
+    /// kind, so a placed or party hero keeps the authored `Creatures.kwd`
+    /// id here for condition 39's exact species filter. A hero absent from
+    /// this map falls back to its kind's canonical [`HeroKind::kwd_index`].
+    pub hero_species: std::collections::BTreeMap<u32, u8>,
     /// The creatures and heroes holding a realm's Portal Gem.
     ///
     /// Action 20 `Attach Portal Gem` gives the thing whose tree fired it a
@@ -6883,6 +6890,9 @@ pub struct PlacedHero {
     /// carry far more cash on them". It joins the kind's own bounty, so the
     /// purse is collected when the hero falls.
     pub gold: u32,
+    /// Exact `Creatures.kwd` id from the record, preserved even when a named
+    /// lord folds to a common [`HeroKind`]. Condition 39 compares this byte.
+    pub species: u8,
 }
 
 /// A door the level author placed.
@@ -7284,6 +7294,7 @@ impl World {
             group_cap: 8,
             heroes: Vec::new(),
             hero_trees: std::collections::BTreeMap::new(),
+            hero_species: std::collections::BTreeMap::new(),
             gem_carriers: std::collections::BTreeSet::new(),
             rivals: Vec::new(),
             traps: Vec::new(),
@@ -7448,6 +7459,7 @@ impl World {
                 slow: 0,
                 sleep: 0,
             });
+            world.hero_species.insert(id, placed.species);
             if placed.trigger != 0 {
                 world.hero_trees.insert(id, placed.trigger);
             }
@@ -16427,6 +16439,11 @@ impl World {
         for hero in &self.heroes {
             mix(hero.id as u64);
             mix(hero.kind as u64);
+            mix(self
+                .hero_species
+                .get(&hero.id)
+                .copied()
+                .unwrap_or_else(|| hero.kind.kwd_index()) as u64);
             mix(hero.at.0 as u64);
             mix(hero.at.1 as u64);
             mix(hero.hp as u64);
@@ -16515,7 +16532,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 65\n");
+        out.push_str("freedkii-save 66\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -16982,6 +16999,11 @@ impl World {
             out.push_str(&format!(" {id}:{trigger}"));
         }
         out.push('\n');
+        out.push_str("hero_species");
+        for (id, species) in &self.hero_species {
+            out.push_str(&format!(" {id}:{species}"));
+        }
+        out.push('\n');
         out.push_str("gem_carriers");
         for carrier in &self.gem_carriers {
             match carrier {
@@ -17145,6 +17167,7 @@ impl World {
                 | "freedkii-save 63"
                 | "freedkii-save 64"
                 | "freedkii-save 65"
+                | "freedkii-save 66"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -17285,6 +17308,8 @@ impl World {
         let mut group: Vec<u32> = Vec::new();
         let mut heroes = Vec::new();
         let mut hero_trees: std::collections::BTreeMap<u32, u16> =
+            std::collections::BTreeMap::new();
+        let mut hero_species: std::collections::BTreeMap<u32, u8> =
             std::collections::BTreeMap::new();
         let mut gem_carriers = std::collections::BTreeSet::new();
         let mut rivals: Vec<RivalKeeper> = Vec::new();
@@ -18302,6 +18327,20 @@ impl World {
                         hero_trees.insert(id, trigger);
                     }
                 }
+                "hero_species" => {
+                    for pair in parts {
+                        let (id, species) = pair
+                            .split_once(':')
+                            .ok_or_else(|| format!("{key}: bad pair '{pair}'"))?;
+                        let id = id
+                            .parse()
+                            .map_err(|_| format!("{key}: bad hero id '{id}'"))?;
+                        let species = species
+                            .parse()
+                            .map_err(|_| format!("{key}: bad species '{species}'"))?;
+                        hero_species.insert(id, species);
+                    }
+                }
                 "gem_carriers" => {
                     for token in parts {
                         let (kind, id) = token
@@ -18611,6 +18650,7 @@ impl World {
             group_cap: 8,
             heroes,
             hero_trees,
+            hero_species,
             gem_carriers,
             rivals,
             traps,
@@ -20433,6 +20473,14 @@ mod tests {
     }
 
     #[test]
+    fn a_save_keeps_exact_hero_species() {
+        let mut world = open_world();
+        world.hero_species.insert(70, 26);
+        let loaded = World::load_text(&world.save_text()).unwrap();
+        assert_eq!(loaded.hero_species.get(&70), Some(&26));
+    }
+
+    #[test]
     fn a_save_keeps_a_heros_level() {
         let mut world = open_world();
         let mut hero = spell_hero(HeroKind::Wizard, (5, 5), 150, 150);
@@ -20574,6 +20622,7 @@ mod tests {
                 boss: false,
                 gold: 250,
                 trigger: 0,
+                species: 25,
             }],
             ..Scenario::default()
         };
@@ -22047,7 +22096,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 65", "freedkii-save 17", 1);
+            .replacen("freedkii-save 66", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -22095,7 +22144,7 @@ mod tests {
             }
             legacy.push('\n');
         }
-        let legacy = legacy.replacen("freedkii-save 65", "freedkii-save 63", 1);
+        let legacy = legacy.replacen("freedkii-save 66", "freedkii-save 63", 1);
         let old = World::load_text(&legacy).unwrap();
         let old_imp = old
             .creatures
@@ -22968,7 +23017,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 65\n"));
+        assert!(saved.starts_with("freedkii-save 66\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -24704,7 +24753,7 @@ mod tests {
         // graveyard room on load and leaves the state identical.
         let legacy = world
             .save_text()
-            .replace("freedkii-save 65", "freedkii-save 60")
+            .replace("freedkii-save 66", "freedkii-save 60")
             .replace("decompose 3 4 3 440", "decompose 3 440");
         let legacy = World::load_text(&legacy).unwrap();
         assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
@@ -29902,7 +29951,7 @@ mod tests {
             sleep: 0,
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 65\n"));
+        assert!(text.starts_with("freedkii-save 66\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);

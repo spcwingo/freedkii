@@ -1166,7 +1166,10 @@ Hatchery 13; AP 21 is its 9-tile neighbour with the same claim-all and `<9`
 tag pair. The 42 records also fix the encoding: `params[2]` is the
 `Terrain.kwd` code the point's tiles carry at `tile+10`, with 26 (Stone
 Bridge), 22 (Graveyard) and 21 (Temple) among the campaign's values, and
-`params[1]` is the owner matched against the slab word.
+`params[1]` is the owner matched against the slab word. The core preserves
+each placed or party hero's authored `Things.kld` species byte and compares
+condition 39 against it (`hero_species`, save format 66), falling back to
+the kind's canonical id for generated heroes.
 
 ## Verified: the room-kind descriptor table
 
@@ -8319,20 +8322,13 @@ id)`, `0x48c160` and `0x48c3c0`.
 
 ## Still open
 
-Condition 39's good-creature kind byte is compared with the good creature's
-species byte at `thing+0x12b`, so category-6 records name a creature id, not a
-party: `Secret1Triggers.kld` pairs category 6 with kind 74 (nodes 2 and 4),
-which no shipped `Creatures.kwd` record uses, so the original also counts zero
-for it. The core keeps the hero's `HeroKind`, so a record naming a real hero
-species would count it while an id the core folds into a kind (a named lord
-→ Knight) would over-count; no shipped record does. Conditions 40..42 read the terrain
-code and owner kept on each tile: the loader copies both from the map, so
-Reinforced Wall 9 and the bridges 17/26 keep their own codes even though the
-simulation folds them into Rock and Floor, and the Keeper writes its id as it
-claims path, portals, rooms and doors. A record naming an owner on terrain
-the loader excludes from slabs will still differ from the original.
-Everything else in the action point walk is implemented and tested against the
-shipped level 1.
+Conditions 40..42 read the terrain code and owner kept on each tile: the
+loader copies both from the map, so Reinforced Wall 9 and the bridges 17/26
+keep their own codes even though the simulation folds them into Rock and
+Floor, and the Keeper writes its id as it claims path, portals, rooms and
+doors. A record naming an owner on terrain the loader excludes from slabs
+will still differ from the original. Everything else in the action point walk
+is implemented and tested against the shipped level 1.
 
 ### Running the retail executable
 
