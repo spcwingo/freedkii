@@ -2446,10 +2446,24 @@ sets `LightningTimer` (`+0x4d6`) to 20 engine turns (60 port ticks), and posts
 reaction `0xfc` unless the target is already in active kind `0x17` (Cyclone),
 has health-immunity bit `0x4000`, or is possessed (`PrisonOwner` at `+0x3ca`
 is unmodelled and treated as zero). The port wires this into the trap, the
-Mistress's Lightning spell and the Fairy's Fairy Lightning hits. The
-Cyclone/Wind handler `0x4a58b0` itself remains unmodelled: the port has no
-shot object or 16-bit facing-angle layer for its push, and class-2/4 targets
-and `0x4a9e20`'s area effect stay simplified.
+Mistress's Lightning spell and the Fairy's Fairy Lightning hits.
+
+**Cyclone/Wind `0x4a58b0`.** The handler scans the square of Data1 tiles
+around the shot's tile (`shot+0x1a`/`+0x1e` shifted 12, clamped to the
+map, upper edge exclusive). For each cell thing of class 0 whose id is
+not the caster's `shot+0x144`, it tests the strict 12.12 squared distance
+`dx²>>12 + dy²>>12 < ((Data1<<12)²)>>12`. It adds to the target's facing
+`+0xf3` `(3*Data1<<21) / (0x650060(squared<<12) + Data1<<12)`, truncated
+and masked `0x7ff`. When the shot owner differs from the target's it also
+scales `def+0x692` by `(distance+Data1)/(2*Data1)`, multiplies by the
+shot's Data2 and by `-1/100`, and calls `0x4a98b0`; Wind's
+`CreatureSpells.kwd` row 21 carries Data2 0, so this branch passes zero.
+Finally, unless the current message is `0xcf`, `0x104` or `0x105`, it
+posts `0xcf` with `0x483240`, then sets bit 27 (`0x8000000`) of
+`thing+0x3e5`. The port applies this at the Fairy's Wind impact tile; it
+records the bit in `MessageBrain::wind_spun`, posts `0xcf`, and turns
+creature facings, while heroes (no facing vector in the port), the `0xcf`
+job `0x40`/`0x104` enter chain and true sub-tile flight stay simplified.
 
 The `+0x20D` byte sits just before the record's sound-bank name at `+0x20E`
 (`:TRAP_GAS`, `*TRAP_SENTRY`, ...), which the same copier copies as a 33-byte

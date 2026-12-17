@@ -3641,6 +3641,8 @@ pub enum CreatureSpell {
     Invulnerable,
     /// `Fairy Lightning`, record 34.
     FairyLightning,
+    /// `Wind`, record 21; its shot is the Cyclone impact, slot 17.
+    Wind,
 }
 
 impl CreatureSpell {
@@ -3681,6 +3683,7 @@ impl CreatureSpell {
             CreatureSpell::CastArmour => 15,
             CreatureSpell::Invulnerable => 16,
             CreatureSpell::FairyLightning => 34,
+            CreatureSpell::Wind => 21,
         }
     }
 
@@ -3713,6 +3716,7 @@ impl CreatureSpell {
             CreatureSpell::GuidedBolt | CreatureSpell::ElvenArcherGuidedBolt => 2867,
             CreatureSpell::Knives | CreatureSpell::Arrow | CreatureSpell::ElfArcherArrow => 4915,
             CreatureSpell::Grenade => 1228,
+            CreatureSpell::Wind => 1024,
             CreatureSpell::HealCreature
             | CreatureSpell::MonkHealCreature
             | CreatureSpell::Lightning
@@ -3762,6 +3766,7 @@ impl CreatureSpell {
             CreatureSpell::CastArmour => 9,
             CreatureSpell::Invulnerable => 7,
             CreatureSpell::FairyLightning => 30,
+            CreatureSpell::Wind => 41,
         }
     }
 
@@ -3802,6 +3807,7 @@ impl CreatureSpell {
             CreatureSpell::CastArmour => "Cast Armour",
             CreatureSpell::Invulnerable => "Invulnerable",
             CreatureSpell::FairyLightning => "Fairy Lightning",
+            CreatureSpell::Wind => "Wind",
         }
     }
 
@@ -3852,6 +3858,7 @@ impl CreatureSpell {
             CreatureSpell::CastArmour => 80,
             CreatureSpell::Invulnerable => 5,
             CreatureSpell::FairyLightning => 600,
+            CreatureSpell::Wind => 3,
         }
     }
 
@@ -3902,7 +3909,8 @@ impl CreatureSpell {
             | CreatureSpell::SkeletonArmy
             | CreatureSpell::HasteCreature
             | CreatureSpell::ImpTeleport
-            | CreatureSpell::ImpHaste => 0,
+            | CreatureSpell::ImpHaste
+            | CreatureSpell::Wind => 0,
         }
     }
 
@@ -3956,7 +3964,8 @@ impl CreatureSpell {
             | CreatureSpell::SkeletonArmy
             | CreatureSpell::HasteCreature
             | CreatureSpell::ImpTeleport
-            | CreatureSpell::ImpHaste => 0,
+            | CreatureSpell::ImpHaste
+            | CreatureSpell::Wind => 0,
         }
     }
 
@@ -4109,7 +4118,7 @@ impl CreatureSpell {
             | CreatureSpell::WizardFirebomb1
             | CreatureSpell::Invulnerable
             | CreatureSpell::FairyLightning => 30,
-            CreatureSpell::WizardFirebomb2 => 40,
+            CreatureSpell::WizardFirebomb2 | CreatureSpell::Wind => 40,
             CreatureSpell::Lightning | CreatureSpell::Slow => 52,
             CreatureSpell::Freeze
             | CreatureSpell::Drain
@@ -4152,6 +4161,21 @@ impl CreatureSpell {
     /// level-scaled maximum. Zero for every other spell.
     pub fn drain_percent(self) -> i32 {
         if self.drains() {
+            self.power() as i32
+        } else {
+            0
+        }
+    }
+
+    /// Whether the spell's shot uses the Cyclone impact, slot 17.
+    pub fn cyclones(self) -> bool {
+        self == CreatureSpell::Wind
+    }
+
+    /// Cyclone radius in tiles: Data1, the shipped `+0xC8` power, 3 for
+    /// Wind. Zero for every other spell.
+    pub fn cyclone_radius(self) -> i32 {
+        if self.cyclones() {
             self.power() as i32
         } else {
             0
@@ -4389,6 +4413,62 @@ fn integer_sqrt(value: u64) -> u64 {
         root += 1;
     }
     root
+}
+
+/// Rotate a facing step by `delta` 1/2048 turns, as `0x4a58b0` adds to
+/// `thing+0xf3`. The port stores the direction at 12.12 scale, so sine
+/// and cosine turn it into a new ray and rounding keeps it integral.
+fn rotate_facing(facing: (i32, i32), delta: i32) -> (i32, i32) {
+    let Some((x, y)) = unit_12(facing) else {
+        return facing;
+    };
+    let angle = f64::from(delta.rem_euclid(2048))
+        * std::f64::consts::TAU
+        / 2048.0;
+    let (sin, cos) = (angle.sin(), angle.cos());
+    let (x, y) = (x as f64, y as f64);
+    (
+        (x * cos - y * sin).round() as i32,
+        (x * sin + y * cos).round() as i32,
+    )
+}
+
+/// The Cyclone handler's facing delta in 1/2048 turns, or `None` when
+/// `at` lies outside the Data1-tile radius around `center`.
+///
+/// `0x4a58b0` bounds the square, rejects a cell at or past Data1 tiles
+/// squared, roots the 12.12 squared distance through `0x650060`, and
+/// divides `3 * Data1 << 21` by `distance_12_12 + Data1 << 12`.
+fn cyclone_delta(
+    at: (i32, i32),
+    center: (i32, i32),
+    data1: i32,
+) -> Option<i32> {
+    if data1 <= 0 {
+        return None;
+    }
+    let dx = i64::from(at.0 - center.0) << 12;
+    let dy = i64::from(at.1 - center.1) << 12;
+    let squared = ((dx * dx) >> 12) + ((dy * dy) >> 12);
+    let radius = i64::from(data1) << 12;
+    if squared >= (radius * radius) >> 12 {
+        return None;
+    }
+    let distance = rounded_sqrt((squared as u64) << 12) as i64;
+    let denominator = distance + radius;
+    Some((((3 * i64::from(data1)) << 21) / denominator) as i32)
+}
+
+/// `0x4a58b0`'s message and bit-27 tail: post `0xcf` unless the current
+/// message is `0xcf`, `0x104` or `0x105`, then set bit 27 of `+0x3e5`.
+///
+/// Wind's shipped Data2 (`CreatureSpells.kwd` row 21 `+0xCC`) is 0, so
+/// the handler's owner-gated damage branch calls `0x4a98b0` with zero.
+fn note_cyclone_on_brain(brain: &mut MessageBrain, tick: u64) {
+    if !matches!(brain.current, 0xcf | 0x104 | 0x105) {
+        let _ = brain.post(0xcf, tick);
+    }
+    brain.wind_spun = true;
 }
 
 /// The engine's target pick: the eligible thing with the lowest
@@ -5316,9 +5396,10 @@ const MONK_SPELLS: [SpellSlot; 3] = [
     SpellSlot { spell: CreatureSpell::HasteCreature, level: 4, cooldown: 3_563 },
     SpellSlot { spell: CreatureSpell::CastArmour, level: 8, cooldown: 3_563 },
 ];
-const FAIRY_SPELLS: [SpellSlot; 2] = [
+const FAIRY_SPELLS: [SpellSlot; 3] = [
     SpellSlot { spell: CreatureSpell::FairyLightning, level: 4, cooldown: 4_096 },
     SpellSlot { spell: CreatureSpell::CastArmour, level: 8, cooldown: 4_096 },
+    SpellSlot { spell: CreatureSpell::Wind, level: 10, cooldown: 4_096 },
 ];
 
 impl HeroKind {
@@ -5518,8 +5599,8 @@ impl HeroKind {
     /// The engine fills every creature's three rows from this table, heroes
     /// included. The port keeps only the rows whose effects it models:
     /// Wizard Fireball/Firebomb, the Elven Archer's arrows and Grenade, the
-    /// Monk's heal, Haste and Cast Armour, and the Fairy's Lightning and Cast
-    /// Armour. The shipped Wind, Invisible and Teleport rows have no port
+    /// Monk's heal, Haste and Cast Armour, and the Fairy's Lightning, Cast
+    /// Armour and Wind. The shipped Invisible and Teleport rows have no port
     /// effect, so they are left out rather than cast for nothing.
     pub fn spell_slots(self) -> &'static [SpellSlot] {
         match self {
@@ -19441,6 +19522,8 @@ impl World {
             .map(|hero| (hero.id, hero.at, hero.effective_side()))
             .collect();
         let mut pending_hero_hits: Vec<(u32, i32)> = Vec::new();
+        let mut pending_wind_casts: Vec<(u32, (i32, i32), i32)> =
+            Vec::new();
         // The heroes' dig route, worked out once per target heart and
         // reused: walls only ever come down, so a route through them stays
         // good. A hero that needs it walks to the neighbour the field marks
@@ -19797,6 +19880,23 @@ impl World {
                             hero.cooldown = pace;
                             continue;
                         }
+                    } else if slot.spell.cyclones() {
+                        let range = hero.kind.range();
+                        let target = creatures.iter().position(|creature| {
+                            creature.hp > 0
+                                && creature_side(creature, keeper)
+                                    != hero_side
+                                && (creature.at.0 - hero.at.0).abs()
+                                    + (creature.at.1 - hero.at.1).abs()
+                                    <= range
+                        });
+                        if let Some(index) = target {
+                            let center = creatures[index].at;
+                            let radius = slot.spell.cyclone_radius();
+                            pending_wind_casts.push((hero.id, center, radius));
+                            hero.cooldown = pace;
+                            continue;
+                        }
                     }
                 }
             }
@@ -20025,6 +20125,31 @@ impl World {
                     } else {
                         hero.cooldown = ATTACK_COOLDOWN;
                     }
+                }
+            }
+        }
+
+        // Wind casts are hero spells here, so the caster is only in the
+        // hero list; every creature the Cyclone reaches is another thing.
+        // Heroes have no facing vector in the port, so they receive the
+        // message and bit-27 state without the turn.
+        let now = self.tick;
+        for (caster_id, center, data1) in pending_wind_casts {
+            for creature in creatures.iter_mut().filter(|c| c.hp > 0) {
+                if let Some(delta) =
+                    cyclone_delta(creature.at, center, data1)
+                {
+                    creature.facing =
+                        rotate_facing(creature.facing, delta);
+                    note_cyclone_on_brain(&mut creature.brain, now);
+                }
+            }
+            for target in heroes
+                .iter_mut()
+                .filter(|hero| hero.hp > 0 && hero.id != caster_id)
+            {
+                if cyclone_delta(target.at, center, data1).is_some() {
+                    note_cyclone_on_brain(&mut target.brain, now);
                 }
             }
         }
@@ -34016,6 +34141,7 @@ mod tests {
             CreatureSpell::SkeletonArmy,
             CreatureSpell::CastArmour,
             CreatureSpell::Invulnerable,
+            CreatureSpell::Wind,
         ]
         .iter()
         .map(|spell| (spell.record(), spell.name(), spell.power()))
@@ -34046,8 +34172,16 @@ mod tests {
                 (22, "Skeleton Army", 9),
                 (15, "Cast Armour", 80),
                 (16, "Invulnerable", 5),
+                (21, "Wind", 3),
             ]
         );
+        assert_eq!(CreatureSpell::Wind.shot_type(), 41);
+        assert_eq!(CreatureSpell::Wind.shot_speed(), 1024);
+        assert_eq!(CreatureSpell::Wind.cast_turns(), 40);
+        assert_eq!(CreatureSpell::Wind.damage(), 0);
+        assert!(CreatureSpell::Wind.cyclones());
+        assert_eq!(CreatureSpell::Wind.cyclone_radius(), 3);
+        assert!(!CreatureSpell::Wind.friendly());
         assert_eq!(CreatureSpell::CastArmour.armour_ticks(), 80 * TICKS_PER_ENGINE_TURN);
         assert_eq!(CreatureSpell::Invulnerable.invulnerable_ticks(), 5 * TICKS_PER_SECOND);
         assert!(CreatureSpell::CastArmour.friendly());
@@ -34257,8 +34391,8 @@ mod tests {
                 .iter()
                 .map(|slot| (slot.spell.record(), slot.level, slot.cooldown))
                 .collect::<Vec<_>>(),
-            vec![(34, 4, 4_096), (15, 8, 4_096)],
-            "the Fairy's Lightning and Cast Armour; Wind has no effect"
+            vec![(34, 4, 4_096), (15, 8, 4_096), (21, 10, 4_096)],
+            "the Fairy's Lightning, Cast Armour and Wind"
         );
         assert!(HeroKind::Thief.spell_slots().is_empty());
         assert!(HeroKind::Rogue.spell_slots().is_empty());
@@ -35565,6 +35699,55 @@ mod tests {
             caster.spell_cooldown, 0,
             "Heal releases at 33 ticks; the repeat gate holds slot 1"
         );
+    }
+
+    #[test]
+    fn a_level_ten_fairy_spins_things_in_its_cyclone() {
+        let mut world = world_with_specials(&[]);
+        world.heroes.clear();
+        world.creatures.clear();
+        let mut fairy = spell_hero(HeroKind::Fairy, (5, 5), 150, 150);
+        fairy.level = 10;
+        world.heroes.push(fairy);
+        // The cast picks the first enemy in range at (6, 5); the Cyclone
+        // is centred there with radius 3.
+        let center = spell_target(&mut world, (6, 5), 500);
+        world.creatures[center].facing = (1, 0);
+        let near = spell_target(&mut world, (7, 6), 500);
+        world.creatures[near].facing = (0, -1);
+        let far = spell_target(&mut world, (9, 5), 500);
+        world.creatures[far].facing = (1, 0);
+        let mut nearby_hero = test_hero(901, (7, 5), 500);
+        nearby_hero.cooldown = 1_000_000;
+        world.heroes.push(nearby_hero);
+        world.run_heroes();
+
+        assert_eq!(world.heroes[0].cooldown, ATTACK_COOLDOWN);
+        assert_eq!(
+            world.creatures[center].facing, (0, -4096),
+            "at distance 0 the 1536-step delta moves east to north"
+        );
+        assert_eq!(world.creatures[center].hp, 500, "Wind's Data2 is zero");
+        assert_eq!(world.creatures[center].brain.current, 0xcf);
+        assert!(world.creatures[center].brain.wind_spun);
+        assert!(
+            world.creatures[near].facing.0 < 0
+                && world.creatures[near].facing.1 > 0,
+            "distance sqrt(2) turns north by 1043 steps south-west"
+        );
+        assert_eq!(world.creatures[near].brain.current, 0xcf);
+        assert!(world.creatures[near].brain.wind_spun);
+        assert_eq!(
+            world.creatures[far].facing, (1, 0),
+            "distance 3 is outside the strict radius"
+        );
+        assert!(!world.creatures[far].brain.wind_spun);
+        assert!(
+            !world.heroes[0].brain.wind_spun,
+            "the caster is excluded"
+        );
+        assert!(world.heroes[1].brain.wind_spun);
+        assert_eq!(world.heroes[1].brain.current, 0xcf);
     }
 
     #[test]

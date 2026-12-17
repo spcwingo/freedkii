@@ -3039,8 +3039,12 @@ are not Keeper creature rows in this port, and command `0x1d`
 (Rogue/Thief disguise target) and `NUM 0` lockpick/disarm/jailbreak are
 likewise unreachable here. The flags, held word and charm record are
 transient and not saved.
-The Fairy's Wind remains left out rather than given an invented effect. The
-executable's own choice is recovered (`docs/reversing-dkii-exe.md`): it walks
+The Fairy's Wind is now cast through the recovered Cyclone impact at its
+target tile: radius 3, facing turn, `0xcf` post and bit 27, with its
+shipped Data2 0 damage branch. The port still has no shot layer, gives
+heroes no facing vector, and does not run the `0xcf`/`0x104` job chain.
+The executable's own choice is recovered
+(`docs/reversing-dkii-exe.md`): it walks
 the creature's three-slot table at `player+0x5e1`, skips an empty row, a row whose
 minimum creature level is above the caster's, and a row whose spell bit 0 of
 `(+0xe8(spell id))+0x27` is clear, and keeps the **last** row that passes.
@@ -4158,10 +4162,10 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   order, drop a row whose minimum level is above the caster's, and keep the
   last row that passes. A level-1 Wizard casts Fireball and a level-4 Wizard
   Firebomb; a level-4 Fairy opens Lightning and a level-8 Fairy or Monk opens
-  Cast Armour (Haste is modelled at Monk level 4 and Imp level 4; Wind stays
-  unmodelled because `0x4a58b0` needs the shot/facing-angle layer the port
-  lacks, so a
-  level-10 Fairy keeps Cast Armour). Map-placed heroes and hero-party
+  Cast Armour (Haste is modelled at Monk level 4 and Imp level 4; Wind is
+  modelled at Fairy level 10 through the recovered `0x4a58b0` Cyclone
+  impact, with the limitations in `docs/reversing-dkii-exe.md`). Map-placed
+  heroes and hero-party
   records carry
   their authored level (`PlacedHero::level`, `ScriptHero::level`), which the
   save keeps; a generated wave hero enters at level 1. The cast uses the row's

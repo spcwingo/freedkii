@@ -198,6 +198,11 @@ pub struct MessageBrain {
     pub disarm_deadline: u64,
     /// Port tick before this Rogue may tackle another trap (`+0x43E`).
     pub disarm_cooldown: u64,
+    /// Bit 27 of `thing+0x3e5`, set by the Cyclone impact `0x4a58b0`.
+    /// Message `0x104`'s enter handler `0x47bf40` clears it when no
+    /// other job is active. Transient and not saved, like the rest of
+    /// the brain.
+    pub wind_spun: bool,
 }
 
 impl Default for MessageBrain {
@@ -212,6 +217,7 @@ impl Default for MessageBrain {
             trap_tag: None,
             disarm_deadline: 0,
             disarm_cooldown: 0,
+            wind_spun: false,
         }
     }
 }
