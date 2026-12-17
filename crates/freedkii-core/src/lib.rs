@@ -277,14 +277,15 @@ pub const DREAD_PERIOD_TURNS: u64 = 480;
 /// ticks each. The rounding of the engine's turn clock to the port's twelve
 /// ticks a second is already carried by [`TICKS_PER_ENGINE_TURN`].
 pub const DREAD_PERIOD_TICKS: u64 = DREAD_PERIOD_TURNS * TICKS_PER_ENGINE_TURN as u64;
-/// Tiles within which a hostile thing frightens a creature.
+/// Cap on the distance used by the dread decay roll.
 ///
 /// The original broadcasts along the creature's combat ring (`+0x4f5` plus
 /// two eight-word lists at `+0x4f7`/`+0x507`), not by proximity, and keeps
 /// per-creature dread accumulators that decay against the owner player's
-/// position. The port now keeps the reciprocal ring but still samples the
-/// scariest hostile thing within this radius; ten is the original's own
-/// clamp on the dread distance (`FUN_0045d8f0` caps it at 10).
+/// position. `FUN_0045d8f0` multiplies the accumulated dread by
+/// `max(|dx|,|dy|) / 10` against that owner position and clamps the
+/// distance to ten tiles. The port now runs the same ring broadcast and
+/// keeps the accumulators in [`World::dread`]; this constant is the clamp.
 ///
 /// The ring is recovered: `0x459d10` appends a 16-bit id to the first free
 /// slot of an eight-word list (`+0x4f7`, or `+0x507` for a non-zero
@@ -360,6 +361,25 @@ pub struct CombatRing {
     pub scratch: Option<CombatTarget>,
 }
 
+/// One thing's recovered dread accumulators and sample.
+///
+/// `accumulated` is `+0x517`, `sample` is `+0x519`, and `source` is the
+/// broadcaster id at `+0x526`. The original clears `+0x526`/`+0x528` after a
+/// creature uses the source for its flee branch; the port keeps the last
+/// positive-share broadcaster as diagnostic state because it does not model
+/// that source-based flee. The `+0x528` threshold is never raised above zero
+/// by shipped code, so a positive share records the source. Transient, like
+/// [`CombatRing`], and not saved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DreadState {
+    /// Dread waiting to be rolled into the sample (`+0x517`).
+    pub accumulated: u16,
+    /// Dread the last roll left for `FUN_0045df40` (`+0x519`).
+    pub sample: u16,
+    /// Last broadcaster whose share beat the threshold (`+0x526`).
+    pub source: Option<CombatTarget>,
+}
+
 impl Default for CombatRing {
     fn default() -> Self {
         CombatRing {
@@ -391,6 +411,20 @@ impl CombatRing {
     /// Both lists in slot order, primary list then secondary.
     pub fn iter(&self) -> impl Iterator<Item = CombatTarget> + '_ {
         self.lists.iter().flat_map(|list| list.iter()).flatten().copied()
+    }
+
+    /// Number of occupied slots in the scratch slot and both lists.
+    ///
+    /// `FUN_0045d8f0` divides the broadcaster's threat by this count before
+    /// delivering a share along the ring.
+    pub fn occupied_slots(&self) -> usize {
+        usize::from(self.scratch.is_some())
+            + self
+                .lists
+                .iter()
+                .flatten()
+                .filter(|slot| slot.is_some())
+                .count()
     }
 
     /// Whether either list still has an empty slot, the condition behind
@@ -2764,9 +2798,10 @@ impl CreatureKind {
     /// `+0xF03` into the creature settings block, and `0x48b214` copies the
     /// latter to definition `+0x67e`. `FUN_0045df40` runs its group check only
     /// when that byte is zero; among the forty-four shipped rows only the Imp
-    /// carries zero, so only an Imp is frightened outright by another side's
-    /// creature standing beside it. The values below are the shipped bytes,
-    /// kept rather than reduced to a bool so a level override can differ.
+    /// carries zero, so only an Imp is frightened outright by a live non-Imp
+    /// in either of its two ring lists. The values below are the shipped
+    /// bytes, kept rather than reduced to a bool so a level override can
+    /// differ.
     pub fn group_fear(self) -> u8 {
         match self {
             CreatureKind::Imp => 0,
@@ -3807,14 +3842,15 @@ pub struct Creature {
     pub morale: u8,
     /// Ticks left fleeing from a fear trap or from dread.
     pub fear: u32,
-    /// Consecutive dread checks this creature has failed, 0 to 3.
+    /// Consecutive dread checks this creature has failed, 0 to 4.
     ///
     /// `creature+0x51b` in the original. `FUN_0045df40` increments it when the
     /// creature's sampled dread exceeds its level-scaled fear threshold and
-    /// resets it to zero otherwise, then clamps it: 0 above 5, 3 above 3. A
+    /// resets it to zero otherwise, after clamping 0 above 5 and 3 above 3. A
     /// creature at 3 is what the rest of the engine treats as scared. The Imp
     /// alone has the shipped group-fear byte `+0x67e` of zero, so it jumps
-    /// straight to 3 when another side's thing stands next to it.
+    /// straight to 3 when either of its two ring lists holds a live non-Imp
+    /// thing; `FUN_0045ded0` ignores side, distance and the scratch slot.
     pub panic: u8,
     /// Ticks left slowed by a Vampire's Slow. A slowed creature walks at a
     /// quarter pace, the shipped effect's floor.
@@ -4704,7 +4740,7 @@ pub struct Hero {
     pub frozen: u32,
     /// Ticks left fleeing from a fear trap.
     pub fear: u32,
-    /// Consecutive dread checks this hero has failed, 0 to 3.
+    /// Consecutive dread checks this hero has failed, 0 to 4.
     ///
     /// Heroes are creature things in the original: a Dwarf on a retail map
     /// occupies a slot in the same 448-entry creature table as a Keeper
@@ -4728,6 +4764,11 @@ impl Hero {
     /// (`Creatures.kwd` `+0xF10`) times the row-2 cell for the hero's level.
     pub fn fear_threshold(&self, curves: &LevelCurves) -> i32 {
         self.kind.fear() * curves.fear_percent(self.level) as i32 / 100
+    }
+
+    /// The threat this hero broadcasts, scaled by row 3 for its level.
+    pub fn threat(&self, curves: &LevelCurves) -> i32 {
+        self.kind.threat() * curves.threat_percent(self.level) as i32 / 100
     }
 
     fn damage_now(&self) -> i32 {
@@ -6744,6 +6785,12 @@ pub struct World {
     /// claim branch is shared by human and rival Keepers; its scratch target
     /// names the marked hero. Not saved.
     pub combat_links: BTreeMap<CombatTarget, CombatRing>,
+    /// Per-thing dread accumulators, samples and last source.
+    ///
+    /// The original keeps `+0x517`/`+0x519` on every creature thing and rolls
+    /// them in `FUN_0045d8f0` each update. Transient like the combat ring,
+    /// so a load starts with zeroed accumulators. Not saved.
+    pub dread: BTreeMap<CombatTarget, DreadState>,
     /// The Keeper's selected creature group, in selection order.
     ///
     /// The original keeps a per-player set (`player+0x24d`) plus a cached
@@ -7586,6 +7633,7 @@ impl World {
             | 1);
         let mut world = World {
             combat_links: BTreeMap::new(),
+            dread: BTreeMap::new(),
             level,
             level_code: None,
             map_name: None,
@@ -11099,11 +11147,12 @@ impl World {
                     // nor frightens through this path. (The radius argument
                     // is also passed raw where `0x4a9e20` expects a 12.12
                     // value, so the walk's first pass counts nothing.) The
-                    // port does not model the `+0x517` accumulator on
-                    // heroes -- its dread is a sampled panic counter -- so
-                    // Tremor spends its mana and shakes the landing point
-                    // without subtracting health. Its `5`/`7` tier pair
-                    // reaches only the effect spawn's cadence/size
+                    // port now keeps the `+0x517` accumulator in
+                    // `DreadState`, but with the shipped share 0 this walk
+                    // still frightens
+                    // nobody, so Tremor spends its mana and shakes the
+                    // landing point without subtracting health. Its `5`/`7`
+                    // tier pair reaches only the effect spawn's cadence/size
                     // arguments, which the port does not model either.
                     self.log(format!(
                         "{} shakes the ground at {}, {}!",
@@ -11267,6 +11316,7 @@ impl World {
         self.spawn_wave();
         self.run_hatcheries();
         self.run_workers();
+        self.run_dread_broadcast();
         if self.tick % DREAD_PERIOD_TICKS == 0 {
             self.run_dread();
         }
@@ -13211,6 +13261,7 @@ impl World {
     /// claim too.
     fn unlink_combat_target(&mut self, target: CombatTarget) {
         self.combat_links.remove(&target);
+        self.dread.remove(&target);
         self.combat_links.retain(|_, ring| {
             ring.remove(target);
             ring.iter().next().is_some() || ring.scratch.is_some()
@@ -13436,94 +13487,232 @@ impl World {
         false
     }
 
-    /// Sample every creature's and hero's dread and update its panic
-    /// counter.
+    /// The owner player's position pair used by the dread decay roll.
     ///
-    /// The counters are the recovered ones: `FUN_0045df40` clamps `+0x51b`
-    /// (0 above 5, 3 above 3), resets it to zero when the sampled dread does
-    /// not exceed the level-scaled fear threshold, increments it when it does,
-    /// and forces 3 for a creature whose shipped group-fear byte is zero when
-    /// another side's thing is beside it. A creature at 3 flees for home, the
-    /// same branch a fear trap uses.
+    /// `0x500580` scans each player record's room list for a Dungeon Heart
+    /// room (kind 5) holding object species `0xd` and calls `0x4bbfe0` with
+    /// the heart's tile, writing `+0xb43`/`+0xb45`. Rival Keepers keep their
+    /// own `heart_at`; Good, Neutral and wild sides have no Keeper heart, so
+    /// their record's zero-initialised `(0, 0)` value is the fallback.
+    fn owner_position(&self, side: u8, keeper: u8) -> (i32, i32) {
+        let side = if side == 0 { keeper } else { side };
+        if side == keeper {
+            self.heart_at
+        } else if let Some(rival) = self.rivals.iter().find(|rival| rival.id == side) {
+            rival.heart_at
+        } else {
+            (0, 0)
+        }
+    }
+
+    /// One live thing's tile, or `None` when its id no longer resolves.
+    fn live_target_at(&self, target: CombatTarget) -> Option<(i32, i32)> {
+        match target {
+            CombatTarget::Creature(id) => self
+                .creatures
+                .iter()
+                .find(|creature| creature.id == id && creature.hp > 0)
+                .map(|creature| creature.at),
+            CombatTarget::Hero(id) => self
+                .heroes
+                .iter()
+                .find(|hero| hero.id == id && hero.hp > 0)
+                .map(|hero| hero.at),
+        }
+    }
+
+    /// Add a signed share to one thing's dread accumulator (`0x45b970`).
     ///
-    /// Heroes are the same creature things in the original and carry the same
-    /// `+0x51b`; they sample the Keeper and neutral creatures around them.
+    /// The original adds the low sixteen bits with wraparound and stores the
+    /// source id only when the signed share beats the occupant's `+0x528`
+    /// threshold. That threshold is only ever zeroed in shipped code, so a
+    /// positive share records `source`; a non-positive share leaves the
+    /// previous source alone.
+    fn add_dread_share(&mut self, target: CombatTarget, share: i32, source: CombatTarget) {
+        let state = self.dread.entry(target).or_default();
+        state.accumulated = state.accumulated.wrapping_add(share as u16);
+        if share > 0 {
+            state.source = Some(source);
+        }
+    }
+
+    /// Broadcast dread along every creature's and hero's ring and roll its
+    /// accumulator (`FUN_0045d8f0`).
     ///
-    /// What is *not* recovered is the ring the original broadcasts along; the
-    /// port stands in with the nearest hostile things inside [`DREAD_RADIUS`]
-    /// and takes the scariest threat. That keeps the shipped threat, fear and
-    /// level curves as the only magnitudes while leaving the sampling radius
-    /// explicitly port policy.
-    fn run_dread(&mut self) {
+    /// Every tick each creature thing first skips the broadcast while a
+    /// trap-reaction message (`0xce`, `0xfc`, `0xfd`, `0xfe`) or a chicken
+    /// timer is active, rolls its own `+0x517` into the sample
+    /// `max(|dx|,|dy|)/10` against its owner's position clamped to
+    /// [`DREAD_RADIUS`], then divides its level-scaled threat by the occupied
+    /// slots among `+0x4f5`/`+0x4f7`/`+0x507` and adds that share, with a
+    /// 16-bit wrap, to every live creature-class target its line of sight
+    /// accepts. The port uses `line_is_clear` for that walk and approximates
+    /// the trap-predicate/chicken timer with the fear trap's `fear` countdown
+    /// and `HeroKind::Chicken`.
+    fn run_dread_broadcast(&mut self) {
         let keeper = self.keeper_id();
-        let mut samples: Vec<(u32, i32, bool)> = Vec::with_capacity(self.creatures.len());
-        for creature in &self.creatures {
-            if creature.hp <= 0 {
+        let mut sources: Vec<CombatTarget> = self
+            .creatures
+            .iter()
+            .filter(|creature| creature.hp > 0)
+            .map(|creature| CombatTarget::Creature(creature.id))
+            .collect();
+        sources.extend(
+            self.heroes
+                .iter()
+                .filter(|hero| hero.hp > 0)
+                .map(|hero| CombatTarget::Hero(hero.id)),
+        );
+        for source in sources {
+            let snapshot = match source {
+                CombatTarget::Creature(id) => {
+                    self.creatures.iter().find(|creature| creature.id == id).map(
+                        |creature| {
+                            let skipped = creature.fear > 0
+                                || matches!(
+                                    creature.brain.current,
+                                    0xce | 0xfc | 0xfd | 0xfe
+                                );
+                            (creature.at, creature.owner, creature.threat(), skipped)
+                        },
+                    )
+                }
+                CombatTarget::Hero(id) => {
+                    self.heroes.iter().find(|hero| hero.id == id).map(|hero| {
+                        let skipped =
+                            hero.fear > 0 || hero.kind == HeroKind::Chicken;
+                        (
+                            hero.at,
+                            GOOD_PLAYER,
+                            hero.threat(&self.curves),
+                            skipped,
+                        )
+                    })
+                }
+            };
+            let Some((at, owner, threat, skipped)) = snapshot else {
+                continue;
+            };
+            if skipped {
                 continue;
             }
-            let side = creature_side(creature, keeper);
-            let mut scariest = 0;
-            let mut adjacent_hostile = false;
-            if side != GOOD_PLAYER {
-                for hero in &self.heroes {
-                    if hero.hp <= 0 {
-                        continue;
-                    }
-                    let distance = (hero.at.0 - creature.at.0)
-                        .abs()
-                        .max((hero.at.1 - creature.at.1).abs());
-                    if distance > DREAD_RADIUS {
-                        continue;
-                    }
-                    let threat = hero.kind.threat()
-                        * self.curves.threat_percent(hero.level) as i32
-                        / 100;
-                    scariest = scariest.max(threat);
-                    adjacent_hostile |= distance <= 1;
-                }
+            let owner_at = self.owner_position(owner, keeper);
+            let distance = (at.0 - owner_at.0)
+                .abs()
+                .max((at.1 - owner_at.1).abs())
+                .min(DREAD_RADIUS);
+            let state = self.dread.entry(source).or_default();
+            let sample =
+                (u32::from(state.accumulated) * distance as u32 / 10) as u16;
+            state.sample = sample;
+            state.accumulated = 0;
+            let ring = self
+                .combat_links
+                .get(&source)
+                .copied()
+                .unwrap_or_default();
+            let occupied = ring.occupied_slots();
+            if occupied == 0 {
+                continue;
             }
-            for other in &self.creatures {
-                if other.id == creature.id || other.hp <= 0 {
-                    continue;
-                }
-                if creature_side(other, keeper) == side {
-                    continue;
-                }
-                let distance = (other.at.0 - creature.at.0)
-                    .abs()
-                    .max((other.at.1 - creature.at.1).abs());
-                if distance > DREAD_RADIUS {
-                    continue;
-                }
-                scariest = scariest.max(other.threat());
-                adjacent_hostile |= distance <= 1;
+            let share = threat / occupied as i32;
+            let mut targets = Vec::with_capacity(occupied);
+            if let Some(target) = ring.scratch {
+                targets.push(target);
             }
-            samples.push((creature.id, scariest, adjacent_hostile));
+            targets.extend(ring.slot_order());
+            for target in targets {
+                let Some(target_at) = self.live_target_at(target) else {
+                    continue;
+                };
+                if !line_is_clear(&self.grid, at, target_at) {
+                    continue;
+                }
+                self.add_dread_share(target, share, source);
+            }
         }
-        let mut hero_samples: Vec<(u32, i32, bool)> = Vec::with_capacity(self.heroes.len());
+    }
+
+    /// Whether either of `target`'s two eight-slot lists holds a live
+    /// non-Imp thing (`FUN_0045ded0`).
+    ///
+    /// The recovered scan does not consult the scratch slot, sides, distance
+    /// or line of sight: it accepts a listed id whose global thing-table
+    /// presence byte is set and whose `+0x36e` type differs from the global
+    /// Imp type. Heroes are creature things and never have the Imp type.
+    fn dread_group_fear(&self, target: CombatTarget) -> bool {
+        let Some(ring) = self.combat_links.get(&target) else {
+            return false;
+        };
+        for list in &ring.lists {
+            for listed in list.iter().flatten() {
+                let non_imp = match *listed {
+                    CombatTarget::Creature(id) => self.creatures.iter().any(|creature| {
+                        creature.id == id
+                            && creature.hp > 0
+                            && creature.kind != CreatureKind::Imp
+                    }),
+                    CombatTarget::Hero(id) => self
+                        .heroes
+                        .iter()
+                        .any(|hero| hero.id == id && hero.hp > 0),
+                };
+                if non_imp {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Sample every creature's and hero's dread and update its panic
+    /// counter (`FUN_0045df40`).
+    ///
+    /// `FUN_0045df40` returns untouched for a combat-pit fighter (bit 15 of
+    /// `+0x3e5`) and for the never-set fearless flag; the port mirrors the
+    /// combat-pit early return. Otherwise it clamps `+0x51b` (>5 to 0, >3 to
+    /// 3), resets it on a clock mismatch, increments it when the sampled
+    /// `+0x519` exceeds the level-scaled fear threshold or resets it when it
+    /// does not, then forces 3 for a zero-group-fear kind whose ring lists
+    /// hold a non-Imp. Returning `panic >= 3` is the engine's scared result.
+    /// The port samples globally on [`DREAD_PERIOD_TICKS`] instead of from
+    /// the three brain-state handlers that call it.
+    fn run_dread(&mut self) {
+        let mut creature_updates: Vec<(u32, u16, bool)> =
+            Vec::with_capacity(self.creatures.len());
+        for creature in &self.creatures {
+            if creature.hp <= 0 || creature.combat_pit_fighter {
+                continue;
+            }
+            let target = CombatTarget::Creature(creature.id);
+            let sample = self
+                .dread
+                .get(&target)
+                .map(|state| state.sample)
+                .unwrap_or(0);
+            let group_fear = self.dread_group_fear(target);
+            creature_updates.push((creature.id, sample, group_fear));
+        }
+        let mut hero_updates: Vec<(u32, u16, bool)> =
+            Vec::with_capacity(self.heroes.len());
         for hero in &self.heroes {
             if hero.hp <= 0 {
                 continue;
             }
-            let mut scariest = 0;
-            let mut adjacent_hostile = false;
-            for other in &self.creatures {
-                if other.hp <= 0 || creature_side(other, keeper) == GOOD_PLAYER {
-                    continue;
-                }
-                let distance = (other.at.0 - hero.at.0)
-                    .abs()
-                    .max((other.at.1 - hero.at.1).abs());
-                if distance > DREAD_RADIUS {
-                    continue;
-                }
-                scariest = scariest.max(other.threat());
-                adjacent_hostile |= distance <= 1;
-            }
-            hero_samples.push((hero.id, scariest, adjacent_hostile));
+            let target = CombatTarget::Hero(hero.id);
+            let sample = self
+                .dread
+                .get(&target)
+                .map(|state| state.sample)
+                .unwrap_or(0);
+            let group_fear = self.dread_group_fear(target);
+            hero_updates.push((hero.id, sample, group_fear));
         }
-        for (id, scariest, adjacent_hostile) in samples {
-            let Some(creature) = self.creatures.iter_mut().find(|creature| creature.id == id)
+        for (id, sample, group_fear) in creature_updates {
+            let Some(creature) = self
+                .creatures
+                .iter_mut()
+                .find(|creature| creature.id == id)
             else {
                 continue;
             };
@@ -13533,16 +13722,17 @@ impl World {
             if creature.panic > 3 {
                 creature.panic = 3;
             }
-            if scariest > creature.fear_threshold() {
+            if i32::from(sample) > creature.fear_threshold() {
                 creature.panic += 1;
             } else {
                 creature.panic = 0;
             }
-            if creature.kind.group_fear() == 0 && adjacent_hostile {
+            if creature.kind.group_fear() == 0 && group_fear {
                 creature.panic = 3;
             }
         }
-        for (id, scariest, adjacent_hostile) in hero_samples {
+        let curves = self.curves;
+        for (id, sample, group_fear) in hero_updates {
             let Some(hero) = self.heroes.iter_mut().find(|hero| hero.id == id) else {
                 continue;
             };
@@ -13552,12 +13742,12 @@ impl World {
             if hero.panic > 3 {
                 hero.panic = 3;
             }
-            if scariest > hero.fear_threshold(&self.curves) {
+            if i32::from(sample) > hero.fear_threshold(&curves) {
                 hero.panic += 1;
             } else {
                 hero.panic = 0;
             }
-            if hero.kind.group_fear() == 0 && adjacent_hostile {
+            if hero.kind.group_fear() == 0 && group_fear {
                 hero.panic = 3;
             }
         }
@@ -19182,6 +19372,7 @@ impl World {
         }
         let mut world = World {
             combat_links: BTreeMap::new(),
+            dread: BTreeMap::new(),
             hero_dig_field: None,
             level,
             level_code,
@@ -30734,9 +30925,18 @@ mod tests {
             slow: 0,
             sleep: 0,
         });
-        // A Guard threatens 120; the Goblin's fear is 50 and the Skeleton's
-        // 30000, both the shipped level-1 columns.
+        world.heart_at = (0, 0);
+        assert!(world.link_combat_between(
+            CombatTarget::Creature(1),
+            CombatTarget::Hero(40),
+            0
+        ));
+        // The Guard's 120 threat rolls into the Goblin on the next tick and
+        // its sample of 120 beats the Goblin's fear of 50. The Skeleton's
+        // 30000, both the shipped level-1 columns, keeps it calm.
+        world.run_dread_broadcast();
         for expected in 1..=3 {
+            world.run_dread_broadcast();
             world.run_dread();
             assert_eq!(world.creatures[0].panic, expected);
             assert_eq!(world.creatures[1].panic, 0);
@@ -30776,14 +30976,36 @@ mod tests {
             slow: 0,
             sleep: 0,
         });
+        world.heart_at = (0, 0);
+        for x in 20..=30 {
+            world.grid.set(x, 10, Tile::Floor);
+        }
+        let imp = CombatTarget::Creature(1);
+        let guard = CombatTarget::Hero(40);
+        assert!(world.link_combat_between(imp, guard, 0));
         world.run_dread();
         assert_eq!(world.creatures[0].panic, 3);
-        // Ten tiles away the same Guard still threatens the imp, but the
-        // group override needs a neighbour; the shipped threat alone is below
-        // the shipment's 5 only when the source is another Imp.
+        // `FUN_0045ded0` scans only the two lists, not the scratch slot, and
+        // has no distance or side test: ten tiles away the Guard is still in
+        // the list, so the Imp is still frightened outright.
         world.heroes[0].at = (30, 10);
         world.creatures[0].panic = 0;
         world.heroes[0].kind = HeroKind::Firefly; // threat 8 > imp fear 5
+        world.run_dread();
+        assert_eq!(world.creatures[0].panic, 3, "group fear ignores distance");
+        // With the Firefly only in the scratch slot its threat share still
+        // reaches the Imp, while `FUN_0045ded0` leaves the lists alone.
+        world.combat_links.clear();
+        world.dread.clear();
+        let mut ring = CombatRing::default();
+        ring.scratch = Some(guard);
+        world.combat_links.insert(imp, ring);
+        let mut hero_ring = CombatRing::default();
+        hero_ring.scratch = Some(imp);
+        world.combat_links.insert(guard, hero_ring);
+        world.creatures[0].panic = 0;
+        world.run_dread_broadcast();
+        world.run_dread_broadcast();
         world.run_dread();
         assert_eq!(world.creatures[0].panic, 1);
     }
@@ -30913,15 +31135,132 @@ mod tests {
             slow: 0,
             sleep: 0,
         });
+        world.heart_at = (0, 0);
         assert_eq!(world.heroes[0].fear_threshold(&world.curves), 50);
+        assert!(world.link_combat_between(
+            CombatTarget::Creature(1),
+            CombatTarget::Hero(40),
+            0
+        ));
         for expected in 1..=3 {
+            world.run_dread_broadcast();
             world.run_dread();
             assert_eq!(world.heroes[0].panic, expected);
         }
-        // With the threat gone the counter clears on the next sample.
+        // The hero updated after the creature and rolled its share on the
+        // same tick, so once the threat is gone the next sample is zero and
+        // clears the counter.
         world.creatures.clear();
+        world.run_dread_broadcast();
         world.run_dread();
         assert_eq!(world.heroes[0].panic, 0);
+    }
+
+    #[test]
+    fn dread_decays_against_the_owner_heart_and_shares_over_the_ring() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.heroes.clear();
+        // The scenario heart is at (2, 2) and every tile is floor.
+        let mut target = Creature::new(1, CreatureKind::Goblin, (4, 3));
+        target.curves = world.curves;
+        let mut blocked = Creature::new(2, CreatureKind::Goblin, (6, 2));
+        blocked.curves = world.curves;
+        let mut source = Creature::new(3, CreatureKind::Goblin, (4, 2));
+        source.curves = world.curves;
+        world.creatures = vec![target, blocked, source];
+        world.grid.set(5, 2, Tile::Rock);
+        let target_id = CombatTarget::Creature(1);
+        let blocked_id = CombatTarget::Creature(2);
+        let source_id = CombatTarget::Creature(3);
+        let mut ring = CombatRing::default();
+        ring.scratch = Some(target_id);
+        ring.lists[0][0] = Some(blocked_id);
+        world.combat_links.insert(source_id, ring);
+        world.dread.insert(
+            source_id,
+            DreadState {
+                accumulated: 100,
+                sample: 0,
+                source: None,
+            },
+        );
+        world.run_dread_broadcast();
+        // Goblin threat 37 over two occupied slots is 18; distance from
+        // (4, 2) to the heart at (2, 2) makes the decay roll 100 * 2 / 10.
+        assert_eq!(world.dread[&source_id].sample, 20);
+        assert_eq!(world.dread[&source_id].accumulated, 0);
+        assert_eq!(world.dread[&target_id].accumulated, 18);
+        assert_eq!(world.dread[&target_id].source, Some(source_id));
+        assert_eq!(world.dread[&blocked_id].accumulated, 0);
+        assert_eq!(world.dread[&blocked_id].sample, 0);
+    }
+
+    #[test]
+    fn dread_broadcast_skips_trapped_and_chickens_and_wraps_accumulators() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut source = Creature::new(1, CreatureKind::Goblin, (4, 2));
+        source.curves = world.curves;
+        let mut trapped = Creature::new(2, CreatureKind::Goblin, (4, 3));
+        trapped.curves = world.curves;
+        trapped.fear = 1;
+        let mut chained = Creature::new(3, CreatureKind::Goblin, (4, 1));
+        chained.curves = world.curves;
+        chained.brain.current = 0xce;
+        let chicken = Hero {
+            id: 40,
+            kind: HeroKind::Chicken,
+            level: 1,
+            at: (6, 2),
+            hp: 100,
+            max_hp: 100,
+            boss: false,
+            damage: 0,
+            bounty: 0,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            panic: 0,
+            slow: 0,
+            sleep: 0,
+        };
+        world.creatures = vec![source, trapped, chained];
+        world.heroes.push(chicken);
+        let skipped = [
+            CombatTarget::Creature(2),
+            CombatTarget::Creature(3),
+            CombatTarget::Hero(40),
+        ];
+        for target in skipped {
+            world.dread.insert(
+                target,
+                DreadState {
+                    accumulated: 65505,
+                    sample: 9,
+                    source: None,
+                },
+            );
+        }
+        let mut ring = CombatRing::default();
+        ring.scratch = Some(CombatTarget::Creature(2));
+        world.combat_links.insert(CombatTarget::Creature(1), ring);
+        world.run_dread_broadcast();
+        for target in skipped {
+            let state = &world.dread[&target];
+            assert_eq!(state.sample, 9, "skipped source does not decay");
+        }
+        assert_eq!(world.dread[&skipped[0]].accumulated, 6);
+        assert_eq!(
+            world.dread[&skipped[0]].source,
+            Some(CombatTarget::Creature(1))
+        );
+        assert_eq!(world.dread[&skipped[1]].accumulated, 65505);
+        assert_eq!(world.dread[&skipped[2]].accumulated, 65505);
     }
 
     #[test]

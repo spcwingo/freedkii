@@ -699,55 +699,82 @@ shipped globals — and raises a converted creature's share by
 leaves the share unchanged and no shipped creature pays the bonus. The port has
 no per-creature mana generation, so the field stays unused.
 
-The executable consumes both fields. `FUN_0045d8f0` broadcasts a creature's
-level-scaled threat to the occupants of seventeen words — `creature+0x4f5`
-and the two eight-word runs at `+0x4f7` and `+0x507`, the creature's combat
-lists — after decaying its own accumulated dread by
-`max(|dx|,|dy|) / 10` against its owner player record's position pair at
-`+0xb43`. Each occupant `FUN_00449e70` accepts gets
-`threat / occupied_slots` added to its `+0x517` dread, and the source's id
-goes to `+0x526` when its share beats the existing `+0x528`. `FUN_0045df40`
-then compares the creature's accumulated dread at `+0x519` with its own
-level-scaled fear and steps a panic counter at `+0x51b` (clamped to 0..3)
-that the rest of the code reads as scared; a definition flag in bit 2 of the
-attribute word at `+0xF02` makes a creature immune, and no shipped creature
-sets it. A separate scan (`FUN_0045ded0`) sets panic straight to 3 when a
-listed creature belongs to another side, for species whose definition byte
-`+0x67e` is zero. Both level curves live in the runtime-built
-`DAT_006cf048` tables (`+0xf3` fear, `+0x105` threat, `+0xe1` health) and are
-not in the file.
+The executable consumes both fields. `FUN_0045d8f0` runs inside every
+creature update, so once per tick. It returns early while `FUN_00487360`
+(the sub-object message id at `+0x25d`) is `0xce`, `0xfc`, `0xfd` or
+`0xfe`, or while the `ChickenTimer` word at `+0x44a` is nonzero. Otherwise
+it rolls the creature's own `+0x517` into `+0x519`: it clears `+0x517`,
+multiplies the saved word by `max(|dx|,|dy|)` against its owner player's
+position pair at `+0xb43`, clamps that distance to 10 and divides by 10
+(truncating). It then scales its definition threat (`+0x698`, level 1 raw,
+otherwise `+0x105`*threat/100) and counts the nonzero slots across the
+scratch word at `+0x4f5` and both eight-word lists at `+0x4f7`/`+0x507`;
+an empty ring returns. `share = threat / count` (signed division) is
+offered to each listed slot in scratch-then-slotwise order whose thing id
+resolves, is class 0 and passes `FUN_00449e70` line of sight
+`(level+0x9da, source+0x1a, target+0x1a, 0, 1)`. An accepted target gets
+`share` added to its `+0x517` with 16-bit wraparound, and the source's id
+goes to `+0x526` when the signed share beats the target's `+0x528`
+threshold. No shipped writer raises that threshold above its zero value,
+so in practice a positive share records the source.
 
-That distance is measured to the owner player record's own position pair at
-`+0xb43`, which `0x4bbfd0` returns and `0x4bbfe0` writes; the record itself is
-one of seven and is described in the reversing notes. The port has no
-per-player position to measure to. Adding one now would leave it unread until
-the broadcast is ported, so the field waits for that mechanism instead of
-being carried in advance.
+`0x45b970` is only the signed share adder used by the shared area walk
+(`0x4a9e20`) and not the per-tick roll: it adds its argument to `+0x517`
+with the same wrap and updates `+0x526` when the signed share beats
+`+0x528`. The shipped area/damage amounts (Tremor and Inferno's first pass)
+are zero, so they add nothing.
+
+`FUN_0045df40` compares the sampled `+0x519` with the level-scaled fear and
+steps the panic byte at `+0x51b`. An early bit 15 of `+0x3e5` returns 0
+without touching panic; the clamps reset it above 5 and cut it to 3 above
+3 before the increment, so it can reach 4; a clock mismatch and the
+never-set `+0x40000` immunity flag clear it and return 0. A sample above
+fear increments, otherwise panic resets to 0. Finally a species whose
+definition byte `+0x67e` is zero (only the Imp ships zero) runs
+`FUN_0045ded0`: it scans only the two eight-word lists (not the scratch
+slot), with no side, distance or line-of-sight test, and returns 1 when a
+listed live thing's `+0x36e` type differs from the global Imp type, which
+sets panic straight to 3. Both level curves live in the runtime-built
+`DAT_006cf048` tables (`+0xf3` fear, `+0x105` threat, `+0xe1` health) and
+are not in the file.
+
+The owner position pair at `+0xb43`/`+0xb45` is that player's Dungeon Heart
+tile: the game-level tick `0x500580` (and room path `0x4d0ddb`) scans the
+player's rooms for room kind 5 holding object species `0xd` and calls
+`0x4bbfe0` with the heart's tile. The port maps the human Keeper's side to
+`World::heart_at` and a rival's to its `RivalKeeper::heart_at`; Good,
+Neutral and wild sides have no Keeper heart and keep the record's
+zero-initialised `(0, 0)` fallback. The record is one of seven and is
+described in the reversing notes.
 
 The port reads the shipped halves of the mechanism: every `Creatures.kwd`
 row's fear (`+0xF10`) and threat (`+0xF12`) through
 `CreatureKind::fear`/`threat` and `HeroKind::fear`/`threat`, and the level
 ladders in `GlobalVariables.kwd` rows 2 and 3 through
-`LevelCurves::fear_percent`/`threat_percent`. It samples them on the recovered
-clock: `FUN_0045df40` returns early unless the game clock exactly equals the
-creature's `+0x3d6`, a stamp the thing update at `0x475cb3` refreshes to
-`now + [0x6dd618] * [0x6dda1c]`. The first slot is the level cadence word every
-shipped level loads as 4; the second is fed by file record 203, shipped as 120.
-The stamp therefore advances 480 clock units, which in the portal-walk schedule
-are engine turns, so `World::run_dread` runs every `DREAD_PERIOD_TICKS` — 1440
-port ticks, 120 seconds. The counter is the recovered one: `+0x51b` above 5 is
-reset to 0 and above 3 cut to 3, it is cleared when the sample does not exceed
-the level-scaled fear, raised when it does, forced to 3 for a group-fear-zero
-kind with an enemy beside it, and 3 runs the fear trap's flight branch. The
-port now keeps the reciprocal combat ring (`World::combat_links`), but not
-the broadcast's per-creature accumulators, its decay against the owner player
-record's position at `+0xb43` or `0x45b970`'s roll, so `run_dread` still
-takes the scariest hostile thing within `DREAD_RADIUS` (ten tiles, the
-original's own clamp). A heart-distance variant was tried and made creatures
-flee from every hero, breaking the campaign tests; the radius alone leaves
-panic on the shipped magnitudes. The creature's `fear` field is still the
-fear trap's tick count;
-the dread comparison lives in `panic`. `+0xF0E` is **health per chicken**: the
+`LevelCurves::fear_percent`/`threat_percent`. The original's `FUN_0045df40`
+returns early unless the game clock equals the creature's `+0x3d6` stamp,
+armed by the thing update at `0x475cb3` with `now + [0x6dd618] *
+[0x6dda1c]`; both slots ship 4 and 120, so the period is 480 engine turns,
+or 1440 port ticks at three ticks an engine turn. The port keeps that
+1440-tick cadence but samples globally in `World::run_dread` instead of
+only from the three brain-state handlers that call `0x45df40`.
+
+`World::dread` now keeps `DreadState` per thing: `accumulated` (`+0x517`),
+`sample` (`+0x519`) and `source` (`+0x526`), transient and not saved like
+`combat_links`. `World::run_dread_broadcast` runs before the creature and
+hero updates each tick and implements the roll, decay against the owner
+heart, 17-slot occupancy, share division, line-of-sight check and wrapping
+adder above; `add_dread_share` mirrors `0x45b970`. The port's stand-ins are
+`line_is_clear` (tile Bresenham blocking rock and doors) for `0x449e70`,
+and the fear trap's `fear` countdown plus the four message ids and
+`HeroKind::Chicken` for the trap-reaction/ChickenTimer skip; source-based
+flee from `+0x526` (and the `+0x528` threshold, never raised) is not
+ported. Panic 3 still sends a creature home on the fear trap's flight
+branch and a hero to its gate. Heroes are broadcast sources and class-0
+targets too, with `GOOD_PLAYER` as their side. The creature's `fear` field
+remains the fear trap's tick count; the dread comparison lives in `panic`.
+
+`+0xF0E` is **health per chicken**: the
 definition word `+0x694` that all four eating paths heal by, capped by the
 missing health, and the Prima guide's `Health/Chicken` column (Bile Demon 200,
 Knight 500, Troll 83, zero for the Imp, the Firefly, the undead, Horny and the
@@ -1281,9 +1308,9 @@ four directions instead of eight (the spawn aim rounds to the dominant axis,
 and a victim on the trap tile itself leaves no aim, so it starts east); a door
 tile blocks, since the port has no open/closed door state; when no lane at all
 is open the boulder shatters rather than choosing a random perpendicular; and
-the three-tile `+0x517` shove is not modelled because the port has no force
-accumulator. Both the native window and the PNG/terminal renderer draw the
-boulder at its fixed-point position between tile centres, so the roll is
+the three-tile `+0x517` shove is not modelled because the port has no
+force/shove state. Both the native window and the PNG/terminal renderer draw
+the boulder at its fixed-point position between tile centres, so the roll is
 visible as it crosses the map.
 
 A guard post has no shot
@@ -3360,9 +3387,9 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
    (the per-creature mana payment above). The port has no per-creature
    `HungerNeed` counter, so row 9's counter and level scaling remain its own
    0..100 clock, but it uses the shipped byte for who eats and how many
-   chickens a full meal takes. The port does not model per-level fear/threat growth: its
-   morale and fear are simulation state, not definition statistics, so those
-   rows stay unapplied until the original's stat model is recovered.
+   chickens a full meal takes. The port applies the row-2 fear and row-3
+   threat curves through `LevelCurves`; its `fear` field remains the fear-trap
+   clock.
 10. Which creature stat is which. The file's `stat` field is the grid row:
    1 health (`+0xe1`, `0x407bb5`), 5 damage (`+0x129`, `FUN_00483bc0`) and 13
    experience (`+0x1b9`, `FUN_004501b0`). The setter's base `0x6dd6a7 +
@@ -3898,8 +3925,11 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   sample of `FUN_0045df40` — 120 seconds, or 1440 port ticks at three ticks
   an engine turn. A creature whose panic reaches 3 runs for its heart on the
   fear trap's flight branch. Heroes carry the same panic counter and shipped
-  fear/group-fear bytes, and fall back on their gate at panic 3. One stand-in
-  is now recovered: `CombatRing` stores the two eight-slot lists at `+0x4f7`
+  fear/group-fear bytes, and fall back on their gate at panic 3. Each tick
+  rolls `+0x517` into `+0x519` against the owner's heart position and
+  broadcasts threat over the combat ring, while the Imp's group fear scans
+  only the two lists for a live non-Imp. `CombatRing` stores the two
+  eight-slot lists at `+0x4f7`
   and `+0x507` plus the scratch target at `+0x4f5` for every thing id.
   `0x459d10` appends to the first free slot of the selector-0 or nonzero
   list, `0x45d850`/`0x45b820` unlink an id from either of the actor's lists,

@@ -1618,7 +1618,9 @@ levels 2..10; the port reads them as `LevelCurves::fear_percent` and
 `FUN_0045d8f0` is the broadcast. It takes the creature's own threat scaled to
 its level, divides it by the number of occupied slots among `creature+0x4f5`
 and the sixteen words at `+0x4f7`..`+0x515`, and adds that share to the
-`+0x517` of every occupant `FUN_00449e70` accepts as near.
+`+0x517` of every listed thing whose id resolves, whose class word at
+`+0x12` is zero, and whose `FUN_00449e70` line-of-sight call accepts. It runs
+inside every creature update; the roll and early skips are below.
 
 The sixteen words are two **eight-slot lists of 16-bit thing ids**, and
 `+0x4f5` is a scratch id, not a count. `0x459d10(this, id, which)` appends:
@@ -1814,28 +1816,39 @@ preferred over a fresh pick, for both heroes and rival Keeper creatures. The
 ring's full population rule is still port policy. The ring is not saved,
 like a cast in flight, so a load starts a fresh engagement.
 
-The threat share adder `0x45b970` runs on its own every tick: when the share
-exceeds the occupant's `+0x528` the creature writes its own id into the
-occupant's `+0x526`, so a creature keeps the id of the scariest thing that has
-been near it. The same function rolls the accumulated `+0x517` into `+0x519`
-and then clears `+0x517`:
+`FUN_0045d8f0` is the per-update roll and broadcast, called from the
+creature tick at `0x481fad` before the inline flee check. It returns early
+when `FUN_00487360` answers yes (`creature+0x25d` is `0xce`, `0xfc`, `0xfd`
+or `0xfe`) or when `ChickenTimer` at `+0x44a` is nonzero. Otherwise it rolls
+the accumulated `+0x517` into the sample `+0x519`, clears `+0x517`, and
+broadcasts:
 
 ```c
 distance = max(|x - tile.x|, |y - tile.y|);   /* tile from FUN_004bbfd0(this+0x2a) */
 if (distance > 10) distance = 10;
-dread_519 = (dread_517 * distance) / 10;
+dread_519 = (dread_517 * distance) / 10;      /* signed truncate */
 dread_517 = 0;
 ```
 
-The direction of that weighting is not established (it divides by the distance
-to the owner's tile rather than multiplying by it), so only the arithmetic is
-recorded. `FUN_004bbfd0` is just `return this + 0xb43`, and the call passes
-`this+0x2a` - the address of the owner pair, not the pointer it holds - so the
-tile is the player record's own position words at `+0xb43`/`+0xb45`. `+0x2a` is
-the owner pointer kept beside the owner id at `+0x28` (`0x4ab7a0` fills both
-from a 16-bit id, `0x4ab8b0` clears both), the same field the cell map's high
-nibble comes from. The port has no per-player position of its own, so this
-distance has no counterpart there; only the arithmetic is ported.
+`distance` is measured to the owner player record's position words at
+`+0xb43`/`+0xb45`, which `0x4bbfd0` returns and `0x4bbfe0` writes. The
+game-level tick at `0x500580` (and room path `0x4d0ddb`) scans each player's
+rooms for a Dungeon Heart room (kind 5) holding object species `0xd` and
+records that object's tile, so `+0xb43` is the player's heart tile. Good,
+Neutral and wild sides have no Keeper heart room, so no writer runs for them
+and the zero-initialised pair stays `(0, 0)`. `+0x2a` is the owner pointer
+kept beside the owner id at `+0x28` (`0x4ab7a0` fills both from a 16-bit id,
+`0x4ab8b0` clears both), the same field the cell map's high nibble comes
+from.
+
+The separate `0x45b970` is only the signed share-adder primitive used by
+the shared area walk (`0x4a9e20`, including the boulder shove and the zero
+Tremor/Inferno first pass): it adds its share argument to `+0x517` modulo
+65536 and stores its source id in `+0x526` when the signed share exceeds the
+occupant's `+0x528` threshold. No shipped writer raises `+0x528` above its
+zeroed value. The broadcast `0x45d8f0` does the same wrapping add and source
+update inline for every accepted ring occupant after computing the level-
+scaled threat over the occupied slots.
 
 ## Recovered: the seven player records
 
@@ -1935,8 +1948,9 @@ What the four sub-objects hold, the fields the reset method near `0x4af2xx`
 writes (`+0xa1`..`+0xa9`, the `0xec2`/`0xec6` name buffer, `+0xf06`, the
 `+0xffa`..`+0xfff` bytes), and the pair at `+0x1005`/`+0x1009` are not read
 yet. Nothing in this list changes the port's cell-map model: the owner nibble
-is still that 1-based number, and the position is only the dread distance's
-target.
+is still that 1-based number. The port now uses its heart tiles for the
+dread decay's owner position, with Good, Neutral and wild sides falling back
+to `(0, 0)`.
 
 `FUN_0045df40` is the check:
 
@@ -1945,6 +1959,7 @@ if (thing->flags_3e5 & 0x8000) return 0;
 if (panic_51b > 5) panic_51b = 0;
 if (panic_51b > 3) panic_51b = 3;
 if (definition->flags_686 & 0x40000) { panic_51b = 0; return 0; }
+if (clock() != creature->stamp_3d6) { panic_51b = 0; return 0; }
 fear = definition->fear;                              /* level 1 */
 fear = levels->pct[level] * definition->fear / 100;   /* other levels */
 if (dread_519 > fear) panic_51b++;
@@ -1953,18 +1968,21 @@ if (definition->byte_67e == 0 && FUN_0045ded0(creature)) panic_51b = 3;
 return panic_51b >= 3;
 ```
 
-`FUN_0045ded0` walks the same seventeen slots and returns 1 when a listed
-creature is alive and its `TypeId` at `+0x36e` differs from the global Imp
-type at `0x694de4`, so an Imp near any non-Imp is frightened outright rather
-than by accumulated threat. The `+0x67e` gate keeps species
+`FUN_0045ded0` scans only the two eight-word lists at `+0x4f7` and `+0x507`
+(not the scratch slot at `+0x4f5`) and returns 1 when a listed id's thing-
+table presence byte is nonzero and its `+0x36e` type differs from the global
+Imp type at `0x694de4`; there is no side, distance or line-of-sight test, and
+the helper does not check class. So an Imp with any live non-Imp in either
+list is frightened outright rather than by accumulated threat. The `+0x67e`
+gate keeps species
 that skip the group check on the dread-versus-fear comparison alone: the byte
 is `Creatures.kwd` record `+0xF03` (the definition filler `0x55f765` copies
 `+0xF02` and `0x55f783` copies `+0xF03` into settings `+0x12f2`/`+0x12f3`, and
 `0x48b214` lands the latter at definition `+0x67e`). Among the forty-four
 shipped rows **only the Imp carries zero**, so the Imp is the one creature
-frightened outright by any nearby non-Imp; every hero and every other Keeper
-creature carries 1, 2, 3 or 4. The attribute word `+0xF02` tops out at
-`0x0402`, so the `0x40000` immunity bit is set in no shipped row.
+frightened outright by any non-Imp in its ring lists; every hero and every
+other Keeper creature carries 1, 2, 3 or 4. The attribute word `+0xF02` tops
+out at `0x0402`, so the `0x40000` immunity bit is set in no shipped row.
 
 The check does not run every tick. After the early flag tests the function
 compares the game clock (`0x50b3c0`) with `creature+0x3d6` and jumps to the
@@ -1982,24 +2000,31 @@ seconds at four turns a second. The port converts at three ticks an engine
 turn and samples every 1440 ticks. A per-tick comparison would panic far too
 often.
 
-**Port status.** FreeDKII samples dread and carries the panic counter. The
-shipped magnitudes are the ones used: `CreatureKind::threat()`/`fear()`
-scaled by the row-3/row-2 level cells, the shipped `+0xF03` group-fear byte,
-and the 480-engine-turn check (1440 port ticks). The reciprocal combat ring
-is ported, but the broadcast's per-creature accumulators, decay against the
-owner position and `0x45b970` roll are not, so `run_dread` still samples the
-nearest hostile things inside ten tiles (`DREAD_RADIUS`, the same ten the
-original clamps its distance to). Panic 3 sends a creature home on the fear
-trap's own flight branch. Heroes carry the same counter: they are creature
-things in the original, keep their shipped `+0xF10` fear and `+0xF03` byte,
-sample the Keeper and neutral things around them, and fall back on their gate
-at panic 3 the way a fear trap already makes them do.
+**Port status.** FreeDKII runs the recovered broadcast and panic check.
+`World::dread` keeps each thing's `+0x517` accumulator, `+0x519` sample and
+`+0x526` source, transient like the combat ring. Every tick
+`run_dread_broadcast` skips trap/chicken stand-ins, rolls the owner-heart
+distance decay, divides level-scaled threat by the 17-slot occupancy and
+adds shares with wraparound to class-0 ring targets that pass
+`line_is_clear`, recording a positive-share source. `run_dread` samples
+every 1440 port ticks and applies the clamps, comparison, group-fear list
+check and immunity early return above. The source-based flee from `+0x526`
+and the never-set `+0x528` threshold are not ported; panic 3 uses the port's
+heart/gate flight branch. The port samples globally on the cadence instead
+of only from the three brain-state callers, stands in with the fear trap's
+`fear` countdown and `HeroKind::Chicken` for the trap-message/ChickenTimer
+skip, and uses tile Bresenham `line_is_clear` for `0x449e70`. Human/rival
+owner positions come from their heart tiles; Good, Neutral and wild sides
+use the record's zero-initialised `(0, 0)` fallback. Heroes are broadcast
+sources and class-0 targets too, with `GOOD_PLAYER` as their side, and fall
+back on their gate at panic 3.
 
 The bit `0x40000` in `definition+0x686` is bit 2 of the attribute word at
 record `+0xF02`, and no shipped creature sets it: the whole table only uses
 bits 0, 1, 8, 9 and 10 of that word, so no shipped creature is born fearless.
 A creature at panic 3 is what the rest of the code treats as scared; the
-counter is clamped to 0..3 and reset to 0 above 5.
+counter is clamped to 3 above 3 before each increment, so it can reach 4,
+and is reset to 0 above 5.
 
 The sibling column `+0xF0E` (record, `definition+0x694`) is **health per
 chicken**. `0x55f227`..`0x55f234` copies it into settings `+0x12fe` behind
@@ -2579,8 +2604,8 @@ eight, so the spawner's aim rounds to the dominant axis (a victim standing on
 the trap tile leaves no angle, so it rolls east); a door tile blocks the
 boulder, because the port has no door open/closed state; when no lane at all
 is open the boulder shatters instead of picking a random perpendicular; and
-the three-tile `+0x517` shove is not modelled, because the port has no force
-accumulator on its things.
+the three-tile `+0x517` shove is not modelled, because the port has no
+force/shove state on its things.
 
 ### Recovered: the boulder's full state-17 tick
 
@@ -3461,9 +3486,9 @@ The row number is the **attribute id** of the definition-attribute setter
 `+0x696` (fear), row 3 `+0x698` (threat), row 5 `+0x69a` (damage), row 13
 `+0x6b5` (experience threshold). That is why the same three rows the port
 models are also the three attributes the game's own scripts could set. FreeDKII
-now reads the shipped per-stat fear and threat rows and the id-65 ladders, but
-does not yet run the stat model or the dread/panic loop, so a creature's own
-`fear` remains the fear-trap clock rather than a definition statistic.
+now reads the shipped per-stat fear and threat rows, the id-65 ladders and
+the recovered dread/panic loop; a creature's own `fear` field remains the
+fear-trap clock while the dread sample lives in `World::dread`.
 
 The grant itself scales the same way: `FUN_004501b0` computes the level's
 threshold as `def + 0x6b5` at level 1 and as `def + 0x6b5 * needed / 100`
