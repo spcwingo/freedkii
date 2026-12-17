@@ -663,7 +663,10 @@ pub const DAMAGE_SCALE: i32 = 128;
 /// A frozen creature's scale. `FreezeTimer` (`+0x446`) raises the base 128 to
 /// 160, so the blast that froze it also leaves it taking a quarter more.
 pub const FROZEN_DAMAGE_SCALE: i32 = 160;
-/// Ticks an intruder keeps fleeing after a fear trap. FreeDKII's own scale.
+/// Legacy timed-fear duration kept for old saves and the port's fallback
+/// flight branch. The Fear trap no longer sets it: its fired shot has a
+/// no-op impact handler and its lingering dread field drives the recovered
+/// sample-based fear reaction.
 pub const FEAR_DURATION: u32 = 10 * TICKS_PER_SECOND;
 /// Ticks a creature or hero sleeps in Bile Demon gas. The gas is shipped - the
 /// Gas Missile's effect is `Snorring z's` - but its length is FreeDKII's own
@@ -5929,8 +5932,8 @@ pub struct Trap {
 /// One triggered trap's active dread field (`trap+0x10E`).
 ///
 /// The original keeps the field on the trap object and walks it every tick
-/// while the trap exists; the port keeps it transiently and prunes it when
-/// the matching trap runs out of charges.
+/// while the trap exists, with no clearing write in the tick. The port keeps
+/// it once a trap fires, even after its charge model removes the trap entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TrapDreadField {
     at: (i32, i32),
@@ -13932,7 +13935,7 @@ impl World {
     /// slots among `+0x4f5`/`+0x4f7`/`+0x507` and adds that share, with a
     /// 16-bit wrap, to every live creature-class target its line of sight
     /// accepts. The port uses `line_is_clear` for that walk and approximates
-    /// the trap-predicate/chicken timer with the fear trap's `fear` countdown
+    /// the trap-predicate/chicken timer with a legacy saved `fear` countdown
     /// and `HeroKind::Chicken`.
     fn run_dread_broadcast(&mut self) {
         let keeper = self.keeper_id();
@@ -14227,13 +14230,15 @@ impl World {
     /// The source-based flee branch of `FUN_00480E40` (`0x481FB2`).
     ///
     /// Runs once per sample, right after [`World::run_dread`]. A creature
-    /// whose sample exceeds its fear threshold raises event 12, then uses its
+    /// whose sample exceeds its fear threshold raises event 12
+    /// unconditionally once the early gates pass (`0x48209C`), then uses its
     /// recorded `+0x526` source when that source is a live non-class-0 thing
     /// within five tiles. Up to five LCG rolls pick a point away from the
-    /// source; inside-map and line-of-sight acceptance lead to message 1
-    /// and the point-target message 6 with outer `0xda`. The source is then
-    /// consumed. Creature sources (class 0) are cleared without fleeing.
-    /// A trap source resolves to its live trap tile. Heroes take this branch
+    /// source; inside-map and line-of-sight acceptance lead to message 1 and
+    /// the point-target message 6 with outer `0xda`. The source is then
+    /// consumed. Creature sources
+    /// (class 0) are cleared without fleeing. A trap source resolves to its
+    /// live trap or its persistent armed dread field. Heroes take this branch
     /// too and keep their point in `World::hero_flee_points`; `run_heroes`
     /// steps them toward it tile by tile, the same stand-in used for the
     /// creature's message-6 motion.
@@ -14270,11 +14275,7 @@ impl World {
                     Some(DreadSource::Trap {
                         at,
                         kind: TrapKind::Fear,
-                    }) if self.traps.iter().any(|trap| {
-                        trap.at == at
-                            && trap.kind == TrapKind::Fear
-                            && trap.charges > 0
-                    })
+                    }) if self.trap_source_is_live(at, TrapKind::Fear)
                 );
                 let timer_break = creature.turncoat_timer > 0
                     || creature.chicken_timer > 0;
@@ -14326,7 +14327,7 @@ impl World {
             if snapshot.brain.current == 6 && snapshot.brain.outer == 0xda {
                 continue;
             }
-            let was_afraid = snapshot.fear > 0 || snapshot.panic > 1;
+            let was_afraid = snapshot.panic > 1;
             self.script_raise(script::Subject::Creature(id), 12);
             if !was_afraid {
                 self.script_state.creatures_afraid = self
@@ -14416,7 +14417,7 @@ impl World {
             if !ring.has_free_slot() {
                 continue;
             }
-            let was_afraid = snapshot.fear > 0 || snapshot.panic > 1;
+            let was_afraid = snapshot.panic > 1;
             self.script_raise(script::Subject::Hero(id), 12);
             if !was_afraid {
                 self.script_state.creatures_afraid = self
@@ -14460,6 +14461,17 @@ impl World {
     ///
     /// Class-0 broadcast sources clear without fleeing. A boulder or trap is
     /// an object source: it must still be live when the flee branch runs.
+    /// A trap stays resolvable through its armed dread field after the port's
+    /// charge model removes the trap entry, matching the original trap
+    /// object whose `+0x10E` field has no clearing write in its tick.
+    fn trap_source_is_live(&self, at: (i32, i32), kind: TrapKind) -> bool {
+        self.trap_dread_fields.iter().any(|field| {
+            field.at == at && field.kind == kind
+        }) || self.traps.iter().any(|trap| {
+            trap.at == at && trap.kind == kind && trap.charges > 0
+        })
+    }
+
     fn resolve_dread_source(
         &self,
         source: Option<DreadSource>,
@@ -14471,13 +14483,9 @@ impl World {
                 .iter()
                 .find(|boulder| boulder.id == source_id && boulder.health > 0)
                 .map(|boulder| boulder.at),
-            Some(DreadSource::Trap { at, kind }) => self
-                .traps
-                .iter()
-                .find(|trap| {
-                    trap.at == at && trap.kind == kind && trap.charges > 0
-                })
-                .map(|trap| trap.at),
+            Some(DreadSource::Trap { at, kind }) => {
+                self.trap_source_is_live(at, kind).then_some(at)
+            }
         }
     }
 
@@ -17292,7 +17300,10 @@ impl World {
 
     fn run_traps(&mut self) {
         if self.traps.is_empty() {
-            self.trap_dread_fields.clear();
+            // A fired trap's `+0x10E` field has no clearing write in the
+            // original tick, so keep running fields even after the port's
+            // charge model has removed the trap entry.
+            self.run_trap_dread_fields();
             return;
         }
         let keeper = self.keeper_id();
@@ -17301,7 +17312,6 @@ impl World {
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut boulders = std::mem::take(&mut self.rolling_boulders);
         let mut logs = Vec::new();
-        let mut newly_afraid: Vec<script::Subject> = Vec::new();
         // Traps a trigger has set off, by index in `traps`, and the tile the
         // trigger caught its intruder on. Every trap in the chain fires at
         // that target, as the manual describes.
@@ -17383,7 +17393,6 @@ impl World {
                 keeper,
                 &mut heroes,
                 &mut creatures,
-                &mut newly_afraid,
                 &mut boulders,
                 &mut logs,
             ) {
@@ -17429,7 +17438,6 @@ impl World {
                         keeper,
                         &mut heroes,
                         &mut creatures,
-                        &mut newly_afraid,
                         &mut boulders,
                         &mut logs,
                     ) {
@@ -17441,32 +17449,14 @@ impl World {
         }
 
         traps.retain(|trap| trap.charges > 0);
-        self.script_state.creatures_afraid = self
-            .script_state
-            .creatures_afraid
-            .saturating_add(newly_afraid.len() as u32);
         self.heroes = heroes;
         self.creatures = creatures;
         self.traps = traps;
         self.rolling_boulders = boulders;
-        // Kind 12 is raised on each victim's own tree, now that the lists are
-        // back in the world and the actions can address them by id.
-        for subject in newly_afraid {
-            self.script_raise(subject, 12);
-        }
         for line in logs {
             self.log(line);
         }
         self.run_trap_dread_fields();
-        let live_traps = &self.traps;
-        self.trap_dread_fields.retain(|field| {
-            live_traps.iter().any(|trap| {
-                trap.charges > 0
-                    && trap.at == field.at
-                    && trap.kind == field.kind
-                    && trap.owner == field.owner
-            })
-        });
     }
 
     /// Arm a triggered trap's lingering dread area once per trap object.
@@ -20959,7 +20949,6 @@ fn fire_trap_effect(
     keeper: u8,
     heroes: &mut Vec<Hero>,
     creatures: &mut Vec<Creature>,
-    newly_afraid: &mut Vec<script::Subject>,
     boulders: &mut Vec<RollingBoulder>,
     logs: &mut Vec<&'static str>,
 ) -> bool {
@@ -21112,19 +21101,10 @@ fn fire_trap_effect(
             logs.push("An icy blast freezes the intruders solid.");
         }
         TrapKind::Fear => {
-            for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                if hero.fear == 0 {
-                    newly_afraid.push(script::Subject::Hero(hero.id));
-                }
-                hero.fear = hero.fear.max(FEAR_DURATION);
-            }
-            for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
-                if creature.fear == 0 {
-                    newly_afraid.push(script::Subject::Creature(creature.id));
-                }
-                creature.fear = creature.fear.max(FEAR_DURATION);
-            }
-            logs.push("A wave of dread sends the intruders fleeing.");
+            // Shot 25 (`Fear`) has a no-op impact handler at `0x6172D0`.
+            // The fired trap instead arms its lingering `+0x10E` dread field
+            // through `record_trap_dread`; the next dread sample raises event
+            // 12 and runs the source-based flee branch (`0x48209C`).
         }
         // These are resolved by their own branches in `run_traps`.
         TrapKind::Sentry | TrapKind::Trigger | TrapKind::GuardPost => return false,
@@ -23573,7 +23553,6 @@ mod tests {
             intruder_at((5, 11), keeper, keeper, &world.heroes, &world.creatures),
             None
         );
-        let mut afraid = Vec::new();
         let mut boulders = Vec::new();
         let mut logs = Vec::new();
         let fired = fire_trap_effect(
@@ -23583,7 +23562,6 @@ mod tests {
             keeper,
             &mut world.heroes,
             &mut world.creatures,
-            &mut afraid,
             &mut boulders,
             &mut logs,
         );
@@ -24220,7 +24198,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fear_trap_sends_intruders_running() {
+    fn a_fear_trap_arms_dread_without_a_direct_fear_status() {
         let mut world = open_world();
         world.creatures.clear();
         world.heroes.clear();
@@ -24257,15 +24235,25 @@ mod tests {
             cooldown: 0,
         });
         world.step();
-        assert_eq!(world.heroes[0].fear, FEAR_DURATION);
+        assert_eq!(world.heroes[0].fear, 0, "shot 25 has a no-op handler");
+        assert_eq!(world.script_state.creatures_afraid, 0);
         assert_eq!(
-            world.script_state.creatures_afraid, 1,
-            "the trap makes a thing afraid once"
+            world.dread[&CombatTarget::Hero(82)].accumulated,
+            600,
+            "the linger amount lands on the target"
         );
-        let before = world.heroes[0].at;
-        world.step();
-        assert_ne!(world.heroes[0].at, before, "the hero runs for the gate");
-        assert!(world.heroes[0].fear < FEAR_DURATION);
+        assert_eq!(world.trap_dread_fields.len(), 1);
+        assert!(world.traps.is_empty());
+
+        // The next broadcast rolls the accumulator into the sample; the
+        // sample-driven branch raises event 12 and starts the source flee.
+        world.run_dread_broadcast();
+        assert_eq!(world.dread[&CombatTarget::Hero(82)].sample, 600);
+        world.run_dread();
+        assert_eq!(world.heroes[0].panic, 1);
+        world.run_dread_source_flee();
+        assert_eq!(world.script_state.creatures_afraid, 1);
+        assert_eq!(world.heroes[0].fear, 0);
     }
 
     #[test]
@@ -32654,7 +32642,11 @@ mod tests {
             !world.dread.contains_key(&CombatTarget::Hero(42)),
             "the third target only counts in the outer pass"
         );
-        assert!(world.trap_dread_fields.is_empty());
+        assert_eq!(
+            world.trap_dread_fields.len(),
+            1,
+            "the fired trap's field persists"
+        );
     }
 
     #[test]

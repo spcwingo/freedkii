@@ -1044,9 +1044,9 @@ the subject's own sibling chain and runs the matching node's children with
 the node's repeats byte as the mode. Installing a level's script raises 3
 once for each authored creature and party member, the tile-placement push at
 `0x500a0c`; a creature's death raises 16 and then 4; a slap raises 5 on the
-creature it lands on; a hero's blow raises 6; the fear trap raises 12 on each
-thing that was not afraid before it fired, standing in for the original's
-fear code at `0x48209c`. Claims raise 10 on the claiming imp, a finished meal
+creature it lands on; a hero's blow raises 6; the dread sample raises 12
+at `0x48209c` on each over-threshold thing after the early gates. Claims raise
+10 on the claiming imp, a finished meal
 raises 54, the angry threshold raises 11 (payday shortfalls, the Make Unhappy
 special 126), stun raises 15 (special 123), portal departures and rival
 abandonments raise 63, and a prison capture raises 7 on the hero. No
@@ -2043,8 +2043,8 @@ as its shipped zero value. `World::run_dread_source_flee` runs right after
 `run_dread` on every sample and implements the creature and hero branches
 of the source-based flee below. Panic 3 still uses the port's heart/gate
 flight branch. The port samples globally on the cadence instead of only
-from the three brain-state callers, stands in with the fear trap's `fear`
-countdown plus the four message ids for the trap-message skip, and uses the
+from the three brain-state callers, stands in with the four trap-message ids
+plus a legacy saved `fear` countdown for the trap-message skip, and uses the
 new creature/hero `chicken_timer` alongside `HeroKind::Chicken` for the
 ChickenTimer skip. Turned sides use `creature_side`/`Hero::effective_side`
 for targeting and dread ownership. Tile Bresenham `line_is_clear` stands in
@@ -2462,13 +2462,15 @@ tiles, Fireburst 185 over 2, Sentry 74 over 6, Gas 74, Lightning 74, Freeze
 Alarm, Boulder, Trigger and Guard Post carry zero.
 
 **Port status.** `TrapKind` carries those duration, amount, radius and
-active rows; a successful trap firing records a transient `TrapDreadField`,
-and `run_trap_dread_fields` repeats the two-pass outer/inner area walk,
-storing `DreadSource::Trap { at, kind }` through the same share adder. The
-field is pruned when the matching port trap runs out of charges, while the
-original's `+0x10E` has no clearing write in the tick and so lasts with the
-trap object. The port's earlier direct fear countdown for a Fear trap stays
-alongside the field as a stand-in.
+active rows; a successful trap firing records a `TrapDreadField`, and
+`run_trap_dread_fields` repeats the two-pass outer/inner area walk, storing
+`DreadSource::Trap { at, kind }` through the same share adder. The original's
+`+0x10E` has no clearing write in the tick and lasts with the trap object;
+FreeDKII keeps the field after the port's charge model removes the trap
+entry and resolves the source through the armed field. The Fear shot's
+impact handler slot 21 (`0x6172d0`) is a no-op, so the port no longer sets a
+direct `fear` countdown there; the field drives the next dread sample, event
+12 and the source-flee branch.
 
 The trap table's last rows are not traps. Record 12 is **`Magic Door`**, which
 is how the magic door fires back: `Doors.kwd +0x227` holds 12 for that door and
@@ -3614,8 +3616,8 @@ The row number is the **attribute id** of the definition-attribute setter
 `+0x6b5` (experience threshold). That is why the same three rows the port
 models are also the three attributes the game's own scripts could set. FreeDKII
 now reads the shipped per-stat fear and threat rows, the id-65 ladders and
-the recovered dread/panic loop; a creature's own `fear` field remains the
-fear-trap clock while the dread sample lives in `World::dread`.
+the recovered dread/panic loop; a creature's own `fear` field remains only
+for old saves while the dread sample lives in `World::dread`.
 
 The grant itself scales the same way: `FUN_004501b0` computes the level's
 threshold as `def + 0x6b5` at level 1 and as `def + 0x6b5 * needed / 100`

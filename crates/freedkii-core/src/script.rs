@@ -388,12 +388,10 @@ pub struct ScriptState {
     pub creatures_dying: u32,
     /// Prisoners broken in a torture chamber since the level began.
     pub creatures_tortured: u32,
-    /// Creatures and intruders that became afraid since the level began.
-    ///
-    /// The only fear the simulation deals out is a fear trap, which sets the
-    /// thing's fear timer; a thing that was not afraid before and is now
-    /// counts once. Kept for saves and the GUI; kind 12 is raised on the
-    /// thing's own tree instead of being read from this count.
+    /// Creatures and intruders that entered a dread panic episode since the
+    /// level began. Kind 12 is raised unconditionally on the thing's own tree
+    /// at the dread sample (`0x48209C`); this count is only a save/GUI
+    /// transition summary and is not read by any condition.
     pub creatures_afraid: u32,
     /// Walls the Keeper's imps dug through that bordered another player's
     /// ground since the level began.
@@ -3440,7 +3438,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fear_trap_raises_kind_twelve_on_the_victims_tree() {
+    fn a_fear_trap_raises_kind_twelve_at_the_dread_sample() {
         let mut world = world();
         let mut script = Script::new();
         script.add(node(10, CONDITION, 12, 11, [0; 8]));
@@ -3464,10 +3462,20 @@ mod tests {
             cooldown: 0,
         });
         world.step();
-        assert_eq!(world.script_state.creatures_afraid, 1, "the trap fired");
+        assert_eq!(
+            world.script_state.flags[5], 0,
+            "shot 25 is a no-op, so firing raises nothing"
+        );
+        world.run_dread_broadcast();
+        world.run_dread_source_flee();
+        assert_eq!(
+            world.script_state.creatures_afraid,
+            1,
+            "the sample fired"
+        );
         assert_eq!(
             world.script_state.flags[5], 1,
-            "the fear trap raises 12 on the thing it caught"
+            "the sample raises 12 on the thing it hit"
         );
     }
 
