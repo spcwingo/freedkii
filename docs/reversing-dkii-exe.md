@@ -1583,6 +1583,17 @@ per-tick velocity. What is still unknown is the rate the think function runs
 at, so the port keeps its own `CREATURE_MOVE_COOLDOWN` scale and records the
 exe's `10` rather than converting it into a speed.
 
+The point commit `0x4c70c0(creature+0x123, creature, &point, flags)` copies
+bit 1, bit 2 and bit 7 of `flags` into bits 17..19 of `creature+0x3e5`,
+clears those three bits first, copies owner/heart/flag words into globals
+`0x6d7a60`..`0x6d7a74`, and calls `0x4cbad0` with the creature position and
+zero destination. `0x4cbad0` stores four arguments shifted left by 4 into
+`entity+0x84`..`+0x90` (16.16 endpoints); `0x4cbbf0` and `0x4cbc20` shift the
+pairs back right by 4. `0x4cbc50` jumps to `0x4cb600`, which reports
+`0x10000` when `entity+0x10e` bit 6 or route total `entity+0xfa` is zero,
+otherwise it computes `0x10000 - ((remaining << 16) / total)`.
+`0x46da70` uses the squared scaled distance threshold `0x200` above.
+
 ## Recovered: fear, threat and the dread a creature feels
 
 Three adjacent record fields now carry names, and the code that joins them is
@@ -2022,15 +2033,24 @@ sources and class-0 targets too, with `GOOD_PLAYER` as their side; they
 keep their source-flee point in `World::hero_flee_points` and step toward
 it in `run_heroes`, with no port brain or outer-message re-post yet. A live
 boulder or live trap source is resolved to its tile; `DreadSource::Trap`
-names the trap by tile and kind. The possessed-object/trap branch
-(`0x482343`) and the original sub-tile motion component remain unported.
-The port's message-6 body steps tile by tile toward `brain.point` and, on
-arrival, posts the saved outer message, resets `outer` to 1 and clears the
-point; this is a documented stand-in for `0x46DA70`'s motion component.
+names the trap by tile and kind. The possessed-object/trap tail
+(`0x482343`) is ported for the Fear trap branch: a possessed creature whose
+sample exceeds its threshold and whose source is a live Fear trap (shot 25)
+releases possession, the effect of type `0x15` clearing the owner's
+possession bit, and logs sound cue `0x317`. The TurncoatTimer/ChickenTimer
+repeats, the `0x3da` marker and the never-set fearless bit have no separate
+port fields and are omitted. The recovered sub-tile arithmetic lives in
+`motion.rs`: `0x4C70C0`'s `+0x3e5` bits, `0x4CBAD0`'s 16.16 endpoints,
+`0x4CB600`'s progress formula and `0x46DA70`'s `0x200` arrival threshold.
+The port's message-6 body still steps tile by tile toward `brain.point`,
+uses the recovered threshold and stop bit, and on arrival posts the saved
+outer message, resets `outer` to 1 and clears the point; this remains a
+documented stand-in for the complete motion and velocity path.
 
 **The source flee (`0x481FB2`..`0x482331`).** In the creature update, after
 `0x45DF40` has raised panic, a branch tests whether the sampled `+0x519`
-exceeds the level-scaled fear. It returns early for a possessed creature, a
+exceeds the level-scaled fear. A possessed creature jumps to the
+`0x482343` tail instead of fleeing; otherwise it returns early for a
 dead one, the `0x40000` immunity flag, a clock mismatch, `0xfc` at
 `+0x25d`, a full combat ring, or message 6 already carrying `0xda` as its
 saved outer. Past those tests it raises event 12 and increments the
@@ -7323,16 +7343,22 @@ Shared bodies:
   through `0x4cbc20`, `0x4cbad0`, `0x4cbb70`, `0x4cbbf0` and
   `0x4ac0d0(&point)`. It compares the squared distance from
   `brain+0xe3`/`+0xe7` to the creature (`abs`, `square >>12`, summed):
-  below `0x200` it clears bit 0 of `creature+0xf2` and sets
-  `creature+0x3da = 1`, otherwise it toggles bit 0 of `+0xf2`. If
+  below `0x200` it clears bit 0 of `creature+0xf0` and sets
+  `creature+0x3da = 1`, otherwise it toggles bit 0 of `+0xf0`. If
   `0x4cbc50(creature+0x123)` is `0x10000` it calls `0x486cf0`, posts
   `brain+0xdf` flag 0, writes 1 there, and returns 1 on acceptance (else
-  0); any other `0x4cbc50` result returns 1. The port stands in for the
-  motion component with tile-by-tile stepping toward the recorded point;
-  arrival posts `brain+0xdf`, writes 1 there, clears the point, and
-  clears an active job.
+  0); any other `0x4cbc50` result returns 1. `0x4cbc50` jumps to
+  `0x4cb600`, which returns `0x10000` when `+0x10e` bit 6 or the route
+  total `+0xfa` is zero, else `0x10000 - ((remaining << 16) / total)`.
+  `0x4c70c0` copies flag bits 1 and 2 and 7 into bits 17..19 of
+  `creature+0x3e5` and commits the point through `0x4cbad0`, which stores
+  shifted-by-4 16.16 endpoints at `+0x84`..`+0x90` (read back by
+  `0x4cbbf0` and `0x4cbc20`). The port's `motion` module reproduces these
+  helpers and the stop bit; the message-6 body still steps tile by tile
+  toward the recorded point, and on arrival posts `brain+0xdf`, writes 1
+  there, clears the point, and clears an active job.
 - `07` (`0x46e220`): the same owner-dependent position rebuild and
-  squared-distance test, but it only clears bit 0 of `+0xf2` below
+  squared-distance test, but it only clears bit 0 of `+0xf0` below
   `0x200` and toggles it otherwise, without setting `+0x3da`. If
   `0x4cbc50` is not `0x10000` it returns 1. At `0x10000` it calls
   `0x4cbad0(creature+0x123, x, y, 0, 0)`, resolves the tile with level

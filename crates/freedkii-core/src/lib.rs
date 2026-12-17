@@ -21,6 +21,7 @@
 pub mod creature_actions;
 pub mod hiscores;
 pub mod message;
+pub mod motion;
 pub mod script;
 
 use std::cmp::Reverse;
@@ -13969,6 +13970,45 @@ impl World {
             .collect();
         for id in ids {
             if possessed == Some(id) {
+                // `0x481fb2` jumps a possessed creature straight to the
+                // `0x482343` tail. No shipped creature has the fearless
+                // definition bit, and the port has no TurncoatTimer or
+                // ChickenTimer fields, so the only reaction is the Fear
+                // trap shot 25 branch: play cue `0x317` and emit effect
+                // type `0x15`, which clears the owner's possession bit.
+                let target = CombatTarget::Creature(id);
+                let Some(state) = self.dread.get(&target).copied() else {
+                    continue;
+                };
+                let Some(creature) = self
+                    .creatures
+                    .iter()
+                    .find(|creature| creature.id == id)
+                else {
+                    continue;
+                };
+                let fear_trap = matches!(
+                    state.source,
+                    Some(DreadSource::Trap {
+                        at,
+                        kind: TrapKind::Fear,
+                    }) if self.traps.iter().any(|trap| {
+                        trap.at == at
+                            && trap.kind == TrapKind::Fear
+                            && trap.charges > 0
+                    })
+                );
+                if creature.hp > 0
+                    && i32::from(state.sample) > creature.fear_threshold()
+                    && fear_trap
+                {
+                    let name = creature.kind.name();
+                    self.release_possession();
+                    self.log(format!(
+                        "The possessed {name} is broken by a fear trap \
+                         (cue 0x317)."
+                    ));
+                }
                 continue;
             }
             let target = CombatTarget::Creature(id);
@@ -14426,7 +14466,14 @@ impl World {
             // tile by tile.
             if creature.brain.current == 6 {
                 if let Some(point) = creature.brain.point {
-                    if creature.at == point {
+                    let from = motion::SubTilePoint::from_tile(creature.at);
+                    let to = motion::SubTilePoint::from_tile(point);
+                    creature.action_flags = motion::adjust_stop_bit_46da70(
+                        from,
+                        to,
+                        creature.action_flags,
+                    );
+                    if motion::arrives_46da70(from, to) {
                         let outer = creature.brain.outer;
                         let tile = grid.get(creature.at.0, creature.at.1);
                         let _ = creature.post_message_at(outer, tick, tile);
@@ -32149,6 +32196,84 @@ mod tests {
                 world.dread[&target].source, None,
                 "an early skip leaves the source alone"
             );
+        }
+    }
+
+    #[test]
+    fn possessed_creature_is_broken_by_a_live_fear_trap() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (20, 10));
+        goblin.curves = world.curves;
+        world.creatures.push(goblin);
+        world.possessed = Some(1);
+        world.traps.push(Trap {
+            at: (21, 10),
+            kind: TrapKind::Fear,
+            charges: 1,
+            owner: world.keeper_id(),
+            cooldown: 0,
+        });
+        let target = CombatTarget::Creature(1);
+        world.dread.insert(
+            target,
+            DreadState {
+                accumulated: 0,
+                sample: 100,
+                source: Some(DreadSource::Trap {
+                    at: (21, 10),
+                    kind: TrapKind::Fear,
+                }),
+            },
+        );
+        world.run_dread_source_flee();
+        assert_eq!(world.possessed, None);
+        assert_eq!(world.creatures[0].brain.current, 0);
+        assert_eq!(world.creatures[0].brain.point, None);
+        assert!(
+            world.log.iter().any(|line| line.contains("0x317")),
+            "the reaction records sound cue 0x317"
+        );
+    }
+
+    #[test]
+    fn possessed_creature_ignores_weak_or_unqualified_sources() {
+        for (sample, kind, charges) in [
+            (40i32, TrapKind::Fear, 1u8),
+            (100, TrapKind::Spike, 1),
+            (100, TrapKind::Fear, 0),
+        ] {
+            let mut world = open_world();
+            world.creatures.clear();
+            world.heroes.clear();
+            let mut goblin = Creature::new(1, CreatureKind::Goblin, (20, 10));
+            goblin.curves = world.curves;
+            world.creatures.push(goblin);
+            world.possessed = Some(1);
+            if charges > 0 {
+                world.traps.push(Trap {
+                    at: (21, 10),
+                    kind,
+                    charges,
+                    owner: world.keeper_id(),
+                    cooldown: 0,
+                });
+            }
+            world.dread.insert(
+                CombatTarget::Creature(1),
+                DreadState {
+                    accumulated: 0,
+                    sample: sample as u16,
+                    source: Some(DreadSource::Trap {
+                        at: (21, 10),
+                        kind,
+                    }),
+                },
+            );
+            world.run_dread_source_flee();
+            assert_eq!(world.possessed, Some(1));
+            assert_eq!(world.creatures[0].brain.current, 0);
         }
     }
 

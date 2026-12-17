@@ -789,9 +789,16 @@ for both creatures and heroes. Panic 3 still sends a creature home on the
 fear trap's flight branch and a hero to its gate. Heroes are broadcast
 sources and class-0 targets too, with `GOOD_PLAYER` as their side. The
 creature's `fear` field remains the fear trap's tick count; the dread
-comparison lives in `panic`. The possessed-object/trap reaction branch
-(`0x482343`) and the original sub-tile motion and velocity remain unported
-and are called out here.
+comparison lives in `panic`. The possessed-object/trap tail (`0x482343`) is
+ported for its Fear trap branch: on a sample above the threshold with a
+live Fear trap source, the possessed creature releases possession (the
+effect type `0x15` clearing the owner's possession bit) and logs sound cue
+`0x317`. The TurncoatTimer/ChickenTimer repeats, the `0x3da` marker and the
+never-set fearless bit have no port fields. The recovered sub-tile helpers
+in `motion.rs` reproduce `0x4C70C0`'s flags, `0x4CBAD0`'s endpoints,
+`0x4CB600`'s progress and `0x46DA70`'s `0x200` arrival and stop bit; the
+message-6 body uses the threshold and stop bit but still steps tile by
+tile, and the full velocity path remains unported.
 
 `+0xF0E` is **health per chicken**: the
 definition word `+0x694` that all four eating paths heal by, capped by the
