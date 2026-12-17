@@ -280,14 +280,14 @@ pub const DREAD_PERIOD_TICKS: u64 = DREAD_PERIOD_TURNS * TICKS_PER_ENGINE_TURN a
 /// Tiles within which a hostile thing frightens a creature.
 ///
 /// The original broadcasts along the creature's combat ring (`+0x4f5` plus
-/// two eight-word lists at `+0x4f7`/`+0x507`), not by proximity. The ring is a
-/// record of who is fighting whom, and the port has no such ring, so this is
-/// the radius of the port's stand-in: a hostile thing within ten tiles pushes
-/// its shipped threat onto the creature. Ten is the original's own clamp on
-/// the dread distance (`FUN_0045d8f0` caps it at 10).
+/// two eight-word lists at `+0x4f7`/`+0x507`), not by proximity, and keeps
+/// per-creature dread accumulators that decay against the owner player's
+/// position. The port now keeps the reciprocal ring but still samples the
+/// scariest hostile thing within this radius; ten is the original's own
+/// clamp on the dread distance (`FUN_0045d8f0` caps it at 10).
 ///
-/// The ring itself is recovered: `0x459d10` appends a 16-bit id to the first
-/// free slot of an eight-word list (`+0x4f7`, or `+0x507` for a non-zero
+/// The ring is recovered: `0x459d10` appends a 16-bit id to the first free
+/// slot of an eight-word list (`+0x4f7`, or `+0x507` for a non-zero
 /// selector), `0x45d850` unlinks the reciprocal entry, and the attack pass at
 /// `0x480772` scans those slots in order. Which id gets linked is decided by
 /// one of five category target-finders dispatched on definition `+0x67e`
@@ -299,11 +299,10 @@ pub const DREAD_PERIOD_TICKS: u64 = DREAD_PERIOD_TURNS * TICKS_PER_ENGINE_TURN a
 /// record's `+0x1001` pointer names the level's player list, so each finder
 /// scans every registered player's creature list. The port ranks rival-side
 /// candidates with [`target_score`] and models category 0's claim branch
-/// for human-Keeper creatures instead of attacking: [`guard_post_claim`] is
-/// the `0x45fe30` Guard Post test widened by variable 35, and
-/// [`ground_score`] is `0x4ef960`. Claim stats are stored on [`Creature`];
-/// rival creatures bypass the branch, and the random claim tile from
-/// `0x4604b0` plus the full reciprocal ring protocol are not modelled.
+/// for human-Keeper and rival creatures: [`guard_post_claim`] is the
+/// `0x45fe30` Guard Post test widened by variable 35, and
+/// [`ground_score`] is `0x4ef960`. Claim stats are stored on [`Creature`].
+/// The random claim tile from `0x4604b0` remains open.
 pub const DREAD_RADIUS: i32 = 10;
 /// Slots in each of the original's two combat lists (`.data` `+0x4f7` and
 /// `+0x507` on a creature). Both are arrays of 16-bit thing ids, zero meaning
@@ -4135,6 +4134,41 @@ impl Creature {
         self.brain.think()
     }
 
+    /// Run the recovered kind-0 room-presence handlers for `63`, `6b`, `71`,
+    /// `8a` and `97`.
+    ///
+    /// Each returns 1 while the think count is at most 1. On later thinks it
+    /// tests the creature's tile and, on a match, posts its follow-up: Guard
+    /// Room posts `61`, Temple `65`, Training Room `6c`, Combat Pit `87` and
+    /// Casino `8e`. The first four tests require the tile owner to equal the
+    /// creature's side (`0x44c500(tile, kind, ownerId, 0)`); the Combat Pit
+    /// slot test ignores ownership. Returns `None` for every other message.
+    pub fn run_room_presence_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        let follow = match self.brain.current {
+            0x63 => Some((Tile::GuardRoom, true, 0x61)),
+            0x6b => Some((Tile::Temple, true, 0x65)),
+            0x71 => Some((Tile::TrainingRoom, true, 0x6c)),
+            0x8a => Some((Tile::CombatPit, false, 0x87)),
+            0x97 => Some((Tile::Casino, true, 0x8e)),
+            _ => None,
+        }?;
+        if self.brain.think_count <= 1 {
+            return Some(true);
+        }
+        let (room, owned, next) = follow;
+        let matched = tile == Some(room) && (!owned || tile_owner == side);
+        if matched {
+            let _ = self.post_message_at(next, tick, tile);
+        }
+        Some(matched)
+    }
+
     /// Summed work factor (`0x436980`): WorkModifier + WorkEnhancement.
     pub fn work_factor(&self) -> u32 {
         self.work_modifier.saturating_add(self.work_enhancement)
@@ -4242,11 +4276,12 @@ impl Creature {
     ///
     /// Only creatures scale: the amount is multiplied by a factor over 128
     /// ([`DAMAGE_SCALE`]), and a frozen creature uses
-    /// [`FROZEN_DAMAGE_SCALE`] instead. The exe also halves an armoured or
-    /// possessed creature's damage and shifts a Combat Pit fighter's, which
-    /// FreeDKII has no state for yet, so those stay recorded rather than
-    /// guessed here. A creature that is already down takes nothing more, and
-    /// the result is clamped at zero instead of carrying the overkill.
+    /// [`FROZEN_DAMAGE_SCALE`] instead. Armour and possession take 64 off the
+    /// factor and a Combat Pit fighter loses 128 plus the unrecovered runtime
+    /// word at `DAT_006dda7c`; the port has no armour timer or possessed flag
+    /// on this method, so only freezing is applied. A creature that is
+    /// already down takes nothing more, and the result is clamped at zero
+    /// instead of carrying the overkill.
     pub fn take_damage(&mut self, amount: i32) -> i32 {
         if amount <= 0 || self.hp <= 0 {
             return self.hp;
@@ -9894,6 +9929,9 @@ impl World {
                 .unwrap_or_else(|| self.keeper_id());
             self.creatures
                 .retain(|creature| !consumed_creatures.contains(&creature.id));
+            for id in &consumed_creatures {
+                self.unlink_combat_target(CombatTarget::Creature(*id));
+            }
             consumed_prisoners.sort_unstable();
             for index in consumed_prisoners.into_iter().rev() {
                 self.prisoners.remove(index);
@@ -11104,6 +11142,7 @@ impl World {
                 self.mana -= spell.cost();
                 self.note_party_turncoat(self.heroes[index].id);
                 let hero = self.heroes.remove(index);
+                self.unlink_combat_target(CombatTarget::Hero(hero.id));
                 let kind = creature_for_hero(hero.kind);
                 self.spawn_creature(kind, hero.at);
                 self.log(format!(
@@ -13162,6 +13201,31 @@ impl World {
         }
     }
 
+    /// Drop a thing that has left play from the reciprocal ring.
+    ///
+    /// The original resolves ring ids through the live thing table, so a
+    /// removed thing can no longer be selected. The port stores the target
+    /// kind and id directly, so every removal path also clears that thing's
+    /// own ring and its id from every other ring's lists and scratch slot.
+    /// A creature whose claim scratch named the removed hero clears that
+    /// claim too.
+    fn unlink_combat_target(&mut self, target: CombatTarget) {
+        self.combat_links.remove(&target);
+        self.combat_links.retain(|_, ring| {
+            ring.remove(target);
+            ring.iter().next().is_some() || ring.scratch.is_some()
+        });
+        if let CombatTarget::Hero(id) = target {
+            for creature in &mut self.creatures {
+                if creature.claim_target == Some(id) {
+                    creature.claim_target = None;
+                    creature.claim_tile = None;
+                    creature.claim_strength = 0;
+                }
+            }
+        }
+    }
+
     fn cast_creature_spell(
         &self,
         creature: &mut Creature,
@@ -13698,6 +13762,14 @@ impl World {
             let room_tile = grid.get(creature.at.0, creature.at.1);
             creature.refresh_room_work_bonus_at(room_tile, self.tick);
             let _think_state = creature.think_message();
+            let side = creature_side(creature, keeper);
+            let tile_owner = grid.owner(creature.at.0, creature.at.1);
+            let _ = creature.run_room_presence_handler_at(
+                room_tile,
+                tile_owner,
+                side,
+                tick,
+            );
             if self.tick_creature_clock(
                 creature,
                 &allies,
@@ -14572,6 +14644,9 @@ impl World {
         if !departed.is_empty() {
             self.creatures
                 .retain(|creature| !departed.iter().any(|(id, _, _)| *id == creature.id));
+            for (id, _, _) in &departed {
+                self.unlink_combat_target(CombatTarget::Creature(*id));
+            }
             if let Some(pool) = &mut self.portal_pool {
                 for (_, _, kind) in &departed {
                     pool.slot_mut(*kind).block = 0xa000;
@@ -14595,6 +14670,9 @@ impl World {
             self.creatures.retain(|creature| {
                 !rival_departed.iter().any(|(id, _, _, _)| *id == creature.id)
             });
+            for (id, _, _, _) in &rival_departed {
+                self.unlink_combat_target(CombatTarget::Creature(*id));
+            }
             let mut messages = Vec::new();
             for (_, name, kind, owner) in &rival_departed {
                 if let Some(rival) = self.rivals.iter_mut().find(|rival| rival.id == *owner) {
@@ -15234,6 +15312,7 @@ impl World {
                 if let Some((true, at)) = self.rival_spell_target(side, heart) {
                     if let Some(index) = self.heroes.iter().position(|hero| hero.at == at) {
                         let hero = self.heroes.remove(index);
+                        self.unlink_combat_target(CombatTarget::Hero(hero.id));
                         let kind = creature_for_hero(hero.kind);
                         self.spawn_owned_creature(kind, at, side);
                         self.log(format!(
@@ -16474,6 +16553,7 @@ impl World {
         // Kind 16 is raised on the dying thing's own tree, as the original's
         // death path does at `0x483d4d`.
         for id in dying_heroes {
+            self.unlink_combat_target(CombatTarget::Hero(id));
             self.script_raise(script::Subject::Hero(id), 16);
         }
         // A captured hero is an imprisoned thing, so kind 7 `Imprisoned`
@@ -16526,6 +16606,7 @@ impl World {
             })
             .collect();
         for (id, name, at, kind, level) in fallen {
+            self.unlink_combat_target(CombatTarget::Creature(id));
             self.script_raise(script::Subject::Creature(id), 16);
             self.script_raise(script::Subject::Creature(id), 4);
             remains.push((at, DeadBodyKind::Creature(kind), level, None));
@@ -30705,6 +30786,102 @@ mod tests {
         world.heroes[0].kind = HeroKind::Firefly; // threat 8 > imp fear 5
         world.run_dread();
         assert_eq!(world.creatures[0].panic, 1);
+    }
+
+    #[test]
+    fn room_presence_messages_post_their_followups_after_the_grace_think() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.owner = 0;
+        let side = 3;
+        creature.brain.current = 0x63;
+        creature.brain.think_count = 1;
+        assert_eq!(
+            creature.run_room_presence_handler_at(Some(Tile::GuardRoom), side, side, 10),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 0x63);
+        creature.brain.think_count = 2;
+        assert_eq!(
+            creature.run_room_presence_handler_at(Some(Tile::GuardRoom), side + 1, side, 10),
+            Some(false)
+        );
+        assert_eq!(creature.brain.current, 0x63);
+        assert_eq!(
+            creature.run_room_presence_handler_at(Some(Tile::GuardRoom), side, side, 10),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 0x61);
+        for (id, room, next) in [
+            (0x6b, Tile::Temple, 0x65),
+            (0x71, Tile::TrainingRoom, 0x6c),
+            (0x8a, Tile::CombatPit, 0x87),
+            (0x97, Tile::Casino, 0x8e),
+        ] {
+            creature.brain.current = id;
+            creature.brain.think_count = 2;
+            assert_eq!(
+                creature.run_room_presence_handler_at(Some(room), side, side, 10),
+                Some(true)
+            );
+            assert_eq!(creature.brain.current, next);
+        }
+        creature.brain.current = 0x8a;
+        creature.brain.think_count = 2;
+        assert_eq!(
+            creature.run_room_presence_handler_at(Some(Tile::CombatPit), 0, side, 10),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 0x87);
+    }
+
+    #[test]
+    fn removed_things_drop_out_of_every_combat_ring() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (20, 10));
+        goblin.hp = 0;
+        world.creatures.push(goblin);
+        world.heroes.push(Hero {
+            id: 50,
+            kind: HeroKind::Guard,
+            level: 1,
+            at: (21, 10),
+            hp: 0,
+            max_hp: 300,
+            boss: false,
+            damage: 5,
+            bounty: 10,
+            cooldown: 0,
+            move_cooldown: 0,
+            enraged: 0,
+            poison: 0,
+            frozen: 0,
+            fear: 0,
+            panic: 0,
+            slow: 0,
+            sleep: 0,
+        });
+        let mut survivor = Creature::new(2, CreatureKind::Goblin, (22, 10));
+        survivor.claim_target = Some(50);
+        survivor.claim_tile = Some((21, 10));
+        survivor.claim_strength = 9;
+        world.creatures.push(survivor);
+        let other = CombatTarget::Creature(2);
+        let creature = CombatTarget::Creature(1);
+        let hero = CombatTarget::Hero(50);
+        assert!(world.link_combat_between(creature, hero, 1));
+        assert!(world.link_combat_between(other, hero, 0));
+        world.cleanup();
+        assert!(world.combat_links.is_empty());
+        let survivor = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 2)
+            .expect("the living creature survives");
+        assert_eq!(survivor.claim_target, None);
+        assert_eq!(survivor.claim_tile, None);
+        assert_eq!(survivor.claim_strength, 0);
     }
 
     #[test]

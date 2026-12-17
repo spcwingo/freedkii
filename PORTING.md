@@ -738,15 +738,15 @@ are engine turns, so `World::run_dread` runs every `DREAD_PERIOD_TICKS` — 1440
 port ticks, 120 seconds. The counter is the recovered one: `+0x51b` above 5 is
 reset to 0 and above 3 cut to 3, it is cleared when the sample does not exceed
 the level-scaled fear, raised when it does, forced to 3 for a group-fear-zero
-kind with an enemy beside it, and 3 runs the fear trap's flight branch. Two
-pieces are port policy, named as such in `run_dread`: the original broadcasts
-along the creature's combat ring (`+0x4f5` plus the two eight-word lists)
-after decaying its own dread by the distance to its owner player record's
-position at `+0xb43`, and the port has neither the ring's population rule nor
-a per-player position, so it takes the scariest hostile thing within
-`DREAD_RADIUS` (ten tiles) instead. A heart-distance variant was tried and
-made creatures flee from every hero, breaking the campaign tests; the radius
-alone leaves panic on the shipped magnitudes. The creature's `fear` field is still the fear trap's tick count;
+kind with an enemy beside it, and 3 runs the fear trap's flight branch. The
+port now keeps the reciprocal combat ring (`World::combat_links`), but not
+the broadcast's per-creature accumulators, its decay against the owner player
+record's position at `+0xb43` or `0x45b970`'s roll, so `run_dread` still
+takes the scariest hostile thing within `DREAD_RADIUS` (ten tiles, the
+original's own clamp). A heart-distance variant was tried and made creatures
+flee from every hero, breaking the campaign tests; the radius alone leaves
+panic on the shipped magnitudes. The creature's `fear` field is still the
+fear trap's tick count;
 the dread comparison lives in `panic`. `+0xF0E` is **health per chicken**: the
 definition word `+0x694` that all four eating paths heal by, capped by the
 missing health, and the Prima guide's `Health/Chicken` column (Bile Demon 200,
@@ -3924,9 +3924,12 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   player's eight owned-thing lists. The port keeps both eight-slot lists
   per attacker, fills them with the scored pick when it engages, and then
   follows the recovered scan order: a live linked enemy in aggro wins over
-  a fresh pick. The random claim tile at `0x4604b0`, the other seven
-  owned-thing indices and the remaining per-message handler bodies remain
-  open. Full job priorities
+  a fresh pick. Dead, departed, sacrificed and turncoated things are cleared
+  from every ring and scratch slot. The kind-0 room-presence handlers `63`,
+  `6b`, `71`, `8a` and `97` now post their `61`, `65`, `6c`, `87` and `8e`
+  follow-ups after the grace think. The random claim tile at `0x4604b0`,
+  the other seven owned-thing indices and the remaining per-message handler
+  bodies remain open. Full job priorities
   are now decoded
   as data (`Player::ai_job_order`, `AI_JOB_NAMES`), the complete 20-realm map
   set and real combat pacing are still open.

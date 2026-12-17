@@ -1799,16 +1799,20 @@ Rival creatures bypass the branch. The hero-facing pick and hero melee pick
 stay proximity/first-eligible so the campaign harness keeps its pinned
 outcomes. Claim containment uses the Guard Post's tile bounding box widened
 by shipped variable 35 = 5, and records the candidate's tile rather than the
-random tile from `0x4604b0`. The full reciprocal ring protocol and the
-return-token cleanup path remain simplified.
+random tile from `0x4604b0`.
 
-The port keeps an eight-slot list per attacker in `World::combat_links`. It
-fills that list with the scored opponent when it engages, then follows the
-recovered scan order: a live linked enemy still within aggro is preferred over
-a fresh pick, for both heroes and rival Keeper creatures. Two lists become
-one, the reciprocal unlink is implicit in the alive checks, and the
-population rule is port policy. The list is not saved, like a cast in
-flight, so a load starts a fresh engagement.
+The port keeps both eight-slot lists and the scratch target per thing in
+`World::combat_links`, keyed by thing kind and id. It stores both directions
+of a pair, uses the selector when appending, and removes an id from either of
+the actor's lists on unlink. Dead, departed, sacrificed and turncoated
+things are cleared from every ring and scratch slot. The `+0x51c` nibble
+switch and the `0x4604b0` random claim tile remain open.
+
+The port fills the ring only when a creature engages or claims, then follows
+the recovered scan order: a live linked enemy still within aggro is
+preferred over a fresh pick, for both heroes and rival Keeper creatures. The
+ring's full population rule is still port policy. The ring is not saved,
+like a cast in flight, so a load starts a fresh engagement.
 
 The threat share adder `0x45b970` runs on its own every tick: when the share
 exceeds the occupant's `+0x528` the creature writes its own id into the
@@ -1976,19 +1980,20 @@ clock is the one `FUN_004d10a0` schedules portal walks in, which the code
 above establishes as engine turns, so the period is 480 engine turns: 120
 seconds at four turns a second. The port converts at three ticks an engine
 turn and samples every 1440 ticks. A per-tick comparison would panic far too
-often even if the ring and owner position were known.
+often.
 
-**Port status.** FreeDKII now samples dread and carries the panic counter.
-The shipped magnitudes are the ones used: `CreatureKind::threat()`/`fear()`
+**Port status.** FreeDKII samples dread and carries the panic counter. The
+shipped magnitudes are the ones used: `CreatureKind::threat()`/`fear()`
 scaled by the row-3/row-2 level cells, the shipped `+0xF03` group-fear byte,
-and the 480-engine-turn check (1440 port ticks). One piece remains port
-policy and is labelled as such in the code: the combat ring is replaced by
-the nearest hostile things inside ten tiles (the same ten the original clamps
-its distance to). Panic 3 sends a creature home on the fear trap's own flight
-branch. Heroes carry the same counter: they are creature things in the
-original, keep their shipped `+0xF10` fear and `+0xF03` byte, sample the
-Keeper and neutral things around them, and fall back on their gate at panic 3
-the way a fear trap already makes them do.
+and the 480-engine-turn check (1440 port ticks). The reciprocal combat ring
+is ported, but the broadcast's per-creature accumulators, decay against the
+owner position and `0x45b970` roll are not, so `run_dread` still samples the
+nearest hostile things inside ten tiles (`DREAD_RADIUS`, the same ten the
+original clamps its distance to). Panic 3 sends a creature home on the fear
+trap's own flight branch. Heroes carry the same counter: they are creature
+things in the original, keep their shipped `+0xF10` fear and `+0xF03` byte,
+sample the Keeper and neutral things around them, and fall back on their gate
+at panic 3 the way a fear trap already makes them do.
 
 The bit `0x40000` in `definition+0x686` is bit 2 of the attribute word at
 record `+0xF02`, and no shipped creature sets it: the whole table only uses
@@ -6626,7 +6631,10 @@ match, 0 otherwise. `63` (`0x462320`) checks owner-owned Guard Room
 (`0x457800`) checks Training Room (kind 7) and posts `0x6c`; `8a`
 (`0x450bf0`) checks room slot kind `0x10` with `0x44c570` (Combat Pit)
 and posts `0x87`; `97` (`0x44f870`) checks owner-owned Casino (kind
-`0xf`) and posts `0x8e`.
+`0xf`) and posts `0x8e`. The port runs these five from
+`Creature::run_room_presence_handler_at`, called on the creature tick after
+the state think, with the owner check comparing the grid tile owner to the
+creature's side and the Combat Pit test ignoring ownership.
 
 **Prison and torture (`7a`..`7e`, `83`..`85`).** These cover the Prison
 (kind `0xb`) and Torture Chamber (kind `0xc`) room actions:
@@ -9119,9 +9127,11 @@ the write. `MessageBrain::think` advances the think count like `0x471e90`,
 and `Creature::post_message_at` runs the recovered room-member enter/leave
 bodies: states 4, 5, 11, 12, 13, 14, 15, 16, 17 and 31 set
 `Creature.room_member`, leave clears it, state 16 sets `combat_pit_fighter`
-and state 31 clears it. The room-work flag now checks that membership; the
-remaining per-message handler bodies that join the job and room-object
-managers are still unported.
+and state 31 clears it. The room-work flag now checks that membership. The
+five recovered kind-0 room-presence handlers (`63`, `6b`, `71`, `8a`, `97`)
+post their follow-up messages after the grace think through
+`Creature::run_room_presence_handler_at`. The remaining per-message handler
+bodies that join the job and room-object managers are still unported.
 
 No creature animation timer is produced: no shipped instruction writes
 `creature+0xdc` for a creature or bits 1-2 of `+0xf0`, so the dispatcher's

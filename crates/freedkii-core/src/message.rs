@@ -7,7 +7,8 @@
 //! reaction class. All values were recovered from the start-up constructors
 //! at `0x476850` and `0x4745B0`. The dispatcher records the state whose
 //! leave/enter handlers fire; `Creature` applies the recovered room-member
-//! enter/leave bodies. Other per-message bodies still depend on the job and
+//! enter/leave bodies and the kind-0 room-presence handlers `63`, `6b`, `71`,
+//! `8a` and `97`. Other per-message bodies still depend on the job and
 //! room-object managers and are not ported.
 //!
 //! The dispatcher `0x471C10` checks the new row against the current row and
