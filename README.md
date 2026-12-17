@@ -57,7 +57,7 @@ cycles 1x, 2x and 4x speed.
 | `1`–`4` | Creatures, Rooms, Spells, Workshop tabs |
 | `5` / `6` | sell tool / dig tool |
 | `Q` / `E`, `Tab` | previous / next palette entry |
-| WASD/arrows, drag, minimap | pan the camera; WASD also moves a possessed creature |
+| WASD/arrows, drag, minimap | pan; WASD moves a possessed creature |
 | `Shift` / `Ctrl` (possessed) | run / creep while moving |
 | `Z` / `X`, mouse wheel | zoom out / in |
 | `C` or `Home` | centre the camera on the dungeon heart |
