@@ -763,6 +763,13 @@ pub const TURNCOAT_DURATION_BARE: u32 = 25 * TICKS_PER_SECOND;
 pub const TURNCOAT_IMMUNE_FLAG: u32 = 0x200;
 /// `definition+0x686` bit 17 (tested at `0x4a5217`): Chicken immune.
 pub const CHICKEN_IMMUNE_FLAG: u32 = 0x20000;
+/// `definition+0x686` bit 16 (`0x10000`): a Vampire may hypnotise the
+/// target. Command `0x1b` filters on this bit (`0x509ef0`).
+pub const HYPNOTISE_TARGET_FLAG: u32 = 0x10000;
+/// Ticks an action-15 projectile's fixed-point steps, in 1/4096 tile units.
+const PROJECTILE_SUBSTEP: i32 = 512;
+/// Distance in tiles (12.12 fixed point) before a shot fades.
+const PROJECTILE_RANGE: i32 = 10 * 4096;
 /// Ticks of a slowed creature's movement clock that only advance one tick in
 /// four, the quarter pace [`SLOW_DURATION`] describes.
 pub const SLOW_TICKS_PER_STEP: u32 = 4;
@@ -3622,6 +3629,44 @@ impl CreatureSpell {
         }
     }
 
+    /// Shot speed in 1/1024 tile per tick from `Shots.kwd` record `+0x94`,
+    /// matched by the spell's shot type. Records whose speed is zero use the
+    /// caller's fallback (see [`CreatureSpell::shot_speed`]).
+    pub fn shot_speed(self) -> u32 {
+        match self {
+            CreatureSpell::Fireball
+            | CreatureSpell::SalamanderFireball
+            | CreatureSpell::SalamanderSpit
+            | CreatureSpell::WizardFireball
+            | CreatureSpell::ReaperFireball
+            | CreatureSpell::WizardFirebomb1
+            | CreatureSpell::Drain
+            | CreatureSpell::Slow
+            | CreatureSpell::HasteCreature => 3686,
+            CreatureSpell::Firebomb
+            | CreatureSpell::DarkAngelFirebomb
+            | CreatureSpell::WizardFirebomb2
+            | CreatureSpell::HailStorm
+            | CreatureSpell::DarkAngelHailStorm
+            | CreatureSpell::GasMissile
+            | CreatureSpell::RaiseDead
+            | CreatureSpell::SkeletonArmy
+            | CreatureSpell::Disruption
+            | CreatureSpell::CastArmour
+            | CreatureSpell::Invulnerable => 2048,
+            CreatureSpell::Freeze | CreatureSpell::GasCloud => 4096,
+            CreatureSpell::GuidedBolt | CreatureSpell::ElvenArcherGuidedBolt => 2867,
+            CreatureSpell::Knives | CreatureSpell::Arrow | CreatureSpell::ElfArcherArrow => 4915,
+            CreatureSpell::Grenade => 1228,
+            CreatureSpell::HealCreature
+            | CreatureSpell::MonkHealCreature
+            | CreatureSpell::Lightning
+            | CreatureSpell::FairyLightning
+            | CreatureSpell::ImpTeleport
+            | CreatureSpell::ImpHaste => 0,
+        }
+    }
+
     /// The shot type byte after the spell id in `CreatureSpells.kwd`
     /// (`record+0x44` on the 70-byte runtime spell record). The caster
     /// routine tests this for `0x1e`, the one shot type whose action-15
@@ -4532,6 +4577,28 @@ pub struct Creature {
     pub on_fire_player: u8,
     /// Ticks left on LightningTimer (`creature+0x4d6`).
     pub lightning_timer: u32,
+    /// Bit 31 of `creature+0x3e5`, SniperMode. Command `0x27`
+    /// (`0x50b090`) sets it for Dark Elves and Elven Archers; a shot
+    /// fired while it is set deals double its `Data1`. Transient.
+    pub sniper_mode: bool,
+    /// Bit 11 of `creature+0x3e5`, VampireIsBat. Command `0x1e`
+    /// (`0x50b050`) toggles it. Transient.
+    pub vampire_is_bat: bool,
+    /// Bit 12 of `creature+0x3e5`, Creeping/Cloak. Command `0x22`
+    /// (`0x50b1d0`) toggles it for Rogues and Thieves. Transient.
+    pub creeping: bool,
+    /// Bit 13 of `creature+0x3e5`, Praying. Command `0x1f` (`0x50b0e0`)
+    /// toggles it for Monks and Fairies. Transient.
+    pub praying: bool,
+    /// Bit 0 of `creature+0x3e9`, IsHypnotised. Set on a creature held by
+    /// a Vampire's Hypnotise; cleared when the effect ends. Transient.
+    pub hypnotised: bool,
+    /// The creature a Vampire's Hypnotise holds (`creature+0x49a`).
+    /// Transient.
+    pub hypnotise_target: Option<u32>,
+    /// The owner word saved before Hypnotise changed it (`+0x49c`).
+    /// Transient.
+    pub hypnotise_previous_owner: u8,
 }
 
 impl Creature {
@@ -4703,6 +4770,13 @@ impl Creature {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            sniper_mode: false,
+            vampire_is_bat: false,
+            creeping: false,
+            praying: false,
+            hypnotised: false,
+            hypnotise_target: None,
+            hypnotise_previous_owner: 0,
         }
     }
 
@@ -7964,6 +8038,36 @@ fn graveyard_crypt_tiles(
     crypts
 }
 
+/// One shot in flight from a possessed creature's action-15 blind cast.
+///
+/// Coordinates and per-tick velocity are 12.12 fixed-point tiles, with the
+/// tile centre at `(tile << 12) + 2048`. The speed is the shipped
+/// `Shots.kwd` `+0x94` value converted from 1/1024 to 1/4096 tile per tick.
+/// Transient and not saved.
+#[derive(Clone, Debug)]
+pub struct Projectile {
+    /// Creature that fired the shot.
+    pub caster_id: u32,
+    /// Resolved side the shot belongs to.
+    pub owner: u8,
+    /// Spell whose impact lands on collision.
+    pub spell: CreatureSpell,
+    /// Horizontal position in 12.12 tiles.
+    pub x: i32,
+    /// Vertical position in 12.12 tiles.
+    pub y: i32,
+    /// Horizontal velocity per tick in 12.12 tiles.
+    pub dx: i32,
+    /// Vertical velocity per tick in 12.12 tiles.
+    pub dy: i32,
+    /// Distance travelled in 12.12 tiles.
+    pub travelled: i32,
+    /// Maximum travel before the shot fades.
+    pub max_travel: i32,
+    /// Whether the caster's SniperMode doubled its damage.
+    pub sniper: bool,
+}
+
 /// The game.
 #[derive(Clone, Debug)]
 pub struct World {
@@ -8249,6 +8353,9 @@ pub struct World {
     /// stores the `0x50b3c0` tick beside its tag (`+0x4c5`) and its update
     /// clears the tag thirteen ticks later; this is the port's stamp.
     possessed_target_tick: u64,
+    /// Shots in flight from action-15 blind casts. Transient and not
+    /// saved, like the action timers they come from.
+    pub projectiles: Vec<Projectile>,
     next_id: u32,
     rng: Rng,
 }
@@ -9041,6 +9148,7 @@ impl World {
             score: 0,
             events: Vec::new(),
             dig_orders: Vec::new(),
+            projectiles: Vec::new(),
             next_id: 1,
             rng: Rng(rng.next_u32() as u64 | 1),
         };
@@ -9770,9 +9878,150 @@ impl World {
     /// attack order dies with it. The GUI used to clear only its own
     /// possession flag and the group, leaving this record stale.
     pub fn release_possession(&mut self) {
+        if let Some(id) = self.possessed {
+            self.restore_hypnotise(id);
+        }
         self.set_possession(None);
         self.group.clear();
         self.possessed_target = None;
+    }
+
+    /// End the Hypnotise charm held by `caster_id`, restoring the target's
+    /// owner word saved at `creature+0x49c`.
+    fn restore_hypnotise(&mut self, caster_id: u32) {
+        let target_id = self
+            .creatures
+            .iter_mut()
+            .find(|creature| creature.id == caster_id)
+            .and_then(|creature| creature.hypnotise_target.take());
+        let Some(target_id) = target_id else {
+            return;
+        };
+        if let Some(target) = self
+            .creatures
+            .iter_mut()
+            .find(|creature| creature.id == target_id)
+        {
+            if target.hypnotised {
+                target.owner = target.hypnotise_previous_owner;
+                target.hypnotised = false;
+                target.hypnotise_previous_owner = 0;
+            }
+        }
+    }
+
+    /// Run the possessed creature's primary (`primary`) or secondary ability,
+    /// manual 15.2 keys 5 and 6.
+    ///
+    /// Primary is command `0x27` SniperMode for a Dark Elf and command
+    /// `0x1e` Change into Bat for a Vampire. Secondary is command `0x1b`
+    /// Hypnotise for a Vampire: it toggles the nearest creature in the
+    /// facing cone whose definition carries bit 16 of `+0x686`, changes
+    /// its owner to the caster's side and stores the previous owner; a
+    /// second press releases it. Transient, like the other possessed
+    /// flags. Rogue and Thief creeping and Monk and Fairy praying are not
+    /// reachable because those kinds are not Keeper creature rows here.
+    pub fn possessed_ability(
+        &mut self,
+        creature_id: u32,
+        primary: bool,
+    ) -> Result<String, String> {
+        if self.possessed != Some(creature_id) {
+            return Err("that creature is not possessed".to_string());
+        }
+        let Some(index) = self
+            .creatures
+            .iter()
+            .position(|creature| creature.id == creature_id && creature.hp > 0)
+        else {
+            return Err("that creature is gone".to_string());
+        };
+        let kind = self.creatures[index].kind;
+        if primary {
+            match kind {
+                CreatureKind::DarkElf => {
+                    let on = !self.creatures[index].sniper_mode;
+                    self.creatures[index].sniper_mode = on;
+                    Ok(if on {
+                        "Sniper mode on.".to_string()
+                    } else {
+                        "Sniper mode off.".to_string()
+                    })
+                }
+                CreatureKind::Vampire => {
+                    let on = !self.creatures[index].vampire_is_bat;
+                    self.creatures[index].vampire_is_bat = on;
+                    Ok(if on {
+                        "The Vampire takes bat form.".to_string()
+                    } else {
+                        "The Vampire returns to its true form.".to_string()
+                    })
+                }
+                _ => Err("this creature has no primary ability".to_string()),
+            }
+        } else if kind != CreatureKind::Vampire {
+            Err("this creature has no secondary ability".to_string())
+        } else if self.creatures[index].hypnotise_target.is_some() {
+            self.restore_hypnotise(creature_id);
+            Ok("Hypnotise released.".to_string())
+        } else {
+            let keeper = self.keeper_id();
+            let caster = self.creatures[index].clone();
+            let side = creature_side(&caster, keeper);
+            let unit = unit_12(caster.facing);
+            let mut best: Option<(i32, u32, String)> = None;
+            for candidate in &self.creatures {
+                if candidate.id == creature_id || candidate.hp <= 0 || candidate.hypnotised {
+                    continue;
+                }
+                if creature_side(candidate, keeper) == side {
+                    continue;
+                }
+                let flags = creature_record_flags(candidate.kind.kwd_index()).unwrap_or(0);
+                if flags & HYPNOTISE_TARGET_FLAG == 0 {
+                    continue;
+                }
+                let delta = (
+                    candidate.at.0 - caster.at.0,
+                    candidate.at.1 - caster.at.1,
+                );
+                let dot = match (unit, unit_12(delta)) {
+                    (Some(a), Some(b)) => (a.0 * b.0 + a.1 * b.1) / 4096,
+                    _ => 0,
+                };
+                if dot < 2048 {
+                    continue;
+                }
+                if !line_is_clear(&self.grid, caster.at, candidate.at) {
+                    continue;
+                }
+                let distance = delta.0 * delta.0 + delta.1 * delta.1;
+                if best.as_ref().map(|(d, _, _)| distance < *d).unwrap_or(true) {
+                    best = Some((distance, candidate.id, candidate.kind.name().to_string()));
+                }
+            }
+            let Some((_, target_id, name)) = best else {
+                return Err("no target to hypnotise".to_string());
+            };
+            let previous = self
+                .creatures
+                .iter()
+                .find(|creature| creature.id == target_id)
+                .map(|creature| creature.owner)
+                .unwrap_or(0);
+            let new_owner = self.creatures[index].owner;
+            if let Some(target) = self
+                .creatures
+                .iter_mut()
+                .find(|creature| creature.id == target_id)
+            {
+                target.owner = new_owner;
+                target.hypnotised = true;
+                target.hypnotise_previous_owner = previous;
+            }
+            self.creatures[index].hypnotise_target = Some(target_id);
+            Ok(format!("{name} is hypnotised."))
+        }
     }
 
     /// The enemy the possessed attack order named, while it stands.
@@ -15069,92 +15318,227 @@ impl World {
         creature.spell_fired[slot_index] = self.tick;
     }
 
-    /// Resolve a blind action-15 shot against the first eligible thing near
-    /// its click ray. The original spawns a real shot whose collision is not
-    /// modelled; this picks the nearest eligible thing within half a tile of
-    /// the ray, inside the wide squared-distance gate, with a clear line.
-    fn directional_cast_target(
-        &self,
+    /// Launch an action-15 shot from the caster's tile centre along
+    /// `direction`. Speed comes from `Shots.kwd` `+0x94`; records with zero
+    /// speed (the instant and cloud rows) travel at 2 tiles per tick so
+    /// every blind cast is a real projectile. Transient, not saved.
+    fn spawn_projectile(
+        &mut self,
         creature: &Creature,
         spell: CreatureSpell,
         direction: (i32, i32),
-        allies: &[(u32, u8, (i32, i32), i32, i32)],
-        grid: &Grid,
-    ) -> Option<CastTarget> {
-        if direction == (0, 0) {
-            return None;
-        }
-        let keeper = self.keeper_id();
-        let caster_side = creature_side(creature, keeper);
-        let from = creature.at;
-        let dir2 = direction.0 * direction.0 + direction.1 * direction.1;
-        let on_ray = |at: (i32, i32)| -> bool {
-            let dx = at.0 - from.0;
-            let dy = at.1 - from.1;
-            let dot = direction.0 * dx + direction.1 * dy;
-            let cross = direction.0 * dy - direction.1 * dx;
-            dot > 0
-                && 4 * cross * cross <= dir2
-                && squared_distance(from, at) < SPELL_TARGET_RANGE_SQUARED
-                && line_is_clear(grid, from, at)
+    ) {
+        let Some(unit) = unit_12(direction) else {
+            return;
         };
-        let mut candidates: Vec<(i32, CastTarget)> = Vec::new();
-        if spell.friendly() {
-            for ally in allies {
-                if ally.1 == caster_side
-                    && ally.0 != creature.id
-                    && ally.3 > 0
-                    && on_ray(ally.2)
-                {
-                    candidates.push((
-                        squared_distance(from, ally.2),
-                        CastTarget::Creature(ally.0),
-                    ));
+        let raw = spell.shot_speed();
+        let speed = if raw == 0 { 2048 } else { raw } as i64 * 4;
+        let dx = ((unit.0 * speed) / 4096) as i32;
+        let dy = ((unit.1 * speed) / 4096) as i32;
+        if dx == 0 && dy == 0 {
+            return;
+        }
+        let owner = creature_side(creature, self.keeper_id());
+        self.projectiles.push(Projectile {
+            caster_id: creature.id,
+            owner,
+            spell,
+            x: (creature.at.0 << 12) + 2048,
+            y: (creature.at.1 << 12) + 2048,
+            dx,
+            dy,
+            travelled: 0,
+            max_travel: PROJECTILE_RANGE,
+            sniper: creature.sniper_mode,
+        });
+    }
+
+    /// Advance every shot in flight one tick, in fixed-point substeps, and
+    /// apply its impact on the first blocking wall, dead body or eligible
+    /// thing. Pending vectors feed the same resolution pass as targeted
+    /// casts so damage, status, heals and raises keep one implementation.
+    #[allow(clippy::too_many_arguments)]
+    fn advance_projectiles(
+        &mut self,
+        creatures: &mut [Creature],
+        grid: &Grid,
+        keeper: u8,
+        pending_heals: &mut Vec<(u32, i32)>,
+        pending_status: &mut Vec<(u32, CreatureSpell)>,
+        pending_spell_hits: &mut Vec<(u32, u32, CreatureSpell, bool)>,
+        pending_raises: &mut Vec<((i32, i32), u8)>,
+        pending_summons: &mut Vec<((i32, i32), u8)>,
+        lightning_reactions: &mut Vec<CombatTarget>,
+        snapshot: &TrapCombatSnapshot,
+    ) {
+        let shots = std::mem::take(&mut self.projectiles);
+        let mut kept = Vec::new();
+        for mut shot in shots {
+            let steps = ((shot.dx.abs().max(shot.dy.abs()) + PROJECTILE_SUBSTEP - 1)
+                / PROJECTILE_SUBSTEP)
+                .max(1);
+            let mut last_x = 0;
+            let mut last_y = 0;
+            let mut done = false;
+            for step in 1..=steps {
+                let nx = shot.dx * step / steps;
+                let ny = shot.dy * step / steps;
+                shot.x += nx - last_x;
+                shot.y += ny - last_y;
+                let moved = (nx - last_x).abs().max((ny - last_y).abs());
+                shot.travelled += moved;
+                last_x = nx;
+                last_y = ny;
+                let tile = (shot.x >> 12, shot.y >> 12);
+                let spell = shot.spell;
+                let friendly = spell.friendly();
+                let raises = spell.raises() || spell.summons_skeletons();
+                let mut hit_hero = None;
+                if !friendly && !raises {
+                    hit_hero = self.heroes.iter().position(|hero| {
+                        hero.hp > 0
+                            && hero.at == tile
+                            && hero.effective_side() != shot.owner
+                    });
                 }
-            }
-        } else {
-            for hero in &self.heroes {
-                if hero.hp > 0
-                    && hero.chicken_timer == 0
-                    && hero.effective_side() != caster_side
-                    && on_ray(hero.at)
-                {
-                    candidates.push((
-                        squared_distance(from, hero.at),
-                        CastTarget::Hero(hero.id),
-                    ));
+                if let Some(index) = hit_hero {
+                    let hero = &mut self.heroes[index];
+                    if spell.freezes() {
+                        hero.frozen = spell.freeze_ticks();
+                    } else if spell.sleeps() {
+                        hero.sleep = SLEEP_DURATION;
+                    } else if spell.slows() {
+                        if hero.slow == 0 {
+                            hero.slow = SLOW_DURATION;
+                        }
+                    } else if spell.drains() {
+                        let caster = creatures
+                            .iter()
+                            .position(|creature| creature.id == shot.caster_id);
+                        if let Some(caster) = caster {
+                            let max = creatures[caster].max_hp();
+                            let moved = (max * spell.drain_percent() / 100)
+                                .min(self.heroes[index].hp)
+                                .max(0);
+                            self.damage_hero(index, moved);
+                            creatures[caster].hp =
+                                (creatures[caster].hp + moved).min(max);
+                            if self.heroes[index].hp <= 0 {
+                                creatures[caster].kills += 1;
+                                creatures[caster].add_xp(COMBAT_XP);
+                            }
+                        }
+                    } else {
+                        let at = self.heroes[index].at;
+                        let allows_fire =
+                            terrain_allows_fire(grid.terrain_code(at.0, at.1));
+                        let amount = if shot.sniper {
+                            spell.damage() * 2
+                        } else {
+                            spell.damage()
+                        };
+                        self.shoot_hero(
+                            index,
+                            amount,
+                            spell.element(),
+                            allows_fire,
+                            shot.owner,
+                        );
+                        if matches!(
+                            spell,
+                            CreatureSpell::Lightning | CreatureSpell::FairyLightning
+                        ) {
+                            let entry = snapshot.hero(&self.heroes[index]);
+                            apply_lightning_to_hero(
+                                &mut self.heroes[index],
+                                &entry,
+                                lightning_reactions,
+                            );
+                        }
+                        if self.heroes[index].hp <= 0 {
+                            if let Some(caster) = creatures
+                                .iter_mut()
+                                .find(|creature| creature.id == shot.caster_id)
+                            {
+                                caster.kills += 1;
+                                caster.add_xp(COMBAT_XP);
+                            }
+                        }
+                    }
+                    done = true;
                 }
-            }
-            for ally in allies {
-                let side = if ally.1 == 0 { keeper } else { ally.1 };
-                if ally.0 != creature.id
-                    && ally.3 > 0
-                    && !self.script_state.allied(caster_side, side)
-                    && on_ray(ally.2)
-                {
-                    candidates.push((
-                        squared_distance(from, ally.2),
-                        CastTarget::EnemyCreature(ally.0),
-                    ));
-                }
-            }
-            if spell.raises() {
-                for body in &self.dead_bodies {
-                    if !self.script_state.allied(caster_side, NEUTRAL_PLAYER)
-                        && on_ray(body.at)
-                    {
-                        candidates.push((
-                            squared_distance(from, body.at),
-                            CastTarget::DeadBody(body.at),
-                        ));
+                if !done && !raises {
+                    let target_index = creatures.iter().position(|candidate| {
+                        candidate.id != shot.caster_id
+                            && candidate.hp > 0
+                            && candidate.at == tile
+                            && {
+                                let side = creature_side(candidate, keeper);
+                                if friendly {
+                                    side == shot.owner
+                                } else {
+                                    side != shot.owner
+                                        && !self.script_state.allied(shot.owner, side)
+                                }
+                            }
+                    });
+                    if let Some(index) = target_index {
+                        let target_id = creatures[index].id;
+                        if friendly {
+                            if spell.heals() {
+                                pending_heals.push((target_id, spell.heal_amount()));
+                            } else {
+                                pending_status.push((target_id, spell));
+                            }
+                        } else {
+                            pending_spell_hits.push((
+                                target_id,
+                                shot.caster_id,
+                                spell,
+                                shot.sniper,
+                            ));
+                        }
+                        done = true;
                     }
                 }
+                if !done && raises {
+                    if let Some(body) =
+                        self.dead_bodies.iter().find(|body| body.at == tile)
+                    {
+                        let at = body.at;
+                        if spell.raises() {
+                            pending_raises.push((at, shot.owner));
+                        } else {
+                            pending_summons.push((at, shot.owner));
+                        }
+                        done = true;
+                    }
+                }
+                if !done {
+                    let wall = matches!(
+                        grid.get(tile.0, tile.1),
+                        None | Some(Tile::Rock) | Some(Tile::Door)
+                    );
+                    if wall || shot.travelled >= shot.max_travel {
+                        if raises {
+                            if spell.raises() {
+                                pending_raises.push((tile, shot.owner));
+                            } else {
+                                pending_summons.push((tile, shot.owner));
+                            }
+                        }
+                        done = true;
+                    }
+                }
+                if done {
+                    break;
+                }
+            }
+            if !done {
+                kept.push(shot);
             }
         }
-        candidates
-            .into_iter()
-            .min_by_key(|(distance, _)| *distance)
-            .map(|(_, target)| target)
+        self.projectiles = kept;
     }
 
     /// Advance a creature's own clocks and release a cast whose slot wait has
@@ -15168,10 +15552,10 @@ impl World {
         &mut self,
         creature: &mut Creature,
         allies: &[(u32, u8, (i32, i32), i32, i32)],
-        grid: &Grid,
+        _grid: &Grid,
         pending_heals: &mut Vec<(u32, i32)>,
         pending_status: &mut Vec<(u32, CreatureSpell)>,
-        pending_spell_hits: &mut Vec<(u32, u32, CreatureSpell)>,
+        pending_spell_hits: &mut Vec<(u32, u32, CreatureSpell, bool)>,
         pending_raises: &mut Vec<((i32, i32), u8)>,
         pending_summons: &mut Vec<((i32, i32), u8)>,
         snapshot: &TrapCombatSnapshot,
@@ -15238,25 +15622,11 @@ impl World {
         // shot.
         if creature.spell_cooldown == 0 {
             if let Some(cast) = creature.casting.take() {
-                let cast = if let CastTarget::Direction(direction) =
-                    cast.target
-                {
-                    let Some(target) = self.directional_cast_target(
-                        creature,
-                        cast.spell,
-                        direction,
-                        allies,
-                        grid,
-                    ) else {
-                        return false;
-                    };
-                    Cast {
-                        spell: cast.spell,
-                        target,
-                    }
-                } else {
-                    cast
-                };
+                if let CastTarget::Direction(direction) = cast.target {
+                    self.spawn_projectile(creature, cast.spell, direction);
+                    return false;
+                }
+                let cast = cast;
                 if cast.spell.raises() || cast.spell.summons_skeletons() {
                     let impact = match cast.target {
                         CastTarget::Hero(id) => self
@@ -15328,9 +15698,14 @@ impl World {
                                 let at = self.heroes[index].at;
                                 let tile_allows_fire =
                                     terrain_allows_fire(self.grid.terrain_code(at.0, at.1));
+                                let amount = if creature.sniper_mode {
+                                    cast.spell.damage() * 2
+                                } else {
+                                    cast.spell.damage()
+                                };
                                 self.shoot_hero(
                                     index,
-                                    cast.spell.damage(),
+                                    amount,
                                     cast.spell.element(),
                                     tile_allows_fire,
                                     creature.owner,
@@ -15370,7 +15745,12 @@ impl World {
                         }
                     }
                     CastTarget::EnemyCreature(id) => {
-                        pending_spell_hits.push((id, creature.id, cast.spell));
+                        pending_spell_hits.push((
+                            id,
+                            creature.id,
+                            cast.spell,
+                            creature.sniper_mode,
+                        ));
                     }
                     CastTarget::DeadBody(_) => {}
                     CastTarget::Direction(_) => {}
@@ -16305,7 +16685,7 @@ impl World {
         // A hostile cast at another creature cannot borrow the creature list
         // twice, so it is recorded with its caster and applied after the walk
         // like the heals and the rival hits.
-        let mut pending_spell_hits: Vec<(u32, u32, CreatureSpell)> = Vec::new();
+        let mut pending_spell_hits: Vec<(u32, u32, CreatureSpell, bool)> = Vec::new();
         let mut pending_raises: Vec<((i32, i32), u8)> = Vec::new();
         let mut pending_summons: Vec<((i32, i32), u8)> = Vec::new();
         let mut lightning_reactions: Vec<CombatTarget> = Vec::new();
@@ -17208,12 +17588,24 @@ impl World {
             }
         }
 
+        self.advance_projectiles(
+            &mut creatures,
+            &grid,
+            keeper,
+            &mut pending_heals,
+            &mut pending_status,
+            &mut pending_spell_hits,
+            &mut pending_raises,
+            &mut pending_summons,
+            &mut lightning_reactions,
+            &snapshot,
+        );
         for (id, damage) in rival_hits {
             if let Some(target) = creatures.iter_mut().find(|creature| creature.id == id) {
                 target.take_damage(damage);
             }
         }
-        for (target_id, caster_id, spell) in pending_spell_hits {
+        for (target_id, caster_id, spell, sniper) in pending_spell_hits {
             if target_id == caster_id {
                 continue;
             }
@@ -17258,8 +17650,13 @@ impl World {
                 let tile_allows_fire =
                     terrain_allows_fire(grid.terrain_code(at.0, at.1));
                 let owner = creatures[caster].owner;
+                let amount = if sniper {
+                    spell.damage() * 2
+                } else {
+                    spell.damage()
+                };
                 creatures[target].take_shot_damage(
-                    spell.damage(),
+                    amount,
                     spell.element(),
                     tile_allows_fire,
                     owner,
@@ -20036,6 +20433,7 @@ impl World {
                 )
             })
             .collect();
+        let fallen_ids: Vec<u32> = fallen.iter().map(|entry| entry.0).collect();
         for (id, name, at, kind, level) in fallen {
             self.unlink_combat_target(CombatTarget::Creature(id));
             self.script_raise(script::Subject::Creature(id), 16);
@@ -20049,7 +20447,24 @@ impl World {
                 self.log(format!("A {name} falls with the Portal Gem."));
             }
         }
+        let fallen_ids: Vec<u32> = fallen_ids;
+        for id in fallen_ids {
+            self.restore_hypnotise(id);
+        }
         self.creatures.retain(|creature| creature.hp > 0);
+        let alive_ids: Vec<u32> = self
+            .creatures
+            .iter()
+            .filter(|creature| creature.hp > 0)
+            .map(|creature| creature.id)
+            .collect();
+        for creature in &mut self.creatures {
+            if let Some(target) = creature.hypnotise_target {
+                if !alive_ids.contains(&target) {
+                    creature.hypnotise_target = None;
+                }
+            }
+        }
         for (at, kind, level, party) in remains {
             self.spawn_dead_body(at, kind, level, party);
         }
@@ -22258,6 +22673,13 @@ impl World {
                         on_fire_counter,
                         on_fire_player,
                         lightning_timer,
+                        sniper_mode: false,
+                        vampire_is_bat: false,
+                        creeping: false,
+                        praying: false,
+                        hypnotised: false,
+                        hypnotise_target: None,
+                        hypnotise_previous_owner: 0,
                     });
                 }
                 "group" => {
@@ -23070,6 +23492,7 @@ impl World {
             score,
             events: Vec::new(),
             dig_orders,
+            projectiles: Vec::new(),
             possessed: None,
             possessed_target: None,
             possessed_target_tick: 0,
@@ -37937,6 +38360,10 @@ mod tests {
         for _ in 0..33 {
             world.step();
         }
+        assert_eq!(world.projectiles.len(), 1, "the wind-up launches a shot");
+        for _ in 0..10 {
+            world.step();
+        }
         let healed = world
             .creatures
             .iter()
@@ -38026,4 +38453,177 @@ mod tests {
             line.contains("spell timer") && line.contains("0x317")
         }));
     }
+
+    #[test]
+    fn possessed_abilities_toggle_bat_and_hypnotise_and_restore() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.tick = 10;
+        let vampire = world.spawn_creature(CreatureKind::Vampire, (5, 5));
+        let target_id = {
+            let mut target = Creature::new(9001, CreatureKind::Goblin, (6, 5));
+            target.owner = 1;
+            target.curves = world.curves;
+            world.creatures.push(target);
+            9001
+        };
+        {
+            let caster = world
+                .creatures
+                .iter_mut()
+                .find(|creature| creature.id == vampire)
+                .unwrap();
+            caster.owner = 0;
+            caster.facing = (1, 0);
+        }
+        world.note_possession(vampire);
+        assert!(world
+            .possessed_ability(vampire, true)
+            .unwrap()
+            .contains("bat"));
+        assert!(world
+            .creatures
+            .iter()
+            .find(|c| c.id == vampire)
+            .unwrap()
+            .vampire_is_bat);
+        assert!(world
+            .possessed_ability(vampire, true)
+            .unwrap()
+            .contains("true form"));
+
+        assert!(world
+            .possessed_ability(vampire, false)
+            .unwrap()
+            .contains("hypnotised"));
+        let charmed = world
+            .creatures
+            .iter()
+            .find(|c| c.id == target_id)
+            .unwrap();
+        assert!(charmed.hypnotised);
+        assert_eq!(charmed.owner, 0);
+        assert_eq!(
+            world
+                .creatures
+                .iter()
+                .find(|c| c.id == vampire)
+                .unwrap()
+                .hypnotise_target,
+            Some(target_id)
+        );
+        assert!(world
+            .possessed_ability(vampire, false)
+            .unwrap()
+            .contains("released"));
+        let restored = world
+            .creatures
+            .iter()
+            .find(|c| c.id == target_id)
+            .unwrap();
+        assert!(!restored.hypnotised);
+        assert_eq!(restored.owner, 1);
+
+        // Leaving possession releases the charm too.
+        assert!(world.possessed_ability(vampire, false).is_ok());
+        world.release_possession();
+        assert_eq!(
+            world
+                .creatures
+                .iter()
+                .find(|c| c.id == target_id)
+                .unwrap()
+                .owner,
+            1
+        );
+
+        // Non-Vampires have no secondary ability; a Dark Elf toggles Sniper.
+        world.creatures.clear();
+        let elf = world.spawn_creature(CreatureKind::DarkElf, (5, 5));
+        world.note_possession(elf);
+        assert_eq!(
+            world.possessed_ability(elf, false),
+            Err("this creature has no secondary ability".to_string())
+        );
+        assert!(world.possessed_ability(elf, true).unwrap().contains("Sniper"));
+        assert!(world
+            .creatures
+            .iter()
+            .find(|c| c.id == elf)
+            .unwrap()
+            .sniper_mode);
+    }
+
+    #[test]
+    fn sniper_mode_doubles_a_projectile_hit() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.tick = 10;
+        let elf = world.spawn_creature(CreatureKind::DarkElf, (5, 5));
+        {
+            let caster = world
+                .creatures
+                .iter_mut()
+                .find(|creature| creature.id == elf)
+                .unwrap();
+            caster.owner = 0;
+            caster.facing = (1, 0);
+            caster.xp = world.curves.total_xp_for(8);
+        }
+        world.note_possession(elf);
+        world.possessed_ability(elf, true).unwrap();
+        world.traps.clear();
+        let mut hero = test_hero(10, (15, 5), 1000);
+        hero.move_cooldown = 1_000_000;
+        world.heroes.push(hero);
+        world.cast_possessed_spell(elf, 0, (1, 0)).unwrap();
+        for _ in 0..60 {
+            world.step();
+            if world.heroes.iter().any(|hero| hero.hp < 1000) {
+                break;
+            }
+        }
+        let hero = world
+            .heroes
+            .iter()
+            .find(|hero| hero.id == 10)
+            .unwrap();
+        assert_eq!(hero.hp, 400, "Arrow 300 doubled by SniperMode");
+    }
+
+    #[test]
+    fn an_action_fifteen_projectile_stops_at_a_wall() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.tick = 10;
+        let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
+        {
+            let caster = world
+                .creatures
+                .iter_mut()
+                .find(|creature| creature.id == warlock)
+                .unwrap();
+            caster.owner = 0;
+            caster.facing = (1, 0);
+        }
+        world.grid.set(7, 5, Tile::Rock);
+        world.traps.clear();
+        let mut hero = test_hero(10, (9, 5), 1000);
+        hero.move_cooldown = 1_000_000;
+        world.heroes.push(hero);
+        world.note_possession(warlock);
+        world.cast_possessed_spell(warlock, 0, (1, 0)).unwrap();
+        for _ in 0..40 {
+            world.step();
+        }
+        assert!(world.projectiles.is_empty(), "the wall consumes the shot");
+        assert!(
+            world.heroes[0].hp > 900,
+            "the Fireball's 300 damage never reaches past the wall"
+        );
+    }
+
 }

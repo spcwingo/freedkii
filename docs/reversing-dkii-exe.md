@@ -5007,6 +5007,35 @@ overlaid with the level's own `Variables.kld`, and the shipped `Sec` and
 and the picker refuses every candidate. The port reads the merged table in
 `to_world` and saves the value with the world.
 
+## Recovered: possessed ability commands and shot speed
+
+The possessed creature command table decodes five ability commands beyond
+the spell-slot click handler. Command `0x27` (`0x50b090`) toggles SniperMode
+(bit 31 of `creature+0x3e5`) for a Dark Elf or Elven Archer; a shot fired
+while it is set doubles its `Data1` in the hit routine (`0x4a33f0`).
+Command `0x1e` (`0x50b050`) toggles VampireIsBat (bit 11 of `+0x3e5`) on a
+Vampire, command `0x1f` (`0x50b0e0`) toggles Praying (bit 13) on a Monk or
+Fairy, and command `0x22` (`0x50b1d0`) toggles Creeping (bit 12) on a Rogue
+or Thief.
+
+Command `0x1b` (`0x509ef0`) is Hypnotise. It filters candidates on bit 16 of
+`definition+0x686`, stores the charmed creature in `creature+0x49a` and its
+old owner in `+0x49c`, sets bit 0 of `+0x3e9` (IsHypnotised) and rewrites
+the target's owner. A second press restores the saved owner; the port also
+restores it when possession ends or either creature dies.
+
+Action-15 blind casts spawn a real shot in the original rather than an
+instant hit. The shot's speed comes from `Shots.kwd` record `+0x94`, in
+1/1024 tile per tick. The shipped rows give Fireball 3686, Firebomb 2048,
+Freeze and Gas Cloud 4096, Guided Bolt 2867, Knives and Arrow 4915 and
+Grenade 1228; instant or cloud rows carry zero. `FreeDKII` spawns a
+`Projectile` at the caster's tile centre, steps it in 12.12 fixed-point
+substeps at four times the `+0x94` value, and resolves hits on a tile
+against walls, doors, heroes, creatures and dead bodies after ten tiles.
+Rows with zero speed use 2048 as a fallback so every blind cast travels.
+The port's collision is tile-grid based and doors block even when open;
+shots, SniperMode and the charm flags are transient.
+
 ## Recovered: what fills the three creature-spell rows
 
 The rows at `player+0x5e1` are filled per **creature definition**. `0x48a150`

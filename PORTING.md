@@ -2998,13 +2998,27 @@ does not test the row's minimum level, because `0x484d40` tests only the
 row id and clock. The click handler's no-target branch (`0x508e2d`) is
 modelled too: it stamps `+0x41a` and, unless the spell's shot type is
 `0x1e` (Mistress Lightning and Fairy Lightning), starts action 15 aimed
-along the click ray, waits the row's cooldown and then hits the nearest
-eligible thing near that ray inside the wide range with a clear line. The
-original spawns a physical shot from the muzzle and tests its collision;
-that trajectory is approximated by the ray, and a ray with nothing on it
-misses. The `shot_type` table is the shipped `CreatureSpells.kwd` byte at
-record `+0xE7`. The automatic AI path still spends nothing when its picker
-is empty because it starts action 16 directly (`0x459f17`).
+along the click ray, waits the row's cooldown and launches a physical shot.
+The shot starts at the caster's tile centre and travels in 12.12 fixed-point
+substeps at the speed from `Shots.kwd` record `+0x94` (`shot_speed`; rows
+whose speed is zero use 2 tiles a tick). It collides with
+undug rock, doors, heroes, creatures and dead bodies; friendly casts mend or
+apply status, hostile casts deal damage (doubled by Sniper Mode) and apply
+status, and raise/summon casts consume a body or spawn at the impact tile.
+Shots fade after ten tiles. The trajectory is tile-grid based rather than
+a per-pixel hull, doors block even when open, and shots are transient. The
+`shot_type` table is the shipped `CreatureSpells.kwd` byte at record `+0xE7`.
+The automatic AI path still spends nothing when its picker is empty because
+it starts action 16 directly (`0x459f17`). The possessed primary and
+secondary commands are now ported for the Keeper kinds that reach them:
+command `0x27` toggles the Dark Elf's Sniper Mode (doubling a shot's damage),
+`0x1e` toggles the Vampire's bat form, and `0x1b` runs Vampire Hypnotise,
+which takes the nearest enemy creature in the facing cone whose definition
+carries bit 16 of `+0x686`, changes its owner, and restores the previous
+owner on a second press, release, or the caster's death. The flags and charm
+record are transient and not saved. Command `0x1f` praying and `0x22`
+creeping are modelled as fields but those kinds are not Keeper creature rows
+in this port, and the Bile Demon's command `0x21` stays unimplemented.
 The Fairy's Wind remains left out rather than given an invented effect. The
 executable's own choice is recovered (`docs/reversing-dkii-exe.md`): it walks
 the creature's three-slot table at `player+0x5e1`, skips an empty row, a row whose
@@ -4140,7 +4154,8 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   this replacement rule keeps every campaign level winnable with the same
   margin. Replace every remaining placeholder constant.
 - **M4 (partly done)** — creatures have hunger and fatigue, choose eat, sleep
-  training and research jobs, can be possessed and moved directly, slapped, picked up
+  training and research jobs, can be possessed and moved directly, use their
+  recovered primary/secondary abilities, slapped, picked up
   and dropped with the original's drop-stun; portals attract them from built
   rooms, every payday charges the shipped wages, unpaid morale drives creatures
   away, and each realm ends when its guardian's Portal Gem is claimed. The

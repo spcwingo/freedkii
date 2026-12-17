@@ -4275,6 +4275,19 @@ impl Game {
         self.collect_sound();
     }
 
+    /// Run the possessed creature's primary or secondary ability (keys 5/6).
+    fn possessed_ability(&mut self, primary: bool) {
+        let Some(id) = self.possessed else {
+            return;
+        };
+        match self.world.possessed_ability(id, primary) {
+            Ok(message) | Err(message) => {
+                self.toast = Some((message, Instant::now()));
+            }
+        }
+        self.collect_sound();
+    }
+
     /// Send the possessed group to a tile.
     fn order_group(&mut self, at: (i32, i32)) {
         match self.world.order_group_move(at) {
@@ -4625,6 +4638,12 @@ impl Game {
             }
             "4" if self.possessed.is_some() => {
                 self.select_possessed_spell(Some(2));
+            }
+            "5" if self.possessed.is_some() => {
+                self.possessed_ability(true);
+            }
+            "6" if self.possessed.is_some() => {
+                self.possessed_ability(false);
             }
             "7" if self.possessed.is_some() => {
                 self.group_select = !self.group_select;
@@ -5932,6 +5951,21 @@ impl Game {
                 )
             };
             canvas.text(14, self.view_bottom() - 22, &label, 1, GOLD);
+        }
+
+        for shot in &self.world.projectiles {
+            let tx = shot.x >> 12;
+            let ty = shot.y >> 12;
+            let (cx, cy) = self.tile_centre(tx, ty);
+            let colour = if shot.spell.heals() {
+                GREEN
+            } else if shot.spell.freezes() {
+                [176, 224, 255, 255]
+            } else {
+                [248, 176, 82, 255]
+            };
+            canvas.circle(cx, cy - 14, 5, colour);
+            canvas.circle(cx - 1, cy - 15, 2, [255, 244, 214, 255]);
         }
 
         if let Some(carried) = &self.carried {
@@ -9812,6 +9846,182 @@ mod tests {
         game.press(cx, cy, Click::Left);
         assert!(game.cam_x > 0.0 && game.cam_x < game.world.grid.width() as f64);
         assert!(game.cam_y > 0.0 && game.cam_y < game.world.grid.height() as f64);
+    }
+
+    #[test]
+    fn possessed_ability_keys_toggle_sniper_bat_and_hypnotise() {
+        let mut game = game();
+        let (id, at) = game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind != CreatureKind::Imp)
+            .map(|creature| (creature.id, creature.at))
+            .expect("a starting creature");
+        for creature in &mut game.world.creatures {
+            if creature.id == id {
+                creature.kind = CreatureKind::DarkElf;
+                creature.facing = (1, 0);
+            }
+        }
+        game.hover = Some(at);
+        assert!(game.key("v"));
+        assert!(game.key("5"));
+        let caster = game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == id)
+            .unwrap();
+        assert!(caster.sniper_mode);
+        assert!(game.key("5"));
+        assert!(!game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == id)
+            .unwrap()
+            .sniper_mode);
+
+        // A Vampire's key 5 is Change into Bat and key 6 is Hypnotise.
+        for creature in &mut game.world.creatures {
+            if creature.id == id {
+                creature.kind = CreatureKind::Vampire;
+                creature.owner = 0;
+                creature.facing = (1, 0);
+            }
+        }
+        let mut target = Creature::new(9001, CreatureKind::Goblin, (at.0 + 1, at.1));
+        target.owner = 1;
+        game.world.creatures.push(target);
+        assert!(game.key("5"));
+        assert!(game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == id)
+            .unwrap()
+            .vampire_is_bat);
+        assert!(game.key("6"));
+        let charmed = game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 9001)
+            .unwrap();
+        assert!(charmed.hypnotised);
+        assert_eq!(charmed.owner, 0);
+        assert!(game.key("6"));
+        let restored = game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 9001)
+            .unwrap();
+        assert!(!restored.hypnotised);
+        assert_eq!(restored.owner, 1);
+        assert!(game.release_possession());
+    }
+
+    /// Ignored by default: opens a real winit window and needs a display.
+    /// Run with `DISPLAY=:0 cargo test -p freedkii-gui \
+    /// live_possessed_spell_window_smoke -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "opens a real window; requires DISPLAY"]
+    fn live_possessed_spell_window_smoke() {
+        struct LiveSmoke {
+            app: App,
+            phase: u8,
+        }
+        impl ApplicationHandler for LiveSmoke {
+            fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+                self.app.resumed(event_loop);
+            }
+            fn window_event(
+                &mut self,
+                event_loop: &ActiveEventLoop,
+                id: WindowId,
+                event: WindowEvent,
+            ) {
+                if matches!(event, WindowEvent::RedrawRequested) {
+                    self.app.present();
+                    if self.phase >= 1 {
+                        event_loop.exit();
+                    }
+                } else {
+                    self.app.window_event(event_loop, id, event);
+                }
+            }
+            fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+                if self.phase == 0 {
+                    self.phase = 1;
+                    let game = &mut self.app.game;
+                    let (id, at) = game
+                        .world
+                        .creatures
+                        .iter()
+                        .find(|creature| creature.kind != CreatureKind::Imp)
+                        .map(|creature| (creature.id, creature.at))
+                        .expect("a starting creature");
+                    game.hover = Some(at);
+                    assert!(game.key("v"), "V possesses the hovered creature");
+                    assert!(game.key("2"), "2 selects spell slot one");
+                    let target = (at.0 + 2, at.1);
+                    let (px, py) = game.tile_centre(target.0, target.1);
+                    game.press_with(px, py, Click::Left);
+                    let casting = game
+                        .world
+                        .creatures
+                        .iter()
+                        .find(|creature| creature.id == id)
+                        .and_then(|creature| creature.casting);
+                    assert!(
+                        matches!(
+                            casting,
+                            Some(freedkii_core::Cast {
+                                target: freedkii_core::CastTarget::Direction(_),
+                                ..
+                            })
+                        ),
+                        "the click starts action 15"
+                    );
+                    for _ in 0..34 {
+                        game.world.step();
+                    }
+                    let finished = game
+                        .world
+                        .creatures
+                        .iter()
+                        .find(|creature| creature.id == id)
+                        .is_some_and(|creature| creature.casting.is_none());
+                    assert!(finished, "the wind-up releases the cast");
+                }
+                if let Some(window) = &self.app.window {
+                    window.request_redraw();
+                }
+                event_loop.set_control_flow(ControlFlow::WaitUntil(
+                    Instant::now() + Duration::from_millis(16),
+                ));
+                let _ = event_loop;
+            }
+        }
+        // The test harness runs on a worker thread; X11 allows the event
+        // loop there with `any_thread`, which is all `DISPLAY=:0` needs.
+        let mut builder = EventLoop::builder();
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::x11::EventLoopBuilderExtX11;
+            builder.with_any_thread(true);
+        }
+        let event_loop = builder.build().expect("event loop");
+        let mut smoke = LiveSmoke {
+            app: App::new(options()),
+            phase: 0,
+        };
+        smoke.app.game.begin_level();
+        let _ = event_loop.run_app(&mut smoke);
+        assert!(smoke.app.fatal.is_none(), "{:?}", smoke.app.fatal);
+        assert!(smoke.phase >= 1, "the window smoke pass ran");
     }
 }
 
