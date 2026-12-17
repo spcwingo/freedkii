@@ -2008,16 +2008,46 @@ distance decay, divides level-scaled threat by the 17-slot occupancy and
 adds shares with wraparound to class-0 ring targets that pass
 `line_is_clear`, recording a positive-share source. `run_dread` samples
 every 1440 port ticks and applies the clamps, comparison, group-fear list
-check and immunity early return above. The source-based flee from `+0x526`
-and the never-set `+0x528` threshold are not ported; panic 3 uses the port's
-heart/gate flight branch. The port samples globally on the cadence instead
-of only from the three brain-state callers, stands in with the fear trap's
-`fear` countdown and `HeroKind::Chicken` for the trap-message/ChickenTimer
-skip, and uses tile Bresenham `line_is_clear` for `0x449e70`. Human/rival
-owner positions come from their heart tiles; Good, Neutral and wild sides
-use the record's zero-initialised `(0, 0)` fallback. Heroes are broadcast
-sources and class-0 targets too, with `GOOD_PLAYER` as their side, and fall
-back on their gate at panic 3.
+check and immunity early return above. The `+0x528` threshold is modelled
+as its shipped zero value. `World::run_dread_source_flee` runs right after
+`run_dread` on every sample and implements the creature branch of the
+source-based flee below. Panic 3 still uses the port's heart/gate flight
+branch. The port samples globally on the cadence instead of only from the
+three brain-state callers, stands in with the fear trap's `fear` countdown
+and `HeroKind::Chicken` for the trap-message/ChickenTimer skip, and uses
+tile Bresenham `line_is_clear` for `0x449e70`. Human/rival owner positions
+come from their heart tiles; Good, Neutral and wild sides use the record's
+zero-initialised `(0, 0)` fallback. Heroes are broadcast sources and class-0
+targets too, with `GOOD_PLAYER` as their side, and fall back on their gate
+at panic 3. Hero source-flee, the possessed-object/trap branch
+(`0x482343`) and the original sub-tile motion component remain unported.
+The port's message-6 body steps tile by tile toward `brain.point` and, on
+arrival, posts the saved outer message, resets `outer` to 1 and clears the
+point; this is a documented stand-in for `0x46DA70`'s motion component.
+
+**The source flee (`0x481FB2`..`0x482331`).** In the creature update, after
+`0x45DF40` has raised panic, a branch tests whether the sampled `+0x519`
+exceeds the level-scaled fear. It returns early for a possessed creature, a
+dead one, the `0x40000` immunity flag, a clock mismatch, `0xfc` at
+`+0x25d`, a full combat ring, or message 6 already carrying `0xda` as its
+saved outer. Past those tests it raises event 12 and increments the
+`creatures_afraid` script counter when the creature was not already
+panicking. The active state kind through `0x472F30` is then checked: kind
+`0x16` leaves the `+0x526` source untouched. Every other path consumes
+the source. A source whose class byte `+0x12` is zero (every creature and
+hero source, including the broadcast class) is cleared without fleeing.
+The shipped non-zero source is a rolling boulder, located by its id; a
+missing or dead boulder, or one at squared tile distance 25 or more, also
+just clears the source. For a nearby boulder the signed axis deltas are
+fixed away from it (a zero axis draws the LCG for a `+1`/`-1` sign), then
+up to five LCG attempts choose an in-map, line-of-sight-clear point using
+`draw % abs(delta*4)` on each offset. A point that passes message 1 and
+the walkability check `0x4AA140` is posted as point message 6 (`0x46E650`
+with flag 0), which sets the saved outer to the prior state; source flee
+sets that outer to `0xDA` and records the target in the brain's point
+fields. The motion component then drives the creature to the point; on
+arrival `0x46DA70` posts `brain+0xdf` (here `0xDA`), writes 1 back to it
+and clears the point.
 
 The bit `0x40000` in `definition+0x686` is bit 2 of the attribute word at
 record `+0xF02`, and no shipped creature sets it: the whole table only uses
@@ -2604,8 +2634,12 @@ eight, so the spawner's aim rounds to the dominant axis (a victim standing on
 the trap tile leaves no angle, so it rolls east); a door tile blocks the
 boulder, because the port has no door open/closed state; when no lane at all
 is open the boulder shatters instead of picking a random perpendicular; and
-the three-tile `+0x517` shove is not modelled, because the port has no
-force/shove state on its things.
+the shove's immediate force/knock-back is not modelled. The shove's dread
+share is modelled: accepted live creatures and heroes at war with and not
+allied to the owner, within squared tile distance 16 with a clear line, are
+counted and each receives `701 / count` through the `0x45B970` stand-in
+with the boulder's transient id as source. Non-thing objects in the original
+accepted set are not ported.
 
 ### Recovered: the boulder's full state-17 tick
 
@@ -2696,11 +2730,12 @@ the new position.
 `health && def+0x104 ? var161*health/def+0x104 : var161`; the `Boulder` row's
 `+0x104` is 0, so it is a flat 701. `0x4A9E20(this, id, 701, var162<<12)` walks
 the cells around the object within `(var162-1)` tiles (3), keeps the things
-`0x4B58C0` accepts that `0x449E70` finds a walk line to, and calls
-`0x45B970(thing, 701, boulderId)` on each. That primitive adds 701 to the
-thing's word `+0x517` and, when the total beats the threshold word `+0x528`,
-stores the boulder's id at `+0x526`. So the roll is a three-tile knock/stun
-accumulator, not health damage. Last, `0x6500D4(dirY, dirX)` turns the
+`0x4B58C0` accepts that `0x449E70` finds a walk line to, divides 701 by the
+accepted count, and calls `0x45B970(thing, share, boulderId)` on each. That
+primitive adds the share to the thing's word `+0x517` and, when the total
+beats the threshold word `+0x528`, stores the boulder's id at `+0x526`. So
+the roll is a three-tile knock/stun accumulator, not health damage. Last,
+`0x6500D4(dirY, dirX)` turns the
 direction into the 2048-unit angle stored at `+0xF3` and `+0x101`.
 
 **The ground (`0x498110`).** It clears bit 4 of `+0x91`, resolves the cell,
@@ -7258,7 +7293,10 @@ Shared bodies:
   `creature+0x3da = 1`, otherwise it toggles bit 0 of `+0xf2`. If
   `0x4cbc50(creature+0x123)` is `0x10000` it calls `0x486cf0`, posts
   `brain+0xdf` flag 0, writes 1 there, and returns 1 on acceptance (else
-  0); any other `0x4cbc50` result returns 1.
+  0); any other `0x4cbc50` result returns 1. The port stands in for the
+  motion component with tile-by-tile stepping toward the recorded point;
+  arrival posts `brain+0xdf`, writes 1 there, clears the point, and
+  clears an active job.
 - `07` (`0x46e220`): the same owner-dependent position rebuild and
   squared-distance test, but it only clears bit 0 of `+0xf2` below
   `0x200` and toggles it otherwise, without setting `+0x3da`. If

@@ -502,6 +502,7 @@ mod tests {
         world.grid.set(5, 5, Tile::Floor);
         world.rolling_boulders.push(RollingBoulder {
             at: (5, 5),
+            id: 0,
             dir: (1, 0),
             step: 0,
             health: 4000,

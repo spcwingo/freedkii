@@ -361,23 +361,35 @@ pub struct CombatRing {
     pub scratch: Option<CombatTarget>,
 }
 
+/// Where a thing's dread share came from (`+0x526`).
+///
+/// A class-0 threat broadcast names a creature or hero target. The rolling
+/// boulder's area shove names the boulder object instead; a live id is what
+/// the source-flee branch resolves and its class check separates the two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DreadSource {
+    /// A class-0 creature or hero threat broadcaster.
+    Thing(CombatTarget),
+    /// A rolling boulder's object id (`RollingBoulder::id`).
+    Boulder(u32),
+}
+
 /// One thing's recovered dread accumulators and sample.
 ///
 /// `accumulated` is `+0x517`, `sample` is `+0x519`, and `source` is the
-/// broadcaster id at `+0x526`. The original clears `+0x526`/`+0x528` after a
-/// creature uses the source for its flee branch; the port keeps the last
-/// positive-share broadcaster as diagnostic state because it does not model
-/// that source-based flee. The `+0x528` threshold is never raised above zero
-/// by shipped code, so a positive share records the source. Transient, like
-/// [`CombatRing`], and not saved.
+/// source thing id at `+0x526`. A positive share records the source (the
+/// `+0x528` threshold is never raised above zero by shipped code). The
+/// source-flee branch consumes and clears it on a sample tick whenever it
+/// moves past the pre-flee skips. Transient, like [`CombatRing`], and not
+/// saved.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DreadState {
     /// Dread waiting to be rolled into the sample (`+0x517`).
     pub accumulated: u16,
     /// Dread the last roll left for `FUN_0045df40` (`+0x519`).
     pub sample: u16,
-    /// Last broadcaster whose share beat the threshold (`+0x526`).
-    pub source: Option<CombatTarget>,
+    /// Source whose share beat the threshold (`+0x526`).
+    pub source: Option<DreadSource>,
 }
 
 impl Default for CombatRing {
@@ -591,6 +603,9 @@ pub const BOULDER_HEALTH: i32 = 4000;
 /// `0x497E70` blends this with a straight 614 through variable 160, so the
 /// roll slows to half by the time the wear reaches the health.
 pub const BOULDER_SPEED: i32 = 1228;
+/// Dread share the boulder shove splits among accepted nearby things:
+/// settings variable 161, shipped 701 in `editor/GlobalVariables.kwd`.
+pub const BOULDER_SHOVE: i32 = 701;
 /// World units on one tile side; the boulder's position and step are fixed
 /// point in this unit, matching the engine's 12-bit tile fractions.
 const TILE_UNITS: i32 = 4096;
@@ -5741,6 +5756,9 @@ pub struct Trap {
 pub struct RollingBoulder {
     /// Tile it stands on.
     pub at: (i32, i32),
+    /// Stable object id while the boulder rolls; zero before its first
+    /// tick assigns one. Dread shares store it as their source.
+    pub id: u32,
     /// Direction, one of the four axes.
     pub dir: (i32, i32),
     /// World units walked into the next tile, 0..TILE_UNITS.
@@ -6831,6 +6849,8 @@ pub struct World {
     pub traps: Vec<Trap>,
     /// Rolling boulders a boulder trap has spawned.
     pub rolling_boulders: Vec<RollingBoulder>,
+    /// Next id assigned to a rolling boulder. Transient, like the boulders.
+    next_boulder_id: u32,
     /// Doors.
     pub doors: Vec<Door>,
     /// Loose gold piles, each waiting for an imp to haul it in.
@@ -7693,6 +7713,7 @@ impl World {
             rivals: Vec::new(),
             traps: Vec::new(),
             rolling_boulders: Vec::new(),
+            next_boulder_id: 1,
             doors: Vec::new(),
             gold_piles: Vec::new(),
             portal_gems: Vec::new(),
@@ -11319,6 +11340,7 @@ impl World {
         self.run_dread_broadcast();
         if self.tick % DREAD_PERIOD_TICKS == 0 {
             self.run_dread();
+            self.run_dread_source_flee();
         }
         self.run_creatures();
         self.run_rivals();
@@ -13528,7 +13550,12 @@ impl World {
     /// threshold. That threshold is only ever zeroed in shipped code, so a
     /// positive share records `source`; a non-positive share leaves the
     /// previous source alone.
-    fn add_dread_share(&mut self, target: CombatTarget, share: i32, source: CombatTarget) {
+    fn add_dread_share(
+        &mut self,
+        target: CombatTarget,
+        share: i32,
+        source: DreadSource,
+    ) {
         let state = self.dread.entry(target).or_default();
         state.accumulated = state.accumulated.wrapping_add(share as u16);
         if share > 0 {
@@ -13628,7 +13655,11 @@ impl World {
                 if !line_is_clear(&self.grid, at, target_at) {
                     continue;
                 }
-                self.add_dread_share(target, share, source);
+                self.add_dread_share(
+                    target,
+                    share,
+                    DreadSource::Thing(source),
+                );
             }
         }
     }
@@ -13750,6 +13781,239 @@ impl World {
             if hero.kind.group_fear() == 0 && group_fear {
                 hero.panic = 3;
             }
+        }
+    }
+
+    /// Draw one word from the game RNG (`game+0x15a0`).
+    fn dread_rng_draw(&mut self) -> u32 {
+        self.map_rng = map_rng_step(self.map_rng);
+        map_rng_draw(self.map_rng)
+    }
+
+    /// Split the boulder's 701 shove across the things near it (`0x4A9E20`)
+    /// and record the boulder as their dread source.
+    ///
+    /// The roll is within three tiles (squared distance under 16) and needs
+    /// a clear line. The original walks every warring thing and divides the
+    /// amount by the accepted count; allies and the boulder's own side are
+    /// skipped. Only class-0 creatures and heroes are port targets here.
+    fn boulder_dread_shove(
+        &mut self,
+        boulder_id: u32,
+        owner: u8,
+        at: (i32, i32),
+    ) {
+        let keeper = self.keeper_id();
+        let mut targets = Vec::new();
+        for creature in self
+            .creatures
+            .iter()
+            .filter(|creature| creature.hp > 0)
+        {
+            let side = creature_side(creature, keeper);
+            if side == owner || self.script_state.allied(owner, side) {
+                continue;
+            }
+            let dx = creature.at.0 - at.0;
+            let dy = creature.at.1 - at.1;
+            if dx * dx + dy * dy >= 16 {
+                continue;
+            }
+            if !line_is_clear(&self.grid, at, creature.at) {
+                continue;
+            }
+            targets.push(CombatTarget::Creature(creature.id));
+        }
+        for hero in self.heroes.iter().filter(|hero| hero.hp > 0) {
+            if owner == GOOD_PLAYER
+                || self.script_state.allied(owner, GOOD_PLAYER)
+            {
+                continue;
+            }
+            let dx = hero.at.0 - at.0;
+            let dy = hero.at.1 - at.1;
+            if dx * dx + dy * dy >= 16 {
+                continue;
+            }
+            if !line_is_clear(&self.grid, at, hero.at) {
+                continue;
+            }
+            targets.push(CombatTarget::Hero(hero.id));
+        }
+        if targets.is_empty() {
+            return;
+        }
+        let share = BOULDER_SHOVE / targets.len() as i32;
+        for target in targets {
+            self.add_dread_share(
+                target,
+                share,
+                DreadSource::Boulder(boulder_id),
+            );
+        }
+    }
+
+    /// The source-based flee branch of `FUN_00480E40` (`0x481FB2`).
+    ///
+    /// Runs once per sample, right after [`World::run_dread`]. A creature
+    /// whose sample exceeds its fear threshold raises event 12, then uses its
+    /// recorded `+0x526` source when that source is a live non-class-0 thing
+    /// within five tiles. Up to five LCG rolls pick a point away from the
+    /// source; inside-map and line-of-sight acceptance lead to message 1
+    /// and the point-target message 6 with outer `0xda`. The source is then
+    /// consumed. Creature sources (class 0) are cleared without fleeing.
+    /// Traps and other object sources are not modelled yet; heroes do not
+    /// have a port brain or motion, so only creatures take this branch.
+    fn run_dread_source_flee(&mut self) {
+        let tick = self.tick;
+        let possessed = self.possessed;
+        let ids: Vec<u32> = self
+            .creatures
+            .iter()
+            .filter(|creature| creature.hp > 0)
+            .map(|creature| creature.id)
+            .collect();
+        for id in ids {
+            if possessed == Some(id) {
+                continue;
+            }
+            let target = CombatTarget::Creature(id);
+            let Some(state) = self.dread.get(&target).copied() else {
+                continue;
+            };
+            let Some(snapshot) = self
+                .creatures
+                .iter()
+                .find(|c| c.id == id)
+            else {
+                continue;
+            };
+            if snapshot.hp <= 0
+                || i32::from(state.sample) <= snapshot.fear_threshold()
+            {
+                continue;
+            }
+            if snapshot.brain.current == 0xfc {
+                continue;
+            }
+            let ring = self
+                .combat_links
+                .get(&target)
+                .copied()
+                .unwrap_or_default();
+            if !ring.has_free_slot() {
+                continue;
+            }
+            if snapshot.brain.current == 6 && snapshot.brain.outer == 0xda {
+                continue;
+            }
+            let was_afraid = snapshot.fear > 0 || snapshot.panic > 1;
+            self.script_raise(script::Subject::Creature(id), 12);
+            if !was_afraid {
+                self.script_state.creatures_afraid = self
+                    .script_state
+                    .creatures_afraid
+                    .saturating_add(1);
+            }
+            let Some(snapshot) = self.creatures.iter().find(|c| c.id == id)
+            else {
+                continue;
+            };
+            if snapshot.hp <= 0
+                || snapshot.brain.active_kind() == Some(0x16)
+            {
+                continue;
+            }
+            let at = snapshot.at;
+            let source_pos = match state.source {
+                Some(DreadSource::Thing(_)) | None => {
+                    self.clear_dread_source(target);
+                    continue;
+                }
+                Some(DreadSource::Boulder(source_id)) => self
+                    .rolling_boulders
+                    .iter()
+                    .find(|boulder| {
+                        boulder.id == source_id && boulder.health > 0
+                    })
+                    .map(|boulder| boulder.at),
+            };
+            let Some(source_pos) = source_pos else {
+                self.clear_dread_source(target);
+                continue;
+            };
+            let mut dx = source_pos.0 - at.0;
+            let mut dy = source_pos.1 - at.1;
+            if dx * dx + dy * dy >= 25 {
+                self.clear_dread_source(target);
+                continue;
+            }
+            if dx == 0 {
+                dx = if self.dread_rng_draw() & 1 == 1 { 1 } else { -1 };
+            }
+            if dy == 0 {
+                dy = if self.dread_rng_draw() & 1 == 1 { 1 } else { -1 };
+            }
+            let mut chosen = None;
+            for _ in 0..5 {
+                let draw_x = self.dread_rng_draw();
+                let limit_x = (dx * 4).abs() as u32;
+                let offset_x = (draw_x % limit_x) as i32;
+                let draw_y = self.dread_rng_draw();
+                let limit_y = (dy * 4).abs() as u32;
+                let offset_y = (draw_y % limit_y) as i32;
+                let cx = at.0 + if dx > 0 { -offset_x } else { offset_x };
+                let cy = at.1 + if dy > 0 { -offset_y } else { offset_y };
+                if self.grid.get(cx, cy).is_none() {
+                    continue;
+                }
+                if !line_is_clear(&self.grid, at, (cx, cy)) {
+                    continue;
+                }
+                chosen = Some((cx, cy));
+                break;
+            }
+            let Some(point) = chosen else {
+                self.clear_dread_source(target);
+                continue;
+            };
+            let accepted = self
+                .creatures
+                .iter_mut()
+                .find(|creature| creature.id == id)
+                .map(|creature| creature.post_message(1, tick).accepted)
+                .unwrap_or(false);
+            if !accepted {
+                self.clear_dread_source(target);
+                continue;
+            }
+            let Some(tile) = self.grid.get(point.0, point.1) else {
+                self.clear_dread_source(target);
+                continue;
+            };
+            if !tile.is_walkable() {
+                self.clear_dread_source(target);
+                continue;
+            }
+            if let Some(creature) = self
+                .creatures
+                .iter_mut()
+                .find(|creature| creature.id == id)
+            {
+                let _ = creature.post_message_at(6, tick, Some(tile));
+                creature.brain.outer = 0xda;
+                creature.brain.point = Some(point);
+                if creature.job != Job::Idle {
+                    creature.job = Job::Idle;
+                }
+            }
+            self.clear_dread_source(target);
+        }
+    }
+
+    fn clear_dread_source(&mut self, target: CombatTarget) {
+        if let Some(state) = self.dread.get_mut(&target) {
+            state.source = None;
         }
     }
 
@@ -13950,22 +14214,56 @@ impl World {
 
         for creature in creatures.iter_mut() {
             let room_tile = grid.get(creature.at.0, creature.at.1);
-            creature.refresh_room_work_bonus_at(room_tile, self.tick);
-            let _think_state = creature.think_message();
             let side = creature_side(creature, keeper);
             let tile_owner = grid.owner(creature.at.0, creature.at.1);
-            let _ = creature.run_room_presence_handler_at(
-                room_tile,
-                tile_owner,
-                side,
-                tick,
-            );
+            let fleeing = creature.brain.current == 6
+                && creature.brain.point.is_some();
+            if !fleeing {
+                creature.refresh_room_work_bonus_at(room_tile, self.tick);
+                let _think_state = creature.think_message();
+                let _ = creature.run_room_presence_handler_at(
+                    room_tile,
+                    tile_owner,
+                    side,
+                    tick,
+                );
+            }
             if self.tick_creature_clock(
                 creature,
                 &allies,
                 &mut pending_heals,
                 &mut pending_spell_hits,
             ) {
+                continue;
+            }
+            // Port stand-in for the motion component `0x4C70C0` committed
+            // to by `0x46E650`: the kind-2 message 6 body follows its target
+            // point and, on arrival, cancels, posts the saved outer message
+            // (0xda for source flee), resets the outer slot to 1 and clears
+            // the point. The engine moves in sub-tile steps; the port walks
+            // tile by tile.
+            if creature.brain.current == 6 {
+                if let Some(point) = creature.brain.point {
+                    if creature.at == point {
+                        let outer = creature.brain.outer;
+                        let tile = grid.get(creature.at.0, creature.at.1);
+                        let _ = creature.post_message_at(outer, tick, tile);
+                        creature.brain.outer = 1;
+                        creature.brain.point = None;
+                        if creature.job != Job::Idle {
+                            creature.job = Job::Idle;
+                        }
+                    } else if creature.move_cooldown == 0 {
+                        let side = creature_side(creature, keeper);
+                        step_creature(
+                            creature,
+                            &mut grid,
+                            &mut doors,
+                            side,
+                            point,
+                        );
+                    }
+                }
                 continue;
             }
             if creature.is_rival(keeper) {
@@ -16505,6 +16803,15 @@ impl World {
         }
         let keeper = self.keeper_id();
         let mut boulders = std::mem::take(&mut self.rolling_boulders);
+        for boulder in boulders.iter_mut() {
+            if boulder.id == 0 {
+                boulder.id = self.next_boulder_id;
+                self.next_boulder_id = self
+                    .next_boulder_id
+                    .wrapping_add(1)
+                    .max(1);
+            }
+        }
         let mut logs: Vec<&'static str> = Vec::new();
         for boulder in boulders.iter_mut() {
             let health = boulder.health;
@@ -16603,6 +16910,13 @@ impl World {
                     logs.push("A boulder shatters against what it struck.");
                     break;
                 }
+            }
+            if boulder.wear < health {
+                self.boulder_dread_shove(
+                    boulder.id,
+                    boulder.owner,
+                    boulder.at,
+                );
             }
         }
         boulders.retain(|boulder| boulder.wear < boulder.health);
@@ -19395,6 +19709,7 @@ impl World {
             training_max_level: TRAINING_ROOM_MAX_LEVEL,
             script: None,
             rolling_boulders: Vec::new(),
+            next_boulder_id: 1,
             script_state: script::ScriptState {
                 flags: script_flags,
                 timers: script_timers,
@@ -19911,6 +20226,7 @@ fn fire_trap_effect(
             };
             boulders.push(RollingBoulder {
                 at,
+                id: 0,
                 dir,
                 step: 0,
                 health: BOULDER_HEALTH,
@@ -23330,6 +23646,7 @@ mod tests {
         world.heroes.push(statue(99, (21, 6), 400));
         world.rolling_boulders.push(RollingBoulder {
             at: (20, 6),
+            id: 0,
             dir: (1, 0),
             step: 0,
             health: BOULDER_HEALTH,
@@ -23361,6 +23678,7 @@ mod tests {
         }
         world.rolling_boulders.push(RollingBoulder {
             at: (20, 6),
+            id: 0,
             dir: (1, 0),
             step: 0,
             health: BOULDER_HEALTH,
@@ -23387,6 +23705,7 @@ mod tests {
         world.grid.set(21, 6, Tile::Rock);
         world.rolling_boulders.push(RollingBoulder {
             at: (20, 6),
+            id: 0,
             dir: (1, 0),
             step: 0,
             health: BOULDER_HEALTH,
@@ -31191,7 +31510,10 @@ mod tests {
         assert_eq!(world.dread[&source_id].sample, 20);
         assert_eq!(world.dread[&source_id].accumulated, 0);
         assert_eq!(world.dread[&target_id].accumulated, 18);
-        assert_eq!(world.dread[&target_id].source, Some(source_id));
+        assert_eq!(
+            world.dread[&target_id].source,
+            Some(DreadSource::Thing(source_id))
+        );
         assert_eq!(world.dread[&blocked_id].accumulated, 0);
         assert_eq!(world.dread[&blocked_id].sample, 0);
     }
@@ -31257,10 +31579,201 @@ mod tests {
         assert_eq!(world.dread[&skipped[0]].accumulated, 6);
         assert_eq!(
             world.dread[&skipped[0]].source,
-            Some(CombatTarget::Creature(1))
+            Some(DreadSource::Thing(CombatTarget::Creature(1)))
         );
         assert_eq!(world.dread[&skipped[1]].accumulated, 65505);
         assert_eq!(world.dread[&skipped[2]].accumulated, 65505);
+    }
+
+    #[test]
+    fn boulder_shove_splits_dread_and_records_its_source() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.heroes.push(statue(40, (25, 20), 100));
+        world.heroes.push(statue(41, (26, 20), 100));
+        world.heroes.push(statue(42, (30, 20), 100));
+        world.boulder_dread_shove(9, world.keeper_id(), (23, 20));
+        for id in [40, 41] {
+            let state = &world.dread[&CombatTarget::Hero(id)];
+            assert_eq!(state.accumulated, 350, "701 split between two");
+            assert_eq!(state.source, Some(DreadSource::Boulder(9)));
+        }
+        assert!(
+            !world.dread.contains_key(&CombatTarget::Hero(42)),
+            "a target past three tiles is untouched"
+        );
+    }
+
+    #[test]
+    fn source_flee_picks_a_deterministic_point_and_clears_the_source() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (20, 10));
+        goblin.curves = world.curves;
+        world.creatures.push(goblin);
+        let target = CombatTarget::Creature(1);
+        world.dread.insert(
+            target,
+            DreadState {
+                accumulated: 0,
+                sample: 100,
+                source: Some(DreadSource::Boulder(5)),
+            },
+        );
+        world.rolling_boulders.push(RollingBoulder {
+            at: (22, 12),
+            id: 5,
+            dir: (1, 0),
+            step: 0,
+            health: BOULDER_HEALTH,
+            wear: 0,
+            owner: world.keeper_id(),
+        });
+        world.map_rng = 0x1234_5678;
+        let mut rng = world.map_rng;
+        rng = map_rng_step(rng);
+        let expected_x = 20 - (map_rng_draw(rng) % 8) as i32;
+        rng = map_rng_step(rng);
+        let expected_y = 10 - (map_rng_draw(rng) % 8) as i32;
+        world.run_dread_source_flee();
+        let creature = &world.creatures[0];
+        assert_eq!(creature.brain.current, 6);
+        assert_eq!(creature.brain.outer, 0xda);
+        assert_eq!(creature.brain.point, Some((expected_x, expected_y)));
+        assert_eq!(world.dread[&target].source, None);
+        assert_eq!(world.script_state.creatures_afraid, 1);
+    }
+
+    #[test]
+    fn source_flee_clears_a_class_zero_source_without_moving() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (20, 10));
+        goblin.curves = world.curves;
+        world.creatures.push(goblin);
+        let target = CombatTarget::Creature(1);
+        world.dread.insert(
+            target,
+            DreadState {
+                accumulated: 0,
+                sample: 100,
+                source: Some(DreadSource::Thing(CombatTarget::Hero(4))),
+            },
+        );
+        world.run_dread_source_flee();
+        assert_eq!(world.creatures[0].brain.current, 0);
+        assert_eq!(world.dread[&target].source, None);
+        assert_eq!(world.script_state.creatures_afraid, 1);
+    }
+
+    #[test]
+    fn source_flee_skips_the_recovered_preconditions() {
+        let cases = [
+            (0u16, 0u16, true, false, false),
+            (0xfc, 0, false, false, false),
+            (0xc4, 0, false, false, false),
+            (6, 0xda, false, false, false),
+            (0, 0, false, true, false),
+        ];
+        for (current, outer, possessed, full_ring, _) in cases {
+            let mut world = open_world();
+            world.creatures.clear();
+            world.heroes.clear();
+            let mut goblin = Creature::new(1, CreatureKind::Goblin, (20, 10));
+            goblin.curves = world.curves;
+            goblin.brain.current = current;
+            goblin.brain.outer = outer;
+            world.creatures.push(goblin);
+            let target = CombatTarget::Creature(1);
+            if possessed {
+                world.possessed = Some(1);
+            }
+            if full_ring {
+                let mut ring = CombatRing::default();
+                ring.lists[0] = [Some(CombatTarget::Hero(9)); 8];
+                ring.lists[1] = [Some(CombatTarget::Hero(9)); 8];
+                world.combat_links.insert(target, ring);
+            }
+            world.dread.insert(
+                target,
+                DreadState {
+                    accumulated: 0,
+                    sample: 100,
+                    source: Some(DreadSource::Boulder(5)),
+                },
+            );
+            world.rolling_boulders.push(RollingBoulder {
+                at: (21, 10),
+                id: 5,
+                dir: (1, 0),
+                step: 0,
+                health: BOULDER_HEALTH,
+                wear: 0,
+                owner: world.keeper_id(),
+            });
+            world.run_dread_source_flee();
+            assert_eq!(world.creatures[0].brain.current, current);
+            assert_ne!(
+                world.dread[&target].source, None,
+                "an early skip leaves the source alone"
+            );
+        }
+    }
+
+    #[test]
+    fn source_flee_fails_on_an_unwalkable_candidate() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.grid.set(0, 0, Tile::Rock);
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (0, 0));
+        goblin.curves = world.curves;
+        world.creatures.push(goblin);
+        let target = CombatTarget::Creature(1);
+        world.dread.insert(
+            target,
+            DreadState {
+                accumulated: 0,
+                sample: 100,
+                source: Some(DreadSource::Boulder(5)),
+            },
+        );
+        world.rolling_boulders.push(RollingBoulder {
+            at: (1, 1),
+            id: 5,
+            dir: (1, 0),
+            step: 0,
+            health: BOULDER_HEALTH,
+            wear: 0,
+            owner: world.keeper_id(),
+        });
+        world.map_rng = 0x1234_5678;
+        world.run_dread_source_flee();
+        assert_eq!(world.creatures[0].brain.current, 1);
+        assert_eq!(world.creatures[0].brain.point, None);
+        assert_eq!(world.dread[&target].source, None);
+    }
+
+    #[test]
+    fn message_six_walks_to_its_point_and_posts_the_outer() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (20, 10));
+        goblin.brain.current = 6;
+        goblin.brain.outer = 0xda;
+        goblin.brain.point = Some((21, 10));
+        world.creatures.push(goblin);
+        world.run_creatures();
+        assert_eq!(world.creatures[0].at, (21, 10));
+        assert_eq!(world.creatures[0].brain.current, 6);
+        world.run_creatures();
+        assert_eq!(world.creatures[0].brain.current, 0xda);
+        assert_eq!(world.creatures[0].brain.outer, 1);
+        assert_eq!(world.creatures[0].brain.point, None);
     }
 
     #[test]

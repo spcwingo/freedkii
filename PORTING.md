@@ -767,12 +767,30 @@ heart, 17-slot occupancy, share division, line-of-sight check and wrapping
 adder above; `add_dread_share` mirrors `0x45b970`. The port's stand-ins are
 `line_is_clear` (tile Bresenham blocking rock and doors) for `0x449e70`,
 and the fear trap's `fear` countdown plus the four message ids and
-`HeroKind::Chicken` for the trap-reaction/ChickenTimer skip; source-based
-flee from `+0x526` (and the `+0x528` threshold, never raised) is not
-ported. Panic 3 still sends a creature home on the fear trap's flight
-branch and a hero to its gate. Heroes are broadcast sources and class-0
-targets too, with `GOOD_PLAYER` as their side. The creature's `fear` field
-remains the fear trap's tick count; the dread comparison lives in `panic`.
+`HeroKind::Chicken` for the trap-reaction/ChickenTimer skip. The `+0x528`
+threshold is modelled as its shipped zero value: a positive share always
+records the source. `World::run_dread_source_flee` runs right after
+`run_dread` on each sample and implements the creature branch of the
+source-based flee from `+0x526` (`0x481fb2`..`0x482331`). It skips a
+possessed creature, a dead one, one whose sample does not exceed its fear,
+`0xfc`, a full combat ring, and `0xda` inside message 6. Otherwise it
+raises event 12 and counts the creature in `creatures_afraid` when its
+`fear` is zero and `panic` is at most 1 (a documented transition stand-in).
+Kind 22 keeps the source; every other path consumes it. Class-0 creature
+and hero sources are cleared without fleeing, because only the shipped
+rolling boulder carries a non-zero `+0x12` class among dread sources. A live
+boulder source within five tiles is chased with five LCG attempts for a
+point away from it; an accepted message 1 and a walkable tile lead to
+point message 6 with `outer = 0xda`. The port's stand-in for the original
+motion component is tile-by-tile stepping toward `brain.point` in
+`run_creatures`; on arrival it posts the saved outer message, resets
+`outer` to 1 and clears the point. Panic 3 still sends a creature home on
+the fear trap's flight branch and a hero to its gate. Heroes are broadcast
+sources and class-0 targets too, with `GOOD_PLAYER` as their side. The
+creature's `fear` field remains the fear trap's tick count; the dread
+comparison lives in `panic`. Hero source-flee, the possessed-object/trap
+source branch (`0x482343`), and the original sub-tile motion and velocity
+remain unported and are called out here.
 
 `+0xF0E` is **health per chicken**: the
 definition word `+0x694` that all four eating paths heal by, capped by the
@@ -1292,8 +1310,14 @@ at most to the next tile centre, `0x4970B0` reports each crossing and one of
 `0x497610`/`0x497440`/`0x4977E0`/`0x497270` turns it, but only where
 `0x44C760` says the cell ahead is blocked - both perpendicular neighbours open
 reverses it, one open turns into it, neither open picks a perpendicular at
-random. After moving it shoves every thing within three tiles by 701 (variable
-161) through `0x4A9E20`, accumulating on the thing's `+0x517`. `0x498110`
+random. After moving it shoves every thing within three tiles through
+`0x4A9E20`: that counts the accepted warring, line-of-sight-clear things,
+splits 701
+(variable 161) by that count, and calls `0x45B970` with the share on each,
+accumulating on `+0x517` and recording the boulder's id at `+0x526`.
+The port models the accepted set as live creatures and heroes at war with
+and not allied to the owner, so non-thing objects in the original set are
+not yet targets. `0x498110`
 wears it by `health/10` on water, `health/6` on lava and `health/3` at the
 centre of a Portal, Temple or Combat Pit (the occupant classes 3, `0xD` and
 `0x10`; a room's kind is its `Rooms.kwd` row + 1), so 4000 health lasts ten,
@@ -1308,10 +1332,13 @@ four directions instead of eight (the spawn aim rounds to the dominant axis,
 and a victim on the trap tile itself leaves no aim, so it starts east); a door
 tile blocks, since the port has no open/closed door state; when no lane at all
 is open the boulder shatters rather than choosing a random perpendicular; and
-the three-tile `+0x517` shove is not modelled because the port has no
-force/shove state. Both the native window and the PNG/terminal renderer draw
-the boulder at its fixed-point position between tile centres, so the roll is
-visible as it crosses the map.
+the three-tile shove is modelled as the recovered dread share (701 split by
+the accepted warring things, source recorded as a boulder id) while the
+original's immediate force and knock-back component is not. The boulder
+records a transient id on first appearance and the dread/source-flee code
+resolves live boulders by it. Both the native window and the PNG/terminal
+renderer draw the boulder at its fixed-point position between tile centres,
+so the roll is visible as it crosses the map.
 
 A guard post has no shot
 (the byte is 0). The
@@ -3923,9 +3950,12 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   fear and threat columns scaled by the level curves, the `Creatures.kwd`
   `+0xF03` group-fear byte (zero only for the Imp), and the 480-engine-turn
   sample of `FUN_0045df40` — 120 seconds, or 1440 port ticks at three ticks
-  an engine turn. A creature whose panic reaches 3 runs for its heart on the
-  fear trap's flight branch. Heroes carry the same panic counter and shipped
-  fear/group-fear bytes, and fall back on their gate at panic 3. Each tick
+  an engine turn. A creature whose sampled dread exceeds its fear runs the
+  recovered source-flee branch: a boulder within five tiles is chased through
+  a deterministic point message 6, and a creature whose panic reaches 3 runs
+  for its heart on the fear trap's flight branch. Heroes carry the same panic
+  counter and shipped fear/group-fear bytes, and fall back on their gate at
+  panic 3. Each tick
   rolls `+0x517` into `+0x519` against the owner's heart position and
   broadcasts threat over the combat ring, while the Imp's group fear scans
   only the two lists for a live non-Imp. `CombatRing` stores the two

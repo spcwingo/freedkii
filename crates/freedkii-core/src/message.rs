@@ -187,6 +187,10 @@ pub struct MessageBrain {
     pub enter_tick: u64,
     /// Think count (`+0x1C`).
     pub think_count: u32,
+    /// Destination point (`+0xE3`/`+0xE7`), in tiles. The original stores
+    /// 12.12 world coordinates for the kind-2 chase messages. Transient
+    /// and not saved, like the rest of the brain.
+    pub point: Option<(i32, i32)>,
 }
 
 impl Default for MessageBrain {
@@ -197,11 +201,25 @@ impl Default for MessageBrain {
             saved_outer: 0,
             enter_tick: 0,
             think_count: 0,
+            point: None,
         }
     }
 }
 
 impl MessageBrain {
+    /// Resolve the active state kind (`0x472F30`).
+    ///
+    /// Kind 2 is the delayed outer-message wrapper, so the active kind is
+    /// read through the outer message id at `+0xDF`.
+    pub fn active_kind(&self) -> Option<u8> {
+        let current = message(self.current)?;
+        if current.kind == 2 {
+            message(self.outer).map(|outer| outer.kind)
+        } else {
+            Some(current.kind)
+        }
+    }
+
     /// Advance the think counter and return the kind whose think handler
     /// `0x471E90` calls, if any.
     ///
