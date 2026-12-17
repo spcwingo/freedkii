@@ -13788,12 +13788,6 @@ impl World {
         }
         if creature.turncoat_timer > 0 {
             creature.turncoat_timer -= 1;
-            if creature.turncoat_timer == 0 {
-                creature.turncoat_player = 0;
-                if creature.brain.active_kind() == Some(0x16) {
-                    let _ = creature.post_message(1, self.tick);
-                }
-            }
         }
         if creature.frozen > 0 {
             creature.frozen -= 1;
@@ -16945,9 +16939,6 @@ impl World {
             }
             if hero.turncoat_timer > 0 {
                 hero.turncoat_timer -= 1;
-                if hero.turncoat_timer == 0 {
-                    hero.turncoat_player = 0;
-                }
             }
             if hero.sleep > 0 {
                 hero.sleep -= 1;
@@ -33311,6 +33302,10 @@ mod tests {
         world.step();
         assert_eq!(world.creatures[0].turncoat_timer, 0);
         assert_eq!(creature_side(&world.creatures[0], keeper), 4);
+        assert_eq!(
+            world.creatures[0].turncoat_player, keeper,
+            "expiry leaves TurncoatPlayer stale, as 0x4864a6 does"
+        );
 
         // Horny alone among Keeper kinds has bit 0x200 and 0x20000.
         let mut horny = Creature::new(2, CreatureKind::Horny, (20, 11));
@@ -33424,6 +33419,15 @@ mod tests {
 
         // Bare cast on a lone hero uses the shorter duration.
         world.heroes.remove(1);
+        world.heroes[0].turncoat_timer = 1;
+        world.step();
+        assert_eq!(world.heroes[0].turncoat_timer, 0);
+        assert_eq!(
+            world.heroes[0].turncoat_player,
+            world.keeper_id(),
+            "hero expiry also leaves the player byte stale"
+        );
+        assert_eq!(world.heroes[0].effective_side(), GOOD_PLAYER);
         world.heroes[0].turncoat_timer = 0;
         world.heroes[0].turncoat_player = 0;
         world.cast(Spell::Turncoat).unwrap();

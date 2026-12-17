@@ -2061,8 +2061,9 @@ and ChickenTimer fields: a possessed creature whose sample exceeds its
 threshold and whose source is a live Fear trap (shot 25) or whose
 `turncoat_timer`/`chicken_timer` is nonzero releases possession, the effect
 of type `0x15` clearing the owner's possession bit, and logs sound cue
-`0x317`. The `0x3da` marker, the never-set fearless bit and the `+0xf1` clear
-remain unmodelled. The recovered sub-tile arithmetic lives in
+`0x317`. The `0x3da` marker, the never-set fearless bit and the render
+animation byte `+0xf1` remain unmodelled. The recovered sub-tile arithmetic
+lives in
 `motion.rs`: `0x4C70C0`'s `+0x3e5` bits, `0x4CBAD0`'s 16.16 endpoints,
 `0x4CB600`'s progress formula and `0x46DA70`'s `0x200` arrival threshold.
 The port's message-6 body still steps tile by tile toward `brain.point`,
@@ -2930,6 +2931,20 @@ partially decoded:
 `AttackCreatureHits` and `TimeLastUsedMelee` settle that the offsets are combat
 state, not animation scratch, and `PossessedTargetAttackTime` is the possessed
 player's own click-to-attack clock.
+
+### Recovered: the creature timer block clears only `+0xf1`
+
+The per-turn timer block `0x4862CA`..`0x4864BA` decrements the timers in debug
+dump order. `ChickenTimer` (`+0x44a`) at `0x486423` posts message 1
+(`0x471c10(brain, 1, 0)`) and then stores zero to `creature+0xf1`
+(`0x486449`). That byte is the embedded sprite object's `+0xad`
+(`creature+0x44+0xad`): the render animation id passed to `0x4aa350` and read
+by the renderer and the `vtable+0x88` elevation predicate `0x486d50`, not
+gameplay state. `TurncoatTimer` (`+0x452`) at `0x4864a6` only decrements; it
+leaves `TurncoatPlayer` (`+0x454`) in place and posts no message. The shared
+removal body `0x458ec0` clears both words when it posts `0xd5`, and the
+Turncoat cast handler `0x4a54db` posts message 1 only when the current state
+kind is `0x16`.
 
 ### Recovered: the melee gate reads a timestamp, not a table cooldown
 
@@ -6411,7 +6426,8 @@ movement helpers: `0x46e650(brain, pos, msg, flag)` tests the point with
 `0x4aa140` and `0x4c70c0(creature+0x123, pos, flag)`, sends message 6,
 stores `msg` as the outer message at `brain+0xdf`, clears `brain+0xeb`,
 writes the point's two dwords to `brain+0xe3` and `brain+0xe7`, clears
-`creature+0x3da`/`+0xf1` (and `+0x46f`), calls `0x48ea30` when another job
+`creature+0x3da` and the render animation byte `+0xf1` (and `+0x46f`),
+calls `0x48ea30` when another job
 is active, and returns 1; when the point fails it can still pass the
 good-imp or party-member test at `0x47e3b0` and post `0xdc`.
 `0x46e840(brain, thing, msg, flag)` is the thing-target form: it can post

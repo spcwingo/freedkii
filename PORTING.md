@@ -1057,9 +1057,15 @@ The Land, Prince Balder and Horny, and Chicken also checks Unique Firefly and
 Unique Rogue. The port now carries the full 44-word table, and the `boss`
 flag is no longer a blanket immunity (the shipped named-lord rows set the
 bits themselves). A hero's Turncoat attacks the nearest non-allied hero;
-creature targeting and dread side checks use the effective side. The creature
-`+0xf1` clear on Chicken expiry and Turncoat's posted message 1 for active
-state `0x16` are likewise approximated. The retail test
+creature targeting and dread side checks use the effective side. Chicken
+expiry posts message 1 and then clears the render animation byte at
+`creature+0xf1` (`0x486449`); that byte is the embedded sprite object's
+`+0xad` pose id, so the port omits the clear with the visual animation
+layer. Turncoat expiry only decrements the timer: it leaves
+`TurncoatPlayer` stale and posts no message, and the port now matches that.
+Turncoat's cast handler posts message 1 when the active state kind is
+`0x16`; the creature path matches, while the split hero path has no brain.
+The retail test
 `crates/freedkii-kwd/tests/creature_stats.rs` reads the shipped table and
 asserts every one of these values against the core constants, so the two
 cannot drift.
