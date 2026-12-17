@@ -3174,13 +3174,16 @@ handler's slot id as a separate byte, `index + 1` of its 0x11-byte table row at
 `0x4A5100` (11) and row 12 `0x4A5050` (12).
 
 Slot 4 (`0x4A4F40`) is `Increase/Decrease Speed`: it passes the shot's `Data1`
-and `Data2` to `0x485010`, which uses only `Data1` — as `speed * Data1 / 100`
-and as a timer of `Data1 * cadence` — clamps the new speed up to
-`def+0x5B4 >> 2` and down to `cadence << 12` (16384, four tiles a tick), and
-stores it at `+0x458`; there it counts
-down once a tick and the base speed returns at zero (`0x48625D`). The
-`Increase Speed` and `Descrease Speed` `Shots.kwd` rows both name slot 4, so
-the spell's own power decides which way the speed moves. Slot 18 (`0x4A57A0`)
+and `Data2` to `0x485010`. `Data1` is the speed percentage,
+`speed * Data1 / 100`; `Data2` is the timer in engine turns,
+`Data2 * cadence`, stored at `+0x458`. The new speed is clamped up to
+`def+0x5B4 >> 2` and down to `cadence << 12` (16384, four tiles a tick);
+its timer counts down once a tick and restores the base speed at zero
+(`0x48625D`).
+The `Increase Speed` and `Descrease Speed` `Shots.kwd` rows both name slot 4.
+The creature rows carry both fields: `Slow` has `Data1` 20 and `Data2` 15,
+`Haste Creature` and `Imp Haste` 150 and 15, so all three last fifteen game
+seconds. Slot 18 (`0x4A57A0`)
 is `Raise Dead`: it walks the shot's target cell (`shot+0x130`, via map
 vtable `+0x1d4` and chain `0x6d95c8`) for things whose byte `+0x12` is 6 (dead
 bodies). For each corpse it calls `0x4AE430(Data1 & 0xff, shot owner
@@ -4485,11 +4488,31 @@ count in `player+0x789` — and selects one like this:
 - otherwise remember the row's index at `creature+0x398` and keep going, so
   when two rows qualify the **last** one is the spell the creature casts.
 
+The row loader `0x48a150` converts the shipped 12.12 cooldown at source
+`+0x10` into engine turns once: `source * cadence >> 12`, stored as the dword
+at row `+2`. Action 16 then waits that many turns, so the wait is floored
+before conversion, not rounded up in port ticks.
+
+Each slot also has a repeat gate at `0x484d40(creature, def, slot)`. It calls
+`0x48c160` for the slot row, refuses when the spell id is zero, maps the id
+through `game+0xe8`, and reads `TimeLastFiredSpell` at
+`creature+0x41a+4*slot`. A zero timestamp passes immediately; otherwise it
+calls `0x436980` for the live `WorkModifier + WorkEnhancement`, maps the
+definition through `0x4ec680`, and computes
+`delay = (rec[0x2d] << 12) / work` in engine turns. It passes only when
+`now > last + delay` (clock `0x50b3c0`). `0x4ec4a0` builds `rec[0x2d]` from
+the row's `+0xEA` word as `+0xEA * cadence >> 12`; for Warlock Fireball that
+is 20 turns, so at work factor `0xCCC` the gate is
+`(20 << 12) / 3276 = 25`, or 75 port ticks. The caster routine stamps
+`+0x41a+4*slot` with the current clock at `0x508f19`, including its immediate
+`0x20`/`0x40` branches and the no-target fallthrough; the action-16 start is
+separately gated by the same check.
+
 The whole choice is skipped when the caller's flag is set and the player's
 `+0x67e` byte is not 4. The cast itself is `0x490550`, the per-tick handler of
 creature action ids 16 and 31 (see "What the creature-spell cast action
 targets" below): it waits until `now > creature+0x3a4 + row[+2]` (the row's
-cooldown in ticks), and a shot is spawned through `0x4ae830(game+8, ...)` from
+turn cooldown), and a shot is spawned through `0x4ae830(game+8, ...)` from
 the row's muzzle offset at
 `+6/+0xA/+0xE` (12.12 fixed point) rotated by the creature's facing at
 `+0xf3` with the sin/cos tables at `0x6b59e8` and `0x6b61e8`. The shot carries
@@ -4650,10 +4673,14 @@ record's `+0xD4` value, the same one the slot choice tests:
 
 - bit `0x04` becomes the picker's fourth argument (`0x508c78`-`0x508c84`);
 - bit `0x20` diverts to a separate path (`0x508ce7`) that builds a vector and
-  calls `0x4bc240` with type 5, and never reaches action 16;
+  calls `0x4bc240(player, 5, &position, &room, 0)` to find the owner's nearest
+  kind-5 Dungeon Heart room, then builds the room centre point, posts events
+  `0x141`/`0x142` and moves the creature with `0x4ac0d0`; it never reaches
+  action 16;
 - bit `0x40` applies the effect at once instead: `0x508dda` passes
   `[record+0x1f]` and `[record+0x23]` to `0x485010`, and when
-  `[record+0x1f] > 100` stores it in `creature+0x4d0` (`0x508df5`);
+  `[record+0x1f] > 100` stores it in `creature+0x4d0` (`0x508df5`); both
+  immediate paths converge on the `0x508f19` repeat-clock stamp;
 - bit `0x80` overwrites the picker's answer with the caster's own id
   (`0x508c9f`-`0x508ca3`: `+0x39c` becomes `creature+0x4`), which is how the
   invisibility spells target their caster.

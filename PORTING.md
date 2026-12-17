@@ -2953,17 +2953,19 @@ caster, clamped to what the target still has, so its shipped 25 is a
 percentage, not damage. Disruption and Reaper Fireball are solid shots whose
 `+0xc5` byte is 7, so the collision handler applies their power as damage.
 The Vampire's Slow (record 8, level 4) is recovered too: slot 4 of the impact
-table (`0x4A4F40`) calls `0x485010`, which uses the shot's `Data1` as a
-percentage of the target's current speed and as the timer's length in game
-seconds, clamps the result up to a quarter of the definition's base speed
-(`def+0x5B4 >> 2`) and down to four tiles, and stores it in `SpeedChangeTimer`
-(`+0x458`); that timer counts down once a tick and restores the base speed at
-zero (`0x48625D`). The spell's shipped power is 20, so the target walks at a
-quarter pace for twenty seconds, and a second cast landing while the timer is
-still running does nothing. The port moves at one tick in four while the timer
-runs. The Monk's Haste Creature (record 13, level 4) uses the same handler
-with power 150: 150 percent speed for 150 seconds, stored in the shared
-SpeedChangeTimer slot and distinguished by a high bit in the port. One shipped
+table (`0x4A4F40`) calls `0x485010`, which reads the shot's `Data1` as a
+percentage of current speed (`speed * Data1 / 100`) and `Data2` as the timer
+in engine turns (`Data2 * cadence`), clamps the result up to a quarter of the
+definition's base speed (`def+0x5B4 >> 2`) and down to four tiles, and stores
+it in `SpeedChangeTimer` (`+0x458`); that timer counts down once a tick and
+restores the base speed at zero (`0x48625D`). The shipped row carries power 20
+and `+0xCC` 15, so the target walks at a quarter pace for fifteen seconds, and
+a second cast landing while the timer is still running does nothing. The port
+moves at one tick in four while the timer runs. The Monk's Haste Creature
+(record 13, level 4) and Imp Haste (record 37, level 4) use the same handler
+with `Data1` 150 and `Data2` 15: 150 percent speed for fifteen seconds, stored
+in the shared SpeedChangeTimer slot and distinguished by a high bit in the
+port. One shipped
 row is still modelled as port policy, because its kind is
 shipped but its size is not: the Bile Demon's Gas Cloud and Gas Missile
 (records 5 and 6, levels 4 and 8) put the target to sleep for `SLEEP_DURATION`
@@ -2982,8 +2984,12 @@ hostile in the Raise Dead picker; its own creature pool has no 448-slot cap,
 so it does not model a failed spawn. The Dark Elf's level-4 `Knives` (record
 18, power 450) is now cast: the cast overwrites the shot's `Data1` with the
 spell's power (`0x490777`), so the row's zero in `Shots.kwd +0x98` does not
-make it a 0-damage cast. Imp Haste/Teleport and the Fairy's Wind are left out
-rather than given invented effects. The
+make it a 0-damage cast. Imp Haste (record 37, level 4) and Imp Teleport
+(record 36, level 8) are modelled from the flag `0x40`/`0x20` immediate
+branches: Haste calls the speed handler on the imp and Teleport moves it to
+its owner's Heart, and both stamp the slot's repeat clock without starting a
+shot.
+The Fairy's Wind remains left out rather than given an invented effect. The
 executable's own choice is recovered (`docs/reversing-dkii-exe.md`): it walks
 the creature's three-slot table at `player+0x5e1`, skips an empty row, a row whose
 minimum creature level is above the caster's, and a row whose spell bit 0 of
@@ -3007,18 +3013,26 @@ third test (bit 0 of the spell definition's `+0x27`) is bit 0 of the
 no shipped spell. A level-1 Warlock therefore throws Fireball only, a level-2
 Warlock always chooses Heal when it casts (at full health too), and a level-8
 Warlock casts Firebomb instead of Fireball. The chosen slot's own `+0x10`
-cooldown paces the next cast: Warlock 34 ticks (11345 in 12.12), Mistress 7,
-Dark Elf 18, Salamander 13, Dark Angel 14. The Dark Angel's second row is its
-own `Dark Angel Hail Storm` (record 31), not the Mistress's record 11, and its
-rows 2 and 3 ship a 0 cooldown word; the port gives them the species' 4505 pace
-instead of casting every tick. Imps' shipped rows (Teleport, Haste) remain
-unassigned rather than invented. The
-`Cast Armour` skill (record 15, power 80) sets the target's armour timer to
-80 turns; record 16 `Invulnerable` sets the invulnerability timer to 5
-seconds, though no shipped creature or hero slot selects it. The save carries
-each creature's spell timer, the four status timers, `lightning_timer`, and
-the slow and sleep timers (format 70 appends `lightning_timer` after the
-slow/sleep fields; older saves start it at zero).
+cooldown paces the action-16 release; the loader floors it into engine turns
+(`source * 4 >> 12`) before the port converts turns to ticks: Warlock 33 ticks
+(11345 -> 11 turns), Mistress 6, Dark Elf 15, Salamander 12, Dark Angel 12.
+The Dark Angel's second row is its own `Dark Angel Hail Storm` (record 31),
+not the Mistress's record 11, and its rows 2 and 3 ship a 0 cooldown word; the
+port gives them the species' 4505 pace instead of casting every tick. A
+separate per-slot repeat gate `0x484d40` compares the clock with
+`TimeLastFiredSpell`
+(`+0x41a+4*slot`) and refuses while `now <= last + (cast_turns << 12) / work`,
+where `cast_turns` is row `+0xEA * 4 >> 12` and `work` is the live
+`WorkModifier + WorkEnhancement` (`0x436980`). Warlock Fireball's 20 cast
+turns at `0xCCC` give 25 turns, or 75 ticks; the timestamp is stamped when a
+cast is issued and by both immediate Imp branches. The `Cast Armour` skill
+(record 15, power 80) sets the target's armour timer to 80 turns; record 16
+`Invulnerable` sets the invulnerability timer to 5 seconds, though no shipped
+creature or hero slot selects it. The save carries each creature's spell
+timer, the three per-slot cast stamps, the four status timers,
+`lightning_timer`, and the slow
+and sleep timers (format 73 appends the three cast stamps after
+`lightning_timer`; older saves start them at zero).
 
 The executable's cast handler has no target preference of its own: creature
 action ids 16 and 31 both run `0x490550`, which fires at `creature+0x39c`. That
@@ -4086,8 +4100,9 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   order, drop a row whose minimum level is above the caster's, and keep the
   last row that passes. A level-1 Wizard casts Fireball and a level-4 Wizard
   Firebomb; a level-4 Fairy opens Lightning and a level-8 Fairy or Monk opens
-  Cast Armour (Haste is modelled at Monk level 4; Wind remains unmodelled
-  because `0x4a58b0` needs the shot/facing-angle layer the port lacks, so a
+  Cast Armour (Haste is modelled at Monk level 4 and Imp level 4; Wind stays
+  unmodelled because `0x4a58b0` needs the shot/facing-angle layer the port
+  lacks, so a
   level-10 Fairy keeps Cast Armour). Map-placed heroes and hero-party
   records carry
   their authored level (`PlacedHero::level`, `ScriptHero::level`), which the

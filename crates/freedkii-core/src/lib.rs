@@ -741,16 +741,16 @@ pub const SLEEP_DURATION: u32 = 10 * TICKS_PER_SECOND;
 /// Ticks a Vampire's Slow holds its target at quarter pace.
 ///
 /// The speed handler `0x4A4F40` (slot 4 of the impact table) passes the shot's
-/// `Data1` to `0x485010`, which uses it twice: as a percentage of the target's
-/// current speed, `speed * Data1 / 100`, and as the timer's length,
-/// `Data1 * cadence`. The result is clamped up to a quarter of the definition's
-/// base speed (`def+0x5B4 >> 2`) and down to `cadence << 12` (16384, four
-/// tiles a tick), and stored in
-/// `SpeedChangeTimer` (`+0x458`), which counts down once a tick and restores
-/// the base speed at zero (`0x48625D`). Slow's shipped power is 20, so the
+/// `Data1` and `Data2` to `0x485010`. `Data1` is a percentage of the target's
+/// current speed, `speed * Data1 / 100`; `Data2` is the timer in engine
+/// turns, `Data2 * cadence`. The result is clamped up to a quarter of the
+/// definition's base speed (`def+0x5B4 >> 2`) and down to `cadence << 12`
+/// (16384, four tiles a tick), and stored in `SpeedChangeTimer` (`+0x458`),
+/// which counts down once a tick and restores the base speed at zero
+/// (`0x48625D`). Slow's shipped row carries power 20 and `+0xCC` 15, so the
 /// percentage lands on the quarter floor and the target walks at a quarter
-/// pace for twenty game seconds.
-pub const SLOW_DURATION: u32 = 20 * TICKS_PER_SECOND;
+/// pace for fifteen game seconds.
+pub const SLOW_DURATION: u32 = 15 * TICKS_PER_SECOND;
 /// Targeted Chicken duration (`Effects.kwd` row + 0x22).
 pub const CHICKEN_DURATION: u32 = 90 * TICKS_PER_SECOND;
 /// Bare-cast Chicken duration.
@@ -766,13 +766,14 @@ pub const CHICKEN_IMMUNE_FLAG: u32 = 0x20000;
 /// Ticks of a slowed creature's movement clock that only advance one tick in
 /// four, the quarter pace [`SLOW_DURATION`] describes.
 pub const SLOW_TICKS_PER_STEP: u32 = 4;
-/// Ticks a Monk's Haste holds its target at 150 percent pace.
+/// Ticks Haste holds its target at 150 percent pace.
 ///
-/// The same speed handler uses the spell's power as the amount and timer:
-/// `Haste Creature`'s shipped 150 means `speed * 150 / 100` for 150 game
-/// seconds, with the same quarter-base floor and four-tiles-a-tick cap.
-/// Haste shares `SpeedChangeTimer` with Slow, so only one can be active.
-pub const HASTE_DURATION: u32 = 150 * TICKS_PER_SECOND;
+/// The same speed handler reads `Data1` 150 as the speed percentage and
+/// `Data2` 15 as the timer in engine turns: `speed * 150 / 100` for fifteen
+/// game seconds, with the same quarter-base floor and four-tiles-a-tick cap.
+/// `Haste Creature`, `Imp Haste` and the imp's own routine all ship 150 and
+/// 15. Haste shares `SpeedChangeTimer` with Slow, so only one can be active.
+pub const HASTE_DURATION: u32 = 15 * TICKS_PER_SECOND;
 /// Marks a packed `SpeedChangeTimer` as Haste rather than Slow.
 pub const SPEED_CHANGE_HASTE_BIT: u32 = 1 << 31;
 
@@ -2926,18 +2927,17 @@ impl CreatureKind {
     /// Each slot names a 1-based `CreatureSpells.kwd` record and the creature
     /// level from which the slot opens: the Warlock's `[1,14,2]` at levels
     /// `[1,2,8]` is Fireball, Heal Creature, Firebomb; the Mistress's
-    /// `[4,3,11]` at `[4,8,10]` is Lightning, Freeze, Hail Storm. Slots whose
-    /// spell the port has no effect for are left out rather than given an
-    /// invented effect, so the Imp (Haste, Teleport), the Vampire's Raise
-    /// Dead, the Dark Elf's Knives, the Dark Angel's Skeleton Army and the
-    /// Elven Archer's arrows do not appear. The Bile Demon's two gas rows and
-    /// the Vampire's Slow do appear: the gas is shipped as a sleep (`Effects`
-    /// row 66, `Snorring z's`) and Slow as a pace change whose shipped power
-    /// carries both its percentage and its duration. The gas sleep's length is
-    /// still port policy. The generic damaging rows Drain, Disruption and Reaper
-    /// Fireball do appear where the shipped table slots them, because each
-    /// one's damage is a shipped `Shots.kwd` value. What remains is what the
-    /// caster AI can actually cast.
+    /// `[4,3,11]` at `[4,8,10]` is Lightning, Freeze, Hail Storm. The Imp's
+    /// `[37,36]` at `[4,8]` is Imp Haste and Imp Teleport; both are immediate
+    /// own-routine branches rather than shots. Slots whose spell the port has
+    /// no effect for are left out rather than given an invented effect. The
+    /// Bile Demon's two gas rows and the Vampire's Slow do appear: the gas is
+    /// shipped as a sleep (`Effects` row 66, `Snorring z's`) and Slow as a
+    /// pace change whose shipped row carries its percentage in Data1 and its
+    /// timer in Data2. The gas sleep's length is still port policy. The
+    /// generic damaging rows Drain, Disruption and Reaper Fireball do appear
+    /// where the shipped table slots them, because each one's damage is a
+    /// shipped `Shots.kwd` value. What remains is what the caster can cast.
     pub fn spell_slots(self) -> &'static [SpellSlot] {
         match self {
             CreatureKind::Warlock => WARLOCK_SPELLS,
@@ -2948,6 +2948,7 @@ impl CreatureKind {
             CreatureKind::DarkAngel => DARK_ANGEL_SPELLS,
             CreatureKind::Vampire => VAMPIRE_SPELLS,
             CreatureKind::Horny => HORNY_SPELLS,
+            CreatureKind::Imp => IMP_SPELLS,
             _ => &[],
         }
     }
@@ -3424,17 +3425,17 @@ pub struct SpellSlot {
 }
 
 impl SpellSlot {
-    /// Ticks between casts of this slot, from the shipped 12.12 value.
+    /// Ticks an action-16 cast waits before releasing its shot.
     ///
-    /// The engine runs twelve ticks per game second, so the fraction is
-    /// multiplied by twelve and rounded up, with a nonzero slot never below
-    /// one tick. The Warlock's 11345 is 2.77 s, or 34 ticks; the Mistress's
-    /// 2170 is 0.53 s, or 7 ticks.
+    /// The slot loader `0x48a150` floors the shipped 12.12 value into engine
+    /// turns, `source * cadence >> 12` with the shipped cadence 4, and stores
+    /// that integer at `row[+2]`; action 16 then waits `row[+2]` turns. On
+    /// the port's clock each turn is [`TICKS_PER_ENGINE_TURN`] ticks, so the
+    /// Warlock's 11345 is 11 turns or 33 ticks and the Mistress's 2170 is 2
+    /// turns or 6 ticks. Zero stays zero.
     pub fn cooldown_ticks(self) -> u32 {
-        if self.cooldown == 0 {
-            return 0;
-        }
-        ((u32::from(self.cooldown) * TICKS_PER_SECOND + 4095) / 4096).max(1)
+        let turns = u32::from(self.cooldown) * 4 >> 12;
+        turns * TICKS_PER_ENGINE_TURN
     }
 }
 
@@ -3479,8 +3480,8 @@ const DARK_ANGEL_SPELLS: &[SpellSlot] = &[
 ];
 // The Vampire's rows are Slow, Drain and Raise Dead at levels 4, 8 and 10.
 // Slow holds the target at a quarter pace for [`SLOW_DURATION`] ticks: the
-// shipped effect's own 20 power is both its percentage and its duration, and
-// the engine clamps the percentage up to a quarter of the base speed.
+// shipped row's 20 power is its percentage (`Data1`) and its 15 at `+0xCC`
+// is the timer in engine turns (`Data2`).
 const VAMPIRE_SPELLS: &[SpellSlot] = &[
     SpellSlot { spell: CreatureSpell::Slow, level: 4, cooldown: 2_990 },
     SpellSlot { spell: CreatureSpell::Drain, level: 8, cooldown: 2_990 },
@@ -3489,6 +3490,14 @@ const VAMPIRE_SPELLS: &[SpellSlot] = &[
 // Horny carries one row, Reaper Fireball, open from level 1.
 const HORNY_SPELLS: &[SpellSlot] =
     &[SpellSlot { spell: CreatureSpell::ReaperFireball, level: 1, cooldown: 2_539 }];
+// The Imp's shipped rows are Imp Haste at level 4 and Imp Teleport at
+// level 8, both with a zero action wait. Both are immediate branches of the
+// caster routine (`0x508dda` and `0x508ce7`), not shot casts, and both stamp
+// the per-slot repeat clock at `+0x41a` (`0x508f19`).
+const IMP_SPELLS: &[SpellSlot] = &[
+    SpellSlot { spell: CreatureSpell::ImpHaste, level: 4, cooldown: 0 },
+    SpellSlot { spell: CreatureSpell::ImpTeleport, level: 8, cooldown: 0 },
+];
 
 /// A `CreatureSpells.kwd` row whose shipped name names its caster.
 ///
@@ -3518,6 +3527,10 @@ pub enum CreatureSpell {
     HailStorm,
     /// `Dark Angel Hail Storm`, record 31.
     DarkAngelHailStorm,
+    /// `Imp Teleport`, record 36; flag `0x20` immediate self-teleport.
+    ImpTeleport,
+    /// `Imp Haste`, record 37; flag `0x40` immediate self-haste.
+    ImpHaste,
     /// `Dark Elf Arrow`, record 12.
     Arrow,
     /// `Warlock Heal Creature`, record 14.
@@ -3580,6 +3593,8 @@ impl CreatureSpell {
             CreatureSpell::Knives => 18,
             CreatureSpell::HailStorm => 11,
             CreatureSpell::DarkAngelHailStorm => 31,
+            CreatureSpell::ImpTeleport => 36,
+            CreatureSpell::ImpHaste => 37,
             CreatureSpell::Arrow => 12,
             CreatureSpell::HealCreature => 14,
             CreatureSpell::SalamanderFireball => 26,
@@ -3618,6 +3633,8 @@ impl CreatureSpell {
             CreatureSpell::Knives => "Knives",
             CreatureSpell::HailStorm => "Mistress Hail Storm",
             CreatureSpell::DarkAngelHailStorm => "Dark Angel Hail Storm",
+            CreatureSpell::ImpTeleport => "Imp Teleport",
+            CreatureSpell::ImpHaste => "Imp Haste",
             CreatureSpell::Arrow => "Dark Elf Arrow",
             CreatureSpell::HealCreature => "Warlock Heal Creature",
             CreatureSpell::SalamanderFireball => "Salamander Fireball",
@@ -3668,6 +3685,8 @@ impl CreatureSpell {
             CreatureSpell::Freeze => 10,
             CreatureSpell::HailStorm => 10,
             CreatureSpell::DarkAngelHailStorm => 12,
+            CreatureSpell::ImpHaste => 150,
+            CreatureSpell::ImpTeleport => 0,
             CreatureSpell::Arrow => 300,
             CreatureSpell::HealCreature => 1000,
             CreatureSpell::SalamanderFireball => 225,
@@ -3738,7 +3757,9 @@ impl CreatureSpell {
             | CreatureSpell::Slow
             | CreatureSpell::RaiseDead
             | CreatureSpell::SkeletonArmy
-            | CreatureSpell::HasteCreature => 0,
+            | CreatureSpell::HasteCreature
+            | CreatureSpell::ImpTeleport
+            | CreatureSpell::ImpHaste => 0,
         }
     }
 
@@ -3790,7 +3811,9 @@ impl CreatureSpell {
             | CreatureSpell::GasMissile
             | CreatureSpell::RaiseDead
             | CreatureSpell::SkeletonArmy
-            | CreatureSpell::HasteCreature => 0,
+            | CreatureSpell::HasteCreature
+            | CreatureSpell::ImpTeleport
+            | CreatureSpell::ImpHaste => 0,
         }
     }
 
@@ -3896,18 +3919,78 @@ impl CreatureSpell {
         }
     }
 
-    /// Whether the spell is the Monk's Haste.
+    /// Whether the spell is one of the Haste rows.
     pub fn hastes(self) -> bool {
-        self == CreatureSpell::HasteCreature
+        matches!(self, CreatureSpell::HasteCreature | CreatureSpell::ImpHaste)
     }
 
-    /// Ticks Haste holds its target: Data1 150 seconds.
+    /// Ticks Haste holds its target: Data2 15 turns' worth at cadence 4.
     pub fn haste_ticks(self) -> u32 {
         if self.hastes() {
-            self.power() * TICKS_PER_SECOND
+            HASTE_DURATION
         } else {
             0
         }
+    }
+
+    /// Whether the spell is the Imp's immediate self-teleport branch.
+    pub fn teleports(self) -> bool {
+        self == CreatureSpell::ImpTeleport
+    }
+
+    /// Turns the `CreatureSpells.kwd` cast row `+0xEA` stores after the
+    /// cadence scaling at `0x4ec4a0`, `+0xEA * 4 >> 12`.
+    pub fn cast_turns(self) -> u32 {
+        match self {
+            CreatureSpell::ElfArcherArrow => 8,
+            CreatureSpell::HealCreature
+            | CreatureSpell::MonkHealCreature => 10,
+            CreatureSpell::GuidedBolt
+            | CreatureSpell::ElvenArcherGuidedBolt => 14,
+            CreatureSpell::Fireball
+            | CreatureSpell::Arrow
+            | CreatureSpell::GasCloud
+            | CreatureSpell::GasMissile
+            | CreatureSpell::HasteCreature
+            | CreatureSpell::WizardFireball
+            | CreatureSpell::SalamanderFireball
+            | CreatureSpell::SalamanderSpit
+            | CreatureSpell::DarkAngelFirebomb
+            | CreatureSpell::CastArmour
+            | CreatureSpell::ImpHaste
+            | CreatureSpell::ImpTeleport => 20,
+            CreatureSpell::ReaperFireball => 28,
+            CreatureSpell::Firebomb
+            | CreatureSpell::Knives
+            | CreatureSpell::Grenade
+            | CreatureSpell::WizardFirebomb1
+            | CreatureSpell::Invulnerable
+            | CreatureSpell::FairyLightning => 30,
+            CreatureSpell::WizardFirebomb2 => 40,
+            CreatureSpell::Lightning | CreatureSpell::Slow => 52,
+            CreatureSpell::Freeze
+            | CreatureSpell::Drain
+            | CreatureSpell::SkeletonArmy
+            | CreatureSpell::DarkAngelHailStorm => 60,
+            CreatureSpell::Disruption => 64,
+            CreatureSpell::RaiseDead => 68,
+            CreatureSpell::HailStorm => 72,
+        }
+    }
+
+    /// Port ticks the per-slot repeat gate `0x484d40` waits after a cast.
+    ///
+    /// The gate computes
+    /// `(rec[0x2d] << 12) / (WorkModifier + WorkEnhancement)` in engine turns
+    /// from the cast row's scaled value and the creature's
+    /// live work factor (`0x436980`), then allows a cast only when
+    /// `now > last + delay`.
+    pub fn repeat_ticks(self, work_factor: u32) -> u32 {
+        let turns = self.cast_turns();
+        if turns == 0 {
+            return 0;
+        }
+        ((turns << 12) / work_factor.max(1)) * TICKS_PER_ENGINE_TURN
     }
 
     /// Whether the spell drains health from its target into its caster.
@@ -4281,6 +4364,11 @@ pub struct Creature {
     /// Ticks until this creature can cast its next `CreatureSpells.kwd` spell,
     /// or until the cast it has already issued leaves its hand.
     pub spell_cooldown: u32,
+    /// Engine-clock tick (`0x50b3c0`) of the last cast in each of the three
+    /// spell slots, the port's `TimeLastFiredSpell` at `+0x41a + 4 * slot`.
+    /// Zero means never cast; the repeat gate `0x484d40` compares this with
+    /// `now` through [`CreatureSpell::repeat_ticks`].
+    pub spell_fired: [u64; 3],
     /// The cast this creature has issued and is still winding up. The engine's
     /// action 16 holds the same slot and target until the slot's cooldown has
     /// run out from issue (`0x490550`), so the shot lands then, not at once.
@@ -4532,6 +4620,7 @@ impl Creature {
             stun: 0,
             frozen: 0,
             spell_cooldown: 0,
+            spell_fired: [0; 3],
             casting: None,
             objective: None,
             morale: STARTING_MORALE,
@@ -14687,17 +14776,48 @@ impl World {
             return;
         }
         let level = creature.level();
-        let chosen = creature
-            .kind
-            .spell_slots()
-            .iter()
-            .rev()
-            .find(|slot| u32::from(slot.level) <= level)
-            .copied();
-        let Some(slot) = chosen else {
+        // The table walk keeps the last passing row and remembers its slot:
+        // the repeat gate is per slot at `creature+0x41a + 4 * slot`.
+        let mut chosen = None;
+        for (index, slot) in creature.kind.spell_slots().iter().enumerate() {
+            if u32::from(slot.level) <= level {
+                chosen = Some((index, *slot));
+            }
+        }
+        let Some((slot_index, slot)) = chosen else {
             return;
         };
         let spell = slot.spell;
+        let last = creature.spell_fired[slot_index];
+        let repeat = u64::from(spell.repeat_ticks(creature.work_factor()));
+        if last != 0 && self.tick <= last + repeat {
+            return;
+        }
+        // Imp Haste and Imp Teleport are flag `0x40`/`0x20` branches inside
+        // the caster routine (`0x508dda`, `0x508ce7`). Neither reaches the
+        // shot picker or action 16; both apply at issue and stamp `+0x41a`.
+        if spell == CreatureSpell::ImpHaste {
+            if creature.slow == 0 {
+                creature.slow = encode_speed_change(true, HASTE_DURATION);
+            }
+            creature.spell_fired[slot_index] = self.tick;
+            return;
+        }
+        if spell == CreatureSpell::ImpTeleport {
+            let side = if creature.owner == 0 {
+                keeper
+            } else {
+                creature.owner
+            };
+            let has_heart = side == keeper
+                || self.rivals.iter().any(|rival| rival.id == side);
+            if has_heart {
+                let heart = self.owner_position(side, keeper);
+                creature.at = self.free_spot(heart);
+            }
+            creature.spell_fired[slot_index] = self.tick;
+            return;
+        }
         // The picker `0x509080` builds its cone from the facing `[+0x338]`
         // hands the spell routine and keeps the thing most nearly straight
         // ahead, gated by the sibling lists' squared distances. The port
@@ -14783,6 +14903,7 @@ impl World {
                 target: aim,
             });
             creature.spell_cooldown = slot.cooldown_ticks();
+            creature.spell_fired[slot_index] = self.tick;
         }
     }
 
@@ -18098,7 +18219,7 @@ impl World {
                             }
                             creatures[index].cooldown = CREATURE_ATTACK_COOLDOWN;
                         }
-                    } else if creatures[index].kind != CreatureKind::Imp {
+                    } else {
                         // Out of reach: face the intruder and cast through the
                         // same rows and picker the human's creatures use. The
                         // issued cast releases from `tick_creature_clock` on
@@ -20206,7 +20327,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 72\n");
+        out.push_str("freedkii-save 73\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -20495,7 +20616,8 @@ impl World {
                     "creature {} {} {} {} {} {} {} {} {} {} ",
                     "{} {} {} {} {} {} {} {} {} {} ",
                     "{} {} {} {} {} {} {} {} {} {} ",
-                    "{} {} {} {} {} {} {} {} {} {} {}\n"
+                    "{} {} {} {} {} {} {} {} {} {} {}",
+                    " {} {} {}\n"
                 ),
                 creature.id,
                 creature.kind.token(),
@@ -20537,7 +20659,10 @@ impl World {
                 creature.on_fire_counter,
                 creature.on_fire_player,
                 creature.slow,
-                creature.lightning_timer
+                creature.lightning_timer,
+                creature.spell_fired[0],
+                creature.spell_fired[1],
+                creature.spell_fired[2]
             ));
         }
         for bird in &self.chickens {
@@ -20905,6 +21030,7 @@ impl World {
                 | "freedkii-save 70"
                 | "freedkii-save 71"
                 | "freedkii-save 72"
+                | "freedkii-save 73"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -21793,6 +21919,15 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    // Appended in v73; older saves carry no per-slot cast
+                    // stamps, so every slot starts eligible.
+                    let mut spell_fired = [0u64; 3];
+                    for stamp in &mut spell_fired {
+                        *stamp = parts
+                            .next()
+                            .and_then(|value| value.parse().ok())
+                            .unwrap_or(0);
+                    }
                     creatures.push(Creature {
                         id,
                         kind,
@@ -21817,6 +21952,7 @@ impl World {
                         sacrificing,
                         frozen,
                         spell_cooldown,
+                        spell_fired,
                         facing,
                         // A cast in flight is not in the save: the timer is,
                         // so the caster simply picks again when it runs out.
@@ -25083,8 +25219,10 @@ mod tests {
     fn saves_keep_the_spell_cooldown() {
         let mut world = open_world();
         world.creatures[0].spell_cooldown = 29;
+        world.creatures[0].spell_fired = [11, 22, 33];
         let loaded = World::load_text(&world.save_text()).unwrap();
         assert_eq!(loaded.creatures[0].spell_cooldown, 29);
+        assert_eq!(loaded.creatures[0].spell_fired, [11, 22, 33]);
     }
 
     #[test]
@@ -26867,7 +27005,7 @@ mod tests {
             brain: MessageBrain::default(),
         });
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 72\n"));
+        assert!(saved.starts_with("freedkii-save 73\n"));
         let loaded = World::load_text(&saved).unwrap();
         assert_eq!(loaded.creatures[0].armour_timer, 7);
         assert_eq!(loaded.creatures[0].invulnerable_timer, 8);
@@ -27496,7 +27634,7 @@ mod tests {
         rogue.brain.disarm_cooldown = 67_890;
         world.heroes.push(rogue);
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 72\n"));
+        assert!(saved.starts_with("freedkii-save 73\n"));
         let loaded = World::load_text(&saved).unwrap();
         let trap = &loaded.traps[0];
         assert_eq!(trap.hp, 17);
@@ -27520,7 +27658,7 @@ mod tests {
         world.traps.push(Trap::new((20, 6), TrapKind::Gas, 0, keeper));
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 72", "freedkii-save 70", 1);
+            .replacen("freedkii-save 73", "freedkii-save 70", 1);
         let line_start = text.find("trap 20 6 gas ").unwrap();
         let line_end = text[line_start..].find('\n').unwrap() + line_start;
         let replacement = "trap 20 6 gas 0 3 0\n";
@@ -27592,7 +27730,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 72", "freedkii-save 17", 1);
+            .replacen("freedkii-save 73", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -27628,21 +27766,21 @@ mod tests {
         assert!(kept.imp_work_bonus);
         assert!(kept.room_work_bonus);
 
-        // A v63 creature line ends at panic: strip the fourteen appended
-        // fields.
+        // A v63 creature line ends at panic: strip the eighteen appended
+        // fields (fifteen v64-v72 fields plus the three v73 cast stamps).
         let mut legacy = String::new();
         for line in saved.lines() {
             if let Some(rest) = line.strip_prefix("creature ") {
                 let fields: Vec<&str> = rest.split(' ').collect();
                 legacy.push_str("creature ");
-                legacy.push_str(&fields[..fields.len() - 15].join(" "));
+                legacy.push_str(&fields[..fields.len() - 18].join(" "));
             } else {
                 legacy.push_str(line);
             }
             legacy.push('\n');
         }
         let legacy = legacy
-            .replacen("freedkii-save 72", "freedkii-save 63", 1);
+            .replacen("freedkii-save 73", "freedkii-save 63", 1);
         let old = World::load_text(&legacy).unwrap();
         let old_imp = old
             .creatures
@@ -28590,7 +28728,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 72\n"));
+        assert!(saved.starts_with("freedkii-save 73\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -30350,7 +30488,7 @@ mod tests {
         // graveyard room on load and leaves the state identical.
         let legacy = world
             .save_text()
-            .replace("freedkii-save 72", "freedkii-save 60")
+            .replace("freedkii-save 73", "freedkii-save 60")
             .replace("decompose 3 4 3 440", "decompose 3 440");
         let legacy = World::load_text(&legacy).unwrap();
         assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
@@ -32696,11 +32834,11 @@ mod tests {
         // holds an intruder for twelve seconds.
         assert_eq!(FREEZE_DURATION, TrapKind::Freeze.damage() as u32 * TICKS_PER_SECOND);
         assert_eq!(FREEZE_DURATION, 12 * TICKS_PER_SECOND);
-        // Slot 4's speed handler `0x4A4F40` -> `0x485010` uses Slow's power
-        // twice: as a percentage of the current speed, clamped up to a quarter
-        // of the definition's base speed, and as the timer's length.
+        // Slot 4's speed handler `0x4A4F40` -> `0x485010` reads Data1 as the
+        // percentage and Data2 as the timer in engine turns. Slow's row has
+        // power 20 and `+0xCC` 15, so the timer is fifteen game seconds.
         assert_eq!(CreatureSpell::Slow.power(), 20);
-        assert_eq!(SLOW_DURATION, 20 * TICKS_PER_SECOND);
+        assert_eq!(SLOW_DURATION, 15 * TICKS_PER_SECOND);
         assert_eq!(SLOW_TICKS_PER_STEP, 4);
         // Four ticks of Haste move six ticks' worth; four of Slow move one.
         let mut timer = encode_speed_change(true, 4);
@@ -32793,10 +32931,47 @@ mod tests {
         );
         assert_eq!(
             CreatureKind::Warlock.spell_slots()[0].cooldown_ticks(),
-            34,
-            "11345 in 12.12 is 2.77 s, rounded up to 34 ticks"
+            33,
+            "11345 floors to 11 turns at cadence 4, or 33 port ticks"
         );
-        assert_eq!(CreatureKind::Mistress.spell_slots()[0].cooldown_ticks(), 7);
+        assert_eq!(
+            CreatureKind::Mistress.spell_slots()[0].cooldown_ticks(),
+            6
+        );
+        assert_eq!(
+            CreatureKind::Imp.spell_slots(),
+            &[
+                SpellSlot {
+                    spell: CreatureSpell::ImpHaste,
+                    level: 4,
+                    cooldown: 0
+                },
+                SpellSlot {
+                    spell: CreatureSpell::ImpTeleport,
+                    level: 8,
+                    cooldown: 0
+                }
+            ],
+            "Imp Haste at level 4, Imp Teleport at level 8"
+        );
+        assert_eq!(CreatureSpell::ImpHaste.record(), 37);
+        assert_eq!(CreatureSpell::ImpHaste.name(), "Imp Haste");
+        assert_eq!(CreatureSpell::ImpHaste.power(), 150);
+        assert_eq!(CreatureSpell::ImpHaste.haste_ticks(), HASTE_DURATION);
+        assert!(CreatureSpell::ImpHaste.hastes());
+        assert_eq!(CreatureSpell::ImpTeleport.record(), 36);
+        assert_eq!(CreatureSpell::ImpTeleport.name(), "Imp Teleport");
+        assert_eq!(CreatureSpell::ImpTeleport.power(), 0);
+        assert!(CreatureSpell::ImpTeleport.teleports());
+        // Every cast row's +0xEA scales to the turns 0x4ec4a0 stores.
+        assert_eq!(CreatureSpell::Fireball.cast_turns(), 20);
+        assert_eq!(CreatureSpell::Knives.cast_turns(), 30);
+        assert_eq!(CreatureSpell::Drain.cast_turns(), 60);
+        // 0x484d40: (20 << 12) / 3276 = 25 engine turns, or 75 ticks.
+        assert_eq!(
+            CreatureSpell::Fireball.repeat_ticks(WORK_MODIFIER_BASE),
+            75
+        );
     }
 
     #[test]
@@ -32904,11 +33079,14 @@ mod tests {
             Some(CreatureSpell::Fireball),
             "the warlock issued its Fireball"
         );
-        assert_eq!(caster.spell_cooldown, 34, "the slot's cooldown is the wait");
+        assert_eq!(
+            caster.spell_cooldown, 33,
+            "the slot's cooldown is the wait"
+        );
         let before = world.heroes[0].hp;
         assert_eq!(before, 1_000 - caster.damage(), "only the melee so far");
         // Action 16 spawns nothing until that wait has run out (`0x490550`).
-        for _ in 0..34 {
+        for _ in 0..33 {
             world.step();
         }
         assert!(
@@ -33476,9 +33654,12 @@ mod tests {
             Some(CreatureSpell::Knives),
             "a level-4 Dark Elf's last passing row is Knives"
         );
-        assert_eq!(caster.spell_cooldown, 18, "6021 in 12.12 is 18 ticks");
+        assert_eq!(
+            caster.spell_cooldown, 15,
+            "6021 floors to 5 turns, 15 ticks"
+        );
         let before = world.heroes[0].hp;
-        for _ in 0..18 {
+        for _ in 0..15 {
             world.step();
         }
         assert!(
@@ -33534,9 +33715,12 @@ mod tests {
             Some(CreatureSpell::ReaperFireball),
             "Horny carries one shipped row, Reaper Fireball, open at level 1"
         );
-        assert_eq!(caster.spell_cooldown, 8, "2539 in 12.12 is 8 ticks");
+        assert_eq!(
+            caster.spell_cooldown, 6,
+            "2539 floors to 2 turns, 6 ticks"
+        );
         let before = world.heroes[0].hp;
-        for _ in 0..8 {
+        for _ in 0..6 {
             world.step();
         }
         assert!(
@@ -33603,11 +33787,14 @@ mod tests {
             Some(CreatureSpell::Drain),
             "a level-8 Vampire's last passing row is Drain"
         );
-        assert_eq!(caster.spell_cooldown, 9, "2990 in 12.12 is 9 ticks");
+        assert_eq!(
+            caster.spell_cooldown, 6,
+            "2990 floors to 2 turns, 6 ticks"
+        );
         let max_hp = caster.max_hp();
         let moved = (max_hp * 25 / 100).min(400);
         let hp_before = caster.hp;
-        for _ in 0..9 {
+        for _ in 0..6 {
             world.step();
         }
         let caster = world
@@ -33876,7 +34063,10 @@ mod tests {
             .find(|creature| creature.id == warlock)
             .unwrap();
         assert_eq!(caster.hp, 1, "Heal opens at level 2");
-        assert_eq!(caster.spell_cooldown, 34, "the Fireball slot's own cooldown");
+        assert_eq!(
+            caster.spell_cooldown, 33,
+            "the Fireball slot's own cooldown"
+        );
 
         // At level 2 Heal is the last passing row, but the picker cannot return
         // the caster itself: the direction to its own tile has zero length, so
@@ -33987,7 +34177,7 @@ mod tests {
         let mut world = world_with_specials(&[]);
         world.heroes.clear();
         world.creatures.clear();
-        // Wizard Fireball is 300 at the shipped level-1 row, paced 34 ticks.
+        // Wizard Fireball is 300 at the shipped level-1 row, paced 33 ticks.
         world
             .heroes
             .push(spell_hero(HeroKind::Wizard, (5, 5), 150, 150));
@@ -33997,9 +34187,12 @@ mod tests {
             world.creatures[target].hp, 200,
             "the shipped 300 lands instead of the 17-point attack"
         );
-        assert_eq!(world.heroes[0].cooldown, 34, "the slot's 11345 is 34 ticks");
+        assert_eq!(
+            world.heroes[0].cooldown, 33,
+            "the slot's 11345 is 33 ticks"
+        );
 
-        // The Elf's Arrow is 225 at 2867 (eight ticks), but the hero's own
+        // The Elf's Arrow is 225 at 2867 (six ticks), but the hero's own
         // attack clock is the floor, so the next cast waits eighteen ticks.
         world.heroes.clear();
         world.creatures.clear();
@@ -34026,7 +34219,7 @@ mod tests {
         assert_eq!(world.creatures[target].hp, 500, "the heal takes the action");
         assert_eq!(world.heroes[0].cooldown, ATTACK_COOLDOWN);
 
-        // At level 4 Haste replaces the heal; it is a self buff for 150
+        // At level 4 Haste replaces the heal; it is a self buff for fifteen
         // seconds and its 150 percent speed reaches the movement clock.
         world.heroes[0].level = 4;
         world.heroes[0].hp = 100;
@@ -34052,9 +34245,9 @@ mod tests {
         assert_eq!(world.heroes[0].cooldown, ATTACK_COOLDOWN);
 
         // At level 4 the shipped row opens and the same fairy casts its
-        // 600-point Lightning, paced by 4096 (12 ticks) but never faster
-        // than the attack clock. The 0xfc reaction adds the imp's 100-point
-        // message cost, doubled by the trap-victim factor.
+        // 600-point Lightning, paced by 4096 (4 turns, 12 ticks) but never
+        // faster than the attack clock. The 0xfc reaction adds the imp's
+        // 100-point message cost, doubled by the trap-victim factor.
         world.heroes[0].level = 4;
         world.heroes[0].cooldown = 0;
         world.step();
@@ -34122,7 +34315,10 @@ mod tests {
             .iter()
             .find(|creature| creature.id == warlock)
             .unwrap();
-        assert_eq!(caster.spell_cooldown, 34, "the Heal slot's cooldown");
+        assert_eq!(
+            caster.spell_cooldown, 0,
+            "Heal releases at 33 ticks; the repeat gate holds slot 1"
+        );
     }
 
     #[test]
@@ -36789,7 +36985,7 @@ mod tests {
             brain: MessageBrain::default(),
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 72\n"));
+        assert!(text.starts_with("freedkii-save 73\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);
@@ -37259,6 +37455,97 @@ mod tests {
         assert_eq!(h.chicken_original, Some(HeroKind::Dwarf));
         assert_eq!(h.turncoat_timer, 41);
         assert_eq!(h.turncoat_player, 5);
+    }
+
+    #[test]
+    fn the_repeat_gate_uses_the_cast_row_and_live_work_factor() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.heroes.clear();
+        let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
+        let caster = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == warlock)
+            .unwrap();
+        world.creatures[caster].facing = (1, 0);
+        world.heroes.push(test_hero(800, (8, 5), 100_000));
+        world.step();
+        let fired = world.creatures[caster].spell_fired[0];
+        assert!(fired > 0, "the issued cast stamps slot 0");
+        assert!(matches!(
+            world.creatures[caster].casting,
+            Some(Cast { spell: CreatureSpell::Fireball, .. })
+        ));
+        // Release at once to isolate the repeat gate from the 33-tick wait.
+        world.creatures[caster].casting = None;
+        world.creatures[caster].spell_cooldown = 0;
+        for _ in 0..74 {
+            world.step();
+        }
+        assert_eq!(world.tick, fired + 74);
+        assert!(
+            world.creatures[caster].casting.is_none(),
+            "0x484d40 holds through now == last + 75"
+        );
+        world.step();
+        assert_eq!(world.tick, fired + 75);
+        assert!(world.creatures[caster].casting.is_none());
+        world.step();
+        assert_eq!(world.tick, fired + 76);
+        assert!(
+            matches!(
+                world.creatures[caster].casting,
+                Some(Cast { spell: CreatureSpell::Fireball, .. })
+            ),
+            "now > last + 75 opens the slot again"
+        );
+        assert_eq!(CreatureSpell::Fireball.repeat_ticks(0x1000), 60);
+    }
+
+    #[test]
+    fn an_imp_haste_is_immediate_and_teleport_reaches_its_heart() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.heroes.clear();
+        let imp = world.spawn_creature(CreatureKind::Imp, (3, 3));
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == imp)
+            .unwrap();
+        world.creatures[index].xp = world.curves.total_xp_for(4);
+        assert_eq!(world.creatures[index].level(), 4);
+        world.step();
+        let hasted = &world.creatures[index];
+        assert_eq!(
+            hasted.slow,
+            HASTE_DURATION | SPEED_CHANGE_HASTE_BIT,
+            "Imp Haste calls 0x485010 on itself with Data1 150"
+        );
+        assert!(hasted.casting.is_none(), "no shot or action is started");
+        assert_eq!(hasted.spell_cooldown, 0, "the slot ships zero wait");
+        assert!(
+            hasted.spell_fired[0] > 0,
+            "the immediate path stamps +0x41a"
+        );
+
+        // Level 8 selects the last passing row, Imp Teleport; the imp jumps
+        // to its owner's Heart room regardless of distance.
+        let far = (world.heart_at.0 + 8, world.heart_at.1 + 6);
+        world.creatures[index].at = far;
+        world.creatures[index].xp = world.curves.total_xp_for(8);
+        world.creatures[index].slow = 0;
+        world.step();
+        let moved = &world.creatures[index];
+        assert!(moved.casting.is_none());
+        assert!(
+            (moved.at.0 - world.heart_at.0).abs()
+                + (moved.at.1 - world.heart_at.1).abs()
+                <= 1,
+            "Imp Teleport lands beside the owner's Heart"
+        );
+        assert!(moved.spell_fired[1] > 0);
     }
 
     #[test]
