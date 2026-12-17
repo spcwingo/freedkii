@@ -3622,6 +3622,49 @@ impl CreatureSpell {
         }
     }
 
+    /// The shot type byte after the spell id in `CreatureSpells.kwd`
+    /// (`record+0x44` on the 70-byte runtime spell record). The caster
+    /// routine tests this for `0x1e`, the one shot type whose action-15
+    /// no-target branch skips starting the action.
+    pub fn shot_type(self) -> u8 {
+        match self {
+            CreatureSpell::Fireball => 1,
+            CreatureSpell::Firebomb => 16,
+            CreatureSpell::Freeze => 8,
+            CreatureSpell::Lightning => 30,
+            CreatureSpell::GuidedBolt => 35,
+            CreatureSpell::Knives => 11,
+            CreatureSpell::HailStorm => 37,
+            CreatureSpell::DarkAngelHailStorm => 37,
+            CreatureSpell::ImpTeleport => 0,
+            CreatureSpell::ImpHaste => 6,
+            CreatureSpell::Arrow => 12,
+            CreatureSpell::HealCreature => 53,
+            CreatureSpell::DarkAngelFirebomb => 16,
+            CreatureSpell::SalamanderFireball => 1,
+            CreatureSpell::SalamanderSpit => 47,
+            CreatureSpell::Drain => 42,
+            CreatureSpell::Disruption => 43,
+            CreatureSpell::ReaperFireball => 52,
+            CreatureSpell::GasCloud => 3,
+            CreatureSpell::GasMissile => 23,
+            CreatureSpell::Slow => 38,
+            CreatureSpell::RaiseDead => 40,
+            CreatureSpell::SkeletonArmy => 54,
+            CreatureSpell::HasteCreature => 6,
+            CreatureSpell::WizardFireball => 1,
+            CreatureSpell::WizardFirebomb1 => 16,
+            CreatureSpell::WizardFirebomb2 => 56,
+            CreatureSpell::ElfArcherArrow => 12,
+            CreatureSpell::ElvenArcherGuidedBolt => 35,
+            CreatureSpell::Grenade => 18,
+            CreatureSpell::MonkHealCreature => 53,
+            CreatureSpell::CastArmour => 9,
+            CreatureSpell::Invulnerable => 7,
+            CreatureSpell::FairyLightning => 30,
+        }
+    }
+
     /// Display name, as the shipped row spells it.
     pub fn name(self) -> &'static str {
         match self {
@@ -4027,6 +4070,9 @@ pub enum CastTarget {
     EnemyCreature(u32),
     /// A dead body's tile, for Raise Dead.
     DeadBody((i32, i32)),
+    /// A no-target action-15 shot aimed along this direction, resolved to
+    /// the first eligible thing on the ray when its wind-up finishes.
+    Direction((i32, i32)),
 }
 
 /// A cast the caster has issued but not yet released.
@@ -9806,6 +9852,7 @@ impl World {
             &allies,
             &grid,
             keeper,
+            true,
         );
         self.creatures[index] = creature;
         Ok(())
@@ -14869,6 +14916,7 @@ impl World {
                 allies,
                 grid,
                 keeper,
+                false,
             );
         }
     }
@@ -14883,6 +14931,7 @@ impl World {
         allies: &[(u32, u8, (i32, i32), i32, i32)],
         grid: &Grid,
         keeper: u8,
+        explicit_click: bool,
     ) {
         if creature.spell_cooldown != 0 {
             return;
@@ -14994,17 +15043,118 @@ impl World {
             )
             .map(|(_, target)| target)
         };
-        // A picker that finds nothing starts no action (`0x508e0c`), so the
-        // slot is not spent: only an issued cast takes the slot's 12.12
-        // cooldown.
-        if let Some(aim) = aim {
-            creature.casting = Some(Cast {
-                spell,
-                target: aim,
-            });
-            creature.spell_cooldown = slot.cooldown_ticks();
-            creature.spell_fired[slot_index] = self.tick;
+        let Some(aim) = aim else {
+            // The click handler's no-target branch (`0x508e2d`) starts
+            // action 15 aimed one tile ahead along the click ray and still
+            // stamps `+0x41a` at `0x508f19`. Shot type `0x1e` skips the
+            // action but still stamps. The automatic AI path has its own
+            // action-16 starter and spends nothing when its picker is empty.
+            if explicit_click {
+                creature.spell_fired[slot_index] = self.tick;
+                if spell.shot_type() != 0x1e {
+                    creature.casting = Some(Cast {
+                        spell,
+                        target: CastTarget::Direction(facing),
+                    });
+                    creature.spell_cooldown = slot.cooldown_ticks();
+                }
+            }
+            return;
+        };
+        creature.casting = Some(Cast {
+            spell,
+            target: aim,
+        });
+        creature.spell_cooldown = slot.cooldown_ticks();
+        creature.spell_fired[slot_index] = self.tick;
+    }
+
+    /// Resolve a blind action-15 shot against the first eligible thing near
+    /// its click ray. The original spawns a real shot whose collision is not
+    /// modelled; this picks the nearest eligible thing within half a tile of
+    /// the ray, inside the wide squared-distance gate, with a clear line.
+    fn directional_cast_target(
+        &self,
+        creature: &Creature,
+        spell: CreatureSpell,
+        direction: (i32, i32),
+        allies: &[(u32, u8, (i32, i32), i32, i32)],
+        grid: &Grid,
+    ) -> Option<CastTarget> {
+        if direction == (0, 0) {
+            return None;
         }
+        let keeper = self.keeper_id();
+        let caster_side = creature_side(creature, keeper);
+        let from = creature.at;
+        let dir2 = direction.0 * direction.0 + direction.1 * direction.1;
+        let on_ray = |at: (i32, i32)| -> bool {
+            let dx = at.0 - from.0;
+            let dy = at.1 - from.1;
+            let dot = direction.0 * dx + direction.1 * dy;
+            let cross = direction.0 * dy - direction.1 * dx;
+            dot > 0
+                && 4 * cross * cross <= dir2
+                && squared_distance(from, at) < SPELL_TARGET_RANGE_SQUARED
+                && line_is_clear(grid, from, at)
+        };
+        let mut candidates: Vec<(i32, CastTarget)> = Vec::new();
+        if spell.friendly() {
+            for ally in allies {
+                if ally.1 == caster_side
+                    && ally.0 != creature.id
+                    && ally.3 > 0
+                    && on_ray(ally.2)
+                {
+                    candidates.push((
+                        squared_distance(from, ally.2),
+                        CastTarget::Creature(ally.0),
+                    ));
+                }
+            }
+        } else {
+            for hero in &self.heroes {
+                if hero.hp > 0
+                    && hero.chicken_timer == 0
+                    && hero.effective_side() != caster_side
+                    && on_ray(hero.at)
+                {
+                    candidates.push((
+                        squared_distance(from, hero.at),
+                        CastTarget::Hero(hero.id),
+                    ));
+                }
+            }
+            for ally in allies {
+                let side = if ally.1 == 0 { keeper } else { ally.1 };
+                if ally.0 != creature.id
+                    && ally.3 > 0
+                    && !self.script_state.allied(caster_side, side)
+                    && on_ray(ally.2)
+                {
+                    candidates.push((
+                        squared_distance(from, ally.2),
+                        CastTarget::EnemyCreature(ally.0),
+                    ));
+                }
+            }
+            if spell.raises() {
+                for body in &self.dead_bodies {
+                    if !self.script_state.allied(caster_side, NEUTRAL_PLAYER)
+                        && on_ray(body.at)
+                    {
+                        candidates.push((
+                            squared_distance(from, body.at),
+                            CastTarget::DeadBody(body.at),
+                        ));
+                    }
+                }
+            }
+        }
+        candidates
+            .into_iter()
+            .min_by_key(|(distance, _)| *distance)
+            .map(|(_, target)| target)
     }
 
     /// Advance a creature's own clocks and release a cast whose slot wait has
@@ -15018,6 +15168,7 @@ impl World {
         &mut self,
         creature: &mut Creature,
         allies: &[(u32, u8, (i32, i32), i32, i32)],
+        grid: &Grid,
         pending_heals: &mut Vec<(u32, i32)>,
         pending_status: &mut Vec<(u32, CreatureSpell)>,
         pending_spell_hits: &mut Vec<(u32, u32, CreatureSpell)>,
@@ -15087,6 +15238,25 @@ impl World {
         // shot.
         if creature.spell_cooldown == 0 {
             if let Some(cast) = creature.casting.take() {
+                let cast = if let CastTarget::Direction(direction) =
+                    cast.target
+                {
+                    let Some(target) = self.directional_cast_target(
+                        creature,
+                        cast.spell,
+                        direction,
+                        allies,
+                        grid,
+                    ) else {
+                        return false;
+                    };
+                    Cast {
+                        spell: cast.spell,
+                        target,
+                    }
+                } else {
+                    cast
+                };
                 if cast.spell.raises() || cast.spell.summons_skeletons() {
                     let impact = match cast.target {
                         CastTarget::Hero(id) => self
@@ -15104,6 +15274,7 @@ impl World {
                             .iter()
                             .find(|body| body.at == at)
                             .map(|body| body.at),
+                        CastTarget::Direction(_) => None,
                     };
                     if let Some(at) = impact {
                         let owner = if creature.owner == 0 {
@@ -15202,6 +15373,7 @@ impl World {
                         pending_spell_hits.push((id, creature.id, cast.spell));
                     }
                     CastTarget::DeadBody(_) => {}
+                    CastTarget::Direction(_) => {}
                 }
             }
         }
@@ -16157,6 +16329,7 @@ impl World {
             if self.tick_creature_clock(
                 creature,
                 &allies,
+                &grid,
                 &mut pending_heals,
                 &mut pending_status,
                 &mut pending_spell_hits,
@@ -37669,16 +37842,6 @@ mod tests {
             Err("that spell slot is empty".to_string())
         );
 
-        // Facing away leaves the picker empty, so the slot is not spent.
-        world.cast_possessed_spell(warlock, 1, (0, 1)).unwrap();
-        let caster = world
-            .creatures
-            .iter()
-            .find(|creature| creature.id == warlock)
-            .unwrap();
-        assert!(caster.casting.is_none());
-        assert_eq!(caster.spell_fired[1], 0);
-
         // Slot 1 is Heal Creature, gated for level 2; the explicit click
         // path does not test that level, only the repeat gate and clock.
         world.cast_possessed_spell(warlock, 1, (1, 0)).unwrap();
@@ -37711,10 +37874,95 @@ mod tests {
         );
         assert!(world.creatures[index].casting.is_none());
 
+        // A click ray with no picker answer starts action 15, stamps the
+        // repeat clock and waits the row's cooldown.
+        world.tick = 100;
+        world.creatures[index].casting = None;
+        world.creatures[index].spell_cooldown = 0;
+        world.cast_possessed_spell(warlock, 1, (0, 1)).unwrap();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == warlock)
+            .unwrap();
+        assert_eq!(
+            caster.casting,
+            Some(Cast {
+                spell: CreatureSpell::HealCreature,
+                target: CastTarget::Direction((0, 1)),
+            })
+        );
+        assert_eq!(caster.spell_cooldown, 33);
+        assert_eq!(caster.spell_fired[1], 100);
+
         world.release_possession();
         assert_eq!(
             world.cast_possessed_spell(warlock, 0, (1, 0)),
             Err("that creature is not possessed".to_string())
+        );
+    }
+
+    #[test]
+    fn a_possessed_blind_shot_resolves_on_the_ray_and_lightning_skips_it() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.tick = 10;
+        let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
+        // Eight tiles is past the beneficial picker's seven-tile gate, so
+        // the picker is empty but the action-15 shot still reaches the ally.
+        let ally = world.spawn_creature(CreatureKind::Goblin, (13, 5));
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == ally)
+            .unwrap();
+        world.creatures[index].hp = 50;
+        world.creatures[index].frozen = 100_000;
+        world.note_possession(warlock);
+        world.cast_possessed_spell(warlock, 1, (1, 0)).unwrap();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == warlock)
+            .unwrap();
+        assert_eq!(
+            caster.casting,
+            Some(Cast {
+                spell: CreatureSpell::HealCreature,
+                target: CastTarget::Direction((1, 0)),
+            })
+        );
+        assert_eq!(caster.spell_fired[1], 10);
+        for _ in 0..33 {
+            world.step();
+        }
+        let healed = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == ally)
+            .unwrap();
+        assert!(healed.hp > 50, "the blind Heal lands on the ray");
+
+        // Mistress Lightning is shot type 0x1e: the click handler stamps
+        // the repeat clock but starts no action 15.
+        world.creatures.clear();
+        world.heroes.clear();
+        world.tick = 10;
+        let mistress = world.spawn_creature(CreatureKind::Mistress, (5, 5));
+        world.note_possession(mistress);
+        world.cast_possessed_spell(mistress, 0, (1, 0)).unwrap();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == mistress)
+            .unwrap();
+        assert!(caster.casting.is_none());
+        assert_eq!(caster.spell_cooldown, 0);
+        assert_eq!(caster.spell_fired[0], 10);
+        assert_eq!(
+            world.cast_possessed_spell(mistress, 0, (1, 0)),
+            Err("that spell is not ready yet".to_string())
         );
     }
 

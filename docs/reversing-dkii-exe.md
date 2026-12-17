@@ -4988,7 +4988,8 @@ So the engine's target choice is "the most straight-ahead eligible thing inside
 the 45 setting's cone, within seven to nine and a half tiles, on the right side
 of the friend/foe test". A beneficial cast therefore mends whichever ally lies
 most nearly straight ahead, not the most wounded one; with nothing in the cone
-the routine starts no action at all (`0x508e0c`), so the slot is not spent.
+the routine jumps to `0x508e2d`, which starts action 15 (except shot type
+`0x1e`) and still stamps the repeat clock at `0x508f19`, so the slot is spent.
 
 The caster does not feed its own position as the facing: the routine first calls
 its object's `[+0x338]` (`0x5098a0`) with two out buffers (`0x508bb4`,

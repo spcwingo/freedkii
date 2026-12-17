@@ -2643,6 +2643,8 @@ pub struct Game {
     /// Whether the possessed group-select key is waiting for clicks.
     group_select: bool,
     possessed: Option<u32>,
+    /// The possessed creature's selected spell row, or `None` for melee.
+    possessed_spell: Option<usize>,
     carried: Option<Carried>,
     cam_x: f64,
     cam_y: f64,
@@ -2766,6 +2768,7 @@ impl Game {
             drag: None,
             group_select: false,
             possessed: None,
+            possessed_spell: None,
             carried: None,
             cam_x,
             cam_y,
@@ -2856,6 +2859,7 @@ impl Game {
         self.drag = None;
         self.group_select = false;
         self.possessed = None;
+        self.possessed_spell = None;
         self.carried = None;
         self.centre_heart();
         self.toast = None;
@@ -2895,6 +2899,7 @@ impl Game {
         self.drag = None;
         self.group_select = false;
         self.possessed = None;
+        self.possessed_spell = None;
         self.carried = None;
         self.centre_heart();
         self.subtitle = None;
@@ -3294,6 +3299,7 @@ impl Game {
                 }
                 None => {
                     self.possessed = None;
+                    self.possessed_spell = None;
                     self.group_select = false;
                     self.world.release_possession();
                     self.toast = Some((
@@ -3590,6 +3596,8 @@ impl Game {
         if self.possessed.is_some() && button == Click::Left {
             if self.group_select {
                 self.add_to_possessed_group((tx, ty));
+            } else if let Some(slot) = self.possessed_spell {
+                self.possessed_cast_at((tx, ty), slot);
             } else {
                 self.possessed_attack_at((tx, ty));
             }
@@ -3956,6 +3964,8 @@ impl Game {
         }
         let (id, at, kind) = (creature.id, creature.at, creature.kind);
         self.possessed = Some(id);
+        self.possessed_spell = None;
+        self.group_select = false;
         self.world.note_possession(id);
         self.cam_x = at.0 as f64;
         self.cam_y = at.1 as f64;
@@ -3968,6 +3978,7 @@ impl Game {
     /// Leave possession. The party disbands, as manual 15.3.1 says.
     pub fn release_possession(&mut self) -> bool {
         let had = self.possessed.take().is_some();
+        self.possessed_spell = None;
         self.group_select = false;
         if had {
             self.world.release_possession();
@@ -4214,6 +4225,56 @@ impl Game {
         self.collect_sound();
     }
 
+    /// Select the possessed creature's spell row, or `None` for melee.
+    fn select_possessed_spell(&mut self, slot: Option<usize>) {
+        let Some(id) = self.possessed else {
+            return;
+        };
+        self.group_select = false;
+        self.possessed_spell = slot;
+        let label = match slot {
+            None => "Melee attack selected.".to_string(),
+            Some(index) => {
+                let spell = self
+                    .world
+                    .creatures
+                    .iter()
+                    .find(|creature| creature.id == id)
+                    .and_then(|creature| {
+                        creature.kind.spell_slots().get(index)
+                    })
+                    .map(|row| row.spell.name());
+                match spell {
+                    Some(name) => format!("{name} selected."),
+                    None => format!("Spell slot {} is empty.", index + 1),
+                }
+            }
+        };
+        self.toast = Some((label, Instant::now()));
+    }
+
+    /// Cast the selected possessed spell row toward the clicked tile.
+    fn possessed_cast_at(&mut self, at: (i32, i32), slot: usize) {
+        let Some(id) = self.possessed else {
+            return;
+        };
+        let Some(origin) = self
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == id)
+            .map(|creature| creature.at)
+        else {
+            return;
+        };
+        let facing = (at.0 - origin.0, at.1 - origin.1);
+        match self.world.cast_possessed_spell(id, slot, facing) {
+            Ok(()) => self.toast = None,
+            Err(message) => self.toast = Some((message, Instant::now())),
+        }
+        self.collect_sound();
+    }
+
     /// Send the possessed group to a tile.
     fn order_group(&mut self, at: (i32, i32)) {
         match self.world.order_group_move(at) {
@@ -4282,6 +4343,7 @@ impl Game {
         self.drag = None;
         self.group_select = false;
         self.possessed = None;
+        self.possessed_spell = None;
         self.carried = None;
         self.temple_panel = None;
         self.centre_heart();
@@ -4519,6 +4581,7 @@ impl Game {
         self.drag = None;
         self.group_select = false;
         self.possessed = None;
+        self.possessed_spell = None;
         self.carried = None;
         self.centre_heart();
         self.subtitle = None;
@@ -4551,6 +4614,18 @@ impl Game {
             return true;
         }
         match key.to_ascii_lowercase().as_str() {
+            "1" if self.possessed.is_some() => {
+                self.select_possessed_spell(None);
+            }
+            "2" if self.possessed.is_some() => {
+                self.select_possessed_spell(Some(0));
+            }
+            "3" if self.possessed.is_some() => {
+                self.select_possessed_spell(Some(1));
+            }
+            "4" if self.possessed.is_some() => {
+                self.select_possessed_spell(Some(2));
+            }
             "7" if self.possessed.is_some() => {
                 self.group_select = !self.group_select;
                 self.toast = Some((
@@ -9258,6 +9333,64 @@ mod tests {
         assert_eq!(game.possessed, None);
         assert!(!game.group_select);
         assert_eq!(game.world.group_count(), 0);
+    }
+
+    #[test]
+    fn possessed_spell_keys_pick_a_row_and_left_click_casts_it() {
+        let mut game = game();
+        let (id, at) = game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind != CreatureKind::Imp)
+            .map(|creature| (creature.id, creature.at))
+            .expect("a starting warlock");
+        game.hover = Some(at);
+        assert!(game.key("v"));
+        assert_eq!(game.possessed, Some(id));
+        let mode = game.mode;
+
+        // Manual 15.2: 2/3/4 pick spell rows 0/1/2, 1 picks melee.
+        assert!(game.key("2"));
+        assert_eq!(game.possessed_spell, Some(0));
+        assert_eq!(game.mode, mode, "possessed keys do not change tabs");
+        assert!(game.key("3"));
+        assert_eq!(game.possessed_spell, Some(1));
+        assert!(game.key("4"));
+        assert_eq!(game.possessed_spell, Some(2));
+        assert!(game.key("7"));
+        assert!(game.group_select);
+        assert!(game.key("2"));
+        assert!(!game.group_select, "picking a spell ends group select");
+
+        // Left-clicking a tile casts the chosen row toward that tile; with
+        // no picker target this starts action 15 along the click ray.
+        let target = (at.0 + 2, at.1);
+        let (px, py) = game.tile_centre(target.0, target.1);
+        game.press_with(px, py, Click::Left);
+        let caster = game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == id)
+            .unwrap();
+        assert!(
+            matches!(
+                caster.casting,
+                Some(freedkii_core::Cast {
+                    spell: freedkii_core::CreatureSpell::Fireball,
+                    target: freedkii_core::CastTarget::Direction(direction),
+                }) if direction != (0, 0)
+            ),
+            "the click casts the selected spell along its ray"
+        );
+        assert_eq!(caster.spell_cooldown, 33);
+
+        assert!(game.key("1"));
+        assert_eq!(game.possessed_spell, None);
+        assert_eq!(game.mode, mode);
+        assert!(game.release_possession());
+        assert_eq!(game.possessed_spell, None);
     }
 
     #[test]

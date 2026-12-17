@@ -2995,7 +2995,16 @@ already-ported attack order. `World::cast_possessed_spell` applies that
 explicit row through the same repeat gate, immediate branches, self
 override and picker as the automatic walk; unlike the automatic walk it
 does not test the row's minimum level, because `0x484d40` tests only the
-row id and clock.
+row id and clock. The click handler's no-target branch (`0x508e2d`) is
+modelled too: it stamps `+0x41a` and, unless the spell's shot type is
+`0x1e` (Mistress Lightning and Fairy Lightning), starts action 15 aimed
+along the click ray, waits the row's cooldown and then hits the nearest
+eligible thing near that ray inside the wide range with a clear line. The
+original spawns a physical shot from the muzzle and tests its collision;
+that trajectory is approximated by the ray, and a ray with nothing on it
+misses. The `shot_type` table is the shipped `CreatureSpells.kwd` byte at
+record `+0xE7`. The automatic AI path still spends nothing when its picker
+is empty because it starts action 16 directly (`0x459f17`).
 The Fairy's Wind remains left out rather than given an invented effect. The
 executable's own choice is recovered (`docs/reversing-dkii-exe.md`): it walks
 the creature's three-slot table at `player+0x5e1`, skips an empty row, a row whose
@@ -3222,11 +3231,14 @@ still in the hero scan.
 The engine's picker can never return the caster itself: the direction to its
 own tile has zero length, so `0x509080` leaves the normalised facing at zero and
 scores it `0x1000`, outside the cone. A hurt caster therefore no longer mends
-itself. The original's no-target branch (`0x508e2d`) starts action 15, an
-animation/no-shot action, and still stamps the repeat clock at `0x508f19`; the
-port models neither that action nor its stamp, so a picker with no answer
-leaves the slot unspent, and a cast's cooldown is spent only when a cast is
-actually issued. This is the remaining action-15 divergence.
+itself. The original's no-target branch (`0x508e2d`) starts action 15 and
+still stamps the repeat clock at `0x508f19`; the port models both for an
+explicit
+possessed click through `CastTarget::Direction`. Shot type `0x1e` skips the
+action start but still stamps the clock, so Lightning spends its repeat
+gate without a wind-up. For automatic casting a picker with no answer still
+starts no action and spends no cooldown, because the AI starts action 16
+directly rather than through the click handler.
 
 A cast is not instant. `0x490550` spawns nothing before
 `now > creature+0x3a4 + row[+2]`, where the action starter `0x48e430` stamped
@@ -3235,8 +3247,10 @@ a waiting caster keeps its action (the handler returns 1) and a spawned shot
 ends it (returns 0), so one action is one shot. The port models that wind-up:
 choosing a slot records the slot and its target in `Creature::casting` and sets
 `spell_cooldown` to `slot.cooldown_ticks()`, and the shot - or a heal's impact -
-lands on the tick that countdown reaches zero. A picker that finds no target
-starts no action, so it spends no cooldown either. A target that has died in the
+lands on the tick that countdown reaches zero. In the automatic path a picker
+that finds no target starts no action, so it spends no cooldown either; the
+possessed click path's action-15 exception above is the one divergence. A
+target that has died in the
 meantime ends the cast with no shot, as the handler's existence check does. The
 engine's test is strict (`ja`), so its shot leaves one tick after the port's
 countdown reaches zero. Bit `0x80` of `creature+0x3e5` skips the wait
