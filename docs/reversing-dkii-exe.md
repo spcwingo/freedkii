@@ -9230,10 +9230,11 @@ selects between the two flags by definition `+0x686` bit 0, loaded by
 only Imp and Dwarf have bit 0 set in the shipped 44 rows. The same word's
 bits 9 and 17 gate Turncoat and Chicken immunity (see the spell section).
 The byte `creature+0x2ea` is read at `0x481b03`, but an exhaustive scan
-finds no writer in the executable, so it stays zero. The dword `creature+0x2bb` is
-written only at `0x4de1ff` and `0x4de214` inside `0x4ddf30(creature,
-mode)`'s mode-0 path. That path first returns untouched when word
-`creature+0x3f1` (`CasinoBigWinnerGameTickRemaining`) is nonzero. It
+finds no writer in the executable, so it stays zero. The dword
+`creature+0x2bb` is written only at `0x4de1ff` and `0x4de214` inside
+`0x4ddf30(creature, mode)`'s mode-0 path. That path first returns
+untouched when word `creature+0x3f1` (`CasinoBigWinnerGameTickRemaining`)
+is nonzero. It
 resolves the room descriptor from the tile, looks up the 0x29-byte table
 row at `0x693d37 + kind * 0x29`, and reads the row's `+0x19` use action
 and `+0x25` permission id. A Torture Chamber row also runs `0x4e6d60`.
