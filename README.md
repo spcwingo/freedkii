@@ -81,8 +81,9 @@ damages what it hits and itself on landing). Left click or `Space` strikes
 or casts the selected spell toward the clicked or hovered tile; a possessed
 blind aim launches a physical shot at the shipped `Shots.kwd` speed that
 stops at walls, creatures, heroes and dead bodies. Holding `Shift` sets the
-run mode and `Ctrl` sets the Creep bit; the run/creep speed words are
-recorded but not yet loaded into the tile-step movement.
+run mode (`+0x5b8`) and `Ctrl` sets the Creep bit. A run step uses the
+shipped run speed; Creeping does not load `+0x5bc`, which belongs to the
+AI's movement mode two rather than command `0x22`.
 
 With FFmpeg installed, every realm opens with its own `CutSceneLevelN.tgq`,
 decoded from `Data/Movies` and skippable with any key; the outro plays when all

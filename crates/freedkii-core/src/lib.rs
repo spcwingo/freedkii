@@ -2986,6 +2986,56 @@ impl CreatureKind {
         }
     }
 
+    /// The shipped run speed, the definition word `+0x5B8`.
+    ///
+    /// `0x48A150` fills it from `Creatures.kwd` `+0xEB8`, divided by the
+    /// level cadence exactly like the walk speed. Command `0x21`
+    /// (`0x50B180`) selects it through `0x480CE0` when the mode is one.
+    pub fn run_speed(self) -> u32 {
+        match self {
+            CreatureKind::Imp => 1884,
+            CreatureKind::BileDemon => 573,
+            CreatureKind::Mistress | CreatureKind::DarkElf | CreatureKind::Goblin
+            | CreatureKind::Vampire => 1290,
+            CreatureKind::Skeleton => 921,
+            CreatureKind::Warlock | CreatureKind::Troll | CreatureKind::Salamander => 1105,
+            CreatureKind::BlackKnight => 921,
+            CreatureKind::DarkAngel => 1648,
+            CreatureKind::Horny => 819,
+        }
+    }
+
+    /// The shipped third speed, the definition word `+0x5BC`.
+    ///
+    /// `0x48A150` fills it from the settings dword at `+0x1127` (the
+    /// unaligned `Creatures.kwd` dword `+0xD37`), divided by the cadence.
+    /// `0x480CE0` selects it for mode two, which the prey and fight AI use;
+    /// command `0x22` does not select it (see [`Self::speed_for_mode`]).
+    pub fn creep_speed(self) -> u32 {
+        match self {
+            CreatureKind::Imp => 1024,
+            CreatureKind::BileDemon => 204,
+            CreatureKind::Mistress | CreatureKind::DarkElf | CreatureKind::Skeleton => 512,
+            CreatureKind::Goblin | CreatureKind::Vampire | CreatureKind::Warlock
+            | CreatureKind::Troll | CreatureKind::Salamander => 409,
+            CreatureKind::BlackKnight | CreatureKind::DarkAngel => 307,
+            CreatureKind::Horny => 819,
+        }
+    }
+
+    /// The speed word `0x480CE0` selects for a movement mode.
+    ///
+    /// Mode zero takes `+0x5B4`, mode one `+0x5B8`, and mode two `+0x5BC`.
+    /// The port's Creeping bit is separate: command `0x22` only toggles
+    /// `+0x3E5` bit 12 and no shipped instruction reads that bit for speed.
+    pub fn speed_for_mode(self, mode: u8) -> u32 {
+        match mode {
+            0 => self.walk_speed(),
+            1 => self.run_speed(),
+            _ => self.creep_speed(),
+        }
+    }
+
     /// Ticks per tile of movement, from the shipped walk speed.
     ///
     /// A tile is [`TILE_UNITS`] of the same 12.12 units, so the engine needs
@@ -2994,6 +3044,11 @@ impl CreatureKind {
     /// nearest tick, so the Imp's 1884 is 6.5 and the port walks it in 7.
     pub fn move_cooldown(self) -> u32 {
         ticks_per_tile(self.walk_speed())
+    }
+
+    /// Ticks per tile for a movement mode, using its selected speed word.
+    pub fn move_cooldown_for_mode(self, mode: u8) -> u32 {
+        ticks_per_tile(self.speed_for_mode(mode))
     }
 
     /// Mana cost to summon.
@@ -5496,9 +5551,52 @@ impl HeroKind {
         }
     }
 
+    /// The shipped run speed, `Creatures.kwd` `+0xEB8` divided by cadence.
+    pub fn run_speed(self) -> u32 {
+        match self {
+            HeroKind::Chicken => 1884,
+            HeroKind::Guard | HeroKind::Knight | HeroKind::Giant
+            | HeroKind::BlackKnight => 921,
+            HeroKind::Thief | HeroKind::Dwarf | HeroKind::Monk
+            | HeroKind::Wizard => 1105,
+            HeroKind::ElvenArcher => 1648,
+            HeroKind::Rogue => 1290,
+            HeroKind::Fairy | HeroKind::Firefly => 1146,
+        }
+    }
+
+    /// The shipped third speed, the unaligned `+0xD37` row dword divided
+    /// by cadence.
+    pub fn creep_speed(self) -> u32 {
+        match self {
+            HeroKind::Chicken => 1024,
+            HeroKind::Guard | HeroKind::Knight | HeroKind::Giant
+            | HeroKind::BlackKnight => 307,
+            HeroKind::Thief | HeroKind::Wizard | HeroKind::Rogue => 409,
+            HeroKind::ElvenArcher => 409,
+            HeroKind::Monk => 307,
+            HeroKind::Dwarf | HeroKind::Firefly => 819,
+            HeroKind::Fairy => 512,
+        }
+    }
+
+    /// The speed word selected for a movement mode.
+    pub fn speed_for_mode(self, mode: u8) -> u32 {
+        match mode {
+            0 => self.walk_speed(),
+            1 => self.run_speed(),
+            _ => self.creep_speed(),
+        }
+    }
+
     /// Ticks per tile of movement, from the shipped walk speed.
     pub fn move_cooldown(self) -> u32 {
         ticks_per_tile(self.walk_speed())
+    }
+
+    /// Ticks per tile for a movement mode, using its selected speed word.
+    pub fn move_cooldown_for_mode(self, mode: u8) -> u32 {
+        ticks_per_tile(self.speed_for_mode(mode))
     }
 
     /// Decompose points this hero's corpse gives a graveyard.
@@ -12629,9 +12727,9 @@ impl World {
 
     /// Move one creature a single tile under the Keeper's direct control.
     /// Set the possessed creature's run/walk mode, command `0x21`
-    /// (`0x50b180`) through `0x480ce0`: zero walks, one runs. The
-    /// original also swaps the pace word to `+0x5b8`; the port's
-    /// tile-step movement keeps the walk cadence and records the mode.
+    /// (`0x50b180`) through `0x480ce0`: zero walks, one runs. The next
+    /// direct step uses that mode's shipped speed word (`+0x5b4`/
+    /// `+0x5b8`), so Shift shortens the stride cooldown.
     pub fn set_possessed_movement(
         &mut self,
         id: u32,
@@ -12650,7 +12748,9 @@ impl World {
     }
 
     /// Set the possessed creature's Creeping/Cloak bit (`+0x3e5` bit 12),
-    /// the field command `0x22` (`0x50b1d0`) toggles.
+    /// the field command `0x22` (`0x50b1d0`) toggles. This does not select
+    /// `+0x5bc`: that word belongs to movement mode two, used by the prey
+    /// and fight AI, not to the Creeping bit.
     pub fn set_possessed_creeping(
         &mut self,
         id: u32,
@@ -12680,6 +12780,9 @@ impl World {
         if self.creatures[index].frozen > 0 {
             return Err("the creature is frozen solid".to_string());
         }
+        if self.creatures[index].move_cooldown > 0 {
+            return Err("the creature is still recovering its stride".to_string());
+        }
         let target = (
             self.creatures[index].at.0 + dx,
             self.creatures[index].at.1 + dy,
@@ -12705,7 +12808,9 @@ impl World {
             return Err("something is already there".to_string());
         }
         self.creatures[index].at = target;
-        self.creatures[index].move_cooldown = 0;
+        self.creatures[index].move_cooldown = self.creatures[index]
+            .kind
+            .move_cooldown_for_mode(self.creatures[index].movement_mode);
         self.creatures[index].job = Job::Idle;
         Ok(())
     }
@@ -29798,6 +29903,73 @@ mod tests {
     }
 
     #[test]
+    fn possessed_run_and_walk_select_shipped_stride_pacing() {
+        let mut world = World::campaign(6);
+        let (id, at) = world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind == CreatureKind::Warlock)
+            .map(|creature| (creature.id, creature.at))
+            .expect("a starting warlock");
+        world.note_possession(id);
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == id)
+            .unwrap();
+        world.creatures[index].move_cooldown = 0;
+        let walk_ticks = world.creatures[index].kind.move_cooldown_for_mode(0);
+        let run_ticks = world.creatures[index].kind.move_cooldown_for_mode(1);
+        assert_eq!(walk_ticks, 20);
+        assert_eq!(run_ticks, 11);
+        let step = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            .into_iter()
+            .find(|&(dx, dy)| {
+                let target = (at.0 + dx, at.1 + dy);
+                world.grid.get(target.0, target.1).map(Tile::is_walkable)
+                    == Some(true)
+                    && world.creatures.iter().all(|c| c.at != target)
+                    && world.heroes.iter().all(|h| h.at != target)
+            })
+            .expect("a walkable neighbouring tile");
+        world.set_possessed_movement(id, true).unwrap();
+        world.move_creature(id, step.0, step.1).unwrap();
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == id)
+            .unwrap();
+        assert_eq!(world.creatures[index].move_cooldown, run_ticks);
+        assert!(
+            world.move_creature(id, step.0, step.1).is_err(),
+            "a second step waits for the stride clock"
+        );
+        for _ in 0..run_ticks {
+            world.step();
+        }
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == id)
+            .unwrap();
+        assert_eq!(world.creatures[index].move_cooldown, 0);
+        world.set_possessed_movement(id, false).unwrap();
+        let target = (
+            world.creatures[index].at.0 + step.0,
+            world.creatures[index].at.1 + step.1,
+        );
+        if world.grid.get(target.0, target.1).map(Tile::is_walkable) == Some(true) {
+            world.move_creature(id, step.0, step.1).unwrap();
+            let index = world
+                .creatures
+                .iter()
+                .position(|creature| creature.id == id)
+                .unwrap();
+            assert_eq!(world.creatures[index].move_cooldown, walk_ticks);
+        }
+    }
+
+    #[test]
     fn a_possessed_creature_can_move_and_be_slapped() {
         let mut world = World::campaign(6);
         let (id, at) = world
@@ -33797,6 +33969,20 @@ mod tests {
         assert_eq!(HeroKind::Knight.move_cooldown(), 24);
         assert_eq!(HeroKind::Firefly.move_cooldown(), 11);
         assert_eq!(HeroKind::Dwarf.move_cooldown(), 13);
+        assert_eq!(CreatureKind::Imp.run_speed(), 1884);
+        assert_eq!(CreatureKind::Imp.creep_speed(), 1024);
+        assert_eq!(CreatureKind::Mistress.run_speed(), 1290);
+        assert_eq!(CreatureKind::Mistress.creep_speed(), 512);
+        assert_eq!(CreatureKind::BlackKnight.run_speed(), 921);
+        assert_eq!(CreatureKind::BlackKnight.creep_speed(), 307);
+        assert_eq!(HeroKind::ElvenArcher.run_speed(), 1648);
+        assert_eq!(HeroKind::Dwarf.creep_speed(), 819);
+        assert_eq!(HeroKind::Monk.creep_speed(), 307);
+        assert_eq!(CreatureKind::Imp.speed_for_mode(0), 1884);
+        assert_eq!(CreatureKind::Imp.speed_for_mode(1), 1884);
+        assert_eq!(CreatureKind::Imp.speed_for_mode(2), 1024);
+        assert!(CreatureKind::Warlock.move_cooldown_for_mode(1)
+            < CreatureKind::Warlock.move_cooldown());
         assert_eq!(TICKS_PER_ENGINE_TURN, 3);
         assert_eq!(ticks_per_tile(0), 1, "a still thing still has a clock");
         assert_eq!(ticks_per_tile(TILE_UNITS as u32), TICKS_PER_ENGINE_TURN);

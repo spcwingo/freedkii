@@ -3026,9 +3026,13 @@ a `ThrownCreature` with 12.12 fixed-point position and velocity, launched at
 a sub-tile carve against walls. The port uses eight substeps per tick and
 `-8 << 8` per turn for gravity; the original's gravity constant and exact
 box overlap are not recovered. Command `0x21` sets the run/walk mode in
-`+0x3ba`; the GUI maps held `Shift` to it and `Ctrl` to the Creeping bit,
-but the tile-step movement still uses each kind's walk cadence and does not
-load the `+0x5b8`/`+0x5bc` speed words. While possessing, `Space` fires the
+`+0x3ba`; the GUI maps held `Shift` to it and `Ctrl` to the Creeping bit.
+Direct possessed steps now load the shipped speed word for the mode:
+`+0x5b4` for walk and `+0x5b8` for run, pacing the next step from
+`ticks_per_tile` of that word. The third word `+0x5bc` is selected by
+movement mode two, which the prey and fight AI use; command `0x22` only
+toggles the Creeping bit and no shipped instruction reads that bit for
+speed, so Ctrl does not select `+0x5bc`. While possessing, `Space` fires the
 selected attack or spell and `Insert` toggles zoomed sniper view. Command
 `0x1f` praying and `0x22` creeping are modelled as fields but those kinds
 are not Keeper creature rows in this port, and command `0x1d`

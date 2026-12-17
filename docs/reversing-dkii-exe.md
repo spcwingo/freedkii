@@ -306,8 +306,11 @@ floor of one for a nonzero row (`0x48A31D`). That is the value the speed
 handler `0x485010` reads as the creature's base pace and restores when
 `SpeedChangeTimer` runs out (`0x486280`), and the Freeze debuff leaves it
 alone. The same block fills `+0x5B8` from `+0x12A8` (`0x48A32D`) and `+0x5BC`
-from `+0x12AC`; the `Alter Speed` action asks the renderer for all three, but
-the second and third are not read by any movement path found so far. In 12.12
+from the row's unaligned dword at `+0xD37` (`0x48A35E` reads `+0x1127`).
+`0x480CE0` selects all three by movement mode: `+0x5B4` for mode zero,
+`+0x5B8` for mode one and `+0x5BC` for mode two. The AI uses mode two in
+prey and fight routines (`0x45F2A0`, `0x45FAE0`), while command `0x22` only
+toggles the Creeping bit and nothing reads that bit for speed. In 12.12
 units a tile is 4096, so a row's quotient is also its turns per tile: the Imp's
 1884 is 2.17, the Black Knight's 512 eight. With the session's four turns a
 second (`1000 / session[+8]`, constructor `0x519B5F`) that is 0.54 s a tile for
@@ -5036,7 +5039,10 @@ Rogue or Thief: it rejects a cell owned by the caster side or the neutral
 side and stores the target owner in `SneakingAs` `+0x496`. Command `0x21`
 (`0x50b180`) is not an ability at all: it calls `0x480ce0(creature,
 cmd[0] != 0, 0)`, storing the run/walk mode in `+0x3ba` and selecting
-`definition+0x5b4`/`+0x5b8`/`+0x5bc` as the walk speed. Command `0x20`
+`definition+0x5b4`/`+0x5b8`/`+0x5bc` as the active speed word. The port
+uses those shipped words for direct possessed step pacing: walk selects
+`+0x5b4`, run selects `+0x5b8`, and movement mode two selects `+0x5bc`.
+Command `0x20`
 (`0x50b170`) is a one-answer stub.
 
 Command `0x1b` (`0x509ef0`) is Hypnotise. It filters candidates on bit 16 of
@@ -5070,9 +5076,10 @@ its tile and reverses both axes, and on `z <= 0` deals
 choice (`-8 << 8` per turn), and the exact original collision box is not
 recovered. The GUI maps `Space` to firing the selected attack or spell,
 `Shift`/`Ctrl` while moving to the movement-mode and Creeping fields, and
-`Insert` to a zoomed sniper camera; `Shift`/`Ctrl` do not yet load the
-`+0x5b8`/`+0x5bc` speed words into tile-step movement. The held word and
-flight are transient like the other possessed state.
+`Insert` to a zoomed sniper camera. `Shift` selects the run speed word
+`+0x5b8` for direct steps, while `Ctrl` sets the Creeping bit only:
+command `0x22` does not select `+0x5bc`, which belongs to AI movement mode
+two. The held word and flight are transient like the other possessed state.
 
 ## Recovered: what fills the three creature-spell rows
 
