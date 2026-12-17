@@ -922,11 +922,12 @@ keeper spell applies (Fireball 50, Arrow 100). The two words at
 runtime.
 
 The impact now carries the four creature status timers: `armour_timer`,
-`invulnerable_timer`, `on_fire_counter` and `on_fire_player`. They tick on
-creatures and heroes and round-trip in save format 68. `take_damage` applies
-the recovered 128 scale, freeze +32, armour -64, trap-victim brain message
-+128 and a Combat Pit fighter's factor replaced by 25 (variable 239 ships
-20, scaled by 128/100); the Horny
+`invulnerable_timer`, `on_fire_counter` and `on_fire_player`, plus the
+`lightning_timer` reaction timer; all tick on creatures and heroes and
+round-trip in save format 70. `take_damage` applies the recovered 128 scale,
+freeze +32, armour -64, trap-victim brain message +128 and a Combat Pit
+fighter's additive term `25 - 128` (variable 239 ships 20, scaled by
+128/100); the Horny
 `0x4000` change-immunity and `0x400000` damage-immunity flags are honoured.
 `take_shot_damage` refuses damage under `InvulnerableTimer` and fires the
 element-4 trigger at 20% health or below, setting ten turns and the shot
@@ -937,10 +938,15 @@ Water (row 4), which blocks ignition. The possessed bit of `+0x3e5` now
 takes the same -64 through each creature's mirrored flag; the held/dying
 bits, the vtable `+0x94` gate (`+0x3c6` being dragged) and the in-hand gate
 are unreachable in the port's model because carried creatures leave the world
-and the interface drags tiles, not creatures. The `0x45ded0` trap-victim side
-effect and `OnFireCounter` expiry visuals/audio remain recorded but not
-modelled. There is still no generic shot object or
-class-2/class-4 target layer in the port.
+and the interface drags tiles, not creatures.
+
+The `0x47bcf0` trap-enter adjustment, `0x489760` reaction (message, action
+52/53, condition 15) and `0x47bd50` `0xfc`/`0xfe` chain are modelled;
+`PrisonOwner` (`+0x3ca`) is not, so possession is treated as zero. Heroes
+carry the reaction brain, message health cost and lightning timer but have no
+action state, so only creatures run actions 52/53. `OnFireCounter` expiry
+visuals/audio remain recorded but not modelled. There is still no generic
+shot object or class-2/class-4 target layer in the port.
 
 The Casino's own room object has no gold rule. Its descriptor row is kind
 `0xf` in the packed table at `0x693ddb` (stride `0x29`): init `0x4cc380`,
@@ -974,11 +980,14 @@ shorter path when it belongs to the payload's player: kind 0xc — 12 in the
 shipped ordering, the Torture Chamber — subtracts the same field and returns
 without the facing, vector and effect.
 
-So the field is not torture-specific, and `Creatures.kwd` `+0xF16` is its
-source. Its role is open: the shipped column is a percentage-shaped 100..273
-beside a damage column of 30..1600 and health of 500..8000. The port keeps its
-conversion timer, applies nothing from this field, and does not model torture
-health loss.
+So the field is not torture-specific: `Creatures.kwd` `+0xF16` is the
+message health cost table, 1-based across the 44 shipped rows (100..273).
+The `0xce`/`0xfc` tail `0x484208` applies `-word[record+0x61a]` through
+`0x4a98b0`, so entering those messages costs health at the current damage
+factors. `creature_record_message_cost` reads the table; accepted `0xce` or
+`0xfc` reactions (trap effects, lightning hits, boulder hits) apply it for
+creatures and heroes, while `0xfd`/`0xfe` cost nothing. Torture health loss is
+still not modelled.
 
 The creature health entrance is ported too. `Creature::take_damage` is
 `FUN_004a98b0` for a creature: the amount is scaled by 128/128 and by 160/128
@@ -1025,8 +1034,8 @@ itself is ported: every hit that reaches a creature — a hero's blow, a
 sentry bolt, a trap's blast, a magic door's fireball, hunger and a slap —
 goes through `take_damage`, as the exe's 72 call sites funnel into the one
 function. The port now applies every recovered factor: armour, possession,
-the trap victim's doubling and the Combat Pit's replacement factor. The
-level-scaled heal cap is the creature's own `max_hp()`.
+the trap victim's doubling and the Combat Pit's additive `25 - 128` term.
+The level-scaled heal cap is the creature's own `max_hp()`.
 
 The runtime creature's own fields are named as well: `FUN_00488270` prints 164 of
 them and the executable ships the format strings that name each one, so the block
@@ -1352,13 +1361,15 @@ boulder landing on something is a kill rather than a damage number. It then
 `SetState(0x11)` at `0x4A5CBE`, putting the object in state 17: `0x495F40`
 dispatches `StateId` through 20-byte entries at `0x6CFA04` (built by
 `0x4956F0`), and handler `0x4983D0` advances and collides it. The collision
-`0x4979B0` damages each thing it meets by `word[thingDefinition+0x91]`, clamped
-to the boulder's remaining health, and adds the same amount to the boulder's
-wear `+0x155`; `0x49BF7D` stores that definition word into a creature's `+0x40`
-at creation, so it is the thing's maximum health and every contact is lethal.
-The boulder destroys itself once wear reaches its `+0x40` health, so its 4000
-buys it only a few victims. The earlier `+0x13C`/`+0x140` sweep (`0x4A3570`)
-belongs to a different object class and stays unused.
+`0x4979B0` skips a victim whose current message is `0x4c`/`0xfd` or that is
+dying, then deals `min(level-scaled max health / 2, health - wear)` through
+the trap damage context and adds the health actually lost to the boulder's
+wear `+0x155`. A surviving victim takes reaction `0xfd` unless its previous
+message row has group 1 or it is possessed (creatures only; the `PrisonOwner`
+check is treated as zero). The boulder destroys itself once wear reaches its
+`+0x40` health, so its 4000 lasts several hits. The earlier
+`+0x13C`/`+0x140` sweep (`0x4A3570`) belongs to a different object class and
+stays unused.
 
 The rest of the tick is two helpers. `0x497E70` moves the boulder 1228 world
 units per tick (variable 158's 4915 over the game rate 4), scaled by variable
@@ -1382,11 +1393,13 @@ seven and four ticks respectively.
 
 The port resolves a boulder trap on its own tile, which is exactly the spawn
 crush, and then models the roll as `RollingBoulder` in `World::run_boulders`:
-1228 units a tick slowing with the wear, the victim's own maximum health on
-contact, ground wear on water/lava/those three room kinds, and the break at
-4000. Four choices are the port's own, and the code says so: the roll uses
-four directions instead of eight (the spawn aim rounds to the dominant axis,
-and a victim on the trap tile itself leaves no aim, so it starts east); a door
+1228 units a tick slowing with the wear, half maximum health on contact
+(through the trap damage context with the `0xfd` reaction and message cost),
+wear by health actually lost, ground wear on water/lava/those three room
+kinds, and the break at 4000. Four choices are the port's own, and the code
+says so: the roll uses four directions instead of eight (the spawn aim rounds
+to the dominant axis, and a victim on the trap tile itself leaves no aim, so
+it starts east); a door
 tile blocks, since the port has no open/closed door state; when no lane at all
 is open the boulder shatters rather than choosing a random perpendicular; and
 the three-tile shove is modelled as the recovered dread share (701 split by
@@ -1401,6 +1414,13 @@ A guard post has no shot
 (the byte is 0). The
 `freedkii-kwd` `building_costs` test pins every trap's byte and damage to
 the files.
+
+The Lightning trap follows the block at `0x4a60e0`: records 21 and 28 skip
+it entirely, water doubles the 25-point base, the hit goes through the trap
+damage context, `lightning_timer` is set to 20 engine turns (60 port ticks),
+and `0xfc` is posted unless the target is already in active kind `0x17`
+(Cyclone), is health-change immune or is possessed. Mistress and Fairy
+Lightning hits use the same reaction and timer.
 
 A freeze trap senses intruders within one tile and catches everyone in that
 3x3 blast for ten seconds: they can neither move nor fight, and an intruder
@@ -2947,8 +2967,9 @@ Army, Raise Dead and Knives are left unassigned rather than invented. The
 `Cast Armour` skill (record 15, power 80) sets the target's armour timer to
 80 turns; record 16 `Invulnerable` sets the invulnerability timer to 5
 seconds, though no shipped creature or hero slot selects it. The save carries
-each creature's spell timer, the four status timers, and the slow and sleep
-timers (format 69 keeps the latter; older saves start with them clear).
+each creature's spell timer, the four status timers, `lightning_timer`, and
+the slow and sleep timers (format 70 appends `lightning_timer` after the
+slow/sleep fields; older saves start it at zero).
 
 The executable's cast handler has no target preference of its own: creature
 action ids 16 and 31 both run `0x490550`, which fires at `creature+0x39c`. That
@@ -4016,8 +4037,9 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   order, drop a row whose minimum level is above the caster's, and keep the
   last row that passes. A level-1 Wizard casts Fireball and a level-4 Wizard
   Firebomb; a level-4 Fairy opens Lightning and a level-8 Fairy or Monk opens
-  Cast Armour (Haste is modelled at Monk level 4; Wind remains unmodelled,
-  so a level-10 Fairy keeps Cast Armour). Map-placed heroes and hero-party
+  Cast Armour (Haste is modelled at Monk level 4; Wind remains unmodelled
+  because `0x4a58b0` needs the shot/facing-angle layer the port lacks, so a
+  level-10 Fairy keeps Cast Armour). Map-placed heroes and hero-party
   records carry
   their authored level (`PlacedHero::level`, `ScriptHero::level`), which the
   save keeps; a generated wave hero enters at level 1. The cast uses the row's

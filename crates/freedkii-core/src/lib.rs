@@ -669,11 +669,46 @@ pub const ARMOUR_DAMAGE_REDUCTION: i32 = 64;
 /// A trap victim's brain message (`0xce`, `0xfc`, `0xfd` or `0xfe`) adds
 /// this to the damage scale in `FUN_004a98b0`.
 pub const TRAP_VICTIM_DAMAGE_SCALE: i32 = 128;
-/// A Combat Pit fighter's factor, replacing the base 128.
+/// A Combat Pit fighter's factor adjustment.
 /// `GlobalVariables.kwd` variable 239 ships 20 and no shipped level
 /// overrides it; `0x511451` builds the word at `0x6dda7e` as
-/// `20 * 128 / 100 = 25`.
+/// `20 * 128 / 100 = 25`. `FUN_004a98b0` adds this value minus the base
+/// 128 (`lea edi,[edi+ecx-0x80]`) to the running factor, so it is an
+/// adjustment rather than a replacement.
 pub const COMBAT_PIT_DAMAGE_SCALE: i32 = 25;
+/// Percentage of the remaining trap-reaction delay that `FUN_0047bcf0`
+/// adds when a trap victim takes further damage. `GlobalVariables.kwd`
+/// variable 181 ships 25 and no shipped level overrides it.
+pub const TRAP_ENTER_TICK_PERCENT: u32 = 25;
+/// Engine turns the lightning impact sets `LightningTimer` to
+/// (`word [thing+0x4d6] = 0x14` at `0x4a61da`).
+pub const LIGHTNING_TIMER_TURNS: u32 = 20;
+/// Port ticks the lightning timer lasts.
+pub const LIGHTNING_TIMER_TICKS: u32 = LIGHTNING_TIMER_TURNS * TICKS_PER_ENGINE_TURN;
+
+/// Context `FUN_004a98b0` needs for a trap-victim damage call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TrapDamageContext {
+    /// Level clock in port ticks.
+    pub now: u64,
+    /// Result of the group-fear ring check (`FUN_0045ded0`).
+    pub group_fear: bool,
+    /// Trap-reaction delay in port ticks.
+    pub trap_delay_ticks: u32,
+    /// Remaining-delay percentage (variable 181, shipped 25).
+    pub trap_delay_percent: u32,
+}
+
+impl Default for TrapDamageContext {
+    fn default() -> Self {
+        TrapDamageContext {
+            now: 0,
+            group_fear: false,
+            trap_delay_ticks: 0,
+            trap_delay_percent: TRAP_ENTER_TICK_PERCENT,
+        }
+    }
+}
 /// `definition+0x686` bit 14 (`0x4000`): health changes are ignored. Horny
 /// alone carries it, and the manual calls him invincible.
 pub const HEALTH_CHANGE_IMMUNE_FLAG: u32 = 0x4000;
@@ -2562,6 +2597,41 @@ pub fn creature_record_flags(kwd_index: u8) -> Option<u32> {
     CREATURE_RECORD_FLAGS.get(index).copied()
 }
 
+/// Shipped `Creatures.kwd` record `+0xed0` trap-reaction delay values,
+/// in 1-based id order, already converted to engine turns (`raw * 4 >> 12`).
+const CREATURE_RECORD_TRAP_DELAY: [u32; 44] = [
+    0, 8, 20, 12, 8, 12, 4, 12, 8, 8, 12, 0, 16, 0, 16, 12, 8, 8, 4, 0,
+    12, 16, 16, 12, 12, 8, 12, 20, 8, 12, 8, 0, 4, 8, 8, 12, 0, 12, 12,
+    12, 8, 12, 16, 16,
+];
+
+/// The shipped trap-reaction delay in engine turns for a 1-based record id.
+pub fn creature_record_trap_delay(kwd_index: u8) -> Option<u32> {
+    let index = usize::from(kwd_index).checked_sub(1)?;
+    CREATURE_RECORD_TRAP_DELAY.get(index).copied()
+}
+
+/// Shipped `Creatures.kwd` record `+0xf16` message health costs, in 1-based
+/// id order.
+const CREATURE_RECORD_MESSAGE_COST: [u32; 44] = [
+    100, 115, 182, 125, 100, 100, 115, 125, 115, 100, 115, 100, 182, 100,
+    182, 115, 100, 115, 115, 115, 240, 182, 158, 127, 158, 115, 240, 182,
+    273, 182, 115, 100, 115, 100, 100, 100, 115, 125, 115, 126, 182, 125,
+    181, 158,
+];
+
+/// The shipped message health cost for a 1-based record id.
+pub fn creature_record_message_cost(kwd_index: u8) -> Option<u32> {
+    let index = usize::from(kwd_index).checked_sub(1)?;
+    CREATURE_RECORD_MESSAGE_COST.get(index).copied()
+}
+
+/// Whether a 1-based record has bit 0 of `Creatures.kwd +0x1545` set,
+/// which makes `FUN_004a60e0` skip the lightning block entirely.
+pub fn creature_record_lightning_skip(kwd_index: u8) -> bool {
+    matches!(kwd_index, 21 | 28)
+}
+
 /// The creature types available to the Keeper. Names are the shipped DK2
 /// creature names; the statistics are FreeDKII's own.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -2795,6 +2865,20 @@ impl CreatureKind {
     /// Chicken immunity use bits `0x200`/`0x20000` of the same word.
     pub fn scoring_flags(self) -> u32 {
         creature_record_flags(self.kwd_index()).unwrap_or(0)
+    }
+    /// Shipped trap-reaction delay in engine turns (`+0xed0`).
+    pub fn trap_reaction_delay(self) -> u32 {
+        creature_record_trap_delay(self.kwd_index()).unwrap_or(0)
+    }
+
+    /// Shipped message health cost (`+0xf16`) for an accepted reaction.
+    pub fn message_health_cost(self) -> u32 {
+        creature_record_message_cost(self.kwd_index()).unwrap_or(0)
+    }
+
+    /// Whether this row's `+0x1545` bit 0 skips the lightning block.
+    pub fn lightning_immune(self) -> bool {
+        creature_record_lightning_skip(self.kwd_index())
     }
 
     /// Attack range in tiles.
@@ -4229,6 +4313,8 @@ pub struct Creature {
     pub on_fire_counter: u32,
     /// Keeper id in OnFirePlayerId (`creature+0x45e`).
     pub on_fire_player: u8,
+    /// Ticks left on LightningTimer (`creature+0x4d6`).
+    pub lightning_timer: u32,
 }
 
 impl Creature {
@@ -4397,6 +4483,33 @@ impl Creature {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+        }
+    }
+
+    /// Start the reaction action `0x48e700` writes for timer 1.
+    ///
+    /// Action ids 52 (`0x34`) and 53 (`0x35`) are started with timer 1,
+    /// stored as `action_timer = 2`, with empty bits and target and bit 0
+    /// of `action_flags` cleared.
+    pub fn start_reaction_action(&mut self, id: u8) {
+        self.action_id = id;
+        self.action_bits = 0;
+        self.action_timer = 1 + 1;
+        self.action_target = (0, 0);
+        self.action_flags &= !0x01;
+    }
+
+    /// Toggle action 52's handler flag and clear it when the brain leaves
+    /// `0xfc` (`0x4913f0` returns 1 only while current is `0xfc`).
+    pub fn tick_reaction_action(&mut self) {
+        if self.action_id != 52 {
+            return;
+        }
+        self.action_flags |= 0x08;
+        if self.brain.current != 0xfc {
+            clear_work_action(self);
         }
     }
 
@@ -4683,12 +4796,93 @@ impl Creature {
             scale += TRAP_VICTIM_DAMAGE_SCALE;
         }
         if self.combat_pit_fighter {
-            scale = COMBAT_PIT_DAMAGE_SCALE;
+            scale += COMBAT_PIT_DAMAGE_SCALE - DAMAGE_SCALE;
         }
         scale = scale.max(0);
         let damage = (i64::from(amount) * i64::from(scale) / i64::from(DAMAGE_SCALE)) as i32;
         self.hp = (self.hp - damage).max(0);
         self.hp
+    }
+
+    /// `take_damage_with_flags` with the trap reaction context.
+    ///
+    /// The context applies `FUN_0047bcf0`'s entry-stamp adjustment when the
+    /// creature is already in a trap-victim message and the group-fear ring
+    /// check holds, before the scaled damage lands.
+    pub fn take_damage_with_flags_and_context(
+        &mut self,
+        amount: i32,
+        flags: u32,
+        context: &TrapDamageContext,
+    ) -> i32 {
+        if amount <= 0
+            || self.hp <= 0
+            || flags & HEALTH_CHANGE_IMMUNE_FLAG != 0
+            || flags & DAMAGE_IGNORE_FLAG != 0
+        {
+            return self.hp;
+        }
+        if matches!(self.brain.current, 0xce | 0xfc | 0xfd | 0xfe)
+            && context.group_fear
+            && context.trap_delay_ticks > 0
+            && context.trap_delay_percent > 0
+        {
+            self.brain.adjust_trap_enter_tick(
+                context.now,
+                context.trap_delay_ticks,
+                context.trap_delay_percent,
+            );
+        }
+        let before = self.hp;
+        let after = self.take_damage_with_flags(amount, flags);
+        if self.brain.current == 0xfc && before > after {
+            self.start_reaction_action(53);
+            let _ = self.post_message(0xfe, context.now);
+        }
+        after
+    }
+
+    /// `take_shot_damage` with the trap reaction context.
+    pub fn take_shot_damage_with_context(
+        &mut self,
+        amount: i32,
+        element: u8,
+        tile_allows_fire: bool,
+        owner: u8,
+        context: &TrapDamageContext,
+    ) -> i32 {
+        let flags = self.kind.scoring_flags();
+        self.take_shot_damage_with_flags_and_context(
+            amount,
+            element,
+            tile_allows_fire,
+            owner,
+            flags,
+            context,
+        )
+    }
+
+    /// `take_shot_damage` with exact flags and the trap context.
+    pub fn take_shot_damage_with_flags_and_context(
+        &mut self,
+        amount: i32,
+        element: u8,
+        tile_allows_fire: bool,
+        owner: u8,
+        flags: u32,
+        context: &TrapDamageContext,
+    ) -> i32 {
+        if amount <= 0 || self.hp <= 0 || self.invulnerable_timer != 0 {
+            return self.hp;
+        }
+        if element == 4 && tile_allows_fire {
+            let max = self.max_hp().max(1);
+            if self.hp * 100 / max <= ON_FIRE_THRESHOLD_PERCENT {
+                self.on_fire_counter = ON_FIRE_COUNTER_TURNS;
+                self.on_fire_player = owner;
+            }
+        }
+        self.take_damage_with_flags_and_context(amount, flags, context)
     }
 
     /// Apply the `FUN_004a33f0` shot gate before `FUN_004a98b0`.
@@ -4941,6 +5135,20 @@ impl HeroKind {
     pub fn scoring_flags(self) -> u32 {
         creature_record_flags(self.kwd_index()).unwrap_or(0)
     }
+    /// Shipped trap-reaction delay in engine turns (`+0xed0`).
+    pub fn trap_reaction_delay(self) -> u32 {
+        creature_record_trap_delay(self.kwd_index()).unwrap_or(0)
+    }
+
+    /// Shipped message health cost (`+0xf16`) for an accepted reaction.
+    pub fn message_health_cost(self) -> u32 {
+        creature_record_message_cost(self.kwd_index()).unwrap_or(0)
+    }
+
+    /// Whether this row's `+0x1545` bit 0 skips the lightning block.
+    pub fn lightning_immune(self) -> bool {
+        creature_record_lightning_skip(self.kwd_index())
+    }
 
     /// Attack range in tiles.
     pub fn range(self) -> i32 {
@@ -5152,6 +5360,10 @@ pub struct Hero {
     pub on_fire_counter: u32,
     /// Keeper id in OnFirePlayerId (`creature+0x45e`).
     pub on_fire_player: u8,
+    /// Ticks left on LightningTimer (`creature+0x4d6`).
+    pub lightning_timer: u32,
+    /// Brain message state (`creature+0x24d`), transient and unsaved.
+    pub brain: MessageBrain,
 }
 
 impl Hero {
@@ -5223,6 +5435,74 @@ impl Hero {
         let damage = (i64::from(amount) * i64::from(scale) / i64::from(DAMAGE_SCALE)) as i32;
         self.hp = (self.hp - damage).max(0);
         self.hp
+    }
+
+    /// `take_damage_with_flags` with the trap reaction context.
+    pub fn take_damage_with_flags_and_context(
+        &mut self,
+        amount: i32,
+        flags: u32,
+        context: &TrapDamageContext,
+    ) -> i32 {
+        if amount <= 0
+            || self.hp <= 0
+            || flags & HEALTH_CHANGE_IMMUNE_FLAG != 0
+            || flags & DAMAGE_IGNORE_FLAG != 0
+        {
+            return self.hp;
+        }
+        if matches!(self.brain.current, 0xce | 0xfc | 0xfd | 0xfe)
+            && context.group_fear
+            && context.trap_delay_ticks > 0
+            && context.trap_delay_percent > 0
+        {
+            self.brain.adjust_trap_enter_tick(
+                context.now,
+                context.trap_delay_ticks,
+                context.trap_delay_percent,
+            );
+        }
+        // Heroes use the same trap-victim damage addition as creatures.
+        if !matches!(self.brain.current, 0xce | 0xfc | 0xfd | 0xfe) {
+            return self.take_damage_with_flags(amount, flags);
+        }
+        let mut scale = if self.frozen > 0 {
+            FROZEN_DAMAGE_SCALE
+        } else {
+            DAMAGE_SCALE
+        };
+        if self.armour_timer > 0 {
+            scale -= ARMOUR_DAMAGE_REDUCTION;
+        }
+        scale += TRAP_VICTIM_DAMAGE_SCALE;
+        scale = scale.max(0);
+        let damage =
+            (i64::from(amount) * i64::from(scale) / i64::from(DAMAGE_SCALE)) as i32;
+        self.hp = (self.hp - damage).max(0);
+        self.hp
+    }
+
+    /// `take_shot_damage_with_flags` with the trap context.
+    pub fn take_shot_damage_with_flags_and_context(
+        &mut self,
+        amount: i32,
+        element: u8,
+        tile_allows_fire: bool,
+        owner: u8,
+        flags: u32,
+        context: &TrapDamageContext,
+    ) -> i32 {
+        if amount <= 0 || self.hp <= 0 || self.invulnerable_timer != 0 {
+            return self.hp;
+        }
+        if element == 4 && tile_allows_fire {
+            let max = self.max_hp.max(1);
+            if self.hp * 100 / max <= ON_FIRE_THRESHOLD_PERCENT {
+                self.on_fire_counter = ON_FIRE_COUNTER_TURNS;
+                self.on_fire_player = owner;
+            }
+        }
+        self.take_damage_with_flags_and_context(amount, flags, context)
     }
 
     /// Apply the `FUN_004a33f0` shot gate to a hero.
@@ -6290,6 +6570,61 @@ pub struct Trap {
     pub owner: u8,
     /// Port ticks until the trap can fire again; 0 when ready.
     pub cooldown: u32,
+}
+
+/// Per-target trap damage context with the record identity it came from.
+#[derive(Clone, Debug)]
+struct TrapTargetSnapshot {
+    context: TrapDamageContext,
+    record: u8,
+    flags: u32,
+}
+
+/// Trap context captured before the actor lists are taken out of the world.
+#[derive(Clone, Debug)]
+struct TrapCombatSnapshot {
+    now: u64,
+    heroes: BTreeMap<u32, TrapTargetSnapshot>,
+    creatures: BTreeMap<u32, TrapTargetSnapshot>,
+}
+
+impl TrapCombatSnapshot {
+    fn hero(&self, hero: &Hero) -> TrapTargetSnapshot {
+        self.heroes.get(&hero.id).cloned().unwrap_or_else(|| {
+            let record = hero.kind.kwd_index();
+            TrapTargetSnapshot {
+                context: TrapDamageContext {
+                    now: self.now,
+                    group_fear: false,
+                    trap_delay_ticks: hero.kind.trap_reaction_delay()
+                        * TICKS_PER_ENGINE_TURN,
+                    trap_delay_percent: TRAP_ENTER_TICK_PERCENT,
+                },
+                record,
+                flags: hero.kind.scoring_flags(),
+            }
+        })
+    }
+
+    fn creature(&self, creature: &Creature) -> TrapTargetSnapshot {
+        self.creatures
+            .get(&creature.id)
+            .cloned()
+            .unwrap_or_else(|| {
+                let record = creature.kind.kwd_index();
+                TrapTargetSnapshot {
+                    context: TrapDamageContext {
+                        now: self.now,
+                        group_fear: false,
+                        trap_delay_ticks: creature.kind.trap_reaction_delay()
+                            * TICKS_PER_ENGINE_TURN,
+                        trap_delay_percent: TRAP_ENTER_TICK_PERCENT,
+                    },
+                    record,
+                    flags: creature.kind.scoring_flags(),
+                }
+            })
+    }
 }
 
 /// One triggered trap's active dread field (`trap+0x10E`).
@@ -8447,6 +8782,9 @@ impl World {
                 invulnerable_timer: 0,
                 on_fire_counter: 0,
                 on_fire_player: 0,
+
+                lightning_timer: 0,
+                brain: MessageBrain::default(),
             });
             world.hero_species.insert(id, placed.species);
             if placed.trigger != 0 {
@@ -13151,6 +13489,9 @@ impl World {
                 invulnerable_timer: 0,
                 on_fire_counter: 0,
                 on_fire_player: 0,
+
+                lightning_timer: 0,
+                brain: MessageBrain::default(),
             });
         }
 
@@ -14172,6 +14513,8 @@ impl World {
         pending_heals: &mut Vec<(u32, i32)>,
         pending_status: &mut Vec<(u32, CreatureSpell)>,
         pending_spell_hits: &mut Vec<(u32, u32, CreatureSpell)>,
+        snapshot: &TrapCombatSnapshot,
+        lightning_reactions: &mut Vec<CombatTarget>,
     ) -> bool {
         if creature.cooldown > 0 {
             creature.cooldown -= 1;
@@ -14214,6 +14557,10 @@ impl World {
                 creature.on_fire_player = 0;
             }
         }
+        if creature.lightning_timer > 0 {
+            creature.lightning_timer -= 1;
+        }
+        creature.tick_reaction_action();
         if creature.frozen > 0 {
             creature.frozen -= 1;
             return true;
@@ -14275,6 +14622,18 @@ impl World {
                                     tile_allows_fire,
                                     creature.owner,
                                 );
+                                if matches!(
+                                    cast.spell,
+                                    CreatureSpell::Lightning
+                                        | CreatureSpell::FairyLightning
+                                ) {
+                                    let entry = snapshot.hero(&self.heroes[index]);
+                                    apply_lightning_to_hero(
+                                        &mut self.heroes[index],
+                                        &entry,
+                                        lightning_reactions,
+                                    );
+                                }
                                 if self.heroes[index].hp <= 0 {
                                     creature.kills += 1;
                                     creature.add_xp(COMBAT_XP);
@@ -14465,6 +14824,71 @@ impl World {
                     DreadSource::Thing(source),
                 );
             }
+        }
+    }
+
+    /// Record id for a hero, using its exact placed species when known.
+    fn hero_record_index(&self, hero: &Hero) -> u8 {
+        self.hero_species
+            .get(&hero.id)
+            .copied()
+            .unwrap_or_else(|| hero.kind.kwd_index())
+    }
+
+    /// Snapshot of the per-target trap damage context.
+    ///
+    /// Built before the trap and boulder passes take the actor lists out of
+    /// the world, so each target carries its own record delay, flags and
+    /// group-fear ring result without borrowing the live lists.
+    fn trap_combat_snapshot(&self) -> TrapCombatSnapshot {
+        let now = self.tick;
+        let mut heroes = BTreeMap::new();
+        for hero in &self.heroes {
+            let record = self.hero_record_index(hero);
+            let flags = creature_record_flags(record)
+                .unwrap_or_else(|| hero.kind.scoring_flags());
+            let delay = creature_record_trap_delay(record).unwrap_or(0)
+                * TICKS_PER_ENGINE_TURN;
+            heroes.insert(
+                hero.id,
+                TrapTargetSnapshot {
+                    context: TrapDamageContext {
+                        now,
+                        group_fear: self
+                            .dread_group_fear(CombatTarget::Hero(hero.id)),
+                        trap_delay_ticks: delay,
+                        trap_delay_percent: TRAP_ENTER_TICK_PERCENT,
+                    },
+                    record,
+                    flags,
+                },
+            );
+        }
+        let mut creatures = BTreeMap::new();
+        for creature in &self.creatures {
+            let record = creature.kind.kwd_index();
+            let flags = creature.kind.scoring_flags();
+            let delay = creature_record_trap_delay(record).unwrap_or(0)
+                * TICKS_PER_ENGINE_TURN;
+            creatures.insert(
+                creature.id,
+                TrapTargetSnapshot {
+                    context: TrapDamageContext {
+                        now,
+                        group_fear: self
+                            .dread_group_fear(CombatTarget::Creature(creature.id)),
+                        trap_delay_ticks: delay,
+                        trap_delay_percent: TRAP_ENTER_TICK_PERCENT,
+                    },
+                    record,
+                    flags,
+                },
+            );
+        }
+        TrapCombatSnapshot {
+            now,
+            heroes,
+            creatures,
         }
     }
 
@@ -15003,6 +15427,7 @@ impl World {
     /// Creatures fight nearby heroes, then see to their own needs. Imps only
     /// fight in self-defence; the rest eat, sleep and train between battles.
     fn run_creatures(&mut self) {
+        let snapshot = self.trap_combat_snapshot();
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut doors = std::mem::take(&mut self.doors);
         let mut grid = std::mem::take(&mut self.grid);
@@ -15166,6 +15591,7 @@ impl World {
         // twice, so it is recorded with its caster and applied after the walk
         // like the heals and the rival hits.
         let mut pending_spell_hits: Vec<(u32, u32, CreatureSpell)> = Vec::new();
+        let mut lightning_reactions: Vec<CombatTarget> = Vec::new();
 
         for creature in creatures.iter_mut() {
             let room_tile = grid.get(creature.at.0, creature.at.1);
@@ -15189,6 +15615,8 @@ impl World {
                 &mut pending_heals,
                 &mut pending_status,
                 &mut pending_spell_hits,
+                &snapshot,
+                &mut lightning_reactions,
             ) {
                 continue;
             }
@@ -16116,6 +16544,17 @@ impl World {
                     tile_allows_fire,
                     owner,
                 );
+                if matches!(
+                    spell,
+                    CreatureSpell::Lightning | CreatureSpell::FairyLightning
+                ) {
+                    let entry = snapshot.creature(&creatures[target]);
+                    apply_lightning_to_creature(
+                        &mut creatures[target],
+                        &entry,
+                        &mut lightning_reactions,
+                    );
+                }
             }
             if creatures[target].hp <= 0 {
                 creatures[caster].kills += 1;
@@ -16157,6 +16596,16 @@ impl World {
         self.grid = grid;
         self.doors = doors;
         self.creatures = creatures;
+        for target in lightning_reactions {
+            match target {
+                CombatTarget::Creature(id) => {
+                    self.script_raise(script::Subject::Creature(id), 15);
+                }
+                CombatTarget::Hero(id) => {
+                    self.script_raise(script::Subject::Hero(id), 15);
+                }
+            }
+        }
         // Kind 63 `Sacked` is raised on the leaving creature's own tree in
         // the departure test `FUN_00450d80`, before the portal effect takes
         // it out of the level.
@@ -17360,6 +17809,8 @@ impl World {
 
     /// Heroes march on the heart, break down doors, and hit what is in reach.
     fn run_heroes(&mut self) {
+        let snapshot = self.trap_combat_snapshot();
+        let mut lightning_reactions: Vec<CombatTarget> = Vec::new();
         let mut heroes = std::mem::take(&mut self.heroes);
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut doors = std::mem::take(&mut self.doors);
@@ -17416,6 +17867,9 @@ impl World {
                 if hero.on_fire_counter == 0 {
                     hero.on_fire_player = 0;
                 }
+            }
+            if hero.lightning_timer > 0 {
+                hero.lightning_timer -= 1;
             }
             if hero.sleep > 0 {
                 hero.sleep -= 1;
@@ -17570,7 +18024,19 @@ impl World {
                                     <= range
                         });
                         if let Some(index) = target {
+                            let entry = snapshot.creature(&creatures[index]);
                             creatures[index].take_damage(power(slot.spell.damage()));
+                            if matches!(
+                                slot.spell,
+                                CreatureSpell::Lightning
+                                    | CreatureSpell::FairyLightning
+                            ) {
+                                apply_lightning_to_creature(
+                                    &mut creatures[index],
+                                    &entry,
+                                    &mut lightning_reactions,
+                                );
+                            }
                             hero.cooldown = pace;
                             continue;
                         }
@@ -17790,6 +18256,16 @@ impl World {
         for id in attacked {
             self.script_raise(script::Subject::Creature(id), 6);
         }
+        for target in lightning_reactions {
+            match target {
+                CombatTarget::Creature(id) => {
+                    self.script_raise(script::Subject::Creature(id), 15);
+                }
+                CombatTarget::Hero(id) => {
+                    self.script_raise(script::Subject::Hero(id), 15);
+                }
+            }
+        }
     }
 
     fn run_traps(&mut self) {
@@ -17798,6 +18274,8 @@ impl World {
             return;
         }
         let keeper = self.keeper_id();
+        let snapshot = self.trap_combat_snapshot();
+        let mut reactions: Vec<CombatTarget> = Vec::new();
         let mut traps = std::mem::take(&mut self.traps);
         let mut heroes = std::mem::take(&mut self.heroes);
         let mut creatures = std::mem::take(&mut self.creatures);
@@ -17898,6 +18376,8 @@ impl World {
                 &mut heroes,
                 &mut creatures,
                 &mut boulders,
+                &snapshot,
+                &mut reactions,
                 &mut logs,
             ) {
                 self.record_trap_dread(at, kind, owner);
@@ -17959,6 +18439,8 @@ impl World {
                         &mut heroes,
                         &mut creatures,
                         &mut boulders,
+                        &snapshot,
+                        &mut reactions,
                         &mut logs,
                     ) {
                         self.record_trap_dread(at, kind, owner);
@@ -17974,6 +18456,16 @@ impl World {
         self.rolling_boulders = boulders;
         for line in logs {
             self.log(line);
+        }
+        for target in reactions {
+            match target {
+                CombatTarget::Creature(id) => {
+                    self.script_raise(script::Subject::Creature(id), 15);
+                }
+                CombatTarget::Hero(id) => {
+                    self.script_raise(script::Subject::Hero(id), 15);
+                }
+            }
         }
         self.run_trap_dread_fields();
     }
@@ -18087,6 +18579,8 @@ impl World {
             return;
         }
         let keeper = self.keeper_id();
+        let snapshot = self.trap_combat_snapshot();
+        let mut reactions: Vec<CombatTarget> = Vec::new();
         let mut boulders = std::mem::take(&mut self.rolling_boulders);
         for boulder in boulders.iter_mut() {
             if boulder.id == 0 {
@@ -18177,9 +18671,33 @@ impl World {
                         .iter_mut()
                         .filter(|hero| hero.hp > 0 && hero.at == ahead)
                     {
-                        let hit = hero.max_hp.min((health - boulder.wear).max(0));
-                        hero.hp = (hero.hp - hit).max(0);
-                        boulder.wear += hit;
+                        let current = hero.brain.current;
+                        if matches!(current, 0x4c | 0xfd) {
+                            continue;
+                        }
+                        let entry = snapshot.hero(hero);
+                        let hit = (hero.max_hp / 2)
+                            .min((health - boulder.wear).max(0));
+                        if hit <= 0 {
+                            continue;
+                        }
+                        let before = hero.hp;
+                        let after = hero.take_damage_with_flags_and_context(
+                            hit,
+                            entry.flags,
+                            &entry.context,
+                        );
+                        boulder.wear += (before - after).max(0);
+                        if after > 0 {
+                            let group_skip = message::message(current)
+                                .map(|row| row.group == 1)
+                                .unwrap_or(false);
+                            if !group_skip
+                                && post_hero_reaction(hero, 0xfd, &entry)
+                            {
+                                reactions.push(CombatTarget::Hero(hero.id));
+                            }
+                        }
                     }
                 }
                 for creature in self.creatures.iter_mut().filter(|creature| {
@@ -18187,9 +18705,34 @@ impl World {
                         && creature.at == ahead
                         && creature_side(creature, keeper) != boulder.owner
                 }) {
-                    let hit = creature.max_hp().min((health - boulder.wear).max(0));
-                    creature.take_damage(hit);
-                    boulder.wear += hit;
+                    let current = creature.brain.current;
+                    if matches!(current, 0x4c | 0xfd) {
+                        continue;
+                    }
+                    let entry = snapshot.creature(creature);
+                    let hit = (creature.max_hp() / 2)
+                        .min((health - boulder.wear).max(0));
+                    if hit <= 0 {
+                        continue;
+                    }
+                    let before = creature.hp;
+                    let after = creature.take_damage_with_flags_and_context(
+                        hit,
+                        entry.flags,
+                        &entry.context,
+                    );
+                    boulder.wear += (before - after).max(0);
+                    if after > 0 {
+                        let group_skip = message::message(current)
+                            .map(|row| row.group == 1)
+                            .unwrap_or(false);
+                        if !group_skip
+                            && !creature.possessed
+                            && post_creature_reaction(creature, 0xfd, &entry)
+                        {
+                            reactions.push(CombatTarget::Creature(creature.id));
+                        }
+                    }
                 }
                 if boulder.wear >= health {
                     logs.push("A boulder shatters against what it struck.");
@@ -18208,6 +18751,16 @@ impl World {
         self.rolling_boulders = boulders;
         for line in logs {
             self.log(line);
+        }
+        for target in reactions {
+            match target {
+                CombatTarget::Creature(id) => {
+                    self.script_raise(script::Subject::Creature(id), 15);
+                }
+                CombatTarget::Hero(id) => {
+                    self.script_raise(script::Subject::Hero(id), 15);
+                }
+            }
         }
     }
 
@@ -18743,6 +19296,7 @@ impl World {
             mix(creature.invulnerable_timer as u64);
             mix(creature.on_fire_counter as u64);
             mix(creature.on_fire_player as u64);
+            mix(creature.lightning_timer as u64);
             mix(creature.morale as u64);
             mix(creature.fear as u64);
             mix(creature.purse as u64);
@@ -18849,6 +19403,7 @@ impl World {
             mix(hero.invulnerable_timer as u64);
             mix(hero.on_fire_counter as u64);
             mix(hero.on_fire_player as u64);
+            mix(hero.lightning_timer as u64);
             mix(hero.fear as u64);
         }
         for trap in &self.traps {
@@ -18928,7 +19483,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 69\n");
+        out.push_str("freedkii-save 70\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -19217,7 +19772,7 @@ impl World {
                     "creature {} {} {} {} {} {} {} {} {} {} ",
                     "{} {} {} {} {} {} {} {} {} {} ",
                     "{} {} {} {} {} {} {} {} {} {} ",
-                    "{} {} {} {} {} {} {} {} {} {}\n"
+                    "{} {} {} {} {} {} {} {} {} {} {}\n"
                 ),
                 creature.id,
                 creature.kind.token(),
@@ -19258,7 +19813,8 @@ impl World {
                 creature.invulnerable_timer,
                 creature.on_fire_counter,
                 creature.on_fire_player,
-                creature.slow
+                creature.slow,
+                creature.lightning_timer
             ));
         }
         for bird in &self.chickens {
@@ -19386,7 +19942,7 @@ impl World {
                 concat!(
                     "hero {} {} {} {} {} {} {} {} {} {} ",
                     "{} {} {} {} {} {} {} {} {} {} ",
-                    "{} {} {} {} {} {} {}\n"
+                    "{} {} {} {} {} {} {} {}\n"
                 ),
                 hero.id,
                 hero.kind.token(),
@@ -19414,7 +19970,8 @@ impl World {
                 hero.on_fire_counter,
                 hero.on_fire_player,
                 hero.slow,
-                hero.sleep
+                hero.sleep,
+                hero.lightning_timer
             ));
         }
         out.push_str("hero_trees");
@@ -19592,7 +20149,7 @@ impl World {
                 | "freedkii-save 65"
                 | "freedkii-save 67"
                 | "freedkii-save 68"
-                | "freedkii-save 69"
+                | "freedkii-save 70"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -20477,6 +21034,10 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    let lightning_timer = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     creatures.push(Creature {
                         id,
                         kind,
@@ -20532,6 +21093,7 @@ impl World {
                         invulnerable_timer,
                         on_fire_counter,
                         on_fire_player,
+                        lightning_timer,
                     });
                 }
                 "group" => {
@@ -20814,6 +21376,10 @@ impl World {
                         .next()
                         .and_then(|value| value.parse().ok())
                         .unwrap_or(0);
+                    let lightning_timer = parts
+                        .next()
+                        .and_then(|value| value.parse().ok())
+                        .unwrap_or(0);
                     heroes.push(Hero {
                         id,
                         kind,
@@ -20839,6 +21405,8 @@ impl World {
                         invulnerable_timer,
                         on_fire_counter,
                         on_fire_player,
+                        lightning_timer,
+                        brain: MessageBrain::default(),
                         fear,
                         panic,
                     });
@@ -21489,6 +22057,90 @@ fn activate_neighbours(
     queued
 }
 
+/// Post a reaction message through `0x489760` for a creature: accepted posts
+/// start action 52, raise script condition 15, and `0xce`/`0xfc` pay the
+/// record's `+0xf16` message health cost.
+fn post_creature_reaction(
+    creature: &mut Creature,
+    message: u16,
+    entry: &TrapTargetSnapshot,
+) -> bool {
+    let outcome = creature.post_message(message, entry.context.now);
+    if !outcome.accepted {
+        return false;
+    }
+    creature.start_reaction_action(52);
+    if matches!(message, 0xce | 0xfc) {
+        let cost = creature_record_message_cost(entry.record).unwrap_or(0) as i32;
+        if cost > 0 {
+            creature.take_damage_with_flags_and_context(
+                cost,
+                entry.flags,
+                &entry.context,
+            );
+        }
+    }
+    true
+}
+
+/// The hero (creature-thing) arm of the same reaction helper.
+fn post_hero_reaction(
+    hero: &mut Hero,
+    message: u16,
+    entry: &TrapTargetSnapshot,
+) -> bool {
+    let outcome = hero.brain.post(message, entry.context.now);
+    if !outcome.accepted {
+        return false;
+    }
+    if matches!(message, 0xce | 0xfc) {
+        let cost = creature_record_message_cost(entry.record).unwrap_or(0) as i32;
+        if cost > 0 {
+            hero.take_damage_with_flags_and_context(cost, entry.flags, &entry.context);
+        }
+    }
+    true
+}
+
+/// `FUN_004a60e0`'s lightning block after its damage call.
+///
+/// Bit 0 of record `+0x1545` skips the whole block. Otherwise the target's
+/// `LightningTimer` is set to 20 engine turns and `0xfc` is posted unless
+/// the current message kind is `0x17`, the immunity flag is set, or the
+/// creature is possessed. `PrisonOwner` is not modelled and stays zero.
+fn apply_lightning_to_creature(
+    creature: &mut Creature,
+    entry: &TrapTargetSnapshot,
+    reactions: &mut Vec<CombatTarget>,
+) {
+    if creature_record_lightning_skip(entry.record) {
+        return;
+    }
+    creature.lightning_timer = LIGHTNING_TIMER_TICKS;
+    let skip_fc = creature.brain.active_kind() == Some(0x17)
+        || entry.flags & HEALTH_CHANGE_IMMUNE_FLAG != 0
+        || creature.possessed;
+    if !skip_fc && post_creature_reaction(creature, 0xfc, entry) {
+        reactions.push(CombatTarget::Creature(creature.id));
+    }
+}
+
+fn apply_lightning_to_hero(
+    hero: &mut Hero,
+    entry: &TrapTargetSnapshot,
+    reactions: &mut Vec<CombatTarget>,
+) {
+    if creature_record_lightning_skip(entry.record) {
+        return;
+    }
+    hero.lightning_timer = LIGHTNING_TIMER_TICKS;
+    let skip_fc = hero.brain.active_kind() == Some(0x17)
+        || entry.flags & HEALTH_CHANGE_IMMUNE_FLAG != 0;
+    if !skip_fc && post_hero_reaction(hero, 0xfc, entry) {
+        reactions.push(CombatTarget::Hero(hero.id));
+    }
+}
+
 /// One sentry volley: the nearest intruder in range takes a bolt.
 fn fire_sentry(
     at: (i32, i32),
@@ -21551,6 +22203,8 @@ fn fire_trap_effect(
     heroes: &mut Vec<Hero>,
     creatures: &mut Vec<Creature>,
     boulders: &mut Vec<RollingBoulder>,
+    snapshot: &TrapCombatSnapshot,
+    reactions: &mut Vec<CombatTarget>,
     logs: &mut Vec<&'static str>,
 ) -> bool {
     let allows_fire =
@@ -21572,42 +22226,124 @@ fn fire_trap_effect(
     match kind {
         TrapKind::Spike => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.take_shot_damage(kind.damage(), 13, allows_fire(hero.at), owner);
+                let entry = snapshot.hero(hero);
+                hero.take_shot_damage_with_flags_and_context(
+                    kind.damage(),
+                    13,
+                    allows_fire(hero.at),
+                    owner,
+                    entry.flags,
+                    &entry.context,
+                );
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
+                let entry = snapshot.creature(creature);
                 let tile_allows_fire = allows_fire(creature.at);
-                creature.take_shot_damage(kind.damage(), 13, tile_allows_fire, owner);
+                creature.take_shot_damage_with_flags_and_context(
+                    kind.damage(),
+                    13,
+                    tile_allows_fire,
+                    owner,
+                    entry.flags,
+                    &entry.context,
+                );
             }
             logs.push("Spikes erupt from the floor.");
         }
         TrapKind::Lightning => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.take_shot_damage(kind.damage(), 6, allows_fire(hero.at), owner);
+                let entry = snapshot.hero(hero);
+                if creature_record_lightning_skip(entry.record) {
+                    continue;
+                }
+                let amount = if grid.get(hero.at.0, hero.at.1) == Some(Tile::Water) {
+                    kind.damage() * 2
+                } else {
+                    kind.damage()
+                };
+                hero.take_shot_damage_with_flags_and_context(
+                    amount,
+                    6,
+                    allows_fire(hero.at),
+                    owner,
+                    entry.flags,
+                    &entry.context,
+                );
+                apply_lightning_to_hero(hero, &entry, reactions);
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
+                let entry = snapshot.creature(creature);
+                if creature_record_lightning_skip(entry.record) {
+                    continue;
+                }
+                let amount = if grid.get(creature.at.0, creature.at.1) == Some(Tile::Water) {
+                    kind.damage() * 2
+                } else {
+                    kind.damage()
+                };
                 let tile_allows_fire = allows_fire(creature.at);
-                creature.take_shot_damage(kind.damage(), 6, tile_allows_fire, owner);
+                creature.take_shot_damage_with_flags_and_context(
+                    amount,
+                    6,
+                    tile_allows_fire,
+                    owner,
+                    entry.flags,
+                    &entry.context,
+                );
+                apply_lightning_to_creature(creature, &entry, reactions);
             }
             logs.push("A lightning trap discharges.");
         }
         TrapKind::Gas => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.take_shot_damage(kind.damage(), 7, allows_fire(hero.at), owner);
+                let entry = snapshot.hero(hero);
+                hero.take_shot_damage_with_flags_and_context(
+                    kind.damage(),
+                    7,
+                    allows_fire(hero.at),
+                    owner,
+                    entry.flags,
+                    &entry.context,
+                );
                 hero.poison = 14;
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
+                let entry = snapshot.creature(creature);
                 let tile_allows_fire = allows_fire(creature.at);
-                creature.take_shot_damage(kind.damage(), 7, tile_allows_fire, owner);
+                creature.take_shot_damage_with_flags_and_context(
+                    kind.damage(),
+                    7,
+                    tile_allows_fire,
+                    owner,
+                    entry.flags,
+                    &entry.context,
+                );
             }
             logs.push("Poison gas floods the corridor.");
         }
         TrapKind::Fireburst => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.take_shot_damage(kind.damage(), 4, allows_fire(hero.at), owner);
+                let entry = snapshot.hero(hero);
+                hero.take_shot_damage_with_flags_and_context(
+                    kind.damage(),
+                    4,
+                    allows_fire(hero.at),
+                    owner,
+                    entry.flags,
+                    &entry.context,
+                );
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
+                let entry = snapshot.creature(creature);
                 let tile_allows_fire = allows_fire(creature.at);
-                creature.take_shot_damage(kind.damage(), 4, tile_allows_fire, owner);
+                creature.take_shot_damage_with_flags_and_context(
+                    kind.damage(),
+                    4,
+                    tile_allows_fire,
+                    owner,
+                    entry.flags,
+                    &entry.context,
+                );
             }
             logs.push("A fireburst trap detonates.");
         }
@@ -21682,14 +22418,30 @@ fn fire_trap_effect(
             // shot carries the shipped 5 damage, but a hero's own alarm never
             // hurts the heroes it is warning.
             for hero in heroes.iter_mut().filter(|_| owner != GOOD_PLAYER) {
-                hero.take_shot_damage(kind.damage(), 14, allows_fire(hero.at), owner);
+                let entry = snapshot.hero(hero);
+                hero.take_shot_damage_with_flags_and_context(
+                    kind.damage(),
+                    14,
+                    allows_fire(hero.at),
+                    owner,
+                    entry.flags,
+                    &entry.context,
+                );
                 hero.enraged = 200;
             }
             logs.push("An alarm trap shrieks; the heroes fly into a rage.");
         }
         TrapKind::Freeze => {
             for hero in heroes.iter_mut().filter(|hero| foe_hero(hero)) {
-                hero.take_shot_damage(kind.damage(), 5, allows_fire(hero.at), owner);
+                let entry = snapshot.hero(hero);
+                hero.take_shot_damage_with_flags_and_context(
+                    kind.damage(),
+                    5,
+                    allows_fire(hero.at),
+                    owner,
+                    entry.flags,
+                    &entry.context,
+                );
                 // A weak intruder shatters in the ice instead of thawing.
                 if hero.hp * 100 <= hero.max_hp * FREEZE_SHATTER_PERCENT {
                     hero.hp = 0;
@@ -21698,8 +22450,16 @@ fn fire_trap_effect(
                 }
             }
             for creature in creatures.iter_mut().filter(|creature| foe_creature(creature)) {
+                let entry = snapshot.creature(creature);
                 let tile_allows_fire = allows_fire(creature.at);
-                creature.take_shot_damage(kind.damage(), 5, tile_allows_fire, owner);
+                creature.take_shot_damage_with_flags_and_context(
+                    kind.damage(),
+                    5,
+                    tile_allows_fire,
+                    owner,
+                    entry.flags,
+                    &entry.context,
+                );
                 if creature.hp * 100 <= creature.max_hp() * FREEZE_SHATTER_PERCENT {
                     creature.hp = 0;
                 } else {
@@ -22530,6 +23290,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.script_state.party_members.insert(2, vec![id]);
         world.step();
@@ -23798,6 +24561,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         // The hero walks two tiles to the door at the Knight's shipped 24
         // ticks a tile, then needs its move cooldown to run out before it
@@ -23866,6 +24632,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.step();
         assert!(world.gold_piles.is_empty(), "the thief took the pile");
@@ -24006,6 +24775,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.traps.push(Trap {
             at: (20, 11),
@@ -24102,6 +24874,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -24150,6 +24925,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         let before = world.creatures[0].at;
         world.step();
@@ -24188,6 +24966,8 @@ mod tests {
             intruder_at((5, 11), keeper, keeper, &world.heroes, &world.creatures),
             None
         );
+        let snapshot = world.trap_combat_snapshot();
+        let mut reactions = Vec::new();
         let mut boulders = Vec::new();
         let mut logs = Vec::new();
         let fired = fire_trap_effect(
@@ -24199,6 +24979,8 @@ mod tests {
             &mut world.heroes,
             &mut world.creatures,
             &mut boulders,
+            &snapshot,
+            &mut reactions,
             &mut logs,
         );
         assert!(!fired, "a corpse does not trigger the trap");
@@ -24252,6 +25034,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         let spent = world.mana;
         assert!(world.cast_at(Spell::CreateImp, (9, 9)).is_err());
@@ -24323,6 +25108,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.step();
         assert_eq!(world.creatures[0].cooldown, 0, "no swing at the body");
@@ -24360,6 +25148,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         assert_eq!(
             world.rival_spell_target(7, (5, 5)),
@@ -24399,6 +25190,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         assert_eq!(world.hero_at((5, 5)), None);
         assert_eq!(world.nearest_hero_index(), None);
@@ -24466,6 +25260,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -24522,6 +25319,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.creature_attack(id).unwrap();
         assert_eq!(world.creatures[0].xp, 0, "a hit pays nothing");
@@ -24567,6 +25367,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -24614,6 +25417,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         let keeper = weak.keeper_id();
         weak.traps.push(Trap {
@@ -24689,7 +25495,93 @@ mod tests {
         troll.combat_pit_fighter = true;
         let before = troll.hp;
         assert_eq!(troll.take_damage_with_flags(40, 0), before - 7,
-            "the pit replaces the scale with 20 percent");
+            "the pit factor is 25 over 128");
+        troll.brain.current = 0xce;
+        let before = troll.hp;
+        assert_eq!(
+            troll.take_damage_with_flags(40, 0),
+            before - 47,
+            "the trap-victim bonus stays additive with the pit factor"
+        );
+    }
+
+    #[test]
+    fn trap_reaction_actions_and_context_damage_follow_the_original_helpers() {
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (2, 2));
+        goblin.hp = 10_000;
+        goblin.brain.current = 0xce;
+        goblin.brain.enter_tick = 100;
+        let context = TrapDamageContext {
+            now: 104,
+            group_fear: true,
+            trap_delay_ticks: 12,
+            trap_delay_percent: TRAP_ENTER_TICK_PERCENT,
+        };
+        let before = goblin.hp;
+        let after = goblin.take_damage_with_flags_and_context(10, 0, &context);
+        assert_eq!(goblin.brain.enter_tick, 102);
+        assert_eq!(after, before - 20);
+        assert_eq!(goblin.brain.current, 0xce);
+        assert_eq!(goblin.action_id, 0);
+
+        goblin.brain.enter_tick = 100;
+        goblin.brain.current = 0xfc;
+        let before = goblin.hp;
+        let after = goblin.take_damage_with_flags_and_context(10, 0, &context);
+        assert_eq!(after, before - 20);
+        assert_eq!(goblin.action_id, 53);
+        assert_eq!(goblin.action_timer, 2);
+        assert_eq!(goblin.brain.current, 0xfe);
+
+        goblin.brain.current = 0xfc;
+        goblin.start_reaction_action(52);
+        assert_eq!((goblin.action_id, goblin.action_timer), (52, 2));
+        goblin.tick_reaction_action();
+        assert_eq!(goblin.action_flags & 0x08, 0x08);
+        assert_eq!(goblin.action_id, 52);
+        goblin.brain.current = 0xfd;
+        goblin.tick_reaction_action();
+        assert_eq!(goblin.action_id, 0);
+    }
+
+    #[test]
+    fn lightning_trap_doubles_on_water_and_honors_the_row_skip() {
+        let mut world = open_world();
+        world.heroes.clear();
+        world.creatures.clear();
+        let keeper = world.keeper_id();
+        let mut hero = spell_hero(HeroKind::Guard, (5, 5), 1000, 1000);
+        hero.cooldown = 999;
+        hero.move_cooldown = 999;
+        let id = hero.id;
+        world.heroes.push(hero);
+        world.hero_species.insert(id, 25);
+        world.grid.set(5, 5, Tile::Water);
+        world.traps.push(Trap {
+            at: (5, 5),
+            kind: TrapKind::Lightning,
+            charges: 1,
+            owner: keeper,
+            cooldown: 0,
+        });
+        let record = world.hero_record_index(&world.heroes[0]);
+        let cost = creature_record_message_cost(record).unwrap() as i32;
+        world.step();
+        let hero = &world.heroes[0];
+        assert_eq!(hero.hp, 1000 - 50 - cost * 2);
+        assert_eq!(hero.lightning_timer, LIGHTNING_TIMER_TICKS);
+        assert_eq!(hero.brain.current, 0xfc);
+
+        world.heroes[0].hp = 1000;
+        world.heroes[0].lightning_timer = 0;
+        world.heroes[0].brain.current = 0;
+        world.hero_species.insert(id, 21);
+        world.traps[0].cooldown = 0;
+        world.step();
+        let hero = &world.heroes[0];
+        assert_eq!(hero.hp, 1000, "row 21 skips the whole lightning block");
+        assert_eq!(hero.lightning_timer, 0);
+        assert_eq!(hero.brain.current, 0);
     }
 
     #[test]
@@ -24818,9 +25710,12 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 69\n"));
+        assert!(saved.starts_with("freedkii-save 70\n"));
         let loaded = World::load_text(&saved).unwrap();
         assert_eq!(loaded.creatures[0].armour_timer, 7);
         assert_eq!(loaded.creatures[0].invulnerable_timer, 8);
@@ -24915,6 +25810,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.cast_at(Spell::Thunderbolt, world.heart_at).unwrap();
         assert_eq!(
@@ -25025,6 +25923,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         };
         world.heroes.push(hero(1, (20, 11)));
         world.heroes.push(hero(2, (30, 11)));
@@ -25086,6 +25987,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -25153,6 +26057,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -25248,6 +26155,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         let loaded = World::load_text(&world.save_text()).unwrap();
         assert_eq!(loaded.traps[0].owner, GOOD_PLAYER);
@@ -25264,7 +26174,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 69", "freedkii-save 17", 1);
+            .replacen("freedkii-save 70", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -25307,14 +26217,14 @@ mod tests {
             if let Some(rest) = line.strip_prefix("creature ") {
                 let fields: Vec<&str> = rest.split(' ').collect();
                 legacy.push_str("creature ");
-                legacy.push_str(&fields[..fields.len() - 14].join(" "));
+                legacy.push_str(&fields[..fields.len() - 15].join(" "));
             } else {
                 legacy.push_str(line);
             }
             legacy.push('\n');
         }
         let legacy = legacy
-            .replacen("freedkii-save 69", "freedkii-save 63", 1);
+            .replacen("freedkii-save 70", "freedkii-save 63", 1);
         let old = World::load_text(&legacy).unwrap();
         let old_imp = old
             .creatures
@@ -25368,6 +26278,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.step();
         assert!(world.heroes[0].hp < 100);
@@ -25412,6 +26325,9 @@ mod tests {
                 invulnerable_timer: 0,
                 on_fire_counter: 0,
                 on_fire_player: 0,
+
+                lightning_timer: 0,
+                brain: MessageBrain::default(),
             });
         }
         world.step();
@@ -25457,14 +26373,17 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         }
     }
 
     #[test]
-    fn a_rolling_boulder_crushes_for_the_victims_own_health() {
-        // `0x4979B0` damages the thing it reaches by `def+0x91`, the victim's
-        // own maximum health, and wears the boulder by the same amount. At
-        // 1228 units a tick the boulder needs four ticks to cross a tile.
+    fn a_rolling_boulder_hits_for_half_max_and_wears_by_health_lost() {
+        // `0x4979B0` caps the hit at half the victim's maximum health and
+        // wears the boulder by the health actually lost. At 1228 units a
+        // tick the boulder needs four ticks to cross a tile.
         let mut world = open_world();
         world.creatures.clear();
         world.heroes.clear();
@@ -25482,13 +26401,19 @@ mod tests {
             world.step();
         }
         let victim = world.heroes.iter().find(|hero| hero.id == 99);
-        assert!(
-            victim.map_or(true, |hero| hero.hp == 0),
-            "the thing the boulder reaches is crushed"
+        assert_eq!(
+            victim.map(|hero| hero.hp),
+            Some(200),
+            "the boulder takes half the victim's maximum health"
+        );
+        assert_eq!(
+            victim.map(|hero| hero.brain.current),
+            Some(0xfd),
+            "the surviving hero takes the hit reaction"
         );
         let boulder = &world.rolling_boulders[0];
         assert_eq!(boulder.at, (21, 6));
-        assert_eq!(boulder.wear, 400, "wear is the victim's maximum health");
+        assert_eq!(boulder.wear, 200, "wear is the health actually lost");
     }
 
     #[test]
@@ -25606,6 +26531,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         // The hero will only march on the door once a wave is called.
         world.waves_spawned = 1;
@@ -25731,6 +26659,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         // A reinforced row sheds its facing and leaves rock behind, so the
         // tile is not simply opened: what matters is that the hero works its
@@ -25821,6 +26752,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         let mut ticks = 0;
         while world.heart_hp == 3_900 && ticks < 8_000 {
@@ -26238,7 +27172,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 69\n"));
+        assert!(saved.starts_with("freedkii-save 70\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -26383,6 +27317,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
 
         world
@@ -26475,6 +27412,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world
             .order_possessed_attack(PossessedTarget::Hero(80))
@@ -26716,8 +27656,10 @@ mod tests {
         for _ in 0..500 {
             world.step();
         }
+        world.creatures[0].lightning_timer = 17;
         let text = world.save_text();
         let loaded = World::load_text(&text).unwrap();
+        assert_eq!(loaded.creatures[0].lightning_timer, 17);
         assert_eq!(
             loaded.available_rooms,
             vec![RoomKind::Treasury, RoomKind::Lair]
@@ -27990,7 +28932,7 @@ mod tests {
         // graveyard room on load and leaves the state identical.
         let legacy = world
             .save_text()
-            .replace("freedkii-save 69", "freedkii-save 60")
+            .replace("freedkii-save 70", "freedkii-save 60")
             .replace("decompose 3 4 3 440", "decompose 3 440");
         let legacy = World::load_text(&legacy).unwrap();
         assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
@@ -28189,6 +29131,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.script_state.party_members.insert(1, vec![id]);
         world.step();
@@ -30452,6 +31397,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.step();
         let caster = world
@@ -30520,6 +31468,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.step();
         let caster = world
@@ -30589,6 +31540,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.step();
         let caster = world
@@ -31005,6 +31959,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.step();
         let caster = world
@@ -31071,6 +32028,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.step();
         let caster = world
@@ -31205,6 +32165,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         // Level 1 has only Fireball open, so the last passing row is damage.
         world.step();
@@ -31270,6 +32233,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         }
     }
 
@@ -31301,6 +32267,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         }
     }
 
@@ -31378,18 +32347,19 @@ mod tests {
         world
             .heroes
             .push(spell_hero(HeroKind::Fairy, (5, 5), 150, 150));
-        let target = spell_target(&mut world, (7, 5), 800);
+        let target = spell_target(&mut world, (7, 5), 2000);
         world.step();
-        assert_eq!(world.creatures[target].hp, 778);
+        assert_eq!(world.creatures[target].hp, 1978);
         assert_eq!(world.heroes[0].cooldown, ATTACK_COOLDOWN);
 
         // At level 4 the shipped row opens and the same fairy casts its
         // 600-point Lightning, paced by 4096 (12 ticks) but never faster
-        // than the attack clock.
+        // than the attack clock. The 0xfc reaction adds the imp's 100-point
+        // message cost, doubled by the trap-victim factor.
         world.heroes[0].level = 4;
         world.heroes[0].cooldown = 0;
         world.step();
-        assert_eq!(world.creatures[target].hp, 178);
+        assert_eq!(world.creatures[target].hp, 1178);
         assert_eq!(world.heroes[0].cooldown, ATTACK_COOLDOWN);
     }
 
@@ -32185,6 +33155,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.hero_trees.insert(id, 10);
         world.gold_piles.push(GoldPile {
@@ -33243,6 +34216,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.heart_at = (0, 0);
         assert!(world.link_combat_between(
@@ -33302,6 +34278,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.heart_at = (0, 0);
         for x in 20..=30 {
@@ -33418,6 +34397,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         let mut survivor = Creature::new(2, CreatureKind::Goblin, (22, 10));
         survivor.claim_target = Some(50);
@@ -33477,6 +34459,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         world.heart_at = (0, 0);
         assert_eq!(world.heroes[0].fear_threshold(&world.curves), 50);
@@ -33582,6 +34567,9 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         };
         world.creatures = vec![source, trapped, chained];
         world.heroes.push(chicken);
@@ -34076,9 +35064,12 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+
+            lightning_timer: 0,
+            brain: MessageBrain::default(),
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 69\n"));
+        assert!(text.starts_with("freedkii-save 70\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);
@@ -34171,6 +35162,9 @@ mod tests {
                 invulnerable_timer: 0,
                 on_fire_counter: 0,
                 on_fire_player: 0,
+
+                lightning_timer: 0,
+                brain: MessageBrain::default(),
             });
         }
         world.run_creatures();
@@ -34255,6 +35249,9 @@ mod tests {
                 invulnerable_timer: 0,
                 on_fire_counter: 0,
                 on_fire_player: 0,
+
+                lightning_timer: 0,
+                brain: MessageBrain::default(),
             });
         }
         world.run_rivals();

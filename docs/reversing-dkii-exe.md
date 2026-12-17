@@ -2434,6 +2434,18 @@ has the whole chain. A guard post has no shot at all, and
 its `+0x20D` byte is 0. The freeze trap's 12 is applied to the blast before its
 shatter-or-freeze choice.
 
+**Lightning trap and Cyclone.** The Lightning shot impact path `0x4a60e0`
+skips the whole block when record `+0x1545` bit 0 is set (shipped rows 21 and
+28), doubles the base damage on Water, sends damage through the trap context,
+sets `LightningTimer` (`+0x4d6`) to 20 engine turns (60 port ticks), and posts
+reaction `0xfc` unless the target is already in active kind `0x17` (Cyclone),
+has health-immunity bit `0x4000`, or is possessed (`PrisonOwner` at `+0x3ca`
+is unmodelled and treated as zero). The port wires this into the trap, the
+Mistress's Lightning spell and the Fairy's Fairy Lightning hits. The
+Cyclone/Wind handler `0x4a58b0` itself remains unmodelled: the port has no
+shot object or 16-bit facing-angle layer for its push, and class-2/4 targets
+and `0x4a9e20`'s area effect stay simplified.
+
 The `+0x20D` byte sits just before the record's sound-bank name at `+0x20E`
 (`:TRAP_GAS`, `*TRAP_SENTRY`, ...), which the same copier copies as a 33-byte
 blob into `+0x2B6` onward; the two are separate fields, and `+0x20A`..`+0x20C`
@@ -2768,20 +2780,23 @@ State 17's handler `0x4983D0` calls `0x4979B0` (advance and collide),
 `0x497E70` (destroy when health is zero) and `0x498110`, then compares the
 wear word `+0x155` with `+0x40`: once wear reaches health it destroys the
 object and plays sound cue `0xF4`. `0x4979B0` asks the map for the thing on
-the tile ahead, switches on the thing's class word `+0x12`, skips objects whose
-`+0x108` is set, and when the distance is within the step it calls
-`0x4A98B0(thing, -min(word[thingDefinition+0x91], health - wear), thisId)` and
-adds the same amount to `+0x155`. `0x49BF7D` stores `word[def+0x91]` straight
-into a creature's `+0x40` on creation, so that word is the thing's own maximum
-health: every contact is lethal, and the boulder wears down by each victim's
-health out of its 4000. `0x4A98B0` itself is the health primitive
+the tile ahead, skips objects whose `+0x108` is set and victims whose current
+message is `0x4c`/`0xfd` or that are dying (`+0x3e5` bit 21), and when the
+distance is within the step it deals `min(level-scaled max health / 2,
+health - wear)` through the trap damage context. `0x4A98B0` applies it and
+the boulder's wear `+0x155` grows by the health actually lost. A surviving
+victim takes reaction `0xfd` through `0x489760` unless its previous message
+row has group 1 or it is possessed (`PrisonOwner` is unmodelled and treated
+as zero); a lethal hit skips `0xfd`. `0x4A98B0` itself is the health primitive
 (`+0x40 += amount`, clamped to the maximum on the heal path), so the negative
 argument is damage and the source id lands in `+0x36`.
 
 The port resolves a boulder trap on its own tile, matching the spawn crush: it
 kills the intruder standing on the trap rather than applying a fixed damage
 roll. The roll that follows is modelled by `RollingBoulder` and
-`World::run_boulders`, with the rules recovered below. Four port policies
+`World::run_boulders`: half maximum health per contact through the trap
+damage context, `0xfd` reactions and wear by health actually lost, with the
+rules recovered below. Four port policies
 stand in for engine machinery the port does not have, and are called out as
 such in the code: the roll uses four directions instead of the original's
 eight, so the spawner's aim rounds to the dominant axis (a victim standing on
@@ -3229,10 +3244,13 @@ ground or on a creature carrying that trait.
 `FUN_004a98b0` scales the amount by a factor over 128 before adding it. 128 is
 the base; `FreezeTimer` (`+0x446`) raises it to 160; `ArmourTimer` (`+0x442`) or
 being possessed (`+0x3e5` bit 7) takes 64 off; a further check (`FUN_00487360`)
-adds 128; and a Combat Pit fighter (`+0x3e5` bit 15) replaces the scale with
-the word at `0x6dda7e`. That word is built by `0x511451` from
-`GlobalVariables.kwd` variable 239 (shipped 20, no shipped level overrides it)
-as `20 * 128 / 100 = 25`, so the branch net factor is 25, not an addition.
+adds 128; and a Combat Pit fighter (`+0x3e5` bit 15) adds
+`word[0x6dda7e] - 128`. The disassembly is `lea edi,[edi+ecx-0x80]`, so the
+word joins the running scale rather than replacing it. That word is built by
+`0x511451` from `GlobalVariables.kwd` variable 239 (shipped 20, no shipped
+level overrides it) as `20 * 128 / 100 = 25`, so the branch adds
+`25 - 128 = -103`; with the base, trap and pit terms together the factor
+is 153.
 Positive amounts are capped by the level-scaled health, and damage is refused
 outright while the creature is in hand (`+0x3e5` bit 0), dying (`+0x3e5` bit
 21), being dragged (`+0x3c6`, returned by vtable `+0x94` at `0x4ac980`),
@@ -3241,8 +3259,8 @@ invulnerable through its definition, or has no health left to take.
 The port applies that scale in `Creature::take_damage_with_flags` and
 `Hero::take_damage_with_flags`: base 128, freeze 160, `ArmourTimer` -64, the
 possessed bit (`+0x3e5` bit 7) -64, the trap-victim brain message (`0xce`,
-`0xfc`, `0xfd`, `0xfe`) +128, and a Combat Pit fighter's factor replaced by
-25. The factor is clamped at zero, the multiply truncates toward zero and the
+`0xfc`, `0xfd`, `0xfe`) +128, and a Combat Pit fighter's additive `25 - 128`.
+The factor is clamped at zero, the multiply truncates toward zero and the
 result clamps at zero. Each `Creature` mirrors the bit from `World::possessed`
 while the spell is active. Definition bit `0x4000` refuses every health change
 (Horny alone ships it) and bit `0x400000` refuses damage. The port keeps a
@@ -3276,6 +3294,20 @@ with two ordinary ones. The ids still have no names, but their rows and
 handlers are known now (see the message-table section below). The next probe
 is the sub-object's own state setter, the only writer, since no instruction
 stores to `[thing+0x25d]` directly.
+
+The reaction helper `0x489760` posts its message, and when accepted starts
+action 52 (`0x34`, timer 1, empty bits/target, clears `+0xf0` bit 0) and
+raises condition 15. Action 52's handler `0x4913f0` sets `+0xf0` bit 3 and
+returns 1 only while current `0x25d` is `0xfc`. The `0xce`/`0xfc` damage tail
+`0x484208` applies `-word[record+0x61a]` through `0x4a98b0` (the message
+health cost) and calls `0x47bd50`; with current `0xfc` and `+0xf0` bits 1-2
+set, that starts action 53 (`0x35`, timer 1) and posts `0xfe`. Damage into a
+trap-victim message also runs `0x47bcf0`: with delay `d` from `+0xed0`
+scaled at three port ticks an engine turn, variable 181's 25 percent and a
+passing `0x45ded0` group-fear ring check, it rewrites the enter stamp to
+`start + (sum > delay ? elapsed : adjust)` where `remaining = delay - elapsed`
+and `adjust = trunc(remaining * 25 / 100)`. The port mirrors all of that in
+`MessageBrain::adjust_trap_enter_tick` and the context damage paths.
 
 The posting sites pin the events even though the names do not. `0xfd` is the
 hit reaction: the shot routine posts it to the victim after applying damage
@@ -6088,20 +6120,18 @@ the kind-0xc branch — the Torture Chamber, kind 12 in the shipped ordering
 (Prison 0xb, Temple 0xd) — is the same step *without* the facing, vector and
 effect.
 
-What `+0x61a` is remains open. It comes from `Creatures.kwd` record `+0xF16`
-through the row filler at `0x55f332`, which stores it to settings `+0x1306`,
-and the definition filler `0x48a431` copies that to `+0x61a`. The eating paths
-pass `+0x694` and refill health (`0x45476e` is one), so the health entrance's
-sign is fixed and these calls subtract. But the shipped column is 100, 115,
-125, 158, 182, 240 and 273 — a percentage-shaped set — beside a damage column
-(`+0xF14`) of 30..1600 and health (`+0xF0C`) of 500..8000, so reading it as
-hit points is not supported. Its only three readers are in this handler
-(`0x483e9c`, `0x4840e9`, `0x484225`), and each negates the creature's own word
-into `0x4a98b0`; nothing reads the sender's definition for it, so within this
-build it is the flat health cost the receiver pays for a message it accepts,
-not an attack stat carried by the message. The port applies nothing from this
-field and records the located calls rather than guessing; creature repair comes
-from the separate `0x476600` step instead.
+What `+0x61a` is is now recovered: it is the message health cost from
+`Creatures.kwd` record `+0xF16`, copied through the row filler at `0x55f332`
+to settings `+0x1306` and by the definition filler `0x48a431` to `+0x61a`.
+The shipped 1-based column holds 100..273 across 44 rows. Its three readers
+sit in this handler (`0x483e9c`, `0x4840e9`, `0x484225`); the `0xce`/`0xfc`
+tail at `0x484208` negates the creature's own word into `0x4a98b0`, so it is
+the flat health cost the receiver pays for accepting a message, not an attack
+stat carried by the message, and it is scaled by the target's current damage
+factors. The port reads the table in `creature_record_message_cost` and
+applies it on accepted `0xce`/`0xfc` reactions for creatures and heroes, while
+`0xfd`/`0xfe` cost nothing; torture health loss remains unmodelled and
+creature repair comes from the separate `0x476600` step instead.
 
 ## Recovered: the creature reaction table behind `+0x25D`
 

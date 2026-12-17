@@ -2716,6 +2716,9 @@ impl World {
                 invulnerable_timer: 0,
                 on_fire_counter: 0,
                 on_fire_player: 0,
+
+                lightning_timer: 0,
+                brain: crate::MessageBrain::default(),
             });
             self.hero_species.insert(id, member.species);
             if member.trigger != 0 {
@@ -4735,7 +4738,10 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
-        });
+
+            lightning_timer: 0,
+            brain: crate::MessageBrain::default(),
+            });
         world.script_state.party_members.insert(1, vec![id]);
         assert!(
             !world.script_holds(&installed(&world, 1)),
@@ -4984,6 +4990,9 @@ mod tests {
                 invulnerable_timer: 0,
                 on_fire_counter: 0,
                 on_fire_player: 0,
+
+                lightning_timer: 0,
+                brain: crate::MessageBrain::default(),
             });
             // A named lord that folds to Knight but keeps species 26.
             world.hero_species.insert(id, 26);

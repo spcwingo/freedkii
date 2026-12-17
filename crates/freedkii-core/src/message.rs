@@ -243,6 +243,28 @@ impl MessageBrain {
         state(kind).and_then(|entry| entry.think).map(|_| kind)
     }
 
+    /// Adjust the entry stamp the way `FUN_0047BCF0` does.
+    ///
+    /// `delay` and `percent` are the raw engine-turn delay and the
+    /// `GlobalVariables.kwd` variable 181 percentage; `now` and the stored
+    /// stamp pass through 32-bit wrapping arithmetic as in the original.
+    /// The new stamp moves by `adjust` unless `remaining + adjust` would
+    /// exceed `delay`, in which case only the elapsed time is added.
+    pub fn adjust_trap_enter_tick(&mut self, now: u64, delay: u32, percent: u32) {
+        let start = self.enter_tick as u32;
+        let elapsed = (now as u32).wrapping_sub(start);
+        let remaining = delay.wrapping_sub(elapsed) as i32;
+        let adjust =
+            (i64::from(remaining) * i64::from(percent) / 100) as i32;
+        let sum = remaining.wrapping_add(adjust);
+        let delta = if sum > delay as i32 {
+            elapsed as i32
+        } else {
+            adjust
+        };
+        self.enter_tick = u64::from(start.wrapping_add(delta as u32));
+    }
+
     /// Run `0x471C10` with `id` as the new message id and `tick` as the
     /// level clock (`0x50B3C0`). Rejected dispatches leave the brain intact.
     pub fn post(&mut self, id: u16, tick: u64) -> DispatchOutcome {
@@ -353,6 +375,25 @@ impl MessageBrain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trap_delay_adjustment_matches_0047bcf0_arithmetic() {
+        let mut brain = MessageBrain::default();
+        brain.current = 0xfc;
+        brain.enter_tick = 100;
+        brain.adjust_trap_enter_tick(104, 12, 25);
+        // elapsed 4, remaining 8, adjust 2, sum 10 <= 12.
+        assert_eq!(brain.enter_tick, 102);
+        brain.enter_tick = 100;
+        brain.adjust_trap_enter_tick(101, 12, 25);
+        // elapsed 1, remaining 11, adjust 2, sum 13 > 12: only elapsed.
+        assert_eq!(brain.enter_tick, 101);
+        brain.enter_tick = 100;
+        brain.adjust_trap_enter_tick(140, 12, 25);
+        // Past the delay the truncating adjustment moves the stamp back:
+        // elapsed 40, remaining -28, adjust trunc(-7), sum -35 <= 12.
+        assert_eq!(brain.enter_tick, 93);
+    }
 
     #[test]
     fn recovered_tables_match_the_constructors() {

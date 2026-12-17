@@ -9304,6 +9304,8 @@ mod tests {
             invulnerable_timer: 0,
             on_fire_counter: 0,
             on_fire_player: 0,
+            lightning_timer: 0,
+            brain: freedkii_core::message::MessageBrain::default(),
         });
         game.possessed_attack_at(hero_at);
         assert_eq!(
