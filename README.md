@@ -72,10 +72,11 @@ cycles 1x, 2x and 4x speed.
 
 While possessing, manual 15.2's keys take over: `1` selects melee, `2`–`4`
 select spell slots 1–3, and `5`/`6` run the creature's primary and secondary
-abilities (Dark Elf Sniper Mode, Vampire bat form and Hypnotise). Left click
-strikes or casts the selected spell toward the clicked tile; a possessed
-blind aim launches a physical shot at the shipped `Shots.kwd` speed that stops
-at walls, creatures, heroes and dead bodies.
+abilities (Dark Elf Sniper Mode, Vampire bat form and Hypnotise, and Bile
+Demon Dwarf Chucking: press `5`, click an Imp, then click a tile to throw
+it). Left click strikes or casts the selected spell toward the clicked tile;
+a possessed blind aim launches a physical shot at the shipped `Shots.kwd`
+speed that stops at walls, creatures, heroes and dead bodies.
 
 With FFmpeg installed, every realm opens with its own `CutSceneLevelN.tgq`,
 decoded from `Data/Movies` and skippable with any key; the outro plays when all

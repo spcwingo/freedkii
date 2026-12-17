@@ -3012,13 +3012,21 @@ The automatic AI path still spends nothing when its picker is empty because
 it starts action 16 directly (`0x459f17`). The possessed primary and
 secondary commands are now ported for the Keeper kinds that reach them:
 command `0x27` toggles the Dark Elf's Sniper Mode (doubling a shot's damage),
-`0x1e` toggles the Vampire's bat form, and `0x1b` runs Vampire Hypnotise,
+`0x1e` toggles the Vampire's bat form, `0x1b` runs Vampire Hypnotise,
 which takes the nearest enemy creature in the facing cone whose definition
 carries bit 16 of `+0x686`, changes its owner, and restores the previous
-owner on a second press, release, or the caster's death. The flags and charm
-record are transient and not saved. Command `0x1f` praying and `0x22`
-creeping are modelled as fields but those kinds are not Keeper creature rows
-in this port, and the Bile Demon's command `0x21` stays unimplemented.
+owner on a second press, release, or the caster's death, and `0x1c` runs the
+Bile Demon's Dwarf Chucking. Dwarf Chucking picks a nearby owned Imp on the
+first click and throws it along the click ray on the second, stopping at the
+first wall, hero or other creature; the original's velocity and bounce are
+resolved at once, with 128 hit damage and 50 ground damage (see
+`docs/reversing-dkii-exe.md`). Command `0x21` is not an ability: it sets the
+run/walk movement mode in `+0x3ba` and selects the definition's speed word;
+the port models the possessed movement directly. Command `0x1f` praying and
+`0x22` creeping are modelled as fields but those kinds are not Keeper
+creature rows in this port, and command `0x1d` (Rogue/Thief disguise target)
+is likewise unreachable here. The flags, held word and charm record are
+transient and not saved.
 The Fairy's Wind remains left out rather than given an invented effect. The
 executable's own choice is recovered (`docs/reversing-dkii-exe.md`): it walks
 the creature's three-slot table at `player+0x5e1`, skips an empty row, a row whose

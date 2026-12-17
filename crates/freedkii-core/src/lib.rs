@@ -8356,6 +8356,9 @@ pub struct World {
     /// Shots in flight from action-15 blind casts. Transient and not
     /// saved, like the action timers they come from.
     pub projectiles: Vec<Projectile>,
+    /// The creature a possessed Bile Demon holds, the player's `+0x136`
+    /// word. Transient and not saved.
+    held_creature: Option<u32>,
     next_id: u32,
     rng: Rng,
 }
@@ -9149,6 +9152,7 @@ impl World {
             events: Vec::new(),
             dig_orders: Vec::new(),
             projectiles: Vec::new(),
+            held_creature: None,
             next_id: 1,
             rng: Rng(rng.next_u32() as u64 | 1),
         };
@@ -9884,6 +9888,12 @@ impl World {
         self.set_possession(None);
         self.group.clear();
         self.possessed_target = None;
+        self.held_creature = None;
+    }
+
+    /// The creature a possessed Bile Demon is holding, while it holds one.
+    pub fn held_creature(&self) -> Option<u32> {
+        self.held_creature
     }
 
     /// End the Hypnotise charm held by `caster_id`, restoring the target's
@@ -9918,9 +9928,11 @@ impl World {
     /// Hypnotise for a Vampire: it toggles the nearest creature in the
     /// facing cone whose definition carries bit 16 of `+0x686`, changes
     /// its owner to the caster's side and stores the previous owner; a
-    /// second press releases it. Transient, like the other possessed
-    /// flags. Rogue and Thief creeping and Monk and Fairy praying are not
-    /// reachable because those kinds are not Keeper creature rows here.
+    /// second press releases it. A Bile Demon's Dwarf Chucking needs a
+    /// click target and lives in [`World::possessed_chuck`]. Transient,
+    /// like the other possessed flags. Rogue and Thief creeping and Monk
+    /// and Fairy praying are not reachable because those kinds are not
+    /// Keeper creature rows here.
     pub fn possessed_ability(
         &mut self,
         creature_id: u32,
@@ -9957,6 +9969,9 @@ impl World {
                         "The Vampire returns to its true form.".to_string()
                     })
                 }
+                CreatureKind::BileDemon => Err(
+                    "Dwarf Chucking needs a click target".to_string(),
+                ),
                 _ => Err("this creature has no primary ability".to_string()),
             }
         } else if kind != CreatureKind::Vampire {
@@ -10022,6 +10037,150 @@ impl World {
             self.creatures[index].hypnotise_target = Some(target_id);
             Ok(format!("{name} is hypnotised."))
         }
+    }
+
+    /// Pick up or throw a creature with a possessed Bile Demon's Dwarf
+    /// Chucking, command `0x1c` (`0x50ad70`).
+    ///
+    /// With nothing held, a click on a tile picks the nearest living Imp
+    /// of the caster's side within one tile of that tile, matching the
+    /// definition `+0x686` bit 0 test and squared-distance range check of
+    /// `0x50af41`..`0x50b033`. With an Imp held, a click throws it along
+    /// the ray from the caster to that tile, stopping at the first wall,
+    /// hero or other creature within four tiles. The original keeps a
+    /// velocity vector and bounces (`0x47dc00`/`0x47ddf0`); the port
+    /// resolves the flight at once and uses the velocity-derived hit
+    /// damage (128) and ground damage (50).
+    pub fn possessed_chuck(
+        &mut self,
+        creature_id: u32,
+        target: (i32, i32),
+    ) -> Result<String, String> {
+        if self.possessed != Some(creature_id) {
+            return Err("that creature is not possessed".to_string());
+        }
+        let Some(caster_index) = self.creatures.iter().position(|creature| {
+            creature.id == creature_id && creature.hp > 0
+        }) else {
+            return Err("that creature is gone".to_string());
+        };
+        if self.creatures[caster_index].kind != CreatureKind::BileDemon {
+            return Err("this creature has no Dwarf Chucking".to_string());
+        }
+        let keeper = self.keeper_id();
+        if self.held_creature.is_none() {
+            let mut best: Option<(i32, u32)> = None;
+            for candidate in &self.creatures {
+                if candidate.id == creature_id
+                    || candidate.hp <= 0
+                    || candidate.kind != CreatureKind::Imp
+                    || candidate.is_rival(keeper)
+                    || candidate.stun > 0
+                    || candidate.frozen > 0
+                {
+                    continue;
+                }
+                let dx = (candidate.at.0 - target.0).abs();
+                let dy = (candidate.at.1 - target.1).abs();
+                if dx > 1 || dy > 1 {
+                    continue;
+                }
+                let distance = dx * dx + dy * dy;
+                if best.map(|(d, _)| distance < d).unwrap_or(true) {
+                    best = Some((distance, candidate.id));
+                }
+            }
+            let Some((_, held)) = best else {
+                return Err("no Imp is close enough to pick up".to_string());
+            };
+            self.held_creature = Some(held);
+            return Ok(
+                "Picked up the Imp. Click a tile to throw it.".to_string(),
+            );
+        }
+        let held_id = self.held_creature.take().unwrap();
+        let Some(held_index) = self
+            .creatures
+            .iter()
+            .position(|creature| creature.id == held_id && creature.hp > 0)
+        else {
+            return Err("the held creature is gone".to_string());
+        };
+        let origin = self.creatures[caster_index].at;
+        let old_at = self.creatures[held_index].at;
+        let mut delta = (target.0 - origin.0, target.1 - origin.1);
+        if delta == (0, 0) {
+            delta = self.creatures[caster_index].facing;
+        }
+        let Some((ux, uy)) = unit_12(delta) else {
+            self.held_creature = Some(held_id);
+            return Err("a throw needs a direction".to_string());
+        };
+        let mut hit_hero: Option<usize> = None;
+        let mut hit_creature: Option<usize> = None;
+        let mut landing: Option<(i32, i32)> = None;
+        for step in 1..=4i64 {
+            let x = origin.0 + ((ux * step) >> 12) as i32;
+            let y = origin.1 + ((uy * step) >> 12) as i32;
+            if x < 0
+                || y < 0
+                || x >= self.grid.width()
+                || y >= self.grid.height()
+            {
+                break;
+            }
+            let walkable = matches!(
+                self.grid.get(x, y),
+                Some(tile) if tile.is_walkable()
+            );
+            if !walkable {
+                break;
+            }
+            if let Some(door) =
+                self.doors.iter().find(|door| door.at == (x, y))
+            {
+                if door.owner != keeper || door.kind.blocks_everyone() {
+                    break;
+                }
+            }
+            if let Some(index) =
+                self.heroes.iter().position(|hero| hero.at == (x, y))
+            {
+                hit_hero = Some(index);
+                break;
+            }
+            if let Some(index) = self.creatures.iter().position(|creature| {
+                creature.at == (x, y)
+                    && creature.id != held_id
+                    && creature.id != creature_id
+            }) {
+                hit_creature = Some(index);
+                break;
+            }
+            landing = Some((x, y));
+        }
+        let mut message = String::from("The Imp hits the ground.");
+        if let Some(index) = hit_hero {
+            let name = self.heroes[index].kind.name().to_string();
+            self.damage_hero(index, 128);
+            message = format!(
+                "The Imp is hurled into the {name} for 128 damage."
+            );
+        } else if let Some(index) = hit_creature {
+            let name = self.creatures[index].kind.name().to_string();
+            self.creatures[index].take_damage(128);
+            message = format!(
+                "The Imp is hurled into the {name} for 128 damage."
+            );
+        }
+        let held_at = landing.unwrap_or(old_at);
+        let held = &mut self.creatures[held_index];
+        held.at = held_at;
+        held.take_damage(50);
+        held.stun = held.stun.max(20);
+        held.move_cooldown = held.move_cooldown.max(20);
+        held.job = Job::Idle;
+        Ok(message)
     }
 
     /// The enemy the possessed attack order named, while it stands.
@@ -23493,6 +23652,7 @@ impl World {
             events: Vec::new(),
             dig_orders,
             projectiles: Vec::new(),
+            held_creature: None,
             possessed: None,
             possessed_target: None,
             possessed_target_tick: 0,
@@ -38553,6 +38713,40 @@ mod tests {
             .find(|c| c.id == elf)
             .unwrap()
             .sniper_mode);
+    }
+
+    #[test]
+    fn a_bile_demon_picks_up_an_imp_and_throws_it() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let bile = world.spawn_creature(CreatureKind::BileDemon, (5, 5));
+        let imp = world.spawn_creature(CreatureKind::Imp, (6, 5));
+        let mut hero = test_hero(10, (8, 5), 1000);
+        hero.move_cooldown = 1_000_000;
+        world.heroes.push(hero);
+        world.note_possession(bile);
+        assert!(world
+            .possessed_ability(bile, true)
+            .unwrap_err()
+            .contains("click target"));
+        assert!(world
+            .possessed_chuck(bile, (6, 5))
+            .unwrap()
+            .contains("Picked up"));
+        assert_eq!(world.held_creature(), Some(imp));
+        let thrown = world.possessed_chuck(bile, (9, 5)).unwrap();
+        assert!(thrown.contains("128 damage"), "{thrown}");
+        assert_eq!(world.held_creature(), None);
+        assert_eq!(world.heroes[0].hp, 1000 - 128);
+        let imp = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == imp)
+            .unwrap();
+        assert_eq!(imp.at, (7, 5));
+        assert_eq!(imp.hp, 0, "the 50 ground damage fells a base 50-hp Imp");
+        assert!(imp.stun >= 20);
     }
 
     #[test]

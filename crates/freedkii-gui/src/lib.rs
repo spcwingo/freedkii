@@ -2645,6 +2645,8 @@ pub struct Game {
     possessed: Option<u32>,
     /// The possessed creature's selected spell row, or `None` for melee.
     possessed_spell: Option<usize>,
+    /// Whether the possessed Bile Demon is aiming Dwarf Chucking.
+    possessed_chuck: bool,
     carried: Option<Carried>,
     cam_x: f64,
     cam_y: f64,
@@ -2769,6 +2771,7 @@ impl Game {
             group_select: false,
             possessed: None,
             possessed_spell: None,
+            possessed_chuck: false,
             carried: None,
             cam_x,
             cam_y,
@@ -2860,6 +2863,7 @@ impl Game {
         self.group_select = false;
         self.possessed = None;
         self.possessed_spell = None;
+        self.possessed_chuck = false;
         self.carried = None;
         self.centre_heart();
         self.toast = None;
@@ -2900,6 +2904,7 @@ impl Game {
         self.group_select = false;
         self.possessed = None;
         self.possessed_spell = None;
+        self.possessed_chuck = false;
         self.carried = None;
         self.centre_heart();
         self.subtitle = None;
@@ -3300,6 +3305,7 @@ impl Game {
                 None => {
                     self.possessed = None;
                     self.possessed_spell = None;
+                    self.possessed_chuck = false;
                     self.group_select = false;
                     self.world.release_possession();
                     self.toast = Some((
@@ -3596,6 +3602,8 @@ impl Game {
         if self.possessed.is_some() && button == Click::Left {
             if self.group_select {
                 self.add_to_possessed_group((tx, ty));
+            } else if self.possessed_chuck {
+                self.possessed_chuck_at((tx, ty));
             } else if let Some(slot) = self.possessed_spell {
                 self.possessed_cast_at((tx, ty), slot);
             } else {
@@ -3965,6 +3973,7 @@ impl Game {
         let (id, at, kind) = (creature.id, creature.at, creature.kind);
         self.possessed = Some(id);
         self.possessed_spell = None;
+        self.possessed_chuck = false;
         self.group_select = false;
         self.world.note_possession(id);
         self.cam_x = at.0 as f64;
@@ -3979,6 +3988,7 @@ impl Game {
     pub fn release_possession(&mut self) -> bool {
         let had = self.possessed.take().is_some();
         self.possessed_spell = None;
+        self.possessed_chuck = false;
         self.group_select = false;
         if had {
             self.world.release_possession();
@@ -4231,6 +4241,7 @@ impl Game {
             return;
         };
         self.group_select = false;
+        self.possessed_chuck = false;
         self.possessed_spell = slot;
         let label = match slot {
             None => "Melee attack selected.".to_string(),
@@ -4280,8 +4291,48 @@ impl Game {
         let Some(id) = self.possessed else {
             return;
         };
+        let bile_demon = self.world.creatures.iter().any(|creature| {
+            creature.id == id && creature.kind == CreatureKind::BileDemon
+        });
+        if primary && bile_demon {
+            self.possessed_chuck = !self.possessed_chuck;
+            if self.possessed_chuck {
+                self.group_select = false;
+                self.possessed_spell = None;
+                self.toast = Some((
+                    "Dwarf Chucking: click an Imp, then a tile to throw it."
+                        .to_string(),
+                    Instant::now(),
+                ));
+            } else {
+                self.toast = Some((
+                    "Dwarf Chucking cancelled.".to_string(),
+                    Instant::now(),
+                ));
+            }
+            return;
+        }
         match self.world.possessed_ability(id, primary) {
             Ok(message) | Err(message) => {
+                self.toast = Some((message, Instant::now()));
+            }
+        }
+        self.collect_sound();
+    }
+
+    /// Resolve one Dwarf Chucking click, picking up or throwing the Imp.
+    fn possessed_chuck_at(&mut self, at: (i32, i32)) {
+        let Some(id) = self.possessed else {
+            return;
+        };
+        match self.world.possessed_chuck(id, at) {
+            Ok(message) => {
+                self.toast = Some((message, Instant::now()));
+                if self.world.held_creature().is_none() {
+                    self.possessed_chuck = false;
+                }
+            }
+            Err(message) => {
                 self.toast = Some((message, Instant::now()));
             }
         }
@@ -4357,6 +4408,7 @@ impl Game {
         self.group_select = false;
         self.possessed = None;
         self.possessed_spell = None;
+        self.possessed_chuck = false;
         self.carried = None;
         self.temple_panel = None;
         self.centre_heart();
@@ -4595,6 +4647,7 @@ impl Game {
         self.group_select = false;
         self.possessed = None;
         self.possessed_spell = None;
+        self.possessed_chuck = false;
         self.carried = None;
         self.centre_heart();
         self.subtitle = None;
@@ -4646,6 +4699,8 @@ impl Game {
                 self.possessed_ability(false);
             }
             "7" if self.possessed.is_some() => {
+                self.possessed_chuck = false;
+                self.possessed_spell = None;
                 self.group_select = !self.group_select;
                 self.toast = Some((
                     if self.group_select {
@@ -9846,6 +9901,33 @@ mod tests {
         game.press(cx, cy, Click::Left);
         assert!(game.cam_x > 0.0 && game.cam_x < game.world.grid.width() as f64);
         assert!(game.cam_y > 0.0 && game.cam_y < game.world.grid.height() as f64);
+    }
+
+    #[test]
+    fn a_bile_demon_arms_and_cancels_dwarf_chucking_with_key_five() {
+        let mut game = game();
+        let (id, at) = game
+            .world
+            .creatures
+            .iter()
+            .find(|creature| creature.kind != CreatureKind::Imp)
+            .map(|creature| (creature.id, creature.at))
+            .expect("a starting creature");
+        for creature in &mut game.world.creatures {
+            if creature.id == id {
+                creature.kind = CreatureKind::BileDemon;
+            }
+        }
+        game.hover = Some(at);
+        assert!(game.key("v"));
+        assert!(game.key("5"));
+        assert!(game.possessed_chuck);
+        assert!(game.key("2"));
+        assert!(!game.possessed_chuck, "a spell row ends the aim mode");
+        assert!(game.key("5"));
+        assert!(game.possessed_chuck);
+        assert!(game.key("5"));
+        assert!(!game.possessed_chuck);
     }
 
     #[test]

@@ -5009,14 +5009,35 @@ and the picker refuses every candidate. The port reads the merged table in
 
 ## Recovered: possessed ability commands and shot speed
 
-The possessed creature command table decodes five ability commands beyond
-the spell-slot click handler. Command `0x27` (`0x50b090`) toggles SniperMode
-(bit 31 of `creature+0x3e5`) for a Dark Elf or Elven Archer; a shot fired
-while it is set doubles its `Data1` in the hit routine (`0x4a33f0`).
-Command `0x1e` (`0x50b050`) toggles VampireIsBat (bit 11 of `+0x3e5`) on a
-Vampire, command `0x1f` (`0x50b0e0`) toggles Praying (bit 13) on a Monk or
-Fairy, and command `0x22` (`0x50b1d0`) toggles Creeping (bit 12) on a Rogue
-or Thief.
+The possessed creature command table decodes the ability and movement
+commands beyond the spell-slot click handler. Command `0x27` (`0x50b090`)
+toggles SniperMode (bit 31 of `creature+0x3e5`) for a Dark Elf or Elven
+Archer; a shot fired while it is set doubles its `Data1` in the hit routine
+(`0x4a33f0`). Command `0x1e` (`0x50b050`) toggles VampireIsBat (bit 11 of
+`+0x3e5`) on a Vampire, command `0x1f` (`0x50b0e0`) toggles Praying (bit 13)
+on a Monk or Fairy, and command `0x22` (`0x50b1d0`) toggles Creeping (bit
+12) on a Rogue or Thief.
+
+Command `0x1c` (`0x50ad70`) is Dwarf Chucking. With the player's held word
+`+0x136` clear it scans the caster's own creature chain for a creature whose
+definition `+0x686` has bit 0 set, within one tile of the clicked tile, and
+skips stunned, busy or invalid candidates (`0x47dbd0`). It stores the pick in
+`player+0x136`, sets bit 8 (`HeldByPossessed`) of the target's `+0x3e5` and
+clears bit 9. A second click resolves the held word through `0x486d10`, which
+clears bit 8, sets bit 9, writes the command's angle word to
+`ThrownDirection` `+0x480` and zeroes the wall-hit fields at
+`+0x482`/`+0x486`, then clears `player+0x136` and stamps the cooldown at
+`player+0x426`. The
+thrown creature's brain state `f4`/`f5` (`0x47dc00`/`0x47ddf0`) then flies on
+a velocity vector, bounces, and damages itself or what it hits.
+
+Command `0x1d` (`0x50b130`, `0x486ea0`) is the disguise target command for a
+Rogue or Thief: it rejects a cell owned by the caster side or the neutral
+side and stores the target owner in `SneakingAs` `+0x496`. Command `0x21`
+(`0x50b180`) is not an ability at all: it calls `0x480ce0(creature,
+cmd[0] != 0, 0)`, storing the run/walk mode in `+0x3ba` and selecting
+`definition+0x5b4`/`+0x5b8`/`+0x5bc` as the walk speed. Command `0x20`
+(`0x50b170`) is a one-answer stub.
 
 Command `0x1b` (`0x509ef0`) is Hypnotise. It filters candidates on bit 16 of
 `definition+0x686`, stores the charmed creature in `creature+0x49a` and its
@@ -5035,6 +5056,13 @@ against walls, doors, heroes, creatures and dead bodies after ten tiles.
 Rows with zero speed use 2048 as a fallback so every blind cast travels.
 The port's collision is tile-grid based and doors block even when open;
 shots, SniperMode and the charm flags are transient.
+
+Dwarf Chucking is ported in `World::possessed_chuck`: the pick uses the
+same definition-flag, ownership and one-tile range gates, and the throw
+travels along the click ray up to four tiles. The original's velocity and
+bounce are not simulated; the port resolves the landing at once with the
+velocity-derived 128 hit damage and 50 ground damage, and the held word is
+transient like the other possessed state.
 
 ## Recovered: what fills the three creature-spell rows
 
