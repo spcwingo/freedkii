@@ -9734,6 +9734,83 @@ impl World {
         self.possessed_target
     }
 
+    /// Cast one of the possessed creature's three spell rows, the slot path
+    /// of the possession click handler (`0x5083e0` command `0x1a`).
+    ///
+    /// The click word's top nibble is the slot index (`0x508c17`): zero,
+    /// one and two run that row, three with bit 27 clear adds to the group,
+    /// and bit 27 set runs the attack order. This call mirrors the slot
+    /// path only; `facing` is the click's look ray, with `(0, 0)` keeping
+    /// the creature's current facing.
+    ///
+    /// Unlike the automatic table walk, an explicit slot does not test its
+    /// minimum creature level: the handler's repeat gate `0x484d40` checks
+    /// only the row's id and clock. The call honours that gate, the `0x20`
+    /// and `0x40` immediate branches, the `0x80` self-target override and
+    /// the slot's wind-up. A picker with no answer leaves the slot unspent,
+    /// matching the port's other creature casts.
+    pub fn cast_possessed_spell(
+        &mut self,
+        creature_id: u32,
+        slot_index: usize,
+        facing: (i32, i32),
+    ) -> Result<(), String> {
+        if self.possessed != Some(creature_id) {
+            return Err("that creature is not possessed".to_string());
+        }
+        let index = self
+            .creatures
+            .iter()
+            .position(|creature| {
+                creature.id == creature_id && creature.hp > 0
+            })
+            .ok_or("that creature is gone")?;
+        let slots = self.creatures[index].kind.spell_slots();
+        let Some(slot) = slots.get(slot_index).copied() else {
+            return Err("that spell slot is empty".to_string());
+        };
+        if self.creatures[index].spell_cooldown != 0 {
+            return Err("the creature is still casting".to_string());
+        }
+        let last = self.creatures[index].spell_fired[slot_index];
+        let repeat = u64::from(
+            slot.spell
+                .repeat_ticks(self.creatures[index].work_factor()),
+        );
+        if last != 0 && self.tick <= last + repeat {
+            return Err("that spell is not ready yet".to_string());
+        }
+        let keeper = self.keeper_id();
+        let allies: Vec<(u32, u8, (i32, i32), i32, i32)> = self
+            .creatures
+            .iter()
+            .map(|creature| {
+                (
+                    creature.id,
+                    creature_side(creature, keeper),
+                    creature.at,
+                    creature.hp,
+                    creature.max_hp(),
+                )
+            })
+            .collect();
+        let grid = self.grid.clone();
+        let mut creature = self.creatures[index].clone();
+        if facing != (0, 0) {
+            creature.facing = facing;
+        }
+        self.cast_creature_slot(
+            &mut creature,
+            slot_index,
+            slot,
+            &allies,
+            &grid,
+            keeper,
+        );
+        self.creatures[index] = creature;
+        Ok(())
+    }
+
     /// Name the enemy the possessed group turns on, the attack path of the
     /// possession click handler (`0x5083e0`; tag at `player+0x4c3`, tick at
     /// `+0x4c5`).
@@ -14784,9 +14861,32 @@ impl World {
                 chosen = Some((index, *slot));
             }
         }
-        let Some((slot_index, slot)) = chosen else {
+        if let Some((slot_index, slot)) = chosen {
+            self.cast_creature_slot(
+                creature,
+                slot_index,
+                slot,
+                allies,
+                grid,
+                keeper,
+            );
+        }
+    }
+
+    /// Run one chosen spell row of a creature, shared by the automatic table
+    /// walk and the possessed click slot path (`0x5083e0`).
+    fn cast_creature_slot(
+        &self,
+        creature: &mut Creature,
+        slot_index: usize,
+        slot: SpellSlot,
+        allies: &[(u32, u8, (i32, i32), i32, i32)],
+        grid: &Grid,
+        keeper: u8,
+    ) {
+        if creature.spell_cooldown != 0 {
             return;
-        };
+        }
         let spell = slot.spell;
         let last = creature.spell_fired[slot_index];
         let repeat = u64::from(spell.repeat_ticks(creature.work_factor()));
@@ -37546,6 +37646,112 @@ mod tests {
             "Imp Teleport lands beside the owner's Heart"
         );
         assert!(moved.spell_fired[1] > 0);
+    }
+
+    #[test]
+    fn a_possessed_click_casts_its_selected_slot_and_honours_the_gate() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.heroes.clear();
+        world.tick = 10;
+        let warlock = world.spawn_creature(CreatureKind::Warlock, (5, 5));
+        let ally = world.spawn_creature(CreatureKind::Goblin, (8, 5));
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == ally)
+            .unwrap();
+        world.creatures[index].hp = 50;
+        world.note_possession(warlock);
+        assert_eq!(world.possessed_creature(), Some(warlock));
+        assert_eq!(
+            world.cast_possessed_spell(warlock, 3, (1, 0)),
+            Err("that spell slot is empty".to_string())
+        );
+
+        // Facing away leaves the picker empty, so the slot is not spent.
+        world.cast_possessed_spell(warlock, 1, (0, 1)).unwrap();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == warlock)
+            .unwrap();
+        assert!(caster.casting.is_none());
+        assert_eq!(caster.spell_fired[1], 0);
+
+        // Slot 1 is Heal Creature, gated for level 2; the explicit click
+        // path does not test that level, only the repeat gate and clock.
+        world.cast_possessed_spell(warlock, 1, (1, 0)).unwrap();
+        let caster = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == warlock)
+            .unwrap();
+        assert_eq!(
+            caster.casting,
+            Some(Cast {
+                spell: CreatureSpell::HealCreature,
+                target: CastTarget::Creature(ally),
+            })
+        );
+        assert_eq!(caster.spell_cooldown, 33);
+        assert_eq!(caster.spell_fired[1], world.tick);
+
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.id == warlock)
+            .unwrap();
+        world.creatures[index].casting = None;
+        world.creatures[index].spell_cooldown = 0;
+        assert_eq!(
+            world.cast_possessed_spell(warlock, 1, (1, 0)),
+            Err("that spell is not ready yet".to_string()),
+            "0x484d40 holds the slot until its repeat clock passes"
+        );
+        assert!(world.creatures[index].casting.is_none());
+
+        world.release_possession();
+        assert_eq!(
+            world.cast_possessed_spell(warlock, 0, (1, 0)),
+            Err("that creature is not possessed".to_string())
+        );
+    }
+
+    #[test]
+    fn a_possessed_imp_casts_its_explicit_slot_before_its_level() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        world.heroes.clear();
+        let imp = world.spawn_creature(CreatureKind::Imp, (3, 3));
+        world.note_possession(imp);
+        world.cast_possessed_spell(imp, 0, (0, 0)).unwrap();
+        let hasted = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == imp)
+            .unwrap();
+        assert_eq!(
+            hasted.slow,
+            HASTE_DURATION | SPEED_CHANGE_HASTE_BIT
+        );
+        assert!(hasted.casting.is_none());
+        assert_eq!(hasted.spell_fired[0], world.tick);
+
+        // Slot 1 is Imp Teleport at level 8; the click handler still runs
+        // its immediate branch for a level-1 imp.
+        world.cast_possessed_spell(imp, 1, (0, 0)).unwrap();
+        let moved = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == imp)
+            .unwrap();
+        assert!(
+            (moved.at.0 - world.heart_at.0).abs()
+                + (moved.at.1 - world.heart_at.1).abs()
+                <= 1
+        );
+        assert_eq!(moved.spell_fired[1], world.tick);
     }
 
     #[test]

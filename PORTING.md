@@ -2988,7 +2988,14 @@ make it a 0-damage cast. Imp Haste (record 37, level 4) and Imp Teleport
 (record 36, level 8) are modelled from the flag `0x40`/`0x20` immediate
 branches: Haste calls the speed handler on the imp and Teleport moves it to
 its owner's Heart, and both stamp the slot's repeat clock without starting a
-shot.
+shot. The possession click handler (`0x5083e0`, command `0x1a`) now has
+its spell-slot path too: the click word's top nibble selects row 0, 1 or
+2, while slot 3 without bit 27 adds to the group and bit 27 runs the
+already-ported attack order. `World::cast_possessed_spell` applies that
+explicit row through the same repeat gate, immediate branches, self
+override and picker as the automatic walk; unlike the automatic walk it
+does not test the row's minimum level, because `0x484d40` tests only the
+row id and clock.
 The Fairy's Wind remains left out rather than given an invented effect. The
 executable's own choice is recovered (`docs/reversing-dkii-exe.md`): it walks
 the creature's three-slot table at `player+0x5e1`, skips an empty row, a row whose
@@ -3215,8 +3222,11 @@ still in the hero scan.
 The engine's picker can never return the caster itself: the direction to its
 own tile has zero length, so `0x509080` leaves the normalised facing at zero and
 scores it `0x1000`, outside the cone. A hurt caster therefore no longer mends
-itself, and with no target the routine starts no action at all (`0x508e0c`), so
-the slot's cooldown is spent only when a cast is actually issued.
+itself. The original's no-target branch (`0x508e2d`) starts action 15, an
+animation/no-shot action, and still stamps the repeat clock at `0x508f19`; the
+port models neither that action nor its stamp, so a picker with no answer
+leaves the slot unspent, and a cast's cooldown is spent only when a cast is
+actually issued. This is the remaining action-15 divergence.
 
 A cast is not instant. `0x490550` spawns nothing before
 `now > creature+0x3a4 + row[+2]`, where the action starter `0x48e430` stamped

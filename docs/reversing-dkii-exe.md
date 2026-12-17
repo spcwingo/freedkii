@@ -1063,14 +1063,16 @@ the add sites `0x508bac`/`0x50ac8f` test the low byte of `0x6dda58` (variable
 `+0x24d`, `0x48601f` and `0x50acf0` clear it, and `0x45e719`/`0x480403`/
 `0x50ad3d` drop a member that dies or leaves. The gesture is the shipped
 manual's 15.3.1: while possessing, press 7 and click the creature to add it;
-Ctrl+G releases the followers and leaving possession disbands the party. The
-executable's command table at `0x696d4c` registers the click handler
-`0x5083e0` for command `0x1a` (entry id at `0x697194`), whose `ebx == 3`
-branch at `0x508bac` does the add (the id comes from player vtable slot
-`+0x338`, and the branch is taken from the click word's top nibble, not its
-button bit; the other path runs when bit `0x8000000` of that word is set).
-The port counts the living Keeper creatures still in the group and walks them
-toward the possessed leader.
+Ctrl+G releases the followers and leaving possession disbands the party.
+The executable's command table at `0x696d4c` registers the click handler
+`0x5083e0` for command `0x1a` (entry id at `0x697194`). The click word's
+top nibble (`ebx`) is 0, 1 or 2 for that spell slot's cast path at
+`0x508c17`, 3 for the group-add branch at `0x508bac`, and bit `0x8000000`
+of the word selects the attack path instead; the other path runs when that
+bit is clear. The group add takes the id from player vtable slot `+0x338`.
+The port counts the living Keeper creatures still in the group and walks
+them toward the possessed leader, and `World::cast_possessed_spell` ports
+the explicit slot path.
 
 The same handler's other path is the attack command, not a move order: after
 player vtable slot `+0x334` returns a thing id it calls `0x50b3c0` and stores
@@ -9328,10 +9330,12 @@ resolve to 1, 27, 35, 41, `0x45`/`0x46` and `0x47..0x4e`, none in this
 set. Ids **14, 48, 51 and 58 have no issuer** in the shipped image.
 
 - **15, 16, 17** come from the possessed-command click handler
-  `0x5083e0` (command `0x1a` in table `0x696d4c`). Its no-target branch
-  builds an angle point and starts 15 at `0x508efd` unless shot type
-  `record+0x44` is `0x1e`, which skips the start. With a picker target
-  it starts 16 at `0x508e23`; its attack branch starts 17 at `0x508917`.
+  `0x5083e0` (command `0x1a` in table `0x696d4c`). Slot values 0..2 run
+  its cast path; slot 3 adds a follower and bit `0x8000000` runs its
+  attack branch. Its no-target branch builds an angle point and starts 15
+  at `0x508efd` unless shot type `record+0x44` is `0x1e`, which skips the
+  start. With a picker target it starts 16 at `0x508e23`; its attack branch
+  starts 17 at `0x508917`.
   The `spFighting` attack routine `0x45e2f0` also starts 16 (job `0x10`)
   at `0x45ee6c`/`0x45f324` and 17 (job `0x11`) at `0x45f3e5`.
 - **18** has one site, `0x46da5f` in message `4e` (`0x46da30`), when
