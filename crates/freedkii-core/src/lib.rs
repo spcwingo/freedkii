@@ -5105,10 +5105,11 @@ impl Creature {
     ///
     /// `cc` starts job `0x14` when idle and posts message 1 after eight
     /// ticks; `cd` and `d1` post message 1 after eight and fifteen ticks;
-    /// `d0` reports whether another job is active; `4e` starts action 18
-    /// (job `0x12`) when idle; `c7` clears the movement mode. The shared
-    /// `0x6172d0` rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa` return 0
-    /// without side effects. Returns `None` for any other message.
+    /// `d0` and `109` report whether another job is active; `e0` returns 1
+    /// unconditionally; `4e` starts action 18 (job `0x12`) when idle; `c7`
+    /// clears the movement mode. The shared `0x6172d0` rows `37`, `3a`,
+    /// `81`, `af`, `c6`, `da` and `fa` return 0 without side effects.
+    /// Returns `None` for any other message.
     pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
         let elapsed =
             (tick as u32).wrapping_sub(self.brain.enter_tick as u32);
@@ -5141,13 +5142,14 @@ impl Creature {
                 }
                 Some(true)
             }
-            0xd0 => Some(wind_job_active(self.action_id)),
+            0xd0 | 0x109 => Some(wind_job_active(self.action_id)),
             0xd1 => {
                 if elapsed >= 0xf {
                     let _ = self.post_message(1, tick);
                 }
                 Some(true)
             }
+            0xe0 => Some(true),
             _ => None,
         }
     }
@@ -5184,6 +5186,50 @@ impl Creature {
         }
         self.prison_owner = u16::from(tile_owner) + 1;
         let _ = self.post_message_at(0x73, tick, tile);
+        Some(true)
+    }
+
+    /// Run the decoded kind-15 Torture Chamber handler `0x7f`.
+    ///
+    /// Requires a Torture Chamber tile and an occupied station object in
+    /// that room on the same tile: kind 8 Torture Wheel or kind `0x3d`
+    /// Electric Chair. The original tests `0x4e6d60(room, creature, &
+    /// object) == 1` and a squared sub-tile distance below one tile, which
+    /// the port checks against the station offset from the tile centre.
+    /// On success it records the room owner in [`Creature::prison_owner`]
+    /// and posts `0x80`. The world raises creature event 8 when this
+    /// returns `Some(true)`. The action/coordinate tail (`brain+0x64`,
+    /// `+0x68`, `+0x66`, `+0xf5`, jobs `0x24`/`0x25`) stays unported.
+    pub fn run_torture_message_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        station: Option<RoomObject>,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x7f {
+            return None;
+        }
+        if tile != Some(Tile::TortureChamber) {
+            return Some(false);
+        }
+        let Some(station) = station else {
+            return Some(false);
+        };
+        if station.room != RoomKind::TortureChamber
+            || station.owner != side
+            || station.at != self.at
+            || !matches!(station.kind, 8 | 0x3d)
+        {
+            return Some(false);
+        }
+        let dx = station.offset.0 as i64;
+        let dy = station.offset.1 as i64;
+        if dx * dx + dy * dy >= 0x1000 * 0x1000 {
+            return Some(false);
+        }
+        self.prison_owner = u16::from(station.owner) + 1;
+        let _ = self.post_message(0x80, tick);
         Some(true)
     }
 
@@ -6020,6 +6066,12 @@ pub struct Hero {
     pub on_fire_player: u8,
     /// Ticks left on LightningTimer (`creature+0x4d6`).
     pub lightning_timer: u32,
+    /// Movement mode byte (`creature+0x3ba`), transient and unsaved.
+    /// `0xc7` clears it, as it does on a Keeper creature.
+    pub movement_mode: u8,
+    /// `PrisonOwner` (`creature+0x3ca`), stored as `owner + 1`.
+    /// Zero while no Prison, Torture Chamber or Combat Pit holds the hero.
+    pub prison_owner: u16,
     /// Brain message state (`creature+0x24d`), transient and unsaved.
     pub brain: MessageBrain,
 }
@@ -6074,7 +6126,7 @@ impl Hero {
     ///
     /// Same simple bodies as [`Creature::run_simple_message_handler`];
     /// heroes have no action target block, so `cc` and `4e` write only
-    /// the action id, and no movement-mode field, so `c7` has no state.
+    /// the action id. `c7` clears the hero's movement mode.
     pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
         let elapsed =
             (tick as u32).wrapping_sub(self.brain.enter_tick as u32);
@@ -6088,7 +6140,10 @@ impl Hero {
                 }
                 Some(true)
             }
-            0xc7 => Some(false),
+            0xc7 => {
+                self.movement_mode = 0;
+                Some(false)
+            }
             0xcc => {
                 if self.action_id != 0x14 {
                     self.action_id = 0x14;
@@ -6104,13 +6159,14 @@ impl Hero {
                 }
                 Some(true)
             }
-            0xd0 => Some(wind_job_active(self.action_id)),
+            0xd0 | 0x109 => Some(wind_job_active(self.action_id)),
             0xd1 => {
                 if elapsed >= 0xf {
                     let _ = self.brain.post(1, tick);
                 }
                 Some(true)
             }
+            0xe0 => Some(true),
             _ => None,
         }
     }
@@ -9774,6 +9830,8 @@ impl World {
 
                 lightning_timer: 0,
                 brain: MessageBrain::default(),
+                movement_mode: 0,
+                prison_owner: 0,
             });
             world.hero_species.insert(id, placed.species);
             if placed.trigger != 0 {
@@ -11350,6 +11408,73 @@ impl World {
             if let Some(room) = RoomKind::from_kwd_index(u32::from(record)) {
                 objects.extend(self.room_objects_for(room, &tiles, owner));
             }
+        }
+        objects
+    }
+
+    /// Every Torture Chamber object of every owner, for the kind-15
+    /// handlers. Unlike [`World::room_objects`], this includes rival
+    /// rooms; the map RNG and crypt state are read-only here.
+    fn torture_room_objects(&self) -> Vec<RoomObject> {
+        let keeper = self.keeper_id();
+        let mut rooms: Vec<(u8, u8, Vec<(i32, i32)>)> = Vec::new();
+        let mut seen: BTreeSet<(i32, i32)> = BTreeSet::new();
+        for y in 0..self.grid.height() {
+            for x in 0..self.grid.width() {
+                let raw_owner = self.grid.owner(x, y);
+                let owner = if raw_owner == 0 { keeper } else { raw_owner };
+                if seen.contains(&(x, y)) {
+                    continue;
+                }
+                let Some(kind) =
+                    self.room_index_at_for(x, y, owner, owner == keeper)
+                else {
+                    continue;
+                };
+                let accept_unowned = owner == keeper;
+                let mut tiles = vec![(x, y)];
+                seen.insert((x, y));
+                let mut at = 0;
+                while at < tiles.len() {
+                    let (tx, ty) = tiles[at];
+                    at += 1;
+                    for next in [
+                        (tx + 1, ty),
+                        (tx - 1, ty),
+                        (tx, ty + 1),
+                        (tx, ty - 1),
+                    ] {
+                        if seen.contains(&next) {
+                            continue;
+                        }
+                        if self.room_index_at_for(
+                            next.0,
+                            next.1,
+                            owner,
+                            accept_unowned,
+                        ) == Some(kind)
+                        {
+                            seen.insert(next);
+                            tiles.push(next);
+                        }
+                    }
+                }
+                rooms.push((owner, kind, tiles));
+            }
+        }
+        let mut objects = Vec::new();
+        for (owner, record, mut tiles) in rooms {
+            if RoomKind::from_kwd_index(u32::from(record))
+                != Some(RoomKind::TortureChamber)
+            {
+                continue;
+            }
+            tiles.sort_unstable();
+            objects.extend(self.room_objects_for(
+                RoomKind::TortureChamber,
+                &tiles,
+                owner,
+            ));
         }
         objects
     }
@@ -15050,6 +15175,8 @@ impl World {
 
                 lightning_timer: 0,
                 brain: MessageBrain::default(),
+                movement_mode: 0,
+                prison_owner: 0,
             });
         }
 
@@ -17349,6 +17476,7 @@ impl World {
     /// fight in self-defence; the rest eat, sleep and train between battles.
     fn run_creatures(&mut self) {
         let snapshot = self.trap_combat_snapshot();
+        let torture_objects = self.torture_room_objects();
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut doors = std::mem::take(&mut self.doors);
         let mut grid = std::mem::take(&mut self.grid);
@@ -17515,6 +17643,7 @@ impl World {
         let mut pending_raises: Vec<((i32, i32), u8)> = Vec::new();
         let mut pending_summons: Vec<((i32, i32), u8)> = Vec::new();
         let mut lightning_reactions: Vec<CombatTarget> = Vec::new();
+        let mut tortured_raises: Vec<u32> = Vec::new();
 
         let held_id = self.held_creature;
         let thrown_id = self.thrown_creature.as_ref().map(|flight| flight.id);
@@ -17551,6 +17680,21 @@ impl World {
                     side,
                     tick,
                 );
+                let station = torture_objects.iter().copied().find(|object| {
+                    object.at == creature.at
+                        && object.owner == side
+                        && matches!(object.kind, 8 | 0x3d)
+                });
+                if let Some(true) = creature
+                    .run_torture_message_handler_at(
+                        room_tile,
+                        side,
+                        station,
+                        tick,
+                    )
+                {
+                    tortured_raises.push(creature.id);
+                }
             }
             if self.tick_creature_clock(
                 creature,
@@ -18622,6 +18766,11 @@ impl World {
         }
         for id in sated {
             self.script_raise(script::Subject::Creature(id), 54);
+        }
+        // Message `0x7f` raises creature event 8 (`Tortured`) at
+        // `0x455ffe` after accepting an occupied Torture Chamber station.
+        for id in tortured_raises {
+            self.script_raise(script::Subject::Creature(id), 8);
         }
         // A rival's departed creature raises the same 63 `Sacked` event on
         // its own tree and writes 10.0 into its type's portal block.
@@ -23952,6 +24101,8 @@ impl World {
                         brain,
                         fear,
                         panic,
+                        movement_mode: 0,
+                        prison_owner: 0,
                     });
                 }
                 "hero_trees" => {
@@ -24907,7 +25058,8 @@ fn apply_lightning_to_hero(
     }
     hero.lightning_timer = LIGHTNING_TIMER_TICKS;
     let skip_fc = hero.brain.active_kind() == Some(0x17)
-        || entry.flags & HEALTH_CHANGE_IMMUNE_FLAG != 0;
+        || entry.flags & HEALTH_CHANGE_IMMUNE_FLAG != 0
+        || hero.prison_owner != 0;
     if !skip_fc && post_hero_reaction(hero, 0xfc, entry) {
         reactions.push(CombatTarget::Hero(hero.id));
     }
@@ -26117,6 +26269,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.script_state.party_members.insert(2, vec![id]);
         world.step();
@@ -27392,6 +27546,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         // The hero walks two tiles to the door at the Knight's shipped 24
         // ticks a tile, then needs its move cooldown to run out before it
@@ -27465,6 +27621,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.step();
         assert!(world.gold_piles.is_empty(), "the thief took the pile");
@@ -27617,6 +27775,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.traps.push(Trap {
             at: (20, 11),
@@ -27725,6 +27885,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -27785,6 +27947,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         let before = world.creatures[0].at;
         world.step();
@@ -27903,6 +28067,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         let spent = world.mana;
         assert!(world.cast_at(Spell::CreateImp, (9, 9)).is_err());
@@ -27979,6 +28145,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.step();
         assert_eq!(world.creatures[0].cooldown, 0, "no swing at the body");
@@ -28021,6 +28189,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         assert_eq!(
             world.rival_spell_target(7, (5, 5)),
@@ -28065,6 +28235,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         assert_eq!(world.hero_at((5, 5)), None);
         assert_eq!(world.nearest_hero_index(), None);
@@ -28144,6 +28316,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -28212,6 +28386,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.creature_attack(id).unwrap();
         assert_eq!(world.creatures[0].xp, 0, "a hit pays nothing");
@@ -28262,6 +28438,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -28321,6 +28499,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         let keeper = weak.keeper_id();
         weak.traps.push(Trap {
@@ -28637,6 +28817,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         let saved = world.save_text();
         assert!(saved.starts_with("freedkii-save 73\n"));
@@ -28739,6 +28921,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.cast_at(Spell::Thunderbolt, world.heart_at).unwrap();
         assert_eq!(
@@ -28854,6 +29038,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         };
         world.heroes.push(hero(1, (20, 11)));
         world.heroes.push(hero(2, (30, 11)));
@@ -28920,6 +29106,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -28999,6 +29187,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -29358,6 +29548,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         let loaded = World::load_text(&world.save_text()).unwrap();
         assert_eq!(loaded.traps[0].owner, GOOD_PLAYER);
@@ -29483,6 +29675,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.step();
         assert!(world.heroes[0].hp < 100);
@@ -29532,6 +29726,8 @@ mod tests {
 
                 lightning_timer: 0,
                 brain: MessageBrain::default(),
+                movement_mode: 0,
+                prison_owner: 0,
             });
         }
         world.step();
@@ -29582,6 +29778,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         }
     }
 
@@ -29617,6 +29815,19 @@ mod tests {
         assert_eq!(held.brain.current, 0);
         assert!(reactions.is_empty());
         assert_eq!(held.lightning_timer, LIGHTNING_TIMER_TICKS);
+
+        let mut hero = spell_hero(HeroKind::Guard, (5, 5), 100, 100);
+        let mut reactions = Vec::new();
+        apply_lightning_to_hero(&mut hero, &entry, &mut reactions);
+        assert_eq!(hero.brain.current, 0xfc);
+        assert_eq!(reactions.len(), 1);
+        let mut held_hero = spell_hero(HeroKind::Guard, (5, 5), 100, 100);
+        held_hero.prison_owner = 3;
+        let mut reactions = Vec::new();
+        apply_lightning_to_hero(&mut held_hero, &entry, &mut reactions);
+        assert_eq!(held_hero.brain.current, 0);
+        assert!(reactions.is_empty());
+        assert_eq!(held_hero.lightning_timer, LIGHTNING_TIMER_TICKS);
 
         for (prison_owner, possessed, expected) in
             [(3u16, false, 0xf7u16), (0, true, 0xfd)]
@@ -29699,6 +29910,109 @@ mod tests {
         creature.combat_pit_fighter = false;
         creature.run_kind_one_prison_clear();
         assert_eq!(creature.prison_owner, 0);
+    }
+
+    #[test]
+    fn torture_handler_uses_an_occupied_station_object() {
+        let station = RoomObject {
+            kind: 8,
+            at: (4, 4),
+            owner: 3,
+            room: RoomKind::TortureChamber,
+            facing: 0,
+            offset: (0, 0),
+        };
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.owner = 3;
+        creature.brain.current = 0x7f;
+        let call = |creature: &mut Creature,
+                    tile: Option<Tile>,
+                    station: Option<RoomObject>| {
+            creature.run_torture_message_handler_at(
+                tile,
+                3,
+                station,
+                10,
+            )
+        };
+        assert_eq!(
+            call(&mut creature, Some(Tile::Prison), Some(station)),
+            Some(false)
+        );
+        assert_eq!(
+            call(&mut creature, Some(Tile::TortureChamber), None),
+            Some(false)
+        );
+        let wrong_owner = RoomObject { owner: 4, ..station };
+        assert_eq!(
+            call(
+                &mut creature,
+                Some(Tile::TortureChamber),
+                Some(wrong_owner),
+            ),
+            Some(false)
+        );
+        let child = RoomObject { kind: 0x3e, ..station };
+        assert_eq!(
+            call(&mut creature, Some(Tile::TortureChamber), Some(child)),
+            Some(false)
+        );
+        assert_eq!(creature.prison_owner, 0);
+        assert_eq!(creature.brain.current, 0x7f);
+        let chair = RoomObject { kind: 0x3d, ..station };
+        assert_eq!(
+            call(&mut creature, Some(Tile::TortureChamber), Some(chair)),
+            Some(true)
+        );
+        assert_eq!(creature.prison_owner, 4);
+        assert_eq!(creature.brain.current, 0x80);
+        creature.brain.current = 0x7f;
+        creature.prison_owner = 0;
+        assert_eq!(
+            call(&mut creature, Some(Tile::TortureChamber), Some(station)),
+            Some(true)
+        );
+        assert_eq!(creature.prison_owner, 4);
+        assert_eq!(
+            call(&mut creature, Some(Tile::TortureChamber), Some(station)),
+            None
+        );
+    }
+
+    #[test]
+    fn torture_message_records_the_room_owner_from_room_objects() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let keeper = world.keeper_id();
+        for y in 8..11 {
+            for x in 16..19 {
+                world.grid.set(x, y, Tile::TortureChamber);
+                world.grid.set_owner(x, y, keeper);
+            }
+        }
+        let station = world
+            .torture_room_objects()
+            .into_iter()
+            .find(|object| {
+                object.owner == keeper
+                    && matches!(object.kind, 8 | 0x3d)
+            })
+            .expect("the torture chamber places a station");
+        let id = world.spawn_creature(CreatureKind::Goblin, station.at);
+        let creature = world
+            .creatures
+            .iter_mut()
+            .find(|creature| creature.id == id)
+            .unwrap();
+        creature.owner = keeper;
+        creature.brain.current = 0x7f;
+        creature.move_cooldown = 999;
+        creature.cooldown = 999;
+        world.step();
+        let creature = &world.creatures[0];
+        assert_eq!(creature.prison_owner, u16::from(keeper) + 1);
+        assert_eq!(creature.brain.current, 0x80);
     }
 
     #[test]
@@ -29858,6 +30172,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         // The hero will only march on the door once a wave is called.
         world.waves_spawned = 1;
@@ -29988,6 +30304,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         // A reinforced row sheds its facing and leaves rock behind, so the
         // tile is not simply opened: what matters is that the hero works its
@@ -30083,6 +30401,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         let mut ticks = 0;
         while world.heart_hp == 3_900 && ticks < 8_000 {
@@ -30717,6 +31037,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
 
         world
@@ -30814,6 +31136,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world
             .order_possessed_attack(PossessedTarget::Hero(80))
@@ -32535,6 +32859,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.script_state.party_members.insert(1, vec![id]);
         world.step();
@@ -34977,6 +35303,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.step();
         let caster = world
@@ -35053,6 +35381,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.step();
         let caster = world
@@ -35127,6 +35457,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.step();
         let caster = world
@@ -35558,6 +35890,8 @@ mod tests {
             on_fire_player: 0,
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.step();
         let caster = world
@@ -35621,6 +35955,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.step();
         let caster = world
@@ -35695,6 +36031,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.step();
         let caster = world
@@ -35841,6 +36179,8 @@ mod tests {
             on_fire_player: 0,
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.step();
         let caster = world
@@ -35978,6 +36318,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         // Level 1 has only Fireball open, so the last passing row is damage.
         world.step();
@@ -36051,6 +36393,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         }
     }
 
@@ -36087,6 +36431,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         }
     }
 
@@ -36389,6 +36735,17 @@ mod tests {
         creature.action_id = 0x14;
         assert_eq!(creature.run_simple_message_handler(40), Some(true));
 
+        creature.brain.current = 0x109;
+        creature.action_id = 0;
+        assert_eq!(creature.run_simple_message_handler(40), Some(false));
+        creature.action_id = 0x15;
+        assert_eq!(creature.run_simple_message_handler(40), Some(false));
+        creature.action_id = 0x14;
+        assert_eq!(creature.run_simple_message_handler(40), Some(true));
+        creature.brain.current = 0xe0;
+        assert_eq!(creature.run_simple_message_handler(40), Some(true));
+        assert_eq!(creature.brain.current, 0xe0);
+
         creature.brain.current = 0xcc;
         creature.brain.enter_tick = 50;
         creature.action_id = 0;
@@ -36444,7 +36801,18 @@ mod tests {
         assert_eq!(hero.run_simple_message_handler(83), Some(true));
         assert_eq!(hero.action_id, 0x12);
         hero.brain.current = 0xc7;
+        hero.movement_mode = 1;
         assert_eq!(hero.run_simple_message_handler(84), Some(false));
+        assert_eq!(hero.movement_mode, 0);
+        hero.brain.current = 0x109;
+        hero.action_id = 0;
+        assert_eq!(hero.run_simple_message_handler(85), Some(false));
+        hero.action_id = 0x15;
+        assert_eq!(hero.run_simple_message_handler(85), Some(false));
+        hero.action_id = 0x14;
+        assert_eq!(hero.run_simple_message_handler(85), Some(true));
+        hero.brain.current = 0xe0;
+        assert_eq!(hero.run_simple_message_handler(85), Some(true));
     }
 
     #[test]
@@ -37181,6 +37549,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.hero_trees.insert(id, 10);
         world.gold_piles.push(GoldPile {
@@ -38244,6 +38614,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.heart_at = (0, 0);
         assert!(world.link_combat_between(
@@ -38308,6 +38680,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.heart_at = (0, 0);
         for x in 20..=30 {
@@ -38429,6 +38803,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         let mut survivor = Creature::new(2, CreatureKind::Goblin, (22, 10));
         survivor.claim_target = Some(50);
@@ -38493,6 +38869,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         world.heart_at = (0, 0);
         assert_eq!(world.heroes[0].fear_threshold(&world.curves), 50);
@@ -38603,6 +38981,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         };
         world.creatures = vec![source, trapped, chained];
         world.heroes.push(chicken);
@@ -39123,6 +39503,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         let text = world.save_text();
         assert!(text.starts_with("freedkii-save 73\n"));
@@ -39223,6 +39605,8 @@ mod tests {
 
                 lightning_timer: 0,
                 brain: MessageBrain::default(),
+                movement_mode: 0,
+                prison_owner: 0,
             });
         }
         world.run_creatures();
@@ -39312,6 +39696,8 @@ mod tests {
 
                 lightning_timer: 0,
                 brain: MessageBrain::default(),
+                movement_mode: 0,
+                prison_owner: 0,
             });
         }
         world.run_rivals();

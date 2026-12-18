@@ -2721,6 +2721,8 @@ impl World {
 
                 lightning_timer: 0,
                 brain: crate::MessageBrain::default(),
+                movement_mode: 0,
+                prison_owner: 0,
             });
             self.hero_species.insert(id, member.species);
             if member.trigger != 0 {
@@ -4752,6 +4754,8 @@ mod tests {
 
             lightning_timer: 0,
             brain: crate::MessageBrain::default(),
+                movement_mode: 0,
+                prison_owner: 0,
             });
         world.script_state.party_members.insert(1, vec![id]);
         assert!(
@@ -5006,6 +5010,8 @@ mod tests {
 
                 lightning_timer: 0,
                 brain: crate::MessageBrain::default(),
+                movement_mode: 0,
+                prison_owner: 0,
             });
             // A named lord that folds to Knight but keeps species 26.
             world.hero_species.insert(id, 26);

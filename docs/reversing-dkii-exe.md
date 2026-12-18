@@ -7310,13 +7310,17 @@ timers and job checks share `now - brain+0x18` as elapsed time:
   immediately, while an idle creature that passes `0x449e70` starts job
   `0x36` and calls `0x4c71d0`, returning 1; failures return 0.
 
-The port runs `4e`, `c7`, `cc`, `cd`, `d0` and `d1` in
-`Creature::run_simple_message_handler` and the same bodies for heroes
-except `c7`, which has no hero movement-mode field yet. The shared
-`0x6172d0` no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa` also
-run. It applies the `PrisonOwner` clear from `01` while message 1 is
-active and CombatPitFighter is clear. The rest of `01` and the other
-per-message handler bodies remain unported.
+The port runs `4e`, `c7`, `cc`, `cd`, `d0`, `d1`, `109` and `e0` in
+`Creature::run_simple_message_handler` and the same bodies for heroes.
+Heroes now carry `movement_mode` and `PrisonOwner`; `c7` clears the mode
+and the lightning reaction skips `0xfc` while `PrisonOwner` is nonzero.
+The shared `0x6172d0` no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and
+`fa` also run. It applies the `PrisonOwner` clear from `01` while
+message 1 is active and CombatPitFighter is clear. The `7f` torture
+handler records the room owner from an occupied kind-8/`0x3d` room
+object on the creature's Torture Chamber tile, posts `0x80` and raises
+creature event 8; its action/coordinate tail remains unported. The rest
+of `01` and the other per-message handler bodies remain unported.
 
 ### Kind 7: the 25 per-message handlers
 
@@ -8534,7 +8538,10 @@ casino (`0x8e`..`0x96`). Each handler is named below with its address.
     distance² below `0x1000`; `0x44cd80(tile, &dir)`; sets the facing and
     `brain+0x101`; copies the thing point to `brain+0xf5`; calls
     `0x471c10(brain, 0x80, 0)`, raises creature event 8 with
-    `0x491be0(creature, 8, 0, 0)` and sets `brain+0x3ca = room+0x1d`. The
+    `0x491be0(creature, 8, 0, 0)` and sets `brain+0x3ca = room+0x1d`.
+    The port models the tile/side/kind-8/`0x3d` station gate, the owner
+    write, the `0x80` post and event 8; `0x4e6d60` is approximated by a
+    station object on the same tile and the coordinate tail is open. The
     coordinate helpers are `0x4e7510`/`0x4e74f0`/`0x4e74d0`; species 8
     rotates `brain+0x68`, clears `+0x66`, sets direction words at
     `+0x44+0x51..55` from stride table `0x6b0dd0` and starts job `0x24`

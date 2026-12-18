@@ -8,10 +8,10 @@
 //! at `0x476850` and `0x4745B0`. The dispatcher records the state whose
 //! leave/enter handlers fire; `Creature` applies the recovered room-member
 //! enter/leave bodies, the kind-0 room-presence handlers `63`, `6b`, `71`,
-//! `8a` and `97`, the kind-14 Prison handler `72`, and the simple
-//! per-message bodies `4e`, `c7`, `cc`, `cd`, `d0`, `d1` plus the shared
-//! no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`; heroes share
-//! those bodies except `c7` has no hero movement mode yet. The `0x01`
+//! `8a` and `97`, the kind-14 Prison handler `72`, the kind-15 torture
+//! handler `7f`, and the simple per-message bodies `4e`, `c7`, `cc`, `cd`,
+//! `d0`, `d1`, `109` and `e0` plus the shared no-op rows `37`, `3a`, `81`,
+//! `af`, `c6`, `da` and `fa`; heroes share those bodies. The `0x01`
 //! `PrisonOwner` clear also runs; other per-message bodies still depend on
 //! the job and room-object managers and are not ported.
 //!
