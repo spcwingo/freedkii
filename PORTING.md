@@ -654,9 +654,14 @@ is 1/2048 of a turn per tick — an imp swings 1024 of 2048 (half a turn) a
 tick, a bile demon 170. Its callers are the turning code (`0x44f01a`,
 `0x44f3f7`, `0x453010` and the rest of that family), and `0x513483` clones it
 with the definition. Nothing reads it for movement pacing, so
-`CreatureKind::move_cooldown` stays FreeDKII's own: the port walks in four
-directions with no facing to turn, and a turn rate has nothing to act on until
-facing exists.
+`CreatureKind::move_cooldown` stays FreeDKII's own: movement still walks in
+four directions, while the port's facing vector and handler `49` use the
+turn rate.
+
+`freedkii-kwd` also reads the 36 action slots at `record+0x20 + 0x54*action`:
+slot 0 is rejected, and an action is present when its name is nonempty and
+terminated with a type byte in `1..=8`. `freedkii-core` keeps the pinned
+presence masks for all 44 rows; `0x95` uses actions `0x1c` and `8`.
 
 `+0xF12` is the creature's **threat**. The stat tables printed when the game
 was current quote a Threat of 120 for the Bile Demon and 213 for the Black
@@ -950,12 +955,20 @@ handler write it, the `01` clear runs when message 1 is active and
 CombatPitFighter is clear, and the lightning and boulder gates test it
 instead of the player-possession bit. The `0x7f` torture path uses an
 occupied kind-8/`0x3d` Torture Chamber room object on the same tile and
-raises creature event 8; its coordinate/action tail and the `85`, `87`
-and `4c` writers remain unported. The cleanups `82` and `84` clear the
-creature scratch words at `+0x64`/`+0x66`/`+0x68`, and `82` also cancels
-an active job other than `0x15`. Heroes carry the reaction brain,
-message health cost, lightning timer, movement mode and `PrisonOwner`, but
-have no action state, so only creatures run actions 52/53.
+raises creature event 8; its coordinate/action tail and the `87` and `4c`
+writers remain unported. The cleanups `82` and `84` clear the creature
+scratch words at `+0x64`/`+0x66`/`+0x68`, and `82` also cancels an active
+job other than `0x15`. Heroes carry the same `7f`/`82`/`84` torture
+handlers. Handler `85` now runs in both passes: it selects a free kind
+8/`0x3d` station within the shifted distance, records `PrisonOwner`,
+starts job `0x24`/`0x25`, sets the kind-8 scratch word, handles the chair
+`0x80000` flag, and posts `0x7f`; its facing/stride/animation tail is
+omitted, station order is the port's row-major list, and heroes store
+only the job id. Handlers `48`/`49` run from the creature pass and `95`
+from both passes; the `98`..`9b` chain remains unported. Heroes carry the
+reaction brain, message health cost, lightning timer, movement mode and
+`PrisonOwner`, but have no full action block (target, timer, flags), so
+only creatures run actions 52/53.
 `OnFireCounter` expiry visuals/audio remain recorded but not modelled.
 There is still no generic shot object or class-2/class-4 target layer in the
 port.
@@ -4271,10 +4284,14 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   event 8. The Torture Chamber cleanup rows `82` and `84` clear the
   creature scratch words at `+0x64`/`+0x66`/`+0x68`, with `82` also
   cancelling an active job other than `0x15`. The kind-0 torture ally
-  handler `83` runs from the creature pass: after think count 1 it posts
-  `0x82` to an allied kind-15 creature on its own tile, or walks to the
-  nearest such creature in its Torture Chamber and posts point message
-  `0x83` through the message-6 stand-in. The lightning and boulder
+  handler `83` runs from both the creature and hero passes: after think
+  count 1 it posts `0x82` to an allied kind-15 actor on its own tile, or
+  walks to the nearest such actor in its Torture Chamber and posts point
+  message `0x83` through the message-6 stand-in. Handler `85` runs from
+  both passes with the station, distance, `PrisonOwner`, job and cleanup
+  rules; the hero pass advances the think count and its message-6 stand-in
+  follows the point tile by tile. Heart handlers `48`/`49` run from the
+  creature pass, and `95` runs from both passes. The lightning and boulder
   reaction gates test `PrisonOwner` instead of player possession, and
   the `01` handler's `PrisonOwner` clear runs when message 1 is active
   and CombatPitFighter is clear. Other `PrisonOwner` writers and the

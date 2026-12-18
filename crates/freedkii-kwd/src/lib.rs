@@ -50,6 +50,20 @@ pub const MAX_NAME: usize = 64;
 pub const DOOR_OPEN_MESH: usize = 0x170;
 /// Offset of the closing mesh stem inside a `Doors.kwd` record.
 pub const DOOR_CLOSE_MESH: usize = 0x1C4;
+/// Offset of the first creature action slot inside a `Creatures.kwd` record.
+///
+/// Slots are 1-based in the game's action table, so slot 1 sits here and
+/// slot 0 is not stored: the four bytes before this point are part of the
+/// preceding fields and are not an action.
+pub const CREATURE_ACTION_BASE: usize = 0x20;
+/// Distance between creature action slots.
+pub const CREATURE_ACTION_STRIDE: usize = 0x54;
+/// Longest action name, including its terminator.
+pub const CREATURE_ACTION_NAME_LEN: usize = 0x40;
+/// Offset of the action type byte inside a slot.
+pub const CREATURE_ACTION_TYPE: usize = 0x50;
+/// Highest creature action slot the table carries (`0x24`).
+pub const CREATURE_ACTION_SLOTS: usize = 0x24;
 
 /// A rule table backed by the file's bytes.
 #[derive(Clone, Copy, Debug)]
@@ -177,6 +191,56 @@ impl<'a> Table<'a> {
         let tail = &record[offset..];
         let end = tail.iter().position(|byte| *byte == 0)?;
         core::str::from_utf8(&tail[..end]).ok()
+    }
+
+    /// One shift in a `Creatures.kwd` record's action-script table.
+    fn creature_action_offset(action: usize) -> Option<usize> {
+        if !(1..=CREATURE_ACTION_SLOTS).contains(&action) {
+            return None;
+        }
+        Some(CREATURE_ACTION_BASE + CREATURE_ACTION_STRIDE * action)
+    }
+
+    /// The name of creature action `action` (`1..=0x24`) in a record.
+    ///
+    /// The name is a NUL-terminated string in the slot's first 64 bytes.
+    /// Slot 0 and slots above `0x24` return `None`: the shipped rows put
+    /// unrelated data and GUI strings there.
+    pub fn creature_action_name(
+        &self,
+        index: usize,
+        action: usize,
+    ) -> Option<&'a str> {
+        let record = self.record(index).ok()?;
+        let offset = Self::creature_action_offset(action)?;
+        let field = record.get(offset..offset + CREATURE_ACTION_NAME_LEN)?;
+        let end = field.iter().position(|byte| *byte == 0)?;
+        core::str::from_utf8(&field[..end]).ok()
+    }
+
+    /// The type byte of creature action `action` in a record.
+    ///
+    /// Shipped scripted actions use types 1 through 8; a zero type or a
+    /// value above 8 marks an unused slot.
+    pub fn creature_action_type(&self, index: usize, action: usize) -> Option<u8> {
+        let offset = Self::creature_action_offset(action)?;
+        self.u8_field(index, offset + CREATURE_ACTION_TYPE)
+    }
+
+    /// Whether a record has a scripted action at `action`.
+    ///
+    /// The original's definition test `0x48c5d0` treats a slot as present
+    /// when its name is non-empty and its type byte is in `1..=8`. That
+    /// gates handlers such as `0x95`, which branch on actions `0x1c` and
+    /// 8.
+    pub fn creature_action_script_present(
+        &self,
+        index: usize,
+        action: usize,
+    ) -> Option<bool> {
+        let name = self.creature_action_name(index, action)?;
+        let kind = self.creature_action_type(index, action)?;
+        Some(!name.is_empty() && (1..=8).contains(&kind))
     }
 
     /// The opening and closing mesh stems a `Doors.kwd` row names.
@@ -335,5 +399,59 @@ mod tests {
             table.record(2).unwrap_err(),
             KwdError::OutOfRange { index: 2, count: 2 }
         ));
+    }
+
+    #[test]
+    fn reads_creature_action_slots() {
+        let stride = CREATURE_ACTION_BASE
+            + CREATURE_ACTION_STRIDE * (CREATURE_ACTION_SLOTS + 1);
+        let mut bytes = synthetic(1, stride);
+        let start = HEADER_SIZE;
+        let slot = |action: usize| {
+            start + CREATURE_ACTION_BASE
+                + CREATURE_ACTION_STRIDE * action
+        };
+        // Slot 0's bytes are not an action, even if they look like one.
+        bytes[start + CREATURE_ACTION_BASE..start + CREATURE_ACTION_BASE + 3]
+            .copy_from_slice(b"bad");
+        bytes[start + CREATURE_ACTION_BASE + CREATURE_ACTION_TYPE] = 6;
+        bytes[slot(1)..slot(1) + 5].copy_from_slice(b"Dance");
+        bytes[slot(1) + CREATURE_ACTION_TYPE] = 6;
+        bytes[slot(2) + CREATURE_ACTION_TYPE] = 0;
+        bytes[slot(8)..slot(8) + 3].copy_from_slice(b"Run");
+        bytes[slot(8) + CREATURE_ACTION_TYPE] = 9;
+        bytes[slot(0x24)..slot(0x24) + 4]
+            .copy_from_slice(b"Last");
+        bytes[slot(0x24) + CREATURE_ACTION_TYPE] = 1;
+        let table = Table::parse(&bytes).unwrap();
+        assert_eq!(table.creature_action_name(0, 1), Some("Dance"));
+        assert_eq!(table.creature_action_type(0, 1), Some(6));
+        assert_eq!(table.creature_action_script_present(0, 1), Some(true));
+        assert_eq!(table.creature_action_name(0, 2), Some(""));
+        assert_eq!(table.creature_action_script_present(0, 2), Some(false));
+        assert_eq!(table.creature_action_name(0, 8), Some("Run"));
+        assert_eq!(table.creature_action_script_present(0, 8), Some(false));
+        assert_eq!(table.creature_action_name(0, 0x24), Some("Last"));
+        assert_eq!(table.creature_action_script_present(0, 0x24), Some(true));
+        assert_eq!(table.creature_action_name(0, 0), None);
+        assert_eq!(table.creature_action_name(0, 0x25), None);
+        assert_eq!(table.creature_action_script_present(0, 0), None);
+        assert_eq!(table.creature_action_script_present(1, 1), None);
+    }
+
+    #[test]
+    fn rejects_a_creature_action_name_without_a_terminator() {
+        let stride = CREATURE_ACTION_BASE
+            + CREATURE_ACTION_STRIDE * 2;
+        let mut bytes = synthetic(1, stride);
+        let start = HEADER_SIZE + CREATURE_ACTION_BASE
+            + CREATURE_ACTION_STRIDE;
+        bytes[start..start + CREATURE_ACTION_NAME_LEN]
+            .fill(b'A');
+        bytes[start + CREATURE_ACTION_TYPE] = 1;
+        let table = Table::parse(&bytes).unwrap();
+        assert_eq!(table.creature_action_name(0, 1), None);
+        assert_eq!(table.creature_action_type(0, 1), Some(1));
+        assert_eq!(table.creature_action_script_present(0, 1), None);
     }
 }

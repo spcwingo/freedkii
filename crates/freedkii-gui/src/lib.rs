@@ -9590,6 +9590,8 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: hero_at,
+            facing: (0, -1),
+            action_id: 0,
             hp: 1,
             max_hp: 60,
             boss: false,
@@ -9614,6 +9616,8 @@ mod tests {
             on_fire_player: 0,
             lightning_timer: 0,
             brain: freedkii_core::message::MessageBrain::default(),
+            movement_mode: 0,
+            prison_owner: 0,
         });
         game.possessed_attack_at(hero_at);
         assert_eq!(

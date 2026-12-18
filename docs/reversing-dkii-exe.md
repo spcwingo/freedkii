@@ -7065,6 +7065,10 @@ and 0 otherwise.
   calls level vtable `+0x388(word, ownerId, &ownerPoint,
   &creature+0xf3, &localPoint)`. If no job is active it posts message 1;
   returns 1.
+The port runs `48` and `49` from the creature pass: `48` rejects a target
+cell outside the grid and otherwise posts message 6, sets outer `0x49`,
+keeps the point and cancels an active job; `49` uses the port's facing
+vector with the row turn rate and posts `1` then `0x4a` once aligned.
 
 **`56`/`57`.** `56` (`0x47b0e0`) requires `now < brain+0xb3`. It rolls
 `d = LCG & 3`, then tries four directions from that start (incrementing
@@ -7158,12 +7162,14 @@ creature's side and the Combat Pit test ignoring ownership.
   `0x82` (squared distance via fixed-point shifts). If found, it posts
   `0x83` at that creature's tile centre with radius `0xe8` and returns
   the post result; otherwise 0. The port runs this as
-  `World::run_torture_ally_handler` for creatures: the own-tile hit
+  `World::run_torture_ally_handler` for creatures and
+  `World::run_torture_ally_handler_for_hero` for heroes: the own-tile hit
   queues `0x82`, and the room scan posts point message `0x83` through
   the message-6 stand-in for `0x46e650`. Tile ties follow row-major order
-  instead of the engine's slab list, queued `0x82` posts apply after the
-  creature pass, and heroes are candidate targets but do not yet run the
-  handler themselves.
+  instead of the engine's slab list, queued `0x82` posts apply after each
+  pass, and heroes run the handler with their action modelled only by
+  `action_id`. The hero pass also advances the brain think count and uses
+  a tile-by-tile message-6 stand-in for movement.
 - `84` (`0x456a20`): zeroes the words `creature+0x64`, `+0x68` and
   `+0x66` and returns 0 (present `eax` after `xor eax,eax`).
 - `85` (`0x456a40`): requires Torture Chamber slot kind `0xc`,
@@ -7199,7 +7205,12 @@ creature's side and the Combat Pit test ignoring ownership.
   complete, and, if a valid station was found and the creature's current
   tile is still Torture Chamber kind `0xc`, posts `0x7f` and returns 1
   if accepted. Otherwise it zeroes `+0x95`, `+0x44+0x53/+0x55`,
-  `+0x64`, and `+0x44+0x22/+0x24`, returning 0.
+  `+0x64`, and `+0x44+0x22/+0x24`, returning 0. The port models the tile,
+  station, `< 0x1800` distance, `PrisonOwner`, job `0x24`/`0x25`, scratch
+  words and `0x7f` cleanup for creatures and heroes. It approximates the
+  station search with row-major room objects and busy messages `0x80`/
+  `0x85`, checks the chair `0x80000` flag, and omits the facing, stride
+  and animation tail; heroes store only the job id.
 
 **`95`, `97`..`9b`.** `97` is the Casino check above. `95` (`0x44f750`)
 cancels an active job on think count 1 and then tests
@@ -7209,7 +7220,9 @@ starts job `0x23` with argument `3..6` (`(LCG & 3) + 3`) through
 `0x48e700`, returning 0 if that bit is clear or the start fails. On
 later thinks, if no job is active it starts position job `0x23` with
 `0x48e6b0`; when think count reaches `10 * [0x6dd618]` it posts message
-1 and `0x98` through `0x483240` and returns 1.
+1 and `0x98` through `0x483240` and returns 1. The port reads action-slot
+presence from `Creatures.kwd` and runs this step from the creature and
+hero passes; `0x98`..`0x9b` remain unported.
 
 `98` (`0x44f8d0`) searches the owner's RoomList for kind-1 Treasury, or
 kind-5 Dungeon Heart with `+0x97` bit 0 clear, whose GoldTally

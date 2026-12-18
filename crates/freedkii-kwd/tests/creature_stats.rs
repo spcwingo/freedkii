@@ -14,7 +14,10 @@
 use std::fs;
 use std::path::PathBuf;
 
-use freedkii_core::{CreatureKind, HeroKind, MANA_PER_CREATURE};
+use freedkii_core::{
+    creature_record_action_script, creature_record_turn_rate, CreatureKind,
+    HeroKind, MANA_PER_CREATURE,
+};
 use freedkii_kwd::Table;
 
 fn editor_dir() -> Option<PathBuf> {
@@ -101,6 +104,60 @@ fn keeper_creature_stats_match_the_core() {
     }
 
     assert_eq!(table.count(), 44, "the table ships 44 creature records");
+}
+
+#[test]
+fn creature_action_scripts_and_turn_rates_match_the_core() {
+    let Some(bytes) = creature_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+    assert_eq!(table.count(), 44);
+    let mut masks = Vec::new();
+    for index in 0..table.count() as usize {
+        let id = index as u8 + 1;
+        let record = table.record(index).unwrap();
+        let raw = word(record, 0xF20) as u32;
+        let rate = if raw == 0 { 0 } else { (raw / 4).max(1) };
+        assert_eq!(
+            creature_record_turn_rate(id),
+            Some(rate),
+            "record {id} turn rate"
+        );
+        let mut mask = 0u64;
+        for action in 1..=0x24u8 {
+            let shipped = table
+                .creature_action_script_present(index, action as usize)
+                .unwrap();
+            let core = creature_record_action_script(id, action);
+            assert_eq!(core, shipped, "record {id} action {action:#x}");
+            if core {
+                mask |= 1u64 << action;
+            }
+        }
+        assert_eq!(table.creature_action_name(index, 0), None);
+        assert_eq!(table.creature_action_name(index, 0x25), None);
+        masks.push(mask);
+    }
+    // Imp has no Getup? No: its Dance slot 0x1c is empty, while the Bile
+    // Demon's 0x1c is present. Both carry action 8 (Happy).
+    assert_eq!(masks[0], 0x189383fb2);
+    assert_eq!(masks[2], 0x0dffb3ffa);
+    assert_eq!(table.creature_action_name(0, 8), Some("Imp_Happy"));
+    assert_eq!(table.creature_action_type(0, 8), Some(6));
+    assert_eq!(CreatureKind::Imp.has_action_script(0x1c), false);
+    assert_eq!(CreatureKind::BileDemon.has_action_script(0x1c), true);
+    assert_eq!(CreatureKind::Imp.turn_rate(), 1024);
+    assert_eq!(CreatureKind::BileDemon.turn_rate(), 170);
+    assert_eq!(
+        HeroKind::Thief.turn_rate(),
+        creature_record_turn_rate(HeroKind::Thief.kwd_index()).unwrap()
+    );
+    assert!(!creature_record_action_script(0, 1));
+    assert!(!creature_record_action_script(45, 1));
+    assert!(!creature_record_action_script(1, 0));
+    assert!(!creature_record_action_script(1, 0x25));
 }
 
 #[test]

@@ -2246,6 +2246,44 @@ fn clear_work_action(creature: &mut Creature) {
     creature.action_target = (0, 0);
 }
 
+/// Start an action through `0x48e6b0`/`0x48e700`.
+///
+/// The original clears the action bits and timer, stores the id and target
+/// position, and optionally writes `arg + 1` into the timer while clearing
+/// `action_flags` bit 0 when `arg <= 1`. Shipped action rows all carry byte
+/// `+0x1c` set, so the port only refuses an id with no descriptor.
+fn start_action_block(
+    creature: &mut Creature,
+    id: u8,
+    target: (i32, i32),
+    arg: Option<u8>,
+) -> bool {
+    if id == 0 || creature_actions::descriptor(id).is_none() {
+        return false;
+    }
+    creature.action_id = id;
+    creature.action_bits = 0;
+    creature.action_timer = 0;
+    creature.action_target = target;
+    if let Some(arg) = arg {
+        creature.action_timer = arg.wrapping_add(1);
+        if arg <= 1 {
+            creature.action_flags &= !0x01;
+        }
+    }
+    true
+}
+
+/// Start a hero action. The hero models only `action_id`; target, timer
+/// and flag side effects of `0x48e6b0`/`0x48e700` are not stored.
+fn start_hero_action(hero: &mut Hero, id: u8) -> bool {
+    if id == 0 || creature_actions::descriptor(id).is_none() {
+        return false;
+    }
+    hero.action_id = id;
+    true
+}
+
 /// Whether a non-default job id is active (`action_id != 0` and `!= 0x15`).
 fn wind_job_active(action_id: u8) -> bool {
     action_id != 0 && action_id != 0x15
@@ -2670,6 +2708,61 @@ pub fn creature_record_flags(kwd_index: u8) -> Option<u32> {
     CREATURE_RECORD_FLAGS.get(index).copied()
 }
 
+/// Shipped `Creatures.kwd` record `+0xF20` turn rates, in 1-based id order.
+///
+/// Each raw word is divided by the level cadence (4 in every shipped level)
+/// with a floor of 1 when nonzero; the result is what the definition stores
+/// at `+0x6a0` and what `0x4a96b0` masks with `0x7ff`.
+const CREATURE_RECORD_TURN_RATE: [u16; 44] = [
+    1024, 512, 170, 512, 341, 512, 512, 341,
+    341, 256, 512, 1024, 341, 341, 256, 341,
+    512, 512, 341, 1024, 341, 341, 341, 512,
+    256, 512, 512, 170, 512, 341, 512, 1024,
+    512, 341, 256, 512, 341, 512, 512, 512,
+    170, 341, 341, 341,
+];
+
+/// The shipped turn rate in 1/2048 turns per engine turn for a 1-based row.
+pub fn creature_record_turn_rate(kwd_index: u8) -> Option<u32> {
+    let index = usize::from(kwd_index).checked_sub(1)?;
+    CREATURE_RECORD_TURN_RATE.get(index).map(|rate| u32::from(*rate))
+}
+
+/// Shipped `Creatures.kwd` action-script presence masks, in 1-based id order.
+///
+/// Bit `a` of a record's mask is set when action slot `a` (`1..=0x24`) has a
+/// non-empty name and a type byte in `1..=8`. Pinned against the shipped
+/// table by `freedkii-kwd`'s `creature_stats` test.
+const CREATURE_RECORD_ACTION_SCRIPT: [u64; 44] = [
+    0x189383fb2, 0x0bbbb7ffe, 0x0dffb3ffa, 0x5dbbb7ffe,
+    0x4dbbb7ffe, 0x4dbbb3ffe, 0x4dbbb3fbe, 0xfdbbb7ffe,
+    0x1db330fbe, 0x4dbbb3fbe, 0x4dfbb3ffe, 0x0d9b23fbe,
+    0xcdbbb3fbe, 0x09bba3fba, 0x4bbbb3fbe, 0x49bbb7ffe,
+    0x49bbb3ffe, 0xc9bbb3fbe, 0x49bbb3ffe, 0x0fbbb7ffa,
+    0x49bb32fbe, 0x4dbbb3fbe, 0x5dbbb7ffe, 0xcdbbb3fbe,
+    0x49bbb3fbe, 0x0bbba7ffe, 0x81298607a, 0x0c9b01fbe,
+    0x0b9b83fbe, 0x0abba3fbe, 0x0bbba7ffe, 0x0d9b23fbe,
+    0x4dbbb3fbe, 0x4dbbb7ffe, 0x4dbbb3fbe, 0x4dbbb3ffe,
+    0x1db330fbe, 0x5dbbb7ffe, 0x4dfbb3ffe, 0xcdbbb3fbe,
+    0x0dffb3ffa, 0xfdbbb7ffe, 0x4dbbb3fbe, 0x5dbbb7ffe,
+];
+
+/// Whether a 1-based `Creatures.kwd` row carries action `action`.
+///
+/// `action` is the 1-based action id (`1..=0x24`). Out-of-range ids and
+/// unknown rows return false.
+pub fn creature_record_action_script(kwd_index: u8, action: u8) -> bool {
+    if action == 0 || action > 0x24 {
+        return false;
+    }
+    let Some(index) = usize::from(kwd_index).checked_sub(1) else {
+        return false;
+    };
+    CREATURE_RECORD_ACTION_SCRIPT
+        .get(index)
+        .is_some_and(|mask| mask & (1u64 << action) != 0)
+}
+
 /// Shipped `Creatures.kwd` record `+0xed0` trap-reaction delay values,
 /// in 1-based id order, already converted to engine turns (`raw * 4 >> 12`).
 const CREATURE_RECORD_TRAP_DELAY: [u32; 44] = [
@@ -2942,6 +3035,16 @@ impl CreatureKind {
     /// Shipped trap-reaction delay in engine turns (`+0xed0`).
     pub fn trap_reaction_delay(self) -> u32 {
         creature_record_trap_delay(self.kwd_index()).unwrap_or(0)
+    }
+
+    /// Shipped turn rate (`+0xf20`) in 1/2048 turns per engine turn.
+    pub fn turn_rate(self) -> u32 {
+        creature_record_turn_rate(self.kwd_index()).unwrap_or(0)
+    }
+
+    /// Whether this kind's row carries action `action` (`1..=0x24`).
+    pub fn has_action_script(self, action: u8) -> bool {
+        creature_record_action_script(self.kwd_index(), action)
     }
 
     /// Shipped message health cost (`+0xf16`) for an accepted reaction.
@@ -4471,6 +4574,71 @@ fn rotate_facing(facing: (i32, i32), delta: i32) -> (i32, i32) {
     )
 }
 
+/// Facing vector to the engine's 11-bit yaw: 0 north, `0x200` east.
+fn facing_yaw(facing: (i32, i32)) -> Option<u16> {
+    if facing == (0, 0) {
+        return None;
+    }
+    let angle = f64::from(facing.0).atan2(-f64::from(facing.1));
+    let turns = angle.rem_euclid(std::f64::consts::TAU)
+        / std::f64::consts::TAU;
+    Some((turns * 2048.0).round().rem_euclid(2048.0) as u16)
+}
+
+/// Direction to a point in the engine's 11-bit yaw (0 for zero delta).
+fn yaw_to_point(dx: i32, dy: i32) -> u16 {
+    facing_yaw((dx, dy)).unwrap_or(0)
+}
+
+/// The masked signed difference `0x505a00` returns for two yaws.
+fn turn_delta_word(from: u16, to: u16) -> u16 {
+    let mut diff = i32::from(from) - i32::from(to);
+    if diff.abs() > 0x400 {
+        diff = -diff;
+    }
+    (diff & 0x7ff) as u16
+}
+
+/// `0x505a40`: whether `to` lies in the positive-turn half from `from`.
+fn turn_forward(from: u16, to: u16) -> bool {
+    let diff = i32::from(to) - i32::from(from);
+    if diff == 0 {
+        true
+    } else if diff.abs() > 0x400 {
+        diff < 0
+    } else {
+        diff >= 0
+    }
+}
+
+/// Turn `facing` toward `target`, returning the remaining word `0x4a96b0`
+/// leaves behind. The port stores a vector rather than a 16-bit facing, so
+/// each tick converts to yaw, applies the shipped rate and direction test,
+/// rotates the vector, and recomputes the remaining difference from it.
+fn turn_toward_facing(
+    facing: &mut (i32, i32),
+    from: (i32, i32),
+    target: (i32, i32),
+    rate: u32,
+) -> u16 {
+    let target_yaw = yaw_to_point(target.0 - from.0, target.1 - from.1);
+    let current = facing_yaw(*facing).unwrap_or(0);
+    let diff = turn_delta_word(current, target_yaw);
+    if diff == 0 {
+        return 0;
+    }
+    let rate = (rate & 0x7ff) as u16;
+    let step = if rate < diff { rate } else { diff };
+    let signed = if turn_forward(current, target_yaw) {
+        i32::from(step)
+    } else {
+        -i32::from(step)
+    };
+    *facing = rotate_facing(*facing, signed);
+    let new_yaw = facing_yaw(*facing).unwrap_or(current);
+    turn_delta_word(new_yaw, target_yaw)
+}
+
 /// The Cyclone handler's facing delta in 1/2048 turns, or `None` when
 /// `at` lies outside the Data1-tile radius around `center`.
 ///
@@ -5298,6 +5466,172 @@ impl Creature {
         Some(matched)
     }
 
+    /// Run the heart-point handlers `0x48` and `0x49`.
+    ///
+    /// `0x48` (`0x458c70`) targets the owner's heart tile offset two tiles
+    /// toward the creature on each axis and commits through the port's
+    /// message-6 stand-in with outer `0x49`. `0x49` (`0x458d30`) turns the
+    /// creature toward the owner's heart centre through `0x4a96b0` and, once
+    /// aligned, posts `1` then `0x4a` and returns 1. The original `0x48`
+    /// ignores the return of its level callback and `0x46e650` ignores the
+    /// result of posting message 6; the port only rejects a target cell that
+    /// does not exist. Returns `None` for other messages.
+    pub fn run_heart_point_handler_at(
+        &mut self,
+        grid: &Grid,
+        owner_at: (i32, i32),
+        tick: u64,
+    ) -> Option<bool> {
+        match self.brain.current {
+            0x48 => {
+                let tx = owner_at.0
+                    + if self.at.0 >= owner_at.0 { 2 } else { -2 };
+                let ty = owner_at.1
+                    + if self.at.1 >= owner_at.1 { 2 } else { -2 };
+                if grid.get(tx, ty).is_none() {
+                    return Some(false);
+                }
+                let _ = self.post_message(6, tick);
+                self.brain.outer = 0x49;
+                self.brain.point = Some((tx, ty));
+                if wind_job_active(self.action_id) {
+                    clear_work_action(self);
+                }
+                Some(true)
+            }
+            0x49 => {
+                let remaining = turn_toward_facing(
+                    &mut self.facing,
+                    self.at,
+                    owner_at,
+                    self.kind.turn_rate(),
+                );
+                if remaining == 0 {
+                    let _ = self.post_message(1, tick);
+                    let _ = self.post_message(0x4a, tick);
+                }
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// Run the action-gated handler `0x95` (`0x44f750`), the first step of
+    /// the steal-gold chain.
+    ///
+    /// On think count 1 it cancels an active job then branches on the
+    /// creature record's action-script presence: action `0x1c` starts a
+    /// position job `0x39`; otherwise action 8 advances the level map RNG and
+    /// starts job `0x23` with an argument in `3..=6`, returning 0 if that
+    /// action is absent or the start fails. On later thinks an idle creature
+    /// starts position job `0x23`, and once `think_count` reaches ten cadence
+    /// steps (`10 * 4 = 40`) it posts `1` then `0x98` and returns 1. The
+    /// rest of the chain (`0x98`..`0x9b`) stays unported.
+    pub fn run_steal_gold_handler(
+        &mut self,
+        record: u8,
+        map_rng: &mut u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x95 {
+            return None;
+        }
+        if self.brain.think_count == 1 {
+            if wind_job_active(self.action_id) {
+                clear_work_action(self);
+            }
+            if creature_record_action_script(record, 0x1c) {
+                let _ = start_action_block(self, 0x39, self.at, None);
+            } else if !creature_record_action_script(record, 8) {
+                return Some(false);
+            } else {
+                *map_rng = map_rng_step(*map_rng);
+                let arg = (map_rng_draw(*map_rng) & 3) as u8 + 3;
+                if !start_action_block(self, 0x23, self.at, Some(arg)) {
+                    return Some(false);
+                }
+            }
+        }
+        if !wind_job_active(self.action_id) {
+            let _ = start_action_block(self, 0x23, self.at, None);
+        }
+        // [0x6dd618] is 4 in every shipped level.
+        if self.brain.think_count >= 10 * 4 {
+            let _ = self.post_message(1, tick);
+            let _ = self.post_message(0x98, tick);
+        }
+        Some(true)
+    }
+
+    /// Run the Torture Chamber station handler `0x85` (`0x456a40`).
+    ///
+    /// Requires the creature's tile to be a Torture Chamber and a free
+    /// station from [`select_torture_station`] within the original
+    /// `< 0x1800` shifted squared distance. It records the station owner in
+    /// [`Creature::prison_owner`], cancels an active job and starts position
+    /// job `0x24` on a kind 8 wheel or `0x25` on a kind `0x3d` chair. A
+    /// kind 8 wheel sets `torture_word_64 = 0x600`; a chair with record flag
+    /// `0x80000` clear fails as the original's `vtable+0x20` path does and
+    /// clears the scratch words. Success posts `0x7f`: accepted returns 1,
+    /// rejected clears the scratch words and returns 0. The visual/animation
+    /// tail, room/facing tables and object placement helpers are omitted.
+    pub(crate) fn run_torture_station_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        stations: &[RoomObject],
+        allies: &[TortureAlly],
+        record_flags: u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x85 {
+            return None;
+        }
+        if tile != Some(Tile::TortureChamber) {
+            clear_torture_words(&mut self.brain);
+            return Some(false);
+        }
+        let target = AllyMessageTarget::Creature(self.id);
+        let Some(station) =
+            select_torture_station(self.at, side, stations, allies, target)
+        else {
+            clear_torture_words(&mut self.brain);
+            return Some(false);
+        };
+        let cx = i64::from(self.at.0) * 0x1000 + 0x800;
+        let cy = i64::from(self.at.1) * 0x1000 + 0x800;
+        let ox = i64::from(station.at.0) * 0x1000 + 0x800
+            + i64::from(station.offset.0);
+        let oy = i64::from(station.at.1) * 0x1000 + 0x800
+            + i64::from(station.offset.1);
+        let dx = (cx - ox).abs();
+        let dy = (cy - oy).abs();
+        let dist = ((dx * dx) >> 12) as u64 + ((dy * dy) >> 12) as u64;
+        if dist >= 0x1800 {
+            clear_torture_words(&mut self.brain);
+            return Some(false);
+        }
+        self.prison_owner = u16::from(station.owner) + 1;
+        let job = if station.kind == 8 { 0x24 } else { 0x25 };
+        if wind_job_active(self.action_id) {
+            clear_work_action(self);
+        }
+        let _ = start_action_block(self, job, station.at, None);
+        if station.kind == 8 {
+            self.brain.torture_word_64 = 0x600;
+            self.brain.torture_word_66 = 0;
+        } else if record_flags & 0x80000 == 0 {
+            clear_torture_words(&mut self.brain);
+            return Some(false);
+        }
+        if self.post_message(0x7f, tick).accepted {
+            Some(true)
+        } else {
+            clear_torture_words(&mut self.brain);
+            Some(false)
+        }
+    }
+
     /// Summed work factor (`0x436980`): WorkModifier + WorkEnhancement.
     pub fn work_factor(&self) -> u32 {
         self.work_modifier.saturating_add(self.work_enhancement)
@@ -5812,6 +6146,16 @@ impl HeroKind {
         creature_record_trap_delay(self.kwd_index()).unwrap_or(0)
     }
 
+    /// Shipped turn rate (`+0xf20`) in 1/2048 turns per engine turn.
+    pub fn turn_rate(self) -> u32 {
+        creature_record_turn_rate(self.kwd_index()).unwrap_or(0)
+    }
+
+    /// Whether this kind's row carries action `action` (`1..=0x24`).
+    pub fn has_action_script(self, action: u8) -> bool {
+        creature_record_action_script(self.kwd_index(), action)
+    }
+
     /// Shipped message health cost (`+0xf16`) for an accepted reaction.
     pub fn message_health_cost(self) -> u32 {
         creature_record_message_cost(self.kwd_index()).unwrap_or(0)
@@ -6209,6 +6553,164 @@ impl Hero {
                 }
             }
             _ => None,
+        }
+    }
+
+    /// Run the action-gated handler `0x95` (`0x44f750`) on a hero.
+    ///
+    /// Same branches as [`Creature::run_steal_gold_handler`], using the
+    /// hero's exact placed record id and its action id only; the hero does
+    /// not store the action target, timer or flags.
+    pub fn run_steal_gold_handler(
+        &mut self,
+        record: u8,
+        map_rng: &mut u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x95 {
+            return None;
+        }
+        if self.brain.think_count == 1 {
+            if wind_job_active(self.action_id) {
+                self.action_id = 0;
+            }
+            if creature_record_action_script(record, 0x1c) {
+                let _ = start_hero_action(self, 0x39);
+            } else if !creature_record_action_script(record, 8) {
+                return Some(false);
+            } else {
+                *map_rng = map_rng_step(*map_rng);
+                let arg = (map_rng_draw(*map_rng) & 3) as u8 + 3;
+                if !start_hero_action(self, 0x23) {
+                    return Some(false);
+                }
+                let _ = arg;
+            }
+        }
+        if !wind_job_active(self.action_id) {
+            let _ = start_hero_action(self, 0x23);
+        }
+        // [0x6dd618] is 4 in every shipped level.
+        if self.brain.think_count >= 10 * 4 {
+            let _ = self.brain.post(1, tick);
+            let _ = self.brain.post(0x98, tick);
+        }
+        Some(true)
+    }
+
+    /// Run the Torture Chamber cleanup handlers `0x82` and `0x84` on a hero.
+    ///
+    /// Clears the scratch words; `0x82` also cancels an active hero action.
+    pub fn run_torture_cleanup_handler(&mut self) -> Option<bool> {
+        if !matches!(self.brain.current, 0x82 | 0x84) {
+            return None;
+        }
+        self.brain.torture_word_64 = 0;
+        self.brain.torture_word_68 = 0;
+        self.brain.torture_word_66 = 0;
+        if self.brain.current == 0x82 && wind_job_active(self.action_id) {
+            self.action_id = 0;
+        }
+        Some(false)
+    }
+
+    /// Run the Torture Chamber handler `0x7f` on a hero.
+    ///
+    /// Same station, same-tile and offset gates as
+    /// [`Creature::run_torture_message_handler_at`]; records the owner in
+    /// [`Hero::prison_owner`] and posts `0x80`.
+    pub fn run_torture_message_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        station: Option<RoomObject>,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x7f {
+            return None;
+        }
+        if tile != Some(Tile::TortureChamber) {
+            return Some(false);
+        }
+        let Some(station) = station else {
+            return Some(false);
+        };
+        if station.room != RoomKind::TortureChamber
+            || station.owner != side
+            || station.at != self.at
+            || !matches!(station.kind, 8 | 0x3d)
+        {
+            return Some(false);
+        }
+        let dx = station.offset.0 as i64;
+        let dy = station.offset.1 as i64;
+        if dx * dx + dy * dy >= 0x1000 * 0x1000 {
+            return Some(false);
+        }
+        self.prison_owner = u16::from(station.owner) + 1;
+        let _ = self.brain.post(0x80, tick);
+        Some(true)
+    }
+
+    /// Run the Torture Chamber station handler `0x85` on a hero.
+    ///
+    /// Same station, distance, owner, job and return rules as
+    /// [`Creature::run_torture_station_handler_at`], but the hero stores
+    /// only the job id, not its target, timer or flags.
+    pub(crate) fn run_torture_station_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        stations: &[RoomObject],
+        allies: &[TortureAlly],
+        record_flags: u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x85 {
+            return None;
+        }
+        if tile != Some(Tile::TortureChamber) {
+            clear_torture_words(&mut self.brain);
+            return Some(false);
+        }
+        let target = AllyMessageTarget::Hero(self.id);
+        let Some(station) =
+            select_torture_station(self.at, side, stations, allies, target)
+        else {
+            clear_torture_words(&mut self.brain);
+            return Some(false);
+        };
+        let cx = i64::from(self.at.0) * 0x1000 + 0x800;
+        let cy = i64::from(self.at.1) * 0x1000 + 0x800;
+        let ox = i64::from(station.at.0) * 0x1000 + 0x800
+            + i64::from(station.offset.0);
+        let oy = i64::from(station.at.1) * 0x1000 + 0x800
+            + i64::from(station.offset.1);
+        let dx = (cx - ox).abs();
+        let dy = (cy - oy).abs();
+        let dist = ((dx * dx) >> 12) as u64 + ((dy * dy) >> 12) as u64;
+        if dist >= 0x1800 {
+            clear_torture_words(&mut self.brain);
+            return Some(false);
+        }
+        self.prison_owner = u16::from(station.owner) + 1;
+        let job = if station.kind == 8 { 0x24 } else { 0x25 };
+        if wind_job_active(self.action_id) {
+            self.action_id = 0;
+        }
+        let _ = start_hero_action(self, job);
+        if station.kind == 8 {
+            self.brain.torture_word_64 = 0x600;
+            self.brain.torture_word_66 = 0;
+        } else if record_flags & 0x80000 == 0 {
+            clear_torture_words(&mut self.brain);
+            return Some(false);
+        }
+        if self.brain.post(0x7f, tick).accepted {
+            Some(true)
+        } else {
+            clear_torture_words(&mut self.brain);
+            Some(false)
         }
     }
 
@@ -17527,35 +18029,39 @@ impl World {
     /// Tie order follows the port's row-major tile order rather than the
     /// engine's slab list, and queued cross-creature posts apply after
     /// the creature pass.
-    fn run_torture_ally_handler(
+    fn plan_torture_ally(
         &self,
-        creature: &mut Creature,
+        actor: AllyMessageTarget,
+        at: (i32, i32),
+        think_count: u32,
         grid: &Grid,
         keeper: u8,
         side: u8,
         tile: Option<Tile>,
         allies: &[TortureAlly],
-        tick: u64,
-        pending: &mut Vec<(AllyMessageTarget, u16)>,
-    ) -> Option<bool> {
-        if creature.brain.current != 0x83 {
-            return None;
-        }
+    ) -> TortureAllyPlan {
         // The level cadence is 4 in every shipped level.
-        if creature.brain.think_count < 2 {
-            return Some(true);
+        if think_count < 2 {
+            return TortureAllyPlan::Wait;
         }
         let allied = |other: u8| {
             side == other || self.script_state.allied(side, other)
         };
+        let is_self = |target: AllyMessageTarget| match (actor, target) {
+            (AllyMessageTarget::Creature(a), AllyMessageTarget::Creature(b)) => {
+                a == b
+            }
+            (AllyMessageTarget::Hero(a), AllyMessageTarget::Hero(b)) => {
+                a == b
+            }
+            _ => false,
+        };
         for ally in allies {
-            if ally.at != creature.at {
+            if ally.at != at {
                 continue;
             }
-            if let AllyMessageTarget::Creature(id) = ally.target {
-                if id == creature.id {
-                    continue;
-                }
+            if is_self(ally.target) {
+                continue;
             }
             if !allied(ally.side)
                 || ally.active_kind != Some(0x0f)
@@ -17563,28 +18069,22 @@ impl World {
             {
                 continue;
             }
-            pending.push((ally.target, 0x82));
-            return Some(false);
+            return TortureAllyPlan::Post(ally.target);
         }
         if tile != Some(Tile::TortureChamber) {
-            return Some(false);
+            return TortureAllyPlan::Stop;
         }
-        let Some(tiles) = torture_room_tiles(grid, keeper, creature.at)
-        else {
-            return Some(false);
+        let Some(tiles) = torture_room_tiles(grid, keeper, at) else {
+            return TortureAllyPlan::Stop;
         };
-        let sx = i64::from(creature.at.0) * 0x1000 + 0x800;
-        let sy = i64::from(creature.at.1) * 0x1000 + 0x800;
+        let sx = i64::from(at.0) * 0x1000 + 0x800;
+        let sy = i64::from(at.1) * 0x1000 + 0x800;
         let mut best: Option<(i32, i32)> = None;
         let mut best_dist = u32::MAX;
         for cell in tiles {
             let eligible = allies.iter().any(|ally| {
                 ally.at == cell
-                    && !matches!(
-                        ally.target,
-                        AllyMessageTarget::Creature(id)
-                            if id == creature.id
-                    )
+                    && !is_self(ally.target)
                     && allied(ally.side)
                     && ally.active_kind == Some(0x0f)
                     && ally.current != 0x82
@@ -17604,18 +18104,101 @@ impl World {
             }
         }
         let Some(cell) = best else {
-            return Some(false);
+            return TortureAllyPlan::Stop;
         };
         if grid.get(cell.0, cell.1).is_none() {
-            return Some(false);
+            return TortureAllyPlan::Stop;
         }
-        let _ = creature.post_message(6, tick);
-        creature.brain.outer = 0x83;
-        creature.brain.point = Some(cell);
-        if wind_job_active(creature.action_id) {
-            clear_work_action(creature);
+        TortureAllyPlan::Move(cell)
+    }
+
+    fn run_torture_ally_handler(
+        &self,
+        creature: &mut Creature,
+        grid: &Grid,
+        keeper: u8,
+        side: u8,
+        tile: Option<Tile>,
+        allies: &[TortureAlly],
+        tick: u64,
+        pending: &mut Vec<(AllyMessageTarget, u16)>,
+    ) -> Option<bool> {
+        if creature.brain.current != 0x83 {
+            return None;
         }
-        Some(true)
+        let plan = self.plan_torture_ally(
+            AllyMessageTarget::Creature(creature.id),
+            creature.at,
+            creature.brain.think_count,
+            grid,
+            keeper,
+            side,
+            tile,
+            allies,
+        );
+        match plan {
+            TortureAllyPlan::Wait => Some(true),
+            TortureAllyPlan::Post(target) => {
+                pending.push((target, 0x82));
+                Some(false)
+            }
+            TortureAllyPlan::Move(cell) => {
+                let _ = creature.post_message(6, tick);
+                creature.brain.outer = 0x83;
+                creature.brain.point = Some(cell);
+                if wind_job_active(creature.action_id) {
+                    clear_work_action(creature);
+                }
+                Some(true)
+            }
+            TortureAllyPlan::Stop => Some(false),
+        }
+    }
+
+    /// Run the `0x83` Torture Chamber ally handler for a hero, sharing the
+    /// creature planning path. The port posts message 6 through the hero's
+    /// brain and models the active job only as `action_id`.
+    fn run_torture_ally_handler_for_hero(
+        &self,
+        hero: &mut Hero,
+        grid: &Grid,
+        keeper: u8,
+        side: u8,
+        tile: Option<Tile>,
+        allies: &[TortureAlly],
+        tick: u64,
+        pending: &mut Vec<(AllyMessageTarget, u16)>,
+    ) -> Option<bool> {
+        if hero.brain.current != 0x83 {
+            return None;
+        }
+        let plan = self.plan_torture_ally(
+            AllyMessageTarget::Hero(hero.id),
+            hero.at,
+            hero.brain.think_count,
+            grid,
+            keeper,
+            side,
+            tile,
+            allies,
+        );
+        match plan {
+            TortureAllyPlan::Wait => Some(true),
+            TortureAllyPlan::Post(target) => {
+                pending.push((target, 0x82));
+                Some(false)
+            }
+            TortureAllyPlan::Move(cell) => {
+                let _ = hero.brain.post(6, tick);
+                hero.brain.outer = 0x83;
+                hero.brain.point = Some(cell);
+                if wind_job_active(hero.action_id) {
+                    hero.action_id = 0;
+                }
+                Some(true)
+            }
+            TortureAllyPlan::Stop => Some(false),
+        }
     }
 
     /// Creatures fight nearby heroes, then see to their own needs. Imps only
@@ -17852,6 +18435,18 @@ impl World {
                     side,
                     tick,
                 );
+                let owner_at = self.owner_position(side, keeper);
+                let _ = creature.run_heart_point_handler_at(
+                    &grid,
+                    owner_at,
+                    tick,
+                );
+                let record = creature.kind.kwd_index();
+                let _ = creature.run_steal_gold_handler(
+                    record,
+                    &mut self.map_rng,
+                    tick,
+                );
                 let _ = self.run_torture_ally_handler(
                     creature,
                     &grid,
@@ -17877,6 +18472,14 @@ impl World {
                 {
                     tortured_raises.push(creature.id);
                 }
+                let _ = creature.run_torture_station_handler_at(
+                    room_tile,
+                    side,
+                    &torture_objects,
+                    &torture_allies,
+                    creature.kind.scoring_flags(),
+                    tick,
+                );
             }
             if self.tick_creature_clock(
                 creature,
@@ -20163,6 +20766,7 @@ impl World {
     /// Heroes march on the heart, break down doors, and hit what is in reach.
     fn run_heroes(&mut self) {
         let snapshot = self.trap_combat_snapshot();
+        let torture_objects = self.torture_room_objects();
         let mut lightning_reactions: Vec<CombatTarget> = Vec::new();
         let mut heroes = std::mem::take(&mut self.heroes);
         let mut creatures = std::mem::take(&mut self.creatures);
@@ -20175,6 +20779,31 @@ impl World {
             .filter(|hero| hero.hp > 0 && hero.chicken_timer == 0)
             .map(|hero| (hero.id, hero.at, hero.effective_side()))
             .collect();
+        let torture_allies: Vec<TortureAlly> = creatures
+            .iter()
+            .filter(|creature| creature.hp > 0)
+            .map(|creature| TortureAlly {
+                target: AllyMessageTarget::Creature(creature.id),
+                at: creature.at,
+                side: creature_side(creature, keeper),
+                active_kind: creature.brain.active_kind(),
+                current: creature.brain.current,
+            })
+            .chain(
+                heroes
+                    .iter()
+                    .filter(|hero| hero.hp > 0)
+                    .map(|hero| TortureAlly {
+                        target: AllyMessageTarget::Hero(hero.id),
+                        at: hero.at,
+                        side: hero.effective_side(),
+                        active_kind: hero.brain.active_kind(),
+                        current: hero.brain.current,
+                    }),
+            )
+            .collect();
+        let mut pending_ally_messages: Vec<(AllyMessageTarget, u16)> =
+            Vec::new();
         let mut pending_hero_hits: Vec<(u32, i32)> = Vec::new();
         let mut pending_wind_casts: Vec<(u32, (i32, i32), i32)> =
             Vec::new();
@@ -20237,13 +20866,69 @@ impl World {
                 clear_hero_trap_link(hero, &mut traps);
             }
             if hero.hp > 0 {
-                dispatch_hero_action(hero);
-                if let Some(false) =
-                    hero.run_wind_message_handler(self.tick)
-                {
-                    let _ = hero.brain.post(1, self.tick);
+                let moving_to_point = hero.brain.current == 6
+                    && hero.brain.point.is_some();
+                if !moving_to_point {
+                    if hero.brain.current != 0 {
+                        let _ = hero.brain.think();
+                    }
+                    dispatch_hero_action(hero);
+                    if let Some(false) =
+                        hero.run_wind_message_handler(self.tick)
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let _ = hero.run_simple_message_handler(self.tick);
+                    let _ = hero.run_torture_cleanup_handler();
+                    let record = self
+                        .hero_species
+                        .get(&hero.id)
+                        .copied()
+                        .unwrap_or_else(|| hero.kind.kwd_index());
+                    let room_tile =
+                        grid.get(hero.at.0, hero.at.1);
+                    let side = hero.effective_side();
+                    let _ = hero.run_steal_gold_handler(
+                        record,
+                        &mut self.map_rng,
+                        self.tick,
+                    );
+                    let _ =
+                        self.run_torture_ally_handler_for_hero(
+                            hero,
+                            &grid,
+                            keeper,
+                            side,
+                            room_tile,
+                            &torture_allies,
+                            self.tick,
+                            &mut pending_ally_messages,
+                        );
+                    let flags = creature_record_flags(record)
+                        .unwrap_or_else(|| hero.kind.scoring_flags());
+                    let station = torture_objects
+                        .iter()
+                        .copied()
+                        .find(|object| {
+                            object.at == hero.at
+                                && object.owner == side
+                                && matches!(object.kind, 8 | 0x3d)
+                        });
+                    let _ = hero.run_torture_message_handler_at(
+                        room_tile,
+                        side,
+                        station,
+                        self.tick,
+                    );
+                    let _ = hero.run_torture_station_handler_at(
+                        room_tile,
+                        side,
+                        &torture_objects,
+                        &torture_allies,
+                        flags,
+                        self.tick,
+                    );
                 }
-                let _ = hero.run_simple_message_handler(self.tick);
             }
             if hero.sleep > 0 {
                 hero.sleep -= 1;
@@ -20253,6 +20938,28 @@ impl World {
             // their gate.
             if hero.frozen > 0 {
                 hero.frozen -= 1;
+                continue;
+            }
+            if hero.brain.current == 6 {
+                if let Some(point) = hero.brain.point {
+                    let from = motion::SubTilePoint::from_tile(hero.at);
+                    let to = motion::SubTilePoint::from_tile(point);
+                    if motion::arrives_46da70(from, to) {
+                        let outer = hero.brain.outer;
+                        let _ = hero.brain.post(outer, self.tick);
+                        hero.brain.outer = 1;
+                        hero.brain.point = None;
+                    } else if hero.move_cooldown == 0 {
+                        let side = hero.effective_side();
+                        if let Some(step) = path_step_for(
+                            &grid, &doors, side, hero.at, point,
+                        ) {
+                            hero.step_to(step);
+                            hero.move_cooldown =
+                                hero.kind.move_cooldown();
+                        }
+                    }
+                }
                 continue;
             }
             if hero.chicken_timer > 0 {
@@ -20835,6 +21542,30 @@ impl World {
         self.traps = traps;
         self.hero_dig_field = dig_field;
         self.hero_flee_points = flee_points;
+        for (target, message) in pending_ally_messages {
+            match target {
+                AllyMessageTarget::Creature(id) => {
+                    if let Some(ally) = self
+                        .creatures
+                        .iter_mut()
+                        .find(|creature| {
+                            creature.id == id && creature.hp > 0
+                        })
+                    {
+                        let _ = ally.post_message(message, self.tick);
+                    }
+                }
+                AllyMessageTarget::Hero(id) => {
+                    if let Some(ally) = self
+                        .heroes
+                        .iter_mut()
+                        .find(|hero| hero.id == id && hero.hp > 0)
+                    {
+                        let _ = ally.brain.post(message, self.tick);
+                    }
+                }
+            }
+        }
         // Kind 6 is raised on the creature a hero struck, once the taken
         // lists are back in the world.
         for id in attacked {
@@ -25914,6 +26645,82 @@ struct TortureAlly {
     current: u16,
 }
 
+/// What a `0x83` think decides for its actor.
+enum TortureAllyPlan {
+    Wait,
+    Post(AllyMessageTarget),
+    Move((i32, i32)),
+    Stop,
+}
+
+fn same_ally_target(a: AllyMessageTarget, b: AllyMessageTarget) -> bool {
+    match (a, b) {
+        (AllyMessageTarget::Creature(x), AllyMessageTarget::Creature(y)) => x == y,
+        (AllyMessageTarget::Hero(x), AllyMessageTarget::Hero(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// Pick a Torture Chamber station the way `0x4e6d60` does.
+///
+/// Kind 8 wheels and kind `0x3d` chairs qualify; a station tile is skipped
+/// when another occupant on it currently carries message `0x80` or `0x85`.
+/// The actor's own tile wins at once, otherwise the nearest station by the
+/// original shifted squared fixed-point distance is chosen. Tie order is the
+/// port's row-major station list rather than the engine's object chain.
+fn select_torture_station(
+    at: (i32, i32),
+    side: u8,
+    stations: &[RoomObject],
+    allies: &[TortureAlly],
+    self_target: AllyMessageTarget,
+) -> Option<RoomObject> {
+    let creature_x = i64::from(at.0) * 0x1000 + 0x800;
+    let creature_y = i64::from(at.1) * 0x1000 + 0x800;
+    let mut best: Option<(RoomObject, u64)> = None;
+    let mut same_tile: Option<RoomObject> = None;
+    for station in stations.iter().copied() {
+        if station.room != RoomKind::TortureChamber
+            || station.owner != side
+            || !matches!(station.kind, 8 | 0x3d)
+        {
+            continue;
+        }
+        let busy = allies.iter().any(|ally| {
+            ally.at == station.at
+                && !same_ally_target(ally.target, self_target)
+                && matches!(ally.current, 0x80 | 0x85)
+        });
+        if busy {
+            continue;
+        }
+        if station.at == at {
+            if same_tile.is_none() {
+                same_tile = Some(station);
+            }
+            continue;
+        }
+        let ox = i64::from(station.at.0) * 0x1000 + 0x800
+            + i64::from(station.offset.0);
+        let oy = i64::from(station.at.1) * 0x1000 + 0x800
+            + i64::from(station.offset.1);
+        let dx = (creature_x - ox).abs();
+        let dy = (creature_y - oy).abs();
+        let dist = ((dx * dx) >> 12) as u64
+            + ((dy * dy) >> 12) as u64;
+        if best.map_or(true, |(_, known)| dist < known) {
+            best = Some((station, dist));
+        }
+    }
+    same_tile.or_else(|| best.map(|(station, _)| station))
+}
+
+fn clear_torture_words(brain: &mut MessageBrain) {
+    brain.torture_word_64 = 0;
+    brain.torture_word_68 = 0;
+    brain.torture_word_66 = 0;
+}
+
 /// Return the connected Torture Chamber tiles holding `start`, or `None`
 /// when `start` is not on a Torture Chamber tile.
 fn torture_room_tiles(
@@ -30565,6 +31372,534 @@ mod tests {
             .find(|creature| creature.id == 2)
             .unwrap();
         assert_eq!(ally.brain.current, 0x82);
+    }
+
+    #[test]
+    fn heart_point_handlers_target_and_turn() {
+        let world = open_world();
+        let mut creature = Creature::new(1, CreatureKind::Imp, (5, 5));
+        creature.brain.current = 0x48;
+        creature.action_id = 0x24;
+        creature.action_bits = 3;
+        creature.action_timer = 2;
+        creature.action_target = (7, 7);
+        assert_eq!(
+            creature.run_heart_point_handler_at(
+                &world.grid,
+                (10, 10),
+                20,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.point, Some((8, 8)));
+        assert_eq!(creature.brain.current, 6);
+        assert_eq!(creature.brain.outer, 0x49);
+        assert_eq!(creature.action_id, 0);
+        assert_eq!(creature.action_bits, 0);
+        assert_eq!(creature.action_timer, 0);
+        assert_eq!(creature.action_target, (0, 0));
+
+        let mut tie = Creature::new(2, CreatureKind::Imp, (10, 5));
+        tie.brain.current = 0x48;
+        assert_eq!(
+            tie.run_heart_point_handler_at(&world.grid, (10, 10), 21),
+            Some(true)
+        );
+        assert_eq!(tie.brain.point, Some((12, 8)));
+
+        let mut blocked = Creature::new(3, CreatureKind::Imp, (0, 0));
+        blocked.brain.current = 0x48;
+        blocked.action_id = 0x24;
+        assert_eq!(
+            blocked.run_heart_point_handler_at(
+                &world.grid,
+                (1, 1),
+                22,
+            ),
+            Some(false)
+        );
+        assert_eq!(blocked.brain.current, 0x48);
+        assert_eq!(blocked.brain.point, None);
+        assert_eq!(blocked.action_id, 0x24);
+
+        let mut aligned = Creature::new(4, CreatureKind::Imp, (4, 4));
+        aligned.brain.current = 0x49;
+        aligned.facing = (0, 1);
+        assert_eq!(
+            aligned.run_heart_point_handler_at(
+                &world.grid,
+                (4, 6),
+                23,
+            ),
+            Some(true)
+        );
+        assert_eq!(aligned.brain.current, 0x4a);
+
+        let mut turning = Creature::new(5, CreatureKind::Imp, (4, 4));
+        turning.brain.current = 0x49;
+        turning.facing = (0, -1);
+        let mut calls = 0;
+        while turning.brain.current == 0x49 && calls < 8 {
+            assert_eq!(
+                turning.run_heart_point_handler_at(
+                    &world.grid,
+                    (6, 4),
+                    24,
+                ),
+                Some(true)
+            );
+            calls += 1;
+        }
+        assert!(calls > 0 && calls < 8);
+        assert_eq!(turning.brain.current, 0x4a);
+    }
+
+    #[test]
+    fn steal_gold_95_uses_action_scripts_and_the_map_rng() {
+        let mut bile = Creature::new(1, CreatureKind::BileDemon, (4, 5));
+        bile.brain.current = 0x95;
+        bile.brain.think_count = 1;
+        bile.action_id = 0x24;
+        bile.action_bits = 3;
+        bile.action_timer = 2;
+        bile.action_target = (1, 1);
+        let mut rng = 0x1234;
+        let bile_record = CreatureKind::BileDemon.kwd_index();
+        assert!(creature_record_action_script(bile_record, 0x1c));
+        assert_eq!(
+            bile.run_steal_gold_handler(bile_record, &mut rng, 10),
+            Some(true)
+        );
+        assert_eq!(rng, 0x1234);
+        assert_eq!(bile.action_id, 0x39);
+        assert_eq!(bile.action_bits, 0);
+        assert_eq!(bile.action_timer, 0);
+        assert_eq!(bile.action_target, (4, 5));
+
+        let mut imp = Creature::new(2, CreatureKind::Imp, (7, 8));
+        imp.brain.current = 0x95;
+        imp.brain.think_count = 1;
+        imp.action_flags = 0x40;
+        let mut rng = 0;
+        let imp_record = CreatureKind::Imp.kwd_index();
+        assert!(creature_record_action_script(imp_record, 8));
+        assert_eq!(
+            imp.run_steal_gold_handler(imp_record, &mut rng, 11),
+            Some(true)
+        );
+        let expected_rng = map_rng_step(0);
+        let arg = (map_rng_draw(expected_rng) & 3) as u8 + 3;
+        assert_eq!(rng, expected_rng);
+        assert_eq!(imp.action_id, 0x23);
+        assert_eq!(imp.action_timer, arg + 1);
+        assert_eq!(imp.action_target, (7, 8));
+        assert_eq!(imp.action_flags, 0x40);
+
+        let mut absent = Creature::new(3, CreatureKind::Imp, (1, 1));
+        absent.brain.current = 0x95;
+        absent.brain.think_count = 1;
+        absent.action_id = 0x24;
+        let mut rng = 99;
+        assert_eq!(
+            absent.run_steal_gold_handler(0xff, &mut rng, 12),
+            Some(false)
+        );
+        assert_eq!(absent.action_id, 0);
+        assert_eq!(rng, 99);
+
+        let mut late = Creature::new(4, CreatureKind::Imp, (2, 2));
+        late.brain.current = 0x95;
+        late.brain.think_count = 39;
+        assert_eq!(
+            late.run_steal_gold_handler(imp_record, &mut rng, 13),
+            Some(true)
+        );
+        assert_eq!(late.action_id, 0x23);
+        assert_eq!(late.brain.current, 0x95);
+        late.brain.think_count = 40;
+        assert_eq!(
+            late.run_steal_gold_handler(imp_record, &mut rng, 14),
+            Some(true)
+        );
+        assert_eq!(late.brain.current, 0x98);
+    }
+
+    #[test]
+    fn steal_gold_95_works_on_a_hero() {
+        let mut hero = statue(1, (4, 4), 100);
+        hero.brain.current = 0x95;
+        hero.brain.think_count = 1;
+        hero.action_id = 0x24;
+        let bile_record = CreatureKind::BileDemon.kwd_index();
+        let mut rng = 5;
+        assert_eq!(
+            hero.run_steal_gold_handler(bile_record, &mut rng, 10),
+            Some(true)
+        );
+        assert_eq!(hero.action_id, 0x39);
+        assert_eq!(rng, 5);
+
+        hero.brain.current = 0x95;
+        hero.brain.think_count = 40;
+        hero.action_id = 0;
+        let imp_record = CreatureKind::Imp.kwd_index();
+        let mut rng = 0;
+        assert_eq!(
+            hero.run_steal_gold_handler(imp_record, &mut rng, 11),
+            Some(true)
+        );
+        assert_eq!(hero.action_id, 0x23);
+        assert_eq!(hero.brain.current, 0x98);
+    }
+
+    #[test]
+    fn torture_ally_handler_runs_for_heroes() {
+        let mut world = open_world();
+        let keeper = world.keeper_id();
+        for y in 8..10 {
+            for x in 16..20 {
+                world.grid.set(x, y, Tile::TortureChamber);
+                world.grid.set_owner(x, y, keeper);
+            }
+        }
+        let mut hero = statue(1, (16, 8), 100);
+        hero.brain.current = 0x83;
+        hero.brain.think_count = 2;
+        hero.action_id = 0x24;
+        let mut pending = Vec::new();
+        let own_tile = [TortureAlly {
+            target: AllyMessageTarget::Hero(9),
+            at: (16, 8),
+            side: keeper,
+            active_kind: Some(0x0f),
+            current: 0x7f,
+        }];
+        assert_eq!(
+            world.run_torture_ally_handler_for_hero(
+                &mut hero,
+                &world.grid,
+                keeper,
+                keeper,
+                Some(Tile::TortureChamber),
+                &own_tile,
+                20,
+                &mut pending,
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            pending,
+            vec![(AllyMessageTarget::Hero(9), 0x82)]
+        );
+        pending.clear();
+        let room = [TortureAlly {
+            target: AllyMessageTarget::Hero(9),
+            at: (17, 9),
+            side: keeper,
+            active_kind: Some(0x0f),
+            current: 0x7f,
+        }];
+        assert_eq!(
+            world.run_torture_ally_handler_for_hero(
+                &mut hero,
+                &world.grid,
+                keeper,
+                keeper,
+                Some(Tile::TortureChamber),
+                &room,
+                21,
+                &mut pending,
+            ),
+            Some(true)
+        );
+        assert!(pending.is_empty());
+        assert_eq!(hero.brain.current, 6);
+        assert_eq!(hero.brain.outer, 0x83);
+        assert_eq!(hero.brain.point, Some((17, 9)));
+        assert_eq!(hero.action_id, 0);
+    }
+
+    #[test]
+    fn torture_ally_handler_wiring_posts_82_to_same_tile_hero() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let keeper = world.keeper_id();
+        for y in 8..10 {
+            for x in 16..20 {
+                world.grid.set(x, y, Tile::TortureChamber);
+                world.grid.set_owner(x, y, keeper);
+            }
+        }
+        let mut actor = statue(1, (16, 8), 100);
+        actor.brain.current = 0x83;
+        actor.brain.think_count = 1;
+        let mut ally = statue(2, (16, 8), 100);
+        ally.brain.current = 0x7f;
+        world.heroes.push(actor);
+        world.heroes.push(ally);
+        world.step();
+        let ally = world
+            .heroes
+            .iter()
+            .find(|hero| hero.id == 2)
+            .unwrap();
+        assert_eq!(ally.brain.current, 0x82);
+    }
+
+    #[test]
+    fn torture_station_85_creature_selects_and_starts_jobs() {
+        let wheel = RoomObject {
+            kind: 8,
+            at: (4, 4),
+            owner: 3,
+            room: RoomKind::TortureChamber,
+            facing: 0,
+            offset: (0, 0),
+        };
+        let chair = RoomObject {
+            kind: 0x3d,
+            at: (5, 4),
+            ..wheel
+        };
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.owner = 3;
+        creature.brain.current = 0x85;
+        creature.action_id = 0x20;
+        creature.action_bits = 3;
+        creature.action_timer = 2;
+        creature.action_target = (1, 1);
+        creature.brain.torture_word_64 = 0x600;
+        creature.brain.torture_word_66 = 7;
+        creature.brain.torture_word_68 = 9;
+        assert_eq!(
+            creature.run_torture_station_handler_at(
+                Some(Tile::Prison),
+                3,
+                &[wheel],
+                &[],
+                0,
+                10,
+            ),
+            Some(false)
+        );
+        assert_eq!(creature.brain.torture_word_64, 0);
+        assert_eq!(creature.brain.torture_word_66, 0);
+        assert_eq!(creature.brain.torture_word_68, 0);
+        assert_eq!(creature.action_id, 0x20);
+
+        let mut creature = Creature::new(2, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0x85;
+        creature.action_id = 0x20;
+        creature.brain.torture_word_64 = 0x600;
+        creature.brain.torture_word_66 = 7;
+        creature.brain.torture_word_68 = 9;
+        let far = RoomObject {
+            at: (6, 4),
+            ..wheel
+        };
+        assert_eq!(
+            creature.run_torture_station_handler_at(
+                Some(Tile::TortureChamber),
+                3,
+                &[far],
+                &[],
+                0,
+                11,
+            ),
+            Some(false)
+        );
+        assert_eq!(creature.brain.torture_word_64, 0);
+        assert_eq!(creature.action_id, 0x20);
+
+        let mut creature = Creature::new(3, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0x85;
+        creature.action_id = 0x20;
+        creature.brain.torture_word_68 = 9;
+        let busy = [
+            TortureAlly {
+                target: AllyMessageTarget::Creature(3),
+                at: (4, 4),
+                side: 3,
+                active_kind: Some(0x0f),
+                current: 0x85,
+            },
+            TortureAlly {
+                target: AllyMessageTarget::Creature(4),
+                at: (4, 4),
+                side: 3,
+                active_kind: Some(0x0f),
+                current: 0x80,
+            },
+        ];
+        assert_eq!(
+            creature.run_torture_station_handler_at(
+                Some(Tile::TortureChamber),
+                3,
+                &[wheel],
+                &busy,
+                0,
+                12,
+            ),
+            Some(false)
+        );
+        assert_eq!(creature.brain.torture_word_68, 0);
+        assert_eq!(creature.action_id, 0x20);
+
+        let mut creature = Creature::new(4, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0x85;
+        creature.action_id = 0x20;
+        creature.brain.torture_word_64 = 0x10;
+        creature.brain.torture_word_66 = 7;
+        creature.brain.torture_word_68 = 9;
+        let allies = [
+            TortureAlly {
+                target: AllyMessageTarget::Creature(4),
+                at: (4, 4),
+                side: 3,
+                active_kind: Some(0x0f),
+                current: 0x85,
+            },
+            TortureAlly {
+                target: AllyMessageTarget::Creature(5),
+                at: (4, 4),
+                side: 3,
+                active_kind: Some(0x0f),
+                current: 0x7f,
+            },
+        ];
+        assert_eq!(
+            creature.run_torture_station_handler_at(
+                Some(Tile::TortureChamber),
+                3,
+                &[chair, wheel],
+                &allies,
+                0,
+                13,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.prison_owner, 4);
+        assert_eq!(creature.action_id, 0x24);
+        assert_eq!(creature.action_bits, 0);
+        assert_eq!(creature.action_timer, 0);
+        assert_eq!(creature.action_target, (4, 4));
+        assert_eq!(creature.brain.current, 0x7f);
+        assert_eq!(creature.brain.torture_word_64, 0x600);
+        assert_eq!(creature.brain.torture_word_66, 0);
+        assert_eq!(creature.brain.torture_word_68, 9);
+
+        let mut chair_actor = Creature::new(5, CreatureKind::Goblin, (4, 4));
+        chair_actor.brain.current = 0x85;
+        chair_actor.action_id = 0x20;
+        chair_actor.brain.torture_word_64 = 0x600;
+        chair_actor.brain.torture_word_66 = 7;
+        chair_actor.brain.torture_word_68 = 9;
+        assert_eq!(
+            chair_actor.run_torture_station_handler_at(
+                Some(Tile::TortureChamber),
+                3,
+                &[chair],
+                &[],
+                0,
+                14,
+            ),
+            Some(false)
+        );
+        assert_eq!(chair_actor.prison_owner, 4);
+        assert_eq!(chair_actor.action_id, 0x25);
+        assert_eq!(chair_actor.brain.current, 0x85);
+        assert_eq!(chair_actor.brain.torture_word_64, 0);
+        assert_eq!(chair_actor.brain.torture_word_66, 0);
+        assert_eq!(chair_actor.brain.torture_word_68, 0);
+
+        chair_actor.brain.current = 0x85;
+        chair_actor.brain.torture_word_64 = 0x600;
+        chair_actor.brain.torture_word_68 = 9;
+        assert_eq!(
+            chair_actor.run_torture_station_handler_at(
+                Some(Tile::TortureChamber),
+                3,
+                &[chair],
+                &[],
+                0x80000,
+                15,
+            ),
+            Some(true)
+        );
+        assert_eq!(chair_actor.action_id, 0x25);
+        assert_eq!(chair_actor.brain.current, 0x7f);
+        assert_eq!(chair_actor.brain.torture_word_64, 0x600);
+        assert_eq!(chair_actor.brain.torture_word_68, 9);
+    }
+
+    #[test]
+    fn torture_station_85_works_on_a_hero() {
+        let wheel = RoomObject {
+            kind: 8,
+            at: (4, 4),
+            owner: 3,
+            room: RoomKind::TortureChamber,
+            facing: 0,
+            offset: (0, 0),
+        };
+        let mut hero = statue(1, (4, 4), 100);
+        hero.brain.current = 0x85;
+        hero.action_id = 0x20;
+        hero.brain.torture_word_64 = 0x10;
+        hero.brain.torture_word_66 = 7;
+        hero.brain.torture_word_68 = 9;
+        assert_eq!(
+            hero.run_torture_station_handler_at(
+                Some(Tile::TortureChamber),
+                3,
+                &[wheel],
+                &[],
+                0,
+                10,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.prison_owner, 4);
+        assert_eq!(hero.action_id, 0x24);
+        assert_eq!(hero.brain.current, 0x7f);
+        assert_eq!(hero.brain.torture_word_64, 0x600);
+        assert_eq!(hero.brain.torture_word_66, 0);
+        assert_eq!(hero.brain.torture_word_68, 9);
+
+        assert_eq!(
+            hero.run_torture_message_handler_at(
+                Some(Tile::TortureChamber),
+                3,
+                Some(wheel),
+                11,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 0x80);
+        assert_eq!(hero.prison_owner, 4);
+
+        hero.brain.current = 0x82;
+        hero.action_id = 0x24;
+        hero.brain.torture_word_64 = 0x600;
+        hero.brain.torture_word_66 = 7;
+        hero.brain.torture_word_68 = 9;
+        assert_eq!(hero.run_torture_cleanup_handler(), Some(false));
+        assert_eq!(hero.action_id, 0);
+        assert_eq!(hero.brain.torture_word_64, 0);
+        assert_eq!(hero.brain.torture_word_66, 0);
+        assert_eq!(hero.brain.torture_word_68, 0);
+
+        hero.brain.current = 0x84;
+        hero.action_id = 0x24;
+        hero.brain.torture_word_64 = 0x600;
+        hero.brain.torture_word_66 = 7;
+        hero.brain.torture_word_68 = 9;
+        assert_eq!(hero.run_torture_cleanup_handler(), Some(false));
+        assert_eq!(hero.action_id, 0x24);
+        assert_eq!(hero.brain.torture_word_64, 0);
+        assert_eq!(hero.brain.torture_word_66, 0);
+        assert_eq!(hero.brain.torture_word_68, 0);
     }
 
     #[test]
@@ -40038,6 +41373,26 @@ mod tests {
         assert_eq!(world.creatures[0].brain.current, 0xda);
         assert_eq!(world.creatures[0].brain.outer, 1);
         assert_eq!(world.creatures[0].brain.point, None);
+    }
+
+    #[test]
+    fn hero_message_six_walks_to_its_point_and_posts_the_outer() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut hero = statue(1, (20, 10), 100);
+        hero.brain.current = 6;
+        hero.brain.outer = 0xda;
+        hero.brain.point = Some((21, 10));
+        hero.move_cooldown = 0;
+        world.heroes.push(hero);
+        world.run_heroes();
+        assert_eq!(world.heroes[0].at, (21, 10));
+        assert_eq!(world.heroes[0].brain.current, 6);
+        world.run_heroes();
+        assert_eq!(world.heroes[0].brain.current, 0xda);
+        assert_eq!(world.heroes[0].brain.outer, 1);
+        assert_eq!(world.heroes[0].brain.point, None);
     }
 
     #[test]
