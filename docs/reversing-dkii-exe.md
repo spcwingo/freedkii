@@ -2461,9 +2461,10 @@ shot's Data2 and by `-1/100`, and calls `0x4a98b0`; Wind's
 Finally, unless the current message is `0xcf`, `0x104` or `0x105`, it
 posts `0xcf` with `0x483240`, then sets bit 27 (`0x8000000`) of
 `thing+0x3e5`. The port applies this at the Fairy's Wind impact tile; it
-records the bit in `MessageBrain::wind_spun`, posts `0xcf`, and turns
-creature facings, while heroes (no facing vector in the port), the `0xcf`
-job `0x40`/`0x104` enter chain and true sub-tile flight stay simplified.
+records the bit in `MessageBrain::wind_spun`, posts `0xcf`, and turns both
+creature and hero facings (the hero's facing is a transient vector updated
+by movement, like the rest of its thing state). The `0xcf` job `0x40`/
+`0x104` enter chain and true sub-tile flight stay simplified.
 
 The `+0x20D` byte sits just before the record's sound-bank name at `+0x20E`
 (`:TRAP_GAS`, `*TRAP_SENTRY`, ...), which the same copier copies as a 33-byte

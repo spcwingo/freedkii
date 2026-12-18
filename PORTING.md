@@ -3041,8 +3041,9 @@ likewise unreachable here. The flags, held word and charm record are
 transient and not saved.
 The Fairy's Wind is now cast through the recovered Cyclone impact at its
 target tile: radius 3, facing turn, `0xcf` post and bit 27, with its
-shipped Data2 0 damage branch. The port still has no shot layer, gives
-heroes no facing vector, and does not run the `0xcf`/`0x104` job chain.
+shipped Data2 0 damage branch. Heroes now carry a transient facing vector
+(updated on every step and turned by the Cyclone like creatures). The port
+still has no shot layer and does not run the `0xcf`/`0x104` job chain.
 The executable's own choice is recovered
 (`docs/reversing-dkii-exe.md`): it walks
 the creature's three-slot table at `player+0x5e1`, skips an empty row, a row whose

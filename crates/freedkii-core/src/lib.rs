@@ -5795,6 +5795,10 @@ pub struct Hero {
     pub level: u32,
     /// Tile.
     pub at: (i32, i32),
+    /// Facing direction, at the same 12.12 scale as a creature's. The
+    /// original stores the facing word at `thing+0xf3`; the port keeps it
+    /// transient and unsaved, like the rest of the hero's thing state.
+    pub facing: (i32, i32),
     /// Current hit points.
     pub hp: i32,
     /// Maximum hit points, including the wave and boss scaling.
@@ -5855,6 +5859,16 @@ pub struct Hero {
 }
 
 impl Hero {
+    /// Step to an adjacent tile and face the way it moved, as turning
+    /// toward motion does in the original.
+    pub fn step_to(&mut self, at: (i32, i32)) {
+        let (dx, dy) = (at.0 - self.at.0, at.1 - self.at.1);
+        if let Some((x, y)) = unit_12((dx, dy)) {
+            self.facing = (x as i32, y as i32);
+        }
+        self.at = at;
+    }
+
     /// The dread this hero must exceed before it panics.
     ///
     /// Same arithmetic as [`Creature::fear_threshold`]: definition `+0x696`
@@ -9487,6 +9501,7 @@ impl World {
                 kind: placed.kind,
                 level: placed.level.clamp(1, MAX_LEVEL),
                 at,
+                facing: (0, -1),
                 hp,
                 max_hp,
                 boss: placed.boss,
@@ -14739,6 +14754,7 @@ impl World {
                 id,
                 kind,
                 at,
+                facing: (0, -1),
                 hp,
                 max_hp: hp,
                 boss,
@@ -19597,7 +19613,7 @@ impl World {
                     if let Some(step) = path_step_for(
                         &grid, &doors, GOOD_PLAYER, hero.at, self.gate_at,
                     ) {
-                        hero.at = step;
+                        hero.step_to(step);
                         hero.move_cooldown = hero.kind.move_cooldown();
                     }
                 }
@@ -19629,7 +19645,7 @@ impl World {
                         if let Some(step) = path_step_for(
                             &grid, &doors, side, hero.at, at,
                         ) {
-                            hero.at = step;
+                            hero.step_to(step);
                             hero.move_cooldown = hero.kind.move_cooldown();
                         }
                     }
@@ -19647,7 +19663,7 @@ impl World {
                     } else if let Some(step) =
                         path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, point)
                     {
-                        hero.at = step;
+                        hero.step_to(step);
                         hero.move_cooldown = hero.kind.move_cooldown();
                         if hero.at == point {
                             flee_points.remove(&hero.id);
@@ -19666,7 +19682,7 @@ impl World {
                     if let Some(step) =
                         path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, self.gate_at)
                     {
-                        hero.at = step;
+                        hero.step_to(step);
                         hero.move_cooldown = hero.kind.move_cooldown();
                     }
                 }
@@ -19706,7 +19722,7 @@ impl World {
                                 hero.at,
                                 tag_at,
                             ) {
-                                hero.at = step;
+                                hero.step_to(step);
                                 hero.move_cooldown =
                                     hero.kind.move_cooldown();
                             }
@@ -19723,7 +19739,7 @@ impl World {
                                     hero.at,
                                     tag_at,
                                 ) {
-                                    hero.at = step;
+                                    hero.step_to(step);
                                     hero.move_cooldown =
                                         hero.kind.move_cooldown();
                                 }
@@ -19748,7 +19764,7 @@ impl World {
                                     hero.at,
                                     tag_at,
                                 ) {
-                                    hero.at = step;
+                                    hero.step_to(step);
                                     hero.move_cooldown =
                                         hero.kind.move_cooldown();
                                 }
@@ -19972,7 +19988,7 @@ impl World {
                         if let Some(step) =
                             path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, at)
                         {
-                            hero.at = step;
+                            hero.step_to(step);
                             hero.move_cooldown = hero.kind.move_cooldown();
                             continue;
                         }
@@ -20061,7 +20077,7 @@ impl World {
                 if let Some(step) =
                     path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, heart_at)
                 {
-                    hero.at = step;
+                    hero.step_to(step);
                     hero.move_cooldown = hero.kind.move_cooldown();
                     moved = true;
                 }
@@ -20097,7 +20113,7 @@ impl World {
                         } else if let Some(step) =
                             path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, door_at)
                         {
-                            hero.at = step;
+                            hero.step_to(step);
                             hero.move_cooldown = hero.kind.move_cooldown();
                             moved = true;
                         }
@@ -20120,7 +20136,7 @@ impl World {
                         .expect("the dig field was just built")
                         .1;
                     if let Some(at) = hero_route_step(&mut grid, field, hero.at, damage) {
-                        hero.at = at;
+                        hero.step_to(at);
                         hero.move_cooldown = hero.kind.move_cooldown();
                     } else {
                         hero.cooldown = ATTACK_COOLDOWN;
@@ -20131,8 +20147,8 @@ impl World {
 
         // Wind casts are hero spells here, so the caster is only in the
         // hero list; every creature the Cyclone reaches is another thing.
-        // Heroes have no facing vector in the port, so they receive the
-        // message and bit-27 state without the turn.
+        // Heroes carry a transient facing vector now, so the same turn
+        // applies to them.
         let now = self.tick;
         for (caster_id, center, data1) in pending_wind_casts {
             for creature in creatures.iter_mut().filter(|c| c.hp > 0) {
@@ -20148,7 +20164,10 @@ impl World {
                 .iter_mut()
                 .filter(|hero| hero.hp > 0 && hero.id != caster_id)
             {
-                if cyclone_delta(target.at, center, data1).is_some() {
+                if let Some(delta) = cyclone_delta(target.at, center, data1)
+                {
+                    target.facing =
+                        rotate_facing(target.facing, delta);
                     note_cyclone_on_brain(&mut target.brain, now);
                 }
             }
@@ -23614,6 +23633,7 @@ impl World {
                         kind,
                         level,
                         at,
+                        facing: (0, -1),
                         hp,
                         max_hp,
                         boss,
@@ -25776,6 +25796,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: world.heart_at,
+            facing: (0, -1),
             hp: 0,
             max_hp: 10,
             boss: false,
@@ -27049,6 +27070,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (19, 8),
+            facing: (0, -1),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -27120,6 +27142,7 @@ mod tests {
             kind: HeroKind::Thief,
             level: 1,
             at: thief_at,
+            facing: (0, -1),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -27270,6 +27293,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (20, 11),
+            facing: (0, -1),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -27376,6 +27400,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (20, 11),
+            facing: (0, -1),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -27434,6 +27459,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (5, 7),
+            facing: (0, -1),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -27550,6 +27576,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (9, 9),
+            facing: (0, -1),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -27624,6 +27651,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (21, 11),
+            facing: (0, -1),
             hp: 0,
             max_hp: 500,
             boss: false,
@@ -27664,6 +27692,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (5, 5),
+            facing: (0, -1),
             hp: 0,
             max_hp: 500,
             boss: false,
@@ -27706,6 +27735,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (5, 5),
+            facing: (0, -1),
             hp: 0,
             max_hp: 500,
             boss: false,
@@ -27783,6 +27813,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (20, 8),
+            facing: (0, -1),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -27849,6 +27880,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (20, 11),
+            facing: (0, -1),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -27897,6 +27929,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (20, 11),
+            facing: (0, -1),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -27954,6 +27987,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (20, 11),
+            facing: (0, -1),
             hp: 10,
             max_hp: 100,
             boss: false,
@@ -28268,6 +28302,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (20, 20),
+            facing: (0, -1),
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -28368,6 +28403,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: world.heart_at,
+            facing: (0, -1),
             hp: 1000,
             max_hp: 1000,
             boss: false,
@@ -28481,6 +28517,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at,
+            facing: (0, -1),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -28545,6 +28582,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (20, 11),
+            facing: (0, -1),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -28622,6 +28660,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (20, 11),
+            facing: (0, -1),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -28979,6 +29018,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (20, 8),
+            facing: (0, -1),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -29102,6 +29142,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (20, 6),
+            facing: (0, -1),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -29149,6 +29190,7 @@ mod tests {
                 kind: HeroKind::Knight,
                 level: 1,
                 at,
+                facing: (0, -1),
                 hp,
                 max_hp: hp,
                 boss: false,
@@ -29197,6 +29239,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at,
+            facing: (0, -1),
             hp,
             max_hp: hp,
             boss: false,
@@ -29355,6 +29398,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (19, 8),
+            facing: (0, -1),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -29483,6 +29527,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (3, 5),
+            facing: (0, -1),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -29576,6 +29621,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (3, 5),
+            facing: (0, -1),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -30208,6 +30254,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (21, 12),
+            facing: (0, -1),
             hp: 30,
             max_hp: 30,
             boss: false,
@@ -30303,6 +30350,7 @@ mod tests {
             kind: HeroKind::Knight,
             level: 1,
             at: (30, 18),
+            facing: (0, -1),
             hp: 60,
             max_hp: 60,
             boss: false,
@@ -32022,6 +32070,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 2,
             at: (4, 3),
+            facing: (0, -1),
             hp: 0,
             max_hp: 10,
             boss: false,
@@ -34422,6 +34471,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (8, 5),
+            facing: (0, -1),
             hp: 1_000,
             max_hp: 1_000,
             boss: false,
@@ -34496,6 +34546,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (8, 5),
+            facing: (0, -1),
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -34568,6 +34619,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (8, 5),
+            facing: (0, -1),
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -34998,6 +35050,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (8, 5),
+            facing: (0, -1),
             hp: 2_000,
             max_hp: 2_000,
             boss: false,
@@ -35058,6 +35111,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (8, 5),
+            facing: (0, -1),
             hp: 1_000,
             max_hp: 1_000,
             boss: false,
@@ -35130,6 +35184,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (5, 9),
+            facing: (0, -1),
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -35275,6 +35330,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (9, 5),
+            facing: (0, -1),
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -35409,6 +35465,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (11, 5),
+            facing: (0, -1),
             hp: 1_000,
             max_hp: 1_000,
             boss: false,
@@ -35480,6 +35537,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at,
+            facing: (0, -1),
             hp,
             max_hp: hp,
             boss: false,
@@ -35514,6 +35572,7 @@ mod tests {
             kind,
             level: 1,
             at,
+            facing: (0, -1),
             hp,
             max_hp,
             boss: false,
@@ -35718,6 +35777,7 @@ mod tests {
         let far = spell_target(&mut world, (9, 5), 500);
         world.creatures[far].facing = (1, 0);
         let mut nearby_hero = test_hero(901, (7, 5), 500);
+        nearby_hero.facing = (1, 0);
         nearby_hero.cooldown = 1_000_000;
         world.heroes.push(nearby_hero);
         world.run_heroes();
@@ -35748,6 +35808,23 @@ mod tests {
         );
         assert!(world.heroes[1].brain.wind_spun);
         assert_eq!(world.heroes[1].brain.current, 0xcf);
+        assert!(
+            world.heroes[1].facing.0 < 0 && world.heroes[1].facing.1 < 0,
+            "the Cyclone turns an east-facing hero west-south too"
+        );
+    }
+
+    #[test]
+    fn heroes_face_the_tile_they_step_onto() {
+        let mut hero = test_hero(77, (5, 5), 100);
+        hero.step_to((6, 5));
+        assert_eq!(hero.at, (6, 5));
+        assert_eq!(hero.facing, (4096, 0), "east is the +x step");
+        hero.step_to((6, 6));
+        assert_eq!(hero.facing.0, 0);
+        assert!(hero.facing.1 > 0, "south is the +y step");
+        hero.step_to((6, 6));
+        assert!(hero.facing.1 > 0, "standing still keeps the heading");
     }
 
     #[test]
@@ -36457,6 +36534,7 @@ mod tests {
             kind: HeroKind::Thief,
             level: 1,
             at: (10, 10),
+            facing: (0, -1),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -37518,6 +37596,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (21, 10),
+            facing: (0, -1),
             hp: 1000,
             max_hp: 1000,
             boss: false,
@@ -37580,6 +37659,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (21, 10),
+            facing: (0, -1),
             hp: 1000,
             max_hp: 1000,
             boss: false,
@@ -37699,6 +37779,7 @@ mod tests {
             kind: HeroKind::Guard,
             level: 1,
             at: (21, 10),
+            facing: (0, -1),
             hp: 0,
             max_hp: 300,
             boss: false,
@@ -37761,6 +37842,7 @@ mod tests {
             kind: HeroKind::Dwarf,
             level: 1,
             at: (21, 10),
+            facing: (0, -1),
             hp: 1000,
             max_hp: 1000,
             boss: false,
@@ -37869,6 +37951,7 @@ mod tests {
             kind: HeroKind::Chicken,
             level: 1,
             at: (6, 2),
+            facing: (0, -1),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -38387,6 +38470,7 @@ mod tests {
             kind: HeroKind::Dwarf,
             level: 1,
             at: (8, 5),
+            facing: (0, -1),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -38485,6 +38569,7 @@ mod tests {
                 kind: HeroKind::Guard,
                 level: 1,
                 at: (*x, *y),
+                facing: (0, -1),
                 hp: 300,
                 max_hp: 300,
                 boss: false,
@@ -38572,6 +38657,7 @@ mod tests {
                 kind: HeroKind::Guard,
                 level: 1,
                 at: (*x, *y),
+                facing: (0, -1),
                 hp: 300,
                 max_hp: 300,
                 boss: false,
