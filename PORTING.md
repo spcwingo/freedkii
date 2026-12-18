@@ -4246,9 +4246,11 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   a fresh pick. Dead, departed, sacrificed and turncoated things are cleared
   from every ring and scratch slot. The kind-0 room-presence handlers `63`,
   `6b`, `71`, `8a` and `97` now post their `61`, `65`, `6c`, `87` and `8e`
-  follow-ups after the grace think. The random claim tile at `0x4604b0`,
-  the other seven owned-thing indices and the remaining per-message handler
-  bodies remain open. Full job priorities
+  follow-ups after the grace think. The simple kind-0 handlers `cc`, `cd`,
+  `d0` and `d1` now run from the creature and hero ticks, with the shared
+  no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`. The random claim
+  tile at `0x4604b0`, the other seven owned-thing indices and the remaining
+  per-message handler bodies remain open. Full job priorities
   are now decoded
   as data (`Player::ai_job_order`, `AI_JOB_NAMES`), the complete 20-realm map
   set and real combat pacing are still open.

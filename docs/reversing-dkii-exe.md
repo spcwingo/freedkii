@@ -7307,6 +7307,11 @@ timers and job checks share `now - brain+0x18` as elapsed time:
   immediately, while an idle creature that passes `0x449e70` starts job
   `0x36` and calls `0x4c71d0`, returning 1; failures return 0.
 
+The port runs `cc`, `cd`, `d0` and `d1` in
+`Creature::run_simple_message_handler` and its hero equivalent, along with
+the shared `0x6172d0` no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and
+`fa`. Other per-message handler bodies remain unported.
+
 ### Kind 7: the 25 per-message handlers
 
 Kind 7 has no enter, think or leave slot; all 25 message rows carry their

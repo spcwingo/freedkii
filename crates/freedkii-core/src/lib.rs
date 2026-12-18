@@ -5093,6 +5093,46 @@ impl Creature {
         }
     }
 
+    /// Run the decoded simple per-message handlers.
+    ///
+    /// `cc` starts job `0x14` when idle and posts message 1 after eight
+    /// ticks; `cd` and `d1` post message 1 after eight and fifteen ticks;
+    /// `d0` reports whether another job is active. The shared `0x6172d0`
+    /// rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa` return 0 without
+    /// side effects. Returns `None` for any other message.
+    pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
+        let elapsed =
+            (tick as u32).wrapping_sub(self.brain.enter_tick as u32);
+        match self.brain.current {
+            0x37 | 0x3a | 0x81 | 0xaf | 0xc6 | 0xda | 0xfa => {
+                Some(false)
+            }
+            0xcc => {
+                if self.action_id != 0x14 {
+                    start_work_action(self, 0x14, (0, 0));
+                }
+                if elapsed >= 8 {
+                    let _ = self.post_message(1, tick);
+                }
+                Some(true)
+            }
+            0xcd => {
+                if elapsed >= 8 {
+                    let _ = self.post_message(1, tick);
+                }
+                Some(true)
+            }
+            0xd0 => Some(wind_job_active(self.action_id)),
+            0xd1 => {
+                if elapsed >= 0xf {
+                    let _ = self.post_message(1, tick);
+                }
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
     /// Run the recovered kind-0 room-presence handlers for `63`, `6b`, `71`,
     /// `8a` and `97`.
     ///
@@ -5972,6 +6012,44 @@ impl Hero {
                 Some(self.brain.post(0x105, tick).accepted)
             }
             0x105 => Some(wind_job_active(self.action_id)),
+            _ => None,
+        }
+    }
+
+    /// Run the decoded simple per-message handlers.
+    ///
+    /// Same `cc`, `cd`, `d0`, `d1` and shared no-op bodies as
+    /// [`Creature::run_simple_message_handler`]; heroes have no action
+    /// target block, so `cc` writes only the action id.
+    pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
+        let elapsed =
+            (tick as u32).wrapping_sub(self.brain.enter_tick as u32);
+        match self.brain.current {
+            0x37 | 0x3a | 0x81 | 0xaf | 0xc6 | 0xda | 0xfa => {
+                Some(false)
+            }
+            0xcc => {
+                if self.action_id != 0x14 {
+                    self.action_id = 0x14;
+                }
+                if elapsed >= 8 {
+                    let _ = self.brain.post(1, tick);
+                }
+                Some(true)
+            }
+            0xcd => {
+                if elapsed >= 8 {
+                    let _ = self.brain.post(1, tick);
+                }
+                Some(true)
+            }
+            0xd0 => Some(wind_job_active(self.action_id)),
+            0xd1 => {
+                if elapsed >= 0xf {
+                    let _ = self.brain.post(1, tick);
+                }
+                Some(true)
+            }
             _ => None,
         }
     }
@@ -17399,6 +17477,7 @@ impl World {
                 {
                     let _ = creature.post_message(1, tick);
                 }
+                let _ = creature.run_simple_message_handler(tick);
                 let _ = creature.run_room_presence_handler_at(
                     room_tile,
                     tile_owner,
@@ -19742,6 +19821,7 @@ impl World {
                 {
                     let _ = hero.brain.post(1, self.tick);
                 }
+                let _ = hero.run_simple_message_handler(self.tick);
             }
             if hero.sleep > 0 {
                 hero.sleep -= 1;
@@ -36098,6 +36178,69 @@ mod tests {
         assert_eq!(hero.run_wind_message_handler(23), Some(false));
         let _ = hero.brain.post(1, 23);
         assert_eq!(hero.brain.current, 1);
+    }
+
+    #[test]
+    fn simple_message_handlers_follow_timers_jobs_and_noops() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0xcd;
+        creature.brain.enter_tick = 10;
+        assert_eq!(creature.run_simple_message_handler(17), Some(true));
+        assert_eq!(creature.brain.current, 0xcd, "seven ticks is early");
+        assert_eq!(creature.run_simple_message_handler(18), Some(true));
+        assert_eq!(creature.brain.current, 1);
+
+        creature.brain.current = 0xd1;
+        creature.brain.enter_tick = 20;
+        assert_eq!(creature.run_simple_message_handler(34), Some(true));
+        assert_eq!(creature.brain.current, 0xd1, "fourteen ticks is early");
+        assert_eq!(creature.run_simple_message_handler(35), Some(true));
+        assert_eq!(creature.brain.current, 1);
+
+        creature.brain.current = 0xd0;
+        creature.action_id = 0;
+        assert_eq!(creature.run_simple_message_handler(40), Some(false));
+        creature.action_id = 0x15;
+        assert_eq!(creature.run_simple_message_handler(40), Some(false));
+        creature.action_id = 0x14;
+        assert_eq!(creature.run_simple_message_handler(40), Some(true));
+
+        creature.brain.current = 0xcc;
+        creature.brain.enter_tick = 50;
+        creature.action_id = 0;
+        creature.action_bits = 3;
+        creature.action_timer = 7;
+        creature.action_target = (2, 2);
+        assert_eq!(creature.run_simple_message_handler(51), Some(true));
+        assert_eq!(creature.action_id, 0x14);
+        assert_eq!(creature.action_bits, 0);
+        assert_eq!(creature.action_timer, 0);
+        assert_eq!(creature.action_target, (0, 0));
+        assert_eq!(creature.brain.current, 0xcc);
+        assert_eq!(creature.run_simple_message_handler(57), Some(true));
+        assert_eq!(creature.brain.current, 0xcc, "seven ticks is early");
+        assert_eq!(creature.run_simple_message_handler(58), Some(true));
+        assert_eq!(creature.brain.current, 1);
+
+        for id in [0x37, 0x3a, 0x81, 0xaf, 0xc6, 0xda, 0xfa] {
+            creature.brain.current = id;
+            assert_eq!(creature.run_simple_message_handler(60), Some(false));
+            assert_eq!(creature.brain.current, id);
+        }
+
+        let mut hero = test_hero(90, (5, 5), 100);
+        hero.brain.current = 0xcd;
+        hero.brain.enter_tick = 70;
+        assert_eq!(hero.run_simple_message_handler(78), Some(true));
+        assert_eq!(hero.brain.current, 1);
+        hero.brain.current = 0xcc;
+        hero.brain.enter_tick = 80;
+        hero.action_id = 0;
+        assert_eq!(hero.run_simple_message_handler(81), Some(true));
+        assert_eq!(hero.action_id, 0x14);
+        assert_eq!(hero.brain.current, 0xcc);
+        hero.brain.current = 0xfa;
+        assert_eq!(hero.run_simple_message_handler(82), Some(false));
     }
 
     #[test]
