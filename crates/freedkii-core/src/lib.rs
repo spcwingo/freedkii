@@ -5198,7 +5198,7 @@ impl Creature {
     /// the port checks against the station offset from the tile centre.
     /// On success it records the room owner in [`Creature::prison_owner`]
     /// and posts `0x80`. The world raises creature event 8 when this
-    /// returns `Some(true)`. The action/coordinate tail (`brain+0x64`,
+    /// returns `Some(true)`. The action/coordinate tail (`creature+0x64`,
     /// `+0x68`, `+0x66`, `+0xf5`, jobs `0x24`/`0x25`) stays unported.
     pub fn run_torture_message_handler_at(
         &mut self,
@@ -5231,6 +5231,25 @@ impl Creature {
         self.prison_owner = u16::from(station.owner) + 1;
         let _ = self.post_message(0x80, tick);
         Some(true)
+    }
+
+    /// Run the Torture Chamber cleanup handlers `0x82` and `0x84`.
+    ///
+    /// Both clear the creature scratch words at `+0x64`, `+0x68` and
+    /// `+0x66` and return 0. `0x82` also cancels an active job other than
+    /// `0x15` through `0x48ea30`; `0x84` only clears the words. Returns
+    /// `None` for every other message.
+    pub fn run_torture_cleanup_handler(&mut self) -> Option<bool> {
+        if !matches!(self.brain.current, 0x82 | 0x84) {
+            return None;
+        }
+        self.brain.torture_word_64 = 0;
+        self.brain.torture_word_68 = 0;
+        self.brain.torture_word_66 = 0;
+        if self.brain.current == 0x82 && wind_job_active(self.action_id) {
+            clear_work_action(self);
+        }
+        Some(false)
     }
 
     /// Run the recovered kind-0 room-presence handlers for `63`, `6b`, `71`,
@@ -17668,6 +17687,7 @@ impl World {
                     let _ = creature.post_message(1, tick);
                 }
                 let _ = creature.run_simple_message_handler(tick);
+                let _ = creature.run_torture_cleanup_handler();
                 creature.run_kind_one_prison_clear();
                 let _ = creature.run_prison_message_handler_at(
                     room_tile,
@@ -30013,6 +30033,113 @@ mod tests {
         let creature = &world.creatures[0];
         assert_eq!(creature.prison_owner, u16::from(keeper) + 1);
         assert_eq!(creature.brain.current, 0x80);
+    }
+
+    #[test]
+    fn torture_message_raises_event_8_on_its_tree() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let keeper = world.keeper_id();
+        for y in 8..11 {
+            for x in 16..19 {
+                world.grid.set(x, y, Tile::TortureChamber);
+                world.grid.set_owner(x, y, keeper);
+            }
+        }
+        let mut script = script::Script::new();
+        script.add(script::ScriptNode {
+            id: 10,
+            next: 0,
+            child: 11,
+            repeats: 1,
+            tag: script::CONDITION,
+            kind: 8,
+            params: [0; 8],
+        });
+        script.add(script::ScriptNode {
+            id: 11,
+            next: 0,
+            child: 0,
+            repeats: 1,
+            tag: script::ACTION,
+            kind: 7,
+            params: [5, 0x0a, 0, 0, 1, 0, 0, 0],
+        });
+        script.thing_triggers.insert(10);
+        script.finish();
+        world.install_script(script);
+        let station = world
+            .torture_room_objects()
+            .into_iter()
+            .find(|object| {
+                object.owner == keeper
+                    && matches!(object.kind, 8 | 0x3d)
+            })
+            .expect("the torture chamber places a station");
+        let id = world.spawn_creature(CreatureKind::Goblin, station.at);
+        let creature = world
+            .creatures
+            .iter_mut()
+            .find(|creature| creature.id == id)
+            .unwrap();
+        creature.owner = keeper;
+        creature.trigger = 10;
+        creature.brain.current = 0x7f;
+        creature.move_cooldown = 999;
+        creature.cooldown = 999;
+        world.step();
+        assert_eq!(world.script_state.flags[5], 1);
+    }
+
+    #[test]
+    fn torture_cleanup_handlers_clear_words_and_82_cancels_job() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.brain.torture_word_64 = 0x600;
+        creature.brain.torture_word_66 = 0x12;
+        creature.brain.torture_word_68 = 0x345;
+        creature.action_id = 0x24;
+        creature.action_bits = 3;
+        creature.action_timer = 2;
+        creature.action_target = (4, 5);
+        creature.brain.current = 0x82;
+        assert_eq!(creature.run_torture_cleanup_handler(), Some(false));
+        assert_eq!(creature.brain.torture_word_64, 0);
+        assert_eq!(creature.brain.torture_word_66, 0);
+        assert_eq!(creature.brain.torture_word_68, 0);
+        assert_eq!(creature.action_id, 0);
+        assert_eq!(creature.action_bits, 0);
+        assert_eq!(creature.action_timer, 0);
+        assert_eq!(creature.action_target, (0, 0));
+
+        creature.brain.torture_word_64 = 0x600;
+        creature.brain.torture_word_66 = 7;
+        creature.brain.torture_word_68 = 9;
+        creature.action_id = 0x15;
+        creature.action_timer = 4;
+        creature.brain.current = 0x82;
+        assert_eq!(creature.run_torture_cleanup_handler(), Some(false));
+        assert_eq!(creature.brain.torture_word_64, 0);
+        assert_eq!(creature.action_id, 0x15);
+        assert_eq!(creature.action_timer, 4);
+
+        creature.brain.torture_word_64 = 0x600;
+        creature.brain.torture_word_66 = 7;
+        creature.brain.torture_word_68 = 9;
+        creature.action_id = 0x24;
+        creature.action_timer = 4;
+        creature.brain.current = 0x84;
+        assert_eq!(creature.run_torture_cleanup_handler(), Some(false));
+        assert_eq!(creature.brain.torture_word_64, 0);
+        assert_eq!(creature.brain.torture_word_66, 0);
+        assert_eq!(creature.brain.torture_word_68, 0);
+        assert_eq!(creature.action_id, 0x24);
+        assert_eq!(creature.action_timer, 4);
+
+        creature.brain.torture_word_68 = 9;
+        creature.brain.current = 0x85;
+        assert_eq!(creature.run_torture_cleanup_handler(), None);
+        assert_eq!(creature.brain.torture_word_68, 9);
     }
 
     #[test]

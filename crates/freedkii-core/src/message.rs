@@ -9,11 +9,12 @@
 //! leave/enter handlers fire; `Creature` applies the recovered room-member
 //! enter/leave bodies, the kind-0 room-presence handlers `63`, `6b`, `71`,
 //! `8a` and `97`, the kind-14 Prison handler `72`, the kind-15 torture
-//! handler `7f`, and the simple per-message bodies `4e`, `c7`, `cc`, `cd`,
-//! `d0`, `d1`, `109` and `e0` plus the shared no-op rows `37`, `3a`, `81`,
-//! `af`, `c6`, `da` and `fa`; heroes share those bodies. The `0x01`
-//! `PrisonOwner` clear also runs; other per-message bodies still depend on
-//! the job and room-object managers and are not ported.
+//! handler `7f`, the torture cleanup handlers `82` and `84`, and the simple
+//! per-message bodies `4e`, `c7`, `cc`, `cd`, `d0`, `d1`, `109` and `e0`
+//! plus the shared no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`;
+//! heroes share those bodies. The `0x01` `PrisonOwner` clear also runs;
+//! other per-message bodies still depend on the job and room-object
+//! managers and are not ported.
 //!
 //! The dispatcher `0x471C10` checks the new row against the current row and
 //! the state table's preemption mask, fires leave/enter handlers, and updates
@@ -207,6 +208,18 @@ pub struct MessageBrain {
     /// other job is active. Transient and not saved, like the rest of
     /// the brain.
     pub wind_spun: bool,
+    /// Scratch word at `creature+0x64`, set to `0x600` by the indoor
+    /// obstacle branch of the Torture Chamber handler `80` and cleared
+    /// by `82` and `84`. Transient and not saved, like the rest of the
+    /// brain.
+    pub torture_word_64: u16,
+    /// Scratch word at `creature+0x66`, cleared by the Torture Chamber
+    /// handlers `80`, `82`, `84` and `85`. Transient and not saved.
+    pub torture_word_66: u16,
+    /// Scratch word at `creature+0x68`, an 11-bit angle masked with
+    /// `0x7ff` by the Torture Chamber handlers `80` and `85` and cleared
+    /// by `82` and `84`. Transient and not saved.
+    pub torture_word_68: u16,
 }
 
 impl Default for MessageBrain {
@@ -222,6 +235,9 @@ impl Default for MessageBrain {
             disarm_deadline: 0,
             disarm_cooldown: 0,
             wind_spun: false,
+            torture_word_64: 0,
+            torture_word_66: 0,
+            torture_word_68: 0,
         }
     }
 }

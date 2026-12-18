@@ -951,7 +951,9 @@ CombatPitFighter is clear, and the lightning and boulder gates test it
 instead of the player-possession bit. The `0x7f` torture path uses an
 occupied kind-8/`0x3d` Torture Chamber room object on the same tile and
 raises creature event 8; its coordinate/action tail and the `85`, `87`
-and `be` writers remain unported. Heroes carry the reaction brain,
+and `4c` writers remain unported. The cleanups `82` and `84` clear the
+creature scratch words at `+0x64`/`+0x66`/`+0x68`, and `82` also cancels
+an active job other than `0x15`. Heroes carry the reaction brain,
 message health cost, lightning timer, movement mode and `PrisonOwner`, but
 have no action state, so only creatures run actions 52/53.
 `OnFireCounter` expiry visuals/audio remain recorded but not modelled.
@@ -4264,10 +4266,13 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   handler `72` now checks the tile, posts `0x73` and records the room
   owner; the kind-15 `7f` torture handler records the room owner from an
   occupied kind-8/`0x3d` room object, posts `0x80` and raises creature
-  event 8. The lightning and boulder reaction gates test `PrisonOwner`
-  instead of player possession, and the `01` handler's `PrisonOwner`
-  clear runs when message 1 is active and CombatPitFighter is clear.
-  Other `PrisonOwner` writers and the rest of `01` remain open. The
+  event 8. The Torture Chamber cleanup rows `82` and `84` clear the
+  creature scratch words at `+0x64`/`+0x66`/`+0x68`, with `82` also
+  cancelling an active job other than `0x15`. The lightning and boulder
+  reaction gates test `PrisonOwner` instead of player possession, and
+  the `01` handler's `PrisonOwner` clear runs when message 1 is active
+  and CombatPitFighter is clear. Other `PrisonOwner` writers and the
+  rest of `01` remain open. The
   random claim
   tile at `0x4604b0`, the other seven owned-thing indices and the remaining
   per-message handler bodies remain open. Full job priorities

@@ -7319,8 +7319,11 @@ The shared `0x6172d0` no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and
 message 1 is active and CombatPitFighter is clear. The `7f` torture
 handler records the room owner from an occupied kind-8/`0x3d` room
 object on the creature's Torture Chamber tile, posts `0x80` and raises
-creature event 8; its action/coordinate tail remains unported. The rest
-of `01` and the other per-message handler bodies remain unported.
+creature event 8; its action/coordinate tail remains unported. The
+Torture Chamber cleanup handlers `82` and `84` clear the creature
+scratch words at `+0x64`/`+0x66`/`+0x68`, and `82` also cancels an
+active job other than `0x15`. The rest of `01` and the other
+per-message handler bodies remain unported.
 
 ### Kind 7: the 25 per-message handlers
 
@@ -7447,7 +7450,9 @@ four ids the trap-damage predicate answers for" above.
 **`be`..`c3`: owner bytes and portal rows.**
 
 - `be` (`0x450c40`): returns 1 early while a job other than `0x15` is
-  active. Otherwise, when the context's `+0x264` slot returns the
+  active. It does not write `creature+0x3ca` (`PrisonOwner`); the
+  `0x4897b0` call in `0x451dd0` only tests that word equals zero.
+  Otherwise, when the context's `+0x264` slot returns the
   creature's owner word, it plays manager sound `0xe0` with
   `definition+0x6e3` at the creature and stores the handle at
   `creature+0x2e`; it clears words `creature+0x95`, `+0x97` and
@@ -8543,7 +8548,7 @@ casino (`0x8e`..`0x96`). Each handler is named below with its address.
     write, the `0x80` post and event 8; `0x4e6d60` is approximated by a
     station object on the same tile and the coordinate tail is open. The
     coordinate helpers are `0x4e7510`/`0x4e74f0`/`0x4e74d0`; species 8
-    rotates `brain+0x68`, clears `+0x66`, sets direction words at
+    rotates `creature+0x68`, clears `creature+0x66`, sets direction words at
     `+0x44+0x51..55` from stride table `0x6b0dd0` and starts job `0x24`
     when idle; species `0x3d` with level `+0x686 & 0x80000` clears
     `brain+0x95`, room `+0x55` and the facing.
@@ -8551,10 +8556,12 @@ casino (`0x8e`..`0x96`). Each handler is named below with its address.
     unless `0xff`, takes permission `0x48c5d0(owner, 0x11)`, requires room
     kind `0xc` and `0x4e6d60`, uses the coordinate helpers and starts job
     `0x24` or `0x25` for species 8/`0x3d`; the tile obstacle branch sets
-    `brain+0x64 = 0x600`, `+0x66 = 0` and rotates the facing.
+    `creature+0x64 = 0x600`, `creature+0x66 = 0` and rotates the facing.
   - `81` (`0x6172d0`): shared no-op returning 0.
-  - `82` (`0x4569d0`): clears `brain+0x64`/`+0x68`/`+0x66`, cancels the
-    active job via `0x48ea30`, returns 0.
+  - `82` (`0x4569d0`): clears `creature+0x64`/`+0x68`/`+0x66`, cancels
+    the active job via `0x48ea30` when it is not `0x15`, returns 0.
+  - `84` (`0x456a20`, a kind-0 row): clears `creature+0x64`/`+0x68`/
+    `+0x66` and returns 0.
 - Kind 16 (`0x86`..`0x89`; enter `0x475820` sets bit 15 (`0x8000`,
   CombatPitFighter) of `creature+0x3e5`, leave `0x4765d0`):
   - `86` (`0x450330`): requires tile kind `0x10` via `0x44c570` (twice),
