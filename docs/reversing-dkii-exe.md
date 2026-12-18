@@ -2463,8 +2463,13 @@ posts `0xcf` with `0x483240`, then sets bit 27 (`0x8000000`) of
 `thing+0x3e5`. The port applies this at the Fairy's Wind impact tile; it
 records the bit in `MessageBrain::wind_spun`, posts `0xcf`, and turns both
 creature and hero facings (the hero's facing is a transient vector updated
-by movement, like the rest of its thing state). The `0xcf` job `0x40`/
-`0x104` enter chain and true sub-tile flight stay simplified.
+by movement, like the rest of its thing state). The `0xcf` handler now
+runs in the creature and hero think path: it cancels the active action,
+starts action `0x40` and posts `0x104`; `0x104` honours an active job,
+clears bit 27, or starts action `0x35` and posts `0x105`; `0x105` waits
+for the action dispatcher to clear the handler-less untimed action and
+then posts message 1. The `0x47beb0` vtable update to `creature+0x2e` and
+true sub-tile flight still stay simplified.
 
 The `+0x20D` byte sits just before the record's sound-bank name at `+0x20E`
 (`:TRAP_GAS`, `*TRAP_SENTRY`, ...), which the same copier copies as a 33-byte

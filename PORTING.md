@@ -3042,8 +3042,11 @@ transient and not saved.
 The Fairy's Wind is now cast through the recovered Cyclone impact at its
 target tile: radius 3, facing turn, `0xcf` post and bit 27, with its
 shipped Data2 0 damage branch. Heroes now carry a transient facing vector
-(updated on every step and turned by the Cyclone like creatures). The port
-still has no shot layer and does not run the `0xcf`/`0x104` job chain.
+(updated on every step and turned by the Cyclone like creatures), and the
+`0xcf`/`0x104`/`0x105` chain now runs through the creature and hero think
+paths with actions `0x40` and `0x35` and the same-call clear for
+handler-less untimed actions. The `0x47beb0` vtable update to
+`creature+0x2e` is still unported, and the port still has no shot layer.
 The executable's own choice is recovered
 (`docs/reversing-dkii-exe.md`): it walks
 the creature's three-slot table at `player+0x5e1`, skips an empty row, a row whose

@@ -2246,6 +2246,44 @@ fn clear_work_action(creature: &mut Creature) {
     creature.action_target = (0, 0);
 }
 
+/// Whether a non-default job id is active (`action_id != 0` and `!= 0x15`).
+fn wind_job_active(action_id: u8) -> bool {
+    action_id != 0 && action_id != 0x15
+}
+
+/// Whether the action dispatcher `0x48e7d0` clears this row on the same call.
+///
+/// A handler-less type-3 row with nonzero flag opens both bits when
+/// `creature+0xdc` is zero (no shipped writer sets it), so the action block
+/// clears at once. An untimed row with duration zero and a handler is left to
+/// the work-action dispatch path instead.
+fn untimed_handlerless_action_clears(id: u8) -> bool {
+    if id == 0 {
+        return false;
+    }
+    let Some(entry) = creature_actions::descriptor(id) else {
+        return false;
+    };
+    entry.handler.is_none()
+        && entry.action_type == 3
+        && entry.duration == 0
+        && entry.flag != 0
+}
+
+/// Run the dispatcher's same-call clear for handler-less actions.
+fn dispatch_handlerless_action(creature: &mut Creature) {
+    if untimed_handlerless_action_clears(creature.action_id) {
+        clear_work_action(creature);
+    }
+}
+
+/// The same dispatcher clear for a hero's wind action slot.
+fn dispatch_hero_action(hero: &mut Hero) {
+    if untimed_handlerless_action_clears(hero.action_id) {
+        hero.action_id = 0;
+    }
+}
+
 /// The type-3 untimed arm of the action dispatcher `0x48e7d0`.
 ///
 /// The handler runs while bit 0 of `+0x3ac` is clear; returning 0 sets that
@@ -5025,6 +5063,36 @@ impl Creature {
         self.brain.think()
     }
 
+    /// Run the Cyclone per-message handlers `0xcf`, `0x104` and `0x105`.
+    ///
+    /// `0x47beb0` cancels the active action through `0x48ea30`, starts action
+    /// `0x40` through `0x48e700` and posts `0x104`. `0x47bf40` returns while
+    /// another job is active, clears bit 27 when it is set, or starts action
+    /// `0x35` and posts `0x105`. `0x451bc0` answers whether another job is
+    /// active. Returns `None` for any other message.
+    pub fn run_wind_message_handler(&mut self, tick: u64) -> Option<bool> {
+        match self.brain.current {
+            0xcf => {
+                clear_work_action(self);
+                self.start_reaction_action(0x40);
+                Some(self.post_message(0x104, tick).accepted)
+            }
+            0x104 => {
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                if self.brain.wind_spun {
+                    self.brain.wind_spun = false;
+                    return Some(true);
+                }
+                self.start_reaction_action(0x35);
+                Some(self.post_message(0x105, tick).accepted)
+            }
+            0x105 => Some(wind_job_active(self.action_id)),
+            _ => None,
+        }
+    }
+
     /// Run the recovered kind-0 room-presence handlers for `63`, `6b`, `71`,
     /// `8a` and `97`.
     ///
@@ -5799,6 +5867,10 @@ pub struct Hero {
     /// original stores the facing word at `thing+0xf3`; the port keeps it
     /// transient and unsaved, like the rest of the hero's thing state.
     pub facing: (i32, i32),
+    /// Active action id (`thing+0x3a8`) for the Cyclone message chain.
+    /// Only the id is modelled; the rest of the hero's action block stays
+    /// unported. Transient and unsaved.
+    pub action_id: u8,
     /// Current hit points.
     pub hp: i32,
     /// Maximum hit points, including the wave and boss scaling.
@@ -5867,6 +5939,41 @@ impl Hero {
             self.facing = (x as i32, y as i32);
         }
         self.at = at;
+    }
+
+    /// Start a zero-parameter action as `0x48e700` does with timer 1.
+    fn start_wind_action(&mut self, id: u8) {
+        self.action_id = id;
+    }
+
+    /// Run the Cyclone per-message handlers `0xcf`, `0x104` and `0x105`.
+    ///
+    /// `0x47beb0` cancels the active action, starts action `0x40` and posts
+    /// `0x104`. `0x47bf40` returns while another job is active, clears the
+    /// bit-27 spin flag when it is set, otherwise starts action `0x35` and
+    /// posts `0x105`. `0x451bc0` answers whether another job is active.
+    /// Returns `None` for any other message.
+    pub fn run_wind_message_handler(&mut self, tick: u64) -> Option<bool> {
+        match self.brain.current {
+            0xcf => {
+                self.action_id = 0;
+                self.start_wind_action(0x40);
+                Some(self.brain.post(0x104, tick).accepted)
+            }
+            0x104 => {
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                if self.brain.wind_spun {
+                    self.brain.wind_spun = false;
+                    return Some(true);
+                }
+                self.start_wind_action(0x35);
+                Some(self.brain.post(0x105, tick).accepted)
+            }
+            0x105 => Some(wind_job_active(self.action_id)),
+            _ => None,
+        }
     }
 
     /// The dread this hero must exceed before it panics.
@@ -9502,6 +9609,7 @@ impl World {
                 level: placed.level.clamp(1, MAX_LEVEL),
                 at,
                 facing: (0, -1),
+                action_id: 0,
                 hp,
                 max_hp,
                 boss: placed.boss,
@@ -14755,6 +14863,7 @@ impl World {
                 kind,
                 at,
                 facing: (0, -1),
+                action_id: 0,
                 hp,
                 max_hp: hp,
                 boss,
@@ -17261,7 +17370,13 @@ impl World {
                 && creature.brain.point.is_some();
             if !fleeing {
                 creature.refresh_room_work_bonus_at(room_tile, self.tick);
+                dispatch_handlerless_action(creature);
                 let _think_state = creature.think_message();
+                if let Some(false) =
+                    creature.run_wind_message_handler(tick)
+                {
+                    let _ = creature.post_message(1, tick);
+                }
                 let _ = creature.run_room_presence_handler_at(
                     room_tile,
                     tile_owner,
@@ -19597,6 +19712,14 @@ impl World {
                     || !matches!(hero.brain.current, 0xc9 | 0xca | 0xcb))
             {
                 clear_hero_trap_link(hero, &mut traps);
+            }
+            if hero.hp > 0 {
+                dispatch_hero_action(hero);
+                if let Some(false) =
+                    hero.run_wind_message_handler(self.tick)
+                {
+                    let _ = hero.brain.post(1, self.tick);
+                }
             }
             if hero.sleep > 0 {
                 hero.sleep -= 1;
@@ -23634,6 +23757,7 @@ impl World {
                         level,
                         at,
                         facing: (0, -1),
+                        action_id: 0,
                         hp,
                         max_hp,
                         boss,
@@ -25797,6 +25921,7 @@ mod tests {
             level: 1,
             at: world.heart_at,
             facing: (0, -1),
+            action_id: 0,
             hp: 0,
             max_hp: 10,
             boss: false,
@@ -27071,6 +27196,7 @@ mod tests {
             level: 1,
             at: (19, 8),
             facing: (0, -1),
+            action_id: 0,
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -27143,6 +27269,7 @@ mod tests {
             level: 1,
             at: thief_at,
             facing: (0, -1),
+            action_id: 0,
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -27294,6 +27421,7 @@ mod tests {
             level: 1,
             at: (20, 11),
             facing: (0, -1),
+            action_id: 0,
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -27401,6 +27529,7 @@ mod tests {
             level: 1,
             at: (20, 11),
             facing: (0, -1),
+            action_id: 0,
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -27460,6 +27589,7 @@ mod tests {
             level: 1,
             at: (5, 7),
             facing: (0, -1),
+            action_id: 0,
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -27577,6 +27707,7 @@ mod tests {
             level: 1,
             at: (9, 9),
             facing: (0, -1),
+            action_id: 0,
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -27652,6 +27783,7 @@ mod tests {
             level: 1,
             at: (21, 11),
             facing: (0, -1),
+            action_id: 0,
             hp: 0,
             max_hp: 500,
             boss: false,
@@ -27693,6 +27825,7 @@ mod tests {
             level: 1,
             at: (5, 5),
             facing: (0, -1),
+            action_id: 0,
             hp: 0,
             max_hp: 500,
             boss: false,
@@ -27736,6 +27869,7 @@ mod tests {
             level: 1,
             at: (5, 5),
             facing: (0, -1),
+            action_id: 0,
             hp: 0,
             max_hp: 500,
             boss: false,
@@ -27814,6 +27948,7 @@ mod tests {
             level: 1,
             at: (20, 8),
             facing: (0, -1),
+            action_id: 0,
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -27881,6 +28016,7 @@ mod tests {
             level: 1,
             at: (20, 11),
             facing: (0, -1),
+            action_id: 0,
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -27930,6 +28066,7 @@ mod tests {
             level: 1,
             at: (20, 11),
             facing: (0, -1),
+            action_id: 0,
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -27988,6 +28125,7 @@ mod tests {
             level: 1,
             at: (20, 11),
             facing: (0, -1),
+            action_id: 0,
             hp: 10,
             max_hp: 100,
             boss: false,
@@ -28303,6 +28441,7 @@ mod tests {
             level: 1,
             at: (20, 20),
             facing: (0, -1),
+            action_id: 0,
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -28404,6 +28543,7 @@ mod tests {
             level: 1,
             at: world.heart_at,
             facing: (0, -1),
+            action_id: 0,
             hp: 1000,
             max_hp: 1000,
             boss: false,
@@ -28518,6 +28658,7 @@ mod tests {
             level: 1,
             at,
             facing: (0, -1),
+            action_id: 0,
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -28583,6 +28724,7 @@ mod tests {
             level: 1,
             at: (20, 11),
             facing: (0, -1),
+            action_id: 0,
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -28661,6 +28803,7 @@ mod tests {
             level: 1,
             at: (20, 11),
             facing: (0, -1),
+            action_id: 0,
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -29019,6 +29162,7 @@ mod tests {
             level: 1,
             at: (20, 8),
             facing: (0, -1),
+            action_id: 0,
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -29143,6 +29287,7 @@ mod tests {
             level: 1,
             at: (20, 6),
             facing: (0, -1),
+            action_id: 0,
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -29191,6 +29336,7 @@ mod tests {
                 level: 1,
                 at,
                 facing: (0, -1),
+                action_id: 0,
                 hp,
                 max_hp: hp,
                 boss: false,
@@ -29240,6 +29386,7 @@ mod tests {
             level: 1,
             at,
             facing: (0, -1),
+            action_id: 0,
             hp,
             max_hp: hp,
             boss: false,
@@ -29399,6 +29546,7 @@ mod tests {
             level: 1,
             at: (19, 8),
             facing: (0, -1),
+            action_id: 0,
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -29528,6 +29676,7 @@ mod tests {
             level: 1,
             at: (3, 5),
             facing: (0, -1),
+            action_id: 0,
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -29622,6 +29771,7 @@ mod tests {
             level: 1,
             at: (3, 5),
             facing: (0, -1),
+            action_id: 0,
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -30255,6 +30405,7 @@ mod tests {
             level: 1,
             at: (21, 12),
             facing: (0, -1),
+            action_id: 0,
             hp: 30,
             max_hp: 30,
             boss: false,
@@ -30351,6 +30502,7 @@ mod tests {
             level: 1,
             at: (30, 18),
             facing: (0, -1),
+            action_id: 0,
             hp: 60,
             max_hp: 60,
             boss: false,
@@ -32071,6 +32223,7 @@ mod tests {
             level: 2,
             at: (4, 3),
             facing: (0, -1),
+            action_id: 0,
             hp: 0,
             max_hp: 10,
             boss: false,
@@ -34472,6 +34625,7 @@ mod tests {
             level: 1,
             at: (8, 5),
             facing: (0, -1),
+            action_id: 0,
             hp: 1_000,
             max_hp: 1_000,
             boss: false,
@@ -34547,6 +34701,7 @@ mod tests {
             level: 1,
             at: (8, 5),
             facing: (0, -1),
+            action_id: 0,
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -34620,6 +34775,7 @@ mod tests {
             level: 1,
             at: (8, 5),
             facing: (0, -1),
+            action_id: 0,
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -35051,6 +35207,7 @@ mod tests {
             level: 1,
             at: (8, 5),
             facing: (0, -1),
+            action_id: 0,
             hp: 2_000,
             max_hp: 2_000,
             boss: false,
@@ -35112,6 +35269,7 @@ mod tests {
             level: 1,
             at: (8, 5),
             facing: (0, -1),
+            action_id: 0,
             hp: 1_000,
             max_hp: 1_000,
             boss: false,
@@ -35185,6 +35343,7 @@ mod tests {
             level: 1,
             at: (5, 9),
             facing: (0, -1),
+            action_id: 0,
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -35331,6 +35490,7 @@ mod tests {
             level: 1,
             at: (9, 5),
             facing: (0, -1),
+            action_id: 0,
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -35466,6 +35626,7 @@ mod tests {
             level: 1,
             at: (11, 5),
             facing: (0, -1),
+            action_id: 0,
             hp: 1_000,
             max_hp: 1_000,
             boss: false,
@@ -35538,6 +35699,7 @@ mod tests {
             level: 1,
             at,
             facing: (0, -1),
+            action_id: 0,
             hp,
             max_hp: hp,
             boss: false,
@@ -35573,6 +35735,7 @@ mod tests {
             level: 1,
             at,
             facing: (0, -1),
+            action_id: 0,
             hp,
             max_hp,
             boss: false,
@@ -35825,6 +35988,54 @@ mod tests {
         assert!(hero.facing.1 > 0, "south is the +y step");
         hero.step_to((6, 6));
         assert!(hero.facing.1 > 0, "standing still keeps the heading");
+    }
+
+    #[test]
+    fn the_wind_message_chain_ends_after_its_action_clears() {
+        let mut world = world_with_specials(&[]);
+        world.creatures.clear();
+        let id = world.spawn_creature(CreatureKind::Goblin, (5, 5));
+        let creature = world
+            .creatures
+            .iter_mut()
+            .find(|creature| creature.id == id)
+            .unwrap();
+        creature.brain.current = 0xcf;
+        creature.brain.wind_spun = true;
+        assert_eq!(creature.run_wind_message_handler(10), Some(true));
+        assert_eq!(creature.brain.current, 0x104);
+        assert_eq!(creature.action_id, 0x40);
+        dispatch_handlerless_action(creature);
+        assert_eq!(creature.action_id, 0, "untimed action 0x40 clears");
+        assert_eq!(creature.run_wind_message_handler(11), Some(true));
+        assert_eq!(creature.brain.current, 0x104);
+        assert!(!creature.brain.wind_spun, "bit 27 is cleared");
+        assert_eq!(creature.run_wind_message_handler(12), Some(true));
+        assert_eq!(creature.brain.current, 0x105);
+        assert_eq!(creature.action_id, 0x35);
+        dispatch_handlerless_action(creature);
+        assert_eq!(creature.action_id, 0, "untimed action 0x35 clears");
+        assert_eq!(creature.run_wind_message_handler(13), Some(false));
+        let _ = creature.post_message(1, 13);
+        assert_eq!(creature.brain.current, 1);
+
+        let mut hero = test_hero(78, (5, 5), 100);
+        hero.brain.current = 0xcf;
+        hero.brain.wind_spun = true;
+        assert_eq!(hero.run_wind_message_handler(20), Some(true));
+        assert_eq!(hero.brain.current, 0x104);
+        assert_eq!(hero.action_id, 0x40);
+        dispatch_hero_action(&mut hero);
+        assert_eq!(hero.action_id, 0);
+        assert_eq!(hero.run_wind_message_handler(21), Some(true));
+        assert!(!hero.brain.wind_spun);
+        assert_eq!(hero.run_wind_message_handler(22), Some(true));
+        assert_eq!(hero.brain.current, 0x105);
+        assert_eq!(hero.action_id, 0x35);
+        dispatch_hero_action(&mut hero);
+        assert_eq!(hero.run_wind_message_handler(23), Some(false));
+        let _ = hero.brain.post(1, 23);
+        assert_eq!(hero.brain.current, 1);
     }
 
     #[test]
@@ -36535,6 +36746,7 @@ mod tests {
             level: 1,
             at: (10, 10),
             facing: (0, -1),
+            action_id: 0,
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -37597,6 +37809,7 @@ mod tests {
             level: 1,
             at: (21, 10),
             facing: (0, -1),
+            action_id: 0,
             hp: 1000,
             max_hp: 1000,
             boss: false,
@@ -37660,6 +37873,7 @@ mod tests {
             level: 1,
             at: (21, 10),
             facing: (0, -1),
+            action_id: 0,
             hp: 1000,
             max_hp: 1000,
             boss: false,
@@ -37780,6 +37994,7 @@ mod tests {
             level: 1,
             at: (21, 10),
             facing: (0, -1),
+            action_id: 0,
             hp: 0,
             max_hp: 300,
             boss: false,
@@ -37843,6 +38058,7 @@ mod tests {
             level: 1,
             at: (21, 10),
             facing: (0, -1),
+            action_id: 0,
             hp: 1000,
             max_hp: 1000,
             boss: false,
@@ -37952,6 +38168,7 @@ mod tests {
             level: 1,
             at: (6, 2),
             facing: (0, -1),
+            action_id: 0,
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -38471,6 +38688,7 @@ mod tests {
             level: 1,
             at: (8, 5),
             facing: (0, -1),
+            action_id: 0,
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -38570,6 +38788,7 @@ mod tests {
                 level: 1,
                 at: (*x, *y),
                 facing: (0, -1),
+                action_id: 0,
                 hp: 300,
                 max_hp: 300,
                 boss: false,
@@ -38658,6 +38877,7 @@ mod tests {
                 level: 1,
                 at: (*x, *y),
                 facing: (0, -1),
+                action_id: 0,
                 hp: 300,
                 max_hp: 300,
                 boss: false,
