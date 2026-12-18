@@ -7310,10 +7310,13 @@ timers and job checks share `now - brain+0x18` as elapsed time:
   immediately, while an idle creature that passes `0x449e70` starts job
   `0x36` and calls `0x4c71d0`, returning 1; failures return 0.
 
-The port runs `cc`, `cd`, `d0` and `d1` in
-`Creature::run_simple_message_handler` and its hero equivalent, along with
-the shared `0x6172d0` no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and
-`fa`. Other per-message handler bodies remain unported.
+The port runs `4e`, `c7`, `cc`, `cd`, `d0` and `d1` in
+`Creature::run_simple_message_handler` and the same bodies for heroes
+except `c7`, which has no hero movement-mode field yet. The shared
+`0x6172d0` no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa` also
+run. It applies the `PrisonOwner` clear from `01` while message 1 is
+active and CombatPitFighter is clear. The rest of `01` and the other
+per-message handler bodies remain unported.
 
 ### Kind 7: the 25 per-message handlers
 
@@ -8490,7 +8493,8 @@ casino (`0x8e`..`0x96`). Each handler is named below with its address.
     `brain+0x3ca = room+0x1d`; calls `0x44e4a0` and `0x4b5900`; queues
     `0x36` via `0x4ba8e0`. The port models the tile check, `0x73` post and
     `PrisonOwner` write; `0x486cf0`, `0x44e4a0`, `0x4b5900` and the `0x36`
-    queue remain unported.
+    queue remain unported. The `PrisonOwner` clear from `01` is applied
+    when message 1 is active and CombatPitFighter is clear.
   - `73` (`0x454090`): scales `[owner+0x66d]` with level table
     `+0x171`/`+0x692` and timer `[0x6dd620]`; posts `0x75` or point `0x74`
     via `0x4da230`/`0x46e650`.

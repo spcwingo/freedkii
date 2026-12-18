@@ -945,11 +945,13 @@ The `0x47bcf0` trap-enter adjustment, `0x489760` reaction (message, action
 52/53, condition 15) and `0x47bd50` `0xfc`/`0xfe` chain are modelled.
 `PrisonOwner` (`+0x3ca`) is modelled on creatures as a nonzero room-owner
 token (`owner + 1` in the port, because the human Keeper's owner id is
-zero): the `0x72` Prison handler writes it, and the lightning and boulder
-gates test it instead of the player-possession bit. Hero `PrisonOwner`, the
-other writers (`7f`, `85`, `87`, `be`) and the `0x01` clear remain
-unported. Heroes carry the reaction brain, message health cost and lightning
-timer but have no action state, so only creatures run actions 52/53.
+zero): the `0x72` Prison handler writes it, the `01` clear runs when
+message 1 is active and CombatPitFighter is clear, and the lightning and
+boulder gates test it instead of the player-possession bit. Hero
+`PrisonOwner`, the other writers (`7f`, `85`, `87`, `be`) and the rest of
+`01` remain unported. Heroes carry the reaction brain, message health cost
+and lightning timer but have no action state, so only creatures run actions
+52/53.
 `OnFireCounter` expiry visuals/audio remain recorded but not modelled.
 There is still no generic shot object or class-2/class-4 target layer in the
 port.
@@ -4254,11 +4256,15 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   `6b`, `71`, `8a` and `97` now post their `61`, `65`, `6c`, `87` and `8e`
   follow-ups after the grace think. The simple kind-0 handlers `cc`, `cd`,
   `d0` and `d1` now run from the creature and hero ticks, with the shared
-  no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`. The kind-14
-  Prison handler `72` now checks the tile, posts `0x73` and records the
-  room owner in the creature's new `PrisonOwner` field; the lightning and
-  boulder reaction gates now test that field instead of player possession.
-  Other `PrisonOwner` writers and the `0x01` clear remain open. The
+  no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`, plus the simple
+  `4e` job start and `c7` movement-mode clear (creature only; heroes lack
+  the movement-mode field). The kind-14 Prison handler
+  `72` now checks the tile, posts `0x73` and records the room owner in the
+  creature's new `PrisonOwner` field; the lightning and boulder reaction
+  gates now test that field instead of player possession, and the `01`
+  handler's `PrisonOwner` clear runs when message 1 is active and
+  CombatPitFighter is clear. Other `PrisonOwner` writers and the rest of
+  `01` remain open. The
   random claim
   tile at `0x4604b0`, the other seven owned-thing indices and the remaining
   per-message handler bodies remain open. Full job priorities

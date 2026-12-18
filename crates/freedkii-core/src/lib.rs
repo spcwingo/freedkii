@@ -5105,14 +5105,25 @@ impl Creature {
     ///
     /// `cc` starts job `0x14` when idle and posts message 1 after eight
     /// ticks; `cd` and `d1` post message 1 after eight and fifteen ticks;
-    /// `d0` reports whether another job is active. The shared `0x6172d0`
-    /// rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa` return 0 without
-    /// side effects. Returns `None` for any other message.
+    /// `d0` reports whether another job is active; `4e` starts action 18
+    /// (job `0x12`) when idle; `c7` clears the movement mode. The shared
+    /// `0x6172d0` rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa` return 0
+    /// without side effects. Returns `None` for any other message.
     pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
         let elapsed =
             (tick as u32).wrapping_sub(self.brain.enter_tick as u32);
         match self.brain.current {
             0x37 | 0x3a | 0x81 | 0xaf | 0xc6 | 0xda | 0xfa => {
+                Some(false)
+            }
+            0x4e => {
+                if !wind_job_active(self.action_id) {
+                    start_work_action(self, 0x12, (0, 0));
+                }
+                Some(true)
+            }
+            0xc7 => {
+                self.movement_mode = 0;
                 Some(false)
             }
             0xcc => {
@@ -5138,6 +5149,18 @@ impl Creature {
                 Some(true)
             }
             _ => None,
+        }
+    }
+
+    /// Apply the recovered `PrisonOwner` clear from the kind-1 handler
+    /// `0x01`.
+    ///
+    /// The original clears `PrisonOwner` and GoodJob after its other
+    /// branches when CombatPitFighter is clear; the port models only the
+    /// `PrisonOwner` clear here. The rest of `0x01` remains unported.
+    pub fn run_kind_one_prison_clear(&mut self) {
+        if self.brain.current == 1 && !self.combat_pit_fighter {
+            self.prison_owner = 0;
         }
     }
 
@@ -6049,9 +6072,9 @@ impl Hero {
 
     /// Run the decoded simple per-message handlers.
     ///
-    /// Same `cc`, `cd`, `d0`, `d1` and shared no-op bodies as
-    /// [`Creature::run_simple_message_handler`]; heroes have no action
-    /// target block, so `cc` writes only the action id.
+    /// Same simple bodies as [`Creature::run_simple_message_handler`];
+    /// heroes have no action target block, so `cc` and `4e` write only
+    /// the action id, and no movement-mode field, so `c7` has no state.
     pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
         let elapsed =
             (tick as u32).wrapping_sub(self.brain.enter_tick as u32);
@@ -6059,6 +6082,13 @@ impl Hero {
             0x37 | 0x3a | 0x81 | 0xaf | 0xc6 | 0xda | 0xfa => {
                 Some(false)
             }
+            0x4e => {
+                if !wind_job_active(self.action_id) {
+                    self.action_id = 0x12;
+                }
+                Some(true)
+            }
+            0xc7 => Some(false),
             0xcc => {
                 if self.action_id != 0x14 {
                     self.action_id = 0x14;
@@ -17509,6 +17539,7 @@ impl World {
                     let _ = creature.post_message(1, tick);
                 }
                 let _ = creature.run_simple_message_handler(tick);
+                creature.run_kind_one_prison_clear();
                 let _ = creature.run_prison_message_handler_at(
                     room_tile,
                     tile_owner,
@@ -29656,6 +29687,18 @@ mod tests {
             Some(true)
         );
         assert_eq!(keeper.prison_owner, 1);
+
+        creature.prison_owner = 5;
+        creature.brain.current = 0x73;
+        creature.run_kind_one_prison_clear();
+        assert_eq!(creature.prison_owner, 5);
+        creature.brain.current = 1;
+        creature.combat_pit_fighter = true;
+        creature.run_kind_one_prison_clear();
+        assert_eq!(creature.prison_owner, 5, "the pit branch returns first");
+        creature.combat_pit_fighter = false;
+        creature.run_kind_one_prison_clear();
+        assert_eq!(creature.prison_owner, 0);
     }
 
     #[test]
@@ -36369,6 +36412,20 @@ mod tests {
             assert_eq!(creature.brain.current, id);
         }
 
+        creature.brain.current = 0x4e;
+        creature.action_id = 0;
+        assert_eq!(creature.run_simple_message_handler(60), Some(true));
+        assert_eq!(creature.action_id, 0x12);
+        creature.brain.current = 0x4e;
+        creature.action_id = 0x14;
+        assert_eq!(creature.run_simple_message_handler(61), Some(true));
+        assert_eq!(creature.action_id, 0x14, "an active job is left alone");
+
+        creature.brain.current = 0xc7;
+        creature.movement_mode = 1;
+        assert_eq!(creature.run_simple_message_handler(62), Some(false));
+        assert_eq!(creature.movement_mode, 0);
+
         let mut hero = test_hero(90, (5, 5), 100);
         hero.brain.current = 0xcd;
         hero.brain.enter_tick = 70;
@@ -36382,6 +36439,12 @@ mod tests {
         assert_eq!(hero.brain.current, 0xcc);
         hero.brain.current = 0xfa;
         assert_eq!(hero.run_simple_message_handler(82), Some(false));
+        hero.brain.current = 0x4e;
+        hero.action_id = 0;
+        assert_eq!(hero.run_simple_message_handler(83), Some(true));
+        assert_eq!(hero.action_id, 0x12);
+        hero.brain.current = 0xc7;
+        assert_eq!(hero.run_simple_message_handler(84), Some(false));
     }
 
     #[test]
