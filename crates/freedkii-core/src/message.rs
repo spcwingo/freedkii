@@ -8,10 +8,10 @@
 //! at `0x476850` and `0x4745B0`. The dispatcher records the state whose
 //! leave/enter handlers fire; `Creature` applies the recovered room-member
 //! enter/leave bodies, the kind-0 room-presence handlers `63`, `6b`, `71`,
-//! `8a` and `97`, and the simple per-message bodies `cc`, `cd`, `d0`, `d1`
-//! plus the shared no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`.
-//! Other per-message bodies still depend on the job and room-object managers
-//! and are not ported.
+//! `8a` and `97`, the kind-14 Prison handler `72`, and the simple
+//! per-message bodies `cc`, `cd`, `d0`, `d1` plus the shared no-op rows
+//! `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`. Other per-message bodies
+//! still depend on the job and room-object managers and are not ported.
 //!
 //! The dispatcher `0x471C10` checks the new row against the current row and
 //! the state table's preemption mask, fires leave/enter handlers, and updates

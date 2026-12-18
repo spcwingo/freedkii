@@ -4734,6 +4734,13 @@ pub struct Creature {
     /// `World::possessed` when possession begins or ends. Transient and not
     /// saved.
     pub possessed: bool,
+    /// `PrisonOwner` (`creature+0x3ca`): the room owner word while a
+    /// Prison, Torture Chamber or Combat Pit holds the creature, zero
+    /// otherwise. The port stores `owner + 1` so the human Keeper's id
+    /// zero stays nonzero; only the zero/nonzero tests are modelled.
+    /// Transient and not saved. The `0x72` handler writes it; the other
+    /// writers and the `0x01` clear are not yet ported.
+    pub prison_owner: u16,
     /// Ticks left on ChickenTimer (`creature+0x44a`).
     pub chicken_timer: u32,
     /// Ticks left on TurncoatTimer (`creature+0x452`).
@@ -4939,6 +4946,7 @@ impl Creature {
             room_member: None,
             combat_pit_fighter: false,
             possessed: false,
+            prison_owner: 0,
             chicken_timer: 0,
             turncoat_timer: 0,
             turncoat_player: 0,
@@ -5131,6 +5139,29 @@ impl Creature {
             }
             _ => None,
         }
+    }
+
+    /// Run the decoded kind-14 Prison handler `0x72`.
+    ///
+    /// Requires a Prison tile, posts `0x73` and records the room owner in
+    /// [`Creature::prison_owner`]. The original also calls `0x44e4a0` and
+    /// `0x4b5900` and queues message `0x36`; those managers are not
+    /// ported. Returns `None` for every other message.
+    pub fn run_prison_message_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x72 {
+            return None;
+        }
+        if tile != Some(Tile::Prison) {
+            return Some(false);
+        }
+        self.prison_owner = u16::from(tile_owner) + 1;
+        let _ = self.post_message_at(0x73, tick, tile);
+        Some(true)
     }
 
     /// Run the recovered kind-0 room-presence handlers for `63`, `6b`, `71`,
@@ -17478,6 +17509,11 @@ impl World {
                     let _ = creature.post_message(1, tick);
                 }
                 let _ = creature.run_simple_message_handler(tick);
+                let _ = creature.run_prison_message_handler_at(
+                    room_tile,
+                    tile_owner,
+                    tick,
+                );
                 let _ = creature.run_room_presence_handler_at(
                     room_tile,
                     tile_owner,
@@ -21048,7 +21084,7 @@ impl World {
                             .map(|row| row.group == 1)
                             .unwrap_or(false);
                         if !group_skip
-                            && !creature.possessed
+                            && creature.prison_owner == 0
                             && post_creature_reaction(creature, 0xfd, &entry)
                         {
                             reactions.push(CombatTarget::Creature(creature.id));
@@ -23500,6 +23536,7 @@ impl World {
                         room_member: None,
                         combat_pit_fighter: false,
                         possessed: false,
+                        prison_owner: 0,
                         chicken_timer,
                         turncoat_timer,
                         turncoat_player,
@@ -24811,7 +24848,7 @@ fn post_hero_reaction(
 /// Bit 0 of record `+0x1545` skips the whole block. Otherwise the target's
 /// `LightningTimer` is set to 20 engine turns and `0xfc` is posted unless
 /// the current message kind is `0x17`, the immunity flag is set, or the
-/// creature is possessed. `PrisonOwner` is not modelled and stays zero.
+/// creature's `PrisonOwner` is nonzero. Player possession is separate.
 fn apply_lightning_to_creature(
     creature: &mut Creature,
     entry: &TrapTargetSnapshot,
@@ -24823,7 +24860,7 @@ fn apply_lightning_to_creature(
     creature.lightning_timer = LIGHTNING_TIMER_TICKS;
     let skip_fc = creature.brain.active_kind() == Some(0x17)
         || entry.flags & HEALTH_CHANGE_IMMUNE_FLAG != 0
-        || creature.possessed;
+        || creature.prison_owner != 0;
     if !skip_fc && post_creature_reaction(creature, 0xfc, entry) {
         reactions.push(CombatTarget::Creature(creature.id));
     }
@@ -29515,6 +29552,110 @@ mod tests {
             lightning_timer: 0,
             brain: MessageBrain::default(),
         }
+    }
+
+    #[test]
+    fn prison_owner_gates_lightning_and_boulder_reactions() {
+        let entry = TrapTargetSnapshot {
+            context: TrapDamageContext {
+                now: 0,
+                group_fear: false,
+                trap_delay_ticks: 0,
+                trap_delay_percent: 0,
+            },
+            record: CreatureKind::Goblin.kwd_index(),
+            flags: CreatureKind::Goblin.scoring_flags(),
+        };
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (5, 5));
+        let mut reactions = Vec::new();
+        apply_lightning_to_creature(&mut creature, &entry, &mut reactions);
+        assert_eq!(creature.brain.current, 0xfe);
+        assert_eq!(reactions.len(), 1);
+
+        let mut possessed = Creature::new(2, CreatureKind::Goblin, (5, 5));
+        possessed.possessed = true;
+        let mut reactions = Vec::new();
+        apply_lightning_to_creature(&mut possessed, &entry, &mut reactions);
+        assert_eq!(possessed.brain.current, 0xfe);
+        assert_eq!(reactions.len(), 1);
+
+        let mut held = Creature::new(3, CreatureKind::Goblin, (5, 5));
+        held.prison_owner = 3;
+        let mut reactions = Vec::new();
+        apply_lightning_to_creature(&mut held, &entry, &mut reactions);
+        assert_eq!(held.brain.current, 0);
+        assert!(reactions.is_empty());
+        assert_eq!(held.lightning_timer, LIGHTNING_TIMER_TICKS);
+
+        for (prison_owner, possessed, expected) in
+            [(3u16, false, 0xf7u16), (0, true, 0xfd)]
+        {
+            let mut world = open_world();
+            world.creatures.clear();
+            world.heroes.clear();
+            let mut goblin = Creature::new(7, CreatureKind::Goblin, (21, 6));
+            goblin.owner = 4;
+            goblin.move_cooldown = 999;
+            goblin.cooldown = 999;
+            goblin.prison_owner = prison_owner;
+            goblin.possessed = possessed;
+            let before = goblin.hp;
+            world.creatures.push(goblin);
+            world.rolling_boulders.push(RollingBoulder {
+                at: (20, 6),
+                id: 0,
+                dir: (1, 0),
+                step: 0,
+                health: BOULDER_HEALTH,
+                wear: 0,
+                owner: world.keeper_id(),
+            });
+            for _ in 0..4 {
+                world.step();
+            }
+            let creature = &world.creatures[0];
+            assert!(creature.hp < before, "the boulder still deals damage");
+            assert_eq!(creature.brain.current, expected);
+        }
+    }
+
+    #[test]
+    fn prison_handler_records_owner_and_posts_73() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0x72;
+        creature.brain.enter_tick = 10;
+        assert_eq!(
+            creature.run_prison_message_handler_at(
+                Some(Tile::Library),
+                4,
+                11
+            ),
+            Some(false)
+        );
+        assert_eq!(creature.prison_owner, 0);
+        assert_eq!(creature.brain.current, 0x72);
+        assert_eq!(
+            creature.run_prison_message_handler_at(
+                Some(Tile::Prison),
+                4,
+                12
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.prison_owner, 5);
+        assert_eq!(creature.brain.current, 0x73);
+        assert_eq!(
+            creature.run_prison_message_handler_at(None, 0, 13),
+            None
+        );
+
+        let mut keeper = Creature::new(2, CreatureKind::Goblin, (4, 4));
+        keeper.brain.current = 0x72;
+        assert_eq!(
+            keeper.run_prison_message_handler_at(Some(Tile::Prison), 0, 14),
+            Some(true)
+        );
+        assert_eq!(keeper.prison_owner, 1);
     }
 
     #[test]

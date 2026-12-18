@@ -2445,8 +2445,9 @@ skips the whole block when record `+0x1545` bit 0 is set (shipped rows 21 and
 sets `LightningTimer` (`+0x4d6`) to 20 engine turns (60 port ticks), and posts
 reaction `0xfc` unless the target is already in active kind `0x17` (Cyclone),
 has health-immunity bit `0x4000`, or is possessed (`PrisonOwner` at `+0x3ca`
-is unmodelled and treated as zero). The port wires this into the trap, the
-Mistress's Lightning spell and the Fairy's Fairy Lightning hits.
+is nonzero). The port wires this into the trap, the Mistress's Lightning
+spell and the Fairy's Fairy Lightning hits, and tests `PrisonOwner`
+separately from the player-possession bit.
 
 **Cyclone/Wind `0x4a58b0`.** The handler scans the square of Data1 tiles
 around the shot's tile (`shot+0x1a`/`+0x1e` shifted 12, clamped to the
@@ -2834,8 +2835,10 @@ distance is within the step it deals `min(level-scaled max health / 2,
 health - wear)` through the trap damage context. `0x4A98B0` applies it and
 the boulder's wear `+0x155` grows by the health actually lost. A surviving
 victim takes reaction `0xfd` through `0x489760` unless its previous message
-row has group 1 or it is possessed (`PrisonOwner` is unmodelled and treated
-as zero); a lethal hit skips `0xfd`. `0x4A98B0` itself is the health primitive
+row has group 1 or its `PrisonOwner` is nonzero; a lethal hit skips `0xfd`.
+The port reads the recovered `PrisonOwner` field on creatures and no longer
+uses the player-possession bit for this gate. `0x4A98B0` itself is the
+health primitive
 (`+0x40 += amount`, clamped to the maximum on the heal path), so the negative
 argument is damage and the source id lands in `+0x36`.
 
@@ -8485,7 +8488,9 @@ casino (`0x8e`..`0x96`). Each handler is named below with its address.
   - `72` (`0x453fd0`): calls `0x486cf0`; requires room kind `0xb` via
     `0x44c570` and `0x44cc60`; posts `0x73`; sets
     `brain+0x3ca = room+0x1d`; calls `0x44e4a0` and `0x4b5900`; queues
-    `0x36` via `0x4ba8e0`.
+    `0x36` via `0x4ba8e0`. The port models the tile check, `0x73` post and
+    `PrisonOwner` write; `0x486cf0`, `0x44e4a0`, `0x4b5900` and the `0x36`
+    queue remain unported.
   - `73` (`0x454090`): scales `[owner+0x66d]` with level table
     `+0x171`/`+0x692` and timer `[0x6dd620]`; posts `0x75` or point `0x74`
     via `0x4da230`/`0x46e650`.

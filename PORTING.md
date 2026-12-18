@@ -942,12 +942,17 @@ are unreachable in the port's model because carried creatures leave the world
 and the interface drags tiles, not creatures.
 
 The `0x47bcf0` trap-enter adjustment, `0x489760` reaction (message, action
-52/53, condition 15) and `0x47bd50` `0xfc`/`0xfe` chain are modelled;
-`PrisonOwner` (`+0x3ca`) is not, so possession is treated as zero. Heroes
-carry the reaction brain, message health cost and lightning timer but have no
-action state, so only creatures run actions 52/53. `OnFireCounter` expiry
-visuals/audio remain recorded but not modelled. There is still no generic
-shot object or class-2/class-4 target layer in the port.
+52/53, condition 15) and `0x47bd50` `0xfc`/`0xfe` chain are modelled.
+`PrisonOwner` (`+0x3ca`) is modelled on creatures as a nonzero room-owner
+token (`owner + 1` in the port, because the human Keeper's owner id is
+zero): the `0x72` Prison handler writes it, and the lightning and boulder
+gates test it instead of the player-possession bit. Hero `PrisonOwner`, the
+other writers (`7f`, `85`, `87`, `be`) and the `0x01` clear remain
+unported. Heroes carry the reaction brain, message health cost and lightning
+timer but have no action state, so only creatures run actions 52/53.
+`OnFireCounter` expiry visuals/audio remain recorded but not modelled.
+There is still no generic shot object or class-2/class-4 target layer in the
+port.
 
 The Casino's own room object has no gold rule. Its descriptor row is kind
 `0xf` in the packed table at `0x693ddb` (stride `0x29`): init `0x4cc380`,
@@ -1366,8 +1371,9 @@ dispatches `StateId` through 20-byte entries at `0x6CFA04` (built by
 dying, then deals `min(level-scaled max health / 2, health - wear)` through
 the trap damage context and adds the health actually lost to the boulder's
 wear `+0x155`. A surviving victim takes reaction `0xfd` unless its previous
-message row has group 1 or it is possessed (creatures only; the `PrisonOwner`
-check is treated as zero). The boulder destroys itself once wear reaches its
+message row has group 1 or its `PrisonOwner` is nonzero (creatures only;
+the port reads the recovered field rather than player possession). The
+boulder destroys itself once wear reaches its
 `+0x40` health, so its 4000 lasts several hits. The earlier
 `+0x13C`/`+0x140` sweep (`0x4A3570`) belongs to a different object class and
 stays unused.
@@ -4248,7 +4254,12 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   `6b`, `71`, `8a` and `97` now post their `61`, `65`, `6c`, `87` and `8e`
   follow-ups after the grace think. The simple kind-0 handlers `cc`, `cd`,
   `d0` and `d1` now run from the creature and hero ticks, with the shared
-  no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`. The random claim
+  no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`. The kind-14
+  Prison handler `72` now checks the tile, posts `0x73` and records the
+  room owner in the creature's new `PrisonOwner` field; the lightning and
+  boulder reaction gates now test that field instead of player possession.
+  Other `PrisonOwner` writers and the `0x01` clear remain open. The
+  random claim
   tile at `0x4604b0`, the other seven owned-thing indices and the remaining
   per-message handler bodies remain open. Full job priorities
   are now decoded
