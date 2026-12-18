@@ -17513,6 +17513,111 @@ impl World {
         }
     }
 
+    /// Run message `0x83` (`0x4566a0`), the Torture Chamber ally call.
+    ///
+    /// Returns 1 while the think count is below half the level cadence
+    /// (`4 >> 1 = 2`). On later thinks it first looks for another allied
+    /// creature in active kind 15 whose message is not `0x82` on its own
+    /// tile; the first match is queued for a `0x82` post and the handler
+    /// returns 0. With no own-tile match it requires a Torture Chamber,
+    /// walks the room's tiles and picks the nearest matching candidate by
+    /// squared fixed-point distance from the creature's position. On a hit
+    /// it posts the point message `0x83` at the candidate cell through the
+    /// port's message-6 stand-in for `0x46e650` and returns 1, else 0.
+    /// Tie order follows the port's row-major tile order rather than the
+    /// engine's slab list, and queued cross-creature posts apply after
+    /// the creature pass.
+    fn run_torture_ally_handler(
+        &self,
+        creature: &mut Creature,
+        grid: &Grid,
+        keeper: u8,
+        side: u8,
+        tile: Option<Tile>,
+        allies: &[TortureAlly],
+        tick: u64,
+        pending: &mut Vec<(AllyMessageTarget, u16)>,
+    ) -> Option<bool> {
+        if creature.brain.current != 0x83 {
+            return None;
+        }
+        // The level cadence is 4 in every shipped level.
+        if creature.brain.think_count < 2 {
+            return Some(true);
+        }
+        let allied = |other: u8| {
+            side == other || self.script_state.allied(side, other)
+        };
+        for ally in allies {
+            if ally.at != creature.at {
+                continue;
+            }
+            if let AllyMessageTarget::Creature(id) = ally.target {
+                if id == creature.id {
+                    continue;
+                }
+            }
+            if !allied(ally.side)
+                || ally.active_kind != Some(0x0f)
+                || ally.current == 0x82
+            {
+                continue;
+            }
+            pending.push((ally.target, 0x82));
+            return Some(false);
+        }
+        if tile != Some(Tile::TortureChamber) {
+            return Some(false);
+        }
+        let Some(tiles) = torture_room_tiles(grid, keeper, creature.at)
+        else {
+            return Some(false);
+        };
+        let sx = i64::from(creature.at.0) * 0x1000 + 0x800;
+        let sy = i64::from(creature.at.1) * 0x1000 + 0x800;
+        let mut best: Option<(i32, i32)> = None;
+        let mut best_dist = u32::MAX;
+        for cell in tiles {
+            let eligible = allies.iter().any(|ally| {
+                ally.at == cell
+                    && !matches!(
+                        ally.target,
+                        AllyMessageTarget::Creature(id)
+                            if id == creature.id
+                    )
+                    && allied(ally.side)
+                    && ally.active_kind == Some(0x0f)
+                    && ally.current != 0x82
+            });
+            if !eligible {
+                continue;
+            }
+            let cx = i64::from(cell.0) * 0x1000 + 0x800;
+            let cy = i64::from(cell.1) * 0x1000 + 0x800;
+            let dx = (cx - sx).abs();
+            let dy = (cy - sy).abs();
+            let dist = (((dx * dx) >> 12) as u32)
+                .wrapping_add(((dy * dy) >> 12) as u32);
+            if dist < best_dist {
+                best_dist = dist;
+                best = Some(cell);
+            }
+        }
+        let Some(cell) = best else {
+            return Some(false);
+        };
+        if grid.get(cell.0, cell.1).is_none() {
+            return Some(false);
+        }
+        let _ = creature.post_message(6, tick);
+        creature.brain.outer = 0x83;
+        creature.brain.point = Some(cell);
+        if wind_job_active(creature.action_id) {
+            clear_work_action(creature);
+        }
+        Some(true)
+    }
+
     /// Creatures fight nearby heroes, then see to their own needs. Imps only
     /// fight in self-defence; the rest eat, sleep and train between battles.
     fn run_creatures(&mut self) {
@@ -17685,6 +17790,31 @@ impl World {
         let mut pending_summons: Vec<((i32, i32), u8)> = Vec::new();
         let mut lightning_reactions: Vec<CombatTarget> = Vec::new();
         let mut tortured_raises: Vec<u32> = Vec::new();
+        let torture_allies: Vec<TortureAlly> = creatures
+            .iter()
+            .filter(|creature| creature.hp > 0)
+            .map(|creature| TortureAlly {
+                target: AllyMessageTarget::Creature(creature.id),
+                at: creature.at,
+                side: creature_side(creature, keeper),
+                active_kind: creature.brain.active_kind(),
+                current: creature.brain.current,
+            })
+            .chain(
+                self.heroes
+                    .iter()
+                    .filter(|hero| hero.hp > 0)
+                    .map(|hero| TortureAlly {
+                        target: AllyMessageTarget::Hero(hero.id),
+                        at: hero.at,
+                        side: hero.effective_side(),
+                        active_kind: hero.brain.active_kind(),
+                        current: hero.brain.current,
+                    }),
+            )
+            .collect();
+        let mut pending_ally_messages: Vec<(AllyMessageTarget, u16)> =
+            Vec::new();
 
         let held_id = self.held_creature;
         let thrown_id = self.thrown_creature.as_ref().map(|flight| flight.id);
@@ -17721,6 +17851,16 @@ impl World {
                     tile_owner,
                     side,
                     tick,
+                );
+                let _ = self.run_torture_ally_handler(
+                    creature,
+                    &grid,
+                    keeper,
+                    side,
+                    room_tile,
+                    &torture_allies,
+                    tick,
+                    &mut pending_ally_messages,
                 );
                 let station = torture_objects.iter().copied().find(|object| {
                     object.at == creature.at
@@ -18745,6 +18885,30 @@ impl World {
         self.grid = grid;
         self.doors = doors;
         self.creatures = creatures;
+        for (target, message) in pending_ally_messages {
+            match target {
+                AllyMessageTarget::Creature(id) => {
+                    if let Some(ally) = self
+                        .creatures
+                        .iter_mut()
+                        .find(|creature| {
+                            creature.id == id && creature.hp > 0
+                        })
+                    {
+                        let _ = ally.post_message(message, tick);
+                    }
+                }
+                AllyMessageTarget::Hero(id) => {
+                    if let Some(ally) = self
+                        .heroes
+                        .iter_mut()
+                        .find(|hero| hero.id == id && hero.hp > 0)
+                    {
+                        let _ = ally.brain.post(message, tick);
+                    }
+                }
+            }
+        }
         // Raise Dead's impact raises one level-1 Skeleton for every corpse
         // on its tile and removes each corpse even if the spawn fails. The
         // port has no 448-slot creature cap, so every corpse yields one.
@@ -25733,6 +25897,88 @@ fn ring_index(
     counts
 }
 
+/// One live creature-thing candidate for message `0x83`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AllyMessageTarget {
+    Creature(u32),
+    Hero(u32),
+}
+
+/// Snapshot of a class-1 creature's message state for `0x83`.
+#[derive(Clone, Copy)]
+struct TortureAlly {
+    target: AllyMessageTarget,
+    at: (i32, i32),
+    side: u8,
+    active_kind: Option<u8>,
+    current: u16,
+}
+
+/// Return the connected Torture Chamber tiles holding `start`, or `None`
+/// when `start` is not on a Torture Chamber tile.
+fn torture_room_tiles(
+    grid: &Grid,
+    keeper: u8,
+    start: (i32, i32),
+) -> Option<Vec<(i32, i32)>> {
+    let raw_owner = grid.owner(start.0, start.1);
+    let owner = if raw_owner == 0 { keeper } else { raw_owner };
+    let accept_unowned = owner == keeper;
+    let room_at = |x: i32, y: i32| -> Option<u8> {
+        let tile_owner = grid.owner(x, y);
+        if tile_owner != owner
+            && !(accept_unowned && tile_owner == 0)
+        {
+            return None;
+        }
+        let gate = match grid.terrain_code(x, y) {
+            28 => Some(18),
+            29 => Some(19),
+            33 => Some(20),
+            34 => Some(21),
+            36 => Some(22),
+            37 => Some(23),
+            _ => None,
+        };
+        if let Some(record) = gate {
+            return (tile_owner == owner).then_some(record);
+        }
+        match grid.get(x, y)? {
+            Tile::ClaimedPortal => Some(3),
+            Tile::Heart => Some(5),
+            tile => tile.room().map(RoomKind::kwd_index),
+        }
+    };
+    let record = RoomKind::TortureChamber.kwd_index();
+    if room_at(start.0, start.1) != Some(record) {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    let mut tiles = vec![start];
+    seen.insert(start);
+    let mut at = 0;
+    while at < tiles.len() {
+        let (x, y) = tiles[at];
+        at += 1;
+        for next in [
+            (x + 1, y),
+            (x - 1, y),
+            (x, y + 1),
+            (x, y - 1),
+        ] {
+            if seen.contains(&next) {
+                continue;
+            }
+            if room_at(next.0, next.1) == Some(record) {
+                seen.insert(next);
+                tiles.push(next);
+            }
+        }
+    }
+    tiles.sort_unstable();
+    Some(tiles)
+}
+
 #[derive(Clone, Copy)]
 struct CreatureSnapshot {
     id: u32,
@@ -30162,6 +30408,163 @@ mod tests {
         creature.brain.current = 0x85;
         assert_eq!(creature.run_torture_cleanup_handler(), None);
         assert_eq!(creature.brain.torture_word_68, 9);
+    }
+
+    #[test]
+    fn torture_ally_handler_posts_82_or_walks_to_nearest_room_ally() {
+        let mut world = open_world();
+        let keeper = world.keeper_id();
+        for y in 8..10 {
+            for x in 16..20 {
+                world.grid.set(x, y, Tile::TortureChamber);
+                world.grid.set_owner(x, y, keeper);
+            }
+        }
+        world.grid.set(30, 8, Tile::TortureChamber);
+        world.grid.set_owner(30, 8, keeper);
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (16, 8));
+        actor.owner = keeper;
+        actor.brain.current = 0x83;
+        actor.brain.think_count = 1;
+        actor.action_id = 0x24;
+        actor.action_bits = 2;
+        actor.action_timer = 3;
+        let mut pending = Vec::new();
+        let call = |world: &World,
+                    actor: &mut Creature,
+                    allies: &[TortureAlly],
+                    pending: &mut Vec<(AllyMessageTarget, u16)>| {
+            world.run_torture_ally_handler(
+                actor,
+                &world.grid,
+                keeper,
+                keeper,
+                Some(Tile::TortureChamber),
+                allies,
+                20,
+                pending,
+            )
+        };
+        assert_eq!(
+            call(&world, &mut actor, &[], &mut pending),
+            Some(true)
+        );
+        assert!(pending.is_empty());
+        actor.brain.think_count = 2;
+        let own_tile = [
+            TortureAlly {
+                target: AllyMessageTarget::Creature(1),
+                at: (16, 8),
+                side: keeper,
+                active_kind: Some(0x0f),
+                current: 0x7f,
+            },
+            TortureAlly {
+                target: AllyMessageTarget::Creature(2),
+                at: (16, 8),
+                side: 5,
+                active_kind: Some(0x0f),
+                current: 0x7f,
+            },
+            TortureAlly {
+                target: AllyMessageTarget::Creature(3),
+                at: (16, 8),
+                side: keeper,
+                active_kind: Some(0x0f),
+                current: 0x82,
+            },
+            TortureAlly {
+                target: AllyMessageTarget::Hero(9),
+                at: (16, 8),
+                side: keeper,
+                active_kind: Some(0x0f),
+                current: 0x7f,
+            },
+        ];
+        assert_eq!(
+            call(&world, &mut actor, &own_tile, &mut pending),
+            Some(false)
+        );
+        assert_eq!(
+            pending,
+            vec![(AllyMessageTarget::Hero(9), 0x82)]
+        );
+        pending.clear();
+        let room = [
+            TortureAlly {
+                target: AllyMessageTarget::Creature(4),
+                at: (16, 9),
+                side: 5,
+                active_kind: Some(0x0f),
+                current: 0x7f,
+            },
+            TortureAlly {
+                target: AllyMessageTarget::Creature(5),
+                at: (16, 9),
+                side: keeper,
+                active_kind: Some(14),
+                current: 0x7f,
+            },
+            TortureAlly {
+                target: AllyMessageTarget::Creature(6),
+                at: (19, 8),
+                side: keeper,
+                active_kind: Some(0x0f),
+                current: 0x7f,
+            },
+            TortureAlly {
+                target: AllyMessageTarget::Creature(7),
+                at: (17, 9),
+                side: keeper,
+                active_kind: Some(0x0f),
+                current: 0x7f,
+            },
+            TortureAlly {
+                target: AllyMessageTarget::Creature(8),
+                at: (30, 8),
+                side: keeper,
+                active_kind: Some(0x0f),
+                current: 0x7f,
+            },
+        ];
+        assert_eq!(
+            call(&world, &mut actor, &room, &mut pending),
+            Some(true)
+        );
+        assert!(pending.is_empty());
+        assert_eq!(actor.brain.current, 6);
+        assert_eq!(actor.brain.outer, 0x83);
+        assert_eq!(actor.brain.point, Some((17, 9)));
+        assert_eq!(actor.action_id, 0);
+        assert_eq!(actor.action_bits, 0);
+        assert_eq!(actor.action_timer, 0);
+    }
+
+    #[test]
+    fn torture_ally_handler_wiring_posts_82_to_same_tile_ally() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (16, 8));
+        actor.owner = GOOD_PLAYER;
+        actor.move_cooldown = 999;
+        actor.cooldown = 999;
+        actor.brain.current = 0x83;
+        actor.brain.think_count = 1;
+        let mut ally = Creature::new(2, CreatureKind::Goblin, (16, 8));
+        ally.owner = GOOD_PLAYER;
+        ally.move_cooldown = 999;
+        ally.cooldown = 999;
+        ally.brain.current = 0x7f;
+        world.creatures.push(actor);
+        world.creatures.push(ally);
+        world.step();
+        let ally = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 2)
+            .unwrap();
+        assert_eq!(ally.brain.current, 0x82);
     }
 
     #[test]

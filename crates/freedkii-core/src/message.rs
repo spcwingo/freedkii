@@ -9,7 +9,8 @@
 //! leave/enter handlers fire; `Creature` applies the recovered room-member
 //! enter/leave bodies, the kind-0 room-presence handlers `63`, `6b`, `71`,
 //! `8a` and `97`, the kind-14 Prison handler `72`, the kind-15 torture
-//! handler `7f`, the torture cleanup handlers `82` and `84`, and the simple
+//! handler `7f`, the torture cleanup handlers `82` and `84`, the kind-0
+//! torture ally handler `83` (run at world level), and the simple
 //! per-message bodies `4e`, `c7`, `cc`, `cd`, `d0`, `d1`, `109`, `e0` and
 //! `fb` plus the shared no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and
 //! `fa`;

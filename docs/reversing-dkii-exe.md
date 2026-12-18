@@ -7150,14 +7150,20 @@ creature's side and the Combat Pit test ignoring ownership.
 - `83` (`0x4566a0`): returns 1 while think count is below
   `[0x6dd618] >> 1`. Otherwise it scans its own tile chain for another
   class-1 creature owned by an ally (`0x4b5900`) in state kind `0xf`
-  whose message is `0x82`; the first such candidate is re-posted `0x82`
-  with `0x483240(candidate, 0x82)` and the handler returns 0. With no
-  own-tile hit it requires Torture Chamber (kind `0xc`), walks the room
-  tile grid from `room+0x2d`/`+0x2e`, and picks the nearest other allied
-  class-1 creature in state kind `0xf` whose message is not `0x82`
-  (squared distance via fixed-point shifts). If found, it posts `0x83`
-  at that creature's tile centre with radius `0xe8` and returns the post
-  result; otherwise 0.
+  whose message is not `0x82`; the first such candidate is re-posted
+  `0x82` with `0x483240(candidate, 0x82)` and the handler returns 0. With
+  no own-tile hit it requires Torture Chamber (kind `0xc`), walks the
+  room tile grid from `room+0x2d`/`+0x2e`, and picks the nearest other
+  allied class-1 creature in state kind `0xf` whose message is not
+  `0x82` (squared distance via fixed-point shifts). If found, it posts
+  `0x83` at that creature's tile centre with radius `0xe8` and returns
+  the post result; otherwise 0. The port runs this as
+  `World::run_torture_ally_handler` for creatures: the own-tile hit
+  queues `0x82`, and the room scan posts point message `0x83` through
+  the message-6 stand-in for `0x46e650`. Tile ties follow row-major order
+  instead of the engine's slab list, queued `0x82` posts apply after the
+  creature pass, and heroes are candidate targets but do not yet run the
+  handler themselves.
 - `84` (`0x456a20`): zeroes the words `creature+0x64`, `+0x68` and
   `+0x66` and returns 0 (present `eax` after `xor eax,eax`).
 - `85` (`0x456a40`): requires Torture Chamber slot kind `0xc`,

@@ -4270,7 +4270,11 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   occupied kind-8/`0x3d` room object, posts `0x80` and raises creature
   event 8. The Torture Chamber cleanup rows `82` and `84` clear the
   creature scratch words at `+0x64`/`+0x66`/`+0x68`, with `82` also
-  cancelling an active job other than `0x15`. The lightning and boulder
+  cancelling an active job other than `0x15`. The kind-0 torture ally
+  handler `83` runs from the creature pass: after think count 1 it posts
+  `0x82` to an allied kind-15 creature on its own tile, or walks to the
+  nearest such creature in its Torture Chamber and posts point message
+  `0x83` through the message-6 stand-in. The lightning and boulder
   reaction gates test `PrisonOwner` instead of player possession, and
   the `01` handler's `PrisonOwner` clear runs when message 1 is active
   and CombatPitFighter is clear. Other `PrisonOwner` writers and the
