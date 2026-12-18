@@ -5669,6 +5669,12 @@ And the per-type block of each kind the dump covers:
 | 0x13 | Hero Gate Tile | the same two words |
 | 0x15 | Hero Gate Front End | `+0x49` GemHolderSoundHandle, `+0x4d` GemHolderTagId (u16), `+0x4f` NoChains (u8), `+0x50` 8 x ChainTagId (u16, stride 2), `+0x60` FrontEndTick |
 
+The six hero-gate terrain rows map one-to-one to records 18..23: Hero Gate
+(28), Hero Gate [ Tile ] (29), Hero Gate [ 2x2 ] (33), Hero Gate [ FrontEnd ]
+(34), Hero Stone Bridge (36) and Hero Gate [ 3x1 ] (37). Shipped maps author
+these tiles on player 1 (the Good Player), with a few 2x2 tiles on another
+owner, and the tile's owner carries into the room list.
+
 Two things follow that matter for the port. Every effect counter in this table is
 a *presentation* counter — steam, smoke, drips, flies, lava, mist — and none of
 them is a yield or a rate, which is why the earlier sweep found no room economy

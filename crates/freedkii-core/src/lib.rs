@@ -11035,6 +11035,12 @@ impl World {
     /// (kind 3 stores zero furniture, kind 5 the room's tiles) and the shipped
     /// scripts test both (`Portal = 0` before the player claims one, `Heart =
     /// 0`). An unclaimed portal is nobody's, so only a claimed one is a room.
+    ///
+    /// The hero gates are rooms too. Their six `Terrain.kwd` rows map to
+    /// `Rooms.kwd` records 18..23: Hero Gate (28), Hero Gate [ Tile ] (29),
+    /// Hero Gate [ 2x2 ] (33), Hero Gate [ FrontEnd ] (34), Hero Stone
+    /// Bridge (36) and Hero Gate [ 3x1 ] (37). Shipped maps author them on
+    /// the Good Player, and an unowned gate is never the human Keeper's.
     fn room_index_at_for(
         &self,
         x: i32,
@@ -11044,6 +11050,21 @@ impl World {
     ) -> Option<u8> {
         let tile_owner = self.grid.owner(x, y);
         if tile_owner != owner && !(accept_unowned && tile_owner == 0) {
+            return None;
+        }
+        let gate = match self.grid.terrain_code(x, y) {
+            28 => Some(18),
+            29 => Some(19),
+            33 => Some(20),
+            34 => Some(21),
+            36 => Some(22),
+            37 => Some(23),
+            _ => None,
+        };
+        if let Some(record) = gate {
+            if tile_owner == owner {
+                return Some(record);
+            }
             return None;
         }
         match self.grid.get(x, y)? {
@@ -11102,6 +11123,7 @@ impl World {
     ///
     /// The Wooden and Stone Bridges (records 8 and 17) are room kinds too,
     /// so authored and built bridge tiles join the list as connected rooms.
+    /// Hero-gate tiles similarly join their owner's list as records 18..23.
     pub fn room_list(&self) -> Vec<(u8, Vec<(i32, i32)>)> {
         self.room_list_for(self.keeper_id())
     }
@@ -32703,6 +32725,46 @@ mod tests {
         assert!(rooms.iter().any(|(kind, tiles)| {
             *kind == RoomKind::StoneBridge && tiles == &vec![(7, 5)]
         }));
+    }
+
+    /// The six hero-gate terrain rows are rooms 18..23 on the Good Player,
+    /// and an unowned gate never joins the human Keeper's list.
+    #[test]
+    fn hero_gates_join_the_room_list_as_records_18_to_23() {
+        let mut grid = Grid::filled(12, 9, Tile::Floor);
+        grid.set(0, 8, Tile::Heart);
+        grid.set_owner(0, 8, GOOD_PLAYER);
+        let codes = [28u8, 29, 33, 34, 36, 37];
+        for (index, code) in codes.into_iter().enumerate() {
+            let x = 2 + (index as i32 % 3) * 3;
+            let y = 1 + (index as i32 / 3) * 3;
+            grid.set(x, y, tile_for(code));
+            grid.set_terrain_code(x, y, code);
+            grid.set_owner(x, y, GOOD_PLAYER);
+        }
+        grid.set(11, 8, Tile::HeroGate);
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            ..Scenario::default()
+        };
+        let world = World::from_scenario(
+            6,
+            1,
+            Difficulty::Normal,
+            grid,
+            (0, 8),
+            (2, 1),
+            scenario,
+        );
+        let good = world.room_list_for(GOOD_PLAYER);
+        let records: Vec<u8> =
+            good.iter().map(|(record, _)| *record).collect();
+        assert_eq!(records, vec![18, 19, 20, 21, 22, 23, 5]);
+        assert!(
+            !world.room_list().iter().any(|(record, _)| *record >= 18),
+            "the human Keeper does not own an unowned hero gate"
+        );
     }
 
     /// A rival short of workers receives the same free imp as the human

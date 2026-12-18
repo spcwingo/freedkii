@@ -2350,9 +2350,12 @@ as a transition summary for saves and the GUI and is not polled as a
 condition. Condition 44's corpse window is now
 modelled: a fallen party member leaves a dead body that holds the kill count
 back until it rots, matching the original's subtraction of things still in
-the level. What remains for a 1:1 replacement is hero gates as rooms (the
-core does not add hero-gate tiles to the room list) and the per-event
-identity of the bare hooks. Per-creature mana is now
+the level. The six hero-gate terrain rows (28, 29, 33, 34, 36 and 37) are now
+rooms too: they join the room list as `Rooms.kwd` records 18..23 under their
+authored owner (the Good Player in every shipped map), and generated gates
+are assigned to the Good Player so they never count for the human Keeper.
+What remains for a 1:1 replacement is the per-event identity of the bare
+hooks. Per-creature mana is now
 shipped too: every Keeper creature pays 250 a second scaled by row 10, with
 the original's 500 cap on that payment, so the port no longer relies on room
 income alone. A `Turncoat` convert is now

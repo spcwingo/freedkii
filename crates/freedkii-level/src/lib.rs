@@ -594,6 +594,7 @@ impl LevelMap {
                 let gate = farthest_walkable(&grid, heart)
                     .ok_or_else(|| "the level has no walkable tile".to_string())?;
                 grid.set(gate.0, gate.1, Tile::HeroGate);
+                grid.set_owner(gate.0, gate.1, freedkii_core::GOOD_PLAYER);
                 gate
             }
         };
@@ -610,7 +611,12 @@ impl LevelMap {
                 grid.set(x, y, Tile::Dirt);
             }
         }
-        grid.set(gate.0, gate.1, Tile::HeroGate);
+        if grid.get(gate.0, gate.1) != Some(Tile::HeroGate) {
+            grid.set(gate.0, gate.1, Tile::HeroGate);
+        }
+        if grid.owner(gate.0, gate.1) == 0 {
+            grid.set_owner(gate.0, gate.1, freedkii_core::GOOD_PLAYER);
+        }
         Ok((grid, heart, gate))
     }
 }
@@ -715,6 +721,7 @@ fn slab_owner(tile: LevelTile) -> u8 {
     }
     match tile.terrain {
         10..=25 => owner,
+        28 | 29 | 33 | 34 | 37 => owner,
         8 | 9 | 26 | 32 | 36 if owner != 2 => owner,
         _ => 0,
     }
@@ -1920,6 +1927,16 @@ mod tests {
                 variant: 0
             }),
             3
+        );
+        assert_eq!(
+            slab_owner(LevelTile {
+                terrain: 28,
+                flags: 1,
+                value: 0,
+                variant: 0
+            }),
+            1,
+            "a hero gate keeps its authored Good Player owner"
         );
         assert_eq!(
             slab_owner(LevelTile {
