@@ -5107,8 +5107,9 @@ impl Creature {
     /// ticks; `cd` and `d1` post message 1 after eight and fifteen ticks;
     /// `d0` and `109` report whether another job is active; `e0` returns 1
     /// unconditionally; `4e` starts action 18 (job `0x12`) when idle; `c7`
-    /// clears the movement mode. The shared `0x6172d0` rows `37`, `3a`,
-    /// `81`, `af`, `c6`, `da` and `fa` return 0 without side effects.
+    /// clears the movement mode; `fb` counts calls at `brain+0x7e` and
+    /// sets movement mode 0 on the 31st. The shared `0x6172d0` rows `37`,
+    /// `3a`, `81`, `af`, `c6`, `da` and `fa` return 0 without side effects.
     /// Returns `None` for any other message.
     pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
         let elapsed =
@@ -5150,6 +5151,16 @@ impl Creature {
                 Some(true)
             }
             0xe0 => Some(true),
+            0xfb => {
+                self.brain.fb_count =
+                    self.brain.fb_count.wrapping_add(1);
+                if self.brain.fb_count <= 0x1e {
+                    Some(true)
+                } else {
+                    self.movement_mode = 0;
+                    Some(false)
+                }
+            }
             _ => None,
         }
     }
@@ -6145,7 +6156,8 @@ impl Hero {
     ///
     /// Same simple bodies as [`Creature::run_simple_message_handler`];
     /// heroes have no action target block, so `cc` and `4e` write only
-    /// the action id. `c7` clears the hero's movement mode.
+    /// the action id. `c7` and the 31st `fb` clear the hero's movement
+    /// mode.
     pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
         let elapsed =
             (tick as u32).wrapping_sub(self.brain.enter_tick as u32);
@@ -6186,6 +6198,16 @@ impl Hero {
                 Some(true)
             }
             0xe0 => Some(true),
+            0xfb => {
+                self.brain.fb_count =
+                    self.brain.fb_count.wrapping_add(1);
+                if self.brain.fb_count <= 0x1e {
+                    Some(true)
+                } else {
+                    self.movement_mode = 0;
+                    Some(false)
+                }
+            }
             _ => None,
         }
     }
@@ -36910,6 +36932,21 @@ mod tests {
         assert_eq!(creature.run_simple_message_handler(62), Some(false));
         assert_eq!(creature.movement_mode, 0);
 
+        creature.brain.current = 0xfb;
+        creature.movement_mode = 1;
+        creature.brain.fb_count = 0;
+        for call in 1..=0x1e {
+            assert_eq!(
+                creature.run_simple_message_handler(63),
+                Some(true)
+            );
+            assert_eq!(creature.brain.fb_count, call);
+            assert_eq!(creature.movement_mode, 1);
+        }
+        assert_eq!(creature.run_simple_message_handler(63), Some(false));
+        assert_eq!(creature.brain.fb_count, 0x1f);
+        assert_eq!(creature.movement_mode, 0);
+
         let mut hero = test_hero(90, (5, 5), 100);
         hero.brain.current = 0xcd;
         hero.brain.enter_tick = 70;
@@ -36940,6 +36977,15 @@ mod tests {
         assert_eq!(hero.run_simple_message_handler(85), Some(true));
         hero.brain.current = 0xe0;
         assert_eq!(hero.run_simple_message_handler(85), Some(true));
+
+        hero.brain.current = 0xfb;
+        hero.movement_mode = 1;
+        hero.brain.fb_count = 0x1d;
+        assert_eq!(hero.run_simple_message_handler(86), Some(true));
+        assert_eq!(hero.movement_mode, 1);
+        assert_eq!(hero.run_simple_message_handler(86), Some(false));
+        assert_eq!(hero.brain.fb_count, 0x1f);
+        assert_eq!(hero.movement_mode, 0);
     }
 
     #[test]

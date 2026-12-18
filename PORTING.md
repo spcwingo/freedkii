@@ -4261,10 +4261,12 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   follow-ups after the grace think.   The simple kind-0 handlers `cc`, `cd`,
   `d0`, `d1`, `109` and `e0` now run from the creature and hero ticks,
   with the shared no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`,
-  plus the simple `4e` job start and `c7` movement-mode clear, and heroes
-  now carry both movement mode and `PrisonOwner`. The kind-14 Prison
-  handler `72` now checks the tile, posts `0x73` and records the room
-  owner; the kind-15 `7f` torture handler records the room owner from an
+  plus the simple `4e` job start, `c7` movement-mode clear and the `fb`
+  counter at `brain+0x7e` (1 for 30 calls, then movement mode 0 on the
+  31st), and heroes now carry both movement mode and `PrisonOwner`. The
+  kind-14 Prison handler `72` now checks the tile, posts `0x73` and
+  records the room owner; the kind-15 `7f` torture handler records the room
+  owner from an
   occupied kind-8/`0x3d` room object, posts `0x80` and raises creature
   event 8. The Torture Chamber cleanup rows `82` and `84` clear the
   creature scratch words at `+0x64`/`+0x66`/`+0x68`, with `82` also

@@ -10,8 +10,9 @@
 //! enter/leave bodies, the kind-0 room-presence handlers `63`, `6b`, `71`,
 //! `8a` and `97`, the kind-14 Prison handler `72`, the kind-15 torture
 //! handler `7f`, the torture cleanup handlers `82` and `84`, and the simple
-//! per-message bodies `4e`, `c7`, `cc`, `cd`, `d0`, `d1`, `109` and `e0`
-//! plus the shared no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`;
+//! per-message bodies `4e`, `c7`, `cc`, `cd`, `d0`, `d1`, `109`, `e0` and
+//! `fb` plus the shared no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and
+//! `fa`;
 //! heroes share those bodies. The `0x01` `PrisonOwner` clear also runs;
 //! other per-message bodies still depend on the job and room-object
 //! managers and are not ported.
@@ -220,6 +221,10 @@ pub struct MessageBrain {
     /// `0x7ff` by the Torture Chamber handlers `80` and `85` and cleared
     /// by `82` and `84`. Transient and not saved.
     pub torture_word_68: u16,
+    /// Call counter at `brain+0x7e` (`0x471190`). The kind-26 handler `fb`
+    /// increments it, returns 1 while the value is at most `0x1e` and
+    /// sets movement mode 0 on the 31st call. Transient and not saved.
+    pub fb_count: u32,
 }
 
 impl Default for MessageBrain {
@@ -238,6 +243,7 @@ impl Default for MessageBrain {
             torture_word_64: 0,
             torture_word_66: 0,
             torture_word_68: 0,
+            fb_count: 0,
         }
     }
 }

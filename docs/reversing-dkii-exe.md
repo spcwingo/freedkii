@@ -9631,8 +9631,11 @@ bodies: states 4, 5, 11, 12, 13, 14, 15, 16, 17 and 31 set
 and state 31 clears it. The room-work flag now checks that membership. The
 five recovered kind-0 room-presence handlers (`63`, `6b`, `71`, `8a`, `97`)
 post their follow-up messages after the grace think through
-`Creature::run_room_presence_handler_at`. The remaining per-message handler
-bodies that join the job and room-object managers are still unported.
+`Creature::run_room_presence_handler_at`. The simple kind-0/26 handlers also
+include `fb`'s counter at `brain+0x7e`, which returns 1 for the first 30
+calls and clears movement mode 0 on the 31st (both creature and hero). The
+remaining per-message handler bodies that join the job and room-object
+managers are still unported.
 
 No creature animation timer is produced: no shipped instruction writes
 `creature+0xdc` for a creature or bits 1-2 of `+0xf0`, so the dispatcher's
