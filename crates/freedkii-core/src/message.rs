@@ -222,6 +222,27 @@ pub struct MessageBrain {
     /// `0x7ff` by the Torture Chamber handlers `80` and `85` and cleared
     /// by `82` and `84`. Transient and not saved.
     pub torture_word_68: u16,
+    /// Scratch word at `creature+0x95`, the Torture station's X offset
+    /// word written by `85`'s outdoor and chair branches. Transient and
+    /// not saved.
+    pub torture_word_95: u16,
+    /// Scratch word at `creature+0x97`, the station's Y offset word.
+    pub torture_word_97: u16,
+    /// Scratch word at `creature+0x99`, the station offset scale (`0x800`,
+    /// `0x200` or zero) written by `85`. Transient and not saved.
+    pub torture_word_99: u16,
+    /// Facing angle copy at `creature+0xf3` written by `85`. The engine
+    /// rotates the real thing facing; the port keeps both the vector and
+    /// this audit word. Transient and not saved.
+    pub torture_facing: u16,
+    /// Saved facing copy at `creature+0x101`, written with `+0xf3` when
+    /// `44cd80` finds a wall direction. Transient and not saved.
+    pub torture_saved_facing: u16,
+    /// Station position copy at `creature+0xf5`/`+0xf9`/`+0xfd`, in 12.12
+    /// tile units (the third word is Z, zero here). Transient.
+    pub torture_point: (i32, i32, i32),
+    /// Wall direction byte at `brain+0xab` (`0xff` when none found).
+    pub torture_dir: u8,
     /// Call counter at `brain+0x7e` (`0x471190`). The kind-26 handler `fb`
     /// increments it, returns 1 while the value is at most `0x1e` and
     /// sets movement mode 0 on the 31st call. Transient and not saved.
@@ -244,6 +265,13 @@ impl Default for MessageBrain {
             torture_word_64: 0,
             torture_word_66: 0,
             torture_word_68: 0,
+            torture_word_95: 0,
+            torture_word_97: 0,
+            torture_word_99: 0,
+            torture_facing: 0,
+            torture_saved_facing: 0,
+            torture_point: (0, 0, 0),
+            torture_dir: 0xff,
             fb_count: 0,
         }
     }

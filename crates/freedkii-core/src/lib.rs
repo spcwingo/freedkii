@@ -2274,14 +2274,55 @@ fn start_action_block(
     true
 }
 
-/// Start a hero action. The hero models only `action_id`; target, timer
-/// and flag side effects of `0x48e6b0`/`0x48e700` are not stored.
-fn start_hero_action(hero: &mut Hero, id: u8) -> bool {
+/// Start a hero action through `0x48e6b0`/`0x48e700`.
+///
+/// Mirrors [`start_action_block`] for the hero's action block: clear the
+/// bits and timer, store the id and target, and with an argument store
+/// `arg + 1` in the timer while clearing bit 0 of `action_flags` when
+/// `arg <= 1`.
+fn start_hero_action_block(
+    hero: &mut Hero,
+    id: u8,
+    target: (i32, i32),
+    arg: Option<u8>,
+) -> bool {
     if id == 0 || creature_actions::descriptor(id).is_none() {
         return false;
     }
     hero.action_id = id;
+    hero.action_bits = 0;
+    hero.action_timer = 0;
+    hero.action_target = target;
+    if let Some(arg) = arg {
+        hero.action_timer = arg.wrapping_add(1);
+        if arg <= 1 {
+            hero.action_flags &= !0x01;
+        }
+    }
     true
+}
+
+/// Start a hero action at the hero's current tile with no argument.
+fn start_hero_action(hero: &mut Hero, id: u8) -> bool {
+    start_hero_action_block(hero, id, hero.at, None)
+}
+
+/// Clear the hero action block the way the dispatcher does.
+fn clear_hero_action(hero: &mut Hero) {
+    hero.action_id = 0;
+    hero.action_bits = 0;
+    hero.action_timer = 0;
+    hero.action_target = (0, 0);
+}
+
+/// Start or replace a hero's active work action for `target`.
+fn start_hero_work_action(hero: &mut Hero, id: u8, target: (i32, i32)) {
+    if hero.action_id != id || hero.action_target != target {
+        hero.action_id = id;
+        hero.action_target = target;
+        hero.action_bits = 0;
+        hero.action_timer = 0;
+    }
 }
 
 /// Whether a non-default job id is active (`action_id != 0` and `!= 0x15`).
@@ -2315,10 +2356,10 @@ fn dispatch_handlerless_action(creature: &mut Creature) {
     }
 }
 
-/// The same dispatcher clear for a hero's wind action slot.
+/// The same dispatcher clear for a hero's action block.
 fn dispatch_hero_action(hero: &mut Hero) {
     if untimed_handlerless_action_clears(hero.action_id) {
-        hero.action_id = 0;
+        clear_hero_action(hero);
     }
 }
 
@@ -2706,6 +2747,24 @@ const CREATURE_RECORD_FLAGS: [u32; 44] = [
 pub fn creature_record_flags(kwd_index: u8) -> Option<u32> {
     let index = usize::from(kwd_index).checked_sub(1)?;
     CREATURE_RECORD_FLAGS.get(index).copied()
+}
+
+/// Shipped `Creatures.kwd` record `+0xF1E` gold capacities, in 1-based
+/// id order (the block definition field `+0x69C`). The port's heroes have
+/// no own capacity column, so their recorded species row supplies it.
+const CREATURE_RECORD_GOLD_CAPACITY: [u32; 44] = [
+    1400, 7500, 6000, 6000, 6000, 6000, 5000, 7500,
+    0, 5000, 5000, 3000, 7500, 5000, 5000, 7500,
+    6000, 7500, 3000, 6000, 10000, 7500, 7500, 6500,
+    6000, 7500, 0, 0, 7500, 7500, 7500, 3000,
+    5000, 6000, 5000, 6000, 0, 6000, 5000, 6500,
+    6000, 7500, 7500, 7500,
+];
+
+/// The shipped gold capacity at level 1 for a 1-based record id.
+pub fn creature_record_gold_capacity(kwd_index: u8) -> Option<u32> {
+    let index = usize::from(kwd_index).checked_sub(1)?;
+    CREATURE_RECORD_GOLD_CAPACITY.get(index).copied()
 }
 
 /// Shipped `Creatures.kwd` record `+0xF20` turn rates, in 1-based id order.
@@ -4677,6 +4736,60 @@ fn note_cyclone_on_brain(brain: &mut MessageBrain, tick: u64) {
     brain.wind_spun = true;
 }
 
+/// The eight sub-tile offsets handler `0x98` ORs into its target point,
+/// from `0x6893f0`.
+const STEAL_GOLD_OFFSETS: [(i32, i32); 8] = [
+    (0x2aa, 0x2aa),
+    (0x7ff, 0x2aa),
+    (0xd54, 0x2aa),
+    (0x2aa, 0x7ff),
+    (0xd54, 0x7ff),
+    (0x2aa, 0xd54),
+    (0x7ff, 0xd54),
+    (0xd54, 0xd54),
+];
+
+/// Whether a grid owner byte names `side`; unowned tiles count as the
+/// human Keeper's, the same convention [`grid_room_index_at_for`] uses.
+fn tile_owned_by_side(tile_owner: u8, side: u8, keeper: u8) -> bool {
+    tile_owner == side || (side == keeper && tile_owner == 0)
+}
+
+/// Turn `facing` toward the point handler `0x99` builds from the actor's
+/// own fixed position, returning whether `0x4a96b0` leaves zero.
+///
+/// The executable shifts each fixed-position dword left 12 and adds
+/// `0x800`, wrapping in 32 bits; the port keeps only the tile, so the
+/// fixed position starts at the tile centre.
+fn steal_gold_99_aligned(
+    facing: &mut (i32, i32),
+    at: (i32, i32),
+    turn_rate: u32,
+) -> bool {
+    let px = at.0.wrapping_shl(12).wrapping_add(0x800);
+    let py = at.1.wrapping_shl(12).wrapping_add(0x800);
+    let tx = px.wrapping_shl(12).wrapping_add(0x800);
+    let ty = py.wrapping_shl(12).wrapping_add(0x800);
+    let dx = tx.wrapping_sub(px);
+    let dy = ty.wrapping_sub(py);
+    turn_toward_facing(facing, (0, 0), (dx, dy), turn_rate) == 0
+}
+
+/// The `0x44fd60` shifted squared distance from an actor's fixed position
+/// to a room anchor's tile centre.
+fn steal_gold_anchor_distance(
+    actor_at: (i32, i32),
+    anchor: (i32, i32),
+) -> i64 {
+    let ax = i64::from(actor_at.0) << 12;
+    let ay = i64::from(actor_at.1) << 12;
+    let bx = i64::from(anchor.0) << 12 | 0x800;
+    let by = i64::from(anchor.1) << 12 | 0x800;
+    let dx = (ax - bx).abs();
+    let dy = (ay - by).abs();
+    ((dx * dx) >> 12) + ((dy * dy) >> 12)
+}
+
 /// The engine's target pick: the eligible thing with the lowest
 /// [`facing_score`], keeping the earlier one on a tie, since `0x50932b` only
 /// replaces the best on a strictly smaller score.
@@ -4860,6 +4973,10 @@ pub struct Creature {
     /// transient, so the port's save format does not carry it; the port
     /// does not yet run the Casino wager whose settings 272..282 are absent.
     pub casino_big_winner_game_tick_remaining: u16,
+    /// Casino big-winner winnings (`creature+0x3f3`), the amount the
+    /// steal-gold chain collects from an owner's Treasury or Heart.
+    /// Transient, so saves do not carry it.
+    pub casino_big_winner_winnings: u16,
     /// Possessed work multiplier (`definition+0x5c6`), loaded by `0x48b566`
     /// from `Creatures.kwd` `+0xEF8` as `(record * cadence) >> 12`. All 44
     /// shipped rows are nonzero; see [`CreatureKind::possessed_work_factor`].
@@ -5101,6 +5218,7 @@ impl Creature {
             imp_work_bonus: false,
             room_work_bonus: false,
             casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             possessed_work_factor: kind.possessed_work_factor(),
             action_id: 0,
             action_bits: 0,
@@ -5526,7 +5644,7 @@ impl Creature {
     /// action is absent or the start fails. On later thinks an idle creature
     /// starts position job `0x23`, and once `think_count` reaches ten cadence
     /// steps (`10 * 4 = 40`) it posts `1` then `0x98` and returns 1. The
-    /// rest of the chain (`0x98`..`0x9b`) stays unported.
+    /// rest of the chain is handled by `0x98`..`0x9b`.
     pub fn run_steal_gold_handler(
         &mut self,
         record: u8,
@@ -5563,18 +5681,81 @@ impl Creature {
         Some(true)
     }
 
+    /// Run handler `0x99` (`0x44fdc0`) on a creature.
+    ///
+    /// Requires the current tile to be an owner-owned Treasury or intact
+    /// room kind 5, turns toward the point built from the actor's shifted
+    /// fixed position, and once aligned posts `1` then `0x9a`. Always
+    /// returns 1, as `0x44fe67` does.
+    pub fn run_steal_gold_99_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        keeper: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x99 {
+            return None;
+        }
+        if tile_owned_by_side(tile_owner, side, keeper)
+            && matches!(tile, Some(Tile::Treasury) | Some(Tile::Heart))
+            && steal_gold_99_aligned(
+                &mut self.facing,
+                self.at,
+                self.kind.turn_rate(),
+            )
+        {
+            let _ = self.post_message(1, tick);
+            let _ = self.post_message(0x9a, tick);
+        }
+        Some(true)
+    }
+
+    /// Run handler `0x9b` (`0x44fff0`) on a creature.
+    ///
+    /// Requires the transient level gate; on the first think cancels an
+    /// active job, returns 1 while a job remains, otherwise starts job
+    /// `0x39` from action `0x1c` or job `0x23` from action 8 with argument
+    /// 1. Returns 0 when the gate is clear, neither action exists, or the
+    /// start fails.
+    pub fn run_steal_gold_9b_handler(
+        &mut self,
+        enabled: bool,
+        record: u8,
+    ) -> Option<bool> {
+        if self.brain.current != 0x9b {
+            return None;
+        }
+        if !enabled {
+            return Some(false);
+        }
+        if self.brain.think_count == 1 && wind_job_active(self.action_id) {
+            clear_work_action(self);
+        }
+        if wind_job_active(self.action_id) {
+            return Some(true);
+        }
+        let started = if creature_record_action_script(record, 0x1c) {
+            start_action_block(self, 0x39, self.at, Some(1))
+        } else if creature_record_action_script(record, 8) {
+            start_action_block(self, 0x23, self.at, Some(1))
+        } else {
+            false
+        };
+        Some(started)
+    }
+
     /// Run the Torture Chamber station handler `0x85` (`0x456a40`).
     ///
     /// Requires the creature's tile to be a Torture Chamber and a free
     /// station from [`select_torture_station`] within the original
     /// `< 0x1800` shifted squared distance. It records the station owner in
-    /// [`Creature::prison_owner`], cancels an active job and starts position
-    /// job `0x24` on a kind 8 wheel or `0x25` on a kind `0x3d` chair. A
-    /// kind 8 wheel sets `torture_word_64 = 0x600`; a chair with record flag
-    /// `0x80000` clear fails as the original's `vtable+0x20` path does and
-    /// clears the scratch words. Success posts `0x7f`: accepted returns 1,
-    /// rejected clears the scratch words and returns 0. The visual/animation
-    /// tail, room/facing tables and object placement helpers are omitted.
+    /// [`Creature::prison_owner`], cancels an active job, starts position
+    /// job `0x24` on a kind 8 wheel or `0x25` on a kind `0x3d` chair, and
+    /// runs the facing, position and scratch-word tail. Success posts
+    /// `0x7f`: accepted returns 1, rejected or a missing current Torture
+    /// Chamber tile clears the words and returns 0.
     pub(crate) fn run_torture_station_handler_at(
         &mut self,
         tile: Option<Tile>,
@@ -5584,18 +5765,41 @@ impl Creature {
         record_flags: u32,
         tick: u64,
     ) -> Option<bool> {
+        self.run_torture_station_handler_full_at(
+            tile,
+            side,
+            stations,
+            allies,
+            record_flags,
+            tick,
+            |_| TortureStationContext::default(),
+        )
+    }
+
+    /// [`Creature::run_torture_station_handler_at`] with the world-derived
+    /// [`TortureStationContext`] for the selected station.
+    pub(crate) fn run_torture_station_handler_full_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        stations: &[RoomObject],
+        allies: &[TortureAlly],
+        record_flags: u32,
+        tick: u64,
+        context_for: impl Fn(RoomObject) -> TortureStationContext,
+    ) -> Option<bool> {
         if self.brain.current != 0x85 {
             return None;
         }
         if tile != Some(Tile::TortureChamber) {
-            clear_torture_words(&mut self.brain);
+            clear_torture_all_words(&mut self.brain);
             return Some(false);
         }
         let target = AllyMessageTarget::Creature(self.id);
         let Some(station) =
             select_torture_station(self.at, side, stations, allies, target)
         else {
-            clear_torture_words(&mut self.brain);
+            clear_torture_all_words(&mut self.brain);
             return Some(false);
         };
         let cx = i64::from(self.at.0) * 0x1000 + 0x800;
@@ -5608,26 +5812,40 @@ impl Creature {
         let dy = (cy - oy).abs();
         let dist = ((dx * dx) >> 12) as u64 + ((dy * dy) >> 12) as u64;
         if dist >= 0x1800 {
-            clear_torture_words(&mut self.brain);
+            clear_torture_all_words(&mut self.brain);
             return Some(false);
         }
+        let context = context_for(station);
+        apply_torture_station_point(
+            &mut self.brain,
+            &mut self.facing,
+            &station,
+            context,
+        );
         self.prison_owner = u16::from(station.owner) + 1;
         let job = if station.kind == 8 { 0x24 } else { 0x25 };
         if wind_job_active(self.action_id) {
             clear_work_action(self);
         }
         let _ = start_action_block(self, job, station.at, None);
-        if station.kind == 8 {
-            self.brain.torture_word_64 = 0x600;
-            self.brain.torture_word_66 = 0;
-        } else if record_flags & 0x80000 == 0 {
-            clear_torture_words(&mut self.brain);
-            return Some(false);
+        match apply_torture_station_tail(
+            &mut self.brain,
+            &mut self.facing,
+            &station,
+            context,
+            record_flags,
+        ) {
+            TortureTail::DirectFalse => return Some(false),
+            TortureTail::Continue { setup_complete } => {
+                if !setup_complete {
+                    clear_torture_words(&mut self.brain);
+                }
+            }
         }
         if self.post_message(0x7f, tick).accepted {
             Some(true)
         } else {
-            clear_torture_words(&mut self.brain);
+            clear_torture_all_words(&mut self.brain);
             Some(false)
         }
     }
@@ -6381,10 +6599,18 @@ pub struct Hero {
     /// original stores the facing word at `thing+0xf3`; the port keeps it
     /// transient and unsaved, like the rest of the hero's thing state.
     pub facing: (i32, i32),
-    /// Active action id (`thing+0x3a8`) for the Cyclone message chain.
-    /// Only the id is modelled; the rest of the hero's action block stays
-    /// unported. Transient and unsaved.
+    /// Active action id (`thing+0x3a8`); zero means no action.
     pub action_id: u8,
+    /// Action progress bits (`thing+0x3ac`): bit 0 handler returned 0,
+    /// bit 1 animation gate has opened.
+    pub action_bits: u8,
+    /// Action countdown (`thing+0x3ad`), driven by `action_flags` 1-2.
+    pub action_timer: u8,
+    /// Action flags (`thing+0xf0`); bit 3 is set when the tile predicate
+    /// turned false.
+    pub action_flags: u8,
+    /// Tile the active action works on (`thing+0x38c`/`+0x390`).
+    pub action_target: (i32, i32),
     /// Current hit points.
     pub hp: i32,
     /// Maximum hit points, including the wave and boss scaling.
@@ -6446,6 +6672,15 @@ pub struct Hero {
     /// `PrisonOwner` (`creature+0x3ca`), stored as `owner + 1`.
     /// Zero while no Prison, Torture Chamber or Combat Pit holds the hero.
     pub prison_owner: u16,
+    /// Gold carried in GoldHeld (`creature+0x3fa`), collected by the
+    /// steal-gold chain and capped like a creature's when the hero record
+    /// is known.
+    pub purse: u32,
+    /// Casino big-winner countdown (`creature+0x3f1`), cleared when a
+    /// steal finishes collecting the whole amount.
+    pub casino_big_winner_game_tick_remaining: u16,
+    /// Casino big-winner winnings (`creature+0x3f3`).
+    pub casino_big_winner_winnings: u16,
     /// Brain message state (`creature+0x24d`), transient and unsaved.
     pub brain: MessageBrain,
 }
@@ -6461,9 +6696,16 @@ impl Hero {
         self.at = at;
     }
 
-    /// Start a zero-parameter action as `0x48e700` does with timer 1.
-    fn start_wind_action(&mut self, id: u8) {
+    /// Start a reaction action as `0x48e700` does with argument 1.
+    ///
+    /// Clears the bits and target, stores timer `1 + 1` and clears bit 0
+    /// of `action_flags`.
+    fn start_reaction_action(&mut self, id: u8) {
         self.action_id = id;
+        self.action_bits = 0;
+        self.action_timer = 1 + 1;
+        self.action_target = (0, 0);
+        self.action_flags &= !0x01;
     }
 
     /// Run the Cyclone per-message handlers `0xcf`, `0x104` and `0x105`.
@@ -6476,8 +6718,8 @@ impl Hero {
     pub fn run_wind_message_handler(&mut self, tick: u64) -> Option<bool> {
         match self.brain.current {
             0xcf => {
-                self.action_id = 0;
-                self.start_wind_action(0x40);
+                clear_hero_action(self);
+                self.start_reaction_action(0x40);
                 Some(self.brain.post(0x104, tick).accepted)
             }
             0x104 => {
@@ -6488,7 +6730,7 @@ impl Hero {
                     self.brain.wind_spun = false;
                     return Some(true);
                 }
-                self.start_wind_action(0x35);
+                self.start_reaction_action(0x35);
                 Some(self.brain.post(0x105, tick).accepted)
             }
             0x105 => Some(wind_job_active(self.action_id)),
@@ -6511,7 +6753,7 @@ impl Hero {
             }
             0x4e => {
                 if !wind_job_active(self.action_id) {
-                    self.action_id = 0x12;
+                    start_hero_work_action(self, 0x12, (0, 0));
                 }
                 Some(true)
             }
@@ -6521,7 +6763,7 @@ impl Hero {
             }
             0xcc => {
                 if self.action_id != 0x14 {
-                    self.action_id = 0x14;
+                    start_hero_work_action(self, 0x14, (0, 0));
                 }
                 if elapsed >= 8 {
                     let _ = self.brain.post(1, tick);
@@ -6559,8 +6801,7 @@ impl Hero {
     /// Run the action-gated handler `0x95` (`0x44f750`) on a hero.
     ///
     /// Same branches as [`Creature::run_steal_gold_handler`], using the
-    /// hero's exact placed record id and its action id only; the hero does
-    /// not store the action target, timer or flags.
+    /// hero's exact placed record id and its action block.
     pub fn run_steal_gold_handler(
         &mut self,
         record: u8,
@@ -6572,19 +6813,22 @@ impl Hero {
         }
         if self.brain.think_count == 1 {
             if wind_job_active(self.action_id) {
-                self.action_id = 0;
+                clear_hero_action(self);
             }
             if creature_record_action_script(record, 0x1c) {
-                let _ = start_hero_action(self, 0x39);
+                let _ = start_hero_action_block(
+                    self, 0x39, self.at, None,
+                );
             } else if !creature_record_action_script(record, 8) {
                 return Some(false);
             } else {
                 *map_rng = map_rng_step(*map_rng);
                 let arg = (map_rng_draw(*map_rng) & 3) as u8 + 3;
-                if !start_hero_action(self, 0x23) {
+                if !start_hero_action_block(
+                    self, 0x23, self.at, Some(arg),
+                ) {
                     return Some(false);
                 }
-                let _ = arg;
             }
         }
         if !wind_job_active(self.action_id) {
@@ -6598,6 +6842,64 @@ impl Hero {
         Some(true)
     }
 
+    /// Run handler `0x99` (`0x44fdc0`) on a hero.
+    ///
+    /// Same tile, turning and post branches as the creature method.
+    pub fn run_steal_gold_99_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        keeper: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x99 {
+            return None;
+        }
+        if tile_owned_by_side(tile_owner, side, keeper)
+            && matches!(tile, Some(Tile::Treasury) | Some(Tile::Heart))
+            && steal_gold_99_aligned(
+                &mut self.facing,
+                self.at,
+                self.kind.turn_rate(),
+            )
+        {
+            let _ = self.brain.post(1, tick);
+            let _ = self.brain.post(0x9a, tick);
+        }
+        Some(true)
+    }
+
+    /// Run handler `0x9b` (`0x44fff0`) on a hero.
+    ///
+    /// Same gate, job check and action starts as the creature method.
+    pub fn run_steal_gold_9b_handler(
+        &mut self,
+        enabled: bool,
+        record: u8,
+    ) -> Option<bool> {
+        if self.brain.current != 0x9b {
+            return None;
+        }
+        if !enabled {
+            return Some(false);
+        }
+        if self.brain.think_count == 1 && wind_job_active(self.action_id) {
+            clear_hero_action(self);
+        }
+        if wind_job_active(self.action_id) {
+            return Some(true);
+        }
+        let started = if creature_record_action_script(record, 0x1c) {
+            start_hero_action_block(self, 0x39, self.at, Some(1))
+        } else if creature_record_action_script(record, 8) {
+            start_hero_action_block(self, 0x23, self.at, Some(1))
+        } else {
+            false
+        };
+        Some(started)
+    }
+
     /// Run the Torture Chamber cleanup handlers `0x82` and `0x84` on a hero.
     ///
     /// Clears the scratch words; `0x82` also cancels an active hero action.
@@ -6609,7 +6911,7 @@ impl Hero {
         self.brain.torture_word_68 = 0;
         self.brain.torture_word_66 = 0;
         if self.brain.current == 0x82 && wind_job_active(self.action_id) {
-            self.action_id = 0;
+            clear_hero_action(self);
         }
         Some(false)
     }
@@ -6654,9 +6956,8 @@ impl Hero {
 
     /// Run the Torture Chamber station handler `0x85` on a hero.
     ///
-    /// Same station, distance, owner, job and return rules as
-    /// [`Creature::run_torture_station_handler_at`], but the hero stores
-    /// only the job id, not its target, timer or flags.
+    /// Same station, distance, owner, action-block, scratch-word, facing
+    /// and return rules as [`Creature::run_torture_station_handler_at`].
     pub(crate) fn run_torture_station_handler_at(
         &mut self,
         tile: Option<Tile>,
@@ -6666,18 +6967,41 @@ impl Hero {
         record_flags: u32,
         tick: u64,
     ) -> Option<bool> {
+        self.run_torture_station_handler_full_at(
+            tile,
+            side,
+            stations,
+            allies,
+            record_flags,
+            tick,
+            |_| TortureStationContext::default(),
+        )
+    }
+
+    /// [`Hero::run_torture_station_handler_at`] with world-derived station
+    /// contexts.
+    pub(crate) fn run_torture_station_handler_full_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        stations: &[RoomObject],
+        allies: &[TortureAlly],
+        record_flags: u32,
+        tick: u64,
+        context_for: impl Fn(RoomObject) -> TortureStationContext,
+    ) -> Option<bool> {
         if self.brain.current != 0x85 {
             return None;
         }
         if tile != Some(Tile::TortureChamber) {
-            clear_torture_words(&mut self.brain);
+            clear_torture_all_words(&mut self.brain);
             return Some(false);
         }
         let target = AllyMessageTarget::Hero(self.id);
         let Some(station) =
             select_torture_station(self.at, side, stations, allies, target)
         else {
-            clear_torture_words(&mut self.brain);
+            clear_torture_all_words(&mut self.brain);
             return Some(false);
         };
         let cx = i64::from(self.at.0) * 0x1000 + 0x800;
@@ -6690,26 +7014,40 @@ impl Hero {
         let dy = (cy - oy).abs();
         let dist = ((dx * dx) >> 12) as u64 + ((dy * dy) >> 12) as u64;
         if dist >= 0x1800 {
-            clear_torture_words(&mut self.brain);
+            clear_torture_all_words(&mut self.brain);
             return Some(false);
         }
+        let context = context_for(station);
+        apply_torture_station_point(
+            &mut self.brain,
+            &mut self.facing,
+            &station,
+            context,
+        );
         self.prison_owner = u16::from(station.owner) + 1;
         let job = if station.kind == 8 { 0x24 } else { 0x25 };
         if wind_job_active(self.action_id) {
-            self.action_id = 0;
+            clear_hero_action(self);
         }
-        let _ = start_hero_action(self, job);
-        if station.kind == 8 {
-            self.brain.torture_word_64 = 0x600;
-            self.brain.torture_word_66 = 0;
-        } else if record_flags & 0x80000 == 0 {
-            clear_torture_words(&mut self.brain);
-            return Some(false);
+        let _ = start_hero_action_block(self, job, station.at, None);
+        match apply_torture_station_tail(
+            &mut self.brain,
+            &mut self.facing,
+            &station,
+            context,
+            record_flags,
+        ) {
+            TortureTail::DirectFalse => return Some(false),
+            TortureTail::Continue { setup_complete } => {
+                if !setup_complete {
+                    clear_torture_words(&mut self.brain);
+                }
+            }
         }
         if self.brain.post(0x7f, tick).accepted {
             Some(true)
         } else {
-            clear_torture_words(&mut self.brain);
+            clear_torture_all_words(&mut self.brain);
             Some(false)
         }
     }
@@ -8955,6 +9293,92 @@ fn room_interior_parity(
         .unwrap_or(0)
 }
 
+/// `room_index_at_for` over an explicit grid, so callers holding a grid
+/// taken out of [`World`] see the same rooms.
+fn grid_room_index_at_for(
+    grid: &Grid,
+    x: i32,
+    y: i32,
+    owner: u8,
+    accept_unowned: bool,
+) -> Option<u8> {
+    let tile_owner = grid.owner(x, y);
+    if tile_owner != owner && !(accept_unowned && tile_owner == 0) {
+        return None;
+    }
+    let gate = match grid.terrain_code(x, y) {
+        28 => Some(18),
+        29 => Some(19),
+        33 => Some(20),
+        34 => Some(21),
+        36 => Some(22),
+        37 => Some(23),
+        _ => None,
+    };
+    if let Some(record) = gate {
+        if tile_owner == owner {
+            return Some(record);
+        }
+        return None;
+    }
+    match grid.get(x, y)? {
+        Tile::ClaimedPortal => Some(3),
+        Tile::Heart => Some(5),
+        tile => tile.room().map(RoomKind::kwd_index),
+    }
+}
+
+/// One owner's connected room list over an explicit grid.
+fn grid_room_list_for(
+    grid: &Grid,
+    owner: u8,
+    accept_unowned: bool,
+) -> Vec<(u8, Vec<(i32, i32)>)> {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut rooms = Vec::new();
+    for y in 0..grid.height() {
+        for x in 0..grid.width() {
+            let Some(kind) =
+                grid_room_index_at_for(grid, x, y, owner, accept_unowned)
+            else {
+                continue;
+            };
+            if !seen.insert((x, y)) {
+                continue;
+            }
+            let mut tiles = vec![(x, y)];
+            let mut at = 0;
+            while at < tiles.len() {
+                let (tx, ty) = tiles[at];
+                at += 1;
+                for next in [
+                    (tx + 1, ty),
+                    (tx - 1, ty),
+                    (tx, ty + 1),
+                    (tx, ty - 1),
+                ] {
+                    if seen.contains(&next) {
+                        continue;
+                    }
+                    if grid_room_index_at_for(
+                        grid,
+                        next.0,
+                        next.1,
+                        owner,
+                        accept_unowned,
+                    ) == Some(kind)
+                    {
+                        seen.insert(next);
+                        tiles.push(next);
+                    }
+                }
+            }
+            rooms.push((kind, tiles));
+        }
+    }
+    rooms
+}
+
 /// The placement gate `FUN_0044cc60`. A room tile is free when all eight of
 /// its neighbours are room tiles (`tile+0xc == -1`), with the parity and
 /// graveyard-crypt exceptions.
@@ -9019,6 +9443,142 @@ fn dir_offset(dir: u8, dist: i32) -> (i32, i32) {
         2 => (0, dist),
         _ => (-dist, 0),
     }
+}
+
+/// The four unit strides at `0x6b0dd0`/`+4`, used by the outdoor
+/// Torture Wheel offset when `[0x749804] == 1`.
+const TORTURE_WHEEL_STRIDE: [(i32, i32); 4] =
+    [(0, -1), (1, 0), (0, 1), (-1, 0)];
+
+/// Per-station inputs the world derives for handler `85`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TortureStationContext {
+    /// Wall direction from `44cd80`, or `None` when it failed (`dir`
+    /// stays `0xff`).
+    pub dir: Option<u8>,
+    /// Whether `44cc60(tileAtStation)` reports an indoor cell.
+    pub indoor: bool,
+    /// The shipped global `[0x749804] == 1` gate; zero by default because
+    /// the executable only reads it and its BSS starts zero.
+    pub table_offsets: bool,
+}
+
+impl Default for TortureStationContext {
+    fn default() -> Self {
+        TortureStationContext {
+            dir: None,
+            indoor: true,
+            table_offsets: false,
+        }
+    }
+}
+
+enum TortureTail {
+    DirectFalse,
+    Continue { setup_complete: bool },
+}
+
+fn apply_torture_station_point(
+    brain: &mut MessageBrain,
+    facing: &mut (i32, i32),
+    station: &RoomObject,
+    context: TortureStationContext,
+) {
+    let px = station.at.0 * 0x1000 + 0x800 + station.offset.0;
+    let py = station.at.1 * 0x1000 + 0x800 + station.offset.1;
+    // `4ac0d0` is treated as the identity transform in 2D.
+    brain.torture_point = (px, py, 0);
+    brain.torture_dir = context.dir.unwrap_or(0xff);
+    if let Some(dir) = context.dir {
+        let angle = (((i32::from(dir) + 2) & 3) << 9) & 0x7ff;
+        brain.torture_facing = angle as u16;
+        brain.torture_saved_facing = angle as u16;
+        *facing = rotate_facing((0, -1), angle);
+    }
+}
+
+fn apply_torture_station_tail(
+    brain: &mut MessageBrain,
+    facing: &mut (i32, i32),
+    station: &RoomObject,
+    context: TortureStationContext,
+    record_flags: u32,
+) -> TortureTail {
+    let sum = station.at.0 + station.at.1;
+    let mult = (sum & 3) + 4;
+    let sign = if sum & 1 != 0 { 1 } else { -1 };
+    let product = mult * sign;
+    if !context.indoor {
+        if station.kind != 8 {
+            return TortureTail::Continue {
+                setup_complete: false,
+            };
+        }
+        brain.torture_word_68 = (i32::from(brain.torture_word_68) + product)
+            .rem_euclid(0x800) as u16;
+        brain.torture_word_66 = 0;
+        let (ox, oy) = if context.table_offsets {
+            let idx = (usize::from(station.facing) >> 9) & 3;
+            let (dx, dy) = TORTURE_WHEEL_STRIDE[idx];
+            (dx * 450, dy * 450)
+        } else {
+            (0, 0)
+        };
+        brain.torture_word_95 = ox as i16 as u16;
+        brain.torture_word_97 = oy as i16 as u16;
+        brain.torture_word_99 = 0x800;
+        return TortureTail::Continue {
+            setup_complete: true,
+        };
+    }
+    match station.kind {
+        8 => {
+            brain.torture_word_64 = 0x600;
+            brain.torture_word_66 = 0;
+            brain.torture_word_99 = if context.table_offsets {
+                0x200
+            } else {
+                0
+            };
+            brain.torture_word_95 = 0;
+            brain.torture_word_97 = 0;
+            let old = facing_yaw(*facing).unwrap_or(0);
+            let angle =
+                ((i32::from(old) + product) & 0x7ff) as u16;
+            brain.torture_facing = angle;
+            *facing = rotate_facing((0, -1), i32::from(angle));
+            TortureTail::Continue {
+                setup_complete: true,
+            }
+        }
+        0x3d => {
+            if record_flags & 0x80000 != 0 {
+                brain.torture_word_95 = 0;
+                brain.torture_word_97 = 0;
+                brain.torture_word_99 = 0;
+                brain.torture_facing = 0;
+                *facing = (0, -1);
+                TortureTail::Continue {
+                    setup_complete: true,
+                }
+            } else {
+                brain.torture_word_64 = 0;
+                brain.torture_word_68 = 0;
+                brain.torture_word_66 = 0;
+                TortureTail::DirectFalse
+            }
+        }
+        _ => TortureTail::Continue {
+            setup_complete: false,
+        },
+    }
+}
+
+fn clear_torture_all_words(brain: &mut MessageBrain) {
+    clear_torture_words(brain);
+    brain.torture_word_95 = 0;
+    brain.torture_word_97 = 0;
+    brain.torture_word_99 = 0;
 }
 
 /// `FUN_004e7510`: the Torture Wheel's facing from the engine clock.
@@ -9196,6 +9756,13 @@ pub struct World {
     /// crypt placement and the Training Target's hidden roll. Saved as
     /// `map_rng <state>`.
     pub map_rng: u32,
+    /// Stand-in for the read-only global `[0x749804] == 1` gate in
+    /// handlers `83` and `85`. The executable never writes it and its BSS
+    /// starts zero, so the port defaults it false; tests may set it.
+    pub torture_wheel_table_offsets: bool,
+    /// Stand-in for the level byte `+0x62ba` bit 0 tested by handler
+    /// `0x9b`. Transient and unsaved; defaults false, tests may set it.
+    pub steal_gold_enabled: bool,
     /// Crypts placed by the latest room-object rebuild, keyed by
     /// `(owner, anchor_x, anchor_y)` and kept in placement order. Saved as
     /// one `crypt <owner> <anchor_x> <anchor_y> <x> <y>` line each.
@@ -10161,6 +10728,8 @@ impl World {
             heart_gold_slots: HEART_INCREASE_GOLD_SLOTS,
             graveyard_decompose: BTreeMap::new(),
             map_rng: MAP_RNG_INITIAL,
+            torture_wheel_table_offsets: false,
+            steal_gold_enabled: false,
             graveyard_crypts: BTreeMap::new(),
             imp_minimum: MINIMUM_IMPS,
             free_imp_interval: FREE_IMP_INTERVAL,
@@ -10348,6 +10917,10 @@ impl World {
                 at,
                 facing: (0, -1),
                 action_id: 0,
+                action_bits: 0,
+                action_timer: 0,
+                action_flags: 0,
+                action_target: (0, 0),
                 hp,
                 max_hp,
                 boss: placed.boss,
@@ -10372,6 +10945,9 @@ impl World {
                 on_fire_player: 0,
 
                 lightning_timer: 0,
+                purse: 0,
+                casino_big_winner_game_tick_remaining: 0,
+                casino_big_winner_winnings: 0,
                 brain: MessageBrain::default(),
                 movement_mode: 0,
                 prison_owner: 0,
@@ -11788,30 +12364,7 @@ impl World {
         owner: u8,
         accept_unowned: bool,
     ) -> Option<u8> {
-        let tile_owner = self.grid.owner(x, y);
-        if tile_owner != owner && !(accept_unowned && tile_owner == 0) {
-            return None;
-        }
-        let gate = match self.grid.terrain_code(x, y) {
-            28 => Some(18),
-            29 => Some(19),
-            33 => Some(20),
-            34 => Some(21),
-            36 => Some(22),
-            37 => Some(23),
-            _ => None,
-        };
-        if let Some(record) = gate {
-            if tile_owner == owner {
-                return Some(record);
-            }
-            return None;
-        }
-        match self.grid.get(x, y)? {
-            Tile::ClaimedPortal => Some(3),
-            Tile::Heart => Some(5),
-            tile => tile.room().map(RoomKind::kwd_index),
-        }
+        grid_room_index_at_for(&self.grid, x, y, owner, accept_unowned)
     }
 
     /// One owner's room list, for the portal draw and the existing room
@@ -11819,37 +12372,7 @@ impl World {
     /// requires its own id because the map paints its ground.
     fn room_list_for(&self, owner: u8) -> Vec<(u8, Vec<(i32, i32)>)> {
         let accept_unowned = owner == self.keeper_id();
-        let mut seen = std::collections::BTreeSet::new();
-        let mut rooms = Vec::new();
-        for y in 0..self.grid.height() {
-            for x in 0..self.grid.width() {
-                let Some(kind) = self.room_index_at_for(x, y, owner, accept_unowned) else {
-                    continue;
-                };
-                if !seen.insert((x, y)) {
-                    continue;
-                }
-                let mut tiles = vec![(x, y)];
-                let mut at = 0;
-                while at < tiles.len() {
-                    let (tx, ty) = tiles[at];
-                    at += 1;
-                    for next in [(tx + 1, ty), (tx - 1, ty), (tx, ty + 1), (tx, ty - 1)] {
-                        if seen.contains(&next) {
-                            continue;
-                        }
-                        if self.room_index_at_for(next.0, next.1, owner, accept_unowned)
-                            == Some(kind)
-                        {
-                            seen.insert(next);
-                            tiles.push(next);
-                        }
-                    }
-                }
-                rooms.push((kind, tiles));
-            }
-        }
-        rooms
+        grid_room_list_for(&self.grid, owner, accept_unowned)
     }
 
     /// The player's room list: every room the player owns, as its `Rooms.kwd`
@@ -11953,6 +12476,439 @@ impl World {
             }
         }
         objects
+    }
+
+    /// Whether `side` still owns an intact Dungeon Heart for the room
+    /// search in handler `0x98` (`room+0x97` bit 0 clear).
+    fn heart_intact_for(&self, side: u8) -> bool {
+        if side == self.keeper_id() {
+            self.heart_hp > 0
+        } else {
+            self.rivals
+                .iter()
+                .find(|rival| rival.id == side)
+                .map(RivalKeeper::alive)
+                .unwrap_or(false)
+        }
+    }
+
+    /// Owner rooms handler `0x98` may rob: kind 1 Treasury and kind 5
+    /// Dungeon Heart whose destroyed bit is clear. Uses the passed grid
+    /// because the creature pass takes the grid out of the world.
+    fn steal_gold_rooms(
+        &self,
+        grid: &Grid,
+        side: u8,
+    ) -> Vec<(u8, Vec<(i32, i32)>)> {
+        let accept_unowned = side == self.keeper_id();
+        let heart_ok = self.heart_intact_for(side);
+        grid_room_list_for(grid, side, accept_unowned)
+            .into_iter()
+            .filter(|(kind, _)| *kind == 1 || (*kind == 5 && heart_ok))
+            .collect()
+    }
+
+    /// Choose the Treasury or Heart handler `0x98` walks to and emit the
+    /// two map RNG draws it makes: one inside `0x4d9e80` for the free tile
+    /// and one for the eight-entry offset table.
+    ///
+    /// The port pools a side's gold, so every candidate sees the same
+    /// GoldTally. `0x46e3f0(..., 0x80)` is approximated by the anchor tile
+    /// existing; the tile occupied test in `0x4d9e80` and the tile-chain
+    /// Gold Pile scan collapse to the selected room tile because the port
+    /// stores gold only as a pooled tally. The offset is drawn and
+    /// discarded because `brain.point` and movement are tile-granular.
+    fn select_steal_gold_target(
+        &mut self,
+        actor_at: (i32, i32),
+        side: u8,
+        grid: &Grid,
+        winnings: u16,
+    ) -> Option<(i32, i32)> {
+        let rooms = self.steal_gold_rooms(grid, side);
+        if rooms.is_empty() {
+            return None;
+        }
+        let pooled = self.stored_gold(side);
+        let mut chosen: Option<Vec<(i32, i32)>> = None;
+        for require_tally in [true, false] {
+            if require_tally && pooled <= u32::from(winnings) {
+                continue;
+            }
+            let mut best: Option<(i64, usize)> = None;
+            for (index, (_, tiles)) in rooms.iter().enumerate() {
+                let anchor = tiles[0];
+                if grid.get(anchor.0, anchor.1).is_none() {
+                    continue;
+                }
+                let distance =
+                    steal_gold_anchor_distance(actor_at, anchor);
+                if best.map_or(true, |(known, _)| distance < known) {
+                    best = Some((distance, index));
+                }
+            }
+            if let Some((_, index)) = best {
+                chosen = Some(rooms[index].1.clone());
+                break;
+            }
+        }
+        let tiles = chosen?;
+        let count = tiles.len() as u32;
+        self.map_rng = map_rng_step(self.map_rng);
+        let steps = map_rng_draw(self.map_rng) % count.max(1);
+        let tile = tiles[steps as usize % tiles.len()];
+        self.map_rng = map_rng_step(self.map_rng);
+        let offset =
+            STEAL_GOLD_OFFSETS[(map_rng_draw(self.map_rng) & 7) as usize];
+        let _ = offset;
+        Some(tile)
+    }
+
+    /// Commit `0x46e650`'s move for a creature. The event `0x47` on a bad
+    /// point is omitted; the message 1 and `0x57` posts remain.
+    fn post_steal_gold_move_creature(
+        &mut self,
+        creature: &mut Creature,
+        target: (i32, i32),
+        grid: &Grid,
+        tick: u64,
+    ) -> bool {
+        if grid.get(target.0, target.1).is_none() {
+            let _ = creature.post_message(1, tick);
+            let _ = creature.post_message(0x57, tick);
+            return false;
+        }
+        let _ = creature.post_message(6, tick);
+        creature.brain.outer = 0x99;
+        creature.brain.point = Some(target);
+        if wind_job_active(creature.action_id) {
+            clear_work_action(creature);
+        }
+        true
+    }
+
+    /// Commit `0x46e650`'s move for a hero.
+    fn post_steal_gold_move_hero(
+        &mut self,
+        hero: &mut Hero,
+        target: (i32, i32),
+        grid: &Grid,
+        tick: u64,
+    ) -> bool {
+        if grid.get(target.0, target.1).is_none() {
+            let _ = hero.brain.post(1, tick);
+            let _ = hero.brain.post(0x57, tick);
+            return false;
+        }
+        let _ = hero.brain.post(6, tick);
+        hero.brain.outer = 0x99;
+        hero.brain.point = Some(target);
+        if wind_job_active(hero.action_id) {
+            clear_hero_action(hero);
+        }
+        true
+    }
+
+    /// Subtract stolen gold from the pooled treasury `side` holds.
+    fn debit_gold(&mut self, side: u8, amount: u32) {
+        if side == self.keeper_id() {
+            self.gold = self.gold.saturating_sub(amount);
+        } else if let Some(rival) =
+            self.rivals.iter_mut().find(|rival| rival.id == side)
+        {
+            rival.gold = rival.gold.saturating_sub(amount);
+        }
+    }
+
+    /// Apply `0x483380`'s add-and-cap to a creature's purse.
+    fn add_creature_gold_purse(creature: &mut Creature, amount: u32) {
+        let total = creature.purse.wrapping_add(amount);
+        let capacity = creature.gold_capacity();
+        creature.purse = if total >= capacity {
+            capacity
+        } else {
+            total
+        };
+    }
+
+    /// Apply `0x483380`'s add-and-cap to a hero's purse, using the
+    /// recorded species gold capacity and the world's level curves.
+    fn add_hero_gold_purse(
+        &self,
+        hero: &mut Hero,
+        record: u8,
+        amount: u32,
+    ) {
+        let base = creature_record_gold_capacity(record).unwrap_or(0);
+        let capacity = if hero.level <= 1 {
+            base
+        } else {
+            base.saturating_mul(self.curves.gold_percent(hero.level)) / 100
+        };
+        let total = hero.purse.wrapping_add(amount);
+        hero.purse = if total >= capacity {
+            capacity
+        } else {
+            total
+        };
+    }
+
+    /// Run handler `0x98` (`0x44f8d0`) on a creature.
+    pub fn run_steal_gold_98_creature(
+        &mut self,
+        creature: &mut Creature,
+        side: u8,
+        grid: &Grid,
+        tick: u64,
+    ) -> Option<bool> {
+        if creature.brain.current != 0x98 {
+            return None;
+        }
+        let winnings = creature.casino_big_winner_winnings;
+        if let Some(target) =
+            self.select_steal_gold_target(creature.at, side, grid, winnings)
+        {
+            let _ = self.post_steal_gold_move_creature(
+                creature, target, grid, tick,
+            );
+        }
+        Some(true)
+    }
+
+    /// Run handler `0x98` (`0x44f8d0`) on a hero.
+    pub fn run_steal_gold_98_hero(
+        &mut self,
+        hero: &mut Hero,
+        side: u8,
+        grid: &Grid,
+        tick: u64,
+    ) -> Option<bool> {
+        if hero.brain.current != 0x98 {
+            return None;
+        }
+        let winnings = hero.casino_big_winner_winnings;
+        if let Some(target) =
+            self.select_steal_gold_target(hero.at, side, grid, winnings)
+        {
+            let _ =
+                self.post_steal_gold_move_hero(hero, target, grid, tick);
+        }
+        Some(true)
+    }
+
+    /// Run handler `0x9a` (`0x44fe80`) on a creature.
+    ///
+    /// The port's room GoldTally is the pooled treasury, so the removed
+    /// amount is the lesser of that pool and the winnings. The event
+    /// `0x47` and manager event `0xca` are omitted.
+    pub fn run_steal_gold_9a_creature(
+        &mut self,
+        creature: &mut Creature,
+        _record: u8,
+        side: u8,
+        keeper: u8,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        if creature.brain.current != 0x9a {
+            return None;
+        }
+        let winnings = u32::from(creature.casino_big_winner_winnings);
+        let pool = self.stored_gold(side);
+        if !tile_owned_by_side(tile_owner, side, keeper) {
+            return Some(false);
+        }
+        if !matches!(tile, Some(Tile::Treasury) | Some(Tile::Heart)) {
+            return Some(false);
+        }
+        let removed = pool.min(winnings);
+        if removed == 0 {
+            let _ = creature.post_message(1, tick);
+            let accepted =
+                creature.post_message(0x98, tick).accepted;
+            return Some(accepted);
+        }
+        self.debit_gold(side, removed);
+        Self::add_creature_gold_purse(creature, removed);
+        if removed == winnings {
+            creature.casino_big_winner_game_tick_remaining = 0;
+            return Some(false);
+        }
+        creature.casino_big_winner_winnings =
+            (winnings - removed) as u16;
+        let _ = creature.post_message(1, tick);
+        let accepted = creature.post_message(0x98, tick).accepted;
+        Some(accepted)
+    }
+
+    /// Run handler `0x9a` (`0x44fe80`) on a hero.
+    pub fn run_steal_gold_9a_hero(
+        &mut self,
+        hero: &mut Hero,
+        record: u8,
+        side: u8,
+        keeper: u8,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        if hero.brain.current != 0x9a {
+            return None;
+        }
+        let winnings = u32::from(hero.casino_big_winner_winnings);
+        let pool = self.stored_gold(side);
+        if !tile_owned_by_side(tile_owner, side, keeper) {
+            return Some(false);
+        }
+        if !matches!(tile, Some(Tile::Treasury) | Some(Tile::Heart)) {
+            return Some(false);
+        }
+        let removed = pool.min(winnings);
+        if removed == 0 {
+            let _ = hero.brain.post(1, tick);
+            let accepted = hero.brain.post(0x98, tick).accepted;
+            return Some(accepted);
+        }
+        self.debit_gold(side, removed);
+        self.add_hero_gold_purse(hero, record, removed);
+        if removed == winnings {
+            hero.casino_big_winner_game_tick_remaining = 0;
+            return Some(false);
+        }
+        hero.casino_big_winner_winnings =
+            (winnings - removed) as u16;
+        let _ = hero.brain.post(1, tick);
+        let accepted = hero.brain.post(0x98, tick).accepted;
+        Some(accepted)
+    }
+
+    /// Dispatch handlers `0x98`..`0x9b` for one creature.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_steal_gold_chain_creature(
+        &mut self,
+        creature: &mut Creature,
+        record: u8,
+        side: u8,
+        keeper: u8,
+        grid: &Grid,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        match creature.brain.current {
+            0x98 => {
+                self.run_steal_gold_98_creature(creature, side, grid, tick)
+            }
+            0x99 => creature.run_steal_gold_99_handler_at(
+                tile, tile_owner, side, keeper, tick,
+            ),
+            0x9a => self.run_steal_gold_9a_creature(
+                creature, record, side, keeper, tile, tile_owner, tick,
+            ),
+            0x9b => {
+                creature.run_steal_gold_9b_handler(
+                    self.steal_gold_enabled,
+                    record,
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// Dispatch handlers `0x98`..`0x9b` for one hero.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_steal_gold_chain_hero(
+        &mut self,
+        hero: &mut Hero,
+        record: u8,
+        side: u8,
+        keeper: u8,
+        grid: &Grid,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        match hero.brain.current {
+            0x98 => self.run_steal_gold_98_hero(hero, side, grid, tick),
+            0x99 => hero.run_steal_gold_99_handler_at(
+                tile, tile_owner, side, keeper, tick,
+            ),
+            0x9a => self.run_steal_gold_9a_hero(
+                hero, record, side, keeper, tile, tile_owner, tick,
+            ),
+            0x9b => {
+                hero.run_steal_gold_9b_handler(
+                    self.steal_gold_enabled,
+                    record,
+                )
+            }
+            _ => None,
+        }
+    }
+
+    /// Compute the `44cd80` direction and `44cc60` indoor gate for one
+    /// Torture Chamber station by rebuilding its connected room tiles.
+    fn torture_station_context(
+        &self,
+        station: &RoomObject,
+    ) -> TortureStationContext {
+        let owner = station.owner;
+        let accept_unowned = owner == self.keeper_id();
+        let record = RoomKind::TortureChamber.kwd_index();
+        let mut tiles = vec![station.at];
+        let mut set = BTreeSet::new();
+        set.insert(station.at);
+        let mut at = 0;
+        while at < tiles.len() {
+            let (tx, ty) = tiles[at];
+            at += 1;
+            for next in [
+                (tx + 1, ty),
+                (tx - 1, ty),
+                (tx, ty + 1),
+                (tx, ty - 1),
+            ] {
+                if set.contains(&next) {
+                    continue;
+                }
+                if self.room_index_at_for(
+                    next.0,
+                    next.1,
+                    owner,
+                    accept_unowned,
+                ) == Some(record)
+                {
+                    set.insert(next);
+                    tiles.push(next);
+                }
+            }
+        }
+        let indoor = room_gate(
+            RoomKind::TortureChamber,
+            &set,
+            station.at,
+            &BTreeSet::new(),
+            0,
+        );
+        let mut align_x = -1i32;
+        let mut align_y = -1i32;
+        let dir = self.block2_dir(
+            &set,
+            station.at,
+            &mut align_x,
+            &mut align_y,
+        );
+        TortureStationContext {
+            dir,
+            indoor,
+            table_offsets: self.torture_wheel_table_offsets,
+        }
+    }
+
+    /// `(kind, x, y, owner)` key for a station's precomputed context.
+    fn torture_station_key(station: &RoomObject) -> (u8, i32, i32, u8) {
+        (station.kind, station.at.0, station.at.1, station.owner)
     }
 
     /// Every Torture Chamber object of every owner, for the kind-15
@@ -15693,6 +16649,10 @@ impl World {
                 at,
                 facing: (0, -1),
                 action_id: 0,
+                action_bits: 0,
+                action_timer: 0,
+                action_flags: 0,
+                action_target: (0, 0),
                 hp,
                 max_hp: hp,
                 boss,
@@ -15717,6 +16677,9 @@ impl World {
                 on_fire_player: 0,
 
                 lightning_timer: 0,
+                purse: 0,
+                casino_big_winner_game_tick_remaining: 0,
+                casino_big_winner_winnings: 0,
                 brain: MessageBrain::default(),
                 movement_mode: 0,
                 prison_owner: 0,
@@ -18193,7 +19156,7 @@ impl World {
                 hero.brain.outer = 0x83;
                 hero.brain.point = Some(cell);
                 if wind_job_active(hero.action_id) {
-                    hero.action_id = 0;
+                    clear_hero_action(hero);
                 }
                 Some(true)
             }
@@ -18206,6 +19169,16 @@ impl World {
     fn run_creatures(&mut self) {
         let snapshot = self.trap_combat_snapshot();
         let torture_objects = self.torture_room_objects();
+        let torture_contexts: BTreeMap<(u8, i32, i32, u8), TortureStationContext> =
+            torture_objects
+                .iter()
+                .map(|station| {
+                    (
+                        Self::torture_station_key(station),
+                        self.torture_station_context(station),
+                    )
+                })
+                .collect();
         let mut creatures = std::mem::take(&mut self.creatures);
         let mut doors = std::mem::take(&mut self.doors);
         let mut grid = std::mem::take(&mut self.grid);
@@ -18442,11 +19415,24 @@ impl World {
                     tick,
                 );
                 let record = creature.kind.kwd_index();
+                let chain_current = creature.brain.current;
                 let _ = creature.run_steal_gold_handler(
                     record,
                     &mut self.map_rng,
                     tick,
                 );
+                if matches!(chain_current, 0x98..=0x9b) {
+                    let _ = self.run_steal_gold_chain_creature(
+                        creature,
+                        record,
+                        side,
+                        keeper,
+                        &grid,
+                        room_tile,
+                        tile_owner,
+                        tick,
+                    );
+                }
                 let _ = self.run_torture_ally_handler(
                     creature,
                     &grid,
@@ -18472,13 +19458,19 @@ impl World {
                 {
                     tortured_raises.push(creature.id);
                 }
-                let _ = creature.run_torture_station_handler_at(
+                let _ = creature.run_torture_station_handler_full_at(
                     room_tile,
                     side,
                     &torture_objects,
                     &torture_allies,
                     creature.kind.scoring_flags(),
                     tick,
+                    |station| {
+                        torture_contexts
+                            .get(&Self::torture_station_key(&station))
+                            .copied()
+                            .unwrap_or_default()
+                    },
                 );
             }
             if self.tick_creature_clock(
@@ -20767,6 +21759,16 @@ impl World {
     fn run_heroes(&mut self) {
         let snapshot = self.trap_combat_snapshot();
         let torture_objects = self.torture_room_objects();
+        let torture_contexts: BTreeMap<(u8, i32, i32, u8), TortureStationContext> =
+            torture_objects
+                .iter()
+                .map(|station| {
+                    (
+                        Self::torture_station_key(station),
+                        self.torture_station_context(station),
+                    )
+                })
+                .collect();
         let mut lightning_reactions: Vec<CombatTarget> = Vec::new();
         let mut heroes = std::mem::take(&mut self.heroes);
         let mut creatures = std::mem::take(&mut self.creatures);
@@ -20887,12 +21889,26 @@ impl World {
                         .unwrap_or_else(|| hero.kind.kwd_index());
                     let room_tile =
                         grid.get(hero.at.0, hero.at.1);
+                    let tile_owner = grid.owner(hero.at.0, hero.at.1);
                     let side = hero.effective_side();
+                    let chain_current = hero.brain.current;
                     let _ = hero.run_steal_gold_handler(
                         record,
                         &mut self.map_rng,
                         self.tick,
                     );
+                    if matches!(chain_current, 0x98..=0x9b) {
+                        let _ = self.run_steal_gold_chain_hero(
+                            hero,
+                            record,
+                            side,
+                            keeper,
+                            &grid,
+                            room_tile,
+                            tile_owner,
+                            self.tick,
+                        );
+                    }
                     let _ =
                         self.run_torture_ally_handler_for_hero(
                             hero,
@@ -20920,13 +21936,19 @@ impl World {
                         station,
                         self.tick,
                     );
-                    let _ = hero.run_torture_station_handler_at(
+                    let _ = hero.run_torture_station_handler_full_at(
                         room_tile,
                         side,
                         &torture_objects,
                         &torture_allies,
                         flags,
                         self.tick,
+                        |station| {
+                            torture_contexts
+                                .get(&Self::torture_station_key(&station))
+                                .copied()
+                                .unwrap_or_default()
+                        },
                     );
                 }
             }
@@ -24640,6 +25662,7 @@ impl World {
                         imp_work_bonus,
                         room_work_bonus,
                         casino_big_winner_game_tick_remaining: 0,
+                        casino_big_winner_winnings: 0,
                         possessed_work_factor,
                         action_id: 0,
                         action_bits: 0,
@@ -25014,6 +26037,10 @@ impl World {
                         at,
                         facing: (0, -1),
                         action_id: 0,
+                        action_bits: 0,
+                        action_timer: 0,
+                        action_flags: 0,
+                        action_target: (0, 0),
                         hp,
                         max_hp,
                         boss,
@@ -25035,6 +26062,9 @@ impl World {
                         on_fire_counter,
                         on_fire_player,
                         lightning_timer,
+                        purse: 0,
+                        casino_big_winner_game_tick_remaining: 0,
+                        casino_big_winner_winnings: 0,
                         brain,
                         fear,
                         panic,
@@ -25481,6 +26511,8 @@ impl World {
             hatchery_last,
             graveyard_decompose,
             map_rng,
+            torture_wheel_table_offsets: false,
+            steal_gold_enabled: false,
             graveyard_crypts,
             heroes_slain,
             score,
@@ -27339,6 +28371,10 @@ mod tests {
             at: world.heart_at,
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 0,
             max_hp: 10,
             boss: false,
@@ -27363,6 +28399,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -28616,6 +29655,10 @@ mod tests {
             at: (19, 8),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -28640,6 +29683,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -28691,6 +29737,10 @@ mod tests {
             at: thief_at,
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -28715,6 +29765,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -28845,6 +29898,10 @@ mod tests {
             at: (20, 11),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -28869,6 +29926,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -28955,6 +30015,10 @@ mod tests {
             at: (20, 11),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -28979,6 +30043,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -29017,6 +30084,10 @@ mod tests {
             at: (5, 7),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -29041,6 +30112,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -29137,6 +30211,10 @@ mod tests {
             at: (9, 9),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -29161,6 +30239,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -29215,6 +30296,10 @@ mod tests {
             at: (21, 11),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 0,
             max_hp: 500,
             boss: false,
@@ -29239,6 +30324,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -29259,6 +30347,10 @@ mod tests {
             at: (5, 5),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 0,
             max_hp: 500,
             boss: false,
@@ -29283,6 +30375,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -29305,6 +30400,10 @@ mod tests {
             at: (5, 5),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 0,
             max_hp: 500,
             boss: false,
@@ -29329,6 +30428,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -29386,6 +30488,10 @@ mod tests {
             at: (20, 8),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -29410,6 +30516,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -29456,6 +30565,10 @@ mod tests {
             at: (20, 11),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -29480,6 +30593,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -29508,6 +30624,10 @@ mod tests {
             at: (20, 11),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -29532,6 +30652,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -29569,6 +30692,10 @@ mod tests {
             at: (20, 11),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 10,
             max_hp: 100,
             boss: false,
@@ -29593,6 +30720,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -29887,6 +31017,10 @@ mod tests {
             at: (20, 20),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -29911,6 +31045,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -29991,6 +31128,10 @@ mod tests {
             at: world.heart_at,
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 1000,
             max_hp: 1000,
             boss: false,
@@ -30015,6 +31156,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -30108,6 +31252,10 @@ mod tests {
             at,
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -30132,6 +31280,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -30176,6 +31327,10 @@ mod tests {
             at: (20, 11),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -30200,6 +31355,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -30257,6 +31415,10 @@ mod tests {
             at: (20, 11),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -30281,6 +31443,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -30618,6 +31783,10 @@ mod tests {
             at: (20, 8),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -30642,6 +31811,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -30745,6 +31917,10 @@ mod tests {
             at: (20, 6),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -30769,6 +31945,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -30796,6 +31975,10 @@ mod tests {
                 at,
                 facing: (0, -1),
                 action_id: 0,
+                action_bits: 0,
+                action_timer: 0,
+                action_flags: 0,
+                action_target: (0, 0),
                 hp,
                 max_hp: hp,
                 boss: false,
@@ -30820,6 +32003,9 @@ mod tests {
                 on_fire_player: 0,
 
                 lightning_timer: 0,
+                purse: 0,
+                casino_big_winner_game_tick_remaining: 0,
+                casino_big_winner_winnings: 0,
                 brain: MessageBrain::default(),
                 movement_mode: 0,
                 prison_owner: 0,
@@ -30848,6 +32034,10 @@ mod tests {
             at,
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp,
             max_hp: hp,
             boss: false,
@@ -30872,6 +32062,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -31553,6 +32746,283 @@ mod tests {
     }
 
     #[test]
+    fn steal_gold_98_picks_owner_room_and_advances_map_rng_twice() {
+        let mut world = open_world();
+        let keeper = world.keeper_id();
+        for y in 0..world.grid.height() {
+            for x in 0..world.grid.width() {
+                world.grid.set(x, y, Tile::Floor);
+            }
+        }
+        world.grid.set(18, 8, Tile::Treasury);
+        world.grid.set_owner(18, 8, keeper);
+        world.gold = 1000;
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (10, 10));
+        actor.owner = keeper;
+        actor.brain.current = 0x98;
+        actor.casino_big_winner_winnings = 500;
+        actor.action_id = 0x23;
+        actor.action_bits = 3;
+        actor.action_timer = 2;
+        actor.action_target = (1, 1);
+        let start_rng = world.map_rng;
+        let grid = world.grid.clone();
+        assert_eq!(
+            world.run_steal_gold_98_creature(
+                &mut actor,
+                keeper,
+                &grid,
+                50,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.brain.current, 6);
+        assert_eq!(actor.brain.outer, 0x99);
+        assert_eq!(actor.brain.point, Some((18, 8)));
+        assert_eq!(actor.action_id, 0);
+        let one = map_rng_step(start_rng);
+        assert_eq!(world.map_rng, map_rng_step(one));
+
+        let mut hero = statue(2, (10, 10), 100);
+        hero.brain.current = 0x98;
+        hero.casino_big_winner_winnings = 500;
+        hero.action_id = 0x23;
+        world.map_rng = start_rng;
+        assert_eq!(
+            world.run_steal_gold_98_hero(
+                &mut hero,
+                keeper,
+                &grid,
+                51,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 6);
+        assert_eq!(hero.brain.outer, 0x99);
+        assert_eq!(hero.brain.point, Some((18, 8)));
+        assert_eq!(hero.action_id, 0);
+        assert_eq!(world.map_rng, map_rng_step(one));
+
+        world.grid.set(18, 8, Tile::Floor);
+        let grid = world.grid.clone();
+        let mut nope = Creature::new(3, CreatureKind::Goblin, (4, 4));
+        nope.brain.current = 0x98;
+        world.map_rng = start_rng;
+        assert_eq!(
+            world.run_steal_gold_98_creature(
+                &mut nope,
+                keeper,
+                &grid,
+                52,
+            ),
+            Some(true)
+        );
+        assert_eq!(nope.brain.current, 0x98);
+        assert_eq!(world.map_rng, start_rng);
+    }
+
+    #[test]
+    fn steal_gold_99_turns_then_posts_9a() {
+        for keeper_side in [true, false] {
+            let world = open_world();
+            let keeper = world.keeper_id();
+            let owner = if keeper_side { keeper } else { 4 };
+            let mut actor =
+                Creature::new(1, CreatureKind::Goblin, (18, 8));
+            actor.owner = owner;
+            actor.brain.current = 0x99;
+            let mut calls = 0;
+            while actor.brain.current == 0x99 && calls < 8 {
+                assert_eq!(
+                    actor.run_steal_gold_99_handler_at(
+                        Some(Tile::Treasury),
+                        owner,
+                        owner,
+                        keeper,
+                        40 + calls as u64,
+                    ),
+                    Some(true)
+                );
+                calls += 1;
+            }
+            assert!(calls > 0 && calls <= 8);
+            assert_eq!(actor.brain.current, 0x9a);
+
+            let mut wrong = Creature::new(2, CreatureKind::Goblin, (18, 8));
+            wrong.brain.current = 0x99;
+            assert_eq!(
+                wrong.run_steal_gold_99_handler_at(
+                    Some(Tile::Treasury),
+                    owner,
+                    owner,
+                    keeper,
+                    60,
+                ),
+                Some(true)
+            );
+            assert_eq!(wrong.brain.current, 0x99);
+        }
+        let mut hero = statue(3, (18, 8), 100);
+        hero.brain.current = 0x99;
+        let mut calls = 0;
+        while hero.brain.current == 0x99 && calls < 8 {
+            assert_eq!(
+                hero.run_steal_gold_99_handler_at(
+                    Some(Tile::Heart),
+                    4,
+                    4,
+                    3,
+                    70,
+                ),
+                Some(true)
+            );
+            calls += 1;
+        }
+        assert_eq!(hero.brain.current, 0x9a);
+    }
+
+    #[test]
+    fn steal_gold_9a_moves_pooled_gold_and_posts_98_on_partial() {
+        let mut world = open_world();
+        let keeper = world.keeper_id();
+        world.gold = 1000;
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (18, 8));
+        actor.owner = keeper;
+        actor.brain.current = 0x9a;
+        actor.casino_big_winner_winnings = 400;
+        actor.casino_big_winner_game_tick_remaining = 7;
+        assert_eq!(
+            world.run_steal_gold_9a_creature(
+                &mut actor,
+                CreatureKind::Goblin.kwd_index(),
+                keeper,
+                keeper,
+                Some(Tile::Treasury),
+                keeper,
+                80,
+            ),
+            Some(false)
+        );
+        assert_eq!(world.gold, 600);
+        assert_eq!(actor.purse, 400);
+        assert_eq!(actor.casino_big_winner_game_tick_remaining, 0);
+
+        world.gold = 250;
+        let mut partial = Creature::new(2, CreatureKind::Goblin, (18, 8));
+        partial.owner = keeper;
+        partial.brain.current = 0x9a;
+        partial.casino_big_winner_winnings = 400;
+        partial.casino_big_winner_game_tick_remaining = 9;
+        assert_eq!(
+            world.run_steal_gold_9a_creature(
+                &mut partial,
+                CreatureKind::Goblin.kwd_index(),
+                keeper,
+                keeper,
+                Some(Tile::Heart),
+                keeper,
+                81,
+            ),
+            Some(true)
+        );
+        assert_eq!(world.gold, 0);
+        assert_eq!(partial.purse, 250);
+        assert_eq!(partial.casino_big_winner_winnings, 150);
+        assert_eq!(partial.casino_big_winner_game_tick_remaining, 9);
+        assert_eq!(partial.brain.current, 0x98);
+
+        world.gold = 250;
+        let mut hero = statue(3, (18, 8), 100);
+        hero.brain.current = 0x9a;
+        hero.casino_big_winner_winnings = 400;
+        assert_eq!(
+            world.run_steal_gold_9a_hero(
+                &mut hero,
+                CreatureKind::Goblin.kwd_index(),
+                keeper,
+                keeper,
+                Some(Tile::Treasury),
+                keeper,
+                82,
+            ),
+            Some(true)
+        );
+        assert_eq!(world.gold, 0);
+        assert_eq!(hero.purse, 250);
+        assert_eq!(hero.casino_big_winner_winnings, 150);
+        assert_eq!(hero.brain.current, 0x98);
+    }
+
+    #[test]
+    fn steal_gold_9b_gates_and_starts_jobs() {
+        let world = open_world();
+        let mut actor = Creature::new(1, CreatureKind::Imp, (4, 4));
+        actor.brain.current = 0x9b;
+        actor.brain.think_count = 1;
+        actor.action_id = 0x24;
+        actor.action_bits = 3;
+        actor.action_timer = 4;
+        actor.action_flags = 1;
+        let imp_record = CreatureKind::Imp.kwd_index();
+        assert!(!creature_record_action_script(imp_record, 0x1c));
+        assert_eq!(
+            actor.run_steal_gold_9b_handler(false, imp_record),
+            Some(false)
+        );
+        assert_eq!(actor.action_id, 0x24);
+        assert_eq!(
+            actor.run_steal_gold_9b_handler(true, imp_record),
+            Some(true)
+        );
+        assert_eq!(actor.action_id, 0x23);
+        assert_eq!(actor.action_bits, 0);
+        assert_eq!(actor.action_timer, 2);
+        assert_eq!(actor.action_target, (4, 4));
+        assert_eq!(actor.action_flags, 0);
+
+        let mut bile = Creature::new(2, CreatureKind::BileDemon, (5, 5));
+        bile.brain.current = 0x9b;
+        let bile_record = bile.kind.kwd_index();
+        assert_eq!(
+            bile.run_steal_gold_9b_handler(true, bile_record),
+            Some(true)
+        );
+        assert_eq!(bile.action_id, 0x39);
+
+        let mut missing = Creature::new(3, CreatureKind::Imp, (6, 6));
+        missing.brain.current = 0x9b;
+        assert_eq!(
+            missing.run_steal_gold_9b_handler(true, 0xff),
+            Some(false)
+        );
+        assert_eq!(missing.action_id, 0);
+
+        let mut active = Creature::new(4, CreatureKind::Imp, (7, 7));
+        active.brain.current = 0x9b;
+        active.brain.think_count = 2;
+        active.action_id = 0x24;
+        assert_eq!(
+            active.run_steal_gold_9b_handler(true, imp_record),
+            Some(true)
+        );
+        assert_eq!(active.action_id, 0x24);
+
+        let mut hero = statue(5, (8, 8), 100);
+        hero.brain.current = 0x9b;
+        hero.action_id = 0;
+        assert_eq!(
+            hero.run_steal_gold_9b_handler(true, imp_record),
+            Some(true)
+        );
+        assert_eq!(hero.action_id, 0x23);
+        assert_eq!(hero.action_timer, 2);
+        let _ = world.steal_gold_enabled;
+        assert_eq!(creature_record_gold_capacity(1), Some(1400));
+        assert_eq!(creature_record_gold_capacity(44), Some(7500));
+        assert_eq!(creature_record_gold_capacity(0), None);
+    }
+
+    #[test]
     fn torture_ally_handler_runs_for_heroes() {
         let mut world = open_world();
         let keeper = world.keeper_id();
@@ -32034,6 +33504,10 @@ mod tests {
             at: (19, 8),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 500,
             max_hp: 500,
             boss: false,
@@ -32058,6 +33532,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -32166,6 +33643,10 @@ mod tests {
             at: (3, 5),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -32190,6 +33671,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -32263,6 +33747,10 @@ mod tests {
             at: (3, 5),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -32287,6 +33775,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -32899,6 +34390,10 @@ mod tests {
             at: (21, 12),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 30,
             max_hp: 30,
             boss: false,
@@ -32923,6 +34418,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -32998,6 +34496,10 @@ mod tests {
             at: (30, 18),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 60,
             max_hp: 60,
             boss: false,
@@ -33022,6 +34524,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -34721,6 +36226,10 @@ mod tests {
             at: (4, 3),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 0,
             max_hp: 10,
             boss: false,
@@ -34745,6 +36254,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -37165,6 +38677,10 @@ mod tests {
             at: (8, 5),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 1_000,
             max_hp: 1_000,
             boss: false,
@@ -37189,6 +38705,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -37243,6 +38762,10 @@ mod tests {
             at: (8, 5),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -37267,6 +38790,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -37319,6 +38845,10 @@ mod tests {
             at: (8, 5),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -37343,6 +38873,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -37753,6 +39286,10 @@ mod tests {
             at: (8, 5),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 2_000,
             max_hp: 2_000,
             boss: false,
@@ -37776,6 +39313,9 @@ mod tests {
             on_fire_counter: 0,
             on_fire_player: 0,
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -37817,6 +39357,10 @@ mod tests {
             at: (8, 5),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 1_000,
             max_hp: 1_000,
             boss: false,
@@ -37841,6 +39385,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -37893,6 +39440,10 @@ mod tests {
             at: (5, 9),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -37917,6 +39468,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -38042,6 +39596,10 @@ mod tests {
             at: (9, 5),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 400,
             max_hp: 400,
             boss: false,
@@ -38065,6 +39623,9 @@ mod tests {
             on_fire_counter: 0,
             on_fire_player: 0,
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -38180,6 +39741,10 @@ mod tests {
             at: (11, 5),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 1_000,
             max_hp: 1_000,
             boss: false,
@@ -38204,6 +39769,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -38255,6 +39823,10 @@ mod tests {
             at,
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp,
             max_hp: hp,
             boss: false,
@@ -38279,6 +39851,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -38293,6 +39868,10 @@ mod tests {
             at,
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp,
             max_hp,
             boss: false,
@@ -38317,6 +39896,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -39435,6 +41017,10 @@ mod tests {
             at: (10, 10),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -39459,6 +41045,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -40500,6 +42089,10 @@ mod tests {
             at: (21, 10),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 1000,
             max_hp: 1000,
             boss: false,
@@ -40524,6 +42117,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -40566,6 +42162,10 @@ mod tests {
             at: (21, 10),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 1000,
             max_hp: 1000,
             boss: false,
@@ -40590,6 +42190,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -40689,6 +42292,10 @@ mod tests {
             at: (21, 10),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 0,
             max_hp: 300,
             boss: false,
@@ -40713,6 +42320,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -40755,6 +42365,10 @@ mod tests {
             at: (21, 10),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 1000,
             max_hp: 1000,
             boss: false,
@@ -40779,6 +42393,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -40867,6 +42484,10 @@ mod tests {
             at: (6, 2),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -40891,6 +42512,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -41409,6 +43033,10 @@ mod tests {
             at: (8, 5),
             facing: (0, -1),
             action_id: 0,
+            action_bits: 0,
+            action_timer: 0,
+            action_flags: 0,
+            action_target: (0, 0),
             hp: 100,
             max_hp: 100,
             boss: false,
@@ -41433,6 +43061,9 @@ mod tests {
             on_fire_player: 0,
 
             lightning_timer: 0,
+            purse: 0,
+            casino_big_winner_game_tick_remaining: 0,
+            casino_big_winner_winnings: 0,
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
@@ -41511,6 +43142,10 @@ mod tests {
                 at: (*x, *y),
                 facing: (0, -1),
                 action_id: 0,
+                action_bits: 0,
+                action_timer: 0,
+                action_flags: 0,
+                action_target: (0, 0),
                 hp: 300,
                 max_hp: 300,
                 boss: false,
@@ -41535,6 +43170,9 @@ mod tests {
                 on_fire_player: 0,
 
                 lightning_timer: 0,
+                purse: 0,
+                casino_big_winner_game_tick_remaining: 0,
+                casino_big_winner_winnings: 0,
                 brain: MessageBrain::default(),
                 movement_mode: 0,
                 prison_owner: 0,
@@ -41602,6 +43240,10 @@ mod tests {
                 at: (*x, *y),
                 facing: (0, -1),
                 action_id: 0,
+                action_bits: 0,
+                action_timer: 0,
+                action_flags: 0,
+                action_target: (0, 0),
                 hp: 300,
                 max_hp: 300,
                 boss: false,
@@ -41626,6 +43268,9 @@ mod tests {
                 on_fire_player: 0,
 
                 lightning_timer: 0,
+                purse: 0,
+                casino_big_winner_game_tick_remaining: 0,
+                casino_big_winner_winnings: 0,
                 brain: MessageBrain::default(),
                 movement_mode: 0,
                 prison_owner: 0,

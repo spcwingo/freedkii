@@ -961,14 +961,20 @@ scratch words at `+0x64`/`+0x66`/`+0x68`, and `82` also cancels an active
 job other than `0x15`. Heroes carry the same `7f`/`82`/`84` torture
 handlers. Handler `85` now runs in both passes: it selects a free kind
 8/`0x3d` station within the shifted distance, records `PrisonOwner`,
-starts job `0x24`/`0x25`, sets the kind-8 scratch word, handles the chair
-`0x80000` flag, and posts `0x7f`; its facing/stride/animation tail is
-omitted, station order is the port's row-major list, and heroes store
-only the job id. Handlers `48`/`49` run from the creature pass and `95`
-from both passes; the `98`..`9b` chain remains unported. Heroes carry the
-reaction brain, message health cost, lightning timer, movement mode and
-`PrisonOwner`, but have no full action block (target, timer, flags), so
-only creatures run actions 52/53.
+starts job `0x24`/`0x25`, sets the kind-8 scratch word, runs the
+facing/stride/animation tail from connected chamber tiles, handles the
+chair `0x80000` flag, and posts `0x7f`. Station order is row-major, the
+`[0x749804]` wheel-table flag defaults false, and the `0x80`/`0x85` busy
+messages are approximations. Handlers `48`/`49` run from the creature
+pass and `95`..`9b` from both passes: `98` selects an owned Treasury or
+intact Heart using pooled gold and tile-granular points, `99` turns and
+posts `9a`, `9a` moves pooled gold into the purse (capped by the
+capacity table or hero curve) and clears the countdown, and `9b` gates on
+`World.steal_gold_enabled` (default false) before starting `0x39`/`0x23`.
+The `47`/`ca` manager events and `4d9e80` free-tile selection are
+omitted. Heroes carry the reaction brain, message health cost, lightning
+timer, movement mode, `PrisonOwner` and the full action block; only
+creatures run actions 52/53.
 `OnFireCounter` expiry visuals/audio remain recorded but not modelled.
 There is still no generic shot object or class-2/class-4 target layer in the
 port.

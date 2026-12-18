@@ -7207,10 +7207,11 @@ creature's side and the Combat Pit test ignoring ownership.
   if accepted. Otherwise it zeroes `+0x95`, `+0x44+0x53/+0x55`,
   `+0x64`, and `+0x44+0x22/+0x24`, returning 0. The port models the tile,
   station, `< 0x1800` distance, `PrisonOwner`, job `0x24`/`0x25`, scratch
-  words and `0x7f` cleanup for creatures and heroes. It approximates the
-  station search with row-major room objects and busy messages `0x80`/
-  `0x85`, checks the chair `0x80000` flag, and omits the facing, stride
-  and animation tail; heroes store only the job id.
+  words, the facing/stride/animation tail and `0x7f` cleanup for creatures
+  and heroes. It approximates the station search with row-major room
+  objects, busy messages `0x80`/`0x85`, connected chamber tiles for the
+  room context, and the `[0x749804]` wheel-table flag defaulting false;
+  the chair `0x80000` flag is checked.
 
 **`95`, `97`..`9b`.** `97` is the Casino check above. `95` (`0x44f750`)
 cancels an active job on think count 1 and then tests
@@ -7222,7 +7223,7 @@ later thinks, if no job is active it starts position job `0x23` with
 `0x48e6b0`; when think count reaches `10 * [0x6dd618]` it posts message
 1 and `0x98` through `0x483240` and returns 1. The port reads action-slot
 presence from `Creatures.kwd` and runs this step from the creature and
-hero passes; `0x98`..`0x9b` remain unported.
+hero passes, along with `0x98`..`0x9b`.
 
 `98` (`0x44f8d0`) searches the owner's RoomList for kind-1 Treasury, or
 kind-5 Dungeon Heart with `+0x97` bit 0 clear, whose GoldTally
@@ -7261,7 +7262,14 @@ result, otherwise it clears `creature+0x3f1` and returns 0.
 it cancels an active job; an active job then returns 1. Otherwise
 `0x48c5d0(def, 0x1c)` bit 0 starts job `0x39` argument 1 via `0x48e700`,
 else `0x48c5d0(def, 8)` bit 0 starts job `0x23` argument 1; returns 1 when
-the start succeeds and 0 when neither bit is set or the start fails.
+the start succeeds and 0 when neither bit is set or the start fails. The
+port runs `0x98`..`0x9b` from both passes. `0x98` uses a pooled owner
+GoldTally, tests target existence in place of `0x46e3f0`, picks the first
+room tile in place of `0x4d9e80`, and uses tile centres for the point and
+offset. `0x9a` removes from the pooled tally, adds to the purse capped by
+the creature capacity table or hero curve, and omits the `0x47`/`0xca`
+manager events. `0x9b` gates on the transient `World.steal_gold_enabled`
+field, default false.
 
 **`a7`..`a9`.** These three handlers are kind 0 (the table's kind byte
 is 0 even though their ids sort between kind-18 messages):
