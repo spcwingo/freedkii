@@ -4736,6 +4736,14 @@ fn note_cyclone_on_brain(brain: &mut MessageBrain, tick: u64) {
     brain.wind_spun = true;
 }
 
+/// One owned Treasury or Dungeon Heart room with its reconciled gold.
+struct StealGoldRoom {
+    kind: u8,
+    anchor: (i32, i32),
+    tiles: Vec<(i32, i32)>,
+    tally: u32,
+}
+
 /// The eight sub-tile offsets handler `0x98` ORs into its target point,
 /// from `0x6893f0`.
 const STEAL_GOLD_OFFSETS: [(i32, i32); 8] = [
@@ -9763,6 +9771,10 @@ pub struct World {
     /// Stand-in for the level byte `+0x62ba` bit 0 tested by handler
     /// `0x9b`. Transient and unsaved; defaults false, tests may set it.
     pub steal_gold_enabled: bool,
+    /// Per-room `GoldTally` reconciliation for the steal-gold handlers,
+    /// keyed by `(side, room kind, anchor_x, anchor_y)` and derived from
+    /// the pooled gold. Transient and unsaved.
+    pub steal_gold_room_gold: BTreeMap<(u8, u8, i32, i32), u32>,
     /// Crypts placed by the latest room-object rebuild, keyed by
     /// `(owner, anchor_x, anchor_y)` and kept in placement order. Saved as
     /// one `crypt <owner> <anchor_x> <anchor_y> <x> <y>` line each.
@@ -10730,6 +10742,7 @@ impl World {
             map_rng: MAP_RNG_INITIAL,
             torture_wheel_table_offsets: false,
             steal_gold_enabled: false,
+            steal_gold_room_gold: BTreeMap::new(),
             graveyard_crypts: BTreeMap::new(),
             imp_minimum: MINIMUM_IMPS,
             free_imp_interval: FREE_IMP_INTERVAL,
@@ -12492,32 +12505,136 @@ impl World {
         }
     }
 
-    /// Owner rooms handler `0x98` may rob: kind 1 Treasury and kind 5
-    /// Dungeon Heart whose destroyed bit is clear. Uses the passed grid
-    /// because the creature pass takes the grid out of the world.
-    fn steal_gold_rooms(
+    /// Owner Treasury and Dungeon Heart rooms for `side`, in scan order.
+    fn owner_gold_rooms(
         &self,
         grid: &Grid,
         side: u8,
     ) -> Vec<(u8, Vec<(i32, i32)>)> {
         let accept_unowned = side == self.keeper_id();
-        let heart_ok = self.heart_intact_for(side);
         grid_room_list_for(grid, side, accept_unowned)
             .into_iter()
-            .filter(|(kind, _)| *kind == 1 || (*kind == 5 && heart_ok))
+            .filter(|(kind, _)| *kind == 1 || *kind == 5)
             .collect()
+    }
+
+    /// Capacity of a room's `GoldTally` in gold units.
+    fn steal_gold_room_capacity(kind: u8, tiles: usize) -> u32 {
+        if kind == 1 {
+            (tiles as u32).saturating_mul(TREASURY_TILE_CAPACITY)
+        } else {
+            HEART_TREASURY_CAPACITY
+        }
+    }
+
+    /// Reconcile `side`'s per-room GoldTally map against its pooled gold.
+    ///
+    /// The port keeps one pooled bank, while the original stores gold in
+    /// each room's `+0x49`. Existing entries carry across by room anchor
+    /// (or by a surviving tile); stale rooms are dropped. A deficit is
+    /// filled in room scan order up to room capacity, excess is removed
+    /// from the rooms in reverse order, and any pooled gold beyond total
+    /// capacity stays unassigned.
+    fn reconcile_steal_gold_rooms(
+        &mut self,
+        grid: &Grid,
+        side: u8,
+    ) -> Vec<StealGoldRoom> {
+        let rooms = self.owner_gold_rooms(grid, side);
+        let mut old: BTreeMap<(u8, i32, i32), u32> = BTreeMap::new();
+        let stale: Vec<(u8, u8, i32, i32)> = self
+            .steal_gold_room_gold
+            .keys()
+            .copied()
+            .filter(|(owner, _, _, _)| *owner == side)
+            .collect();
+        for key in stale {
+            if let Some(value) = self.steal_gold_room_gold.remove(&key) {
+                old.insert((key.1, key.2, key.3), value);
+            }
+        }
+        let mut out = Vec::with_capacity(rooms.len());
+        for (kind, tiles) in rooms {
+            let Some(anchor) = tiles.first().copied() else {
+                continue;
+            };
+            let capacity =
+                Self::steal_gold_room_capacity(kind, tiles.len());
+            let tally = if let Some(value) =
+                old.remove(&(kind, anchor.0, anchor.1))
+            {
+                value.min(capacity)
+            } else {
+                let mut carried = 0u32;
+                let mut carried_key = None;
+                for (&(old_kind, old_x, old_y), &value) in old.iter() {
+                    if old_kind == kind
+                        && tiles.contains(&(old_x, old_y))
+                    {
+                        carried = value.min(capacity);
+                        carried_key =
+                            Some((old_kind, old_x, old_y));
+                        break;
+                    }
+                }
+                if let Some(key) = carried_key {
+                    old.remove(&key);
+                }
+                carried
+            };
+            out.push(StealGoldRoom { kind, anchor, tiles, tally });
+        }
+        let pooled = self.stored_gold(side);
+        let kept = out
+            .iter()
+            .map(|room| room.tally)
+            .fold(0u32, u32::saturating_add);
+        if kept < pooled {
+            let mut need = pooled - kept;
+            for room in out.iter_mut() {
+                if need == 0 {
+                    break;
+                }
+                let capacity = Self::steal_gold_room_capacity(
+                    room.kind,
+                    room.tiles.len(),
+                );
+                let add =
+                    need.min(capacity.saturating_sub(room.tally));
+                room.tally = room.tally.saturating_add(add);
+                need -= add;
+            }
+        } else if kept > pooled {
+            let mut excess = kept - pooled;
+            for room in out.iter_mut().rev() {
+                if excess == 0 {
+                    break;
+                }
+                let take = excess.min(room.tally);
+                room.tally -= take;
+                excess -= take;
+            }
+        }
+        for room in &out {
+            if room.tally > 0 {
+                self.steal_gold_room_gold.insert(
+                    (side, room.kind, room.anchor.0, room.anchor.1),
+                    room.tally,
+                );
+            }
+        }
+        out
     }
 
     /// Choose the Treasury or Heart handler `0x98` walks to and emit the
     /// two map RNG draws it makes: one inside `0x4d9e80` for the free tile
     /// and one for the eight-entry offset table.
     ///
-    /// The port pools a side's gold, so every candidate sees the same
-    /// GoldTally. `0x46e3f0(..., 0x80)` is approximated by the anchor tile
-    /// existing; the tile occupied test in `0x4d9e80` and the tile-chain
-    /// Gold Pile scan collapse to the selected room tile because the port
-    /// stores gold only as a pooled tally. The offset is drawn and
-    /// discarded because `brain.point` and movement are tile-granular.
+    /// The per-room tally is reconciled from the pooled gold. The first
+    /// scan requires the room's tally to exceed the winnings; the fallback
+    /// ignores it. `0x46e3f0(..., 0x80)` is approximated by the anchor tile
+    /// existing, and the tile occupied test in `0x4d9e80` and the tile-chain
+    /// Gold Pile scan collapse to the selected room tile.
     fn select_steal_gold_target(
         &mut self,
         actor_at: (i32, i32),
@@ -12525,19 +12642,27 @@ impl World {
         grid: &Grid,
         winnings: u16,
     ) -> Option<(i32, i32)> {
-        let rooms = self.steal_gold_rooms(grid, side);
-        if rooms.is_empty() {
+        let heart_ok = self.heart_intact_for(side);
+        let rooms = self.reconcile_steal_gold_rooms(grid, side);
+        let eligible: Vec<&StealGoldRoom> = rooms
+            .iter()
+            .filter(|room| {
+                room.kind == 1 || (room.kind == 5 && heart_ok)
+            })
+            .collect();
+        if eligible.is_empty() {
             return None;
         }
-        let pooled = self.stored_gold(side);
-        let mut chosen: Option<Vec<(i32, i32)>> = None;
+        let mut chosen: Option<&StealGoldRoom> = None;
         for require_tally in [true, false] {
-            if require_tally && pooled <= u32::from(winnings) {
-                continue;
-            }
             let mut best: Option<(i64, usize)> = None;
-            for (index, (_, tiles)) in rooms.iter().enumerate() {
-                let anchor = tiles[0];
+            for (index, room) in eligible.iter().enumerate() {
+                if require_tally
+                    && room.tally <= u32::from(winnings)
+                {
+                    continue;
+                }
+                let anchor = room.anchor;
                 if grid.get(anchor.0, anchor.1).is_none() {
                     continue;
                 }
@@ -12548,15 +12673,15 @@ impl World {
                 }
             }
             if let Some((_, index)) = best {
-                chosen = Some(rooms[index].1.clone());
+                chosen = Some(eligible[index]);
                 break;
             }
         }
-        let tiles = chosen?;
-        let count = tiles.len() as u32;
+        let chosen = chosen?;
+        let count = chosen.tiles.len() as u32;
         self.map_rng = map_rng_step(self.map_rng);
         let steps = map_rng_draw(self.map_rng) % count.max(1);
-        let tile = tiles[steps as usize % tiles.len()];
+        let tile = chosen.tiles[steps as usize % chosen.tiles.len()];
         self.map_rng = map_rng_step(self.map_rng);
         let offset =
             STEAL_GOLD_OFFSETS[(map_rng_draw(self.map_rng) & 7) as usize];
@@ -12564,16 +12689,20 @@ impl World {
         Some(tile)
     }
 
-    /// Commit `0x46e650`'s move for a creature. The event `0x47` on a bad
-    /// point is omitted; the message 1 and `0x57` posts remain.
+    /// Commit `0x46e650`'s move for a creature and log event `0x47` when
+    /// the target point is unreachable.
     fn post_steal_gold_move_creature(
         &mut self,
         creature: &mut Creature,
+        side: u8,
         target: (i32, i32),
         grid: &Grid,
         tick: u64,
     ) -> bool {
         if grid.get(target.0, target.1).is_none() {
+            self.log(format!(
+                "Casino winner stranded: event 0x47, side {side}."
+            ));
             let _ = creature.post_message(1, tick);
             let _ = creature.post_message(0x57, tick);
             return false;
@@ -12587,15 +12716,20 @@ impl World {
         true
     }
 
-    /// Commit `0x46e650`'s move for a hero.
+    /// Commit `0x46e650`'s move for a hero and log event `0x47` when the
+    /// target point is unreachable.
     fn post_steal_gold_move_hero(
         &mut self,
         hero: &mut Hero,
+        side: u8,
         target: (i32, i32),
         grid: &Grid,
         tick: u64,
     ) -> bool {
         if grid.get(target.0, target.1).is_none() {
+            self.log(format!(
+                "Casino winner stranded: event 0x47, side {side}."
+            ));
             let _ = hero.brain.post(1, tick);
             let _ = hero.brain.post(0x57, tick);
             return false;
@@ -12617,6 +12751,23 @@ impl World {
             self.rivals.iter_mut().find(|rival| rival.id == side)
         {
             rival.gold = rival.gold.saturating_sub(amount);
+        }
+    }
+
+    /// Subtract stolen gold from the pooled bank and the source room.
+    fn debit_gold_from_room(
+        &mut self,
+        side: u8,
+        room: &StealGoldRoom,
+        amount: u32,
+    ) {
+        self.debit_gold(side, amount);
+        let left = room.tally.saturating_sub(amount);
+        let key = (side, room.kind, room.anchor.0, room.anchor.1);
+        if left == 0 {
+            self.steal_gold_room_gold.remove(&key);
+        } else {
+            self.steal_gold_room_gold.insert(key, left);
         }
     }
 
@@ -12669,7 +12820,7 @@ impl World {
             self.select_steal_gold_target(creature.at, side, grid, winnings)
         {
             let _ = self.post_steal_gold_move_creature(
-                creature, target, grid, tick,
+                creature, side, target, grid, tick,
             );
         }
         Some(true)
@@ -12690,23 +12841,26 @@ impl World {
         if let Some(target) =
             self.select_steal_gold_target(hero.at, side, grid, winnings)
         {
-            let _ =
-                self.post_steal_gold_move_hero(hero, target, grid, tick);
+            let _ = self.post_steal_gold_move_hero(
+                hero, side, target, grid, tick,
+            );
         }
         Some(true)
     }
 
     /// Run handler `0x9a` (`0x44fe80`) on a creature.
     ///
-    /// The port's room GoldTally is the pooled treasury, so the removed
-    /// amount is the lesser of that pool and the winnings. The event
-    /// `0x47` and manager event `0xca` are omitted.
+    /// The owner's pooled money is checked first for the shortfall event
+    /// `0x47`, then the current tile must be the side's Treasury or Heart.
+    /// The room's reconciled GoldTally is debited up to the winnings; a
+    /// successful removal logs sound cue `0xca` and credits the purse.
     pub fn run_steal_gold_9a_creature(
         &mut self,
         creature: &mut Creature,
         _record: u8,
         side: u8,
         keeper: u8,
+        grid: &Grid,
         tile: Option<Tile>,
         tile_owner: u8,
         tick: u64,
@@ -12716,21 +12870,38 @@ impl World {
         }
         let winnings = u32::from(creature.casino_big_winner_winnings);
         let pool = self.stored_gold(side);
+        if pool < winnings {
+            self.log(format!(
+                "Casino winner's owner is short: event 0x47, side {side}."
+            ));
+        }
         if !tile_owned_by_side(tile_owner, side, keeper) {
             return Some(false);
         }
-        if !matches!(tile, Some(Tile::Treasury) | Some(Tile::Heart)) {
+        let kind = match tile {
+            Some(Tile::Treasury) => 1,
+            Some(Tile::Heart) => 5,
+            _ => return Some(false),
+        };
+        let rooms = self.reconcile_steal_gold_rooms(grid, side);
+        let Some(index) = rooms.iter().position(|room| {
+            room.kind == kind && room.tiles.contains(&creature.at)
+        }) else {
             return Some(false);
-        }
-        let removed = pool.min(winnings);
+        };
+        let removed = rooms[index].tally.min(winnings);
         if removed == 0 {
             let _ = creature.post_message(1, tick);
             let accepted =
                 creature.post_message(0x98, tick).accepted;
             return Some(accepted);
         }
-        self.debit_gold(side, removed);
+        let room = &rooms[index];
+        self.debit_gold_from_room(side, room, removed);
         Self::add_creature_gold_purse(creature, removed);
+        self.log(format!(
+            "Casino winner collects {removed} gold: cue 0xca."
+        ));
         if removed == winnings {
             creature.casino_big_winner_game_tick_remaining = 0;
             return Some(false);
@@ -12749,6 +12920,7 @@ impl World {
         record: u8,
         side: u8,
         keeper: u8,
+        grid: &Grid,
         tile: Option<Tile>,
         tile_owner: u8,
         tick: u64,
@@ -12758,20 +12930,37 @@ impl World {
         }
         let winnings = u32::from(hero.casino_big_winner_winnings);
         let pool = self.stored_gold(side);
+        if pool < winnings {
+            self.log(format!(
+                "Casino winner's owner is short: event 0x47, side {side}."
+            ));
+        }
         if !tile_owned_by_side(tile_owner, side, keeper) {
             return Some(false);
         }
-        if !matches!(tile, Some(Tile::Treasury) | Some(Tile::Heart)) {
+        let kind = match tile {
+            Some(Tile::Treasury) => 1,
+            Some(Tile::Heart) => 5,
+            _ => return Some(false),
+        };
+        let rooms = self.reconcile_steal_gold_rooms(grid, side);
+        let Some(index) = rooms.iter().position(|room| {
+            room.kind == kind && room.tiles.contains(&hero.at)
+        }) else {
             return Some(false);
-        }
-        let removed = pool.min(winnings);
+        };
+        let removed = rooms[index].tally.min(winnings);
         if removed == 0 {
             let _ = hero.brain.post(1, tick);
             let accepted = hero.brain.post(0x98, tick).accepted;
             return Some(accepted);
         }
-        self.debit_gold(side, removed);
+        let room = &rooms[index];
+        self.debit_gold_from_room(side, room, removed);
         self.add_hero_gold_purse(hero, record, removed);
+        self.log(format!(
+            "Casino winner collects {removed} gold: cue 0xca."
+        ));
         if removed == winnings {
             hero.casino_big_winner_game_tick_remaining = 0;
             return Some(false);
@@ -12804,7 +12993,14 @@ impl World {
                 tile, tile_owner, side, keeper, tick,
             ),
             0x9a => self.run_steal_gold_9a_creature(
-                creature, record, side, keeper, tile, tile_owner, tick,
+                creature,
+                record,
+                side,
+                keeper,
+                grid,
+                tile,
+                tile_owner,
+                tick,
             ),
             0x9b => {
                 creature.run_steal_gold_9b_handler(
@@ -12835,7 +13031,14 @@ impl World {
                 tile, tile_owner, side, keeper, tick,
             ),
             0x9a => self.run_steal_gold_9a_hero(
-                hero, record, side, keeper, tile, tile_owner, tick,
+                hero,
+                record,
+                side,
+                keeper,
+                grid,
+                tile,
+                tile_owner,
+                tick,
             ),
             0x9b => {
                 hero.run_steal_gold_9b_handler(
@@ -19416,22 +19619,28 @@ impl World {
                 );
                 let record = creature.kind.kwd_index();
                 let chain_current = creature.brain.current;
-                let _ = creature.run_steal_gold_handler(
+                if let Some(false) = creature.run_steal_gold_handler(
                     record,
                     &mut self.map_rng,
                     tick,
-                );
+                ) {
+                    let _ = creature.post_message(1, tick);
+                }
                 if matches!(chain_current, 0x98..=0x9b) {
-                    let _ = self.run_steal_gold_chain_creature(
-                        creature,
-                        record,
-                        side,
-                        keeper,
-                        &grid,
-                        room_tile,
-                        tile_owner,
-                        tick,
-                    );
+                    if let Some(false) =
+                        self.run_steal_gold_chain_creature(
+                            creature,
+                            record,
+                            side,
+                            keeper,
+                            &grid,
+                            room_tile,
+                            tile_owner,
+                            tick,
+                        )
+                    {
+                        let _ = creature.post_message(1, tick);
+                    }
                 }
                 let _ = self.run_torture_ally_handler(
                     creature,
@@ -21892,22 +22101,28 @@ impl World {
                     let tile_owner = grid.owner(hero.at.0, hero.at.1);
                     let side = hero.effective_side();
                     let chain_current = hero.brain.current;
-                    let _ = hero.run_steal_gold_handler(
+                    if let Some(false) = hero.run_steal_gold_handler(
                         record,
                         &mut self.map_rng,
                         self.tick,
-                    );
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
                     if matches!(chain_current, 0x98..=0x9b) {
-                        let _ = self.run_steal_gold_chain_hero(
-                            hero,
-                            record,
-                            side,
-                            keeper,
-                            &grid,
-                            room_tile,
-                            tile_owner,
-                            self.tick,
-                        );
+                        if let Some(false) =
+                            self.run_steal_gold_chain_hero(
+                                hero,
+                                record,
+                                side,
+                                keeper,
+                                &grid,
+                                room_tile,
+                                tile_owner,
+                                self.tick,
+                            )
+                        {
+                            let _ = hero.brain.post(1, self.tick);
+                        }
                     }
                     let _ =
                         self.run_torture_ally_handler_for_hero(
@@ -26513,6 +26728,7 @@ impl World {
             map_rng,
             torture_wheel_table_offsets: false,
             steal_gold_enabled: false,
+            steal_gold_room_gold: BTreeMap::new(),
             graveyard_crypts,
             heroes_slain,
             score,
@@ -32882,21 +33098,30 @@ mod tests {
     }
 
     #[test]
-    fn steal_gold_9a_moves_pooled_gold_and_posts_98_on_partial() {
+    fn steal_gold_9a_moves_room_gold_and_posts_98_on_partial() {
         let mut world = open_world();
         let keeper = world.keeper_id();
+        for y in 0..world.grid.height() {
+            for x in 0..world.grid.width() {
+                world.grid.set(x, y, Tile::Floor);
+            }
+        }
+        world.grid.set(18, 8, Tile::Treasury);
+        world.grid.set_owner(18, 8, keeper);
         world.gold = 1000;
         let mut actor = Creature::new(1, CreatureKind::Goblin, (18, 8));
         actor.owner = keeper;
         actor.brain.current = 0x9a;
         actor.casino_big_winner_winnings = 400;
         actor.casino_big_winner_game_tick_remaining = 7;
+        let grid = world.grid.clone();
         assert_eq!(
             world.run_steal_gold_9a_creature(
                 &mut actor,
                 CreatureKind::Goblin.kwd_index(),
                 keeper,
                 keeper,
+                &grid,
                 Some(Tile::Treasury),
                 keeper,
                 80,
@@ -32906,19 +33131,27 @@ mod tests {
         assert_eq!(world.gold, 600);
         assert_eq!(actor.purse, 400);
         assert_eq!(actor.casino_big_winner_game_tick_remaining, 0);
+        assert_eq!(
+            world.steal_gold_room_gold.get(&(keeper, 1, 18, 8)),
+            Some(&600)
+        );
+        assert!(world.log.iter().any(|line| line.contains("cue 0xca")));
 
+        world.grid.set(18, 8, Tile::Heart);
         world.gold = 250;
         let mut partial = Creature::new(2, CreatureKind::Goblin, (18, 8));
         partial.owner = keeper;
         partial.brain.current = 0x9a;
         partial.casino_big_winner_winnings = 400;
         partial.casino_big_winner_game_tick_remaining = 9;
+        let grid = world.grid.clone();
         assert_eq!(
             world.run_steal_gold_9a_creature(
                 &mut partial,
                 CreatureKind::Goblin.kwd_index(),
                 keeper,
                 keeper,
+                &grid,
                 Some(Tile::Heart),
                 keeper,
                 81,
@@ -32930,17 +33163,22 @@ mod tests {
         assert_eq!(partial.casino_big_winner_winnings, 150);
         assert_eq!(partial.casino_big_winner_game_tick_remaining, 9);
         assert_eq!(partial.brain.current, 0x98);
+        assert!(world.log.iter().any(|line| line.contains("event 0x47")));
+        assert!(world.steal_gold_room_gold.is_empty());
 
+        world.grid.set(18, 8, Tile::Treasury);
         world.gold = 250;
         let mut hero = statue(3, (18, 8), 100);
         hero.brain.current = 0x9a;
         hero.casino_big_winner_winnings = 400;
+        let grid = world.grid.clone();
         assert_eq!(
             world.run_steal_gold_9a_hero(
                 &mut hero,
                 CreatureKind::Goblin.kwd_index(),
                 keeper,
                 keeper,
+                &grid,
                 Some(Tile::Treasury),
                 keeper,
                 82,
@@ -32951,6 +33189,179 @@ mod tests {
         assert_eq!(hero.purse, 250);
         assert_eq!(hero.casino_big_winner_winnings, 150);
         assert_eq!(hero.brain.current, 0x98);
+    }
+
+    #[test]
+    fn steal_gold_tallies_follow_room_capacity_and_scan_order() {
+        let mut world = open_world();
+        let keeper = world.keeper_id();
+        for y in 0..world.grid.height() {
+            for x in 0..world.grid.width() {
+                world.grid.set(x, y, Tile::Floor);
+            }
+        }
+        for x in 10..12 {
+            world.grid.set(x, 5, Tile::Treasury);
+            world.grid.set_owner(x, 5, keeper);
+        }
+        world.grid.set(10, 6, Tile::Treasury);
+        world.grid.set_owner(10, 6, keeper);
+        world.grid.set(30, 20, Tile::Treasury);
+        world.grid.set_owner(30, 20, keeper);
+        world.gold = 5000;
+
+        let near = Creature::new(1, CreatureKind::Goblin, (30, 19));
+        let grid = world.grid.clone();
+        let rooms = world.reconcile_steal_gold_rooms(&grid, keeper);
+        assert_eq!(rooms.len(), 2);
+        assert_eq!(rooms[0].anchor, (10, 5));
+        assert_eq!(rooms[0].tally, 5000);
+        assert_eq!(rooms[1].anchor, (30, 20));
+        assert_eq!(rooms[1].tally, 0);
+
+        // The first scan needs a room tally above the winnings, so the
+        // closer empty room loses to the farther funded one.
+        let mut actor = Creature::new(2, CreatureKind::Goblin, near.at);
+        actor.owner = keeper;
+        actor.brain.current = 0x98;
+        actor.casino_big_winner_winnings = 4000;
+        assert_eq!(
+            world.run_steal_gold_98_creature(
+                &mut actor,
+                keeper,
+                &grid,
+                100,
+            ),
+            Some(true)
+        );
+        assert!(matches!(
+            actor.brain.point,
+            Some((10, 5) | (11, 5) | (10, 6))
+        ));
+
+        // A one-tile room is capped at 3000, so stealing 4000 leaves the
+        // remainder and posts 0x98 for another room.
+        world.gold = 12000;
+        let mut small = Creature::new(3, CreatureKind::Goblin, (30, 20));
+        small.owner = keeper;
+        small.brain.current = 0x9a;
+        small.casino_big_winner_winnings = 4000;
+        assert_eq!(
+            world.run_steal_gold_9a_creature(
+                &mut small,
+                CreatureKind::Goblin.kwd_index(),
+                keeper,
+                keeper,
+                &grid,
+                Some(Tile::Treasury),
+                keeper,
+                101,
+            ),
+            Some(true)
+        );
+        assert_eq!(world.gold, 9000);
+        assert_eq!(small.purse, 3000);
+        assert_eq!(small.casino_big_winner_winnings, 1000);
+        assert_eq!(small.brain.current, 0x98);
+        assert_eq!(
+            world.steal_gold_room_gold.get(&(keeper, 1, 10, 5)),
+            Some(&9000)
+        );
+        assert_eq!(
+            world.steal_gold_room_gold.get(&(keeper, 1, 30, 20)),
+            None
+        );
+
+        // Debiting the pool below the room sum trims rooms in reverse
+        // scan order.
+        world.gold = 1000;
+        let rooms = world.reconcile_steal_gold_rooms(&grid, keeper);
+        assert_eq!(rooms[0].tally, 1000);
+        assert_eq!(rooms[1].tally, 0);
+    }
+
+    #[test]
+    fn steal_gold_chain_runs_through_world_step_for_a_creature() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let keeper = world.keeper_id();
+        for y in 0..world.grid.height() {
+            for x in 0..world.grid.width() {
+                world.grid.set(x, y, Tile::Floor);
+            }
+        }
+        for x in 18..22 {
+            world.grid.set(x, 8, Tile::Treasury);
+            world.grid.set_owner(x, 8, keeper);
+        }
+        world.gold = 1000;
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (16, 8));
+        actor.owner = keeper;
+        actor.brain.current = 0x98;
+        actor.casino_big_winner_winnings = 500;
+        actor.casino_big_winner_game_tick_remaining = 5;
+        world.creatures.push(actor);
+
+        let mut ticks = 0;
+        while world.creatures[0].purse < 500 && ticks < 120 {
+            world.step();
+            ticks += 1;
+        }
+        assert!(ticks < 120, "the creature did not collect its winnings");
+        let actor = &world.creatures[0];
+        assert_eq!(actor.purse, 500);
+        assert_eq!(actor.casino_big_winner_game_tick_remaining, 0);
+        assert_eq!(actor.brain.current, 1);
+        assert_eq!(world.gold, 500);
+        assert!(world
+            .grid
+            .get(actor.at.0, actor.at.1)
+            == Some(Tile::Treasury));
+        assert!(world.log.iter().any(|line| line.contains("cue 0xca")));
+    }
+
+    #[test]
+    fn steal_gold_chain_runs_through_world_step_for_a_hero() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let keeper = world.keeper_id();
+        for y in 0..world.grid.height() {
+            for x in 0..world.grid.width() {
+                world.grid.set(x, y, Tile::Floor);
+            }
+        }
+        for x in 18..22 {
+            world.grid.set(x, 8, Tile::Treasury);
+            world.grid.set_owner(x, 8, keeper);
+        }
+        world.gold = 1000;
+        let mut hero = statue(9, (16, 8), 100);
+        hero.brain.current = 0x98;
+        hero.casino_big_winner_winnings = 500;
+        hero.casino_big_winner_game_tick_remaining = 5;
+        hero.turncoat_timer = 400;
+        hero.turncoat_player = keeper;
+        hero.move_cooldown = 0;
+        world.heroes.push(hero);
+
+        let mut ticks = 0;
+        while world.heroes[0].purse < 500 && ticks < 120 {
+            world.step();
+            ticks += 1;
+        }
+        assert!(ticks < 120, "the hero did not collect its winnings");
+        let hero = &world.heroes[0];
+        assert_eq!(hero.purse, 500);
+        assert_eq!(hero.casino_big_winner_game_tick_remaining, 0);
+        assert_eq!(hero.brain.current, 1);
+        assert_eq!(world.gold, 500);
+        assert!(world
+            .grid
+            .get(hero.at.0, hero.at.1)
+            == Some(Tile::Treasury));
+        assert!(world.log.iter().any(|line| line.contains("cue 0xca")));
     }
 
     #[test]

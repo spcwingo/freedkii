@@ -269,11 +269,13 @@ Treasury tile holds 3000 gold (variable 24, global `0x6dd62c`) and an intact
 Heart holds 16 times that (48 000), so a deposit accepts at most the free
 space and leaves the rest in GoldHeld. The port pools a Keeper's gold in one
 number, so it caps against the summed capacity of its owned Treasuries and
-Heart minus that pool, rather than per-room `GoldTally` values; the walk and
-beside-the-Heart shortcut remain port simplifications. Rivals now use the
-same action id 2 mine handler, pro-rata seam yield, cap and deposit job as
-the Keeper's imps instead of removing a seam instantly; a rival imp with an
-active work action holds its post instead of drifting back to its heart.
+Heart minus that pool, rather than persistent per-room `GoldTally` values
+(the steal-gold handlers derive a per-room map from the pool when they
+run); the walk and beside-the-Heart shortcut remain port simplifications.
+Rivals now use the same action id 2 mine handler, pro-rata seam yield,
+cap and deposit job as the Keeper's imps instead of removing a seam
+instantly; a rival imp with an active work action holds its post instead
+of drifting back to its heart.
 
 Gem seams keep the port's 250-gold lifetime and the recovered Gems branch's
 slot 20 value, 25 gold a swing. The executable's Gems branch neither damages
@@ -967,14 +969,18 @@ chair `0x80000` flag, and posts `0x7f`. Station order is row-major, the
 `[0x749804]` wheel-table flag defaults false, and the `0x80`/`0x85` busy
 messages are approximations. Handlers `48`/`49` run from the creature
 pass and `95`..`9b` from both passes: `98` selects an owned Treasury or
-intact Heart using pooled gold and tile-granular points, `99` turns and
-posts `9a`, `9a` moves pooled gold into the purse (capped by the
-capacity table or hero curve) and clears the countdown, and `9b` gates on
-`World.steal_gold_enabled` (default false) before starting `0x39`/`0x23`.
-The `47`/`ca` manager events and `4d9e80` free-tile selection are
-omitted. Heroes carry the reaction brain, message health cost, lightning
-timer, movement mode, `PrisonOwner` and the full action block; only
-creatures run actions 52/53.
+intact Heart using a per-room GoldTally reconciled from the pooled gold
+(deficits filled in scan order, excess trimmed in reverse) and
+tile-granular points, `99` turns and posts `9a`, `9a` moves the current
+room's tally into the purse (capped by the capacity table or hero curve),
+logs the `47` owner shortfall/stranded event and `ca` sound cue as
+surrogate lines, and clears the countdown on a full removal, and `9b`
+gates on `World.steal_gold_enabled` (default false) before starting
+`0x39`/`0x23`. `4d9e80` free-tile selection remains approximated by the
+first room tile. The loop posts message 1 when a steal-gold handler
+returns 0, as `0x471e90` does. Heroes carry the reaction brain, message
+health cost, lightning timer, movement mode, `PrisonOwner` and the full
+action block; only creatures run actions 52/53.
 `OnFireCounter` expiry visuals/audio remain recorded but not modelled.
 There is still no generic shot object or class-2/class-4 target layer in the
 port.

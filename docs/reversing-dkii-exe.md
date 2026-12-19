@@ -7263,13 +7263,17 @@ it cancels an active job; an active job then returns 1. Otherwise
 `0x48c5d0(def, 0x1c)` bit 0 starts job `0x39` argument 1 via `0x48e700`,
 else `0x48c5d0(def, 8)` bit 0 starts job `0x23` argument 1; returns 1 when
 the start succeeds and 0 when neither bit is set or the start fails. The
-port runs `0x98`..`0x9b` from both passes. `0x98` uses a pooled owner
-GoldTally, tests target existence in place of `0x46e3f0`, picks the first
-room tile in place of `0x4d9e80`, and uses tile centres for the point and
-offset. `0x9a` removes from the pooled tally, adds to the purse capped by
-the creature capacity table or hero curve, and omits the `0x47`/`0xca`
-manager events. `0x9b` gates on the transient `World.steal_gold_enabled`
-field, default false.
+port runs `0x98`..`0x9b` from both passes. `0x98` reconciles a per-room
+GoldTally map from the owner's pooled gold (3000 a Treasury tile, 48000
+an intact Heart; deficits fill in scan order, excess trims in reverse),
+requires a room tally above the winnings on the first scan, tests target
+existence in place of `0x46e3f0`, picks the first room tile in place of
+`0x4d9e80`, and uses tile centres for the point and offset. `0x9a`
+removes from the current room's tally, adds to the purse capped by the
+creature capacity table or hero curve, and logs the `0x47` owner
+shortfall/stranded event and `0xca` sound cue as surrogate log lines in
+place of the player-message and sound managers. `0x9b` gates on the
+transient `World.steal_gold_enabled` field, default false.
 
 **`a7`..`a9`.** These three handlers are kind 0 (the table's kind byte
 is 0 even though their ids sort between kind-18 messages):
