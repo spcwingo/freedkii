@@ -6753,6 +6753,20 @@ byte at `+0xe5`, and the point at `+0xe6`/`+0xea` with `+0xee` zeroed.
 `0x4aa140`, `0x4c6fc0`) that also returns 1 for the local good-imp owner
 (`0x6dd5d4`) or a qualifying party member when flag bit 0 is set.
 
+`0x460ed0(brain, &vec, R)` is the random owned-tile searcher used by
+`0x107`. It takes one LCG step and uses the rotated draw (`ror 13`), masks
+`R = arg & 0xff`, sets `limit = R * 8` and `start = draw % limit`. It
+walks `i = start..limit` with `q = i / (limit / 4)` and
+`r = (i % (limit / 4)) & 0xff`, testing the first candidate that passes.
+The four quadrants are `(cx - R + r, cy - R)`, `(cx + R, cy - R + r)`,
+`(cx - R + r, cy + R)` and `(cx - R, cy - R + r)`. If the last candidate
+of that pass is not exactly `(0, 0)` it fails. Only when that last tile
+is `(0, 0)` and `start > 0` does a second pass run `i = 0..start` and
+validate only its final tile; quadrant 2 in that second table uses
+`(cx - R, cy + R + r)`, an original quirk. Validation requires an
+in-bounds cell, solid bit `0x8` clear, owner word equal to the side and
+`0x44c150 == 0`, then writes the tile centre.
+
 The room lookups are concrete, not generic slot searches:
 
 - `0x4bca80(player, roomKind, minUsed, pos, &out)` walks the player's
@@ -6949,12 +6963,16 @@ point-and-wait loop:
   facing-sector offset and tile check.
 - `0xdd` (`0x461410`): posts message 1 to the leader's brain with
   `0x471c10(leader+0x24d, 1, 1)`, then posts `0xdb` to itself, returning 1.
-- `0xde` (`0x459720`): decrements the `brain+0xa7` countdown and returns 0
-  if it was already zero. Otherwise it makes up to five attempts at a random
-  tile in the 5x5 square around the creature (two LCG values modulo 5,
-  `-2` base), checks the level's `+0x1fc` bounds, its `+0x208` empty test and
-  `tile+8 & 0xfff == 0`, calls `0x4c6fc0(creature+0x123, pos, 0x80)` and
-  posts `0xde` through `0x46e650` with radius `0x80`.
+- `0xde` (`0x459720`): reads `brain+0xa7` as a 32-bit countdown, returns
+  0 when it is zero, and decrements it before any attempt. It then makes up
+  to five attempts at a random tile in the 5x5 square around the creature:
+  each attempt takes two LCG steps and reduces their rotated draws modulo 5
+  for the x and y offsets from a `-2` base. The candidate must be in bounds
+  (`level vtable +0x1fc`), pass the solid-bit test (`+0x208 == 0`) and have
+  `tile+8 & 0xfff == 0` (owner zero), then
+  `0x4c6fc0(creature+0x123, pos, 0x80)` must accept it. The first accepted
+  tile posts `0xde` through `0x46e650` with radius `0x80` and returns 1;
+  five failures return 0.
 - `0xdf` (`0x4734b0`): reads `creature+0x408` (`GoodJob`) and calls the
   switch `0x4734c0`. When bit 2 of `thing+0x76` is set the switch accepts
   only GoodJob `0x0a` (`0x450fe0`) and `0x10` (`0x470950`); otherwise the
@@ -6967,10 +6985,12 @@ point-and-wait loop:
   `0x4500b0`, 27 `0x46cf90`. A non-zero result stores the job at `brain+0x64`.
   `0x457f90` (job 12) itself just posts `0xb4` with `0x471c10` and returns 1.
 - `0xe0` (`0x475660`): returns 1.
-- `0x107` (`0x460e70`): when `0x487170(creature)` is false, calls
-  `0x460ed0(brain, &vec, 0xa)`, which uses the LCG to pick a random offset
-  (`div 0xa*8`), validates the tile, and on success posts `0x107` through
-  `0x46e650` with radius `0x80`; always returns 1.
+- `0x107` (`0x460e70`): checks `0x487170(creature)`, the full-health
+  equality test, and returns 0 when health already equals maximum. Otherwise
+  it calls `0x460ed0(brain, &vec, 0xa)`; on a tile it posts `0x107` through
+  `0x46e650` with radius `0x80`, setting outer `0x107`, the point and
+  clearing an active job. It returns 1 after the non-full-health path even
+  when no tile is found.
 - `0x108` (`0x457f20`): active-job guard; if `tile+2 & 0xfff` is occupied it
   calls `0x48e760(0xb, 1, pos, 0, 0, 0)` and returns 1 when that returns
   non-zero, else 0.
@@ -7042,20 +7062,21 @@ and 0 otherwise.
 **`47`..`4a`.** These act on the owner's point (`0x4bbfd0(owner)` returns
 `owner+0xb43`, two tile words) and the Dungeon Heart room:
 
-- `47` (`0x458ad0`): requires room slot 5 (Dungeon Heart). If definition
-  bit `0x1` of `+0x686` is set, it gets the room with `0x44e4c0`,
-  requires `0x4cf6a0(room, x, y, ownerId, creature+0x36e) == 0` (its final
-  argument is not read; the body checks owner and inner 3x3), scans the
-  room chain for a class-2 object with species byte `+0x12b == 0xd`
-  (Dungeon Heart), and requires its
-  fixed-point squared distance to be below `0x1000000`. On success it
-  grants the tile owner mana through `0x4b7c90(ownerThing,
-  [level->player(4)+0x58])` (the level slot is vtable `+0x110(4)` and
-  `0x44e4a0(tile)` returns the owner thing), clears bit 5 of
-  `creature+0x3e5`, removes all GoldHeld via `0x483460(creature+0x3fa)`,
-  calls the creature's vtable `+0x20`, and returns 0. Otherwise it posts
-  `0x0b`, returning 1 if accepted, else posts `0xb9`, returning 1 if
-  accepted and 0 if both fail.
+- `47` (`0x458ad0`): first tests `0x44c570(tile, 5)` for a Dungeon Heart
+  room tile and returns 0 without posting on any other tile. If definition
+  bit `0x1` of `+0x686` is clear it posts `0xb9` and returns acceptance.
+  With the bit set it gets the room with `0x44e4c0`, requires
+  `0x4cf6a0(room, x, y, ownerId, creature+0x36e) == 0` (its final argument
+  is not read; the body checks raw owner equality and the inner 3x3),
+  scans the room chain for a class-2 object with species byte
+  `+0x12b == 0xd` (Dungeon Heart), and requires its fixed-point squared
+  distance to be below `0x1000000`. On success it grants the tile owner
+  mana through `0x4b7c90(ownerThing, [level->player(4)+0x58])` (the level
+  slot is vtable `+0x110(4)` and `0x44e4a0(tile)` returns the owner thing),
+  clears bit 5 of `creature+0x3e5`, removes all GoldHeld via
+  `0x483460(creature+0x3fa)`, calls the creature's vtable `+0x20` and
+  returns 0. Any check failure posts `0x0b`, returning 1 if accepted, else
+  posts `0xb9`, returning 1 if accepted and 0 if both fail.
 - `48` (`0x458c70`): posts `0x49` with `0x46e650(..., 0xe8)` at a point
   built from the owner's point by adding 2 tiles in the direction from
   the owner point toward the creature on each axis (subtracting 2 when
@@ -7350,7 +7371,21 @@ timers and job checks share `now - brain+0x18` as elapsed time:
 
 The port runs `4e`, `c7`, `cc`, `cd`, `d0`..`d2`, `f2`, `f7`, `ff`,
 `103`, `109` and `e0` in `Creature::run_simple_message_handler` and the
-same bodies for heroes. The kind-0 idle/job chooser family `02`..`05`
+same bodies for heroes. The point handlers `47`, `de` and `107` also run
+from both passes through `run_heart_offer_handler_at`,
+`run_disarm_random_point_handler_at` and
+`run_random_owned_point_handler_at`. `107` and `de` share
+`random_owned_clear_tile` (including the second-pass quirk); `107` passes
+radius 10, checks full health and the blocking-object set built from every
+owner's room objects (`object_blocks_tile`), while `de` decrements the
+shared `disarm_deadline` countdown and uses `line_is_clear` as the
+stand-in for `0x4c6fc0`. `47` stands in the owned `Tile::Heart` for the
+Heart room inner 3x3 and `owner_position` for the species-`0xd` object;
+on success it clears the purse and health, reports the Create Imp cost as
+mana for the side (clamped by `mana_max`), and the dead actor's later
+cleanup is a port approximation for the original corpse field. Handler
+results feed the same message-1 tail on failure and on a granted offer.
+The kind-0 idle/job chooser family `02`..`05`
 runs from both passes through `run_idle_choice_handler`, sharing the
 `brain+0xa7` deadline with the Rogue's `0xcb` timer and consuming the
 map RNG; the Bile Demon second roll is consumed and its unmodelled shot

@@ -11,9 +11,9 @@
 //! `8a` and `97`, the kind-14 Prison handler `72`, the kind-15 torture
 //! handler `7f`, the torture cleanup handlers `82` and `84`, the kind-0
 //! torture ally handler `83` (run at world level), and the simple
-//! per-message bodies `4e`, `9c`, `c7`, `cc`, `cd`, `d0`, `d1`, `108`,
-//! `109`, `e0` and `fb` plus the shared no-op rows `37`, `3a`, `81`,
-//! `af`, `c6`, `da` and `fa`;
+//! per-message bodies `47`, `4e`, `9c`, `c7`, `cc`, `cd`, `d0`, `d1`,
+//! `de`, `107`, `108`, `109`, `e0` and `fb` plus the shared no-op rows
+//! `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`;
 //! heroes share those bodies. The `0x01` `PrisonOwner` clear also runs;
 //! other per-message bodies still depend on the job and room-object
 //! managers and are not ported.

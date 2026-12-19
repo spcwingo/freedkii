@@ -6251,6 +6251,160 @@ impl Creature {
         Some(start_action_block(self, 0x0b, self.at, Some(1)))
     }
 
+    /// Post the failed-offer chain of `0x47` (`0x458ad0`): try `0x0b`,
+    /// then `0xb9` only when the first post was rejected.
+    fn heart_offer_failure(&mut self, tick: u64) -> HeartOfferOutcome {
+        if self.post_message(0x0b, tick).accepted {
+            HeartOfferOutcome::Returned(true)
+        } else {
+            HeartOfferOutcome::Returned(
+                self.post_message(0xb9, tick).accepted,
+            )
+        }
+    }
+
+    /// Run the random owned-tile point handler `0x107` (`0x460e70`).
+    ///
+    /// A creature already at full health returns 0 before touching the
+    /// map RNG. Otherwise `0x460ed0` draws one LCG value and searches a
+    /// square of radius 10 for an in-bounds, non-solid tile owned by
+    /// `side` without a blocking room object. On a candidate the handler
+    /// posts message 6 through the port's point stand-in, records outer
+    /// `0x107` and the tile point, and cancels an active job. Returns 1
+    /// even when the search finds no tile. Returns `None` for other
+    /// messages.
+    pub fn run_random_owned_point_handler_at(
+        &mut self,
+        grid: &Grid,
+        blocked: &BTreeSet<(i32, i32)>,
+        side: u8,
+        map_rng: &mut u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x107 {
+            return None;
+        }
+        if self.hp == self.max_hp() {
+            return Some(false);
+        }
+        if let Some(tile) = random_owned_clear_tile(
+            grid, blocked, self.at, side, map_rng, 0x0a,
+        ) {
+            let _ = self.post_message(6, tick);
+            self.brain.outer = 0x107;
+            self.brain.point = Some(tile);
+            if wind_job_active(self.action_id) {
+                clear_work_action(self);
+            }
+        }
+        Some(true)
+    }
+
+    /// Run the random disarm point handler `0xde` (`0x459720`).
+    ///
+    /// The shared `brain+0xa7` countdown is read as a 32-bit word and
+    /// decremented. While nonzero, up to five attempts pick a random tile
+    /// in the 5x5 square around the creature with two LCG draws modulo 5,
+    /// requiring bounds, a non-solid terrain cell, owner zero and a clear
+    /// line from the creature as the port stand-in for `0x4c6fc0`. The
+    /// first accepted tile posts message 6 with outer `0xde`, stores the
+    /// point and cancels an active job. Returns whether a point was
+    /// posted; zero countdown returns 0 without rolling. Returns `None`
+    /// for other messages.
+    pub fn run_disarm_random_point_handler_at(
+        &mut self,
+        grid: &Grid,
+        map_rng: &mut u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0xde {
+            return None;
+        }
+        let countdown = self.brain.disarm_deadline as u32;
+        if countdown == 0 {
+            return Some(false);
+        }
+        self.brain.disarm_deadline = u64::from(countdown - 1);
+        let base_x = self.at.0 - 2;
+        let base_y = self.at.1 - 2;
+        for _ in 0..5 {
+            *map_rng = map_rng_step(*map_rng);
+            let roll_x = map_rng_draw(*map_rng) % 5;
+            *map_rng = map_rng_step(*map_rng);
+            let roll_y = map_rng_draw(*map_rng) % 5;
+            let x = base_x + roll_x as i32;
+            let y = base_y + roll_y as i32;
+            if grid.get(x, y).is_none()
+                || terrain_is_solid(grid.terrain_code(x, y))
+                || grid.owner(x, y) != 0
+                || !line_is_clear(grid, self.at, (x, y))
+            {
+                continue;
+            }
+            let _ = self.post_message(6, tick);
+            self.brain.outer = 0xde;
+            self.brain.point = Some((x, y));
+            if wind_job_active(self.action_id) {
+                clear_work_action(self);
+            }
+            return Some(true);
+        }
+        Some(false)
+    }
+
+    /// Run the Dungeon Heart offer handler `0x47` (`0x458ad0`).
+    ///
+    /// Requires the current tile to be a Dungeon Heart room tile; any
+    /// other tile returns 0 without posting. With definition bit 0 clear
+    /// (`record_flags & 1 == 0`) it posts `0xb9` and returns whether that
+    /// was accepted. With the bit set it requires the owned Heart room
+    /// and a Dungeon Heart object within the original fixed-point squared
+    /// distance (tile distance squared below 4096). The port stands in
+    /// the owned `Tile::Heart` for the room's inner 3x3 and `owner_at`
+    /// for the heart object, since it has no Heart room-object chain.
+    /// Failure tries `0x0b` then `0xb9`. Success clears the purse, sets
+    /// health to zero (the original vtable `+0x20` zeroes `thing+0x40`;
+    /// the DeadBodyOnDestroy bit clear and corpse handling are not
+    /// modelled), and reports the Create Imp cost as mana for the owner.
+    /// Returns `None` for other messages.
+    pub fn run_heart_offer_handler_at(
+        &mut self,
+        grid: &Grid,
+        tile_owner: u8,
+        side: u8,
+        keeper: u8,
+        record_flags: u32,
+        owner_at: (i32, i32),
+        tick: u64,
+    ) -> Option<HeartOfferOutcome> {
+        if self.brain.current != 0x47 {
+            return None;
+        }
+        let Some(tile) = grid.get(self.at.0, self.at.1) else {
+            return Some(HeartOfferOutcome::Returned(false));
+        };
+        if tile != Tile::Heart {
+            return Some(HeartOfferOutcome::Returned(false));
+        }
+        if record_flags & 1 == 0 {
+            let accepted =
+                self.post_message(0xb9, tick).accepted;
+            return Some(HeartOfferOutcome::Returned(accepted));
+        }
+        let owned = tile_owned_by_side(tile_owner, side, keeper);
+        let dx = i64::from(self.at.0) - i64::from(owner_at.0);
+        let dy = i64::from(self.at.1) - i64::from(owner_at.1);
+        if !owned || dx * dx + dy * dy >= 4096 {
+            return Some(self.heart_offer_failure(tick));
+        }
+        let mana =
+            Spell::from_kwd_index(4).map(Spell::cost).unwrap_or(0);
+        let owner = if tile_owner == 0 { side } else { tile_owner };
+        self.purse = 0;
+        self.hp = 0;
+        Some(HeartOfferOutcome::Granted { owner, mana })
+    }
+
     /// Run the Torture Chamber station handler `0x85` (`0x456a40`).
     ///
     /// Requires the creature's tile to be a Torture Chamber and a free
@@ -7731,6 +7885,140 @@ impl Hero {
             return Some(false);
         }
         Some(start_hero_action_block(self, 0x0b, self.at, Some(1)))
+    }
+
+    /// Post the failed-offer chain of `0x47` on a hero brain.
+    fn heart_offer_failure(&mut self, tick: u64) -> HeartOfferOutcome {
+        if self.brain.post(0x0b, tick).accepted {
+            HeartOfferOutcome::Returned(true)
+        } else {
+            HeartOfferOutcome::Returned(
+                self.brain.post(0xb9, tick).accepted,
+            )
+        }
+    }
+
+    /// Run the random owned-tile point handler `0x107` on a hero.
+    ///
+    /// Same search, full-health gate, point post and active-action clear
+    /// as [`Creature::run_random_owned_point_handler_at`]. Returns `None`
+    /// for other messages.
+    pub fn run_random_owned_point_handler_at(
+        &mut self,
+        grid: &Grid,
+        blocked: &BTreeSet<(i32, i32)>,
+        side: u8,
+        map_rng: &mut u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x107 {
+            return None;
+        }
+        if self.hp == self.max_hp {
+            return Some(false);
+        }
+        if let Some(tile) = random_owned_clear_tile(
+            grid, blocked, self.at, side, map_rng, 0x0a,
+        ) {
+            let _ = self.brain.post(6, tick);
+            self.brain.outer = 0x107;
+            self.brain.point = Some(tile);
+            if wind_job_active(self.action_id) {
+                clear_hero_action(self);
+            }
+        }
+        Some(true)
+    }
+
+    /// Run the random disarm point handler `0xde` on a hero.
+    ///
+    /// Same countdown decrement, five LCG attempts, unowned/solid/bounds
+    /// checks, line-clear stand-in and point post as
+    /// [`Creature::run_disarm_random_point_handler_at`]. Returns `None`
+    /// for other messages.
+    pub fn run_disarm_random_point_handler_at(
+        &mut self,
+        grid: &Grid,
+        map_rng: &mut u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0xde {
+            return None;
+        }
+        let countdown = self.brain.disarm_deadline as u32;
+        if countdown == 0 {
+            return Some(false);
+        }
+        self.brain.disarm_deadline = u64::from(countdown - 1);
+        let base_x = self.at.0 - 2;
+        let base_y = self.at.1 - 2;
+        for _ in 0..5 {
+            *map_rng = map_rng_step(*map_rng);
+            let roll_x = map_rng_draw(*map_rng) % 5;
+            *map_rng = map_rng_step(*map_rng);
+            let roll_y = map_rng_draw(*map_rng) % 5;
+            let x = base_x + roll_x as i32;
+            let y = base_y + roll_y as i32;
+            if grid.get(x, y).is_none()
+                || terrain_is_solid(grid.terrain_code(x, y))
+                || grid.owner(x, y) != 0
+                || !line_is_clear(grid, self.at, (x, y))
+            {
+                continue;
+            }
+            let _ = self.brain.post(6, tick);
+            self.brain.outer = 0xde;
+            self.brain.point = Some((x, y));
+            if wind_job_active(self.action_id) {
+                clear_hero_action(self);
+            }
+            return Some(true);
+        }
+        Some(false)
+    }
+
+    /// Run the Dungeon Heart offer handler `0x47` on a hero.
+    ///
+    /// Same Heart tile, definition bit 0, owned room, squared-distance,
+    /// failure posts and success sacrifice/mana outcome as
+    /// [`Creature::run_heart_offer_handler_at`], using the hero brain.
+    /// Returns `None` for other messages.
+    pub fn run_heart_offer_handler_at(
+        &mut self,
+        grid: &Grid,
+        tile_owner: u8,
+        side: u8,
+        keeper: u8,
+        record_flags: u32,
+        owner_at: (i32, i32),
+        tick: u64,
+    ) -> Option<HeartOfferOutcome> {
+        if self.brain.current != 0x47 {
+            return None;
+        }
+        let Some(tile) = grid.get(self.at.0, self.at.1) else {
+            return Some(HeartOfferOutcome::Returned(false));
+        };
+        if tile != Tile::Heart {
+            return Some(HeartOfferOutcome::Returned(false));
+        }
+        if record_flags & 1 == 0 {
+            let accepted =
+                self.brain.post(0xb9, tick).accepted;
+            return Some(HeartOfferOutcome::Returned(accepted));
+        }
+        let owned = tile_owned_by_side(tile_owner, side, keeper);
+        let dx = i64::from(self.at.0) - i64::from(owner_at.0);
+        let dy = i64::from(self.at.1) - i64::from(owner_at.1);
+        if !owned || dx * dx + dy * dy >= 4096 {
+            return Some(self.heart_offer_failure(tick));
+        }
+        let mana =
+            Spell::from_kwd_index(4).map(Spell::cost).unwrap_or(0);
+        let owner = if tile_owner == 0 { side } else { tile_owner };
+        self.purse = 0;
+        self.hp = 0;
+        Some(HeartOfferOutcome::Granted { owner, mana })
     }
 
     /// Run the Torture Chamber cleanup handlers `0x82` and `0x84` on a hero.
@@ -10124,6 +10412,121 @@ fn room_interior_parity(
         .find(|&&at| room_tile_mask(tiles, at) == 0xff)
         .map(|&(x, y)| ((x + y) & 1) as u8)
         .unwrap_or(0)
+}
+
+/// Whether an `Objects.kwd` row's compact definition sets the blocking
+/// flag at `+0xf4` bit `0x4000` tested by `0x44c150`. The 53 shipped rows
+/// are listed by their 1-based record id.
+fn object_blocks_tile(kind: u8) -> bool {
+    matches!(
+        kind,
+        3 | 6 | 8 | 13 | 14 | 15 | 16 | 18 | 19 | 20 | 21 | 22 | 23 | 24
+            | 25 | 26 | 27 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 46 | 59
+            | 61 | 64 | 66 | 67 | 69 | 71 | 75 | 76 | 77 | 78 | 79 | 80
+            | 81 | 82 | 83 | 84 | 85 | 86 | 87 | 88 | 94 | 95 | 99 | 100
+            | 112 | 113 | 130
+    )
+}
+
+/// Whether a `Terrain.kwd` code carries the solid bit (`0x8`) read by
+/// the level's `+0x208` slot. The six shipped rows are Rock (2), Gold
+/// (6), Gems (7), Reinforced Wall (9), Fog Of War (27) and Claim Scan
+/// (38); `Tile::is_walkable` is not the same test because Water and Lava
+/// are walkable-blocking hazards with bit `0x8` clear.
+fn terrain_is_solid(code: u8) -> bool {
+    matches!(code, 2 | 6 | 7 | 9 | 27 | 38)
+}
+
+/// The random owned-tile search shared by `0x107` (`0x460ed0`).
+///
+/// The original draws one LCG value and starts at `draw % (arg * 8)`,
+/// walking the perimeter of a square of radius `arg` in four equal runs.
+/// If the last first-pass candidate is exactly `(0, 0)`, a second fallback
+/// pass recomputes every candidate from `0` up to the start index but
+/// validates only the final one; its quadrant-2 geometry adds the radius
+/// to Y as well, an original quirk kept here. Each validated candidate
+/// must be in bounds, non-solid, owned by `side` and free of a blocking
+/// object. Returns the candidate tile, or `None` when both passes fail.
+fn random_owned_clear_tile(
+    grid: &Grid,
+    blocked: &BTreeSet<(i32, i32)>,
+    center: (i32, i32),
+    side: u8,
+    map_rng: &mut u32,
+    arg: u8,
+) -> Option<(i32, i32)> {
+    *map_rng = map_rng_step(*map_rng);
+    let draw = map_rng_draw(*map_rng);
+    let radius = i32::from(arg & 0xff);
+    let limit = radius * 8;
+    if limit <= 0 {
+        return None;
+    }
+    let start = (draw % limit as u32) as i32;
+    let step = limit / 4;
+    let (cx, cy) = center;
+    let valid = |x: i32, y: i32| {
+        grid.get(x, y).is_some()
+            && !terrain_is_solid(grid.terrain_code(x, y))
+            && grid.owner(x, y) == side
+            && !blocked.contains(&(x, y))
+    };
+    let mut last = (0, 0);
+    let mut i = start;
+    while i < limit {
+        let q = i / step;
+        let r = (i % step) & 0xff;
+        let candidate = match q {
+            0 => (cx - radius + r, cy - radius),
+            1 => (cx + radius, cy - radius + r),
+            2 => (cx - radius + r, cy + radius),
+            _ => (cx - radius, cy - radius + r),
+        };
+        last = candidate;
+        if valid(candidate.0, candidate.1) {
+            return Some(candidate);
+        }
+        i += 1;
+    }
+    if last != (0, 0) {
+        return None;
+    }
+    let mut i = 0;
+    while i < start {
+        let q = i / step;
+        let r = (i % step) & 0xff;
+        last = match q {
+            0 => (cx - radius + r, cy - radius),
+            1 => (cx + radius, cy - radius + r),
+            // Original second-table quadrant 2: y = cy + radius + r.
+            2 => (cx - radius, cy + radius + r),
+            _ => (cx - radius, cy - radius + r),
+        };
+        i += 1;
+    }
+    if valid(last.0, last.1) {
+        Some(last)
+    } else {
+        None
+    }
+}
+
+/// Outcome of the Dungeon Heart offer handler `0x47` (`0x458ad0`).
+///
+/// `Returned` carries the handler's 0/1 result. `Granted` means the
+/// creature was removed and the world must add `mana` to `owner`; the
+/// original handler returned 0 on this path after killing the creature.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeartOfferOutcome {
+    /// Handler finished without granting mana.
+    Returned(bool),
+    /// Creature offered itself; add `mana` to `owner`.
+    Granted {
+        /// Keeper side receiving the mana.
+        owner: u8,
+        /// Mana amount, the Create Imp spell cost.
+        mana: u32,
+    },
 }
 
 /// Whether a grid tile carries a room thing (`tile+2 & 0xfff`), the
@@ -13960,10 +14363,9 @@ impl World {
         (station.kind, station.at.0, station.at.1, station.owner)
     }
 
-    /// Every Torture Chamber object of every owner, for the kind-15
-    /// handlers. Unlike [`World::room_objects`], this includes rival
-    /// rooms; the map RNG and crypt state are read-only here.
-    fn torture_room_objects(&self) -> Vec<RoomObject> {
+    /// Every connected room group of every owner as `(owner, record,
+    /// tiles)`. The map RNG and crypt state are read-only here.
+    fn all_room_groups(&self) -> Vec<(u8, u8, Vec<(i32, i32)>)> {
         let keeper = self.keeper_id();
         let mut rooms: Vec<(u8, u8, Vec<(i32, i32)>)> = Vec::new();
         let mut seen: BTreeSet<(i32, i32)> = BTreeSet::new();
@@ -14010,8 +14412,15 @@ impl World {
                 rooms.push((owner, kind, tiles));
             }
         }
+        rooms
+    }
+
+    /// Every Torture Chamber object of every owner, for the kind-15
+    /// handlers. Unlike [`World::room_objects`], this includes rival
+    /// rooms; the map RNG and crypt state are read-only here.
+    fn torture_room_objects(&self) -> Vec<RoomObject> {
         let mut objects = Vec::new();
-        for (owner, record, mut tiles) in rooms {
+        for (owner, record, mut tiles) in self.all_room_groups() {
             if RoomKind::from_kwd_index(u32::from(record))
                 != Some(RoomKind::TortureChamber)
             {
@@ -14025,6 +14434,47 @@ impl World {
             ));
         }
         objects
+    }
+
+    /// Tiles occupied by room objects whose `Objects.kwd` definition sets
+    /// the `0x44c150` blocking flag, across every owner's rooms.
+    ///
+    /// The port has no tile-level thing chain, so loose map objects
+    /// (specials, crates, spellbooks) are not represented here; placed
+    /// room objects are the recovered blocking set for `0x107` and `0xde`.
+    fn blocking_object_tiles(&self) -> BTreeSet<(i32, i32)> {
+        let mut blocked = BTreeSet::new();
+        for (owner, record, mut tiles) in self.all_room_groups() {
+            let Some(room) =
+                RoomKind::from_kwd_index(u32::from(record))
+            else {
+                continue;
+            };
+            tiles.sort_unstable();
+            for object in self.room_objects_for(room, &tiles, owner) {
+                if object_blocks_tile(object.kind) {
+                    blocked.insert(object.at);
+                }
+            }
+        }
+        blocked
+    }
+
+    /// Add mana to a Keeper side with the level's full-bar cap, matching
+    /// `0x4b7c90`'s clamp for player and rival records.
+    fn add_mana_to_side(&mut self, side: u8, amount: u32) {
+        let side = if side == 0 { self.keeper_id() } else { side };
+        if side == self.keeper_id() {
+            self.mana =
+                self.mana.saturating_add(amount).min(self.mana_max);
+        } else if let Some(rival) = self
+            .rivals
+            .iter_mut()
+            .find(|rival| rival.id == side)
+        {
+            rival.mana =
+                rival.mana.saturating_add(amount).min(self.mana_max);
+        }
     }
 
     /// Rebuild the transient room-object state the way the original does
@@ -16666,10 +17116,11 @@ impl World {
             self.run_dread();
             self.run_dread_source_flee();
         }
-        self.run_creatures();
+        let blocked = self.blocking_object_tiles();
+        self.run_creatures_with_blocked(&blocked);
         self.advance_thrown_creature();
         self.run_rivals();
-        self.run_heroes();
+        self.run_heroes_with_blocked(&blocked);
         self.run_traps();
         self.run_boulders();
         self.run_prisoners();
@@ -20237,7 +20688,16 @@ impl World {
 
     /// Creatures fight nearby heroes, then see to their own needs. Imps only
     /// fight in self-defence; the rest eat, sleep and train between battles.
+    #[cfg(test)]
     fn run_creatures(&mut self) {
+        let blocked = self.blocking_object_tiles();
+        self.run_creatures_with_blocked(&blocked);
+    }
+
+    fn run_creatures_with_blocked(
+        &mut self,
+        blocked: &BTreeSet<(i32, i32)>,
+    ) {
         let snapshot = self.trap_combat_snapshot();
         let torture_objects = self.torture_room_objects();
         let torture_contexts: BTreeMap<(u8, i32, i32, u8), TortureStationContext> =
@@ -20596,6 +21056,49 @@ impl World {
                     let _ = creature.post_message(1, tick);
                 }
                 let record = creature.kind.kwd_index();
+                let record_flags =
+                    creature_record_flags(record).unwrap_or(0);
+                if let Some(false) = creature
+                    .run_random_owned_point_handler_at(
+                        &grid,
+                        blocked,
+                        side,
+                        &mut self.map_rng,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) = creature
+                    .run_disarm_random_point_handler_at(
+                        &grid,
+                        &mut self.map_rng,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                match creature.run_heart_offer_handler_at(
+                    &grid,
+                    tile_owner,
+                    side,
+                    keeper,
+                    record_flags,
+                    owner_at,
+                    tick,
+                ) {
+                    Some(HeartOfferOutcome::Returned(false)) => {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    Some(HeartOfferOutcome::Granted { owner, mana }) => {
+                        self.add_mana_to_side(owner, mana);
+                        let _ = creature.post_message(1, tick);
+                    }
+                    _ => {}
+                }
+                if creature.hp <= 0 {
+                    continue;
+                }
                 let chain_current = creature.brain.current;
                 if let Some(false) = creature.run_steal_gold_handler(
                     record,
@@ -22962,7 +23465,16 @@ impl World {
     }
 
     /// Heroes march on the heart, break down doors, and hit what is in reach.
+    #[cfg(test)]
     fn run_heroes(&mut self) {
+        let blocked = self.blocking_object_tiles();
+        self.run_heroes_with_blocked(&blocked);
+    }
+
+    fn run_heroes_with_blocked(
+        &mut self,
+        blocked: &BTreeSet<(i32, i32)>,
+    ) {
         let snapshot = self.trap_combat_snapshot();
         let torture_objects = self.torture_room_objects();
         let torture_contexts: BTreeMap<(u8, i32, i32, u8), TortureStationContext> =
@@ -23195,6 +23707,53 @@ impl World {
                         )
                     {
                         let _ = hero.brain.post(1, self.tick);
+                    }
+                    let owner_at = self.owner_position(side, keeper);
+                    let heart_flags = creature_record_flags(record)
+                        .unwrap_or_else(|| hero.kind.scoring_flags());
+                    if let Some(false) = hero
+                        .run_random_owned_point_handler_at(
+                            &grid,
+                            blocked,
+                            side,
+                            &mut self.map_rng,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero
+                        .run_disarm_random_point_handler_at(
+                            &grid,
+                            &mut self.map_rng,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    match hero.run_heart_offer_handler_at(
+                        &grid,
+                        tile_owner,
+                        side,
+                        keeper,
+                        heart_flags,
+                        owner_at,
+                        self.tick,
+                    ) {
+                        Some(HeartOfferOutcome::Returned(false)) => {
+                            let _ = hero.brain.post(1, self.tick);
+                        }
+                        Some(HeartOfferOutcome::Granted {
+                            owner,
+                            mana,
+                        }) => {
+                            self.add_mana_to_side(owner, mana);
+                            let _ = hero.brain.post(1, self.tick);
+                        }
+                        _ => {}
+                    }
+                    if hero.hp <= 0 {
+                        continue;
                     }
                     let chain_current = hero.brain.current;
                     if let Some(false) = hero.run_steal_gold_handler(
@@ -46353,6 +46912,444 @@ mod tests {
         assert_eq!(creature.brain.current, 1);
         assert_eq!(creature.brain.torture_word_64, 0);
         assert_eq!(creature.action_id, 0);
+    }
+
+    #[test]
+    fn point_search_helpers_follow_shipped_table_rules() {
+        for code in [2, 6, 7, 9, 27, 38] {
+            assert!(terrain_is_solid(code), "terrain {code} is solid");
+        }
+        for code in [0, 1, 8, 15, 28, 34, 255] {
+            assert!(!terrain_is_solid(code), "terrain {code} is clear");
+        }
+        for kind in [
+            3, 6, 8, 13, 14, 15, 16, 18, 19, 20, 21, 22, 23, 24,
+            25, 26, 27, 29, 30, 31, 32, 33, 34, 35, 46, 59, 61, 64,
+            66, 67, 69, 71, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84,
+            85, 86, 87, 88, 94, 95, 99, 100, 112, 113, 130,
+        ] {
+            assert!(object_blocks_tile(kind), "object {kind} blocks");
+        }
+        for kind in [0, 1, 2, 4, 5, 7, 9, 10, 11, 12, 17, 28, 53] {
+            assert!(!object_blocks_tile(kind), "object {kind} is clear");
+        }
+
+        let mut world = open_world();
+        for x in 4..11 {
+            for y in 4..11 {
+                world.grid.set(x, y, Tile::TrainingRoom);
+                world.grid.set_owner(x, y, world.keeper_id());
+            }
+        }
+        let blocked = world.blocking_object_tiles();
+        assert!(
+            !blocked.is_empty(),
+            "training room furniture is in the blocking set"
+        );
+        assert!(
+            blocked.iter().all(|&(x, y)| {
+                (4..11).contains(&x) && (4..11).contains(&y)
+            }),
+            "blocking set stays inside the room"
+        );
+    }
+
+    #[test]
+    fn random_owned_tile_search_matches_geometry_and_fallback_quirk() {
+        let mut grid = Grid::filled(6, 6, Tile::Floor);
+        for y in 0..6 {
+            for x in 0..6 {
+                grid.set_owner(x, y, 3);
+            }
+        }
+        let blocked = BTreeSet::new();
+        let mut rng = 0u32;
+        let found = random_owned_clear_tile(
+            &grid, &blocked, (4, 4), 3, &mut rng, 1,
+        );
+        assert_eq!(found, Some((3, 4)));
+        assert_ne!(rng, 0);
+
+        let mut blocked = BTreeSet::new();
+        blocked.insert((3, 4));
+        let mut rng = 0u32;
+        assert_eq!(
+            random_owned_clear_tile(
+                &grid, &blocked, (4, 4), 3, &mut rng, 1,
+            ),
+            None
+        );
+
+        let mut grid = Grid::filled(3, 3, Tile::Floor);
+        grid.set_owner(0, 2, 3);
+        let mut seed = 0u32;
+        while map_rng_draw(map_rng_step(seed)) % 8 != 6 {
+            seed += 1;
+        }
+        let mut rng = seed;
+        assert_eq!(
+            random_owned_clear_tile(&grid, &blocked, (1, 0), 3, &mut rng, 1),
+            Some((0, 2)),
+            "second pass validates the final quirk-q2 candidate"
+        );
+    }
+
+    #[test]
+    fn random_owned_point_handler_107_checks_health_and_posts_point() {
+        let mut grid = Grid::filled(30, 30, Tile::Floor);
+        for y in 0..30 {
+            for x in 0..30 {
+                grid.set_owner(x, y, 3);
+            }
+        }
+        let blocked = BTreeSet::new();
+        let full_hp = Creature::new(1, CreatureKind::Goblin, (15, 15));
+        let max_hp = full_hp.max_hp();
+        let mut creature =
+            Creature::new(1, CreatureKind::Goblin, (15, 15));
+        creature.hp = max_hp;
+        creature.brain.current = 0x107;
+        let mut rng = 0u32;
+        assert_eq!(
+            creature.run_random_owned_point_handler_at(
+                &grid, &blocked, 3, &mut rng, 10,
+            ),
+            Some(false)
+        );
+        assert_eq!(rng, 0, "full health does not roll");
+
+        creature.hp = max_hp - 1;
+        creature.action_id = 0x14;
+        let mut expected_rng = 0u32;
+        let expected = random_owned_clear_tile(
+            &grid, &blocked, (15, 15), 3, &mut expected_rng, 0x0a,
+        );
+        assert!(expected.is_some());
+        let mut rng = 0u32;
+        assert_eq!(
+            creature.run_random_owned_point_handler_at(
+                &grid, &blocked, 3, &mut rng, 10,
+            ),
+            Some(true)
+        );
+        assert_eq!(rng, expected_rng);
+        assert_eq!(creature.brain.current, 6);
+        assert_eq!(creature.brain.outer, 0x107);
+        assert_eq!(creature.brain.point, expected);
+        assert_eq!(creature.action_id, 0);
+
+        let empty = Grid::filled(30, 30, Tile::Floor);
+        let mut creature =
+            Creature::new(2, CreatureKind::Goblin, (15, 15));
+        creature.hp = max_hp - 1;
+        creature.brain.current = 0x107;
+        let mut rng = 0u32;
+        assert_eq!(
+            creature.run_random_owned_point_handler_at(
+                &empty, &blocked, 3, &mut rng, 11,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 0x107);
+        assert_eq!(creature.brain.point, None);
+    }
+
+    #[test]
+    fn disarm_point_handler_de_counts_down_and_searches() {
+        let grid = Grid::filled(12, 12, Tile::Floor);
+        let mut creature = Creature::new(1, CreatureKind::Imp, (6, 6));
+        creature.brain.current = 0xde;
+        creature.brain.disarm_deadline = 0;
+        let mut rng = 0u32;
+        assert_eq!(
+            creature.run_disarm_random_point_handler_at(
+                &grid, &mut rng, 20,
+            ),
+            Some(false)
+        );
+        assert_eq!(rng, 0);
+
+        creature.brain.disarm_deadline = 3;
+        creature.action_id = 0x14;
+        let mut expected = 0u32;
+        let rolled_x = map_rng_draw({
+            expected = map_rng_step(expected);
+            expected
+        }) % 5;
+        let rolled_y = map_rng_draw({
+            expected = map_rng_step(expected);
+            expected
+        }) % 5;
+        let mut rng = 0u32;
+        assert_eq!(
+            creature.run_disarm_random_point_handler_at(
+                &grid, &mut rng, 21,
+            ),
+            Some(true)
+        );
+        assert_eq!(rng, expected);
+        assert_eq!(creature.brain.current, 6);
+        assert_eq!(creature.brain.outer, 0xde);
+        assert_eq!(
+            creature.brain.point,
+            Some((4 + rolled_x as i32, 4 + rolled_y as i32))
+        );
+        assert_eq!(creature.action_id, 0);
+        assert_eq!(creature.brain.disarm_deadline, 2);
+
+        let mut owned = Grid::filled(12, 12, Tile::Floor);
+        for y in 0..12 {
+            for x in 0..12 {
+                owned.set_owner(x, y, 3);
+            }
+        }
+        let mut creature = Creature::new(2, CreatureKind::Imp, (6, 6));
+        creature.brain.current = 0xde;
+        creature.brain.disarm_deadline = 1;
+        let mut rng = 0u32;
+        assert_eq!(
+            creature.run_disarm_random_point_handler_at(
+                &owned, &mut rng, 22,
+            ),
+            Some(false)
+        );
+        assert_eq!(creature.brain.disarm_deadline, 0);
+        assert_eq!(creature.brain.current, 0xde);
+        assert_eq!(creature.brain.point, None);
+        assert_ne!(rng, 0, "five attempts consume ten map RNG steps");
+    }
+
+    #[test]
+    fn heart_offer_handler_47_reports_grant_and_failure_posts() {
+        let grant_row = (1..=44)
+            .find(|&row| {
+                creature_record_flags(row).is_some_and(|f| f & 1 != 0)
+            })
+            .expect("a record with definition bit 0 set");
+        let plain_row = (1..=44)
+            .find(|&row| {
+                creature_record_flags(row).is_some_and(|f| f & 1 == 0)
+            })
+            .expect("a record with definition bit 0 clear");
+        let grant_flags = creature_record_flags(grant_row).unwrap();
+        let plain_flags = creature_record_flags(plain_row).unwrap();
+
+        let mut grid = Grid::filled(5, 5, Tile::Floor);
+        grid.set(2, 2, Tile::Heart);
+        grid.set_owner(2, 2, 3);
+        let mut creature = Creature::new(1, CreatureKind::Imp, (2, 2));
+        creature.brain.current = 0x47;
+        creature.purse = 77;
+        assert_eq!(
+            creature.run_heart_offer_handler_at(
+                &grid, 3, 3, 3, plain_flags, (2, 2), 30,
+            ),
+            Some(HeartOfferOutcome::Returned(true))
+        );
+        assert_eq!(creature.brain.current, 0xb9);
+        assert_eq!(creature.hp, creature.max_hp());
+
+        let mut creature = Creature::new(2, CreatureKind::Imp, (2, 2));
+        creature.brain.current = 0x47;
+        creature.purse = 55;
+        let hp = creature.max_hp();
+        assert_eq!(
+            creature.run_heart_offer_handler_at(
+                &grid, 3, 3, 3, grant_flags, (2, 2), 31,
+            ),
+            Some(HeartOfferOutcome::Granted {
+                owner: 3,
+                mana: 1500,
+            })
+        );
+        assert_eq!(creature.hp, 0);
+        assert_eq!(creature.purse, 0);
+        assert!(hp > 0);
+
+        let mut far = Creature::new(3, CreatureKind::Imp, (2, 2));
+        far.brain.current = 0x47;
+        assert_eq!(
+            far.run_heart_offer_handler_at(
+                &grid, 3, 3, 3, grant_flags, (100, 100), 32,
+            ),
+            Some(HeartOfferOutcome::Returned(true))
+        );
+        assert_eq!(far.brain.current, 0x0b);
+        assert_eq!(far.hp, far.max_hp());
+
+        let mut wall = Creature::new(4, CreatureKind::Imp, (1, 1));
+        wall.brain.current = 0x47;
+        assert_eq!(
+            wall.run_heart_offer_handler_at(
+                &grid, 3, 3, 3, grant_flags, (2, 2), 33,
+            ),
+            Some(HeartOfferOutcome::Returned(false))
+        );
+        assert_eq!(wall.brain.current, 0x47);
+
+        let mut hero = test_hero(10, (2, 2), 100);
+        hero.brain.current = 0x47;
+        hero.purse = 9;
+        assert_eq!(
+            hero.run_heart_offer_handler_at(
+                &grid, 3, 3, 3, grant_flags, (2, 2), 34,
+            ),
+            Some(HeartOfferOutcome::Granted {
+                owner: 3,
+                mana: 1500,
+            })
+        );
+        assert_eq!(hero.hp, 0);
+        assert_eq!(hero.purse, 0);
+    }
+
+    #[test]
+    fn world_step_runs_gate_and_occupied_tile_handlers() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let keeper = world.keeper_id();
+        for (id, at, terrain, owner) in [
+            (1, (5, 5), 34, keeper),
+            (2, (6, 5), 34, 0),
+            (3, (7, 5), 33, keeper),
+        ] {
+            world.grid.set(at.0, at.1, Tile::Floor);
+            assert!(world.grid.set_terrain_code(at.0, at.1, terrain));
+            world.grid.set_owner(at.0, at.1, owner);
+            let mut goblin =
+                Creature::new(id, CreatureKind::Goblin, at);
+            goblin.owner = 0;
+            goblin.brain.current = 0x9c;
+            goblin.brain.think_count = 1;
+            goblin.casino_big_winner_game_tick_remaining = 1;
+            world.creatures.push(goblin);
+        }
+        let mut hero = test_hero(20, (9, 5), 100);
+        hero.brain.current = 0x9c;
+        hero.brain.think_count = 1;
+        hero.casino_big_winner_game_tick_remaining = 1;
+        world.heroes.push(hero);
+        world.grid.set(9, 5, Tile::Floor);
+        assert!(world.grid.set_terrain_code(9, 5, 34));
+        world.grid.set_owner(9, 5, GOOD_PLAYER);
+        world.step();
+        let gate_ok = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 1)
+            .unwrap();
+        assert_eq!(gate_ok.action_id, 0x39);
+        assert_eq!(gate_ok.action_timer, 2);
+        assert_eq!(gate_ok.action_flags & 1, 0);
+        let gate_wrong_owner = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 2)
+            .unwrap();
+        assert_eq!(gate_wrong_owner.action_id, 0);
+        let gate_wrong_terrain = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 3)
+            .unwrap();
+        assert_eq!(gate_wrong_terrain.action_id, 0);
+        let hero = world
+            .heroes
+            .iter()
+            .find(|hero| hero.id == 20)
+            .unwrap();
+        assert_eq!(hero.action_id, 0x39);
+        assert_eq!(hero.action_timer, 2);
+
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.grid.set(10, 10, Tile::Library);
+        let mut occupied =
+            Creature::new(10, CreatureKind::Imp, (10, 10));
+        occupied.owner = 0;
+        occupied.brain.current = 0x108;
+        occupied.action_flags = 1;
+        occupied.casino_big_winner_game_tick_remaining = 1;
+        world.creatures.push(occupied);
+        let mut unoccupied =
+            Creature::new(11, CreatureKind::Imp, (11, 10));
+        unoccupied.owner = 0;
+        unoccupied.brain.current = 0x108;
+        unoccupied.casino_big_winner_game_tick_remaining = 1;
+        world.creatures.push(unoccupied);
+        let mut working =
+            Creature::new(12, CreatureKind::Imp, (12, 10));
+        world.grid.set(12, 10, Tile::Library);
+        working.owner = 0;
+        working.brain.current = 0x108;
+        working.action_id = 0x39;
+        working.action_timer = 3;
+        working.casino_big_winner_game_tick_remaining = 1;
+        world.creatures.push(working);
+        let mut hero = test_hero(21, (14, 10), 100);
+        world.grid.set(14, 10, Tile::Library);
+        hero.brain.current = 0x108;
+        hero.casino_big_winner_game_tick_remaining = 1;
+        world.heroes.push(hero);
+        world.step();
+        let occupied = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 10)
+            .unwrap();
+        assert_eq!(occupied.action_id, 0x0b);
+        assert_eq!(occupied.action_timer, 2);
+        assert_eq!(occupied.action_flags & 1, 0);
+        let unoccupied = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 11)
+            .unwrap();
+        assert_eq!(unoccupied.action_id, 0);
+        assert_eq!(unoccupied.brain.current, 1);
+        let working = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 12)
+            .unwrap();
+        assert_eq!(working.action_id, 0x39);
+        assert_eq!(working.action_timer, 3);
+        let hero = world
+            .heroes
+            .iter()
+            .find(|hero| hero.id == 21)
+            .unwrap();
+        assert_eq!(hero.action_id, 0x0b);
+        assert_eq!(hero.action_timer, 2);
+    }
+
+    #[test]
+    fn world_step_heart_offer_grants_mana_and_removes_creature() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.mana = 100;
+        world.mana_max = 1500;
+        let keeper = world.keeper_id();
+        let at = world.heart_at;
+        assert_eq!(world.grid.get(at.0, at.1), Some(Tile::Heart));
+        assert!(world.grid.owner(at.0, at.1) == 0
+            || world.grid.owner(at.0, at.1) == keeper);
+        let mut imp = Creature::new(30, CreatureKind::Imp, at);
+        imp.owner = 0;
+        imp.brain.current = 0x47;
+        imp.purse = 40;
+        imp.hp = imp.max_hp();
+        imp.casino_big_winner_game_tick_remaining = 1;
+        world.creatures.push(imp);
+        world.step();
+        assert_eq!(world.mana, 1500);
+        assert!(
+            world.creatures.iter().all(|creature| creature.id != 30),
+            "the sacrificed imp leaves the live list"
+        );
     }
 
 }

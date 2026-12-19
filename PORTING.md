@@ -194,6 +194,9 @@ is `definition+0x686` bit 0, loaded from `Creatures.kwd` record `+0xEFC`
 behind presence flag `+0x25C`: bit 0 chooses the byte `+0x2ea`, clear
 chooses the dword `+0x2bb`. In the shipped 44 rows only the Imp and the
 Dwarf hero set bit 0; among the 13 Keeper kinds that is the Imp alone.
+The Dungeon Heart offer handler `47` also tests this bit: clear posts
+`0xb9`, while set requires the owned Heart, the heart object distance
+and sacrifices the creature for the Create Imp spell cost in mana.
 `creature+0x2ea` is read at `0x481b03`, but no instruction in the shipped
 executable writes it, so it stays zero unless a save sets it.
 `creature+0x2bb` has two writers, `0x4de1ff`/`0x4de214` inside
@@ -4306,7 +4309,15 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   uses banked manufacturing as a stand-in for the unread `owner+0xa1c`
   byte. The Hero Gate chooser `9c` and occupied-tile handler `108` run
   from both passes with their job starts, using a port occupancy test
-  for room tiles, Heart, Portal and hero-gate terrain. The
+  for room tiles, Heart, Portal and hero-gate terrain. The point handlers
+  `47`, `de` and `107` also run from both passes: `107` checks full health
+  and searches an owned non-solid tile outside the room-object blocking
+  set (including the original's second-pass quarantine quirk); `de`
+  decrements the shared countdown and tests five random unowned tiles
+  with the line-clear stand-in; `47` checks Heart room ownership and the
+  heart object distance, clears the purse and kills the actor, and grants
+  the owner the Create Imp mana cost clamped to the full bar. Loose map
+  objects, `0x4c6fc0` flags and the original corpse field remain open. The
   `+0x58`/`+0x5c` scale clears, `0x4c71d0`
   calls and exact original room-exit order remain open. With the shared
   no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`, plus the simple
