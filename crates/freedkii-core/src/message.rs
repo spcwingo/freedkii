@@ -10,12 +10,13 @@
 //! enter/leave bodies, the kind-0 room-presence handlers `63`, `6b`, `71`,
 //! `8a` and `97`, the kind-14 Prison handler `72`, the kind-15 torture
 //! handler `7f`, the torture cleanup handlers `82` and `84`, the kind-0
-//! torture ally handler `83` (run at world level), and the simple
-//! per-message bodies `47`, `4e`, `9c`, `c7`, `cc`, `cd`, `d0`, `d1`,
-//! `de`, `107`, `108`, `109`, `e0` and `fb` plus the shared no-op rows
-//! `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`;
-//! heroes share those bodies. The `0x01` `PrisonOwner` clear also runs;
-//! other per-message bodies still depend on the job and room-object
+//! torture ally handler `83` (run at world level), the kind-1 handler
+//! `01` (owner dispatch, Combat Pit and embedded target block), and the
+//! simple per-message bodies `47`, `4e`, `9c`, `c7`, `cc`, `cd`, `d0`,
+//! `d1`, `de`, `107`, `108`, `109`, `e0` and `fb` plus the shared no-op
+//! rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`;
+//! heroes run the room-presence, `72` and `01` bodies alongside them.
+//! Other per-message bodies still depend on the job and room-object
 //! managers and are not ported.
 //!
 //! The dispatcher `0x471C10` checks the new row against the current row and
@@ -300,6 +301,17 @@ pub struct MessageBrain {
     /// Bit 20 of `creature+0x3e9`, set by `7c` when a Torture station
     /// post succeeds. Transient and not saved.
     pub torture_station_flag: bool,
+    /// GoodJob stored at `brain+0x64` by `0x4734c0` and cleared by the
+    /// kind-1 handler `01`. Transient and not saved.
+    pub good_job: u32,
+    /// Embedded target block at `creature+0x4f1`: its `+0x2c` and
+    /// `+0x2e` tile words. Read by the kind-1 handler `01`; the writer
+    /// remains unported. Transient and not saved.
+    pub target_block_x: u16,
+    /// Second word of the embedded target block (`+0x2e`).
+    pub target_block_y: u16,
+    /// Deadline dword of the embedded target block (`+0x30`).
+    pub target_block_deadline: u32,
 }
 
 impl Default for MessageBrain {
@@ -339,6 +351,10 @@ impl Default for MessageBrain {
             room_point: (0, 0),
             room_saved: (0, 0),
             torture_station_flag: false,
+            good_job: 0,
+            target_block_x: 0,
+            target_block_y: 0,
+            target_block_deadline: 0,
         }
     }
 }

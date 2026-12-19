@@ -7494,18 +7494,24 @@ message 1 whenever any decoded per-message handler returns 0, matching
 back to state 1. The handlerless action dispatcher runs both before and
 after the message handlers, so an untimed handlerless action started by
 `f7` (`0x2b`) or another handler clears on the same call.
-Heroes now carry `movement_mode` and `PrisonOwner`; `c7` clears the mode
-and the lightning reaction skips `0xfc` while `PrisonOwner` is nonzero.
-The shared `0x6172d0` no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and
-`fa` also run. It applies the `PrisonOwner` clear from `01` while
-message 1 is active and CombatPitFighter is clear. The `7f` torture
-handler records the room owner from an occupied kind-8/`0x3d` room
-object on the creature's Torture Chamber tile, posts `0x80` and raises
-creature event 8; its action/coordinate tail remains unported. The
-Torture Chamber cleanup handlers `82` and `84` clear the creature
-scratch words at `+0x64`/`+0x66`/`+0x68`, and `82` also cancels an
-active job other than `0x15`. The rest of `01` and the other
-per-message handler bodies remain unported.
+Heroes now carry `movement_mode`, `PrisonOwner` and CombatPitFighter;
+`c7` clears the mode and the lightning reaction skips `0xfc` while
+`PrisonOwner` is nonzero. The shared `0x6172d0` no-op rows `37`, `3a`,
+`81`, `af`, `c6`, `da` and `fa` also run. Heroes also run the kind-0
+room-presence handlers, the kind-14 `72` handler and the full kind-1
+`01` handler from their own loop. `01` clears `PrisonOwner` and
+GoodJob, posts the Combat Pit sequence, tests the embedded
+`creature+0x4f1` block (target tile words and deadline, now kept in
+`MessageBrain`) against three quarters of maximum health, and sends
+the owner/definition reply. Its `0x485190` map update, force-vector
+clear, Fleeing clear and possessed-follow helper remain unported. The
+`7f` torture handler records the room owner from an occupied
+kind-8/`0x3d` room object on the creature's Torture Chamber tile, posts
+`0x80` and raises creature event 8; its action/coordinate tail remains
+unported. The Torture Chamber cleanup handlers `82` and `84` clear the
+creature scratch words at `+0x64`/`+0x66`/`+0x68`, and `82` also
+cancels an active job other than `0x15`. Other per-message handler
+bodies remain unported.
 
 ### Kind 7: the 25 per-message handlers
 

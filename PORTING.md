@@ -4373,10 +4373,17 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   `1`/`0x7d` chains, with job `0x3f` started on `0x7e` acceptance. `95`
   runs from both passes. The
   lightning and boulder
-  reaction gates test `PrisonOwner` instead of player possession, and
-  the `01` handler's `PrisonOwner` clear runs when message 1 is active
-  and CombatPitFighter is clear. Other `PrisonOwner` writers and the
-  rest of `01` remain open. The
+  reaction gates test `PrisonOwner` instead of player possession. The
+  decoded kind-1 handler `01` now runs from both passes: it posts the
+  Combat Pit sequence and clears `CombatPitFighter` if `0x87` is
+  refused, clears `PrisonOwner` and GoodJob, runs the embedded target
+  block at `creature+0x4f1` (target tile words and deadline in
+  `MessageBrain`, tested against three quarters of maximum health and
+  the `+0x1f4` deadline), then sends the owner or definition reply.
+  The `0x485190` map update, force-vector clear, Fleeing clear and
+  possessed-follow helper `0x460ca0` remain open, as do other
+  `PrisonOwner` writers. Hero posts have no room-state enter hook, so
+  the Combat Pit tile update is not applied on that path. The
   random claim
   tile at `0x4604b0`, the other seven owned-thing indices and the remaining
   per-message handler bodies remain open. Full job priorities

@@ -6056,16 +6056,105 @@ impl Creature {
         Some(true)
     }
 
-    /// Apply the recovered `PrisonOwner` clear from the kind-1 handler
-    /// `0x01`.
+    /// Apply the `PrisonOwner` and GoodJob clears from handler `0x01`.
     ///
-    /// The original clears `PrisonOwner` and GoodJob after its other
-    /// branches when CombatPitFighter is clear; the port models only the
-    /// `PrisonOwner` clear here. The rest of `0x01` remains unported.
+    /// Kept for callers of the earlier partial model; the full body is
+    /// [`Creature::run_kind_one_handler_at`].
     pub fn run_kind_one_prison_clear(&mut self) {
         if self.brain.current == 1 && !self.combat_pit_fighter {
             self.prison_owner = 0;
+            self.brain.good_job = 0;
         }
+    }
+
+    /// Run the decoded kind-1 handler `0x01` (`0x472290`).
+    ///
+    /// The force-vector clear at `creature+0x103`, the Fleeing bit, the
+    /// `0x485190` map update and the possessed-follow helper `0x460ca0`
+    /// remain unported. Otherwise this follows the original order: the
+    /// Combat Pit branch posts message 1 then `0x87` and clears
+    /// `CombatPitFighter` if that post is refused; the handler clears
+    /// `PrisonOwner` and GoodJob; runs the embedded target block at
+    /// `creature+0x4f1` when its `+0x2c` word is nonzero; then chooses
+    /// the owner and definition reply (`0x5a`, `5`, `0xa`, `0xeb` or
+    /// `0x59`). Returns `None` for other messages and `Some(true)` for
+    /// message 1.
+    pub fn run_kind_one_handler_at(
+        &mut self,
+        grid: &Grid,
+        blocked: &BTreeSet<(i32, i32)>,
+        tile: Option<Tile>,
+        record_flags: u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 1 {
+            return None;
+        }
+        if self.combat_pit_fighter && self.hp > 0 {
+            let _ = self.post_message_at(1, tick, tile);
+            if !self.post_message_at(0x87, tick, tile).accepted {
+                self.combat_pit_fighter = false;
+            }
+            return Some(true);
+        }
+        self.prison_owner = 0;
+        self.brain.good_job = 0;
+        if self.brain.target_block_x != 0 {
+            let now = tick as u32;
+            let deadline = self
+                .brain
+                .target_block_deadline
+                .wrapping_add(0x1f4);
+            if now >= deadline {
+                self.brain.target_block_x = 0;
+                self.brain.target_block_y = 0;
+                self.brain.target_block_deadline = 0;
+            } else {
+                let max_hp = self.max_hp();
+                let threshold =
+                    ((i64::from(max_hp) * 3) >> 2) as i32;
+                let tx = i32::from(self.brain.target_block_x);
+                let ty = i32::from(self.brain.target_block_y);
+                let walkable = reach_cell_byte(
+                    grid, blocked, tx, ty,
+                )
+                .is_some_and(|byte| byte & 0x8 == 0);
+                if self.hp > threshold && walkable {
+                    let _ = self.post_message_at(6, tick, tile);
+                    self.brain.outer = 1;
+                    self.brain.point = Some((tx, ty));
+                    if wind_job_active(self.action_id) {
+                        clear_work_action(self);
+                    }
+                    self.brain.target_block_x = 0;
+                    self.brain.target_block_y = 0;
+                    self.brain.target_block_deadline = 0;
+                    return Some(true);
+                }
+            }
+        }
+        match self.owner {
+            GOOD_PLAYER => {
+                let _ = self.post_message_at(0x5a, tick, tile);
+            }
+            NEUTRAL_PLAYER => {
+                let now = tick as u32;
+                self.brain.fb_count = now.wrapping_add(0xc);
+                let _ = self.post_message_at(5, tick, tile);
+            }
+            _ => {
+                if record_flags & 1 != 0 {
+                    let _ = self.post_message_at(0xa, tick, tile);
+                } else if record_flags & 0x4000 != 0 {
+                    if self.brain.current != 0xef {
+                        let _ = self.post_message_at(0xeb, tick, tile);
+                    }
+                } else {
+                    let _ = self.post_message_at(0x59, tick, tile);
+                }
+            }
+        }
+        Some(true)
     }
 
     /// Run the decoded kind-14 Prison handler `0x72`.
@@ -7855,6 +7944,9 @@ pub struct Hero {
     /// `PrisonOwner` (`creature+0x3ca`), stored as `owner + 1`.
     /// Zero while no Prison, Torture Chamber or Combat Pit holds the hero.
     pub prison_owner: u16,
+    /// Bit 15 of `creature+0x3e5`, `CombatPitFighter`, matching the
+    /// creature field. Transient and not saved.
+    pub combat_pit_fighter: bool,
     /// Gold carried in GoldHeld (`creature+0x3fa`), collected by the
     /// steal-gold chain and capped like a creature's when the hero record
     /// is known.
@@ -8718,6 +8810,141 @@ impl Hero {
             clear_hero_action(self);
         }
         Some(false)
+    }
+
+    /// Run the decoded kind-1 handler `0x01` (`0x472290`) on a hero.
+    ///
+    /// Same order and branches as [`Creature::run_kind_one_handler_at`],
+    /// using hero posts, effective side, maximum health and action
+    /// helper. Heroes post through the brain directly, so the port has
+    /// no room-state enter hook to apply the requested tile. The
+    /// unported force-vector, Fleeing and possessed-follow work is the
+    /// same as on a creature.
+    pub fn run_kind_one_handler_at(
+        &mut self,
+        grid: &Grid,
+        blocked: &BTreeSet<(i32, i32)>,
+        record_flags: u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 1 {
+            return None;
+        }
+        if self.combat_pit_fighter && self.hp > 0 {
+            let _ = self.brain.post(1, tick);
+            if !self.brain.post(0x87, tick).accepted {
+                self.combat_pit_fighter = false;
+            }
+            return Some(true);
+        }
+        self.prison_owner = 0;
+        self.brain.good_job = 0;
+        if self.brain.target_block_x != 0 {
+            let now = tick as u32;
+            let deadline = self
+                .brain
+                .target_block_deadline
+                .wrapping_add(0x1f4);
+            if now >= deadline {
+                self.brain.target_block_x = 0;
+                self.brain.target_block_y = 0;
+                self.brain.target_block_deadline = 0;
+            } else {
+                let threshold =
+                    ((i64::from(self.max_hp) * 3) >> 2) as i32;
+                let tx = i32::from(self.brain.target_block_x);
+                let ty = i32::from(self.brain.target_block_y);
+                let walkable = reach_cell_byte(
+                    grid, blocked, tx, ty,
+                )
+                .is_some_and(|byte| byte & 0x8 == 0);
+                if self.hp > threshold && walkable {
+                    let _ = self.brain.post(6, tick);
+                    self.brain.outer = 1;
+                    self.brain.point = Some((tx, ty));
+                    if wind_job_active(self.action_id) {
+                        clear_hero_action(self);
+                    }
+                    self.brain.target_block_x = 0;
+                    self.brain.target_block_y = 0;
+                    self.brain.target_block_deadline = 0;
+                    return Some(true);
+                }
+            }
+        }
+        match self.effective_side() {
+            GOOD_PLAYER => {
+                let _ = self.brain.post(0x5a, tick);
+            }
+            NEUTRAL_PLAYER => {
+                let now = tick as u32;
+                self.brain.fb_count = now.wrapping_add(0xc);
+                let _ = self.brain.post(5, tick);
+            }
+            _ => {
+                if record_flags & 1 != 0 {
+                    let _ = self.brain.post(0xa, tick);
+                } else if record_flags & 0x4000 != 0 {
+                    if self.brain.current != 0xef {
+                        let _ = self.brain.post(0xeb, tick);
+                    }
+                } else {
+                    let _ = self.brain.post(0x59, tick);
+                }
+            }
+        }
+        Some(true)
+    }
+
+    /// Run the kind-14 Prison handler `0x72` on a hero.
+    ///
+    /// Same Prison check, `prison_owner` write and `0x73` post as
+    /// [`Creature::run_prison_message_handler_at`], using the hero brain.
+    pub fn run_prison_message_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x72 {
+            return None;
+        }
+        if tile != Some(Tile::Prison) {
+            return Some(false);
+        }
+        self.prison_owner = u16::from(tile_owner) + 1;
+        let _ = self.brain.post(0x73, tick);
+        Some(true)
+    }
+
+    /// Run the room-presence handlers `63`, `6b`, `71`, `8a` and `97`
+    /// on a hero with the same tests and follow-up posts as
+    /// [`Creature::run_room_presence_handler_at`].
+    pub fn run_room_presence_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        let follow = match self.brain.current {
+            0x63 => Some((Tile::GuardRoom, true, 0x61)),
+            0x6b => Some((Tile::Temple, true, 0x65)),
+            0x71 => Some((Tile::TrainingRoom, true, 0x6c)),
+            0x8a => Some((Tile::CombatPit, false, 0x87)),
+            0x97 => Some((Tile::Casino, true, 0x8e)),
+            _ => None,
+        }?;
+        if self.brain.think_count <= 1 {
+            return Some(true);
+        }
+        let (room, owned, next) = follow;
+        let matched =
+            tile == Some(room) && (!owned || tile_owner == side);
+        if matched {
+            let _ = self.brain.post(next, tick);
+        }
+        Some(matched)
     }
 
     /// Run the Torture Chamber handler `0x7f` on a hero.
@@ -13218,6 +13445,7 @@ impl World {
                 brain: MessageBrain::default(),
                 movement_mode: 0,
                 prison_owner: 0,
+                combat_pit_fighter: false,
             });
             world.hero_species.insert(id, placed.species);
             if placed.trigger != 0 {
@@ -19585,6 +19813,7 @@ impl World {
                 brain: MessageBrain::default(),
                 movement_mode: 0,
                 prison_owner: 0,
+                combat_pit_fighter: false,
             });
         }
 
@@ -22585,6 +22814,7 @@ impl World {
                 creature.refresh_room_work_bonus_at(room_tile, self.tick);
                 dispatch_handlerless_action(creature);
                 let _think_state = creature.think_message();
+                let dispatch_message = creature.brain.current;
                 if let Some(false) =
                     creature.run_wind_message_handler(tick)
                 {
@@ -22668,7 +22898,24 @@ impl World {
                 {
                     let _ = creature.post_message(1, tick);
                 }
-                creature.run_kind_one_prison_clear();
+                let record = creature.kind.kwd_index();
+                let record_flags =
+                    creature_record_flags(record).unwrap_or(0);
+                // One message handler runs per tick: a handler that posted
+                // message 1 above must wait for the next tick to enter 01.
+                if dispatch_message == 1 {
+                    if let Some(false) =
+                        creature.run_kind_one_handler_at(
+                            &grid,
+                            blocked,
+                            room_tile,
+                            record_flags,
+                            tick,
+                        )
+                    {
+                        let _ = creature.post_message(1, tick);
+                    }
+                }
                 if let Some(false) = creature
                     .run_prison_message_handler_at(
                         room_tile,
@@ -22754,9 +23001,6 @@ impl World {
                         "Dungeon Heart room cue {cue}, side {side}."
                     ));
                 }
-                let record = creature.kind.kwd_index();
-                let record_flags =
-                    creature_record_flags(record).unwrap_or(0);
                 if let Some(false) = creature
                     .run_random_owned_point_handler_at(
                         &grid,
@@ -25346,6 +25590,7 @@ impl World {
                     if hero.brain.current != 0 {
                         let _ = hero.brain.think();
                     }
+                    let dispatch_message = hero.brain.current;
                     dispatch_hero_action(hero);
                     if let Some(false) =
                         hero.run_wind_message_handler(self.tick)
@@ -25400,6 +25645,28 @@ impl World {
                         grid.get(hero.at.0, hero.at.1);
                     let tile_owner = grid.owner(hero.at.0, hero.at.1);
                     let side = hero.effective_side();
+                    let hero_flags = creature_record_flags(record)
+                        .unwrap_or_else(|| hero.kind.scoring_flags());
+                    // One message handler runs per tick, as on a creature.
+                    if dispatch_message == 1 {
+                        if let Some(false) = hero.run_kind_one_handler_at(
+                            &grid,
+                            blocked,
+                            hero_flags,
+                            self.tick,
+                        ) {
+                            let _ = hero.brain.post(1, self.tick);
+                        }
+                    }
+                    if let Some(false) = hero
+                        .run_prison_message_handler_at(
+                            room_tile,
+                            tile_owner,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
                     if let Some(false) = hero.run_idle_choice_handler(
                         &mut self.map_rng,
                         self.tick,
@@ -25620,6 +25887,16 @@ impl World {
                         .run_torture_retry_handler_hero(
                             hero,
                             &torture_allies,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero
+                        .run_room_presence_handler_at(
+                            room_tile,
+                            tile_owner,
+                            side,
                             self.tick,
                         )
                     {
@@ -29796,6 +30073,7 @@ impl World {
                         panic,
                         movement_mode: 0,
                         prison_owner: 0,
+                        combat_pit_fighter: false,
                     });
                 }
                 "hero_trees" => {
@@ -32286,6 +32564,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.script_state.party_members.insert(2, vec![id]);
         world.step();
@@ -33570,6 +33849,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         // The hero walks two tiles to the door at the Knight's shipped 24
         // ticks a tile, then needs its move cooldown to run out before it
@@ -33652,6 +33932,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.step();
         assert!(world.gold_piles.is_empty(), "the thief took the pile");
@@ -33813,6 +34094,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.traps.push(Trap {
             at: (20, 11),
@@ -33930,6 +34212,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -33999,6 +34282,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         let before = world.creatures[0].at;
         world.step();
@@ -34126,6 +34410,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         let spent = world.mana;
         assert!(world.cast_at(Spell::CreateImp, (9, 9)).is_err());
@@ -34211,6 +34496,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.step();
         assert_eq!(world.creatures[0].cooldown, 0, "no swing at the body");
@@ -34262,6 +34548,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         assert_eq!(
             world.rival_spell_target(7, (5, 5)),
@@ -34315,6 +34602,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         assert_eq!(world.hero_at((5, 5)), None);
         assert_eq!(world.nearest_hero_index(), None);
@@ -34403,6 +34691,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -34480,6 +34769,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.creature_attack(id).unwrap();
         assert_eq!(world.creatures[0].xp, 0, "a hit pays nothing");
@@ -34539,6 +34829,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -34607,6 +34898,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         let keeper = weak.keeper_id();
         weak.traps.push(Trap {
@@ -34932,6 +35224,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         let saved = world.save_text();
         assert!(saved.starts_with("freedkii-save 73\n"));
@@ -35043,6 +35336,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.cast_at(Spell::Thunderbolt, world.heart_at).unwrap();
         assert_eq!(
@@ -35167,6 +35461,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         };
         world.heroes.push(hero(1, (20, 11)));
         world.heroes.push(hero(2, (30, 11)));
@@ -35242,6 +35537,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -35330,6 +35626,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         let keeper = world.keeper_id();
         world.traps.push(Trap {
@@ -35698,6 +35995,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         let loaded = World::load_text(&world.save_text()).unwrap();
         assert_eq!(loaded.traps[0].owner, GOOD_PLAYER);
@@ -35832,6 +36130,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.step();
         assert!(world.heroes[0].hp < 100);
@@ -35890,6 +36189,7 @@ mod tests {
                 brain: MessageBrain::default(),
                 movement_mode: 0,
                 prison_owner: 0,
+                combat_pit_fighter: false,
             });
         }
         world.step();
@@ -35949,6 +36249,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         }
     }
 
@@ -36079,6 +36380,227 @@ mod tests {
         creature.combat_pit_fighter = false;
         creature.run_kind_one_prison_clear();
         assert_eq!(creature.prison_owner, 0);
+    }
+
+    #[test]
+    fn kind_one_handler_01_runs_owner_block_and_pit_branches() {
+        let grid = Grid::filled(10, 10, Tile::Floor);
+        let blocked = BTreeSet::new();
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0x59;
+        assert_eq!(
+            creature.run_kind_one_handler_at(
+                &grid, &blocked, Some(Tile::Floor), 0, 10
+            ),
+            None
+        );
+
+        creature.brain.current = 1;
+        creature.owner = GOOD_PLAYER;
+        creature.prison_owner = 3;
+        creature.brain.good_job = 7;
+        assert_eq!(
+            creature.run_kind_one_handler_at(
+                &grid, &blocked, Some(Tile::Floor), 0, 10
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.prison_owner, 0);
+        assert_eq!(creature.brain.good_job, 0);
+        assert_eq!(creature.brain.current, 0x5a);
+
+        creature.brain.current = 1;
+        creature.owner = NEUTRAL_PLAYER;
+        assert_eq!(
+            creature.run_kind_one_handler_at(
+                &grid, &blocked, Some(Tile::Floor), 0, 100
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 5);
+        assert_eq!(creature.brain.fb_count, 112);
+
+        for (flags, id) in [(1, 0xa), (0x4000, 0xeb), (0, 0x59)] {
+            creature.brain.current = 1;
+            creature.owner = 3;
+            assert_eq!(
+                creature.run_kind_one_handler_at(
+                    &grid, &blocked, Some(Tile::Floor), flags, 200
+                ),
+                Some(true)
+            );
+            assert_eq!(creature.brain.current, id);
+        }
+
+        // The embedded block posts message 6 while healthy and in date.
+        creature.brain.current = 1;
+        creature.brain.good_job = 9;
+        creature.brain.target_block_x = 5;
+        creature.brain.target_block_y = 6;
+        creature.brain.target_block_deadline = 700;
+        creature.hp = creature.max_hp();
+        assert_eq!(
+            creature.run_kind_one_handler_at(
+                &grid, &blocked, Some(Tile::Floor), 0, 1000
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 6);
+        assert_eq!(creature.brain.outer, 1);
+        assert_eq!(creature.brain.point, Some((5, 6)));
+        assert_eq!(creature.brain.target_block_x, 0);
+        assert_eq!(creature.brain.target_block_y, 0);
+        assert_eq!(creature.brain.target_block_deadline, 0);
+        assert_eq!(creature.brain.good_job, 0);
+
+        // A low-health creature keeps the block and falls through to the
+        // owner reply.
+        creature.brain.current = 1;
+        creature.owner = 3;
+        creature.hp = creature.max_hp() / 4;
+        creature.brain.target_block_x = 5;
+        creature.brain.target_block_y = 6;
+        creature.brain.target_block_deadline = 900;
+        assert_eq!(
+            creature.run_kind_one_handler_at(
+                &grid, &blocked, Some(Tile::Floor), 0, 1000
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.target_block_x, 5);
+        assert_eq!(creature.brain.current, 0x59);
+
+        // Once the deadline passes the block clears and also falls through.
+        creature.brain.current = 1;
+        creature.hp = creature.max_hp();
+        creature.brain.target_block_deadline = 400;
+        assert_eq!(
+            creature.run_kind_one_handler_at(
+                &grid, &blocked, Some(Tile::Floor), 0, 1000
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.target_block_x, 0);
+        assert_eq!(creature.brain.current, 0x59);
+
+        // CombatPitFighter posts 1 then 0x87 and keeps the flag.
+        creature.brain.current = 1;
+        creature.combat_pit_fighter = true;
+        creature.prison_owner = 4;
+        assert_eq!(
+            creature.run_kind_one_handler_at(
+                &grid,
+                &blocked,
+                Some(Tile::CombatPit),
+                0,
+                1100
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 0x87);
+        assert!(creature.combat_pit_fighter);
+        assert_eq!(creature.prison_owner, 4);
+    }
+
+    #[test]
+    fn hero_runs_kind_one_prison_message_and_room_presence() {
+        let grid = Grid::filled(10, 10, Tile::Floor);
+        let blocked = BTreeSet::new();
+        let mut hero = test_hero(80, (4, 4), 100);
+        hero.brain.current = 1;
+        hero.prison_owner = 2;
+        hero.brain.good_job = 5;
+        assert_eq!(
+            hero.run_kind_one_handler_at(&grid, &blocked, 0, 300),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 0x5a);
+        assert_eq!(hero.prison_owner, 0);
+        assert_eq!(hero.brain.good_job, 0);
+
+        hero.brain.current = 1;
+        hero.brain.target_block_x = 5;
+        hero.brain.target_block_y = 6;
+        hero.brain.target_block_deadline = 700;
+        assert_eq!(
+            hero.run_kind_one_handler_at(&grid, &blocked, 0, 1000),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 6);
+        assert_eq!(hero.brain.outer, 1);
+        assert_eq!(hero.brain.point, Some((5, 6)));
+        assert_eq!(hero.brain.target_block_x, 0);
+
+        hero.brain.current = 0x72;
+        assert_eq!(
+            hero.run_prison_message_handler_at(
+                Some(Tile::Prison),
+                4,
+                1200
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.prison_owner, 5);
+        assert_eq!(hero.brain.current, 0x73);
+
+        let side = 3;
+        hero.brain.current = 0x63;
+        hero.brain.think_count = 1;
+        assert_eq!(
+            hero.run_room_presence_handler_at(
+                Some(Tile::GuardRoom),
+                side,
+                side,
+                1300
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 0x63);
+        hero.brain.think_count = 2;
+        assert_eq!(
+            hero.run_room_presence_handler_at(
+                Some(Tile::GuardRoom),
+                side,
+                side,
+                1301
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 0x61);
+    }
+
+    #[test]
+    fn world_step_runs_kind_one_handler_from_message_one() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let id = world.spawn_creature(CreatureKind::Goblin, (5, 5));
+        {
+            let creature = world
+                .creatures
+                .iter_mut()
+                .find(|creature| creature.id == id)
+                .unwrap();
+            creature.owner = GOOD_PLAYER;
+            creature.brain.current = 1;
+        }
+        let mut hero = test_hero(9, (15, 5), 100);
+        hero.move_cooldown = 1_000_000;
+        hero.brain.current = 1;
+        world.heroes.push(hero);
+        world.step();
+        let creature = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == id)
+            .unwrap();
+        assert_eq!(creature.brain.current, 0x5a);
+        let hero = world
+            .heroes
+            .iter()
+            .find(|hero| hero.id == 9)
+            .unwrap();
+        assert_eq!(hero.brain.current, 0x5a);
     }
 
     #[test]
@@ -38411,6 +38933,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         // The hero will only march on the door once a wave is called.
         world.waves_spawned = 1;
@@ -38550,6 +39073,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         // A reinforced row sheds its facing and leaves rock behind, so the
         // tile is not simply opened: what matters is that the hero works its
@@ -38654,6 +39178,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         let mut ticks = 0;
         while world.heart_hp == 3_900 && ticks < 8_000 {
@@ -39297,6 +39822,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
 
         world
@@ -39403,6 +39929,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world
             .order_possessed_attack(PossessedTarget::Hero(80))
@@ -41133,6 +41660,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.script_state.party_members.insert(1, vec![id]);
         world.step();
@@ -43584,6 +44112,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.step();
         let caster = world
@@ -43669,6 +44198,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.step();
         let caster = world
@@ -43752,6 +44282,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.step();
         let caster = world
@@ -44192,6 +44723,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.step();
         let caster = world
@@ -44264,6 +44796,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.step();
         let caster = world
@@ -44347,6 +44880,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.step();
         let caster = world
@@ -44502,6 +45036,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.step();
         let caster = world
@@ -44648,6 +45183,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         // Level 1 has only Fireball open, so the last passing row is damage.
         world.step();
@@ -44730,6 +45266,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         }
     }
 
@@ -44775,6 +45312,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         }
     }
 
@@ -46599,6 +47137,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.hero_trees.insert(id, 10);
         world.gold_piles.push(GoldPile {
@@ -47671,6 +48210,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.heart_at = (0, 0);
         assert!(world.link_combat_between(
@@ -47744,6 +48284,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.heart_at = (0, 0);
         for x in 20..=30 {
@@ -47874,6 +48415,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         let mut survivor = Creature::new(2, CreatureKind::Goblin, (22, 10));
         survivor.claim_target = Some(50);
@@ -47947,6 +48489,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         world.heart_at = (0, 0);
         assert_eq!(world.heroes[0].fear_threshold(&world.curves), 50);
@@ -48066,6 +48609,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         };
         world.creatures = vec![source, trapped, chained];
         world.heroes.push(chicken);
@@ -48615,6 +49159,7 @@ mod tests {
             brain: MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         let text = world.save_text();
         assert!(text.starts_with("freedkii-save 73\n"));
@@ -48724,6 +49269,7 @@ mod tests {
                 brain: MessageBrain::default(),
                 movement_mode: 0,
                 prison_owner: 0,
+                combat_pit_fighter: false,
             });
         }
         world.run_creatures();
@@ -48822,6 +49368,7 @@ mod tests {
                 brain: MessageBrain::default(),
                 movement_mode: 0,
                 prison_owner: 0,
+                combat_pit_fighter: false,
             });
         }
         world.run_rivals();

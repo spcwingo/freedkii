@@ -9625,6 +9625,7 @@ mod tests {
             brain: freedkii_core::message::MessageBrain::default(),
             movement_mode: 0,
             prison_owner: 0,
+            combat_pit_fighter: false,
         });
         game.possessed_attack_at(hero_at);
         assert_eq!(
