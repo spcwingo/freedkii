@@ -4707,6 +4707,77 @@ fn line_is_clear(grid: &Grid, from: (i32, i32), to: (i32, i32)) -> bool {
     true
 }
 
+/// Whether one tile is open to the reach query `0x4c6fc0`.
+///
+/// The original's `0x4c64b0` rejects a cell whose block byte `+0xc`
+/// carries `0x8`, and the A* checks the floor and height slots. The
+/// port has one floor per tile and no dynamic cell records, so the
+/// stand-in rejects out of bounds, rock, water, lava, doors, solid
+/// terrain codes and tiles covered by `blocked` room furniture.
+fn reach_cell_passable(
+    grid: &Grid,
+    blocked: &BTreeSet<(i32, i32)>,
+    x: i32,
+    y: i32,
+) -> bool {
+    if blocked.contains(&(x, y)) {
+        return false;
+    }
+    match grid.get(x, y) {
+        Some(Tile::Rock)
+        | Some(Tile::Water)
+        | Some(Tile::Lava)
+        | Some(Tile::Door)
+        | None => false,
+        Some(_) => !terrain_is_solid(grid.terrain_code(x, y)),
+    }
+}
+
+/// Walkability reach from `from` to `to`, the port stand-in for the
+/// reach query `0x4c6fc0` (`0x4c6f70` -> `0x4c64b0` -> A*).
+///
+/// The original tests the destination cell first, then runs A* over the
+/// level's cell and floor tables with elevation callbacks. The port
+/// searches the same floor with four-neighbour steps and treats a
+/// blocked or impassable destination as unreachable, even when both
+/// endpoints are the same tile. Multi-floor paths, elevation changes
+/// and dynamic cell occupants are not modelled here.
+fn path_is_reachable(
+    grid: &Grid,
+    blocked: &BTreeSet<(i32, i32)>,
+    from: (i32, i32),
+    to: (i32, i32),
+) -> bool {
+    if !reach_cell_passable(grid, blocked, to.0, to.1) {
+        return false;
+    }
+    if from == to {
+        return true;
+    }
+    if !reach_cell_passable(grid, blocked, from.0, from.1) {
+        return false;
+    }
+    let mut seen = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    seen.insert(from);
+    queue.push_back(from);
+    while let Some((x, y)) = queue.pop_front() {
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let next = (x + dx, y + dy);
+            if next == to {
+                return true;
+            }
+            if !seen.insert(next) {
+                continue;
+            }
+            if reach_cell_passable(grid, blocked, next.0, next.1) {
+                queue.push_back(next);
+            }
+        }
+    }
+    false
+}
+
 /// The engine's alignment score for one point: `0x1000` minus the cosine
 /// between the facing and the direction to the point, in 12.12 units.
 ///
@@ -6029,20 +6100,27 @@ impl Creature {
         Some(matched)
     }
 
-    /// Run the heart-point handlers `0x48` and `0x49`.
+    /// Run the heart-point handlers `0x48`, `0x49` and `0x4a`.
     ///
     /// `0x48` (`0x458c70`) targets the owner's heart tile offset two tiles
     /// toward the creature on each axis and commits through the port's
     /// message-6 stand-in with outer `0x49`. `0x49` (`0x458d30`) turns the
     /// creature toward the owner's heart centre through `0x4a96b0` and, once
-    /// aligned, posts `1` then `0x4a` and returns 1. The original `0x48`
-    /// ignores the return of its level callback and `0x46e650` ignores the
-    /// result of posting message 6; the port only rejects a target cell that
-    /// does not exist. Returns `None` for other messages.
+    /// aligned, posts `1` then `0x4a` and returns 1. `0x4a` (`0x458db0`)
+    /// starts action `0x1b` on think count 1 when the record's action `0x17`
+    /// is present, and on think count 4 asks the level sound trigger for the
+    /// Dungeon Heart room event word (`Rooms.kwd` row 5 `+0x421`, `14`);
+    /// the port records it in [`MessageBrain::heart_event`] for the world
+    /// to log. If no active job remains it posts message 1 and returns 1.
+    /// The original `0x48` ignores the return of its level callback and
+    /// `0x46e650` ignores the result of posting message 6; the port only
+    /// rejects a target cell that does not exist. Returns `None` for other
+    /// messages.
     pub fn run_heart_point_handler_at(
         &mut self,
         grid: &Grid,
         owner_at: (i32, i32),
+        record: u8,
         tick: u64,
     ) -> Option<bool> {
         match self.brain.current {
@@ -6072,6 +6150,19 @@ impl Creature {
                 if remaining == 0 {
                     let _ = self.post_message(1, tick);
                     let _ = self.post_message(0x4a, tick);
+                }
+                Some(true)
+            }
+            0x4a => {
+                if self.brain.think_count == 1
+                    && creature_record_action_script(record, 0x17)
+                {
+                    let _ = start_action_block(self, 0x1b, self.at, None);
+                } else if self.brain.think_count == 4 {
+                    self.brain.heart_event = Some(14);
+                }
+                if !wind_job_active(self.action_id) {
+                    let _ = self.post_message(1, tick);
                 }
                 Some(true)
             }
@@ -6305,8 +6396,10 @@ impl Creature {
     /// The shared `brain+0xa7` countdown is read as a 32-bit word and
     /// decremented. While nonzero, up to five attempts pick a random tile
     /// in the 5x5 square around the creature with two LCG draws modulo 5,
-    /// requiring bounds, a non-solid terrain cell, owner zero and a clear
-    /// line from the creature as the port stand-in for `0x4c6fc0`. The
+    /// requiring bounds, a non-solid terrain cell, owner zero and a path
+    /// reachable under [`path_is_reachable`] as the port stand-in for
+    /// `0x4c6fc0`. The reach query also rewrites `+0x3e5` bits 17..19 from
+    /// its flags: handler `0xde` passes `0x80`, setting bit 19 only. The
     /// first accepted tile posts message 6 with outer `0xde`, stores the
     /// point and cancels an active job. Returns whether a point was
     /// posted; zero countdown returns 0 without rolling. Returns `None`
@@ -6314,6 +6407,7 @@ impl Creature {
     pub fn run_disarm_random_point_handler_at(
         &mut self,
         grid: &Grid,
+        blocked: &BTreeSet<(i32, i32)>,
         map_rng: &mut u32,
         tick: u64,
     ) -> Option<bool> {
@@ -6337,8 +6431,11 @@ impl Creature {
             if grid.get(x, y).is_none()
                 || terrain_is_solid(grid.terrain_code(x, y))
                 || grid.owner(x, y) != 0
-                || !line_is_clear(grid, self.at, (x, y))
             {
+                continue;
+            }
+            self.brain.reach_flags = 0x04;
+            if !path_is_reachable(grid, blocked, self.at, (x, y)) {
                 continue;
             }
             let _ = self.post_message(6, tick);
@@ -7930,15 +8027,77 @@ impl Hero {
         Some(true)
     }
 
+    /// Run the hero heart-point handlers `0x48`, `0x49` and `0x4a`.
+    ///
+    /// Same tile offset, turn and action/event rules as
+    /// [`Creature::run_heart_point_handler_at`], using the hero brain and
+    /// action helpers. Returns `None` for other messages.
+    pub fn run_heart_point_handler_at(
+        &mut self,
+        grid: &Grid,
+        owner_at: (i32, i32),
+        record: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        match self.brain.current {
+            0x48 => {
+                let tx = owner_at.0
+                    + if self.at.0 >= owner_at.0 { 2 } else { -2 };
+                let ty = owner_at.1
+                    + if self.at.1 >= owner_at.1 { 2 } else { -2 };
+                if grid.get(tx, ty).is_none() {
+                    return Some(false);
+                }
+                let _ = self.brain.post(6, tick);
+                self.brain.outer = 0x49;
+                self.brain.point = Some((tx, ty));
+                if wind_job_active(self.action_id) {
+                    clear_hero_action(self);
+                }
+                Some(true)
+            }
+            0x49 => {
+                let remaining = turn_toward_facing(
+                    &mut self.facing,
+                    self.at,
+                    owner_at,
+                    self.kind.turn_rate(),
+                );
+                if remaining == 0 {
+                    let _ = self.brain.post(1, tick);
+                    let _ = self.brain.post(0x4a, tick);
+                }
+                Some(true)
+            }
+            0x4a => {
+                if self.brain.think_count == 1
+                    && creature_record_action_script(record, 0x17)
+                {
+                    let _ = start_hero_action_block(
+                        self, 0x1b, self.at, None,
+                    );
+                } else if self.brain.think_count == 4 {
+                    self.brain.heart_event = Some(14);
+                }
+                if !wind_job_active(self.action_id) {
+                    let _ = self.brain.post(1, tick);
+                }
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
     /// Run the random disarm point handler `0xde` on a hero.
     ///
     /// Same countdown decrement, five LCG attempts, unowned/solid/bounds
-    /// checks, line-clear stand-in and point post as
+    /// checks, path-reach stand-in and point post as
     /// [`Creature::run_disarm_random_point_handler_at`]. Returns `None`
     /// for other messages.
     pub fn run_disarm_random_point_handler_at(
         &mut self,
         grid: &Grid,
+        blocked: &BTreeSet<(i32, i32)>,
         map_rng: &mut u32,
         tick: u64,
     ) -> Option<bool> {
@@ -7962,8 +8121,11 @@ impl Hero {
             if grid.get(x, y).is_none()
                 || terrain_is_solid(grid.terrain_code(x, y))
                 || grid.owner(x, y) != 0
-                || !line_is_clear(grid, self.at, (x, y))
             {
+                continue;
+            }
+            self.brain.reach_flags = 0x04;
+            if !path_is_reachable(grid, blocked, self.at, (x, y)) {
                 continue;
             }
             let _ = self.brain.post(6, tick);
@@ -14031,6 +14193,19 @@ impl World {
         };
     }
 
+    /// Gold capacity of a hero species record at `level`.
+    ///
+    /// The definition word is `+0x69c` at level 1; higher levels scale
+    /// it by the level's gold row from [`LevelCurves::gold_percent`].
+    fn hero_gold_capacity(&self, record: u8, level: u32) -> u32 {
+        let base = creature_record_gold_capacity(record).unwrap_or(0);
+        if level <= 1 {
+            base
+        } else {
+            base.saturating_mul(self.curves.gold_percent(level)) / 100
+        }
+    }
+
     /// Apply `0x483380`'s add-and-cap to a hero's purse, using the
     /// recorded species gold capacity and the world's level curves.
     fn add_hero_gold_purse(
@@ -14039,12 +14214,7 @@ impl World {
         record: u8,
         amount: u32,
     ) {
-        let base = creature_record_gold_capacity(record).unwrap_or(0);
-        let capacity = if hero.level <= 1 {
-            base
-        } else {
-            base.saturating_mul(self.curves.gold_percent(hero.level)) / 100
-        };
+        let capacity = self.hero_gold_capacity(record, hero.level);
         let total = hero.purse.wrapping_add(amount);
         hero.purse = if total >= capacity {
             capacity
@@ -14299,6 +14469,366 @@ impl World {
         }
     }
 
+    /// Enemy sides for the steal-from-rival-treasury handlers
+    /// `0xa7`/`0xa8`.
+    ///
+    /// The original walks the player list and checks each side's war
+    /// flag with the actor's owner. The port has no alliance table, so
+    /// every other known side qualifies: the Keeper, the Good player and
+    /// every rival, in ascending player-id order.
+    fn steal_enemy_sides(&self, owner: u8) -> Vec<u8> {
+        let mut sides = vec![self.keeper_id(), GOOD_PLAYER];
+        sides.extend(self.rivals.iter().map(|rival| rival.id));
+        sides.sort_unstable();
+        sides.dedup();
+        sides.retain(|side| *side != owner);
+        sides
+    }
+
+    /// Commit the point move shared by `0x46e650` and `0x46e840` for a
+    /// creature.
+    ///
+    /// The original validates the point, commits motion, posts the given
+    /// wrapper message (6 for `0x46e650`, 7 for `0x46e840`), stores the
+    /// outer message and point, and cancels an active job. The port
+    /// rejects out-of-bounds tiles and treats `msg` itself as the
+    /// movement state; it does not model the destination room word.
+    fn post_creature_point_move(
+        creature: &mut Creature,
+        target: (i32, i32),
+        msg: u16,
+        outer: u16,
+        grid: &Grid,
+        tick: u64,
+    ) -> bool {
+        if grid.get(target.0, target.1).is_none() {
+            return false;
+        }
+        let _ = creature.post_message(msg, tick);
+        creature.brain.outer = outer;
+        creature.brain.point = Some(target);
+        if wind_job_active(creature.action_id) {
+            clear_work_action(creature);
+        }
+        true
+    }
+
+    /// Commit the point move shared by `0x46e650` and `0x46e840` for a
+    /// hero. Same rules as [`Self::post_creature_point_move`].
+    fn post_hero_point_move(
+        hero: &mut Hero,
+        target: (i32, i32),
+        msg: u16,
+        outer: u16,
+        grid: &Grid,
+        tick: u64,
+    ) -> bool {
+        if grid.get(target.0, target.1).is_none() {
+            return false;
+        }
+        let _ = hero.brain.post(msg, tick);
+        hero.brain.outer = outer;
+        hero.brain.point = Some(target);
+        if wind_job_active(hero.action_id) {
+            clear_hero_action(hero);
+        }
+        true
+    }
+
+    /// Drop 75 percent of a carried purse for handler `0xa9`
+    /// (`0x47d8a0`).
+    ///
+    /// The original computes `GoldHeld * 75 / 100`, removes it with
+    /// `0x483460`, and when the carried-thing word at `+0x3c2` is nonzero
+    /// calls `0x4838b0` to drop it. The port has no carried thing, so the
+    /// purse is reduced and no ground pile is spawned. The handler always
+    /// returns 0.
+    fn drop_stolen_gold(purse: &mut u32) -> bool {
+        let dropped = ((u64::from(*purse) * 75) / 100) as u32;
+        *purse = purse.saturating_sub(dropped);
+        false
+    }
+
+    /// Run handler `0xa7` (`0x47ca70`) for one creature.
+    ///
+    /// The original gets the current tile, walks every enemy side at war
+    /// with the actor's owner, and calls `0x4bc9b0` for the first one
+    /// with a nonempty Treasury. The port reconciles each candidate's
+    /// rooms in ascending side order and picks the first with a nonzero
+    /// kind-1 tally. The current tile must lie in that candidate's
+    /// Treasury with a positive tally (the port stand-in for its Gold
+    /// Pile object scan); then it posts message 6 with outer `0xa8` to
+    /// the room anchor. Returns whether the move was posted.
+    fn run_steal_enemy_gold_7_creature(
+        &mut self,
+        creature: &mut Creature,
+        side: u8,
+        grid: &Grid,
+        tick: u64,
+    ) -> bool {
+        let mut chosen = None;
+        for candidate in self.steal_enemy_sides(side) {
+            let rooms =
+                self.reconcile_steal_gold_rooms(grid, candidate);
+            if rooms
+                .iter()
+                .any(|room| room.kind == 1 && room.tally > 0)
+            {
+                chosen = Some(candidate);
+                break;
+            }
+        }
+        let Some(candidate) = chosen else {
+            return false;
+        };
+        let rooms = self.reconcile_steal_gold_rooms(grid, candidate);
+        let Some((anchor, tally)) = rooms.iter().find_map(|room| {
+            (room.kind == 1 && room.tiles.contains(&creature.at))
+                .then_some((room.anchor, room.tally))
+        }) else {
+            return false;
+        };
+        if tally == 0 {
+            return false;
+        }
+        Self::post_creature_point_move(
+            creature, anchor, 6, 0xa8, grid, tick,
+        )
+    }
+
+    /// Run handler `0xa7` (`0x47ca70`) for one hero. Same rules as
+    /// [`Self::run_steal_enemy_gold_7_creature`].
+    fn run_steal_enemy_gold_7_hero(
+        &mut self,
+        hero: &mut Hero,
+        side: u8,
+        grid: &Grid,
+        tick: u64,
+    ) -> bool {
+        let mut chosen = None;
+        for candidate in self.steal_enemy_sides(side) {
+            let rooms =
+                self.reconcile_steal_gold_rooms(grid, candidate);
+            if rooms
+                .iter()
+                .any(|room| room.kind == 1 && room.tally > 0)
+            {
+                chosen = Some(candidate);
+                break;
+            }
+        }
+        let Some(candidate) = chosen else {
+            return false;
+        };
+        let rooms = self.reconcile_steal_gold_rooms(grid, candidate);
+        let Some((anchor, tally)) = rooms.iter().find_map(|room| {
+            (room.kind == 1 && room.tiles.contains(&hero.at))
+                .then_some((room.anchor, room.tally))
+        }) else {
+            return false;
+        };
+        if tally == 0 {
+            return false;
+        }
+        Self::post_hero_point_move(hero, anchor, 6, 0xa8, grid, tick)
+    }
+
+    /// Run handler `0xa8` (`0x47cce0`) for one creature.
+    ///
+    /// The current tile must hold a Gold Pile object; the port uses a
+    /// positive reconciled Treasury tally on the tile's room as that
+    /// presence test. If there is none, the handler calls `0x471c10`
+    /// with `0xa7` and returns 0; the same-group zero-kind rule rejects
+    /// that post, so the current id stays `0xa8`. Otherwise it removes up
+    /// to the missing purse
+    /// capacity from the room, adds half the removed gold to the purse,
+    /// then sends `0xa9` to the actor's nearest nonempty Treasury through
+    /// the `0x46e840` stand-in (direct `1` then `0xa9` when already in
+    /// that room, otherwise message 7 with outer `0xa9`). If that fails
+    /// or no room exists it posts `0xa9` at the owner's heart position
+    /// through the `0x46e650` stand-in.
+    fn run_steal_enemy_gold_8_creature(
+        &mut self,
+        creature: &mut Creature,
+        side: u8,
+        grid: &Grid,
+        owner_at: (i32, i32),
+        tick: u64,
+    ) -> bool {
+        let tile_owner = grid.owner(creature.at.0, creature.at.1);
+        let source_side = if tile_owner == 0 {
+            self.keeper_id()
+        } else {
+            tile_owner
+        };
+        let rooms = self.reconcile_steal_gold_rooms(grid, source_side);
+        let Some(index) = rooms.iter().position(|room| {
+            room.kind == 1
+                && room.tiles.contains(&creature.at)
+                && room.tally > 0
+        }) else {
+            let _ = creature.post_message(0xa7, tick);
+            return false;
+        };
+        let missing = creature
+            .gold_capacity()
+            .saturating_sub(creature.purse);
+        let removed = rooms[index].tally.min(missing);
+        if removed > 0 {
+            self.debit_gold_from_room(
+                source_side,
+                &rooms[index],
+                removed,
+            );
+            Self::add_creature_gold_purse(creature, removed / 2);
+        }
+        let own_rooms =
+            self.reconcile_steal_gold_rooms(grid, side);
+        let own = own_rooms
+            .iter()
+            .filter(|room| {
+                room.kind == 1
+                    && room.tally > 0
+                    && grid.get(room.anchor.0, room.anchor.1).is_some()
+            })
+            .min_by_key(|room| {
+                steal_gold_anchor_distance(creature.at, room.anchor)
+            })
+            .map(|room| {
+                (room.anchor, room.tiles.contains(&creature.at))
+            });
+        if let Some((anchor, inside)) = own {
+            let posted = if inside {
+                let _ = creature.post_message(1, tick);
+                creature.post_message(0xa9, tick).accepted
+            } else {
+                Self::post_creature_point_move(
+                    creature, anchor, 7, 0xa9, grid, tick,
+                )
+            };
+            if posted {
+                return true;
+            }
+        }
+        Self::post_creature_point_move(
+            creature, owner_at, 6, 0xa9, grid, tick,
+        )
+    }
+
+    /// Run handler `0xa8` (`0x47cce0`) for one hero. Same rules as
+    /// [`Self::run_steal_enemy_gold_8_creature`], using the hero species
+    /// record for capacity and the hero purse cap.
+    fn run_steal_enemy_gold_8_hero(
+        &mut self,
+        hero: &mut Hero,
+        record: u8,
+        side: u8,
+        grid: &Grid,
+        owner_at: (i32, i32),
+        tick: u64,
+    ) -> bool {
+        let tile_owner = grid.owner(hero.at.0, hero.at.1);
+        let source_side = if tile_owner == 0 {
+            self.keeper_id()
+        } else {
+            tile_owner
+        };
+        let rooms = self.reconcile_steal_gold_rooms(grid, source_side);
+        let Some(index) = rooms.iter().position(|room| {
+            room.kind == 1
+                && room.tiles.contains(&hero.at)
+                && room.tally > 0
+        }) else {
+            let _ = hero.brain.post(0xa7, tick);
+            return false;
+        };
+        let missing = self
+            .hero_gold_capacity(record, hero.level)
+            .saturating_sub(hero.purse);
+        let removed = rooms[index].tally.min(missing);
+        if removed > 0 {
+            self.debit_gold_from_room(
+                source_side,
+                &rooms[index],
+                removed,
+            );
+            self.add_hero_gold_purse(hero, record, removed / 2);
+        }
+        let own_rooms =
+            self.reconcile_steal_gold_rooms(grid, side);
+        let own = own_rooms
+            .iter()
+            .filter(|room| {
+                room.kind == 1
+                    && room.tally > 0
+                    && grid.get(room.anchor.0, room.anchor.1).is_some()
+            })
+            .min_by_key(|room| {
+                steal_gold_anchor_distance(hero.at, room.anchor)
+            })
+            .map(|room| {
+                (room.anchor, room.tiles.contains(&hero.at))
+            });
+        if let Some((anchor, inside)) = own {
+            let posted = if inside {
+                let _ = hero.brain.post(1, tick);
+                hero.brain.post(0xa9, tick).accepted
+            } else {
+                Self::post_hero_point_move(
+                    hero, anchor, 7, 0xa9, grid, tick,
+                )
+            };
+            if posted {
+                return true;
+            }
+        }
+        Self::post_hero_point_move(hero, owner_at, 6, 0xa9, grid, tick)
+    }
+
+    /// Dispatch handlers `0xa7`..`0xa9` for one creature.
+    pub fn run_steal_enemy_gold_chain_creature(
+        &mut self,
+        creature: &mut Creature,
+        _record: u8,
+        side: u8,
+        grid: &Grid,
+        owner_at: (i32, i32),
+        tick: u64,
+    ) -> Option<bool> {
+        match creature.brain.current {
+            0xa7 => Some(self.run_steal_enemy_gold_7_creature(
+                creature, side, grid, tick,
+            )),
+            0xa8 => Some(self.run_steal_enemy_gold_8_creature(
+                creature, side, grid, owner_at, tick,
+            )),
+            0xa9 => Some(Self::drop_stolen_gold(&mut creature.purse)),
+            _ => None,
+        }
+    }
+
+    /// Dispatch handlers `0xa7`..`0xa9` for one hero.
+    pub fn run_steal_enemy_gold_chain_hero(
+        &mut self,
+        hero: &mut Hero,
+        record: u8,
+        side: u8,
+        grid: &Grid,
+        owner_at: (i32, i32),
+        tick: u64,
+    ) -> Option<bool> {
+        match hero.brain.current {
+            0xa7 => Some(self.run_steal_enemy_gold_7_hero(
+                hero, side, grid, tick,
+            )),
+            0xa8 => Some(self.run_steal_enemy_gold_8_hero(
+                hero, record, side, grid, owner_at, tick,
+            )),
+            0xa9 => Some(Self::drop_stolen_gold(&mut hero.purse)),
+            _ => None,
+        }
+    }
+
     /// Compute the `44cd80` direction and `44cc60` indoor gate for one
     /// Torture Chamber station by rebuilding its connected room tiles.
     fn torture_station_context(
@@ -14437,11 +14967,14 @@ impl World {
     }
 
     /// Tiles occupied by room objects whose `Objects.kwd` definition sets
-    /// the `0x44c150` blocking flag, across every owner's rooms.
+    /// the runtime blocking bit (`record+0x35c` word bit `0x4000`), across
+    /// every owner's rooms.
     ///
-    /// The port has no tile-level thing chain, so loose map objects
-    /// (specials, crates, spellbooks) are not represented here; placed
-    /// room objects are the recovered blocking set for `0x107` and `0xde`.
+    /// `object_blocks_tile` carries the exact id list for all 137 shipped
+    /// `Objects.kwd` rows. Loose map objects the port places (Gold 1-3,
+    /// Spell Book 4, crates, gems, boulders and specials) all have that
+    /// word clear, so leaving the tile-level thing chain unmodelled does
+    /// not change this blocking set for `0x107` and `0xde`.
     fn blocking_object_tiles(&self) -> BTreeSet<(i32, i32)> {
         let mut blocked = BTreeSet::new();
         for (owner, record, mut tiles) in self.all_room_groups() {
@@ -20936,7 +21469,7 @@ impl World {
             let room_tile = grid.get(creature.at.0, creature.at.1);
             let side = creature_side(creature, keeper);
             let tile_owner = grid.owner(creature.at.0, creature.at.1);
-            let fleeing = creature.brain.current == 6
+            let fleeing = matches!(creature.brain.current, 6 | 7)
                 && creature.brain.point.is_some();
             if !fleeing {
                 creature.refresh_room_work_bonus_at(room_tile, self.tick);
@@ -21050,10 +21583,16 @@ impl World {
                     .run_heart_point_handler_at(
                         &grid,
                         owner_at,
+                        creature.kind.kwd_index(),
                         tick,
                     )
                 {
                     let _ = creature.post_message(1, tick);
+                }
+                if let Some(cue) = creature.brain.heart_event.take() {
+                    self.log(format!(
+                        "Dungeon Heart room cue {cue}, side {side}."
+                    ));
                 }
                 let record = creature.kind.kwd_index();
                 let record_flags =
@@ -21072,6 +21611,7 @@ impl World {
                 if let Some(false) = creature
                     .run_disarm_random_point_handler_at(
                         &grid,
+                        blocked,
                         &mut self.map_rng,
                         tick,
                     )
@@ -21122,6 +21662,18 @@ impl World {
                     {
                         let _ = creature.post_message(1, tick);
                     }
+                }
+                if let Some(false) = self
+                    .run_steal_enemy_gold_chain_creature(
+                        creature,
+                        record,
+                        side,
+                        &grid,
+                        owner_at,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
                 }
                 if let Some(false) = self.run_torture_ally_handler(
                     creature,
@@ -21186,12 +21738,13 @@ impl World {
                 continue;
             }
             // Port stand-in for the motion component `0x4C70C0` committed
-            // to by `0x46E650`: the kind-2 message 6 body follows its target
-            // point and, on arrival, cancels, posts the saved outer message
-            // (0xda for source flee), resets the outer slot to 1 and clears
-            // the point. The engine moves in sub-tile steps; the port walks
+            // to by `0x46E650` (message 6) and `0x46E840` (message 7):
+            // the kind-2 movement body follows its target point and, on
+            // arrival, cancels, posts the saved outer message (0xda for
+            // source flee), resets the outer slot to 1 and clears the
+            // point. The engine moves in sub-tile steps; the port walks
             // tile by tile.
-            if creature.brain.current == 6 {
+            if matches!(creature.brain.current, 6 | 7) {
                 if let Some(point) = creature.brain.point {
                     let from = motion::SubTilePoint::from_tile(creature.at);
                     let to = motion::SubTilePoint::from_tile(point);
@@ -23608,8 +24161,9 @@ impl World {
                 clear_hero_trap_link(hero, &mut traps);
             }
             if hero.hp > 0 {
-                let moving_to_point = hero.brain.current == 6
-                    && hero.brain.point.is_some();
+                let moving_to_point =
+                    matches!(hero.brain.current, 6 | 7)
+                        && hero.brain.point.is_some();
                 if !moving_to_point {
                     if hero.brain.current != 0 {
                         let _ = hero.brain.think();
@@ -23712,6 +24266,21 @@ impl World {
                     let heart_flags = creature_record_flags(record)
                         .unwrap_or_else(|| hero.kind.scoring_flags());
                     if let Some(false) = hero
+                        .run_heart_point_handler_at(
+                            &grid,
+                            owner_at,
+                            record,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(cue) = hero.brain.heart_event.take() {
+                        self.log(format!(
+                            "Dungeon Heart room cue {cue}, side {side}."
+                        ));
+                    }
+                    if let Some(false) = hero
                         .run_random_owned_point_handler_at(
                             &grid,
                             blocked,
@@ -23725,6 +24294,7 @@ impl World {
                     if let Some(false) = hero
                         .run_disarm_random_point_handler_at(
                             &grid,
+                            blocked,
                             &mut self.map_rng,
                             self.tick,
                         )
@@ -23778,6 +24348,18 @@ impl World {
                         {
                             let _ = hero.brain.post(1, self.tick);
                         }
+                    }
+                    if let Some(false) = self
+                        .run_steal_enemy_gold_chain_hero(
+                            hero,
+                            record,
+                            side,
+                            &grid,
+                            owner_at,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
                     }
                     if let Some(false) = self
                         .run_torture_ally_handler_for_hero(
@@ -23845,7 +24427,7 @@ impl World {
                 hero.frozen -= 1;
                 continue;
             }
-            if hero.brain.current == 6 {
+            if matches!(hero.brain.current, 6 | 7) {
                 if let Some(point) = hero.brain.point {
                     let from = motion::SubTilePoint::from_tile(hero.at);
                     let to = motion::SubTilePoint::from_tile(point);
@@ -30142,6 +30724,39 @@ mod tests {
         world
     }
 
+    fn open_world_with_rival() -> World {
+        let mut grid = Grid::filled(30, 30, Tile::Floor);
+        grid.set(2, 2, Tile::Heart);
+        grid.set_owner(2, 2, 3);
+        let scenario = Scenario {
+            starting_gold: Some(100),
+            starting_mana: Some(0),
+            rivals: vec![PlacedKeeper {
+                id: 4,
+                name: "Rival".to_string(),
+                personality: 4,
+                gold: 1000,
+                mana: 0,
+                heart_at: (25, 25),
+                creatures: Vec::new(),
+                portal_pool: PortalPool::new(),
+            }],
+            ..Scenario::default()
+        };
+        let mut world = World::from_scenario(
+            6,
+            1,
+            Difficulty::Normal,
+            grid,
+            (2, 2),
+            (0, 0),
+            scenario,
+        );
+        world.creatures.clear();
+        world.heroes.clear();
+        world
+    }
+
     #[test]
     fn creature_events_drive_the_script_hooks() {
         let mut world = open_world();
@@ -34465,6 +35080,7 @@ mod tests {
     #[test]
     fn heart_point_handlers_target_and_turn() {
         let world = open_world();
+        let imp_record = CreatureKind::Imp.kwd_index();
         let mut creature = Creature::new(1, CreatureKind::Imp, (5, 5));
         creature.brain.current = 0x48;
         creature.action_id = 0x24;
@@ -34475,6 +35091,7 @@ mod tests {
             creature.run_heart_point_handler_at(
                 &world.grid,
                 (10, 10),
+                imp_record,
                 20,
             ),
             Some(true)
@@ -34490,7 +35107,12 @@ mod tests {
         let mut tie = Creature::new(2, CreatureKind::Imp, (10, 5));
         tie.brain.current = 0x48;
         assert_eq!(
-            tie.run_heart_point_handler_at(&world.grid, (10, 10), 21),
+            tie.run_heart_point_handler_at(
+                &world.grid,
+                (10, 10),
+                imp_record,
+                21,
+            ),
             Some(true)
         );
         assert_eq!(tie.brain.point, Some((12, 8)));
@@ -34502,6 +35124,7 @@ mod tests {
             blocked.run_heart_point_handler_at(
                 &world.grid,
                 (1, 1),
+                imp_record,
                 22,
             ),
             Some(false)
@@ -34517,6 +35140,7 @@ mod tests {
             aligned.run_heart_point_handler_at(
                 &world.grid,
                 (4, 6),
+                imp_record,
                 23,
             ),
             Some(true)
@@ -34532,6 +35156,7 @@ mod tests {
                 turning.run_heart_point_handler_at(
                     &world.grid,
                     (6, 4),
+                    imp_record,
                     24,
                 ),
                 Some(true)
@@ -34540,6 +35165,420 @@ mod tests {
         }
         assert!(calls > 0 && calls < 8);
         assert_eq!(turning.brain.current, 0x4a);
+    }
+
+    #[test]
+    fn heart_point_4a_action_event_and_hero_mirror() {
+        let world = open_world();
+        let script_record = (1..=44)
+            .find(|&row| creature_record_action_script(row, 0x17))
+            .expect("a record with action 0x17");
+        let plain_record = (1..=44)
+            .find(|&row| !creature_record_action_script(row, 0x17))
+            .expect("a record without action 0x17");
+        let mut creature =
+            Creature::new(1, CreatureKind::Imp, (5, 5));
+        creature.brain.current = 0x4a;
+        creature.brain.think_count = 1;
+        assert_eq!(
+            creature.run_heart_point_handler_at(
+                &world.grid,
+                (10, 10),
+                script_record,
+                30,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.action_id, 0x1b);
+        assert_eq!(creature.brain.current, 0x4a);
+
+        let mut event = Creature::new(2, CreatureKind::Imp, (5, 5));
+        event.brain.current = 0x4a;
+        event.brain.think_count = 4;
+        event.action_id = 0x24;
+        assert_eq!(
+            event.run_heart_point_handler_at(
+                &world.grid,
+                (10, 10),
+                plain_record,
+                31,
+            ),
+            Some(true)
+        );
+        assert_eq!(event.brain.heart_event, Some(14));
+        assert_eq!(event.brain.current, 0x4a);
+        assert_eq!(event.action_id, 0x24);
+
+        let mut idle = Creature::new(3, CreatureKind::Imp, (5, 5));
+        idle.brain.current = 0x4a;
+        idle.brain.think_count = 2;
+        assert_eq!(
+            idle.run_heart_point_handler_at(
+                &world.grid,
+                (10, 10),
+                plain_record,
+                32,
+            ),
+            Some(true)
+        );
+        assert_eq!(idle.brain.current, 1);
+
+        let mut hero = statue(1, (5, 5), 100);
+        hero.brain.current = 0x4a;
+        hero.brain.think_count = 1;
+        assert_eq!(
+            hero.run_heart_point_handler_at(
+                &world.grid,
+                (10, 10),
+                script_record,
+                33,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.action_id, 0x1b);
+        assert_eq!(hero.brain.current, 0x4a);
+        hero.brain.think_count = 4;
+        hero.action_id = 0x24;
+        assert_eq!(
+            hero.run_heart_point_handler_at(
+                &world.grid,
+                (10, 10),
+                plain_record,
+                34,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.heart_event, Some(14));
+        assert_eq!(hero.brain.current, 0x4a);
+
+        let mut world = open_world();
+        world.creatures.clear();
+        let mut creature =
+            Creature::new(1, CreatureKind::Imp, (5, 5));
+        creature.owner = GOOD_PLAYER;
+        creature.brain.current = 0x4a;
+        creature.brain.think_count = 3;
+        creature.curves = world.curves;
+        world.creatures.push(creature);
+        world.step();
+        assert!(world.log.iter().any(|line| {
+            line.contains("Dungeon Heart room cue 14")
+        }));
+    }
+
+    #[test]
+    fn disarm_de_uses_blocked_reach_query_and_sets_phase_bit() {
+        let mut grid = Grid::filled(4, 4, Tile::Floor);
+        grid.set(1, 0, Tile::Rock);
+        grid.set(0, 1, Tile::Rock);
+        let empty = BTreeSet::new();
+        assert!(line_is_clear(&grid, (0, 0), (1, 1)));
+        assert!(!path_is_reachable(&grid, &empty, (0, 0), (1, 1)));
+
+        let mut open = Grid::filled(5, 5, Tile::Floor);
+        assert!(path_is_reachable(&open, &empty, (0, 0), (4, 4)));
+        let mut wall = BTreeSet::new();
+        for y in 0..5 {
+            wall.insert((2, y));
+        }
+        assert!(!path_is_reachable(&open, &wall, (0, 0), (4, 4)));
+        assert!(path_is_reachable(&open, &wall, (4, 4), (4, 4)));
+        wall.insert((4, 4));
+        assert!(!path_is_reachable(&open, &wall, (4, 4), (4, 4)));
+        open.set(0, 0, Tile::Door);
+        assert!(!path_is_reachable(&open, &empty, (0, 0), (4, 4)));
+
+        let fresh = Grid::filled(12, 12, Tile::Floor);
+        let mut creature = Creature::new(1, CreatureKind::Imp, (6, 6));
+        creature.brain.current = 0xde;
+        creature.brain.disarm_deadline = 2;
+        creature.action_id = 0x14;
+        let mut rng = 0u32;
+        assert_eq!(
+            creature.run_disarm_random_point_handler_at(
+                &fresh, &empty, &mut rng, 40,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.reach_flags & 0x04, 0x04);
+        assert_eq!(creature.brain.reach_flags & 0x03, 0);
+        assert_eq!(creature.brain.current, 6);
+        assert_eq!(creature.brain.outer, 0xde);
+        assert_eq!(creature.action_id, 0);
+
+        let mut blocked = BTreeSet::new();
+        for y in 4..=8 {
+            for x in 4..=8 {
+                blocked.insert((x, y));
+            }
+        }
+        let mut blocked_actor =
+            Creature::new(2, CreatureKind::Imp, (6, 6));
+        blocked_actor.brain.current = 0xde;
+        blocked_actor.brain.disarm_deadline = 1;
+        let mut rng = 0u32;
+        assert_eq!(
+            blocked_actor.run_disarm_random_point_handler_at(
+                &fresh, &blocked, &mut rng, 41,
+            ),
+            Some(false)
+        );
+        assert_eq!(blocked_actor.brain.reach_flags & 0x04, 0x04);
+        assert_ne!(rng, 0);
+
+        let mut hero = statue(1, (6, 6), 100);
+        hero.brain.current = 0xde;
+        hero.brain.disarm_deadline = 1;
+        let mut rng = 0u32;
+        assert_eq!(
+            hero.run_disarm_random_point_handler_at(
+                &fresh, &empty, &mut rng, 42,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.reach_flags & 0x04, 0x04);
+    }
+
+    #[test]
+    fn steal_enemy_gold_chain_a7_a8_a9_for_creature() {
+        let mut world = open_world_with_rival();
+        let keeper = world.keeper_id();
+        let rival = world.rivals[0].id;
+        for y in 0..world.grid.height() {
+            for x in 0..world.grid.width() {
+                world.grid.set(x, y, Tile::Floor);
+            }
+        }
+        for x in 18..22 {
+            world.grid.set(x, 8, Tile::Treasury);
+            world.grid.set_owner(x, 8, rival);
+        }
+        for x in 28..32 {
+            world.grid.set(x, 8, Tile::Treasury);
+            world.grid.set_owner(x, 8, keeper);
+        }
+        world.gold = 100;
+        if let Some(enemy) =
+            world.rivals.iter_mut().find(|entry| entry.id == rival)
+        {
+            enemy.gold = 1000;
+        }
+        let grid = world.grid.clone();
+        let owner_at = world.owner_position(keeper, keeper);
+
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (19, 8));
+        actor.owner = keeper;
+        actor.brain.current = 0xa7;
+        actor.action_id = 0x23;
+        assert_eq!(
+            world.run_steal_enemy_gold_chain_creature(
+                &mut actor,
+                CreatureKind::Goblin.kwd_index(),
+                keeper,
+                &grid,
+                owner_at,
+                60,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.brain.current, 6);
+        assert_eq!(actor.brain.outer, 0xa8);
+        assert_eq!(actor.brain.point, Some((18, 8)));
+        assert_eq!(actor.action_id, 0);
+
+        let mut wrong = Creature::new(2, CreatureKind::Goblin, (24, 8));
+        wrong.owner = keeper;
+        wrong.brain.current = 0xa7;
+        assert_eq!(
+            world.run_steal_enemy_gold_chain_creature(
+                &mut wrong,
+                CreatureKind::Goblin.kwd_index(),
+                keeper,
+                &grid,
+                owner_at,
+                61,
+            ),
+            Some(false)
+        );
+        assert_eq!(wrong.brain.current, 0xa7);
+        assert_eq!(wrong.brain.point, None);
+
+        let mut thief = Creature::new(3, CreatureKind::Goblin, (19, 8));
+        thief.owner = keeper;
+        thief.brain.current = 0xa8;
+        let capacity = thief.gold_capacity();
+        let removed = 1000u32.min(capacity);
+        assert_eq!(
+            world.run_steal_enemy_gold_chain_creature(
+                &mut thief,
+                CreatureKind::Goblin.kwd_index(),
+                keeper,
+                &grid,
+                owner_at,
+                62,
+            ),
+            Some(true)
+        );
+        assert_eq!(thief.purse, removed / 2);
+        assert_eq!(world.stored_gold(rival), 1000 - removed);
+        if removed < 1000 {
+            assert_eq!(
+                world
+                    .steal_gold_room_gold
+                    .get(&(rival, 1, 18, 8)),
+                Some(&(1000 - removed))
+            );
+        }
+        assert_eq!(thief.brain.current, 7);
+        assert_eq!(thief.brain.outer, 0xa9);
+        assert_eq!(thief.brain.point, Some((28, 8)));
+        assert_eq!(thief.action_id, 0);
+
+        let mut no_pile =
+            Creature::new(4, CreatureKind::Goblin, (24, 8));
+        no_pile.owner = keeper;
+        no_pile.brain.current = 0xa8;
+        assert_eq!(
+            world.run_steal_enemy_gold_chain_creature(
+                &mut no_pile,
+                CreatureKind::Goblin.kwd_index(),
+                keeper,
+                &grid,
+                owner_at,
+                63,
+            ),
+            Some(false)
+        );
+        assert_eq!(no_pile.brain.current, 0xa8);
+
+        let mut flush = Creature::new(5, CreatureKind::Goblin, (19, 8));
+        flush.owner = keeper;
+        flush.brain.current = 0xa9;
+        flush.purse = 1000;
+        assert_eq!(
+            world.run_steal_enemy_gold_chain_creature(
+                &mut flush,
+                CreatureKind::Goblin.kwd_index(),
+                keeper,
+                &grid,
+                owner_at,
+                64,
+            ),
+            Some(false)
+        );
+        assert_eq!(flush.purse, 250);
+    }
+
+    #[test]
+    fn steal_enemy_gold_chain_a7_a8_a9_for_hero() {
+        let mut world = open_world_with_rival();
+        let keeper = world.keeper_id();
+        let rival = world.rivals[0].id;
+        for y in 0..world.grid.height() {
+            for x in 0..world.grid.width() {
+                world.grid.set(x, y, Tile::Floor);
+            }
+        }
+        for x in 18..22 {
+            world.grid.set(x, 8, Tile::Treasury);
+            world.grid.set_owner(x, 8, rival);
+        }
+        for x in 28..32 {
+            world.grid.set(x, 8, Tile::Treasury);
+            world.grid.set_owner(x, 8, keeper);
+        }
+        world.gold = 100;
+        if let Some(enemy) =
+            world.rivals.iter_mut().find(|entry| entry.id == rival)
+        {
+            enemy.gold = 1000;
+        }
+        let grid = world.grid.clone();
+        let owner_at = world.owner_position(keeper, keeper);
+        let record = CreatureKind::Goblin.kwd_index();
+
+        let mut actor = statue(1, (19, 8), 100);
+        actor.brain.current = 0xa7;
+        actor.action_id = 0x23;
+        assert_eq!(
+            world.run_steal_enemy_gold_chain_hero(
+                &mut actor,
+                record,
+                keeper,
+                &grid,
+                owner_at,
+                70,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.brain.current, 6);
+        assert_eq!(actor.brain.outer, 0xa8);
+        assert_eq!(actor.brain.point, Some((18, 8)));
+        assert_eq!(actor.action_id, 0);
+
+        let mut thief = statue(2, (20, 8), 100);
+        thief.brain.current = 0xa8;
+        let capacity = world.hero_gold_capacity(record, thief.level);
+        let removed = 1000u32.min(capacity);
+        assert_eq!(
+            world.run_steal_enemy_gold_chain_hero(
+                &mut thief,
+                record,
+                keeper,
+                &grid,
+                owner_at,
+                71,
+            ),
+            Some(true)
+        );
+        assert_eq!(thief.purse, removed / 2);
+        assert_eq!(thief.brain.current, 7);
+        assert_eq!(thief.brain.outer, 0xa9);
+        assert_eq!(thief.brain.point, Some((28, 8)));
+
+        let mut flush = statue(3, (20, 8), 100);
+        flush.brain.current = 0xa9;
+        flush.purse = 1000;
+        assert_eq!(
+            world.run_steal_enemy_gold_chain_hero(
+                &mut flush,
+                record,
+                keeper,
+                &grid,
+                owner_at,
+                72,
+            ),
+            Some(false)
+        );
+        assert_eq!(flush.purse, 250);
+    }
+
+    #[test]
+    fn steal_enemy_gold_a8_moves_on_message_7_and_drops_75() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut thief =
+            Creature::new(1, CreatureKind::Goblin, (20, 8));
+        thief.owner = GOOD_PLAYER;
+        thief.brain.current = 7;
+        thief.brain.outer = 0xa9;
+        thief.brain.point = Some((24, 8));
+        thief.purse = 1000;
+        thief.move_cooldown = 0;
+        thief.curves = world.curves;
+        world.creatures.push(thief);
+
+        let mut ticks = 0;
+        while world.creatures[0].brain.current != 1 && ticks < 100 {
+            world.step();
+            ticks += 1;
+        }
+        assert!(ticks < 100, "the thief did not finish handler a9");
+        let thief = &world.creatures[0];
+        assert_eq!(thief.purse, 250);
+        assert_eq!(thief.brain.current, 1);
+        assert_eq!(thief.at, (24, 8));
     }
 
     #[test]
@@ -47063,7 +48102,7 @@ mod tests {
         let mut rng = 0u32;
         assert_eq!(
             creature.run_disarm_random_point_handler_at(
-                &grid, &mut rng, 20,
+                &grid, &BTreeSet::new(), &mut rng, 20,
             ),
             Some(false)
         );
@@ -47083,7 +48122,7 @@ mod tests {
         let mut rng = 0u32;
         assert_eq!(
             creature.run_disarm_random_point_handler_at(
-                &grid, &mut rng, 21,
+                &grid, &BTreeSet::new(), &mut rng, 21,
             ),
             Some(true)
         );
@@ -47109,7 +48148,7 @@ mod tests {
         let mut rng = 0u32;
         assert_eq!(
             creature.run_disarm_random_point_handler_at(
-                &owned, &mut rng, 22,
+                &owned, &BTreeSet::new(), &mut rng, 22,
             ),
             Some(false)
         );

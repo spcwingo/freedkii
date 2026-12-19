@@ -4314,10 +4314,15 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   and searches an owned non-solid tile outside the room-object blocking
   set (including the original's second-pass quarantine quirk); `de`
   decrements the shared countdown and tests five random unowned tiles
-  with the line-clear stand-in; `47` checks Heart room ownership and the
+  against a four-neighbour walkability BFS and blocked-furniture set as
+  the `0x4c6fc0` stand-in, recording its flag byte in
+  `MessageBrain::reach_flags`; `47` checks Heart room ownership and the
   heart object distance, clears the purse and kills the actor, and grants
-  the owner the Create Imp mana cost clamped to the full bar. Loose map
-  objects, `0x4c6fc0` flags and the original corpse field remain open. The
+  the owner the Create Imp mana cost clamped to the full bar. The
+  shipped `Objects.kwd` blocking word is clear for every loose map object
+  the port models, so only room furniture enters the blocking set; exact
+  multi-floor/elevation paths, the original corpse field and the carried
+  thing dropped by `0xa9` remain open. The
   `+0x58`/`+0x5c` scale clears, `0x4c71d0`
   calls and exact original room-exit order remain open. With the shared
   no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`, plus the simple
@@ -4337,8 +4342,22 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   message `0x83` through the message-6 stand-in. Handler `85` runs from
   both passes with the station, distance, `PrisonOwner`, job and cleanup
   rules; the hero pass advances the think count and its message-6 stand-in
-  follows the point tile by tile. Heart handlers `48`/`49` run from the
-  creature pass, and `95` runs from both passes. The lightning and boulder
+  follows the point tile by tile. Heart handlers `48`, `49` and `4a` run
+  from both passes: `4a` starts action `0x1b` on think count 1 when the
+  record has action `0x17`, records the Dungeon Heart room cue `14`
+  (`Rooms.kwd` row 5 `+0x421`) for a surrogate world log on think count
+  4, and posts message 1 when idle. Handlers `a7`..`a9` run from both
+  passes through the steal-enemy-gold chain: with no alliance table every
+  other known side is at war in ascending id order; `a7` selects the
+  first side with a nonempty reconciled Treasury and posts message 6 with
+  outer `a8` to the room anchor; `a8` debits the enemy room by up to the
+  missing purse capacity, adds half to the purse, and posts `a9` to the
+  nearest nonempty owned Treasury via a message-7 stand-in (moved like
+  message 6) or falls back to message 6 at the owner's heart; its missing
+  Gold Pile branch self-posts `a7`, which the same-group zero-kind rule
+  rejects, and returns 0. `a9` drops 75 percent of the purse without the
+  unmodelled carried-thing pile. `95` runs from both passes. The
+  lightning and boulder
   reaction gates test `PrisonOwner` instead of player possession, and
   the `01` handler's `PrisonOwner` clear runs when message 1 is active
   and CombatPitFighter is clear. Other `PrisonOwner` writers and the

@@ -6970,7 +6970,12 @@ point-and-wait loop:
   for the x and y offsets from a `-2` base. The candidate must be in bounds
   (`level vtable +0x1fc`), pass the solid-bit test (`+0x208 == 0`) and have
   `tile+8 & 0xfff == 0` (owner zero), then
-  `0x4c6fc0(creature+0x123, pos, 0x80)` must accept it. The first accepted
+  `0x4c6fc0(creature+0x123, pos, 0x80)` must accept it. That reach query
+  first rewrites bits 17..19 of `creature+0x3e5` from the flag word
+  (bit 17 = flag bit 1, bit 18 = flag bit 2, bit 19 = flag bit 7), then
+  calls `0x4c6f70`/`0x4c64b0` and A*: the destination cell's block byte
+  `+0xc` bit `0x8` must be clear, then the floor/height tests and path
+  search run. The `0x80` argument sets only bit 19. The first accepted
   tile posts `0xde` through `0x46e650` with radius `0x80` and returns 1;
   five failures return 0.
 - `0xdf` (`0x4734b0`): reads `creature+0x408` (`GoodJob`) and calls the
@@ -7089,12 +7094,18 @@ and 0 otherwise.
   `0x48e6b0`. At think count `[0x6dd618]`, takes the level slot
   `+0x98(5)` and the owner point; if its word `+0x421` is non-zero it
   calls level vtable `+0x388(word, ownerId, &ownerPoint,
-  &creature+0xf3, &localPoint)`. If no job is active it posts message 1;
+  &creature+0xf3, &localPoint)`. The `Rooms.kwd` row 5 (Dungeon Heart)
+  first word is `14` at file record `+0x382` (copied to runtime `+0x421`),
+  so the shipped cue word is `14`. If no job is active it posts message 1;
   returns 1.
-The port runs `48` and `49` from the creature pass: `48` rejects a target
-cell outside the grid and otherwise posts message 6, sets outer `0x49`,
-keeps the point and cancels an active job; `49` uses the port's facing
-vector with the row turn rate and posts `1` then `0x4a` once aligned.
+The port runs `48`, `49` and `4a` from both the creature and hero passes:
+`48` rejects a target cell outside the grid and otherwise posts message 6,
+sets outer `0x49`, keeps the point and cancels an active job; `49` uses
+the port's facing vector with the row turn rate and posts `1` then `0x4a`
+once aligned; `4a` starts action `0x1b` on think count 1 when action
+`0x17` is in the record, records cue `14` in `MessageBrain::heart_event`
+on think count 4 for the world pass to log, and posts message 1 when no
+job is active.
 
 **`56`/`57`.** `56` (`0x47b0e0`) requires `now < brain+0xb3`. It rolls
 `d = LCG & 3`, then tries four directions from that start (incrementing
@@ -7325,6 +7336,24 @@ is 0 even though their ids sort between kind-18 messages):
   removes it with `0x483460`, calls `0x4838b0` if a carried thing is
   present at `+0x3c2`, and returns 0.
 
+The port runs these through `run_steal_enemy_gold_chain_creature` and
+`run_steal_enemy_gold_chain_hero` from both passes. With no alliance
+table every other known side (Keeper, Good player and rivals) is at war,
+tried in ascending player-id order. A reconciled Treasury tally above
+zero stands in for the room's Gold Pile object; `a7` picks the first
+candidate with such a Treasury and requires the actor's tile to be in
+that candidate's kind-1 room. `a8` removes up to the missing capacity
+from the tile's enemy Treasury, adds half to the purse with its cap, and
+sends `a9` to the nearest nonempty owned Treasury: the `0x46e840`
+stand-in's message 7 uses the room anchor and the movement stand-in now
+treats message 7 like message 6, posting outer `a9` on arrival; if no
+room or post works it falls back to `0x46e650` message 6 at the owner
+position. With no Gold Pile `a8` calls `0x471c10` with `0xa7` and returns
+0; the same-group zero-kind rule rejects that post, so the current id
+stays `0xa8` and the pass's message-1 tail handles it. `a9` subtracts 75
+percent of the purse, rounded down; the carried-thing drop `0x4838b0` is
+unmodelled because the port has no carried-thing slot.
+
 **`cc`, `cd`, `d0`..`d2`, `d4`, `f2`, `f7`, `ff`, `103`.** The short
 timers and job checks share `now - brain+0x18` as elapsed time:
 
@@ -7378,8 +7407,12 @@ from both passes through `run_heart_offer_handler_at`,
 `random_owned_clear_tile` (including the second-pass quirk); `107` passes
 radius 10, checks full health and the blocking-object set built from every
 owner's room objects (`object_blocks_tile`), while `de` decrements the
-shared `disarm_deadline` countdown and uses `line_is_clear` as the
-stand-in for `0x4c6fc0`. `47` stands in the owned `Tile::Heart` for the
+shared `disarm_deadline` countdown and calls `path_is_reachable`, a
+four-neighbour BFS over the port's single floor that rejects rock, water,
+lava, doors, solid terrain codes and blocked furniture, as the stand-in
+for `0x4c6fc0`; each reach query sets `MessageBrain::reach_flags` bit 2
+for the `0x80` flag. Multi-floor/elevation paths and dynamic cell
+occupants are not modelled. `47` stands in the owned `Tile::Heart` for the
 Heart room inner 3x3 and `owner_position` for the species-`0xd` object;
 on success it clears the purse and health, reports the Create Imp cost as
 mana for the side (clamped by `mana_max`), and the dead actor's later

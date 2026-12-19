@@ -267,6 +267,17 @@ pub struct MessageBrain {
     /// Flag at `creature+0x3cc`; `f2`'s reset branch clears it. The
     /// port only models the clear and treats any nonzero as true.
     pub skip_scale_setting: bool,
+    /// Pending Dungeon Heart room cue from handler `0x4a`
+    /// (`0x458db0`). The original calls the level's sound trigger with
+    /// the Heart room's `+0x421` event word (`14` in `Rooms.kwd` row
+    /// 5); the port records the cue here and logs it after the action.
+    /// Transient and not saved.
+    pub heart_event: Option<u16>,
+    /// Bits 17, 18 and 19 of thing `+0x3e5`, rewritten by the reach
+    /// query `0x4c6fc0` from its flags: bit 0 is flag `0x02`, bit 1 is
+    /// flag `0x04` and bit 2 is flag `0x80`. Handler `0xde` passes
+    /// `0x80`, so it sets only bit 2. Transient and not saved.
+    pub reach_flags: u8,
 }
 
 impl Default for MessageBrain {
@@ -298,6 +309,8 @@ impl Default for MessageBrain {
             scale: 0x1000,
             scaled_size: 0x1000,
             skip_scale_setting: false,
+            heart_event: None,
+            reach_flags: 0,
         }
     }
 }
