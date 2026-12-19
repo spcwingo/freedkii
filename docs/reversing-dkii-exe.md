@@ -7365,7 +7365,15 @@ the port selects the exit deterministically by walking the connected
 same-room component in sorted tile order and scanning the eight
 neighbours clockwise from north; it posts message 6 as a stand-in for
 `0x46e650`, clears an active job and returns 1 even when no exit is
-found. `d2` keeps the sound handle in `MessageBrain::sound_handle` and
+found. The Hero Gate chooser `9c` runs from both passes through
+`run_hero_gate_action_handler`: it requires terrain 34 owned by the
+actor's side, cancels an active job on think count 1, and starts job
+`0x39`/`0x23` from action scripts `0x1c`/8 with argument 1. The
+occupied-tile handler `108` runs from both passes through
+`run_occupied_tile_action_handler`, using a port occupancy test for
+room tiles, Heart, Portal and hero-gate terrain, and starts job `0x0b`
+with argument 1. `d2` keeps the sound handle in
+`MessageBrain::sound_handle` and
 sets it to `0xcb` only when zero; playback is not modelled. `ff`/`103`
 take their target from the world's live snapshot, use `line_is_clear`
 for `0x449e70`, queue the target's `+0xf0` bit 3 for the world to apply,

@@ -6191,6 +6191,66 @@ impl Creature {
         Some(started)
     }
 
+    /// Run the kind-0 Hero Gate action chooser `0x9c` (`0x4512b0`).
+    ///
+    /// Requires a Hero Gate `[ FrontEnd ]` tile (terrain 34, room kind
+    /// `0x15`) owned by the creature's side; any other tile returns 1.
+    /// Inside the gate, think count 1 cancels an active job, an active
+    /// job still returns 1, otherwise action script `0x1c` starts job
+    /// `0x39` and script 8 starts job `0x23`, both with argument 1.
+    /// Returns whether a job start succeeded. Returns `None` for every
+    /// other message.
+    pub fn run_hero_gate_action_handler(
+        &mut self,
+        terrain: u8,
+        tile_owner: u8,
+        side: u8,
+        record: u8,
+    ) -> Option<bool> {
+        if self.brain.current != 0x9c {
+            return None;
+        }
+        if terrain != 34 || tile_owner != side {
+            return Some(true);
+        }
+        if self.brain.think_count == 1 && wind_job_active(self.action_id) {
+            clear_work_action(self);
+        }
+        if wind_job_active(self.action_id) {
+            return Some(true);
+        }
+        let started = if creature_record_action_script(record, 0x1c) {
+            start_action_block(self, 0x39, self.at, Some(1))
+        } else if creature_record_action_script(record, 8) {
+            start_action_block(self, 0x23, self.at, Some(1))
+        } else {
+            false
+        };
+        Some(started)
+    }
+
+    /// Run the kind-0 occupied-tile handler `0x108` (`0x457f20`).
+    ///
+    /// An active job returns 1. Otherwise an occupied tile (a room thing
+    /// at `tile+2`) starts job `0xb` at the creature's position with
+    /// argument 1 through `0x48e760`; an unoccupied tile or a failed
+    /// start returns 0. Returns `None` for every other message.
+    pub fn run_occupied_tile_action_handler(
+        &mut self,
+        occupied: bool,
+    ) -> Option<bool> {
+        if self.brain.current != 0x108 {
+            return None;
+        }
+        if wind_job_active(self.action_id) {
+            return Some(true);
+        }
+        if !occupied {
+            return Some(false);
+        }
+        Some(start_action_block(self, 0x0b, self.at, Some(1)))
+    }
+
     /// Run the Torture Chamber station handler `0x85` (`0x456a40`).
     ///
     /// Requires the creature's tile to be a Torture Chamber and a free
@@ -7618,6 +7678,59 @@ impl Hero {
             false
         };
         Some(started)
+    }
+
+    /// Run the kind-0 Hero Gate action chooser `0x9c` on a hero.
+    ///
+    /// Same gate, job cancellation and action-script starts as
+    /// [`Creature::run_hero_gate_action_handler`].
+    pub fn run_hero_gate_action_handler(
+        &mut self,
+        terrain: u8,
+        tile_owner: u8,
+        side: u8,
+        record: u8,
+    ) -> Option<bool> {
+        if self.brain.current != 0x9c {
+            return None;
+        }
+        if terrain != 34 || tile_owner != side {
+            return Some(true);
+        }
+        if self.brain.think_count == 1 && wind_job_active(self.action_id) {
+            clear_hero_action(self);
+        }
+        if wind_job_active(self.action_id) {
+            return Some(true);
+        }
+        let started = if creature_record_action_script(record, 0x1c) {
+            start_hero_action_block(self, 0x39, self.at, Some(1))
+        } else if creature_record_action_script(record, 8) {
+            start_hero_action_block(self, 0x23, self.at, Some(1))
+        } else {
+            false
+        };
+        Some(started)
+    }
+
+    /// Run the kind-0 occupied-tile handler `0x108` on a hero.
+    ///
+    /// Same active-job, occupied-tile and job-start rules as
+    /// [`Creature::run_occupied_tile_action_handler`].
+    pub fn run_occupied_tile_action_handler(
+        &mut self,
+        occupied: bool,
+    ) -> Option<bool> {
+        if self.brain.current != 0x108 {
+            return None;
+        }
+        if wind_job_active(self.action_id) {
+            return Some(true);
+        }
+        if !occupied {
+            return Some(false);
+        }
+        Some(start_hero_action_block(self, 0x0b, self.at, Some(1)))
     }
 
     /// Run the Torture Chamber cleanup handlers `0x82` and `0x84` on a hero.
@@ -10011,6 +10124,27 @@ fn room_interior_parity(
         .find(|&&at| room_tile_mask(tiles, at) == 0xff)
         .map(|&(x, y)| ((x + y) & 1) as u8)
         .unwrap_or(0)
+}
+
+/// Whether a grid tile carries a room thing (`tile+2 & 0xfff`), the
+/// occupancy test of handler `0x108`. A port room tile, Heart, Portal or
+/// hero-gate terrain stands for the original's room thing.
+fn grid_tile_has_room_thing(grid: &Grid, x: i32, y: i32) -> bool {
+    let Some(tile) = grid.get(x, y) else {
+        return false;
+    };
+    if tile.room().is_some()
+        || matches!(
+            tile,
+            Tile::Heart
+                | Tile::Portal
+                | Tile::ClaimedPortal
+                | Tile::HeroGate
+        )
+    {
+        return true;
+    }
+    matches!(grid.terrain_code(x, y), 28 | 29 | 33 | 34 | 36 | 37)
 }
 
 /// `room_index_at_for` over an explicit grid, so callers holding a grid
@@ -20377,6 +20511,27 @@ impl World {
                 ) {
                     let _ = creature.post_message(1, tick);
                 }
+                let tile_terrain =
+                    grid.terrain_code(creature.at.0, creature.at.1);
+                if let Some(false) = creature.run_hero_gate_action_handler(
+                    tile_terrain,
+                    tile_owner,
+                    side,
+                    creature.kind.kwd_index(),
+                ) {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) = creature
+                    .run_occupied_tile_action_handler(
+                        grid_tile_has_room_thing(
+                            &grid,
+                            creature.at.0,
+                            creature.at.1,
+                        ),
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
                 if let Some(false) = creature
                     .run_room_exit_handler_at(
                         &grid,
@@ -23018,6 +23173,27 @@ impl World {
                         workshop_active,
                         self.tick,
                     ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let tile_terrain =
+                        grid.terrain_code(hero.at.0, hero.at.1);
+                    if let Some(false) = hero.run_hero_gate_action_handler(
+                        tile_terrain,
+                        tile_owner,
+                        side,
+                        record,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero
+                        .run_occupied_tile_action_handler(
+                            grid_tile_has_room_thing(
+                                &grid,
+                                hero.at.0,
+                                hero.at.1,
+                            ),
+                        )
+                    {
                         let _ = hero.brain.post(1, self.tick);
                     }
                     let chain_current = hero.brain.current;
@@ -42063,6 +42239,132 @@ mod tests {
             Some(true)
         );
         assert_eq!(hero.brain.current, 0x35);
+    }
+
+    #[test]
+    fn hero_gate_and_occupied_tile_handlers_start_jobs() {
+        let script_1c = (1..=44)
+            .find(|&row| creature_record_action_script(row, 0x1c))
+            .expect("a record with action 0x1c");
+        let script_8 = (1..=44)
+            .find(|&row| {
+                !creature_record_action_script(row, 0x1c)
+                    && creature_record_action_script(row, 8)
+            })
+            .expect("a record with action 8 only");
+        let neither = 0u8;
+
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0x9c;
+        creature.brain.think_count = 1;
+        creature.action_id = 0x14;
+        creature.action_flags = 1;
+        assert_eq!(
+            creature.run_hero_gate_action_handler(
+                34, 3, 3, script_1c,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.action_id, 0x39);
+        assert_eq!(creature.action_timer, 2);
+        assert_eq!(creature.action_flags & 1, 0);
+
+        creature.action_id = 0x14;
+        creature.brain.think_count = 2;
+        assert_eq!(
+            creature.run_hero_gate_action_handler(
+                34, 3, 3, script_8,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.action_id, 0x14);
+        assert_eq!(
+            creature.run_hero_gate_action_handler(
+                33, 3, 3, script_8,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.action_id, 0x14);
+        assert_eq!(
+            creature.run_hero_gate_action_handler(
+                34, 1, 3, script_8,
+            ),
+            Some(true)
+        );
+
+        creature.action_id = 0;
+        assert_eq!(
+            creature.run_hero_gate_action_handler(
+                34, 3, 3, script_8,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.action_id, 0x23);
+        assert_eq!(creature.action_timer, 2);
+
+        creature.action_id = 0;
+        assert_eq!(
+            creature.run_hero_gate_action_handler(
+                34, 3, 3, neither,
+            ),
+            Some(false)
+        );
+        assert_eq!(creature.action_id, 0);
+
+        let mut hero = test_hero(901, (5, 5), 100);
+        hero.brain.current = 0x9c;
+        hero.brain.think_count = 1;
+        hero.action_flags = 1;
+        assert_eq!(
+            hero.run_hero_gate_action_handler(34, 1, 1, script_8),
+            Some(true)
+        );
+        assert_eq!(hero.action_id, 0x23);
+        assert_eq!(hero.action_flags & 1, 0);
+
+        let mut occupied = Creature::new(2, CreatureKind::Imp, (4, 4));
+        occupied.brain.current = 0x108;
+        occupied.action_id = 0x14;
+        assert_eq!(
+            occupied.run_occupied_tile_action_handler(false),
+            Some(true)
+        );
+        assert_eq!(occupied.action_id, 0x14);
+        occupied.action_id = 0;
+        assert_eq!(
+            occupied.run_occupied_tile_action_handler(false),
+            Some(false)
+        );
+        assert_eq!(occupied.action_id, 0);
+        occupied.action_flags = 1;
+        assert_eq!(
+            occupied.run_occupied_tile_action_handler(true),
+            Some(true)
+        );
+        assert_eq!(occupied.action_id, 0x0b);
+        assert_eq!(occupied.action_timer, 2);
+        assert_eq!(occupied.action_flags & 1, 0);
+
+        let mut hero_occupied = test_hero(902, (6, 6), 100);
+        hero_occupied.brain.current = 0x108;
+        assert_eq!(
+            hero_occupied.run_occupied_tile_action_handler(true),
+            Some(true)
+        );
+        assert_eq!(hero_occupied.action_id, 0x0b);
+        assert_eq!(hero_occupied.action_timer, 2);
+
+        let mut grid = Grid::filled(3, 3, Tile::Floor);
+        assert!(!grid_tile_has_room_thing(&grid, 1, 1));
+        grid.set(1, 1, Tile::Heart);
+        assert!(grid_tile_has_room_thing(&grid, 1, 1));
+        grid.set(1, 1, Tile::Library);
+        assert!(grid_tile_has_room_thing(&grid, 1, 1));
+        grid.set(1, 1, Tile::Portal);
+        assert!(grid_tile_has_room_thing(&grid, 1, 1));
+        grid.set(1, 1, Tile::Rock);
+        assert!(grid.set_terrain_code(1, 1, 34));
+        assert!(grid_tile_has_room_thing(&grid, 1, 1));
     }
 
     #[test]
