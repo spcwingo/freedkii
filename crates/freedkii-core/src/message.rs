@@ -245,8 +245,27 @@ pub struct MessageBrain {
     pub torture_dir: u8,
     /// Call counter at `brain+0x7e` (`0x471190`). The kind-26 handler `fb`
     /// increments it, returns 1 while the value is at most `0x1e` and
-    /// sets movement mode 0 on the 31st call. Transient and not saved.
+    /// sets movement mode 0 on the 31st call. Handler `f7` compares the
+    /// same word against `now + 0x32`. Transient and not saved.
     pub fb_count: u32,
+    /// Sound handle at `creature+0x2e` (`d2`, `0x47c0c0`). The original
+    /// asks the sound manager to update cue `0xcb` and stores the handle;
+    /// the port has no audio manager and keeps a fixed nonzero stand-in.
+    /// Transient and not saved.
+    pub sound_handle: u32,
+    /// Reaction target thing id at `creature+0x4ba`, read by `ff`
+    /// (`0x4705b0`) and `103` (`0x4706c0`). Transient and not saved.
+    pub reaction_target: Option<u32>,
+    /// Scale argument at `creature+0x4d2`, written by `0x487db0` and
+    /// driven by `f2` (`0x47c220`). Transient and not saved.
+    pub scale: u32,
+    /// Scaled size at `creature+0x48`/`+0x4c`, computed by `0x487db0` as
+    /// `(scale * base) >> 12`. It starts at the definition scale
+    /// (`0x1666` for Horny, `0x1000` otherwise) and is transient.
+    pub scaled_size: u32,
+    /// Flag at `creature+0x3cc`; `f2`'s reset branch clears it. The
+    /// port only models the clear and treats any nonzero as true.
+    pub skip_scale_setting: bool,
 }
 
 impl Default for MessageBrain {
@@ -273,6 +292,11 @@ impl Default for MessageBrain {
             torture_point: (0, 0, 0),
             torture_dir: 0xff,
             fb_count: 0,
+            sound_handle: 0,
+            reaction_target: None,
+            scale: 0x1000,
+            scaled_size: 0x1000,
+            skip_scale_setting: false,
         }
     }
 }

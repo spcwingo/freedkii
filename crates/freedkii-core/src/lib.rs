@@ -1075,8 +1075,9 @@ pub const MANA_PER_CLAIMED_PATH_TILE: u32 = 1;
 /// broadcast `FUN_0045d8f0`), damage at row 5 (`+0x129`, `FUN_00483bc0`), the
 /// mana contribution at row 10 (`+0x6a2`, per-creature tick `0x476600`), the
 /// experience threshold at row 13 (`+0x1b9`, `FUN_004501b0`), the research
-/// skill at row 17 (`+0x201`, library tick `0x475ce0`) and the manufacturing
-/// rate at row 18 (workshop tick `0x475e50`). The row number is the definition
+/// skill at row 17 (`+0x201`, library tick `0x475ce0`), the manufacturing
+/// rate at row 18 (workshop tick `0x475e50`) and the scale percentage at row
+/// 29 (`0x487db0`'s size calculation). The row number is the definition
 /// attribute id of `FUN_0048c7e0`. Level 1 is special-cased by each reader to
 /// the definition's own value, so only 2..=10 ever consult a cell.
 ///
@@ -1087,7 +1088,8 @@ pub const MANA_PER_CLAIMED_PATH_TILE: u32 = 1;
 /// 300, 400, 500, 700 and the manufacturing rate (row 18) repeats that
 /// ladder exactly: 125, 150, 175, 200, 250, 300, 400, 500, 700. Fear and
 /// threat share one ladder, 125, 150, 175, 200, 225, 250, 300, 400, 500. Row
-/// 10 holds 100 everywhere except level 4, whose shipped cell is 25.
+/// 10 holds 100 everywhere except level 4, whose shipped cell is 25. Row 29
+/// (the `f2` scale row) is 100 in every shipped cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LevelCurves {
     health: [u16; MAX_LEVEL as usize + 1],
@@ -1100,6 +1102,7 @@ pub struct LevelCurves {
     mana: [u16; MAX_LEVEL as usize + 1],
     gold: [u16; MAX_LEVEL as usize + 1],
     disarm: [u16; MAX_LEVEL as usize + 1],
+    scale: [u16; MAX_LEVEL as usize + 1],
 }
 
 impl Default for LevelCurves {
@@ -1115,6 +1118,7 @@ impl Default for LevelCurves {
             mana: [100; MAX_LEVEL as usize + 1],
             gold: [100; MAX_LEVEL as usize + 1],
             disarm: [100; MAX_LEVEL as usize + 1],
+            scale: [100; MAX_LEVEL as usize + 1],
         }
     }
 }
@@ -1123,8 +1127,8 @@ impl LevelCurves {
     /// Apply one `GlobalVariables.kwd`/`Variables.kld` creature-stat row.
     ///
     /// Returns false for a stat this port does not read (the grid has 32 rows;
-    /// only health, damage, gold capacity and the other six rows below
-    /// matter) or a level the readers never consult: every reader
+    /// only the rows below matter) or a level the readers never consult:
+    /// every reader
     /// special-cases level 1 to the definition's own value, so its cells are
     /// inert and the shipped table starts at level 2.
     pub fn set(&mut self, stat: i32, level: i32, value: i32) -> bool {
@@ -1144,6 +1148,7 @@ impl LevelCurves {
             17 => &mut self.research,
             18 => &mut self.manufacturing,
             20 => &mut self.disarm,
+            29 => &mut self.scale,
             _ => return false,
         };
         row[slot] = value;
@@ -1216,6 +1221,14 @@ impl LevelCurves {
         u32::from(self.disarm[level.min(MAX_LEVEL) as usize])
     }
 
+    /// Scale percentage at `level` (row 29, `0x487db0`).
+    ///
+    /// Every shipped cell is 100. The level's `Variables.kld` may override
+    /// a cell, so the handler reads this row rather than assuming 100.
+    pub fn scale_percent(&self, level: u32) -> u32 {
+        u32::from(self.scale[level.min(MAX_LEVEL) as usize])
+    }
+
     /// Mana-contribution percentage at `level` (row 10, definition `+0x6a2`).
     ///
     /// The shipped cells are 100 % at every level but 4, where the global
@@ -1237,8 +1250,8 @@ impl LevelCurves {
     }
 
     /// The percentages in save order: health, damage, experience, research,
-    /// manufacturing, mana, gold speed, fear, threat and disarm for levels
-    /// 1..=10.
+    /// manufacturing, mana, gold speed, fear, threat, disarm and scale for
+    /// levels 1..=10.
     ///
     /// Each row is appended after the earlier ones so a save written before
     /// it maps the words it has and leaves the rest at 100.
@@ -1255,6 +1268,7 @@ impl LevelCurves {
             &self.fear,
             &self.threat,
             &self.disarm,
+            &self.scale,
         ] {
             for level in 1..=MAX_LEVEL as usize {
                 out.push_str(&format!(" {}", row[level]));
@@ -1268,7 +1282,8 @@ impl LevelCurves {
     /// before the manufacturing row carry 40 and keep its default of 100;
     /// saves from before the mana row carry 50 and keep its default of 100;
     /// saves from before the gold row carry 60 and keep its default of 100;
-    /// saves from before the disarm row carry 90 and keep its default of 100.
+    /// saves from before the disarm row carry 90 and keep its default of 100;
+    /// saves before the scale row carry 100 and keep its default of 100.
     pub fn set_save_words(&mut self, words: &[u16]) -> bool {
         let width = MAX_LEVEL as usize;
         if words.len() < 3 * width || words.len() % width != 0 {
@@ -1285,6 +1300,7 @@ impl LevelCurves {
             &mut self.fear,
             &mut self.threat,
             &mut self.disarm,
+            &mut self.scale,
         ];
         for (row, slot) in rows.into_iter().enumerate() {
             if row * width >= words.len() {
@@ -2131,6 +2147,116 @@ pub fn burrow_step(
     (at, breached)
 }
 
+/// The eight neighbours `0x4dbef0` scans around each room tile, clockwise
+/// from north: N, NE, E, SE, S, SW, W, NW.
+const ROOM_EXIT_NEIGHBOURS: [(i32, i32); 8] = [
+    (0, -1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (-1, -1),
+];
+
+/// Choose the room exit tile for handler `d4` (`0x4dbef0`).
+///
+/// The original starts on a random tile of the room's linked tile chain
+/// and walks it in chain order, taking the first neighbour that has a
+/// different terrain code, is unblocked and reachable from the creature's
+/// centre. The port walks the connected same-kind, same-owner component in
+/// sorted tile order, so the chosen tile is deterministic and depends only
+/// on the room's shape and the blocked set.
+fn room_exit_tile(
+    grid: &Grid,
+    start: (i32, i32),
+    occupied: &BTreeSet<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    let room_tile = grid.get(start.0, start.1)?;
+    if room_tile.room().is_none() {
+        return None;
+    }
+    let owner = grid.owner(start.0, start.1);
+    let mut seen = BTreeSet::new();
+    let mut queue = VecDeque::new();
+    seen.insert(start);
+    queue.push_back(start);
+    while let Some((x, y)) = queue.pop_front() {
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let next = (x + dx, y + dy);
+            if seen.contains(&next) {
+                continue;
+            }
+            if grid.get(next.0, next.1) == Some(room_tile)
+                && grid.owner(next.0, next.1) == owner
+            {
+                seen.insert(next);
+                queue.push_back(next);
+            }
+        }
+    }
+    let start_code = grid.terrain_code(start.0, start.1);
+    for (x, y) in seen {
+        for (dx, dy) in ROOM_EXIT_NEIGHBOURS {
+            let next = (x + dx, y + dy);
+            let Some(tile) = grid.get(next.0, next.1) else {
+                continue;
+            };
+            if grid.terrain_code(next.0, next.1) == start_code
+                || !tile.is_walkable()
+                || occupied.contains(&next)
+            {
+                continue;
+            }
+            if line_is_clear(grid, start, next) {
+                return Some(next);
+            }
+        }
+    }
+    None
+}
+
+/// Apply `0x487db0` to a creature: store the scale argument and compute
+/// the scaled size with the definition scale and level curve row 29.
+///
+/// The original also zeroes `+0x58`/`+0x5c`; the port does not model
+/// those two words.
+fn set_creature_scale(creature: &mut Creature, arg: u32) {
+    let base = creature.kind.definition_scale();
+    let level = creature.level();
+    let base = if level <= 1 {
+        base
+    } else {
+        base.saturating_mul(creature.curves.scale_percent(level)) / 100
+    };
+    creature.brain.scale = arg;
+    creature.brain.scaled_size =
+        ((u64::from(arg) * u64::from(base)) >> 12) as u32;
+}
+
+/// Apply `0x487db0` to a hero. Every hero definition ships `0x1000`;
+/// the level's row-29 percentage is supplied by the world.
+fn set_hero_scale(hero: &mut Hero, arg: u32, scale_percent: u32) {
+    let base = if hero.level <= 1 {
+        0x1000u32
+    } else {
+        0x1000u32.saturating_mul(scale_percent) / 100
+    };
+    hero.brain.scale = arg;
+    hero.brain.scaled_size =
+        ((u64::from(arg) * u64::from(base)) >> 12) as u32;
+}
+
+/// Whether job `job` is selectable through `0x48e3f0`: the action row's
+/// flag byte must be `0x14` and the creature record must carry the
+/// action-script bit for that same action.
+fn work_job_available(record_has_0x14: bool, job: u8) -> bool {
+    creature_actions::descriptor(job)
+        .is_some_and(|entry| entry.flag == 0x14)
+        && record_has_0x14
+}
+
 /// The first rock tile `burrow_step` would work on the way from `from` to `to`.
 fn burrow_next_wall(
     grid: &Grid,
@@ -2906,6 +3032,16 @@ impl CreatureKind {
         CreatureKind::DarkAngel,
         CreatureKind::Horny,
     ];
+
+    /// The definition scale at `Creatures.kwd +0x626`, fixed point 12.12.
+    ///
+    /// Horny ships `0x1666`; every other Keeper kind ships `0x1000`.
+    pub fn definition_scale(self) -> u32 {
+        match self {
+            CreatureKind::Horny => 0x1666,
+            _ => 0x1000,
+        }
+    }
 
     /// Whether `definition+0x686` bit 0 selects the byte bonus `+0x2ea`
     /// instead of the dword bonus `+0x2bb`.
@@ -5236,7 +5372,10 @@ impl Creature {
             claim_target: None,
             claim_tile: None,
             claim_strength: 0,
-            brain: MessageBrain::default(),
+            brain: MessageBrain {
+                scaled_size: kind.definition_scale(),
+                ..MessageBrain::default()
+            },
             room_member: None,
             combat_pit_fighter: false,
             possessed: false,
@@ -5402,9 +5541,12 @@ impl Creature {
     /// `d0` and `109` report whether another job is active; `e0` returns 1
     /// unconditionally; `4e` starts action 18 (job `0x12`) when idle; `c7`
     /// clears the movement mode; `fb` counts calls at `brain+0x7e` and
-    /// sets movement mode 0 on the 31st. The shared `0x6172d0` rows `37`,
-    /// `3a`, `81`, `af`, `c6`, `da` and `fa` return 0 without side effects.
-    /// Returns `None` for any other message.
+    /// sets movement mode 0 on the 31st; `d2` updates the sound handle
+    /// and posts message 1 after fifteen ticks; `f2` grows or resets the
+    /// scale; `f7` starts job `0x2b` while the `brain+0x7e` deadline is
+    /// open. The shared `0x6172d0` rows `37`, `3a`, `81`, `af`, `c6`,
+    /// `da` and `fa` return 0 without side effects. Returns `None` for
+    /// any other message.
     pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
         let elapsed =
             (tick as u32).wrapping_sub(self.brain.enter_tick as u32);
@@ -5444,6 +5586,48 @@ impl Creature {
                 }
                 Some(true)
             }
+            0xd2 => {
+                if self.brain.sound_handle == 0 {
+                    self.brain.sound_handle = 0xcb;
+                }
+                if elapsed >= 0xf {
+                    let _ = self.post_message(1, tick);
+                }
+                Some(true)
+            }
+            0xf2 => {
+                if self.brain.scaled_size < 0x1000 {
+                    let arg = self.brain.scaled_size.wrapping_add(0x258);
+                    set_creature_scale(self, arg);
+                    Some(true)
+                } else {
+                    self.brain.skip_scale_setting = false;
+                    let accepted = self.post_message(1, tick).accepted;
+                    if accepted {
+                        set_creature_scale(self, 0x1000);
+                        Some(true)
+                    } else {
+                        Some(false)
+                    }
+                }
+            }
+            0xf7 => {
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                let now = tick as u32;
+                let deadline = self.brain.fb_count.wrapping_add(0x32);
+                if now >= deadline
+                    || !work_job_available(
+                        self.kind.has_action_script(0x14),
+                        0x2b,
+                    )
+                {
+                    return Some(false);
+                }
+                start_work_action(self, 0x2b, (0, 0));
+                Some(true)
+            }
             0xe0 => Some(true),
             0xfb => {
                 self.brain.fb_count =
@@ -5457,6 +5641,78 @@ impl Creature {
             }
             _ => None,
         }
+    }
+
+    /// Run the kind-0 room-exit handler `d4` (`0x47c2b0`).
+    ///
+    /// On a room tile it picks the exit tile through [`room_exit_tile`]
+    /// and uses the port's message-6 stand-in for `0x46e650` with outer
+    /// `0xd3`, clearing an active job as `0x48ea30` does. The original
+    /// always returns 1, including when the search finds no tile; the
+    /// port does the same and does not post when no room or exit exists.
+    /// Returns `None` for every other message.
+    pub fn run_room_exit_handler_at(
+        &mut self,
+        grid: &Grid,
+        occupied: &BTreeSet<(i32, i32)>,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0xd4 {
+            return None;
+        }
+        let Some(target) = room_exit_tile(grid, self.at, occupied) else {
+            return Some(true);
+        };
+        let tile = grid.get(target.0, target.1);
+        let _ = self.post_message_at(6, tick, tile);
+        self.brain.outer = 0xd3;
+        self.brain.point = Some(target);
+        if wind_job_active(self.action_id) {
+            clear_work_action(self);
+        }
+        Some(true)
+    }
+
+    /// Run the kind-0 reaction handlers `ff` (`0x4705b0`) and `103`
+    /// (`0x4706c0`).
+    ///
+    /// `target` is the live reaction target's id and tile, resolved by
+    /// the caller from `creature+0x4ba`. With an active job `ff` turns
+    /// toward the target and queues the id in `pending_target_flags` so
+    /// the world sets bit 3 of `target+0xf0`; `103` returns 1 without
+    /// changes. An idle actor requires a clear line to the target and
+    /// starts job `0x36`. Failed target validation or line of sight
+    /// returns 0. `0x4c71d0` is a documented no-op animation refresh.
+    pub fn run_reaction_target_handler(
+        &mut self,
+        target: Option<(u32, (i32, i32))>,
+        grid: &Grid,
+        pending_target_flags: &mut Vec<u32>,
+    ) -> Option<bool> {
+        if !matches!(self.brain.current, 0xff | 0x103) {
+            return None;
+        }
+        let Some((target_id, target_at)) = target else {
+            return Some(false);
+        };
+        if wind_job_active(self.action_id) {
+            if self.brain.current == 0xff {
+                let rate = self.kind.turn_rate();
+                let _ = turn_toward_facing(
+                    &mut self.facing,
+                    self.at,
+                    target_at,
+                    rate,
+                );
+                pending_target_flags.push(target_id);
+            }
+            return Some(true);
+        }
+        if !line_is_clear(grid, self.at, target_at) {
+            return Some(false);
+        }
+        start_work_action(self, 0x36, (0, 0));
+        Some(true)
     }
 
     /// Apply the recovered `PrisonOwner` clear from the kind-1 handler
@@ -6751,8 +7007,20 @@ impl Hero {
     /// Same simple bodies as [`Creature::run_simple_message_handler`];
     /// heroes have no action target block, so `cc` and `4e` write only
     /// the action id. `c7` and the 31st `fb` clear the hero's movement
-    /// mode.
+    /// mode. This entry point uses the shipped 100 percent scale row; the
+    /// world calls [`Hero::run_simple_message_handler_with_scale`] with
+    /// the level's row 29 instead.
     pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
+        self.run_simple_message_handler_with_scale(tick, 100)
+    }
+
+    /// Run the hero simple handlers with an explicit row-29 scale
+    /// percentage for `f2`.
+    pub fn run_simple_message_handler_with_scale(
+        &mut self,
+        tick: u64,
+        scale_percent: u32,
+    ) -> Option<bool> {
         let elapsed =
             (tick as u32).wrapping_sub(self.brain.enter_tick as u32);
         match self.brain.current {
@@ -6791,6 +7059,48 @@ impl Hero {
                 }
                 Some(true)
             }
+            0xd2 => {
+                if self.brain.sound_handle == 0 {
+                    self.brain.sound_handle = 0xcb;
+                }
+                if elapsed >= 0xf {
+                    let _ = self.brain.post(1, tick);
+                }
+                Some(true)
+            }
+            0xf2 => {
+                if self.brain.scaled_size < 0x1000 {
+                    let arg = self.brain.scaled_size.wrapping_add(0x258);
+                    set_hero_scale(self, arg, scale_percent);
+                    Some(true)
+                } else {
+                    self.brain.skip_scale_setting = false;
+                    let accepted = self.brain.post(1, tick).accepted;
+                    if accepted {
+                        set_hero_scale(self, 0x1000, scale_percent);
+                        Some(true)
+                    } else {
+                        Some(false)
+                    }
+                }
+            }
+            0xf7 => {
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                let now = tick as u32;
+                let deadline = self.brain.fb_count.wrapping_add(0x32);
+                if now >= deadline
+                    || !work_job_available(
+                        self.kind.has_action_script(0x14),
+                        0x2b,
+                    )
+                {
+                    return Some(false);
+                }
+                start_hero_work_action(self, 0x2b, (0, 0));
+                Some(true)
+            }
             0xe0 => Some(true),
             0xfb => {
                 self.brain.fb_count =
@@ -6804,6 +7114,69 @@ impl Hero {
             }
             _ => None,
         }
+    }
+
+    /// Run the kind-0 room-exit handler `d4` (`0x47c2b0`) on a hero.
+    ///
+    /// Same room search, outer `0xd3` point post and active-job clear
+    /// as [`Creature::run_room_exit_handler_at`]; heroes post message 6
+    /// through the brain. Always returns 1 for message `0xd4`.
+    pub fn run_room_exit_handler_at(
+        &mut self,
+        grid: &Grid,
+        occupied: &BTreeSet<(i32, i32)>,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0xd4 {
+            return None;
+        }
+        let Some(target) = room_exit_tile(grid, self.at, occupied) else {
+            return Some(true);
+        };
+        let _ = self.brain.post(6, tick);
+        self.brain.outer = 0xd3;
+        self.brain.point = Some(target);
+        if wind_job_active(self.action_id) {
+            clear_hero_action(self);
+        }
+        Some(true)
+    }
+
+    /// Run the kind-0 reaction handlers `ff` and `103` on a hero.
+    ///
+    /// Same target validation, turn and job `0x36` rules as
+    /// [`Creature::run_reaction_target_handler`], using the hero's turn
+    /// rate and work action.
+    pub fn run_reaction_target_handler(
+        &mut self,
+        target: Option<(u32, (i32, i32))>,
+        grid: &Grid,
+        pending_target_flags: &mut Vec<u32>,
+    ) -> Option<bool> {
+        if !matches!(self.brain.current, 0xff | 0x103) {
+            return None;
+        }
+        let Some((target_id, target_at)) = target else {
+            return Some(false);
+        };
+        if wind_job_active(self.action_id) {
+            if self.brain.current == 0xff {
+                let rate = self.kind.turn_rate();
+                let _ = turn_toward_facing(
+                    &mut self.facing,
+                    self.at,
+                    target_at,
+                    rate,
+                );
+                pending_target_flags.push(target_id);
+            }
+            return Some(true);
+        }
+        if !line_is_clear(grid, self.at, target_at) {
+            return Some(false);
+        }
+        start_hero_work_action(self, 0x36, (0, 0));
+        Some(true)
     }
 
     /// Run the action-gated handler `0x95` (`0x44f750`) on a hero.
@@ -19574,6 +19947,28 @@ impl World {
             .collect();
         let mut pending_ally_messages: Vec<(AllyMessageTarget, u16)> =
             Vec::new();
+        let mut reaction_target_flags: Vec<u32> = Vec::new();
+        let mut occupied: BTreeSet<(i32, i32)> = BTreeSet::new();
+        let mut reaction_positions: BTreeMap<u32, (i32, i32)> =
+            BTreeMap::new();
+        for creature in &creatures {
+            if creature.hp > 0 {
+                occupied.insert(creature.at);
+                reaction_positions.insert(creature.id, creature.at);
+            }
+        }
+        for hero in &self.heroes {
+            if hero.hp > 0 {
+                occupied.insert(hero.at);
+                reaction_positions.insert(hero.id, hero.at);
+            }
+        }
+        for door in &doors {
+            occupied.insert(door.at);
+        }
+        for trap in &self.traps {
+            occupied.insert(trap.at);
+        }
 
         let held_id = self.held_creature;
         let thrown_id = self.thrown_creature.as_ref().map(|flight| flight.id);
@@ -19602,6 +19997,34 @@ impl World {
                 {
                     let _ = creature.post_message(1, tick);
                 }
+                if let Some(false) = creature
+                    .run_room_exit_handler_at(
+                        &grid,
+                        &occupied,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                let reaction_target = creature
+                    .brain
+                    .reaction_target
+                    .filter(|id| *id != 0)
+                    .and_then(|id| {
+                        reaction_positions
+                            .get(&id)
+                            .map(|at| (id, *at))
+                    });
+                if let Some(false) = creature
+                    .run_reaction_target_handler(
+                        reaction_target,
+                        &grid,
+                        &mut reaction_target_flags,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                dispatch_handlerless_action(creature);
                 if let Some(false) =
                     creature.run_torture_cleanup_handler()
                 {
@@ -20713,6 +21136,17 @@ impl World {
         doors.retain(|door| door.hp > 0);
         if doors.len() < standing {
             self.log("A door splinters under your creatures' blows.");
+        }
+        for id in reaction_target_flags {
+            if let Some(target) =
+                creatures.iter_mut().find(|creature| creature.id == id)
+            {
+                target.action_flags |= 0x08;
+            } else if let Some(target) =
+                self.heroes.iter_mut().find(|hero| hero.id == id)
+            {
+                target.action_flags |= 0x08;
+            }
         }
         self.grid = grid;
         self.doors = doors;
@@ -22046,6 +22480,28 @@ impl World {
         let mut pending_hero_hits: Vec<(u32, i32)> = Vec::new();
         let mut pending_wind_casts: Vec<(u32, (i32, i32), i32)> =
             Vec::new();
+        let mut reaction_target_flags: Vec<u32> = Vec::new();
+        let mut occupied: BTreeSet<(i32, i32)> = BTreeSet::new();
+        let mut reaction_positions: BTreeMap<u32, (i32, i32)> =
+            BTreeMap::new();
+        for creature in &creatures {
+            if creature.hp > 0 {
+                occupied.insert(creature.at);
+                reaction_positions.insert(creature.id, creature.at);
+            }
+        }
+        for hero in &heroes {
+            if hero.hp > 0 {
+                occupied.insert(hero.at);
+                reaction_positions.insert(hero.id, hero.at);
+            }
+        }
+        for door in &doors {
+            occupied.insert(door.at);
+        }
+        for trap in &traps {
+            occupied.insert(trap.at);
+        }
         // The heroes' dig route, worked out once per target heart and
         // reused: walls only ever come down, so a route through them stays
         // good. A hero that needs it walks to the neighbour the field marks
@@ -22117,11 +22573,40 @@ impl World {
                     {
                         let _ = hero.brain.post(1, self.tick);
                     }
-                    if let Some(false) =
-                        hero.run_simple_message_handler(self.tick)
+                    let scale_percent =
+                        self.curves.scale_percent(hero.level);
+                    if let Some(false) = hero
+                        .run_simple_message_handler_with_scale(
+                            self.tick,
+                            scale_percent,
+                        )
                     {
                         let _ = hero.brain.post(1, self.tick);
                     }
+                    if let Some(false) = hero.run_room_exit_handler_at(
+                        &grid,
+                        &occupied,
+                        self.tick,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let reaction_target = hero
+                        .brain
+                        .reaction_target
+                        .filter(|id| *id != 0)
+                        .and_then(|id| {
+                            reaction_positions
+                                .get(&id)
+                                .map(|at| (id, *at))
+                        });
+                    if let Some(false) = hero.run_reaction_target_handler(
+                        reaction_target,
+                        &grid,
+                        &mut reaction_target_flags,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    dispatch_hero_action(hero);
                     if let Some(false) =
                         hero.run_torture_cleanup_handler()
                     {
@@ -22818,6 +23303,17 @@ impl World {
                 heroes.iter_mut().find(|hero| hero.id == id)
             {
                 target.hp -= damage;
+            }
+        }
+        for id in reaction_target_flags {
+            if let Some(target) =
+                heroes.iter_mut().find(|hero| hero.id == id)
+            {
+                target.action_flags |= 0x08;
+            } else if let Some(target) =
+                creatures.iter_mut().find(|creature| creature.id == id)
+            {
+                target.action_flags |= 0x08;
             }
         }
         doors.retain(|door| door.hp > 0);
@@ -29441,7 +29937,7 @@ mod tests {
         for line in text.lines() {
             if let Some(words) = line.strip_prefix("curves") {
                 let words: Vec<&str> = words.split_whitespace().collect();
-                assert_eq!(words.len(), 100, "ten rows of ten levels");
+                assert_eq!(words.len(), 110, "eleven rows of ten levels");
                 legacy.push_str("curves");
                 for word in &words[..30] {
                     legacy.push(' ');
@@ -40766,6 +41262,266 @@ mod tests {
         assert_eq!(hero.run_simple_message_handler(86), Some(false));
         assert_eq!(hero.brain.fb_count, 0x1f);
         assert_eq!(hero.movement_mode, 0);
+    }
+
+    #[test]
+    fn d2_updates_the_sound_handle_and_posts_after_fifteen_ticks() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0xd2;
+        creature.brain.enter_tick = 100;
+        assert_eq!(creature.run_simple_message_handler(114), Some(true));
+        assert_eq!(creature.brain.sound_handle, 0xcb);
+        assert_eq!(creature.brain.current, 0xd2);
+        assert_eq!(creature.run_simple_message_handler(115), Some(true));
+        assert_eq!(creature.brain.current, 1);
+        creature.brain.current = 0xd2;
+        creature.brain.sound_handle = 0x77;
+        assert_eq!(creature.run_simple_message_handler(200), Some(true));
+        assert_eq!(creature.brain.sound_handle, 0x77);
+        let mut hero = test_hero(901, (5, 5), 100);
+        hero.brain.current = 0xd2;
+        hero.brain.enter_tick = 10;
+        assert_eq!(hero.run_simple_message_handler(24), Some(true));
+        assert_eq!(hero.brain.sound_handle, 0xcb);
+        assert_eq!(hero.run_simple_message_handler(25), Some(true));
+        assert_eq!(hero.brain.current, 1);
+    }
+
+    #[test]
+    fn f2_grows_a_small_scale_and_resets_large_ones() {
+        let mut creature = Creature::new(1, CreatureKind::Imp, (4, 4));
+        creature.brain.current = 0xf2;
+        creature.brain.scaled_size = 0x0e00;
+        assert_eq!(creature.run_simple_message_handler(10), Some(true));
+        assert_eq!(creature.brain.scale, 0x1058);
+        assert_eq!(creature.brain.scaled_size, 0x1058);
+
+        let mut horny = Creature::new(2, CreatureKind::Horny, (4, 5));
+        assert_eq!(horny.brain.scaled_size, 0x1666);
+        horny.brain.current = 0xf2;
+        horny.brain.skip_scale_setting = true;
+        assert_eq!(horny.run_simple_message_handler(20), Some(true));
+        assert!(!horny.brain.skip_scale_setting);
+        assert_eq!(horny.brain.scale, 0x1000);
+        assert_eq!(horny.brain.scaled_size, 0x1666);
+
+        let mut levelled = Creature::new(3, CreatureKind::Goblin, (4, 6));
+        assert!(levelled.curves.set(29, 3, 200));
+        levelled.xp = levelled.curves.total_xp_for(3);
+        levelled.brain.current = 0xf2;
+        levelled.brain.scaled_size = 0x0c00;
+        assert_eq!(levelled.run_simple_message_handler(30), Some(true));
+        assert_eq!(levelled.brain.scale, 0x0e58);
+        assert_eq!(
+            levelled.brain.scaled_size,
+            ((0x0e58u64 * 0x2000) >> 12) as u32
+        );
+
+        let mut hero = test_hero(902, (5, 5), 100);
+        hero.level = 3;
+        hero.brain.current = 0xf2;
+        hero.brain.scaled_size = 0x0e00;
+        assert_eq!(
+            hero.run_simple_message_handler_with_scale(40, 50),
+            Some(true)
+        );
+        assert_eq!(hero.brain.scale, 0x1058);
+        assert_eq!(hero.brain.scaled_size, 0x82c);
+    }
+
+    #[test]
+    fn level_curve_row_29_round_trips_and_old_saves_default_to_100() {
+        let mut curves = LevelCurves::default();
+        assert_eq!(curves.scale_percent(3), 100);
+        assert!(curves.set(29, 3, 150));
+        assert_eq!(curves.scale_percent(3), 150);
+        let words: Vec<u16> = curves
+            .save_words()
+            .split_whitespace()
+            .map(|word| word.parse().expect("save word"))
+            .collect();
+        assert_eq!(words.len(), 110);
+        let mut loaded = LevelCurves::default();
+        assert!(loaded.set_save_words(&words));
+        assert_eq!(loaded.scale_percent(3), 150);
+        let mut old = LevelCurves::default();
+        assert!(old.set_save_words(&words[..100]));
+        assert_eq!(old.scale_percent(3), 100);
+    }
+
+    #[test]
+    fn f7_requires_an_open_deadline_and_the_job_flag() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        assert!(creature.kind.has_action_script(0x14));
+        creature.brain.current = 0xf7;
+        creature.action_id = 0;
+        creature.brain.fb_count = 18;
+        assert_eq!(creature.run_simple_message_handler(50), Some(true));
+        assert_eq!(creature.action_id, 0x2b);
+        assert_eq!(creature.action_target, (0, 0));
+
+        creature.action_id = 0;
+        assert_eq!(creature.run_simple_message_handler(68), Some(false));
+        assert_eq!(creature.action_id, 0);
+        creature.action_id = 0x14;
+        assert_eq!(creature.run_simple_message_handler(68), Some(true));
+
+        assert!(work_job_available(true, 0x2b));
+        assert!(!work_job_available(false, 0x2b));
+        assert!(!work_job_available(true, 1));
+
+        let mut hero = test_hero(903, (6, 6), 100);
+        hero.brain.current = 0xf7;
+        hero.brain.fb_count = 10;
+        assert_eq!(hero.run_simple_message_handler(11), Some(true));
+        assert_eq!(hero.action_id, 0x2b);
+    }
+
+    #[test]
+    fn d4_chooses_a_room_exit_and_posts_outer_d3() {
+        let mut world = open_world();
+        for x in 8..13 {
+            for y in 8..12 {
+                world.grid.set(x, y, Tile::Floor);
+            }
+        }
+        for x in 9..=10 {
+            for y in 9..=10 {
+                world.grid.set(x, y, Tile::Lair);
+            }
+        }
+        let mut creature = Creature::new(1, CreatureKind::Imp, (9, 9));
+        creature.brain.current = 0xd4;
+        creature.action_id = 0x14;
+        let occupied = BTreeSet::new();
+        assert_eq!(
+            creature.run_room_exit_handler_at(&world.grid, &occupied, 20),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 6);
+        assert_eq!(creature.brain.outer, 0xd3);
+        assert_eq!(creature.brain.point, Some((9, 8)));
+        assert_eq!(creature.action_id, 0);
+
+        let mut occupied = BTreeSet::new();
+        occupied.insert((9, 8));
+        let mut second = Creature::new(2, CreatureKind::Imp, (9, 9));
+        second.brain.current = 0xd4;
+        assert_eq!(
+            second.run_room_exit_handler_at(&world.grid, &occupied, 21),
+            Some(true)
+        );
+        assert_eq!(second.brain.point, Some((10, 8)));
+
+        let mut outside = Creature::new(3, CreatureKind::Imp, (9, 8));
+        outside.brain.current = 0xd4;
+        assert_eq!(
+            outside.run_room_exit_handler_at(&world.grid, &occupied, 22),
+            Some(true)
+        );
+        assert_eq!(outside.brain.current, 0xd4);
+        assert_eq!(outside.brain.point, None);
+    }
+
+    #[test]
+    fn ff_and_103_turn_flag_their_target_and_start_job_36() {
+        let mut world = open_world();
+        for x in 4..10 {
+            world.grid.set(x, 5, Tile::Floor);
+        }
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (5, 5));
+        actor.brain.current = 0xff;
+        actor.action_id = 0x14;
+        actor.facing = (0, -1);
+        let mut pending = Vec::new();
+        assert_eq!(
+            actor.run_reaction_target_handler(
+                Some((900, (8, 5))),
+                &world.grid,
+                &mut pending,
+            ),
+            Some(true)
+        );
+        assert_eq!(pending, vec![900]);
+        assert_ne!(actor.facing, (0, -1));
+
+        let facing = actor.facing;
+        actor.brain.current = 0x103;
+        let mut pending = Vec::new();
+        assert_eq!(
+            actor.run_reaction_target_handler(
+                Some((900, (8, 5))),
+                &world.grid,
+                &mut pending,
+            ),
+            Some(true)
+        );
+        assert!(pending.is_empty());
+        assert_eq!(actor.facing, facing);
+
+        actor.brain.current = 0xff;
+        actor.action_id = 0;
+        actor.brain.reaction_target = None;
+        let mut pending = Vec::new();
+        assert_eq!(
+            actor.run_reaction_target_handler(
+                None,
+                &world.grid,
+                &mut pending,
+            ),
+            Some(false)
+        );
+        world.grid.set(6, 5, Tile::Rock);
+        assert_eq!(
+            actor.run_reaction_target_handler(
+                Some((900, (8, 5))),
+                &world.grid,
+                &mut pending,
+            ),
+            Some(false)
+        );
+        assert_eq!(actor.action_id, 0);
+        world.grid.set(6, 5, Tile::Floor);
+        assert_eq!(
+            actor.run_reaction_target_handler(
+                Some((900, (8, 5))),
+                &world.grid,
+                &mut pending,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.action_id, 0x36);
+
+        let mut hero = test_hero(901, (5, 5), 100);
+        hero.brain.current = 0x103;
+        let mut pending = Vec::new();
+        assert_eq!(
+            hero.run_reaction_target_handler(
+                Some((1, (8, 5))),
+                &world.grid,
+                &mut pending,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.action_id, 0x36);
+    }
+
+    #[test]
+    fn world_passes_reaction_target_flags_to_the_creature_handler() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (5, 5));
+        actor.brain.current = 0xff;
+        actor.brain.reaction_target = Some(900);
+        actor.action_id = 1;
+        actor.action_bits = 0;
+        // Keep the room-work refresh from reposting `f7` over `ff`.
+        actor.casino_big_winner_game_tick_remaining = 1;
+        world.creatures.push(actor);
+        world.heroes.push(test_hero(900, (8, 5), 100));
+        world.run_creatures();
+        assert_eq!(world.heroes[0].action_flags & 0x08, 0x08);
     }
 
     #[test]

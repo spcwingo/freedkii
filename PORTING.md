@@ -220,11 +220,16 @@ port exposes `RoomKind::work_bonus_permission`,
 applies the `+0x3f1`, owner and list gates in `refresh_room_work_bonus`,
 and models the posts: message 1 and the row's use action go through the
 recovered 270-row dispatcher, and the no-action path posts `0xf7`. The
-message table, 32-state table and `0x471c10` transition rules live in
-`freedkii_core::message`; `MessageBrain::think` advances the think count
-like `0x471e90` and `Creature::post_message_at` applies the recovered
-room-member enter/leave bodies. `Creature.room_member` records the room
-entered by states 4, 5, 11, 12, 13, 14, 15, 16, 17 and 31 and is cleared
+`f7` handler now runs: an active job returns 1, otherwise `fb_count`
+must be within 50 of the tick and action `0x2b`'s descriptor flag and
+creature action-script bit must allow it before job `0x2b` starts; the
+handlerless action dispatcher then clears that untimed action on the
+same call. The message table, 32-state table and `0x471c10` transition
+rules live in `freedkii_core::message`; `MessageBrain::think` advances
+the think count like `0x471e90` and `Creature::post_message_at` applies
+the recovered room-member enter/leave bodies. `Creature.room_member`
+records the room entered by states 4, 5, 11, 12, 13, 14, 15, 16, 17 and
+31 and is cleared
 when those states are left; state 16 sets `combat_pit_fighter` and state
 31 clears it. The room-work flag now requires that membership instead of
 being recomputed only from the tile. Per-message handler bodies that join
@@ -2568,7 +2573,9 @@ subtracts them from; older saves load that list empty. Format 34 appends row
 10 (the mana contribution) to the saved curves; older saves default it to
 100 %. Format 44 adds row 6 (the gold-capacity row) to those curves, defaulting
 it to 100 % in older saves, and a `group` line of creature ids; older saves
-load an empty group. The original splits realm 6 over `Level6a`/`Level6b`, realm 11
+load an empty group. The scale row 29 is now saved as an eleventh curve
+row (110 words); older saves load its words as the default 100 %. The
+original splits realm 6 over `Level6a`/`Level6b`, realm 11
 over `level11A`/`level11B`/`level11C` and realm 15 over
 `Level15a`/`level15b`; each map ships its own `_BRIEFING.str`, `LEVEL*.str`
 and speech bank, so each is a mission. `parts()` orders them (`a`, `b`, `c`)
@@ -4285,12 +4292,18 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   a fresh pick. Dead, departed, sacrificed and turncoated things are cleared
   from every ring and scratch slot. The kind-0 room-presence handlers `63`,
   `6b`, `71`, `8a` and `97` now post their `61`, `65`, `6c`, `87` and `8e`
-  follow-ups after the grace think.   The simple kind-0 handlers `cc`, `cd`,
-  `d0`, `d1`, `109` and `e0` now run from the creature and hero ticks,
-  with the shared no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`,
-  plus the simple `4e` job start, `c7` movement-mode clear and the `fb`
-  counter at `brain+0x7e` (1 for 30 calls, then movement mode 0 on the
-  31st), and heroes now carry both movement mode and `PrisonOwner`. The
+  follow-ups after the grace think. The simple kind-0 handlers `cc`, `cd`,
+  `d0`..`d2`, `f2`, `f7`, `ff`, `103`, `109` and `e0` now run from the
+  creature and hero ticks, `d4` runs through the deterministic room-exit
+  search, and `ff`/`103` queue the target's `+0xf0` bit 3 for the world
+  pass. `f2` recomputes the transient scale from the definition value and
+  level row 29; `d2` records the `0xcb` sound handle only when zero, and
+  its audio is not modelled. The `+0x58`/`+0x5c` scale clears, `0x4c71d0`
+  calls and exact original room-exit order remain open. With the shared
+  no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`, plus the simple
+  `4e` job start, `c7` movement-mode clear, the `fb` counter at
+  `brain+0x7e` (1 for 30 calls, then movement mode 0 on the 31st), and
+  heroes now carry both movement mode and `PrisonOwner`. The
   kind-14 Prison handler `72` now checks the tile, posts `0x73` and
   records the room owner; the kind-15 `7f` torture handler records the room
   owner from an

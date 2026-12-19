@@ -3694,6 +3694,7 @@ row 6   +0x13b  definition +0x69c             FUN_00462b10 (a gold check)
 row 16  +0x1ef  definition +0x6b9 (training)  0x475f90, the training tick
 row 17  +0x201  definition +0x6bb (research)  0x475ce0, the library tick
 row 18  +0x213  definition +0x6bd (manufacturing) 0x475e50, the workshop tick
+row 29  +0x2d9  definition +0x626 (scale)     0x4a80fe, 0x487db0
 ```
 
 FreeDKII applies row 17 as well: a researcher's skill is multiplied by the
@@ -4377,7 +4378,10 @@ Lord Of The Land (`0x1333`, 1.2), King Reginald (`0x1400`, 1.25) and Horny
 (level 1 skips the scaling) and pass it through `0x42f650`, which returns
 `(a*b) >> 12`; the result lands at `+0x4` of the record the spawn path fills
 (`0x480087`) and at the creature's `+0x48`/`+0x4c` on reset (`0x487e52`).
-What those fields drive is not established, so the port does not model it.
+The port stores the transient `scale` and `scaled_size` fields on
+`MessageBrain`, seeds them from the definition, and recomputes them in
+the kind-0 `f2` handler with level row 29. What else the size drives is
+not established, and the port does not model it.
 
 Ids `0x15`, `0x16` and `0x17` divide the value by `game+0x40` (the level
 cadence, 4 in every shipped level) before storing, so they are
@@ -7325,7 +7329,9 @@ timers and job checks share `now - brain+0x18` as elapsed time:
   returns 0 without changing `+0x48`. `0x487db0` stores the argument at
   `creature+0x4d2`, computes speed from `definition+0x626` scaled by the
   level table and fixed-point multiply `(a*b)>>12`, writes the result to
-  `+0x48` and `+0x4c`, and zeroes `+0x58`/`+0x5c`.
+  `+0x48` and `+0x4c`, and zeroes `+0x58`/`+0x5c`. The port recomputes
+  the scale and size the same way, including row 29, and tracks the
+  `+0x3cc` skip flag; it does not model the `+0x58`/`+0x5c` clears.
 - `f7` (`0x47c6c0`): returns 1 for an active job; otherwise it requires
   `now < brain+0x7e + 0x32` and `0x48e3f0(creature, 0x2b)` non-zero, then
   starts job `0x2b` via `0x48e430(creature, 0x2b, 0, 0, 0)` and returns
@@ -7341,12 +7347,24 @@ timers and job checks share `now - brain+0x18` as elapsed time:
   immediately, while an idle creature that passes `0x449e70` starts job
   `0x36` and calls `0x4c71d0`, returning 1; failures return 0.
 
-The port runs `4e`, `c7`, `cc`, `cd`, `d0`, `d1`, `109` and `e0` in
-`Creature::run_simple_message_handler` and the same bodies for heroes.
-The creature and hero loops post message 1 whenever any decoded
-per-message handler returns 0, matching `0x471e90`'s tail after the
-handler call, so no-op rows, `c7`, `fb`'s 31st call, the cleanup
-handlers, failed tile tests and ally posts clear back to state 1.
+The port runs `4e`, `c7`, `cc`, `cd`, `d0`..`d2`, `f2`, `f7`, `ff`,
+`103`, `109` and `e0` in `Creature::run_simple_message_handler` and the
+same bodies for heroes. `d4` runs through `run_room_exit_handler_at`:
+the port selects the exit deterministically by walking the connected
+same-room component in sorted tile order and scanning the eight
+neighbours clockwise from north; it posts message 6 as a stand-in for
+`0x46e650`, clears an active job and returns 1 even when no exit is
+found. `d2` keeps the sound handle in `MessageBrain::sound_handle` and
+sets it to `0xcb` only when zero; playback is not modelled. `ff`/`103`
+take their target from the world's live snapshot, use `line_is_clear`
+for `0x449e70`, queue the target's `+0xf0` bit 3 for the world to apply,
+and treat `0x4c71d0` as a no-op. The creature and hero loops post
+message 1 whenever any decoded per-message handler returns 0, matching
+`0x471e90`'s tail after the handler call, so no-op rows, `c7`, `fb`'s
+31st call, the cleanup handlers, failed tile tests and ally posts clear
+back to state 1. The handlerless action dispatcher runs both before and
+after the message handlers, so an untimed handlerless action started by
+`f7` (`0x2b`) or another handler clears on the same call.
 Heroes now carry `movement_mode` and `PrisonOwner`; `c7` clears the mode
 and the lightning reaction skips `0xfc` while `PrisonOwner` is nonzero.
 The shared `0x6172d0` no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and
@@ -9668,9 +9686,11 @@ five recovered kind-0 room-presence handlers (`63`, `6b`, `71`, `8a`, `97`)
 post their follow-up messages after the grace think through
 `Creature::run_room_presence_handler_at`. The simple kind-0/26 handlers also
 include `fb`'s counter at `brain+0x7e`, which returns 1 for the first 30
-calls and clears movement mode 0 on the 31st (both creature and hero). The
-remaining per-message handler bodies that join the job and room-object
-managers are still unported.
+calls and clears movement mode 0 on the 31st (both creature and hero).
+The kind-0 `d2`, `f2`, `f7`, `d4`, `ff` and `103` handlers now run from
+the creature and hero loops as described above. The remaining
+per-message handler bodies that join the job and room-object managers
+are still unported.
 
 No creature animation timer is produced: no shipped instruction writes
 `creature+0xdc` for a creature or bits 1-2 of `+0xf0`, so the dispatcher's
