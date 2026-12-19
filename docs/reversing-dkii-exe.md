@@ -4922,7 +4922,13 @@ Eligibility, as the scan applies it:
   `1` or `3` and the constructor fills `8`, so `4` means the byte started at
   `0` (unowned, unblocked, no liquid, `0x2` clear) and the hook ors `0x4`
   while `[creature+0x110]` is set. That is the value the beam walker singles
-  out.
+  out. The port models the read side in `reach_cell_byte` (owner nibble,
+  solid bit and liquid code) and `reach_transition` (the exact `0x4bec70`
+  edge test above, with compressed flags and liquid permissions). It
+  leaves the dynamic `0x2`/`0x4` bits clear because the port has no cell
+  occupant hook. The level format has one 2D floor per tile and the walk
+  A* ignores tile height, so `path_is_reachable` stays a 2D four-neighbour
+  search and there are no multi-floor or elevation layers to model.
 
   `[creature+0x110]` is a 32-bit state word, not a pointer: the constructor
   stores 0 (`0x49bf97`), the updater compares it with 3 (`0x49cc19`), and its
@@ -7126,6 +7132,18 @@ current position, adds a random 9-entry offset, and posts `0x57` with
 flag `0xeb` when definition mask `0x4000` of `+0x686` is set, otherwise
 flag 1. Returns whether the post succeeded.
 
+The port runs `56` and `57` from both passes through
+`run_roam_box_handler_at` and `run_roam_point_handler_at`. `56` checks
+`MessageBrain::roam_deadline`, tries the four cardinal neighbours inside
+the Chebyshev radius around `roam_anchor`, consumes the nine-entry
+offset draw and posts message 6 with outer `0x56`. `57` checks active
+jobs outside `0x15`, rolls `4 + (draw & 3)` attempts through the
+`0x47b3b0` stand-in (`roamer_scan_candidate`: one-in-eight room branch
+over owned non-bridge rooms and a square-perimeter scan with the
+original second-pass quirk), falls back to the actor tile, consumes the
+offset draw and posts outer `0xeb` when record bit `0x4000` is set,
+otherwise outer `1`. Sub-tile offsets collapse to the tile centre.
+
 **Room-presence checks `63`, `6b`, `71`, `8a`, `97`.** All five return 1
 while think count `<= 1`; on later thinks they take the creature's tile
 and test its room slot, then post a follow-up message and return 1 on a
@@ -7188,6 +7206,23 @@ creature's side and the Combat Pit test ignoring ownership.
   turns toward it with `0x4a96b0` and records a hit. With a hit and an
   active job it returns 1; otherwise it posts message 1 and `0x7d` and
   returns whether the `0x7d` post succeeded.
+  The port runs `7a`..`7e` from both passes. `7a` rebuilds the connected
+  Prison room from the actor tile (`prison_room_context`), uses its
+  centre tile as the stored target and turn point, and tracks the two
+  setup steps in `World.prison_room_flags` keyed by that centre; the
+  first aligned pass sets the missing flags and the next posts `1` and
+  `0x57`. `7b` returns 1 at think count at most 1, requires Prison and
+  posts `0x72`; its neutral-player vtable call is documented but not
+  modelled. `7c` selects the actor tile's Torture Chamber objects,
+  records each object cell in `MessageBrain::room_point`, posts `0x7d`
+  for a cell with no `0x7e` victim, or posts `0x7f` at a free station
+  and sets `MessageBrain::torture_station_flag` (the `+0x3e9` bit 20);
+  aim angles collapse to the object cell and station choice is the
+  row-major first free wheel/chair in the room. `7d` turns toward a
+  victim in message `0x85` or active kind `0xf` at `room_point`, then
+  posts `1`/`0x7e` and starts job `0x3f` argument 4 on acceptance. `7e`
+  notices movement after think count 1, turns toward such a victim,
+  keeps an active job while hit, and otherwise posts `1`/`0x7d`.
 - `83` (`0x4566a0`): returns 1 while think count is below
   `[0x6dd618] >> 1`. Otherwise it scans its own tile chain for another
   class-1 creature owned by an ally (`0x4b5900`) in state kind `0xf`
@@ -7350,9 +7385,13 @@ treats message 7 like message 6, posting outer `a9` on arrival; if no
 room or post works it falls back to `0x46e650` message 6 at the owner
 position. With no Gold Pile `a8` calls `0x471c10` with `0xa7` and returns
 0; the same-group zero-kind rule rejects that post, so the current id
-stays `0xa8` and the pass's message-1 tail handles it. `a9` subtracts 75
-percent of the purse, rounded down; the carried-thing drop `0x4838b0` is
-unmodelled because the port has no carried-thing slot.
+stays `0xa8` and the pass's message-1 tail handles it. `a8` also attaches a
+`CarriedThing` in the transient `World.carried_things` map keyed by the
+actor subject when it loots; `a9` subtracts 75 percent of the purse,
+rounded down, and when a carried thing is present drops that amount as
+a merged `GoldPile` at the actor tile through the port's `0x4838b0`
+stand-in (`World::add_gold_pile`) while clearing the slot. Without a
+carried thing `a9` still shrinks the purse but spawns no pile.
 
 **`cc`, `cd`, `d0`..`d2`, `d4`, `f2`, `f7`, `ff`, `103`.** The short
 timers and job checks share `now - brain+0x18` as elapsed time:
@@ -7411,9 +7450,12 @@ shared `disarm_deadline` countdown and calls `path_is_reachable`, a
 four-neighbour BFS over the port's single floor that rejects rock, water,
 lava, doors, solid terrain codes and blocked furniture, as the stand-in
 for `0x4c6fc0`; each reach query sets `MessageBrain::reach_flags` bit 2
-for the `0x80` flag. Multi-floor/elevation paths and dynamic cell
-occupants are not modelled. `47` stands in the owned `Tile::Heart` for the
-Heart room inner 3x3 and `owner_position` for the species-`0xd` object;
+for the `0x80` flag. `reach_cell_byte` and `reach_transition` model the
+cell byte and the exact `0x4bec70` lighting edge test, but dynamic cell
+occupant bits are not modelled; there are no stacked floors or
+elevation edges in the level data or the A* search. `47` stands in the
+owned `Tile::Heart` for the Heart room inner 3x3 and `owner_position` for
+the species-`0xd` object;
 on success it clears the purse and health, reports the Create Imp cost as
 mana for the side (clamped by `mana_max`), and the dead actor's later
 cleanup is a port approximation for the original corpse field. Handler

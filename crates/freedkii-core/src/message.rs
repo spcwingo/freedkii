@@ -278,6 +278,28 @@ pub struct MessageBrain {
     /// flag `0x04` and bit 2 is flag `0x80`. Handler `0xde` passes
     /// `0x80`, so it sets only bit 2. Transient and not saved.
     pub reach_flags: u8,
+    /// Shared roamer scratch deadline at `brain+0xb3`. Handler `56`
+    /// returns 0 once this is nonzero and not after the current turn;
+    /// handler `57` refreshes it with the idle timer. Transient and not
+    /// saved.
+    pub roam_deadline: u64,
+    /// Roamer box anchor at `brain+0xa7`/`+0xab` (tile coordinates).
+    /// Overlaps the shared `brain+0xa7` scratch word in the original.
+    /// Transient and not saved.
+    pub roam_anchor: (i32, i32),
+    /// Roamer box radius at `brain+0xaf`, in tiles. Transient and not
+    /// saved.
+    pub roam_radius: i32,
+    /// Torture victim cell at `brain+0x119`/`+0x11d` (tile coordinates),
+    /// written by `7c` and read by `7d` and `7e`. Transient and not
+    /// saved.
+    pub room_point: (i32, i32),
+    /// Last actor cell at `brain+0xb1`/`+0xb5` (tile coordinates), used by
+    /// `7e` to notice movement. Transient and not saved.
+    pub room_saved: (i32, i32),
+    /// Bit 20 of `creature+0x3e9`, set by `7c` when a Torture station
+    /// post succeeds. Transient and not saved.
+    pub torture_station_flag: bool,
 }
 
 impl Default for MessageBrain {
@@ -311,6 +333,12 @@ impl Default for MessageBrain {
             skip_scale_setting: false,
             heart_event: None,
             reach_flags: 0,
+            roam_deadline: 0,
+            roam_anchor: (0, 0),
+            roam_radius: 0,
+            room_point: (0, 0),
+            room_saved: (0, 0),
+            torture_station_flag: false,
         }
     }
 }

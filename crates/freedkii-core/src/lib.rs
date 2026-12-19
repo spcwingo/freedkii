@@ -4707,41 +4707,130 @@ fn line_is_clear(grid: &Grid, from: (i32, i32), to: (i32, i32)) -> bool {
     true
 }
 
+/// The level's byte-per-cell map at one tile.
+///
+/// The model follows `0x448a40` and `0x49d590`: bit `0x8` is the walk
+/// blocker (rock, doors, solid terrain and `blocked` furniture), bits
+/// `0..=3` hold liquid code 1 for water and 3 for lava, bit `0x2` is
+/// occupancy and bit `0x4` is the illumination/creature mark, and the
+/// high nibble is the 1-based owner id. The port has no dynamic
+/// occupant map, so `0x2` and `0x4` stay clear here and only the owner
+/// nibble, solid bit and liquid code are populated.
+fn reach_cell_byte(
+    grid: &Grid,
+    blocked: &BTreeSet<(i32, i32)>,
+    x: i32,
+    y: i32,
+) -> Option<u8> {
+    let tile = grid.get(x, y)?;
+    let mut byte = (grid.owner(x, y) & 0xf) << 4;
+    if blocked.contains(&(x, y))
+        || matches!(tile, Tile::Rock | Tile::Door)
+        || terrain_is_solid(grid.terrain_code(x, y))
+    {
+        byte |= 0x8;
+    } else if tile == Tile::Water {
+        byte |= 1;
+    } else if tile == Tile::Lava {
+        byte |= 3;
+    }
+    Some(byte)
+}
+
+/// The edge predicate `0x4bec70(source, dest)`.
+///
+/// It is the lighting/visibility edge test, not the walk test: it
+/// returns `Some((dest & 3) + 1)` (1..4) when light crosses the edge and
+/// `None` when the edge is blocked. `flags` is the compressed
+/// [`MessageBrain::reach_flags`] byte: bit 0 is the original `0x02`
+/// global `0x6d7a64`, bit 1 is `0x04` (`0x6d7a68`) and bit 2 is `0x80`
+/// (`0x6d7a70`). `local` is the viewed player (`0x6d7a60`); `lava_ok`
+/// and `water_ok` are the viewed creature definition's `+0x686` bits 5
+/// and 4 (`0x6d7a6c` and `0x6d7a74`).
+pub fn reach_transition(
+    source: u8,
+    dest: u8,
+    flags: u8,
+    local: u8,
+    lava_ok: bool,
+    water_ok: bool,
+) -> Option<u8> {
+    if dest & 0x8 != 0 {
+        return None;
+    }
+    let flag_02 = flags & 0x01 != 0;
+    let flag_04 = flags & 0x02 != 0;
+    let flag_80 = flags & 0x04 != 0;
+    let dest_owner = (dest >> 4) & 0xf;
+    if dest_owner != 0 && dest_owner != local && dest & 0x2 != 0 {
+        return None;
+    }
+    let owner_ok = |owner: u8, cell: u8| -> bool {
+        if flag_80 {
+            owner == local && cell & 0x4 == 0
+        } else if flag_02 {
+            true
+        } else if owner != local {
+            true
+        } else {
+            cell & 0x4 == 0
+        }
+    };
+    if dest_owner != 0 {
+        if !owner_ok(dest_owner, dest) {
+            return None;
+        }
+        return Some((dest & 3) + 1);
+    }
+    let source_owner = (source >> 4) & 0xf;
+    if source_owner != 0 {
+        if !owner_ok(source_owner, source) {
+            return None;
+        }
+        return Some((dest & 3) + 1);
+    }
+    let dest_liquid = dest & 3;
+    let source_liquid = source & 3;
+    if !lava_ok && dest_liquid == 3 && source_liquid != 3 {
+        return None;
+    }
+    if !water_ok && dest_liquid == 1 && source_liquid != 1 {
+        return None;
+    }
+    if !flag_04 && (source ^ dest) & 0x4 != 0 {
+        return None;
+    }
+    Some(dest_liquid + 1)
+}
+
 /// Whether one tile is open to the reach query `0x4c6fc0`.
 ///
-/// The original's `0x4c64b0` rejects a cell whose block byte `+0xc`
-/// carries `0x8`, and the A* checks the floor and height slots. The
-/// port has one floor per tile and no dynamic cell records, so the
-/// stand-in rejects out of bounds, rock, water, lava, doors, solid
-/// terrain codes and tiles covered by `blocked` room furniture.
+/// The original A* `0x4c64b0` reads the level's 2D cell table and floor
+/// component ids; it has no vertical floor layers or elevation edges.
+/// The port stand-in keeps the same 2D floor and rejects out of bounds,
+/// the cell byte's solid bit, water, lava and `blocked` furniture.
 fn reach_cell_passable(
     grid: &Grid,
     blocked: &BTreeSet<(i32, i32)>,
     x: i32,
     y: i32,
 ) -> bool {
-    if blocked.contains(&(x, y)) {
-        return false;
-    }
-    match grid.get(x, y) {
-        Some(Tile::Rock)
-        | Some(Tile::Water)
-        | Some(Tile::Lava)
-        | Some(Tile::Door)
-        | None => false,
-        Some(_) => !terrain_is_solid(grid.terrain_code(x, y)),
+    match reach_cell_byte(grid, blocked, x, y) {
+        Some(byte) => byte & 0x8 == 0 && byte & 3 == 0,
+        None => false,
     }
 }
 
 /// Walkability reach from `from` to `to`, the port stand-in for the
 /// reach query `0x4c6fc0` (`0x4c6f70` -> `0x4c64b0` -> A*).
 ///
-/// The original tests the destination cell first, then runs A* over the
-/// level's cell and floor tables with elevation callbacks. The port
-/// searches the same floor with four-neighbour steps and treats a
-/// blocked or impassable destination as unreachable, even when both
-/// endpoints are the same tile. Multi-floor paths, elevation changes
-/// and dynamic cell occupants are not modelled here.
+/// The original tests the destination cell first, then searches the 2D
+/// cell and floor-component tables. The level format has no stacked
+/// floors, and the A* ignores tile height, so the port searches one 2D
+/// plane with four-neighbour steps. Dynamic occupant bits `0x2`/`0x4`
+/// belong to the lighting predicate [`reach_transition`], not this walk
+/// test. A blocked or impassable destination is unreachable even when
+/// both endpoints are the same tile.
 fn path_is_reachable(
     grid: &Grid,
     blocked: &BTreeSet<(i32, i32)>,
@@ -6002,6 +6091,230 @@ impl Creature {
         Some(true)
     }
 
+    /// Run the decoded Prison handler `0x7a` (`0x454b50`).
+    ///
+    /// Requires a Prison tile and a room target. A target other than the
+    /// actor's tile posts message 6 with outer `0x7a` at the target and
+    /// clears an active job. On the target the actor turns toward the
+    /// room centre; while turning it returns 1. Once aligned it runs the
+    /// two room setup steps tracked in `flags` (room `+0x59` and `+0x5d`
+    /// stand-ins): the first missing flag is set, and setting the second
+    /// returns 1 immediately as `0x4d86e0` does. With both flags set it
+    /// posts message 1 and `0x57` and returns 1. Returns `None` for other
+    /// messages.
+    pub fn run_prison_target_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        room_target: Option<(i32, i32)>,
+        room_center: (i32, i32),
+        flags: &mut (u32, u32),
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x7a {
+            return None;
+        }
+        if tile != Some(Tile::Prison) {
+            return Some(false);
+        }
+        let Some(target) = room_target else {
+            return Some(false);
+        };
+        if target != self.at {
+            let _ = self.post_message(6, tick);
+            self.brain.outer = 0x7a;
+            self.brain.point = Some(target);
+            if wind_job_active(self.action_id) {
+                clear_work_action(self);
+            }
+            return Some(true);
+        }
+        let remaining = turn_toward_facing(
+            &mut self.facing,
+            self.at,
+            room_center,
+            self.kind.turn_rate(),
+        );
+        if remaining != 0 {
+            return Some(true);
+        }
+        if flags.0 == 0 {
+            flags.0 = 1;
+        }
+        if flags.1 == 0 {
+            flags.1 = 1;
+            return Some(true);
+        }
+        let _ = self.post_message(1, tick);
+        let _ = self.post_message(0x57, tick);
+        Some(true)
+    }
+
+    /// Run the decoded Prison capture handler `0x7b` (`0x454840`).
+    ///
+    /// Returns 1 while the think count is at most 1. Later thinks require
+    /// a Prison tile. The original calls the actor's vtable `+0x24` with
+    /// the tile's low object id when the actor's owner matches neutral
+    /// player id 2; the port records that call as unmodelled. It then
+    /// posts `0x72` and returns whether the post was accepted. Returns
+    /// `None` for other messages.
+    pub fn run_prison_capture_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x7b {
+            return None;
+        }
+        if self.brain.think_count <= 1 {
+            return Some(true);
+        }
+        if tile != Some(Tile::Prison) {
+            return Some(false);
+        }
+        let _neutral = side == NEUTRAL_PLAYER;
+        Some(self.post_message(0x72, tick).accepted)
+    }
+
+    /// Run the decoded Torture Chamber handler `0x7c` (`0x455880`).
+    ///
+    /// Requires an owner-owned Torture Chamber tile and a room object on
+    /// the actor's tile. It records each matching object's cell in
+    /// [`MessageBrain::room_point`]. A cell with a victim already in
+    /// message `0x7e` (`victim_cells`) is skipped; otherwise it posts
+    /// message 6 with outer `0x7d` at that cell and returns 1. When no
+    /// object post succeeds it posts `0x7f` at `station`, sets
+    /// [`MessageBrain::torture_station_flag`] (bit 20 of `+0x3e9`), and
+    /// returns 1; with no station it returns 0. The original's varied
+    /// `0x7d` aiming angles are approximated by the object cell.
+    pub fn run_torture_room_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        objects: &[RoomObject],
+        victim_cells: &[(i32, i32)],
+        station: Option<(i32, i32)>,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x7c {
+            return None;
+        }
+        if tile != Some(Tile::TortureChamber) || tile_owner != side {
+            return Some(false);
+        }
+        if objects.is_empty() {
+            return Some(false);
+        }
+        for object in objects {
+            self.brain.room_point = object.at;
+            if victim_cells.contains(&object.at) {
+                continue;
+            }
+            let _ = self.post_message(6, tick);
+            self.brain.outer = 0x7d;
+            self.brain.point = Some(object.at);
+            if wind_job_active(self.action_id) {
+                clear_work_action(self);
+            }
+            return Some(true);
+        }
+        let Some(station) = station else {
+            return Some(false);
+        };
+        let _ = self.post_message(6, tick);
+        self.brain.outer = 0x7f;
+        self.brain.point = Some(station);
+        if wind_job_active(self.action_id) {
+            clear_work_action(self);
+        }
+        self.brain.torture_station_flag = true;
+        Some(true)
+    }
+
+    /// Run the decoded Torture Chamber handler `0x7d` (`0x455b60`).
+    ///
+    /// Uses [`MessageBrain::room_point`]: an out-of-bounds point fails.
+    /// With a victim at that tile it turns toward the victim; while
+    /// turning it returns 1. Once aligned it cancels an active job, posts
+    /// message 1 and `0x7e`, and when `0x7e` is accepted starts job `0x3f`
+    /// with argument 4, returning whether that start succeeded. No
+    /// victim returns 0.
+    pub fn run_torture_victim_handler_at(
+        &mut self,
+        point_valid: bool,
+        victim_at: Option<(i32, i32)>,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x7d {
+            return None;
+        }
+        if !point_valid {
+            return Some(false);
+        }
+        let Some(victim) = victim_at else {
+            return Some(false);
+        };
+        let remaining = turn_toward_facing(
+            &mut self.facing,
+            self.at,
+            victim,
+            self.kind.turn_rate(),
+        );
+        if remaining != 0 {
+            return Some(true);
+        }
+        if wind_job_active(self.action_id) {
+            clear_work_action(self);
+        }
+        let _ = self.post_message(1, tick);
+        if !self.post_message(0x7e, tick).accepted {
+            return Some(false);
+        }
+        Some(start_action_block(self, 0x3f, self.at, Some(4)))
+    }
+
+    /// Run the decoded Torture Chamber handler `0x7e` (`0x455ce0`).
+    ///
+    /// After think count 1, a moved actor cancels an active job and
+    /// refreshes [`MessageBrain::room_saved`]. At
+    /// [`MessageBrain::room_point`] a victim in message `0x85` or active
+    /// kind `0xf` is turned toward and counts as a hit. A hit with an
+    /// active job returns 1; otherwise the handler posts message 1 and
+    /// `0x7d` and returns whether `0x7d` was accepted.
+    pub fn run_torture_retry_handler_at(
+        &mut self,
+        victim_at: Option<(i32, i32)>,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x7e {
+            return None;
+        }
+        if self.brain.think_count > 1 {
+            if self.at != self.brain.room_saved
+                && wind_job_active(self.action_id)
+            {
+                clear_work_action(self);
+            }
+            self.brain.room_saved = self.at;
+        }
+        let mut hit = false;
+        if let Some(victim) = victim_at {
+            let _ = turn_toward_facing(
+                &mut self.facing,
+                self.at,
+                victim,
+                self.kind.turn_rate(),
+            );
+            hit = true;
+        }
+        if hit && wind_job_active(self.action_id) {
+            return Some(true);
+        }
+        let _ = self.post_message(1, tick);
+        Some(self.post_message(0x7d, tick).accepted)
+    }
+
     /// Run the decoded kind-15 Torture Chamber handler `0x7f`.
     ///
     /// Requires a Torture Chamber tile and an occupied station object in
@@ -6387,6 +6700,120 @@ impl Creature {
             if wind_job_active(self.action_id) {
                 clear_work_action(self);
             }
+        }
+        Some(true)
+    }
+
+    /// Run the roamer box handler `0x56` (`0x47b0e0`).
+    ///
+    /// Requires the roamer deadline at `brain+0xb3` to lie after `tick`.
+    /// One LCG draw picks the first cardinal direction; four directions
+    /// are tried from the actor tile and accepted while inside the
+    /// Chebyshev radius at `brain+0xaf` around the anchor at
+    /// `brain+0xa7`/`+0xab` and the cell's solid bit is clear. A second
+    /// draw picks one of the nine sub-tile offsets (a no-op in the tile
+    /// model) and posts message 6 with outer `0x56`, clearing an active
+    /// job. Returns whether a candidate was found. Returns `None` for
+    /// other messages.
+    pub fn run_roam_box_handler_at(
+        &mut self,
+        grid: &Grid,
+        blocked: &BTreeSet<(i32, i32)>,
+        map_rng: &mut u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x56 {
+            return None;
+        }
+        if tick >= self.brain.roam_deadline {
+            return Some(false);
+        }
+        *map_rng = map_rng_step(*map_rng);
+        let first = (map_rng_draw(*map_rng) & 3) as usize;
+        const STRIDE: [(i32, i32); 4] =
+            [(0, -1), (1, 0), (0, 1), (-1, 0)];
+        for i in 0..4 {
+            let (dx, dy) = STRIDE[(first + i) & 3];
+            let candidate = (self.at.0 + dx, self.at.1 + dy);
+            if (candidate.0 - self.brain.roam_anchor.0).abs()
+                > self.brain.roam_radius
+                || (candidate.1 - self.brain.roam_anchor.1).abs()
+                    > self.brain.roam_radius
+            {
+                continue;
+            }
+            let Some(byte) =
+                reach_cell_byte(grid, blocked, candidate.0, candidate.1)
+            else {
+                continue;
+            };
+            if byte & 0x8 != 0 {
+                continue;
+            }
+            *map_rng = map_rng_step(*map_rng);
+            let _offset = map_rng_draw(*map_rng) % 9;
+            let _ = self.post_message(6, tick);
+            self.brain.outer = 0x56;
+            self.brain.point = Some(candidate);
+            if wind_job_active(self.action_id) {
+                clear_work_action(self);
+            }
+            return Some(true);
+        }
+        Some(false)
+    }
+
+    /// Run the roamer point handler `0x57` (`0x47b270`).
+    ///
+    /// An active job other than `0x15` returns 1 immediately. Otherwise
+    /// one LCG draw picks `4 + (draw & 3)` attempts; the helper rolls for
+    /// a room target on a `draw & 7 == 0` gate and otherwise scans the
+    /// square perimeter at radius `tries` for an owned, non-solid,
+    /// non-liquid tile. On success the helper's second draw picks the
+    /// nine-entry sub-tile offset (a no-op here); with no candidate the
+    /// target stays at the actor tile. The handler posts message 6 with
+    /// outer `0xeb` when the record carries bit `0x4000`, else outer
+    /// `1`, and returns whether that post succeeded. Returns `None` for
+    /// other messages.
+    pub fn run_roam_point_handler_at(
+        &mut self,
+        grid: &Grid,
+        blocked: &BTreeSet<(i32, i32)>,
+        side: u8,
+        map_rng: &mut u32,
+        tick: u64,
+        record_flags: u32,
+    ) -> Option<bool> {
+        if self.brain.current != 0x57 {
+            return None;
+        }
+        if self.action_id != 0 && self.action_id != 0x15 {
+            return Some(true);
+        }
+        *map_rng = map_rng_step(*map_rng);
+        let tries = 4 + (map_rng_draw(*map_rng) & 3) as i32;
+        let mut target = None;
+        for _ in 0..tries {
+            if let Some(tile) = roamer_scan_candidate(
+                grid, blocked, self.at, side, map_rng, tries as u8,
+            ) {
+                target = Some(tile);
+                break;
+            }
+        }
+        let target = target.unwrap_or(self.at);
+        *map_rng = map_rng_step(*map_rng);
+        let _offset = map_rng_draw(*map_rng) % 9;
+        let outer = if record_flags & 0x4000 != 0 {
+            0xeb
+        } else {
+            1
+        };
+        let _ = self.post_message(6, tick);
+        self.brain.outer = outer;
+        self.brain.point = Some(target);
+        if wind_job_active(self.action_id) {
+            clear_work_action(self);
         }
         Some(true)
     }
@@ -8027,6 +8454,100 @@ impl Hero {
         Some(true)
     }
 
+    /// Run the roamer box handler `0x56` on a hero, sharing the creature
+    /// rules and hero brain/action helpers.
+    pub fn run_roam_box_handler_at(
+        &mut self,
+        grid: &Grid,
+        blocked: &BTreeSet<(i32, i32)>,
+        map_rng: &mut u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x56 {
+            return None;
+        }
+        if tick >= self.brain.roam_deadline {
+            return Some(false);
+        }
+        *map_rng = map_rng_step(*map_rng);
+        let first = (map_rng_draw(*map_rng) & 3) as usize;
+        const STRIDE: [(i32, i32); 4] =
+            [(0, -1), (1, 0), (0, 1), (-1, 0)];
+        for i in 0..4 {
+            let (dx, dy) = STRIDE[(first + i) & 3];
+            let candidate = (self.at.0 + dx, self.at.1 + dy);
+            if (candidate.0 - self.brain.roam_anchor.0).abs()
+                > self.brain.roam_radius
+                || (candidate.1 - self.brain.roam_anchor.1).abs()
+                    > self.brain.roam_radius
+            {
+                continue;
+            }
+            let Some(byte) =
+                reach_cell_byte(grid, blocked, candidate.0, candidate.1)
+            else {
+                continue;
+            };
+            if byte & 0x8 != 0 {
+                continue;
+            }
+            *map_rng = map_rng_step(*map_rng);
+            let _offset = map_rng_draw(*map_rng) % 9;
+            let _ = self.brain.post(6, tick);
+            self.brain.outer = 0x56;
+            self.brain.point = Some(candidate);
+            if wind_job_active(self.action_id) {
+                clear_hero_action(self);
+            }
+            return Some(true);
+        }
+        Some(false)
+    }
+
+    /// Run the roamer point handler `0x57` on a hero.
+    pub fn run_roam_point_handler_at(
+        &mut self,
+        grid: &Grid,
+        blocked: &BTreeSet<(i32, i32)>,
+        side: u8,
+        map_rng: &mut u32,
+        tick: u64,
+        record_flags: u32,
+    ) -> Option<bool> {
+        if self.brain.current != 0x57 {
+            return None;
+        }
+        if self.action_id != 0 && self.action_id != 0x15 {
+            return Some(true);
+        }
+        *map_rng = map_rng_step(*map_rng);
+        let tries = 4 + (map_rng_draw(*map_rng) & 3) as i32;
+        let mut target = None;
+        for _ in 0..tries {
+            if let Some(tile) = roamer_scan_candidate(
+                grid, blocked, self.at, side, map_rng, tries as u8,
+            ) {
+                target = Some(tile);
+                break;
+            }
+        }
+        let target = target.unwrap_or(self.at);
+        *map_rng = map_rng_step(*map_rng);
+        let _offset = map_rng_draw(*map_rng) % 9;
+        let outer = if record_flags & 0x4000 != 0 {
+            0xeb
+        } else {
+            1
+        };
+        let _ = self.brain.post(6, tick);
+        self.brain.outer = outer;
+        self.brain.point = Some(target);
+        if wind_job_active(self.action_id) {
+            clear_hero_action(self);
+        }
+        Some(true)
+    }
+
     /// Run the hero heart-point handlers `0x48`, `0x49` and `0x4a`.
     ///
     /// Same tile offset, turn and action/event rules as
@@ -8200,6 +8721,195 @@ impl Hero {
     }
 
     /// Run the Torture Chamber handler `0x7f` on a hero.
+    /// Run handlers `0x7a`..`0x7e` on a hero with the same Prison and
+    /// Torture Chamber rules as the creature methods, using hero posts,
+    /// facing and action helpers.
+    pub fn run_prison_target_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        room_target: Option<(i32, i32)>,
+        room_center: (i32, i32),
+        flags: &mut (u32, u32),
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x7a {
+            return None;
+        }
+        if tile != Some(Tile::Prison) {
+            return Some(false);
+        }
+        let Some(target) = room_target else {
+            return Some(false);
+        };
+        if target != self.at {
+            let _ = self.brain.post(6, tick);
+            self.brain.outer = 0x7a;
+            self.brain.point = Some(target);
+            if wind_job_active(self.action_id) {
+                clear_hero_action(self);
+            }
+            return Some(true);
+        }
+        let remaining = turn_toward_facing(
+            &mut self.facing,
+            self.at,
+            room_center,
+            self.kind.turn_rate(),
+        );
+        if remaining != 0 {
+            return Some(true);
+        }
+        if flags.0 == 0 {
+            flags.0 = 1;
+        }
+        if flags.1 == 0 {
+            flags.1 = 1;
+            return Some(true);
+        }
+        let _ = self.brain.post(1, tick);
+        let _ = self.brain.post(0x57, tick);
+        Some(true)
+    }
+
+    /// Run `0x7b` on a hero. See
+    /// [`Creature::run_prison_capture_handler_at`].
+    pub fn run_prison_capture_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x7b {
+            return None;
+        }
+        if self.brain.think_count <= 1 {
+            return Some(true);
+        }
+        if tile != Some(Tile::Prison) {
+            return Some(false);
+        }
+        let _neutral = side == NEUTRAL_PLAYER;
+        Some(self.brain.post(0x72, tick).accepted)
+    }
+
+    /// Run `0x7c` on a hero. See
+    /// [`Creature::run_torture_room_handler_at`].
+    pub fn run_torture_room_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        objects: &[RoomObject],
+        victim_cells: &[(i32, i32)],
+        station: Option<(i32, i32)>,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x7c {
+            return None;
+        }
+        if tile != Some(Tile::TortureChamber) || tile_owner != side {
+            return Some(false);
+        }
+        if objects.is_empty() {
+            return Some(false);
+        }
+        for object in objects {
+            self.brain.room_point = object.at;
+            if victim_cells.contains(&object.at) {
+                continue;
+            }
+            let _ = self.brain.post(6, tick);
+            self.brain.outer = 0x7d;
+            self.brain.point = Some(object.at);
+            if wind_job_active(self.action_id) {
+                clear_hero_action(self);
+            }
+            return Some(true);
+        }
+        let Some(station) = station else {
+            return Some(false);
+        };
+        let _ = self.brain.post(6, tick);
+        self.brain.outer = 0x7f;
+        self.brain.point = Some(station);
+        if wind_job_active(self.action_id) {
+            clear_hero_action(self);
+        }
+        self.brain.torture_station_flag = true;
+        Some(true)
+    }
+
+    /// Run `0x7d` on a hero. See
+    /// [`Creature::run_torture_victim_handler_at`].
+    pub fn run_torture_victim_handler_at(
+        &mut self,
+        point_valid: bool,
+        victim_at: Option<(i32, i32)>,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x7d {
+            return None;
+        }
+        if !point_valid {
+            return Some(false);
+        }
+        let Some(victim) = victim_at else {
+            return Some(false);
+        };
+        let remaining = turn_toward_facing(
+            &mut self.facing,
+            self.at,
+            victim,
+            self.kind.turn_rate(),
+        );
+        if remaining != 0 {
+            return Some(true);
+        }
+        if wind_job_active(self.action_id) {
+            clear_hero_action(self);
+        }
+        let _ = self.brain.post(1, tick);
+        if !self.brain.post(0x7e, tick).accepted {
+            return Some(false);
+        }
+        Some(start_hero_action_block(self, 0x3f, self.at, Some(4)))
+    }
+
+    /// Run `0x7e` on a hero. See
+    /// [`Creature::run_torture_retry_handler_at`].
+    pub fn run_torture_retry_handler_at(
+        &mut self,
+        victim_at: Option<(i32, i32)>,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x7e {
+            return None;
+        }
+        if self.brain.think_count > 1 {
+            if self.at != self.brain.room_saved
+                && wind_job_active(self.action_id)
+            {
+                clear_hero_action(self);
+            }
+            self.brain.room_saved = self.at;
+        }
+        let mut hit = false;
+        if let Some(victim) = victim_at {
+            let _ = turn_toward_facing(
+                &mut self.facing,
+                self.at,
+                victim,
+                self.kind.turn_rate(),
+            );
+            hit = true;
+        }
+        if hit && wind_job_active(self.action_id) {
+            return Some(true);
+        }
+        let _ = self.brain.post(1, tick);
+        Some(self.brain.post(0x7d, tick).accepted)
+    }
+
     ///
     /// Same station, same-tile and offset gates as
     /// [`Creature::run_torture_message_handler_at`]; records the owner in
@@ -10673,6 +11383,115 @@ fn random_owned_clear_tile(
     }
 }
 
+/// Pick a room tile for the `0x47b3b0` room branch of `57`.
+///
+/// The helper selects an owner room whose kind is not one of the three
+/// special switch rows 3, 5 and 8 and validates a cell inside it. The
+/// port walks the map row-major and keeps the last eligible owned room
+/// tile, standing in for the original's linked room list and random
+/// room-point picker.
+fn roamer_room_candidate(
+    grid: &Grid,
+    blocked: &BTreeSet<(i32, i32)>,
+    side: u8,
+) -> Option<(i32, i32)> {
+    let mut found = None;
+    for y in 0..grid.height() {
+        for x in 0..grid.width() {
+            if grid.owner(x, y) != side {
+                continue;
+            }
+            let Some(tile) = grid.get(x, y) else {
+                continue;
+            };
+            let Some(kind) = tile.room() else {
+                continue;
+            };
+            if matches!(kind.kwd_index(), 3 | 5 | 8) {
+                continue;
+            }
+            let Some(byte) = reach_cell_byte(grid, blocked, x, y) else {
+                continue;
+            };
+            if byte & 0x0d != 0 {
+                continue;
+            }
+            found = Some((x, y));
+        }
+    }
+    found
+}
+
+/// One attempt of helper `0x47b3b0` for handler `57`.
+///
+/// It advances the map RNG, uses an `(draw & 7) == 0` gate for the room
+/// branch, then scans the perimeter of a square of radius `arg` around
+/// `center`. A candidate must be in bounds, non-solid, non-liquid, owned
+/// by `side` and free of blocking furniture. The second pass mirrors the
+/// original helper's final-candidate check, including the quadrant-2
+/// offset quirk documented on [`random_owned_clear_tile`].
+fn roamer_scan_candidate(
+    grid: &Grid,
+    blocked: &BTreeSet<(i32, i32)>,
+    center: (i32, i32),
+    side: u8,
+    map_rng: &mut u32,
+    arg: u8,
+) -> Option<(i32, i32)> {
+    *map_rng = map_rng_step(*map_rng);
+    let draw = map_rng_draw(*map_rng);
+    if draw & 7 == 0 {
+        if let Some(tile) = roamer_room_candidate(grid, blocked, side) {
+            return Some(tile);
+        }
+    }
+    let radius = i32::from(arg);
+    let limit = radius * 8;
+    if limit <= 0 {
+        return None;
+    }
+    let start = (draw % limit as u32) as i32;
+    let step = limit / 4;
+    let (cx, cy) = center;
+    let valid = |x: i32, y: i32| {
+        let Some(byte) = reach_cell_byte(grid, blocked, x, y) else {
+            return false;
+        };
+        byte & 0x0d == 0 && grid.owner(x, y) == side
+    };
+    let mut i = start;
+    while i < limit {
+        let q = i / step;
+        let r = (i % step) & 0xff;
+        let candidate = match q {
+            0 => (cx - radius + r, cy - radius),
+            1 => (cx + radius, cy - radius + r),
+            2 => (cx - radius + r, cy + radius),
+            _ => (cx - radius, cy - radius + r),
+        };
+        if valid(candidate.0, candidate.1) {
+            return Some(candidate);
+        }
+        i += 1;
+    }
+    if start > 0 {
+        let i = start - 1;
+        let q = i / step;
+        let r = (i % step) & 0xff;
+        let last = match q {
+            0 => (cx - radius + r, cy - radius),
+            1 => (cx + radius, cy - radius + r),
+            // Original second-table quadrant 2: y = cy + radius + r.
+            2 => (cx - radius, cy + radius + r),
+            _ => (cx - radius, cy - radius + r),
+        };
+        if valid(last.0, last.1) {
+            return Some(last);
+        }
+    }
+    None
+}
+
 /// Outcome of the Dungeon Heart offer handler `0x47` (`0x458ad0`).
 ///
 /// `Returned` carries the handler's 0/1 result. `Granted` means the
@@ -11299,6 +12118,16 @@ pub struct World {
     /// the Gem falls with it. The shipped campaign gives the Gem to a good
     /// creature or party member this way in fourteen of its map files.
     pub gem_carriers: std::collections::BTreeSet<script::Subject>,
+    /// Gold Piles carried by steal-gold actors (`creature+0x3c2`).
+    /// Transient and not saved, like the original carried-thing slot.
+    pub carried_things: std::collections::BTreeMap<
+        script::Subject,
+        CarriedThing,
+    >,
+    /// Prison room setup flags keyed by room centre tile, standing in
+    /// for the original room `+0x59`/`+0x5d` setup words used by `7a`.
+    /// Transient and not saved.
+    pub prison_room_flags: BTreeMap<(i32, i32), (u32, u32)>,
     /// Computer Keepers the level placed.
     pub rivals: Vec<RivalKeeper>,
     /// Traps.
@@ -11818,6 +12647,18 @@ pub struct GoldPile {
     pub amount: u32,
 }
 
+/// A Gold Pile carried by an actor during the steal-gold chain.
+///
+/// The original keeps the carried thing pointer at creature `+0x3c2`:
+/// `0xa8` attaches a Gold Pile after looting a Treasury and `0xa9`
+/// drops 75 percent of the purse as a ground pile only when that slot
+/// is occupied. Transient and not saved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CarriedThing {
+    /// Gold the carried pile started with when attached.
+    pub gold: u32,
+}
+
 /// A loose Portal Gem on the dungeon floor.
 ///
 /// Action 2 `Create Portal Gem` is a thing creator: its record is `[object
@@ -12187,6 +13028,8 @@ impl World {
             hero_trees: std::collections::BTreeMap::new(),
             hero_species: std::collections::BTreeMap::new(),
             gem_carriers: std::collections::BTreeSet::new(),
+            carried_things: std::collections::BTreeMap::new(),
+            prison_room_flags: BTreeMap::new(),
             rivals: Vec::new(),
             traps: Vec::new(),
             rolling_boulders: Vec::new(),
@@ -14539,13 +15382,23 @@ impl World {
     /// (`0x47d8a0`).
     ///
     /// The original computes `GoldHeld * 75 / 100`, removes it with
-    /// `0x483460`, and when the carried-thing word at `+0x3c2` is nonzero
-    /// calls `0x4838b0` to drop it. The port has no carried thing, so the
-    /// purse is reduced and no ground pile is spawned. The handler always
-    /// returns 0.
-    fn drop_stolen_gold(purse: &mut u32) -> bool {
+    /// `0x483460`, and when the carried-thing slot at `+0x3c2` is nonzero
+    /// calls `0x4838b0` to drop a Gold Pile. The port records the attached
+    /// carried thing in [`World::carried_things`]; when present it spawns
+    /// the dropped amount at the actor's tile through `0x4838b0`'s pile
+    /// path and clears the slot. Without a carried thing the purse still
+    /// shrinks but no pile appears. The handler always returns 0.
+    fn drop_stolen_gold(
+        &mut self,
+        subject: script::Subject,
+        at: (i32, i32),
+        purse: &mut u32,
+    ) -> bool {
         let dropped = ((u64::from(*purse) * 75) / 100) as u32;
         *purse = purse.saturating_sub(dropped);
+        if self.carried_things.remove(&subject).is_some() {
+            self.add_gold_pile(at, dropped);
+        }
         false
     }
 
@@ -14681,6 +15534,10 @@ impl World {
                 removed,
             );
             Self::add_creature_gold_purse(creature, removed / 2);
+            self.carried_things.insert(
+                script::Subject::Creature(creature.id),
+                CarriedThing { gold: removed / 2 },
+            );
         }
         let own_rooms =
             self.reconcile_steal_gold_rooms(grid, side);
@@ -14753,6 +15610,10 @@ impl World {
                 removed,
             );
             self.add_hero_gold_purse(hero, record, removed / 2);
+            self.carried_things.insert(
+                script::Subject::Hero(hero.id),
+                CarriedThing { gold: removed / 2 },
+            );
         }
         let own_rooms =
             self.reconcile_steal_gold_rooms(grid, side);
@@ -14802,7 +15663,11 @@ impl World {
             0xa8 => Some(self.run_steal_enemy_gold_8_creature(
                 creature, side, grid, owner_at, tick,
             )),
-            0xa9 => Some(Self::drop_stolen_gold(&mut creature.purse)),
+            0xa9 => Some(self.drop_stolen_gold(
+                script::Subject::Creature(creature.id),
+                creature.at,
+                &mut creature.purse,
+            )),
             _ => None,
         }
     }
@@ -14824,7 +15689,11 @@ impl World {
             0xa8 => Some(self.run_steal_enemy_gold_8_hero(
                 hero, record, side, grid, owner_at, tick,
             )),
-            0xa9 => Some(Self::drop_stolen_gold(&mut hero.purse)),
+            0xa9 => Some(self.drop_stolen_gold(
+                script::Subject::Hero(hero.id),
+                hero.at,
+                &mut hero.purse,
+            )),
             _ => None,
         }
     }
@@ -21066,9 +21935,10 @@ impl World {
             side == other || self.script_state.allied(side, other)
         };
         let is_self = |target: AllyMessageTarget| match (actor, target) {
-            (AllyMessageTarget::Creature(a), AllyMessageTarget::Creature(b)) => {
-                a == b
-            }
+            (
+                AllyMessageTarget::Creature(a),
+                AllyMessageTarget::Creature(b),
+            ) => a == b,
             (AllyMessageTarget::Hero(a), AllyMessageTarget::Hero(b)) => {
                 a == b
             }
@@ -21128,6 +21998,246 @@ impl World {
             return TortureAllyPlan::Stop;
         }
         TortureAllyPlan::Move(cell)
+    }
+
+    /// Run Prison handler `0x7a` for a creature with room context from
+    /// the local grid and room flags from [`Self::prison_room_flags`].
+    fn run_prison_target_handler_creature(
+        &mut self,
+        creature: &mut Creature,
+        grid: &Grid,
+        keeper: u8,
+        tile: Option<Tile>,
+        tick: u64,
+    ) -> Option<bool> {
+        if creature.brain.current != 0x7a {
+            return None;
+        }
+        match prison_room_context(grid, keeper, creature.at) {
+            Some((target, center)) => {
+                let flags = self
+                    .prison_room_flags
+                    .entry(center)
+                    .or_insert((0, 0));
+                creature.run_prison_target_handler_at(
+                    tile,
+                    Some(target),
+                    center,
+                    flags,
+                    tick,
+                )
+            }
+            None => creature.run_prison_target_handler_at(
+                tile,
+                None,
+                (0, 0),
+                &mut (0, 0),
+                tick,
+            ),
+        }
+    }
+
+    /// Run Prison handler `0x7a` for a hero.
+    fn run_prison_target_handler_hero(
+        &mut self,
+        hero: &mut Hero,
+        grid: &Grid,
+        keeper: u8,
+        tile: Option<Tile>,
+        tick: u64,
+    ) -> Option<bool> {
+        if hero.brain.current != 0x7a {
+            return None;
+        }
+        match prison_room_context(grid, keeper, hero.at) {
+            Some((target, center)) => {
+                let flags = self
+                    .prison_room_flags
+                    .entry(center)
+                    .or_insert((0, 0));
+                hero.run_prison_target_handler_at(
+                    tile,
+                    Some(target),
+                    center,
+                    flags,
+                    tick,
+                )
+            }
+            None => hero.run_prison_target_handler_at(
+                tile,
+                None,
+                (0, 0),
+                &mut (0, 0),
+                tick,
+            ),
+        }
+    }
+
+    /// Run Torture handler `0x7c` for a creature, selecting the actor
+    /// tile's room objects, `0x7e` victims and a free station in the room.
+    fn run_torture_room_handler_creature(
+        &mut self,
+        creature: &mut Creature,
+        grid: &Grid,
+        keeper: u8,
+        side: u8,
+        tile_owner: u8,
+        tile: Option<Tile>,
+        objects: &[RoomObject],
+        allies: &[TortureAlly],
+        tick: u64,
+    ) -> Option<bool> {
+        if creature.brain.current != 0x7c {
+            return None;
+        }
+        let actor_objects: Vec<RoomObject> = objects
+            .iter()
+            .copied()
+            .filter(|object| {
+                object.room == RoomKind::TortureChamber
+                    && object.owner == side
+                    && object.at == creature.at
+            })
+            .collect();
+        let victim_cells: Vec<(i32, i32)> = allies
+            .iter()
+            .filter(|ally| ally.current == 0x7e)
+            .map(|ally| ally.at)
+            .collect();
+        let station = torture_free_station(
+            grid,
+            keeper,
+            side,
+            creature.at,
+            objects,
+            allies,
+        );
+        creature.run_torture_room_handler_at(
+            tile,
+            tile_owner,
+            side,
+            &actor_objects,
+            &victim_cells,
+            station,
+            tick,
+        )
+    }
+
+    /// Run Torture handler `0x7c` for a hero.
+    fn run_torture_room_handler_hero(
+        &mut self,
+        hero: &mut Hero,
+        grid: &Grid,
+        keeper: u8,
+        side: u8,
+        tile_owner: u8,
+        tile: Option<Tile>,
+        objects: &[RoomObject],
+        allies: &[TortureAlly],
+        tick: u64,
+    ) -> Option<bool> {
+        if hero.brain.current != 0x7c {
+            return None;
+        }
+        let actor_objects: Vec<RoomObject> = objects
+            .iter()
+            .copied()
+            .filter(|object| {
+                object.room == RoomKind::TortureChamber
+                    && object.owner == side
+                    && object.at == hero.at
+            })
+            .collect();
+        let victim_cells: Vec<(i32, i32)> = allies
+            .iter()
+            .filter(|ally| ally.current == 0x7e)
+            .map(|ally| ally.at)
+            .collect();
+        let station = torture_free_station(
+            grid,
+            keeper,
+            side,
+            hero.at,
+            objects,
+            allies,
+        );
+        hero.run_torture_room_handler_at(
+            tile,
+            tile_owner,
+            side,
+            &actor_objects,
+            &victim_cells,
+            station,
+            tick,
+        )
+    }
+
+    /// Run Torture handler `0x7d` for a creature.
+    fn run_torture_victim_handler_creature(
+        &mut self,
+        creature: &mut Creature,
+        grid: &Grid,
+        allies: &[TortureAlly],
+        tick: u64,
+    ) -> Option<bool> {
+        if creature.brain.current != 0x7d {
+            return None;
+        }
+        let point = creature.brain.room_point;
+        let valid = grid.get(point.0, point.1).is_some();
+        let victim = valid
+            .then(|| torture_victim_at(allies, point))
+            .flatten();
+        creature.run_torture_victim_handler_at(valid, victim, tick)
+    }
+
+    /// Run Torture handler `0x7d` for a hero.
+    fn run_torture_victim_handler_hero(
+        &mut self,
+        hero: &mut Hero,
+        grid: &Grid,
+        allies: &[TortureAlly],
+        tick: u64,
+    ) -> Option<bool> {
+        if hero.brain.current != 0x7d {
+            return None;
+        }
+        let point = hero.brain.room_point;
+        let valid = grid.get(point.0, point.1).is_some();
+        let victim = valid
+            .then(|| torture_victim_at(allies, point))
+            .flatten();
+        hero.run_torture_victim_handler_at(valid, victim, tick)
+    }
+
+    /// Run Torture handler `0x7e` for a creature.
+    fn run_torture_retry_handler_creature(
+        &mut self,
+        creature: &mut Creature,
+        allies: &[TortureAlly],
+        tick: u64,
+    ) -> Option<bool> {
+        if creature.brain.current != 0x7e {
+            return None;
+        }
+        let point = creature.brain.room_point;
+        let victim = torture_victim_at(allies, point);
+        creature.run_torture_retry_handler_at(victim, tick)
+    }
+
+    /// Run Torture handler `0x7e` for a hero.
+    fn run_torture_retry_handler_hero(
+        &mut self,
+        hero: &mut Hero,
+        allies: &[TortureAlly],
+        tick: u64,
+    ) -> Option<bool> {
+        if hero.brain.current != 0x7e {
+            return None;
+        }
+        let point = hero.brain.room_point;
+        let victim = torture_victim_at(allies, point);
+        hero.run_torture_retry_handler_at(victim, tick)
     }
 
     fn run_torture_ally_handler(
@@ -21568,6 +22678,56 @@ impl World {
                 {
                     let _ = creature.post_message(1, tick);
                 }
+                if let Some(false) = self
+                    .run_prison_target_handler_creature(
+                        creature,
+                        &grid,
+                        keeper,
+                        room_tile,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) = creature
+                    .run_prison_capture_handler_at(room_tile, side, tick)
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) = self
+                    .run_torture_room_handler_creature(
+                        creature,
+                        &grid,
+                        keeper,
+                        side,
+                        tile_owner,
+                        room_tile,
+                        &torture_objects,
+                        &torture_allies,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) = self
+                    .run_torture_victim_handler_creature(
+                        creature,
+                        &grid,
+                        &torture_allies,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) = self
+                    .run_torture_retry_handler_creature(
+                        creature,
+                        &torture_allies,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
                 if let Some(false) = creature
                     .run_room_presence_handler_at(
                         room_tile,
@@ -21606,6 +22766,24 @@ impl World {
                         tick,
                     )
                 {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) = creature.run_roam_box_handler_at(
+                    &grid,
+                    blocked,
+                    &mut self.map_rng,
+                    tick,
+                ) {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) = creature.run_roam_point_handler_at(
+                    &grid,
+                    blocked,
+                    side,
+                    &mut self.map_rng,
+                    tick,
+                    record_flags,
+                ) {
                     let _ = creature.post_message(1, tick);
                 }
                 if let Some(false) = creature
@@ -24291,6 +25469,24 @@ impl World {
                     {
                         let _ = hero.brain.post(1, self.tick);
                     }
+                    if let Some(false) = hero.run_roam_box_handler_at(
+                        &grid,
+                        blocked,
+                        &mut self.map_rng,
+                        self.tick,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero.run_roam_point_handler_at(
+                        &grid,
+                        blocked,
+                        side,
+                        &mut self.map_rng,
+                        self.tick,
+                        heart_flags,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
                     if let Some(false) = hero
                         .run_disarm_random_point_handler_at(
                             &grid,
@@ -24371,6 +25567,60 @@ impl World {
                             &torture_allies,
                             self.tick,
                             &mut pending_ally_messages,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = self
+                        .run_prison_target_handler_hero(
+                            hero,
+                            &grid,
+                            keeper,
+                            room_tile,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero
+                        .run_prison_capture_handler_at(
+                            room_tile,
+                            side,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = self
+                        .run_torture_room_handler_hero(
+                            hero,
+                            &grid,
+                            keeper,
+                            side,
+                            tile_owner,
+                            room_tile,
+                            &torture_objects,
+                            &torture_allies,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = self
+                        .run_torture_victim_handler_hero(
+                            hero,
+                            &grid,
+                            &torture_allies,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = self
+                        .run_torture_retry_handler_hero(
+                            hero,
+                            &torture_allies,
+                            self.tick,
                         )
                     {
                         let _ = hero.brain.post(1, self.tick);
@@ -28953,6 +30203,8 @@ impl World {
             hero_trees,
             hero_species,
             gem_carriers,
+            carried_things: std::collections::BTreeMap::new(),
+            prison_room_flags: BTreeMap::new(),
             rivals,
             traps,
             doors,
@@ -30232,6 +31484,125 @@ fn clear_torture_words(brain: &mut MessageBrain) {
 
 /// Return the connected Torture Chamber tiles holding `start`, or `None`
 /// when `start` is not on a Torture Chamber tile.
+/// The deterministic stored cell pair for Prison handler `7a`.
+///
+/// The original reads the room cell at `room+0x51`/`+0x55` through
+/// `0x4d8380` and turns toward the room centre at `room+0x27`. The port
+/// rebuilds the connected Prison room from `start`, picks the tile
+/// nearest the room's mean position (row-major tie-break) as the stored
+/// target and uses it as the centre as well. Returns `None` when the
+/// tile is not a Prison or no room exists.
+fn prison_room_context(
+    grid: &Grid,
+    keeper: u8,
+    start: (i32, i32),
+) -> Option<((i32, i32), (i32, i32))> {
+    if grid.get(start.0, start.1) != Some(Tile::Prison) {
+        return None;
+    }
+    let raw_owner = grid.owner(start.0, start.1);
+    let owner = if raw_owner == 0 { keeper } else { raw_owner };
+    let accept_unowned = owner == keeper;
+    let is_room = |x: i32, y: i32| {
+        let tile_owner = grid.owner(x, y);
+        tile_owner == owner || (accept_unowned && tile_owner == 0)
+    };
+    if !is_room(start.0, start.1) {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    let mut tiles = vec![start];
+    seen.insert(start);
+    let mut at = 0;
+    while at < tiles.len() {
+        let (x, y) = tiles[at];
+        at += 1;
+        for next in [
+            (x + 1, y),
+            (x - 1, y),
+            (x, y + 1),
+            (x, y - 1),
+        ] {
+            if seen.contains(&next) {
+                continue;
+            }
+            if grid.get(next.0, next.1) == Some(Tile::Prison)
+                && is_room(next.0, next.1)
+            {
+                seen.insert(next);
+                tiles.push(next);
+            }
+        }
+    }
+    tiles.sort_unstable();
+    let count = tiles.len() as i64;
+    let sx: i64 = tiles.iter().map(|&(x, _)| i64::from(x)).sum();
+    let sy: i64 = tiles.iter().map(|&(_, y)| i64::from(y)).sum();
+    let center = tiles
+        .iter()
+        .copied()
+        .min_by_key(|&(x, y)| {
+            let dx = i64::from(x) * count - sx;
+            let dy = i64::from(y) * count - sy;
+            (dx * dx + dy * dy, x, y)
+        })
+        .unwrap_or(start);
+    Some((center, center))
+}
+
+/// Pick a free Torture station for handler `7c`'s `0x4e6d60` fallback.
+///
+/// The port scans the actor's Torture Chamber tiles and chooses the
+/// row-major first kind 8 wheel or kind `0x3d` chair whose tile has no
+/// creature in message `0x85` or active kind `0xf`.
+fn torture_free_station(
+    grid: &Grid,
+    keeper: u8,
+    side: u8,
+    start: (i32, i32),
+    objects: &[RoomObject],
+    allies: &[TortureAlly],
+) -> Option<(i32, i32)> {
+    let tiles = torture_room_tiles(grid, keeper, start)?;
+    let mut stations: Vec<RoomObject> = objects
+        .iter()
+        .copied()
+        .filter(|object| {
+            object.room == RoomKind::TortureChamber
+                && object.owner == side
+                && tiles.contains(&object.at)
+                && matches!(object.kind, 8 | 0x3d)
+        })
+        .collect();
+    stations.sort_by_key(|object| object.at);
+    stations
+        .into_iter()
+        .find(|object| {
+            !allies.iter().any(|ally| {
+                ally.at == object.at
+                    && (ally.current == 0x85
+                        || ally.active_kind == Some(0x0f))
+            })
+        })
+        .map(|object| object.at)
+}
+
+/// Find a Torture victim at `point` in message `0x85` or state kind
+/// `0xf`, as `7d` and `7e` test on the tile's thing chain.
+fn torture_victim_at(
+    allies: &[TortureAlly],
+    point: (i32, i32),
+) -> Option<(i32, i32)> {
+    allies
+        .iter()
+        .find(|ally| {
+            ally.at == point
+                && (ally.current == 0x85
+                    || ally.active_kind == Some(0x0f))
+        })
+        .map(|ally| ally.at)
+}
+
 fn torture_room_tiles(
     grid: &Grid,
     keeper: u8,
@@ -35551,6 +36922,379 @@ mod tests {
             Some(false)
         );
         assert_eq!(flush.purse, 250);
+    }
+
+    #[test]
+    fn reach_cell_byte_and_transition_model_lighting_edges() {
+        let mut grid = Grid::filled(3, 1, Tile::Floor);
+        grid.set(0, 0, Tile::Water);
+        grid.set(1, 0, Tile::Rock);
+        grid.set_owner(0, 0, 3);
+        let empty = BTreeSet::new();
+        let water = reach_cell_byte(&grid, &empty, 0, 0).unwrap();
+        assert_eq!(water & 0xf, 1);
+        assert_eq!((water >> 4) & 0xf, 3);
+        let rock = reach_cell_byte(&grid, &empty, 1, 0).unwrap();
+        assert_eq!(rock & 0x8, 0x8);
+        assert!(reach_cell_byte(&grid, &empty, 9, 0).is_none());
+
+        // Dest with solid bit fails first.
+        assert_eq!(reach_transition(0, 0x08, 0, 3, false, false), None);
+        // Occupied foreign-owned destination fails; local own works.
+        assert_eq!(reach_transition(0, 0x52, 0, 3, false, false), None);
+        assert_eq!(reach_transition(0, 0x32, 0, 3, false, false), Some(3));
+        assert_eq!(reach_transition(0, 0x30, 0, 3, false, false), Some(1));
+        // Flag 0x80 (compressed bit 2) requires dest owner == local
+        // and rejects the 0x4 mark.
+        assert_eq!(reach_transition(0, 0x30, 0x04, 3, false, false), Some(1));
+        assert_eq!(reach_transition(0, 0x34, 0x04, 3, false, false), None);
+        assert_eq!(reach_transition(0, 0x50, 0x04, 3, false, false), None);
+        // Flag 0x02 accepts any owned destination.
+        assert_eq!(reach_transition(0, 0x50, 0x01, 3, false, false), Some(1));
+        // Unowned source and dest: liquids and mark transitions.
+        assert_eq!(reach_transition(0, 3, 0, 3, false, false), None);
+        assert_eq!(reach_transition(3, 3, 0, 3, false, false), Some(4));
+        assert_eq!(reach_transition(0, 3, 0, 3, true, false), Some(4));
+        assert_eq!(reach_transition(0, 1, 0, 3, false, false), None);
+        assert_eq!(reach_transition(0, 1, 0, 3, false, true), Some(2));
+        assert_eq!(reach_transition(0, 4, 0, 3, false, false), None);
+        assert_eq!(reach_transition(0, 4, 0x02, 3, false, false), Some(1));
+    }
+
+    #[test]
+    fn steal_enemy_gold_a8_attaches_and_a9_drops_carried_pile() {
+        let mut world = open_world_with_rival();
+        let keeper = world.keeper_id();
+        let rival = world.rivals[0].id;
+        for y in 0..world.grid.height() {
+            for x in 0..world.grid.width() {
+                world.grid.set(x, y, Tile::Floor);
+            }
+        }
+        for x in 18..22 {
+            world.grid.set(x, 8, Tile::Treasury);
+            world.grid.set_owner(x, 8, rival);
+        }
+        world.gold_piles.clear();
+        if let Some(enemy) =
+            world.rivals.iter_mut().find(|entry| entry.id == rival)
+        {
+            enemy.gold = 1000;
+        }
+        let grid = world.grid.clone();
+        let owner_at = world.owner_position(keeper, keeper);
+        let mut thief = Creature::new(7, CreatureKind::Goblin, (19, 8));
+        thief.owner = keeper;
+        thief.brain.current = 0xa8;
+        let removed = 1000u32.min(thief.gold_capacity());
+        assert_eq!(
+            world.run_steal_enemy_gold_chain_creature(
+                &mut thief,
+                CreatureKind::Goblin.kwd_index(),
+                keeper,
+                &grid,
+                owner_at,
+                80,
+            ),
+            Some(true)
+        );
+        assert_eq!(thief.purse, removed / 2);
+        let key = script::Subject::Creature(7);
+        assert_eq!(
+            world.carried_things.get(&key),
+            Some(&CarriedThing { gold: removed / 2 })
+        );
+        thief.brain.current = 0xa9;
+        thief.purse = 1000;
+        assert_eq!(
+            world.run_steal_enemy_gold_chain_creature(
+                &mut thief,
+                CreatureKind::Goblin.kwd_index(),
+                keeper,
+                &grid,
+                owner_at,
+                81,
+            ),
+            Some(false)
+        );
+        assert_eq!(thief.purse, 250);
+        assert!(world.carried_things.get(&key).is_none());
+        assert_eq!(
+            world.gold_piles,
+            vec![GoldPile { at: (19, 8), amount: 750 }]
+        );
+    }
+
+    #[test]
+    fn roam_box_56_checks_deadline_and_steps_cardinal_dirs() {
+        let grid = Grid::filled(5, 5, Tile::Floor);
+        let blocked = BTreeSet::new();
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (2, 2));
+        actor.brain.current = 0x56;
+        actor.brain.roam_deadline = 50;
+        actor.action_id = 0x23;
+        let mut rng = 7u32;
+        assert_eq!(
+            actor.run_roam_box_handler_at(
+                &grid, &blocked, &mut rng, 50,
+            ),
+            Some(false)
+        );
+        assert_eq!(actor.brain.current, 0x56);
+        assert_eq!(actor.action_id, 0x23);
+
+        actor.brain.roam_deadline = 100;
+        actor.brain.roam_anchor = (2, 2);
+        actor.brain.roam_radius = 1;
+        let mut rng = 7u32;
+        assert_eq!(
+            actor.run_roam_box_handler_at(
+                &grid, &blocked, &mut rng, 50,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.brain.current, 6);
+        assert_eq!(actor.brain.outer, 0x56);
+        assert_eq!(actor.action_id, 0);
+        let point = actor.brain.point.unwrap();
+        assert!((point.0 - 2).abs() <= 1 && (point.1 - 2).abs() <= 1);
+        assert_ne!(point, (2, 2));
+    }
+
+    #[test]
+    fn roam_point_57_uses_jobs_record_flag_and_fallback() {
+        let mut grid = Grid::filled(9, 9, Tile::Floor);
+        for y in 0..9 {
+            for x in 0..9 {
+                grid.set_owner(x, y, 3);
+            }
+        }
+        let blocked = BTreeSet::new();
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        actor.brain.current = 0x57;
+        actor.action_id = 0x23;
+        let mut rng = 9u32;
+        assert_eq!(
+            actor.run_roam_point_handler_at(
+                &grid,
+                &blocked,
+                3,
+                &mut rng,
+                50,
+                0x4000,
+            ),
+            Some(true)
+        );
+        assert_eq!(rng, 9);
+        assert_eq!(actor.brain.current, 0x57);
+
+        actor.action_id = 0;
+        let mut rng = 9u32;
+        assert_eq!(
+            actor.run_roam_point_handler_at(
+                &grid,
+                &blocked,
+                3,
+                &mut rng,
+                50,
+                0x4000,
+            ),
+            Some(true)
+        );
+        assert_ne!(rng, 9);
+        assert_eq!(actor.brain.current, 6);
+        assert_eq!(actor.brain.outer, 0xeb);
+        let chosen = actor.brain.point.unwrap();
+        assert!(grid.get(chosen.0, chosen.1).is_some());
+
+        let rock = Grid::filled(9, 9, Tile::Rock);
+        let mut actor = Creature::new(2, CreatureKind::Goblin, (4, 4));
+        actor.brain.current = 0x57;
+        let mut rng = 11u32;
+        assert_eq!(
+            actor.run_roam_point_handler_at(
+                &rock, &blocked, 3, &mut rng, 50, 0,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.brain.outer, 1);
+        assert_eq!(actor.brain.point, Some((4, 4)));
+    }
+
+    #[test]
+    fn prison_7a_posts_move_then_runs_room_setup_steps() {
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (2, 2));
+        actor.brain.current = 0x7a;
+        let mut flags = (0u32, 0u32);
+        assert_eq!(
+            actor.run_prison_target_handler_at(
+                Some(Tile::Prison),
+                Some((3, 3)),
+                (3, 3),
+                &mut flags,
+                40,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.brain.current, 6);
+        assert_eq!(actor.brain.outer, 0x7a);
+        assert_eq!(actor.brain.point, Some((3, 3)));
+
+        actor.brain.current = 0x7a;
+        actor.at = (3, 3);
+        actor.facing = (0, -1);
+        assert_eq!(
+            actor.run_prison_target_handler_at(
+                Some(Tile::Prison),
+                Some((3, 3)),
+                (3, 3),
+                &mut flags,
+                41,
+            ),
+            Some(true)
+        );
+        assert_eq!(flags, (1, 1));
+        assert_eq!(
+            actor.run_prison_target_handler_at(
+                Some(Tile::Prison),
+                Some((3, 3)),
+                (3, 3),
+                &mut flags,
+                42,
+            ),
+            Some(true)
+        );
+        assert_ne!(actor.brain.current, 0x7a);
+        assert_eq!(
+            actor.run_prison_target_handler_at(
+                None,
+                None,
+                (0, 0),
+                &mut flags,
+                43,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn prison_7b_and_torture_7c_to_7e_follow_message_rules() {
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (2, 2));
+        actor.brain.current = 0x7b;
+        actor.brain.think_count = 1;
+        assert_eq!(
+            actor.run_prison_capture_handler_at(None, 3, 10),
+            Some(true)
+        );
+        actor.brain.think_count = 2;
+        assert_eq!(
+            actor.run_prison_capture_handler_at(None, 3, 11),
+            Some(false)
+        );
+        assert_eq!(
+            actor.run_prison_capture_handler_at(
+                Some(Tile::Prison),
+                3,
+                12,
+            ),
+            Some(true)
+        );
+
+        let side = 3u8;
+        let object = RoomObject {
+            kind: 8,
+            at: (2, 2),
+            owner: side,
+            room: RoomKind::TortureChamber,
+            facing: 0,
+            offset: (0, 0),
+        };
+        actor.brain.current = 0x7c;
+        actor.at = (2, 2);
+        assert_eq!(
+            actor.run_torture_room_handler_at(
+                Some(Tile::TortureChamber),
+                side,
+                side,
+                &[object],
+                &[],
+                Some((3, 3)),
+                20,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.brain.room_point, (2, 2));
+        assert_eq!(actor.brain.current, 6);
+        assert_eq!(actor.brain.outer, 0x7d);
+        assert_eq!(actor.brain.point, Some((2, 2)));
+
+        actor.brain.current = 0x7c;
+        assert_eq!(
+            actor.run_torture_room_handler_at(
+                Some(Tile::TortureChamber),
+                side,
+                side,
+                &[object],
+                &[(2, 2)],
+                Some((3, 3)),
+                21,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.brain.outer, 0x7f);
+        assert_eq!(actor.brain.point, Some((3, 3)));
+        assert!(actor.brain.torture_station_flag);
+        actor.brain.current = 0x7c;
+        assert_eq!(
+            actor.run_torture_room_handler_at(
+                Some(Tile::TortureChamber),
+                side,
+                side,
+                &[object],
+                &[(2, 2)],
+                None,
+                22,
+            ),
+            Some(false)
+        );
+
+        actor.brain.current = 0x7d;
+        actor.at = (2, 2);
+        actor.facing = (0, -1);
+        actor.action_id = 0x23;
+        assert_eq!(
+            actor.run_torture_victim_handler_at(
+                true,
+                Some((2, 2)),
+                30,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.action_id, 0x3f);
+        assert_eq!(actor.action_timer, 5);
+        assert_eq!(
+            actor.run_torture_victim_handler_at(true, None, 31),
+            None
+        );
+
+        actor.brain.current = 0x7e;
+        actor.brain.think_count = 2;
+        actor.at = (2, 2);
+        actor.brain.room_point = (2, 2);
+        actor.brain.room_saved = (2, 2);
+        actor.action_id = 0x23;
+        assert_eq!(
+            actor.run_torture_retry_handler_at(Some((2, 2)), 32),
+            Some(true)
+        );
+        assert_eq!(actor.action_id, 0x23);
+        actor.brain.room_saved = (1, 1);
+        assert_eq!(
+            actor.run_torture_retry_handler_at(None, 33),
+            Some(true)
+        );
+        assert_eq!(actor.action_id, 0);
+        assert_eq!(actor.brain.room_saved, (2, 2));
     }
 
     #[test]

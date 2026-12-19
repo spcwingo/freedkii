@@ -4319,10 +4319,13 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   `MessageBrain::reach_flags`; `47` checks Heart room ownership and the
   heart object distance, clears the purse and kills the actor, and grants
   the owner the Create Imp mana cost clamped to the full bar. The
-  shipped `Objects.kwd` blocking word is clear for every loose map object
-  the port models, so only room furniture enters the blocking set; exact
-  multi-floor/elevation paths, the original corpse field and the carried
-  thing dropped by `0xa9` remain open. The
+  shipped   `Objects.kwd` blocking word is clear for every loose map object
+  the port models, so only room furniture enters the blocking set. The
+  level data has one 2D floor and the A* ignores tile height, so
+  `path_is_reachable` stays a 2D search; `reach_cell_byte` and
+  `reach_transition` now model the cell byte and exact `0x4bec70`
+  lighting edge test (dynamic occupant bits stay clear), and the
+  original corpse field remains open. The
   `+0x58`/`+0x5c` scale clears, `0x4c71d0`
   calls and exact original room-exit order remain open. With the shared
   no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`, plus the simple
@@ -4355,8 +4358,20 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   nearest nonempty owned Treasury via a message-7 stand-in (moved like
   message 6) or falls back to message 6 at the owner's heart; its missing
   Gold Pile branch self-posts `a7`, which the same-group zero-kind rule
-  rejects, and returns 0. `a9` drops 75 percent of the purse without the
-  unmodelled carried-thing pile. `95` runs from both passes. The
+  rejects, and returns 0, and a successful loot attaches a transient
+  `CarriedThing` in `World.carried_things`. `a9` drops 75 percent of the
+  purse as a merged `GoldPile` at the actor tile when that slot is
+  occupied and clears it; without a carried thing it only shrinks the
+  purse. The roamer handlers `56`/`57` and Prison/Torture handlers
+  `7a`..`7e` now run from both passes through the actor methods and
+  World helpers: `56`/`57` use the roam deadline/anchor/radius and the
+  `0x47b3b0` room and perimeter stand-in; `7a` uses
+  `World.prison_room_flags` for its two setup steps; `7b` posts `0x72`;
+  `7c` records `MessageBrain::room_point`, posts `0x7d` or a free-station
+  `0x7f` and sets the `+0x3e9` bit-20 stand-in; `7d`/`7e` turn toward an
+  `0x85`/kind-`0xf` victim at `room_point` and post the `1`/`0x7e` and
+  `1`/`0x7d` chains, with job `0x3f` started on `0x7e` acceptance. `95`
+  runs from both passes. The
   lightning and boulder
   reaction gates test `PrisonOwner` instead of player possession, and
   the `01` handler's `PrisonOwner` clear runs when message 1 is active
