@@ -4298,7 +4298,13 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   search, and `ff`/`103` queue the target's `+0xf0` bit 3 for the world
   pass. `f2` recomputes the transient scale from the definition value and
   level row 29; `d2` records the `0xcb` sound handle only when zero, and
-  its audio is not modelled. The `+0x58`/`+0x5c` scale clears, `0x4c71d0`
+  its audio is not modelled. The idle chooser handlers `02`..`05` now run
+  from both passes through the shared `brain+0xa7` deadline and map RNG,
+  consuming the Bile Demon second roll while the shot spawn stays
+  unmodelled, and the room job chains `3c`..`3e`/`44`..`46` cover job
+  `0x23`, the Library/Workshop posts and the owned-room checks; `45`
+  uses banked manufacturing as a stand-in for the unread `owner+0xa1c`
+  byte. The `+0x58`/`+0x5c` scale clears, `0x4c71d0`
   calls and exact original room-exit order remain open. With the shared
   no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`, plus the simple
   `4e` job start, `c7` movement-mode clear, the `fb` counter at

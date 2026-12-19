@@ -201,7 +201,8 @@ pub struct MessageBrain {
     /// Trap tile this Rogue is working on (`creature+0x43C`). Saved with
     /// the Rogue's kind-24 state in format 72.
     pub trap_tag: Option<(i32, i32)>,
-    /// Engine turn the Rogue finishes its `0xCB` wait (`brain+0xA7`).
+    /// Shared scratch deadline (`brain+0xA7`): the engine turn the Rogue
+    /// finishes its `0xCB` wait, or the idle chooser's `02`..`05` timer.
     pub disarm_deadline: u64,
     /// Port tick before this Rogue may tackle another trap (`+0x43E`).
     pub disarm_cooldown: u64,

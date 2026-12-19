@@ -2257,6 +2257,17 @@ fn work_job_available(record_has_0x14: bool, job: u8) -> bool {
         && record_has_0x14
 }
 
+/// Whether job `job` is selectable through `0x48e3f0` for a record that
+/// answers `has_action_script`: the action row's flag byte names the
+/// required action script.
+fn work_job_available_for<F>(has_action_script: F, job: u8) -> bool
+where
+    F: Fn(u8) -> bool,
+{
+    creature_actions::descriptor(job)
+        .is_some_and(|entry| has_action_script(entry.flag))
+}
+
 /// The first rock tile `burrow_step` would work on the way from `from` to `to`.
 fn burrow_next_wall(
     grid: &Grid,
@@ -5643,6 +5654,176 @@ impl Creature {
         }
     }
 
+    /// The shared idle/random chooser `0x4725a0`.
+    ///
+    /// With no timer it posts `0x57` and arms `brain+0xa7` for `now + 0x84`
+    /// on acceptance. With a timer it posts `0x57` for rolls up to 25 or
+    /// exactly 75, tries job `0x2b` for 26..74 and job `0x2c` for 76..99
+    /// after checking `0x48e3f0`. A job start clears the timer and ignores
+    /// the `0x48e700` result; a Bile Demon then rolls once more below 10
+    /// for the unmodelled shot `0x35` spawn. A failed availability check
+    /// falls back to the `0x57` post.
+    fn idle_choice(&mut self, map_rng: &mut u32, tick: u64) -> bool {
+        let now = tick as u32;
+        *map_rng = map_rng_step(*map_rng);
+        let roll = map_rng_draw(*map_rng) % 100;
+        let job = if self.brain.disarm_deadline == 0
+            || roll <= 25
+            || roll == 75
+        {
+            None
+        } else if roll < 75 {
+            Some(0x2b)
+        } else {
+            Some(0x2c)
+        };
+        if let Some(job) = job {
+            if work_job_available_for(
+                |flag| self.kind.has_action_script(flag),
+                job,
+            ) {
+                self.brain.disarm_deadline = 0;
+                let _ = start_action_block(
+                    self, job, (0, 0), Some(1),
+                );
+                if self.kind.kwd_index() == 3 {
+                    *map_rng = map_rng_step(*map_rng);
+                    let _shot_roll = map_rng_draw(*map_rng) % 100;
+                }
+                return true;
+            }
+        }
+        if self.post_message(0x57, tick).accepted {
+            self.brain.disarm_deadline =
+                u64::from(now.wrapping_add(0x84));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Run the kind-0 idle/job chooser handlers `02`..`05`
+    /// (`0x472520`, `0x472540`, `0x472590`).
+    ///
+    /// `02` runs the chooser while `now < brain+0x7e`; `03` and `04`
+    /// return 1 for an active job and otherwise use the same gate; `05`
+    /// calls the chooser with no gate. Returns `None` for other messages.
+    pub fn run_idle_choice_handler(
+        &mut self,
+        map_rng: &mut u32,
+        tick: u64,
+    ) -> Option<bool> {
+        let now = tick as u32;
+        match self.brain.current {
+            0x02 => {
+                if now >= self.brain.fb_count {
+                    return Some(false);
+                }
+                Some(self.idle_choice(map_rng, tick))
+            }
+            0x03 | 0x04 => {
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                if now >= self.brain.fb_count {
+                    return Some(false);
+                }
+                Some(self.idle_choice(map_rng, tick))
+            }
+            0x05 => Some(self.idle_choice(map_rng, tick)),
+            _ => None,
+        }
+    }
+
+    /// Run the kind-0 room job chains `3c`..`3e` and `44`..`46`.
+    ///
+    /// `3c`/`44` cancel an active job on the first think, require action
+    /// script 8, and with no active job start job `0x23` with an LCG
+    /// argument of 1 or 2, then post message 1 and `3d`/`45` and return 0.
+    /// `3d`/`45` return 1 for an active job; otherwise they post `0x35`
+    /// (Library) or `0x3f` (Workshop) and return 1 when the owner's
+    /// research or workshop flag is nonzero, else 0 without posting.
+    /// `3e`/`46` cancel an active job, return 1 through think count 1,
+    /// and then require an owned Library or Workshop tile, posting `0x35`
+    /// or `0x3f` and returning 1 on a match. Returns `None` for others.
+    pub fn run_room_job_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        map_rng: &mut u32,
+        owner_research_active: bool,
+        owner_workshop_active: bool,
+        tick: u64,
+    ) -> Option<bool> {
+        let current = self.brain.current;
+        match current {
+            0x3c | 0x44 => {
+                if self.brain.think_count == 1
+                    && wind_job_active(self.action_id)
+                {
+                    clear_work_action(self);
+                }
+                if !self.kind.has_action_script(8) {
+                    return Some(false);
+                }
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                *map_rng = map_rng_step(*map_rng);
+                let arg = (map_rng_draw(*map_rng) & 1) as u8 + 1;
+                if !start_action_block(
+                    self, 0x23, self.at, Some(arg),
+                ) {
+                    return Some(false);
+                }
+                let _ = self.post_message(1, tick);
+                let next = if current == 0x3c { 0x3d } else { 0x45 };
+                let _ = self.post_message(next, tick);
+                Some(false)
+            }
+            0x3d => {
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                if !owner_research_active {
+                    return Some(false);
+                }
+                let _ = self.post_message(0x35, tick);
+                Some(true)
+            }
+            0x45 => {
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                if !owner_workshop_active {
+                    return Some(false);
+                }
+                let _ = self.post_message(0x3f, tick);
+                Some(true)
+            }
+            0x3e | 0x46 => {
+                if wind_job_active(self.action_id) {
+                    clear_work_action(self);
+                }
+                if self.brain.think_count <= 1 {
+                    return Some(true);
+                }
+                let (room, next) = if current == 0x3e {
+                    (Tile::Library, 0x35)
+                } else {
+                    (Tile::Workshop, 0x3f)
+                };
+                let matched = tile == Some(room) && tile_owner == side;
+                if matched {
+                    let _ = self.post_message(next, tick);
+                }
+                Some(matched)
+            }
+            _ => None,
+        }
+    }
+
     /// Run the kind-0 room-exit handler `d4` (`0x47c2b0`).
     ///
     /// On a room tile it picks the exit tile through [`room_exit_tile`]
@@ -7111,6 +7292,164 @@ impl Hero {
                     self.movement_mode = 0;
                     Some(false)
                 }
+            }
+            _ => None,
+        }
+    }
+
+    /// The shared idle/random chooser `0x4725a0` for a hero.
+    ///
+    /// Same timer, roll bands, job checks and Bile Demon second roll as
+    /// [`Creature::idle_choice`], using the hero action block and brain.
+    fn idle_choice(&mut self, map_rng: &mut u32, tick: u64) -> bool {
+        let now = tick as u32;
+        *map_rng = map_rng_step(*map_rng);
+        let roll = map_rng_draw(*map_rng) % 100;
+        let job = if self.brain.disarm_deadline == 0
+            || roll <= 25
+            || roll == 75
+        {
+            None
+        } else if roll < 75 {
+            Some(0x2b)
+        } else {
+            Some(0x2c)
+        };
+        if let Some(job) = job {
+            if work_job_available_for(
+                |flag| self.kind.has_action_script(flag),
+                job,
+            ) {
+                self.brain.disarm_deadline = 0;
+                let _ = start_hero_action_block(
+                    self, job, (0, 0), Some(1),
+                );
+                if self.kind.kwd_index() == 3 {
+                    *map_rng = map_rng_step(*map_rng);
+                    let _shot_roll = map_rng_draw(*map_rng) % 100;
+                }
+                return true;
+            }
+        }
+        if self.brain.post(0x57, tick).accepted {
+            self.brain.disarm_deadline =
+                u64::from(now.wrapping_add(0x84));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Run the kind-0 idle/job chooser handlers `02`..`05` on a hero.
+    ///
+    /// Same gates as [`Creature::run_idle_choice_handler`]. Returns
+    /// `None` for other messages.
+    pub fn run_idle_choice_handler(
+        &mut self,
+        map_rng: &mut u32,
+        tick: u64,
+    ) -> Option<bool> {
+        let now = tick as u32;
+        match self.brain.current {
+            0x02 => {
+                if now >= self.brain.fb_count {
+                    return Some(false);
+                }
+                Some(self.idle_choice(map_rng, tick))
+            }
+            0x03 | 0x04 => {
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                if now >= self.brain.fb_count {
+                    return Some(false);
+                }
+                Some(self.idle_choice(map_rng, tick))
+            }
+            0x05 => Some(self.idle_choice(map_rng, tick)),
+            _ => None,
+        }
+    }
+
+    /// Run the kind-0 room job chains `3c`..`3e` and `44`..`46` on a
+    /// hero.
+    ///
+    /// Same branches and owner flags as
+    /// [`Creature::run_room_job_handler_at`], using the hero action block
+    /// and brain. Returns `None` for other messages.
+    pub fn run_room_job_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        map_rng: &mut u32,
+        owner_research_active: bool,
+        owner_workshop_active: bool,
+        tick: u64,
+    ) -> Option<bool> {
+        let current = self.brain.current;
+        match current {
+            0x3c | 0x44 => {
+                if self.brain.think_count == 1
+                    && wind_job_active(self.action_id)
+                {
+                    clear_hero_action(self);
+                }
+                if !self.kind.has_action_script(8) {
+                    return Some(false);
+                }
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                *map_rng = map_rng_step(*map_rng);
+                let arg = (map_rng_draw(*map_rng) & 1) as u8 + 1;
+                if !start_hero_action_block(
+                    self, 0x23, self.at, Some(arg),
+                ) {
+                    return Some(false);
+                }
+                let _ = self.brain.post(1, tick);
+                let next = if current == 0x3c { 0x3d } else { 0x45 };
+                let _ = self.brain.post(next, tick);
+                Some(false)
+            }
+            0x3d => {
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                if !owner_research_active {
+                    return Some(false);
+                }
+                let _ = self.brain.post(0x35, tick);
+                Some(true)
+            }
+            0x45 => {
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                if !owner_workshop_active {
+                    return Some(false);
+                }
+                let _ = self.brain.post(0x3f, tick);
+                Some(true)
+            }
+            0x3e | 0x46 => {
+                if wind_job_active(self.action_id) {
+                    clear_hero_action(self);
+                }
+                if self.brain.think_count <= 1 {
+                    return Some(true);
+                }
+                let (room, next) = if current == 0x3e {
+                    (Tile::Library, 0x35)
+                } else {
+                    (Tile::Workshop, 0x3f)
+                };
+                let matched = tile == Some(room) && tile_owner == side;
+                if matched {
+                    let _ = self.brain.post(next, tick);
+                }
+                Some(matched)
             }
             _ => None,
         }
@@ -18813,6 +19152,28 @@ impl World {
         }
     }
 
+    /// Whether the owner's current research order entry is nonzero
+    /// (`owner+0x213`), used by the kind-0 room-job handler `3d`.
+    fn research_active_for(&self, side: u8) -> bool {
+        let side = if side == 0 { self.keeper_id() } else { side };
+        if side == self.keeper_id() {
+            self.research_target().is_some()
+        } else {
+            self.rivals
+                .iter()
+                .find(|rival| rival.id == side)
+                .is_some_and(|rival| rival.research_target().is_some())
+        }
+    }
+
+    /// Stand-in for owner byte `owner+0xa1c` read by `45`: the port has no
+    /// separate workshop order entry, so banked manufacturing points
+    /// stand in for the nonzero flag on the human Keeper.
+    fn workshop_active_for(&self, side: u8) -> bool {
+        let side = if side == 0 { self.keeper_id() } else { side };
+        side == self.keeper_id() && self.manufacturing > 0
+    }
+
     /// One live thing's tile, or `None` when its id no longer resolves.
     fn live_target_at(&self, target: CombatTarget) -> Option<(i32, i32)> {
         match target {
@@ -19995,6 +20356,25 @@ impl World {
                 if let Some(false) =
                     creature.run_simple_message_handler(tick)
                 {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) = creature.run_idle_choice_handler(
+                    &mut self.map_rng,
+                    tick,
+                ) {
+                    let _ = creature.post_message(1, tick);
+                }
+                let research_active = self.research_active_for(side);
+                let workshop_active = self.workshop_active_for(side);
+                if let Some(false) = creature.run_room_job_handler_at(
+                    room_tile,
+                    tile_owner,
+                    side,
+                    &mut self.map_rng,
+                    research_active,
+                    workshop_active,
+                    tick,
+                ) {
                     let _ = creature.post_message(1, tick);
                 }
                 if let Some(false) = creature
@@ -22621,6 +23001,25 @@ impl World {
                         grid.get(hero.at.0, hero.at.1);
                     let tile_owner = grid.owner(hero.at.0, hero.at.1);
                     let side = hero.effective_side();
+                    if let Some(false) = hero.run_idle_choice_handler(
+                        &mut self.map_rng,
+                        self.tick,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let research_active = self.research_active_for(side);
+                    let workshop_active = self.workshop_active_for(side);
+                    if let Some(false) = hero.run_room_job_handler_at(
+                        room_tile,
+                        tile_owner,
+                        side,
+                        &mut self.map_rng,
+                        research_active,
+                        workshop_active,
+                        self.tick,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
                     let chain_current = hero.brain.current;
                     if let Some(false) = hero.run_steal_gold_handler(
                         record,
@@ -41375,6 +41774,295 @@ mod tests {
         hero.brain.fb_count = 10;
         assert_eq!(hero.run_simple_message_handler(11), Some(true));
         assert_eq!(hero.action_id, 0x2b);
+    }
+
+    #[test]
+    fn idle_choice_handlers_gate_roll_and_refresh() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.brain.fb_count = 20;
+        creature.brain.current = 0x02;
+        let mut rng = 0u32;
+        assert_eq!(
+            creature.run_idle_choice_handler(&mut rng, 20),
+            Some(false)
+        );
+        assert_eq!(rng, 0);
+        creature.brain.current = 0x03;
+        assert_eq!(
+            creature.run_idle_choice_handler(&mut rng, 20),
+            Some(false)
+        );
+        creature.action_id = 0x14;
+        assert_eq!(
+            creature.run_idle_choice_handler(&mut rng, 20),
+            Some(true)
+        );
+        creature.action_id = 0;
+
+        creature.brain.current = 0x05;
+        assert_eq!(
+            creature.run_idle_choice_handler(&mut rng, 100),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 0x57);
+        assert_eq!(creature.brain.disarm_deadline, 100 + 0x84);
+        assert_eq!(rng, map_rng_step(0));
+
+        creature.brain.current = 0x05;
+        creature.brain.disarm_deadline = 500;
+        creature.action_id = 0;
+        creature.action_timer = 0;
+        creature.action_flags = 1;
+        rng = 0;
+        assert_eq!(
+            creature.run_idle_choice_handler(&mut rng, 100),
+            Some(true)
+        );
+        assert_eq!(creature.action_id, 0x2b);
+        assert_eq!(creature.brain.disarm_deadline, 0);
+        assert_eq!(creature.action_timer, 2);
+        assert_eq!(creature.action_flags & 1, 0);
+        assert_eq!(rng, map_rng_step(0));
+
+        creature.brain.current = 0x05;
+        creature.brain.disarm_deadline = 500;
+        creature.action_id = 0;
+        rng = 2;
+        assert_eq!(
+            creature.run_idle_choice_handler(&mut rng, 100),
+            Some(true)
+        );
+        assert_eq!(creature.action_id, 0x2c);
+        assert_eq!(creature.action_timer, 2);
+        assert_eq!(creature.action_target, (0, 0));
+
+        creature.brain.current = 0x05;
+        creature.brain.disarm_deadline = 500;
+        creature.action_id = 0;
+        rng = 1;
+        assert_eq!(
+            creature.run_idle_choice_handler(&mut rng, 100),
+            Some(true)
+        );
+        assert_eq!(creature.action_id, 0x2b);
+        assert_eq!(creature.action_timer, 2);
+
+        for (seed, expect_post) in [(3u32, true), (7148, true)] {
+            creature.brain.current = 0x05;
+            creature.brain.disarm_deadline = 500;
+            creature.action_id = 0;
+            rng = seed;
+            assert_eq!(
+                creature.run_idle_choice_handler(&mut rng, 100),
+                Some(true)
+            );
+            assert!(expect_post);
+            assert_eq!(creature.brain.current, 0x57);
+            assert_eq!(creature.action_id, 0);
+            assert_eq!(creature.brain.disarm_deadline, 100 + 0x84);
+        }
+
+        creature.brain.current = 0x05;
+        creature.brain.disarm_deadline = 0;
+        creature.action_id = 0;
+        rng = 0;
+        assert_eq!(
+            creature.run_idle_choice_handler(&mut rng, 200),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 0x57);
+        assert_eq!(creature.action_id, 0);
+        assert_eq!(creature.brain.disarm_deadline, 200 + 0x84);
+
+        let mut horny = Creature::new(2, CreatureKind::Horny, (4, 4));
+        horny.brain.current = 0x05;
+        horny.brain.disarm_deadline = 500;
+        rng = 2;
+        assert_eq!(
+            horny.run_idle_choice_handler(&mut rng, 100),
+            Some(true)
+        );
+        assert_eq!(horny.action_id, 0);
+        assert_eq!(horny.brain.current, 0x57);
+
+        let mut bile = Creature::new(3, CreatureKind::BileDemon, (4, 4));
+        bile.brain.current = 0x05;
+        bile.brain.disarm_deadline = 500;
+        rng = 0;
+        assert_eq!(
+            bile.run_idle_choice_handler(&mut rng, 100),
+            Some(true)
+        );
+        assert_eq!(bile.action_id, 0x2b);
+        assert_eq!(rng, map_rng_step(map_rng_step(0)));
+
+        let mut hero = test_hero(901, (5, 5), 100);
+        hero.brain.current = 0x05;
+        let mut hero_rng = 0u32;
+        assert_eq!(
+            hero.run_idle_choice_handler(&mut hero_rng, 7),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 0x57);
+        assert_eq!(hero.brain.disarm_deadline, 7 + 0x84);
+    }
+
+    #[test]
+    fn room_job_handlers_run_library_and_workshop_chains() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0x3c;
+        creature.brain.think_count = 1;
+        creature.action_id = 0x14;
+        creature.action_flags = 1;
+        let mut rng = 0u32;
+        assert_eq!(
+            creature.run_room_job_handler_at(
+                None, 0, 3, &mut rng, false, false, 10,
+            ),
+            Some(false)
+        );
+        assert_eq!(creature.action_id, 0x23);
+        assert_eq!(creature.action_timer, 3);
+        assert_eq!(creature.action_flags & 1, 1);
+        assert_eq!(creature.brain.current, 0x3d);
+        assert_eq!(rng, map_rng_step(0));
+
+        let mut workshop = Creature::new(2, CreatureKind::Goblin, (5, 5));
+        workshop.brain.current = 0x44;
+        workshop.action_flags = 1;
+        rng = 1;
+        assert_eq!(
+            workshop.run_room_job_handler_at(
+                None, 0, 3, &mut rng, false, false, 10,
+            ),
+            Some(false)
+        );
+        assert_eq!(workshop.action_id, 0x23);
+        assert_eq!(workshop.action_timer, 2);
+        assert_eq!(workshop.action_flags & 1, 0);
+        assert_eq!(workshop.brain.current, 0x45);
+
+        let mut active = Creature::new(3, CreatureKind::Goblin, (4, 4));
+        active.brain.current = 0x3c;
+        active.brain.think_count = 2;
+        active.action_id = 0x14;
+        rng = 9;
+        assert_eq!(
+            active.run_room_job_handler_at(
+                None, 0, 3, &mut rng, false, false, 10,
+            ),
+            Some(true)
+        );
+        assert_eq!(active.action_id, 0x14);
+        assert_eq!(active.brain.current, 0x3c);
+        assert_eq!(rng, 9);
+
+        let mut horny = Creature::new(4, CreatureKind::Horny, (4, 4));
+        horny.brain.current = 0x3c;
+        rng = 9;
+        assert_eq!(
+            horny.run_room_job_handler_at(
+                None, 0, 3, &mut rng, false, false, 10,
+            ),
+            Some(false)
+        );
+        assert_eq!(horny.action_id, 0);
+        assert_eq!(horny.brain.current, 0x3c);
+        assert_eq!(rng, 9);
+
+        creature.brain.current = 0x3d;
+        creature.action_id = 0x14;
+        assert_eq!(
+            creature.run_room_job_handler_at(
+                None, 0, 3, &mut rng, true, false, 10,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 0x3d);
+        creature.action_id = 0;
+        assert_eq!(
+            creature.run_room_job_handler_at(
+                None, 0, 3, &mut rng, false, false, 10,
+            ),
+            Some(false)
+        );
+        assert_eq!(creature.brain.current, 0x3d);
+        assert_eq!(
+            creature.run_room_job_handler_at(
+                None, 0, 3, &mut rng, true, false, 10,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 0x35);
+
+        creature.brain.current = 0x45;
+        assert_eq!(
+            creature.run_room_job_handler_at(
+                None, 0, 3, &mut rng, false, false, 10,
+            ),
+            Some(false)
+        );
+        assert_eq!(creature.brain.current, 0x45);
+        assert_eq!(
+            creature.run_room_job_handler_at(
+                None, 0, 3, &mut rng, false, true, 10,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 0x3f);
+
+        creature.brain.current = 0x3e;
+        creature.brain.think_count = 1;
+        creature.action_id = 0x14;
+        assert_eq!(
+            creature.run_room_job_handler_at(
+                Some(Tile::Library), 3, 3, &mut rng, false, false, 10,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.action_id, 0);
+        assert_eq!(creature.brain.current, 0x3e);
+        creature.brain.think_count = 2;
+        assert_eq!(
+            creature.run_room_job_handler_at(
+                Some(Tile::Library), 4, 3, &mut rng, false, false, 10,
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            creature.run_room_job_handler_at(
+                Some(Tile::Library), 3, 3, &mut rng, false, false, 10,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 0x35);
+
+        creature.brain.current = 0x46;
+        creature.brain.think_count = 2;
+        assert_eq!(
+            creature.run_room_job_handler_at(
+                Some(Tile::Library), 3, 3, &mut rng, false, false, 10,
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            creature.run_room_job_handler_at(
+                Some(Tile::Workshop), 3, 3, &mut rng, false, false, 10,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 0x3f);
+
+        let mut hero = test_hero(902, (6, 6), 100);
+        hero.brain.current = 0x3e;
+        hero.brain.think_count = 2;
+        assert_eq!(
+            hero.run_room_job_handler_at(
+                Some(Tile::Library), 1, 1, &mut rng, false, false, 10,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 0x35);
     }
 
     #[test]

@@ -7012,8 +7012,9 @@ The following helpers recur in this group:
   or `r == 75` (same timer refresh), tries job `0x2b` for `26..74`, and
   job `0x2c` for `76..99`. A job start clears `brain+0xa7`, calls
   `0x48e3f0` first, starts through `0x48e700(..., 1, 0, 0, 0)`, and falls
-  back to the `0x57` post if the check or start fails. When the start
-  succeeds and `creature+0x36e == 3`, a second LCG roll below 10 calls
+  back to the `0x57` post if the availability check fails; the start
+  result is ignored. When `creature+0x36e == 3`, a second LCG roll below
+  10 calls
   `0x4ae830(level+8, 0x35, ownerId, &pos, &creature+0xf3, &roll, 1)` and
   the handler returns 1.
 - `02` (`0x472520`): calls `0x4725a0` only while `now < brain+0x7e`;
@@ -7349,7 +7350,17 @@ timers and job checks share `now - brain+0x18` as elapsed time:
 
 The port runs `4e`, `c7`, `cc`, `cd`, `d0`..`d2`, `f2`, `f7`, `ff`,
 `103`, `109` and `e0` in `Creature::run_simple_message_handler` and the
-same bodies for heroes. `d4` runs through `run_room_exit_handler_at`:
+same bodies for heroes. The kind-0 idle/job chooser family `02`..`05`
+runs from both passes through `run_idle_choice_handler`, sharing the
+`brain+0xa7` deadline with the Rogue's `0xcb` timer and consuming the
+map RNG; the Bile Demon second roll is consumed and its unmodelled shot
+spawn is skipped. The room job chains `3c`..`3e` and `44`..`46` run
+from both passes through `run_room_job_handler_at`: `3c`/`44` start job
+`0x23` and post 1 then `3d`/`45`; `3d` follows the owner's active
+research order and `45` uses banked manufacturing as the stand-in for
+the unread `owner+0xa1c` byte; `3e`/`46` require the owned Library or
+Workshop tile and post `0x35`/`0x3f`. `d4` runs through
+`run_room_exit_handler_at`:
 the port selects the exit deterministically by walking the connected
 same-room component in sorted tile order and scanning the eight
 neighbours clockwise from north; it posts message 6 as a stand-in for
