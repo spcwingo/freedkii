@@ -977,8 +977,10 @@ logs the `47` owner shortfall/stranded event and `ca` sound cue as
 surrogate lines, and clears the countdown on a full removal, and `9b`
 gates on `World.steal_gold_enabled` (default false) before starting
 `0x39`/`0x23`. `4d9e80` free-tile selection remains approximated by the
-first room tile. The loop posts message 1 when a steal-gold handler
-returns 0, as `0x471e90` does. Heroes carry the reaction brain, message
+first room tile. The creature and hero loops post message 1 whenever any
+decoded per-message handler returns 0, as `0x471e90` does, so no-op
+rows, `c7`, `fb`'s 31st call, cleanup, failed tile tests and ally paths
+all return to message 1. Heroes carry the reaction brain, message
 health cost, lightning timer, movement mode, `PrisonOwner` and the full
 action block; only creatures run actions 52/53.
 `OnFireCounter` expiry visuals/audio remain recorded but not modelled.

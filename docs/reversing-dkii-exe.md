@@ -7343,6 +7343,10 @@ timers and job checks share `now - brain+0x18` as elapsed time:
 
 The port runs `4e`, `c7`, `cc`, `cd`, `d0`, `d1`, `109` and `e0` in
 `Creature::run_simple_message_handler` and the same bodies for heroes.
+The creature and hero loops post message 1 whenever any decoded
+per-message handler returns 0, matching `0x471e90`'s tail after the
+handler call, so no-op rows, `c7`, `fb`'s 31st call, the cleanup
+handlers, failed tile tests and ally posts clear back to state 1.
 Heroes now carry `movement_mode` and `PrisonOwner`; `c7` clears the mode
 and the lightning reaction skips `0xfc` while `PrisonOwner` is nonzero.
 The shared `0x6172d0` no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and

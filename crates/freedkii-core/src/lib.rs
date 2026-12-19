@@ -19597,26 +19597,46 @@ impl World {
                 {
                     let _ = creature.post_message(1, tick);
                 }
-                let _ = creature.run_simple_message_handler(tick);
-                let _ = creature.run_torture_cleanup_handler();
+                if let Some(false) =
+                    creature.run_simple_message_handler(tick)
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) =
+                    creature.run_torture_cleanup_handler()
+                {
+                    let _ = creature.post_message(1, tick);
+                }
                 creature.run_kind_one_prison_clear();
-                let _ = creature.run_prison_message_handler_at(
-                    room_tile,
-                    tile_owner,
-                    tick,
-                );
-                let _ = creature.run_room_presence_handler_at(
-                    room_tile,
-                    tile_owner,
-                    side,
-                    tick,
-                );
+                if let Some(false) = creature
+                    .run_prison_message_handler_at(
+                        room_tile,
+                        tile_owner,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) = creature
+                    .run_room_presence_handler_at(
+                        room_tile,
+                        tile_owner,
+                        side,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
                 let owner_at = self.owner_position(side, keeper);
-                let _ = creature.run_heart_point_handler_at(
-                    &grid,
-                    owner_at,
-                    tick,
-                );
+                if let Some(false) = creature
+                    .run_heart_point_handler_at(
+                        &grid,
+                        owner_at,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
                 let record = creature.kind.kwd_index();
                 let chain_current = creature.brain.current;
                 if let Some(false) = creature.run_steal_gold_handler(
@@ -19642,7 +19662,7 @@ impl World {
                         let _ = creature.post_message(1, tick);
                     }
                 }
-                let _ = self.run_torture_ally_handler(
+                if let Some(false) = self.run_torture_ally_handler(
                     creature,
                     &grid,
                     keeper,
@@ -19651,36 +19671,44 @@ impl World {
                     &torture_allies,
                     tick,
                     &mut pending_ally_messages,
-                );
+                ) {
+                    let _ = creature.post_message(1, tick);
+                }
                 let station = torture_objects.iter().copied().find(|object| {
                     object.at == creature.at
                         && object.owner == side
                         && matches!(object.kind, 8 | 0x3d)
                 });
-                if let Some(true) = creature
-                    .run_torture_message_handler_at(
-                        room_tile,
-                        side,
-                        station,
-                        tick,
-                    )
-                {
-                    tortured_raises.push(creature.id);
-                }
-                let _ = creature.run_torture_station_handler_full_at(
+                match creature.run_torture_message_handler_at(
                     room_tile,
                     side,
-                    &torture_objects,
-                    &torture_allies,
-                    creature.kind.scoring_flags(),
+                    station,
                     tick,
-                    |station| {
-                        torture_contexts
-                            .get(&Self::torture_station_key(&station))
-                            .copied()
-                            .unwrap_or_default()
-                    },
-                );
+                ) {
+                    Some(true) => tortured_raises.push(creature.id),
+                    Some(false) => {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    None => {}
+                }
+                if let Some(false) = creature
+                    .run_torture_station_handler_full_at(
+                        room_tile,
+                        side,
+                        &torture_objects,
+                        &torture_allies,
+                        creature.kind.scoring_flags(),
+                        tick,
+                        |station| {
+                            torture_contexts
+                                .get(&Self::torture_station_key(&station))
+                                .copied()
+                                .unwrap_or_default()
+                        },
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
             }
             if self.tick_creature_clock(
                 creature,
@@ -22089,8 +22117,16 @@ impl World {
                     {
                         let _ = hero.brain.post(1, self.tick);
                     }
-                    let _ = hero.run_simple_message_handler(self.tick);
-                    let _ = hero.run_torture_cleanup_handler();
+                    if let Some(false) =
+                        hero.run_simple_message_handler(self.tick)
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) =
+                        hero.run_torture_cleanup_handler()
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
                     let record = self
                         .hero_species
                         .get(&hero.id)
@@ -22124,8 +22160,8 @@ impl World {
                             let _ = hero.brain.post(1, self.tick);
                         }
                     }
-                    let _ =
-                        self.run_torture_ally_handler_for_hero(
+                    if let Some(false) = self
+                        .run_torture_ally_handler_for_hero(
                             hero,
                             &grid,
                             keeper,
@@ -22134,7 +22170,10 @@ impl World {
                             &torture_allies,
                             self.tick,
                             &mut pending_ally_messages,
-                        );
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
                     let flags = creature_record_flags(record)
                         .unwrap_or_else(|| hero.kind.scoring_flags());
                     let station = torture_objects
@@ -22145,26 +22184,36 @@ impl World {
                                 && object.owner == side
                                 && matches!(object.kind, 8 | 0x3d)
                         });
-                    let _ = hero.run_torture_message_handler_at(
-                        room_tile,
-                        side,
-                        station,
-                        self.tick,
-                    );
-                    let _ = hero.run_torture_station_handler_full_at(
-                        room_tile,
-                        side,
-                        &torture_objects,
-                        &torture_allies,
-                        flags,
-                        self.tick,
-                        |station| {
-                            torture_contexts
-                                .get(&Self::torture_station_key(&station))
-                                .copied()
-                                .unwrap_or_default()
-                        },
-                    );
+                    if let Some(false) =
+                        hero.run_torture_message_handler_at(
+                            room_tile,
+                            side,
+                            station,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero
+                        .run_torture_station_handler_full_at(
+                            room_tile,
+                            side,
+                            &torture_objects,
+                            &torture_allies,
+                            flags,
+                            self.tick,
+                            |station| {
+                                torture_contexts
+                                    .get(&Self::torture_station_key(
+                                        &station,
+                                    ))
+                                    .copied()
+                                    .unwrap_or_default()
+                            },
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
                 }
             }
             if hero.sleep > 0 {
@@ -44500,6 +44549,64 @@ mod tests {
             world.heroes[0].hp > 900,
             "the Fireball's 300 damage never reaches past the wall"
         );
+    }
+
+    #[test]
+    fn zero_message_handlers_reset_the_actor_to_message_one() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let id = world.spawn_creature(CreatureKind::Goblin, (5, 5));
+        {
+            let creature = world
+                .creatures
+                .iter_mut()
+                .find(|creature| creature.id == id)
+                .unwrap();
+            creature.owner = GOOD_PLAYER;
+            creature.brain.current = 0xc7;
+            creature.movement_mode = 1;
+        }
+        let mut hero = test_hero(9, (15, 5), 100);
+        hero.move_cooldown = 1_000_000;
+        hero.brain.current = 0xfa;
+        world.heroes.push(hero);
+        world.step();
+        let creature = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == id)
+            .unwrap();
+        assert_eq!(creature.brain.current, 1);
+        assert_eq!(creature.movement_mode, 0);
+        let hero = world
+            .heroes
+            .iter()
+            .find(|hero| hero.id == 9)
+            .unwrap();
+        assert_eq!(hero.brain.current, 1);
+
+        let id = world.spawn_creature(CreatureKind::Imp, (5, 6));
+        {
+            let creature = world
+                .creatures
+                .iter_mut()
+                .find(|creature| creature.id == id)
+                .unwrap();
+            creature.owner = GOOD_PLAYER;
+            creature.brain.current = 0x82;
+            creature.action_id = 0x14;
+            creature.brain.torture_word_64 = 7;
+        }
+        world.step();
+        let creature = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == id)
+            .unwrap();
+        assert_eq!(creature.brain.current, 1);
+        assert_eq!(creature.brain.torture_word_64, 0);
+        assert_eq!(creature.action_id, 0);
     }
 
 }
