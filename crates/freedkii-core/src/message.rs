@@ -336,6 +336,29 @@ pub struct MessageBrain {
     pub map_other_count: u8,
     /// Player word at `+0x469` paired with the map reveal count.
     pub map_other_player: u16,
+    /// Action flag byte at `+0x462`, rewritten by the `0x486040`..
+    /// `0x486200` setters. Bit 0 is `0x486040`, bit 1 `0x486070`, bit 2
+    /// `0x4860a0`, bit 3 `0x4860d0`, bit 4 `0x486190`, bit 5 `0x486100`,
+    /// bit 6 `0x486130`, bit 7 `0x486160`, and the `0x486200` writer sets
+    /// bit 9 of the surrounding word. It starts `0x09`.
+    pub flags_462: u8,
+    /// Stored lair id at `+0x4f5`, read by the `0x4604b0` selector.
+    pub lair_id: u16,
+    /// Stored lair point at `+0x4f7`/`+0x4f9`, in tiles.
+    pub lair_point: Option<(i32, i32)>,
+    /// Point post flag at `+0x4fb`, used by the `0x46e650` tail.
+    pub point_flag: u8,
+    /// Hidden pointer `+0x108` stand-in; blocks `0x49d660`/`0x49d6a0`.
+    pub mapped_hidden: bool,
+    /// Speech state word at `+0x110`, stored by `0x49d6e0`.
+    pub speech_state: u32,
+    /// Class trait byte `+0x8b` bit `0x40`, an occupancy mark input.
+    pub class_trait_0x40: bool,
+    /// Bit 26 of `+0x3e5` (`TileOccupied`) stand-in.
+    pub tile_occupied: bool,
+    /// Bits 7, 8 and 9 of `+0x3e9`, written by the `0x4861c0`,
+    /// `0x4861de` and `0x486200` setters.
+    pub flags_3e9: u32,
 }
 
 impl Default for MessageBrain {
@@ -390,11 +413,53 @@ impl Default for MessageBrain {
             selector_289: 0,
             map_other_count: 0,
             map_other_player: 0,
+            flags_462: 0x09,
+            lair_id: 0,
+            lair_point: None,
+            point_flag: 0,
+            mapped_hidden: false,
+            speech_state: 0,
+            class_trait_0x40: false,
+            tile_occupied: false,
+            flags_3e9: 0,
         }
     }
 }
 
 impl MessageBrain {
+    /// Set one bit of the `+0x462` action flag byte.
+    ///
+    /// Mirrors the `0x486040` (bit 0), `0x486070` (1), `0x4860a0` (2),
+    /// `0x4860d0` (3), `0x486190` (4), `0x486100` (5), `0x486130` (6)
+    /// and `0x486160` (7) setters.
+    pub fn set_flags_462_bit(&mut self, bit: u8, value: bool) {
+        if bit > 7 {
+            return;
+        }
+        let mask = 1u8 << bit;
+        if value {
+            self.flags_462 |= mask;
+        } else {
+            self.flags_462 &= !mask;
+        }
+    }
+
+    /// Set bit 7, 8 or 9 of the `+0x3e9` flag dword.
+    ///
+    /// Mirrors `0x4861c0` (bit 7), `0x4861de` (bit 8) and `0x486200`
+    /// (bit 9); other bits are left unchanged.
+    pub fn set_flags_3e9_bit(&mut self, bit: u32, value: bool) {
+        if !matches!(bit, 7 | 8 | 9) {
+            return;
+        }
+        let mask = 1u32 << bit;
+        if value {
+            self.flags_3e9 |= mask;
+        } else {
+            self.flags_3e9 &= !mask;
+        }
+    }
+
     /// Resolve the active state kind (`0x472F30`).
     ///
     /// Kind 2 is the delayed outer-message wrapper, so the active kind is

@@ -1738,6 +1738,27 @@ pub fn tile_name(tile: Tile) -> &'static str {
     }
 }
 
+/// One map-update side effect recorded by the `0x485190` stand-in.
+///
+/// The original writes tile flags through `0x44d680`/`0x44d790`, calls the
+/// sound system `0x50b3b0` at each tile centre and stores a map word
+/// through `0x44a770`. The port records the per-tile effect in this log
+/// and writes [`MAP_WORD_MARKED`] into the cell's map word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapUpdateEffect {
+    /// The square mark `0x44d680` set bit `0x2000` on the tile record.
+    Square { x: i32, y: i32 },
+    /// The light mark `0x44d790` set bit `0x40` on the tile record.
+    Light { x: i32, y: i32 },
+    /// `0x44d680` took its `0x4ddd10` branch for this occupied tile.
+    Turncoat { x: i32, y: i32, timer: u8 },
+}
+
+/// Stand-in map word written by the `0x44a770` side effect.
+const MAP_WORD_MARKED: u16 = 0x000d;
+/// Cap on retained map-update effects so long simulations stay bounded.
+const MAP_EVENT_LOG_CAP: usize = 256;
+
 /// A rectangular tile map.
 #[derive(Clone, Debug)]
 pub struct Grid {
@@ -1748,6 +1769,22 @@ pub struct Grid {
     /// keeps this on the map tile; `.kld` maps author it and the Keeper writes
     /// it as imps claim ground and rooms go up.
     owners: Vec<u8>,
+    /// Explicit occupant owner ids written by the `0x49d590` hook, row-major.
+    /// Zero means no explicit occupant; territory ownership stays in
+    /// [`Grid::owners`].
+    occupants: Vec<u8>,
+    /// Whether a cell's high nibble is managed by the occupant hook. Once
+    /// set, [`Grid::cell_owner_byte`] uses [`Grid::occupants`] and ignores
+    /// the territory fallback, so the `0x49d590` zero path makes the whole
+    /// cell byte zero without erasing territory ownership.
+    occupant_hooked: Vec<bool>,
+    /// Turncoat timer copied from the occupant actor (`thing+0x452`), used
+    /// by the `0x44d680` branch stand-in.
+    occupant_timers: Vec<u8>,
+    /// Cell map words written through the `0x44a770` stand-in.
+    map_words: Vec<u16>,
+    /// Recent map-update effects recorded by the `0x485190` stand-in.
+    map_events: Vec<MapUpdateEffect>,
     /// The authored `Terrain.kwd` code on each tile, row-major. It is usually
     /// the tile type's canonical code ([`Tile::terrain_code`]), but a `.kld`
     /// map distinguishes variants — Reinforced Wall 9, the bridges 17/26 —
@@ -1777,6 +1814,11 @@ impl Default for Grid {
             height: 0,
             tiles: Vec::new(),
             owners: Vec::new(),
+            occupants: Vec::new(),
+            occupant_hooked: Vec::new(),
+            occupant_timers: Vec::new(),
+            map_words: Vec::new(),
+            map_events: Vec::new(),
             codes: Vec::new(),
             walls: Vec::new(),
             dynamic: Vec::new(),
@@ -1794,6 +1836,11 @@ impl Grid {
             height,
             tiles: vec![fill; (width * height) as usize],
             owners: vec![0; (width * height) as usize],
+            occupants: vec![0; (width * height) as usize],
+            occupant_hooked: vec![false; (width * height) as usize],
+            occupant_timers: vec![0; (width * height) as usize],
+            map_words: vec![0; (width * height) as usize],
+            map_events: Vec::new(),
             codes: vec![fill.terrain_code(); (width * height) as usize],
             walls: vec![wall_max_for_code(fill.terrain_code()); (width * height) as usize],
             dynamic: vec![0; (width * height) as usize],
@@ -1815,6 +1862,11 @@ impl Grid {
             height,
             tiles,
             owners: vec![0; owned],
+            occupants: vec![0; owned],
+            occupant_hooked: vec![false; owned],
+            occupant_timers: vec![0; owned],
+            map_words: vec![0; owned],
+            map_events: Vec::new(),
             codes,
             walls,
             dynamic: vec![0; owned],
@@ -1953,6 +2005,118 @@ impl Grid {
         }
     }
 
+    /// Explicit occupant owner id at `(x, y)`, or `None` when empty.
+    pub fn occupant_owner(&self, x: i32, y: i32) -> Option<u8> {
+        self.index(x, y)
+            .and_then(|i| (self.occupants[i] != 0).then_some(self.occupants[i]))
+    }
+
+    /// The high-nibble owner byte at `(x, y)`.
+    ///
+    /// A hooked cell uses [`Grid::occupants`] even when zero, matching
+    /// `0x49d590`'s whole-byte zero path; other cells fall back to the
+    /// territory owner in [`Grid::owners`].
+    pub fn cell_owner_byte(&self, x: i32, y: i32) -> Option<u8> {
+        self.index(x, y).map(|i| {
+            let owner = if self.occupant_hooked[i] {
+                self.occupants[i]
+            } else {
+                self.owners[i]
+            };
+            (owner & 0xf) << 4
+        })
+    }
+
+    /// Apply the `0x49d590(thing, 1)` occupant write at `(x, y)`.
+    ///
+    /// The high nibble is `owner`, bit `0x4` is set when `lit` (class trait
+    /// `0x40` or speech state `+0x110` nonzero) and bit `0x2` when
+    /// [`Grid::cell_cover`] is set. The territory owner is left alone.
+    pub fn write_cell_occupant(
+        &mut self,
+        x: i32,
+        y: i32,
+        owner: u8,
+        lit: bool,
+    ) -> bool {
+        match self.index(x, y) {
+            Some(i) => {
+                self.occupant_hooked[i] = true;
+                self.occupants[i] = owner & 0xf;
+                let mut bits = 0;
+                if lit {
+                    bits |= 0x4;
+                }
+                if self.cover[i] {
+                    bits |= 0x2;
+                }
+                self.dynamic[i] = bits;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Apply the `0x49d590(thing, 0)` zero path at `(x, y)`.
+    ///
+    /// It acts only when the old high nibble is nonzero and then makes the
+    /// whole cell byte zero, including the dynamic bits.
+    pub fn clear_cell_occupant(&mut self, x: i32, y: i32) -> bool {
+        match self.index(x, y) {
+            Some(i) => {
+                let old = if self.occupant_hooked[i] {
+                    self.occupants[i]
+                } else {
+                    self.owners[i]
+                };
+                if old & 0xf != 0 {
+                    self.occupant_hooked[i] = true;
+                    self.occupants[i] = 0;
+                    self.occupant_timers[i] = 0;
+                    self.dynamic[i] = 0;
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Store the occupant's turncoat timer byte at `(x, y)`.
+    pub fn set_occupant_turncoat(
+        &mut self,
+        x: i32,
+        y: i32,
+        timer: u8,
+    ) -> bool {
+        match self.index(x, y) {
+            Some(i) => {
+                self.occupant_timers[i] = timer;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Turncoat timer copied from the occupant, or `None` off the map.
+    pub fn occupant_turncoat(&self, x: i32, y: i32) -> Option<u8> {
+        self.index(x, y).map(|i| self.occupant_timers[i])
+    }
+
+    /// Toggle the dynamic `0x4` speech mark while preserving `0x2`.
+    pub fn set_cell_lit(&mut self, x: i32, y: i32, lit: bool) -> bool {
+        match self.index(x, y) {
+            Some(i) => {
+                if lit {
+                    self.dynamic[i] |= 0x4;
+                } else {
+                    self.dynamic[i] &= !0x4;
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Dynamic cell bits (`0x2` concealed, `0x4` marked) at `(x, y)`.
     pub fn cell_dynamic(&self, x: i32, y: i32) -> Option<u8> {
         self.index(x, y).map(|i| self.dynamic[i] & 0x6)
@@ -2048,6 +2212,39 @@ impl Grid {
         if let Some(i) = self.index(x, y) {
             self.map_marks[i] |= bit;
         }
+    }
+
+    /// Map word written by the `0x44a770` stand-in at `(x, y)`.
+    pub fn map_word(&self, x: i32, y: i32) -> Option<u16> {
+        self.index(x, y).map(|i| self.map_words[i])
+    }
+
+    /// All map words in row-major order.
+    pub fn map_words(&self) -> &[u16] {
+        &self.map_words
+    }
+
+    fn write_map_word(&mut self, x: i32, y: i32, value: u16) {
+        if let Some(i) = self.index(x, y) {
+            self.map_words[i] = value;
+        }
+    }
+
+    /// Map-update effects recorded by the `0x485190` stand-in.
+    pub fn map_events(&self) -> &[MapUpdateEffect] {
+        &self.map_events
+    }
+
+    /// Drop the retained map-update effects.
+    pub fn clear_map_events(&mut self) {
+        self.map_events.clear();
+    }
+
+    fn push_map_event(&mut self, effect: MapUpdateEffect) {
+        if self.map_events.len() >= MAP_EVENT_LOG_CAP {
+            self.map_events.remove(0);
+        }
+        self.map_events.push(effect);
     }
 
     /// Number of tiles equal to `tile`.
@@ -4840,7 +5037,7 @@ fn reach_cell_byte(
     y: i32,
 ) -> Option<u8> {
     let tile = grid.get(x, y)?;
-    let mut byte = (grid.owner(x, y) & 0xf) << 4;
+    let mut byte = grid.cell_owner_byte(x, y)?;
     if blocked.contains(&(x, y))
         || matches!(tile, Tile::Rock | Tile::Door)
         || terrain_is_solid(grid.terrain_code(x, y))
@@ -5036,9 +5233,27 @@ fn update_map_around_actor(
         let y1 = (at.1 + radius).min(grid.height() - 1);
         for y in y0..=y1 {
             for x in x0..=x1 {
-                if grid.owner(x, y) != 0 {
-                    grid.mark_map_update(x, y, 0x1);
+                if grid.owner(x, y) == 0 {
+                    continue;
                 }
+                let marks = grid.map_update_marks(x, y).unwrap_or(0);
+                if marks & 0x1 != 0 {
+                    continue;
+                }
+                let timer = grid.occupant_turncoat(x, y).unwrap_or(0);
+                if grid.occupant_owner(x, y).is_some()
+                    && matches!(timer, 3 | 4 | 8)
+                {
+                    grid.push_map_event(MapUpdateEffect::Turncoat {
+                        x,
+                        y,
+                        timer,
+                    });
+                    continue;
+                }
+                grid.mark_map_update(x, y, 0x1);
+                grid.write_map_word(x, y, MAP_WORD_MARKED);
+                grid.push_map_event(MapUpdateEffect::Square { x, y });
             }
         }
     }
@@ -5066,10 +5281,273 @@ fn update_map_around_actor(
             let dy = i64::from(ty - cy);
             let sum = ((dx * dx) >> 12) + ((dy * dy) >> 12);
             if sum < r2 {
+                let marks = grid.map_update_marks(x, y).unwrap_or(0);
+                if marks & 0x2 != 0 {
+                    continue;
+                }
                 grid.mark_map_update(x, y, 0x2);
+                grid.write_map_word(x, y, MAP_WORD_MARKED);
+                grid.push_map_event(MapUpdateEffect::Light { x, y });
             }
         }
     }
+}
+
+/// One owned thing reached by the Good-player branch of `0x4604b0`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetSelectorThing {
+    /// Thing position in tiles.
+    pub at: (i32, i32),
+    /// `byte [thing+0x32] & 1`; disabled entries are skipped.
+    pub enabled: bool,
+}
+
+/// The scratch target tested by `0x4604b0` after the room attempts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetSelectorScratch {
+    /// Target position in tiles.
+    pub at: (i32, i32),
+    /// Thing class at `+0x12`; only classes 0 and 3 enter the retry.
+    pub class: u16,
+    /// False when the thing lookup fails (`0x6d85c8` byte zero).
+    pub live: bool,
+}
+
+/// Inputs for the `0x4604b0` target selector stand-in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TargetSelectorInputs {
+    /// Owned-thing chain for a Good-player seeker.
+    pub good_things: Vec<TargetSelectorThing>,
+    /// Overrides [`MessageBrain::lair_id`] when nonzero.
+    pub lair_id: u16,
+    /// Point looked up through the lair id table.
+    pub lair_point: Option<(i32, i32)>,
+    /// Kind-5 room centre returned by `0x4bc4b0`.
+    pub heart_room: Option<(i32, i32)>,
+    /// Eligible any-room candidates tried through `0x4bc410`.
+    pub rooms: Vec<(i32, i32)>,
+    /// Scratch target from `thing+0x4f5`.
+    pub scratch_target: Option<TargetSelectorScratch>,
+}
+
+/// Result of the `0x4604b0` target selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TargetSelectorResult {
+    /// Point in 12.12 engine coordinates.
+    pub point: (i32, i32),
+    /// The point's tile (`point >> 12`).
+    pub tile: (i32, i32),
+}
+
+fn selector_center(at: (i32, i32)) -> (i32, i32) {
+    ((at.0 << 12) + 0x800, (at.1 << 12) + 0x800)
+}
+
+fn selector_rng(map_rng: &mut u32) -> u32 {
+    *map_rng = map_rng_step(*map_rng);
+    map_rng_draw(*map_rng)
+}
+
+/// Run the selection logic of `0x4604b0` as a documented stand-in.
+///
+/// The original reads owned-thing chains, room lists, the lair id table,
+/// map reach calls and the level LCG. This port takes those inputs
+/// explicitly, uses [`path_is_reachable`] and [`line_is_clear`] for the
+/// reach and line checks, posts `0xc4` through [`MessageBrain::post`] when
+/// the active kind is not `0x16`, and returns the accepted point. The
+/// caller commits the point and applies the actor tail.
+///
+/// The original quirk after the three any-room attempts is preserved: the
+/// scratch-target loop leaves `[f0]` at 3, so it enters the neighbour loop
+/// at index 3 and has only two neighbour attempts, which can overwrite or
+/// clear the scratch point.
+#[allow(clippy::too_many_arguments)]
+pub fn select_target_point(
+    brain: &mut MessageBrain,
+    owner: u8,
+    actor_at: (i32, i32),
+    species: u8,
+    inputs: &TargetSelectorInputs,
+    map_rng: &mut u32,
+    grid: &Grid,
+    blocked: &BTreeSet<(i32, i32)>,
+    tick: u64,
+) -> Option<TargetSelectorResult> {
+    let _ = species;
+    let actor_point = selector_center(actor_at);
+    let mut candidate: Option<(i32, i32)> = None;
+    let mut direct = false;
+    let mut neighbour_start: i32 = 0;
+
+    if owner == GOOD_PLAYER {
+        if brain.flags_462 & 0x10 == 0 {
+            return None;
+        }
+        for thing in &inputs.good_things {
+            if !thing.enabled {
+                continue;
+            }
+            if path_is_reachable(grid, blocked, actor_at, thing.at) {
+                candidate = Some(selector_center(thing.at));
+                direct = true;
+                break;
+            }
+        }
+        if !direct {
+            return None;
+        }
+    } else {
+        let lair_id = if inputs.lair_id != 0 {
+            inputs.lair_id
+        } else {
+            brain.lair_id
+        };
+        if lair_id != 0 {
+            let point = inputs.lair_point?;
+            candidate = Some(selector_center(point));
+            direct = true;
+        } else {
+            if let Some(room) = inputs.heart_room {
+                let draw_x = selector_rng(map_rng);
+                let draw_y = selector_rng(map_rng);
+                let off_x = if draw_x & 1 != 0 { -2 } else { 2 };
+                let off_y = if draw_y & 1 != 0 { -2 } else { 2 };
+                let tile = (room.0 + off_x, room.1 + off_y);
+                if path_is_reachable(grid, blocked, actor_at, tile) {
+                    candidate = Some(selector_center(tile));
+                    direct = true;
+                }
+            }
+            if !direct {
+                let mut room_index = 0usize;
+                let mut attempts = 0u8;
+                while attempts < 3 {
+                    let Some(&room) = inputs.rooms.get(room_index)
+                    else {
+                        return None;
+                    };
+                    room_index += 1;
+                    if path_is_reachable(grid, blocked, actor_at, room)
+                    {
+                        candidate = Some(selector_center(room));
+                        direct = true;
+                        break;
+                    }
+                    attempts += 1;
+                }
+                if !direct {
+                    neighbour_start = 3;
+                    if let Some(scratch) = inputs.scratch_target {
+                        if scratch.live
+                            && matches!(scratch.class, 0 | 3)
+                        {
+                            let mut dx = scratch.at.0 - actor_at.0;
+                            let mut dy = scratch.at.1 - actor_at.1;
+                            if dx == 0 {
+                                let draw = selector_rng(map_rng);
+                                dx = if draw & 1 != 0 { 1 } else { -1 };
+                            }
+                            if dy == 0 {
+                                let draw = selector_rng(map_rng);
+                                dy = if draw & 1 != 0 { 1 } else { -1 };
+                            }
+                            let mut attempt = 0;
+                            while attempt < 5 {
+                                let div_x = if dx != 0 {
+                                    (dx * 4).abs()
+                                } else {
+                                    1
+                                };
+                                let draw = selector_rng(map_rng);
+                                let mut ox = ((draw
+                                    % (div_x as u32))
+                                    << 12) as i32;
+                                let div_y = if dy != 0 {
+                                    (dy * 4).abs()
+                                } else {
+                                    1
+                                };
+                                let draw = selector_rng(map_rng);
+                                let mut oy = ((draw
+                                    % (div_y as u32))
+                                    << 12) as i32;
+                                if dx > 0 {
+                                    ox = -ox;
+                                }
+                                if dy > 0 {
+                                    oy = -oy;
+                                }
+                                let point = (
+                                    actor_point.0 + ox,
+                                    actor_point.1 + oy,
+                                );
+                                let tile = (point.0 >> 12, point.1 >> 12);
+                                if grid.get(tile.0, tile.1).is_some()
+                                    && line_is_clear(
+                                        grid, actor_at, tile,
+                                    )
+                                {
+                                    candidate = Some(point);
+                                    break;
+                                }
+                                attempt += 1;
+                            }
+                            if attempt >= 5 {
+                                candidate = None;
+                            }
+                        } else {
+                            neighbour_start = 0;
+                        }
+                    } else {
+                        neighbour_start = 0;
+                    }
+                }
+            }
+        }
+    }
+
+    if !direct {
+        let mut index = neighbour_start;
+        while index < 5 {
+            let draw_x = selector_rng(map_rng);
+            let draw_y = selector_rng(map_rng);
+            let ox = ((draw_x % 3) << 12) as i32 - 0x1000;
+            let oy = ((draw_y % 3) << 12) as i32 - 0x1000;
+            let point = (
+                actor_point.0 + ox,
+                actor_point.1 + oy,
+            );
+            let tile = (point.0 >> 12, point.1 >> 12);
+            if grid.get(tile.0, tile.1).is_some()
+                && line_is_clear(grid, actor_at, tile)
+            {
+                candidate = Some(point);
+                index = 6;
+                break;
+            }
+            index += 1;
+        }
+        if index >= 5 {
+            candidate = None;
+        }
+    }
+    let point = candidate?;
+    if point.0 == 0 {
+        return None;
+    }
+    let active = brain.active_kind();
+    let state_ok = if active == Some(0x16) {
+        true
+    } else {
+        brain.post(0xc4, tick).accepted
+    };
+    if !state_ok {
+        return None;
+    }
+    Some(TargetSelectorResult {
+        point,
+        tile: (point.0 >> 12, point.1 >> 12),
+    })
 }
 
 /// The `0x489a40` gate for the possessed-follow helper `0x460ca0`.
@@ -5829,6 +6307,80 @@ impl Creature {
         }
     }
 
+    /// Set one bit of the `+0x462` action flag byte (`0x486040` family).
+    pub fn set_flag_462(&mut self, bit: u8, value: bool) {
+        self.brain.set_flags_462_bit(bit, value);
+    }
+
+    /// Set bit 7, 8 or 9 of the `+0x3e9` flag dword (`0x4861c0` family).
+    pub fn set_flag_3e9(&mut self, bit: u32, value: bool) {
+        self.brain.set_flags_3e9_bit(bit, value);
+    }
+
+    /// Write this actor's cell through the `0x49d590(thing, 1)` hook.
+    ///
+    /// The owner nibble is the actor's 1-based owner, bit `0x4` is set
+    /// when the class trait `0x40` or speech state `+0x110` is nonzero,
+    /// and bit `0x2` follows [`Grid::cell_cover`].
+    pub fn write_map_cell(&mut self, grid: &mut Grid) {
+        let lit = self.brain.class_trait_0x40
+            || self.brain.speech_state != 0;
+        let ok = grid.write_cell_occupant(
+            self.at.0,
+            self.at.1,
+            self.owner,
+            lit,
+        );
+        if ok {
+            let timer = (self.turncoat_timer & 0xff) as u8;
+            grid.set_occupant_turncoat(self.at.0, self.at.1, timer);
+        }
+        self.brain.tile_occupied = ok;
+    }
+
+    /// Clear this actor's cell through the `0x49d590(thing, 0)` hook.
+    pub fn clear_map_cell(&mut self, grid: &mut Grid) {
+        grid.clear_cell_occupant(self.at.0, self.at.1);
+        self.brain.tile_occupied = false;
+    }
+
+    /// Move the actor's map cell through `0x49d660`.
+    ///
+    /// The old cell is cleared, `at` is replaced, and occupancy is
+    /// rewritten only when the hidden pointer `+0x108` is clear.
+    pub fn relocate_map_cell(&mut self, grid: &mut Grid, at: (i32, i32)) {
+        if self.at != at {
+            self.clear_map_cell(grid);
+            self.at = at;
+        }
+        if !self.brain.mapped_hidden {
+            self.write_map_cell(grid);
+        }
+    }
+
+    /// Change owner through `0x49d660(thing, player_id)`.
+    ///
+    /// The old cell is cleared, the owner id is stored, and occupancy is
+    /// rewritten only when the hidden pointer `+0x108` is clear.
+    pub fn set_owner_mapped(&mut self, grid: &mut Grid, player_id: u8) {
+        self.clear_map_cell(grid);
+        self.owner = player_id;
+        if !self.brain.mapped_hidden {
+            self.write_map_cell(grid);
+        }
+    }
+
+    /// Run `0x49d6a0`/`0x49d6e0`: record sound/speech state and toggle
+    /// only the dynamic `0x4` mark on the actor's current cell.
+    pub fn set_speech_state(&mut self, grid: &mut Grid, arg: u32) {
+        if self.brain.mapped_hidden {
+            return;
+        }
+        self.brain.sound_handle = if arg != 0 { 0xe9 } else { 0xea };
+        self.brain.speech_state = arg;
+        grid.set_cell_lit(self.at.0, self.at.1, arg != 0);
+    }
+
     /// Post a message id through `0x471c10` at `tick` with no room tile.
     pub fn post_message(&mut self, id: u16, tick: u64) -> DispatchOutcome {
         self.post_message_at(id, tick, None)
@@ -6341,21 +6893,87 @@ impl Creature {
 
     /// Apply the accepted tail of the target selector `0x4604b0`.
     ///
-    /// The original selection logic needs owned-thing chains, room and
-    /// heart lookups, line of sight and the LCG; this helper models only
-    /// the accepted tail. It sets movement mode 1 (`0x480ce0`), keeps the
-    /// sound handle nonzero as the manager event `0xdc` stand-in, and
-    /// for every species except Imp (`+0x36e != 1`) stores the actor's
-    /// own tile in `+0x51d`/`+0x51f` and `tick as u32` in `+0x521`.
+    /// Sets movement mode 1 (`0x480ce0`), always writes the sound manager
+    /// stand-in `0xdc`, and for every species except Imp (`+0x36e != 1`)
+    /// stores the actor's x tile in both `+0x51d` and `+0x51f` (the
+    /// original reads `creature+0x1a` twice) and `tick as u32` in
+    /// `+0x521`.
     pub fn accept_target_block(&mut self, tick: u64) -> bool {
         self.movement_mode = 1;
-        if self.brain.sound_handle == 0 {
-            self.brain.sound_handle = 0xdc;
-        }
+        self.brain.sound_handle = 0xdc;
         if self.kind.kwd_index() != 1 {
             self.brain.target_block_x = self.at.0 as u16;
             self.brain.target_block_y = self.at.1 as u16;
             self.brain.target_block_deadline = tick as u32;
+        }
+        true
+    }
+
+    /// Run the full `0x4604b0` selector and accepted tail on this actor.
+    ///
+    /// Selection uses [`select_target_point`]; the point is then committed
+    /// through the `0x46e650` stand-in with flag `0xe8`, retrying with
+    /// `0x68` only when the first point post rejects.
+    pub fn run_target_selector(
+        &mut self,
+        grid: &Grid,
+        blocked: &BTreeSet<(i32, i32)>,
+        inputs: &TargetSelectorInputs,
+        map_rng: &mut u32,
+        tick: u64,
+    ) -> bool {
+        let species = self.kind.kwd_index() as u8;
+        let Some(choice) = select_target_point(
+            &mut self.brain,
+            self.owner,
+            self.at,
+            species,
+            inputs,
+            map_rng,
+            grid,
+            blocked,
+            tick,
+        ) else {
+            return false;
+        };
+        let outer = if self.owner == GOOD_PLAYER { 0x107 } else { 0xc7 };
+        let posted = self.post_selector_point(
+            grid, choice.point, outer, 0xe8, tick,
+        ) || self.post_selector_point(
+            grid, choice.point, outer, 0x68, tick,
+        );
+        if !posted {
+            return false;
+        }
+        self.accept_target_block(tick)
+    }
+
+    /// Commit a selector point through the `0x46e650` stand-in.
+    ///
+    /// Validation requires the point's tile to be on the map; the port
+    /// then posts message 6 through the normal dispatch, records the
+    /// outer id, point tile and point flag, and cancels an active job.
+    pub fn post_selector_point(
+        &mut self,
+        grid: &Grid,
+        point: (i32, i32),
+        outer: u16,
+        flag: u8,
+        tick: u64,
+    ) -> bool {
+        let tile = (point.0 >> 12, point.1 >> 12);
+        if grid.get(tile.0, tile.1).is_none() {
+            return false;
+        }
+        let outcome = self.post_message_at(6, tick, None);
+        if !outcome.accepted {
+            return false;
+        }
+        self.brain.outer = outer;
+        self.brain.point = Some(tile);
+        self.brain.point_flag = flag;
+        if wind_job_active(self.action_id) {
+            clear_work_action(self);
         }
         true
     }
@@ -8322,6 +8940,79 @@ impl Hero {
         self.at = at;
     }
 
+    /// Set one bit of the `+0x462` action flag byte (`0x486040` family).
+    pub fn set_flag_462(&mut self, bit: u8, value: bool) {
+        self.brain.set_flags_462_bit(bit, value);
+    }
+
+    /// Set bit 7, 8 or 9 of the `+0x3e9` flag dword (`0x4861c0` family).
+    pub fn set_flag_3e9(&mut self, bit: u32, value: bool) {
+        self.brain.set_flags_3e9_bit(bit, value);
+    }
+
+    /// Write this actor's cell through the `0x49d590(thing, 1)` hook.
+    pub fn write_map_cell(&mut self, grid: &mut Grid) {
+        let lit = self.brain.class_trait_0x40
+            || self.brain.speech_state != 0;
+        let owner = self.effective_side();
+        let ok = grid.write_cell_occupant(
+            self.at.0,
+            self.at.1,
+            owner,
+            lit,
+        );
+        if ok {
+            let timer = (self.turncoat_timer & 0xff) as u8;
+            grid.set_occupant_turncoat(self.at.0, self.at.1, timer);
+        }
+        self.brain.tile_occupied = ok;
+    }
+
+    /// Clear this actor's cell through the `0x49d590(thing, 0)` hook.
+    pub fn clear_map_cell(&mut self, grid: &mut Grid) {
+        grid.clear_cell_occupant(self.at.0, self.at.1);
+        self.brain.tile_occupied = false;
+    }
+
+    /// Move the actor's map cell through `0x49d660`.
+    pub fn relocate_map_cell(&mut self, grid: &mut Grid, at: (i32, i32)) {
+        if self.at != at {
+            self.clear_map_cell(grid);
+            self.at = at;
+        }
+        if !self.brain.mapped_hidden {
+            self.write_map_cell(grid);
+        }
+    }
+
+    /// Change owner through `0x49d660(thing, player_id)`.
+    pub fn set_owner_mapped(&mut self, grid: &mut Grid, player_id: u8) {
+        self.clear_map_cell(grid);
+        if player_id == GOOD_PLAYER {
+            self.turncoat_timer = 0;
+            self.turncoat_player = 0;
+        } else {
+            self.turncoat_player = player_id;
+            if self.turncoat_timer == 0 {
+                self.turncoat_timer = 1;
+            }
+        }
+        if !self.brain.mapped_hidden {
+            self.write_map_cell(grid);
+        }
+    }
+
+    /// Run `0x49d6a0`/`0x49d6e0`: record sound/speech state and toggle
+    /// only the dynamic `0x4` mark on the actor's current cell.
+    pub fn set_speech_state(&mut self, grid: &mut Grid, arg: u32) {
+        if self.brain.mapped_hidden {
+            return;
+        }
+        self.brain.sound_handle = if arg != 0 { 0xe9 } else { 0xea };
+        self.brain.speech_state = arg;
+        grid.set_cell_lit(self.at.0, self.at.1, arg != 0);
+    }
+
     /// Start a reaction action as `0x48e700` does with argument 1.
     ///
     /// Clears the bits and target, stores timer `1 + 1` and clears bit 0
@@ -9204,13 +9895,73 @@ impl Hero {
     /// check as [`Creature::accept_target_block`].
     pub fn accept_target_block(&mut self, tick: u64) -> bool {
         self.movement_mode = 1;
-        if self.brain.sound_handle == 0 {
-            self.brain.sound_handle = 0xdc;
-        }
+        self.brain.sound_handle = 0xdc;
         if self.kind.kwd_index() != 1 {
             self.brain.target_block_x = self.at.0 as u16;
             self.brain.target_block_y = self.at.1 as u16;
             self.brain.target_block_deadline = tick as u32;
+        }
+        true
+    }
+
+    /// Run the full `0x4604b0` selector and accepted tail on this hero.
+    pub fn run_target_selector(
+        &mut self,
+        grid: &Grid,
+        blocked: &BTreeSet<(i32, i32)>,
+        inputs: &TargetSelectorInputs,
+        map_rng: &mut u32,
+        tick: u64,
+    ) -> bool {
+        let species = self.kind.kwd_index() as u8;
+        let owner = self.effective_side();
+        let Some(choice) = select_target_point(
+            &mut self.brain,
+            owner,
+            self.at,
+            species,
+            inputs,
+            map_rng,
+            grid,
+            blocked,
+            tick,
+        ) else {
+            return false;
+        };
+        let outer = if owner == GOOD_PLAYER { 0x107 } else { 0xc7 };
+        let posted = self.post_selector_point(
+            grid, choice.point, outer, 0xe8, tick,
+        ) || self.post_selector_point(
+            grid, choice.point, outer, 0x68, tick,
+        );
+        if !posted {
+            return false;
+        }
+        self.accept_target_block(tick)
+    }
+
+    /// Commit a selector point through the `0x46e650` stand-in.
+    pub fn post_selector_point(
+        &mut self,
+        grid: &Grid,
+        point: (i32, i32),
+        outer: u16,
+        flag: u8,
+        tick: u64,
+    ) -> bool {
+        let tile = (point.0 >> 12, point.1 >> 12);
+        if grid.get(tile.0, tile.1).is_none() {
+            return false;
+        }
+        let outcome = self.brain.post(6, tick);
+        if !outcome.accepted {
+            return false;
+        }
+        self.brain.outer = outer;
+        self.brain.point = Some(tile);
+        self.brain.point_flag = flag;
+        if wind_job_active(self.action_id) {
+            clear_hero_action(self);
         }
         true
     }
@@ -13771,6 +14522,8 @@ impl World {
             let max = creature.max_hp();
             creature.hp = (max * placed.health_percent.min(100) as i32 / 100).clamp(1, max);
             world.creatures.push(creature);
+            let index = world.creatures.len() - 1;
+            world.write_creature_occupancy(index);
         }
 
         // A rival Keeper's authored army stands in its own dungeon from the
@@ -13814,6 +14567,8 @@ impl World {
                 let max = creature.max_hp();
                 creature.hp = (max * unit.health_percent.min(100) as i32 / 100).clamp(1, max);
                 world.creatures.push(creature);
+            let index = world.creatures.len() - 1;
+            world.write_creature_occupancy(index);
             }
             world.log(format!(
                 "{}'s dungeon lies in the rock, its heart at ({}, {}).",
@@ -13841,6 +14596,8 @@ impl World {
             let max = creature.max_hp();
             creature.hp = (max * placed.health_percent.min(100) as i32 / 100).clamp(1, max);
             world.creatures.push(creature);
+            let index = world.creatures.len() - 1;
+            world.write_creature_occupancy(index);
         }
 
         for placed in &scenario.heroes {
@@ -13902,6 +14659,8 @@ impl World {
                 prison_owner: 0,
                 combat_pit_fighter: false,
             });
+            let index = world.heroes.len() - 1;
+            world.write_hero_occupancy(index);
             world.hero_species.insert(id, placed.species);
             if placed.trigger != 0 {
                 world.hero_trees.insert(id, placed.trigger);
@@ -14117,6 +14876,8 @@ impl World {
             // next map's trigger file would give that id a different meaning.
             creature.trigger = 0;
             next.creatures.push(creature);
+            let index = next.creatures.len() - 1;
+            next.write_creature_occupancy(index);
         }
         if carried_count > 0 {
             next.log(format!(
@@ -14248,9 +15009,86 @@ impl World {
         // heals the increase, so an authored level arrives at full health.
         creature.hp = creature.max_hp();
         self.creatures.push(creature);
+        if let Some(index) = self.creatures.len().checked_sub(1) {
+            self.write_creature_occupancy(index);
+        }
         self.script_state.creatures_created = self.script_state.creatures_created.saturating_add(1);
         id
     }
+
+    /// Resolve an actor owner for the map high nibble.
+    ///
+    /// A zero owner is the port's legacy spelling of the human Keeper, so
+    /// occupancy writes use the resolved Keeper id.
+    fn occupancy_owner(&self, owner: u8) -> u8 {
+        if owner == 0 {
+            self.keeper_id()
+        } else {
+            owner
+        }
+    }
+
+    fn write_creature_occupancy(&mut self, index: usize) {
+        let at = self.creatures[index].at;
+        let owner = self.occupancy_owner(self.creatures[index].owner);
+        let lit = self.creatures[index].brain.class_trait_0x40
+            || self.creatures[index].brain.speech_state != 0;
+        let ok = self.grid.write_cell_occupant(at.0, at.1, owner, lit);
+        if ok {
+            let timer = (self.creatures[index].turncoat_timer & 0xff) as u8;
+            self.grid.set_occupant_turncoat(at.0, at.1, timer);
+        }
+        self.creatures[index].brain.tile_occupied = ok;
+    }
+
+    fn write_creature_occupancy_by_id(&mut self, id: u32) {
+        if let Some(index) = self
+            .creatures
+            .iter()
+            .position(|creature| creature.id == id)
+        {
+            self.write_creature_occupancy(index);
+        }
+    }
+
+    fn clear_creature_occupancy_at(&mut self, at: (i32, i32)) {
+        self.grid.clear_cell_occupant(at.0, at.1);
+    }
+
+    fn relocate_creature_occupancy(&mut self, index: usize, at: (i32, i32)) {
+        let old = self.creatures[index].at;
+        if old != at {
+            self.grid.clear_cell_occupant(old.0, old.1);
+            self.creatures[index].at = at;
+        }
+        if !self.creatures[index].brain.mapped_hidden {
+            self.write_creature_occupancy(index);
+        }
+    }
+
+    fn write_hero_occupancy(&mut self, index: usize) {
+        let at = self.heroes[index].at;
+        let owner = self.heroes[index].effective_side();
+        let lit = self.heroes[index].brain.class_trait_0x40
+            || self.heroes[index].brain.speech_state != 0;
+        let ok = self.grid.write_cell_occupant(at.0, at.1, owner, lit);
+        if ok {
+            let timer = (self.heroes[index].turncoat_timer & 0xff) as u8;
+            self.grid.set_occupant_turncoat(at.0, at.1, timer);
+        }
+        self.heroes[index].brain.tile_occupied = ok;
+    }
+
+    fn write_hero_occupancy_by_id(&mut self, id: u32) {
+        if let Some(index) = self.heroes.iter().position(|hero| hero.id == id) {
+            self.write_hero_occupancy(index);
+        }
+    }
+
+    fn clear_hero_occupancy_at(&mut self, at: (i32, i32)) {
+        self.grid.clear_cell_occupant(at.0, at.1);
+    }
+
 
     /// Record that the player lifted a creature with the hand. Front ends call
     /// this once their carry interaction succeeds; the level script watches it.
@@ -14520,16 +15358,24 @@ impl World {
         let Some(target_id) = target_id else {
             return;
         };
-        if let Some(target) = self
+        let mut restored = None;
+        if let Some(index) = self
             .creatures
-            .iter_mut()
-            .find(|creature| creature.id == target_id)
+            .iter()
+            .position(|creature| creature.id == target_id)
         {
-            if target.hypnotised {
-                target.owner = target.hypnotise_previous_owner;
-                target.hypnotised = false;
-                target.hypnotise_previous_owner = 0;
+            if self.creatures[index].hypnotised {
+                let at = self.creatures[index].at;
+                self.grid.clear_cell_occupant(at.0, at.1);
+                self.creatures[index].owner =
+                    self.creatures[index].hypnotise_previous_owner;
+                self.creatures[index].hypnotised = false;
+                self.creatures[index].hypnotise_previous_owner = 0;
+                restored = Some(index);
             }
+        }
+        if let Some(index) = restored {
+            self.write_creature_occupancy(index);
         }
     }
 
@@ -14638,14 +15484,17 @@ impl World {
                 .map(|creature| creature.owner)
                 .unwrap_or(0);
             let new_owner = self.creatures[index].owner;
-            if let Some(target) = self
+            if let Some(target_index) = self
                 .creatures
-                .iter_mut()
-                .find(|creature| creature.id == target_id)
+                .iter()
+                .position(|creature| creature.id == target_id)
             {
-                target.owner = new_owner;
-                target.hypnotised = true;
-                target.hypnotise_previous_owner = previous;
+                let at = self.creatures[target_index].at;
+                self.grid.clear_cell_occupant(at.0, at.1);
+                self.creatures[target_index].owner = new_owner;
+                self.creatures[target_index].hypnotised = true;
+                self.creatures[target_index].hypnotise_previous_owner = previous;
+                self.write_creature_occupancy(target_index);
             }
             self.creatures[index].hypnotise_target = Some(target_id);
             Ok(format!("{name} is hypnotised."))
@@ -14885,7 +15734,7 @@ impl World {
                 creature.id != flight.id && creature.at == tile
             });
         if tile_free {
-            self.creatures[held_index].at = tile;
+            self.relocate_creature_occupancy(held_index, tile);
         }
         if flight.z > 0 {
             self.thrown_creature = Some(flight);
@@ -14972,6 +15821,7 @@ impl World {
             .collect();
         let grid = self.grid.clone();
         let mut creature = self.creatures[index].clone();
+        let cast_from = creature.at;
         if facing != (0, 0) {
             creature.facing = facing;
         }
@@ -14985,6 +15835,10 @@ impl World {
             true,
         );
         self.creatures[index] = creature;
+        if self.creatures[index].at != cast_from {
+            self.grid.clear_cell_occupant(cast_from.0, cast_from.1);
+            self.write_creature_occupancy(index);
+        }
         Ok(())
     }
 
@@ -17629,8 +18483,19 @@ impl World {
                 })
                 .map(|creature| creature.owner)
                 .unwrap_or_else(|| self.keeper_id());
+            let consumed_at: Vec<(i32, i32)> = self
+                .creatures
+                .iter()
+                .filter(|creature| {
+                    consumed_creatures.contains(&creature.id)
+                })
+                .map(|creature| creature.at)
+                .collect();
             self.creatures
                 .retain(|creature| !consumed_creatures.contains(&creature.id));
+            for at in consumed_at {
+                self.clear_creature_occupancy_at(at);
+            }
             for id in &consumed_creatures {
                 self.unlink_combat_target(CombatTarget::Creature(*id));
             }
@@ -17694,6 +18559,7 @@ impl World {
                     if let Some(creature) = self.creatures.iter_mut().find(|c| c.id == id) {
                         creature.owner = owner;
                     }
+                    self.write_creature_occupancy_by_id(id);
                 }
             }
             TempleReward::MakeSafe => {
@@ -17905,6 +18771,7 @@ impl World {
                     if let Some(creature) = self.creatures.iter_mut().find(|c| c.id == id) {
                         creature.owner = keeper;
                     }
+                    self.write_creature_occupancy_by_id(id);
                 }
                 format!("{TEMPLE_RECEIVE_IMPS} imps arrive to serve you.")
             }
@@ -18380,7 +19247,7 @@ impl World {
         {
             return Err("something is already there".to_string());
         }
-        self.creatures[index].at = target;
+        self.relocate_creature_occupancy(index, target);
         self.creatures[index].move_cooldown = self.creatures[index]
             .kind
             .move_cooldown_for_mode(self.creatures[index].movement_mode);
@@ -19006,6 +19873,7 @@ impl World {
                     let id = self.heroes[index].id;
                     self.heroes[index].turncoat_timer = duration;
                     self.heroes[index].turncoat_player = keeper;
+                    self.write_hero_occupancy(index);
                     self.note_party_turncoat(id);
                     self.log(format!(
                         "A {name} is turned against its allies."
@@ -19039,7 +19907,7 @@ impl World {
                 self.mana -= spell.cost();
                 for index in 0..self.creatures.len() {
                     let at = self.free_spot(rally);
-                    self.creatures[index].at = at;
+                    self.relocate_creature_occupancy(index, at);
                 }
                 if target.is_some() {
                     self.log(format!(
@@ -19962,6 +20830,8 @@ impl World {
                 creature.owner = owner;
                 creature.curves = self.curves;
                 self.creatures.push(creature);
+                let index = self.creatures.len() - 1;
+                self.write_creature_occupancy(index);
                 self.log(format!(
                     "A {} emerges from {}'s portal.",
                     kind.name(),
@@ -20270,6 +21140,8 @@ impl World {
                 prison_owner: 0,
                 combat_pit_fighter: false,
             });
+            let index = self.heroes.len() - 1;
+            self.write_hero_occupancy(index);
         }
 
         self.log(format!(
@@ -23677,8 +24549,7 @@ impl World {
                             if let Some(step) = path_step_for(
                                 &grid, &doors, side, creature.at, goal,
                             ) {
-                                face_step(creature, step);
-                                creature.at = step;
+                                face_step(creature, &mut grid, step);
                                 creature.move_cooldown =
                                     creature.kind.move_cooldown();
                             }
@@ -23895,7 +24766,7 @@ impl World {
                     if let Some(step) =
                         path_step_for(&grid, &doors, keeper, creature.at, self.heart_at)
                     {
-                        face_step(creature, step);
+                        face_step(creature, &mut grid, step);
                         creature.move_cooldown = creature.kind.move_cooldown();
                     }
                 }
@@ -23932,7 +24803,7 @@ impl World {
                         if let Some(step) =
                             path_step_for(&grid, &doors, keeper, creature.at, goal)
                         {
-                            face_step(creature, step);
+                            face_step(creature, &mut grid, step);
                             creature.move_cooldown = creature.kind.move_cooldown();
                         }
                     }
@@ -24004,7 +24875,7 @@ impl World {
                             if let Some(step) =
                                 path_step_for(&grid, &doors, keeper, creature.at, goal)
                             {
-                                face_step(creature, step);
+                                face_step(creature, &mut grid, step);
                                 creature.move_cooldown = creature.kind.move_cooldown();
                             } else {
                                 break_blocking_door(creature, &mut grid, &mut doors, keeper, goal);
@@ -24031,6 +24902,7 @@ impl World {
                     .map(|rival| rival.heart_at)
             };
             let before_claim = creature.claim_target;
+            let mut selector_rng = self.map_rng;
             let (claim_changed, fresh_claim) = update_claim_branch(
                 creature,
                 &grid,
@@ -24041,7 +24913,10 @@ impl World {
                 &creature_view,
                 &self.curves,
                 directed,
+                &mut selector_rng,
+                tick,
             );
+            self.map_rng = selector_rng;
             let attacker_key = CombatTarget::Creature(creature.id);
             if claim_changed {
                 if let Some(old) = before_claim {
@@ -24156,7 +25031,12 @@ impl World {
                     if turn != (0, 0) {
                         creature.facing = turn;
                     }
+                    let cast_from = creature.at;
                     self.cast_creature_spell(creature, &allies, &grid, keeper);
+                    if creature.at != cast_from {
+                        grid.clear_cell_occupant(cast_from.0, cast_from.1);
+                        creature.write_map_cell(&mut grid);
+                    }
                     if distance <= creature.kind.range() && self.heroes[index].hp > 0 {
                         if creature.cooldown == 0 {
                             let guarded = guard_posts.iter().any(|post| {
@@ -24184,7 +25064,7 @@ impl World {
                         if let Some(step) =
                             path_step_for(&grid, &doors, keeper, creature.at, target)
                         {
-                            face_step(creature, step);
+                            face_step(creature, &mut grid, step);
                             creature.move_cooldown = creature.kind.move_cooldown();
                         } else {
                             break_blocking_door(creature, &mut grid, &mut doors, keeper, target);
@@ -24197,7 +25077,12 @@ impl World {
             // mends an ally (the branch above already ran the same picker
             // when a hero was in sight, and a cooldown set there keeps this
             // call from issuing a second cast).
+            let cast_from = creature.at;
             self.cast_creature_spell(creature, &allies, &grid, keeper);
+            if creature.at != cast_from {
+                grid.clear_cell_occupant(cast_from.0, cast_from.1);
+                creature.write_map_cell(&mut grid);
+            }
             // A rival's dungeon heart is the prize of its realm: strike it
             // when standing beside one of its heart tiles. The heart is the
             // objective, so it is struck before the guards are. That
@@ -24305,7 +25190,7 @@ impl World {
                         if let Some(step) =
                             path_step_for(&grid, &doors, keeper, creature.at, target)
                         {
-                            face_step(creature, step);
+                            face_step(creature, &mut grid, step);
                             creature.move_cooldown = creature.kind.move_cooldown();
                         } else {
                             break_blocking_door(creature, &mut grid, &mut doors, keeper, target);
@@ -24321,7 +25206,7 @@ impl World {
             }
             if let Some(target) = creature.objective {
                 let before = creature.at;
-                self.step_objective(creature, &grid, &doors);
+                self.step_objective(creature, &mut grid, &doors);
                 if creature.at == before && creature.objective.is_some() {
                     break_blocking_door(creature, &mut grid, &mut doors, keeper, target);
                 }
@@ -24657,6 +25542,7 @@ impl World {
                 {
                     spawned.owner = owner;
                 }
+                self.write_creature_occupancy_by_id(id);
             }
         }
         // Skeleton Army's follow-up shot 2 spawns its `Data2` count (3)
@@ -24669,6 +25555,7 @@ impl World {
                 {
                     spawned.owner = owner;
                 }
+                self.write_creature_occupancy_by_id(id);
             }
         }
         for target in lightning_reactions {
@@ -24688,8 +25575,19 @@ impl World {
             self.script_raise(script::Subject::Creature(*id), 63);
         }
         if !departed.is_empty() {
+            let gone_at: Vec<(i32, i32)> = self
+                .creatures
+                .iter()
+                .filter(|creature| {
+                    departed.iter().any(|(id, _, _)| *id == creature.id)
+                })
+                .map(|creature| creature.at)
+                .collect();
             self.creatures
                 .retain(|creature| !departed.iter().any(|(id, _, _)| *id == creature.id));
+            for at in gone_at {
+                self.clear_creature_occupancy_at(at);
+            }
             for (id, _, _) in &departed {
                 self.unlink_combat_target(CombatTarget::Creature(*id));
             }
@@ -24718,9 +25616,22 @@ impl World {
             self.script_raise(script::Subject::Creature(*id), 63);
         }
         if !rival_departed.is_empty() {
+            let gone_at: Vec<(i32, i32)> = self
+                .creatures
+                .iter()
+                .filter(|creature| {
+                    rival_departed
+                        .iter()
+                        .any(|(id, _, _, _)| *id == creature.id)
+                })
+                .map(|creature| creature.at)
+                .collect();
             self.creatures.retain(|creature| {
                 !rival_departed.iter().any(|(id, _, _, _)| *id == creature.id)
             });
+            for at in gone_at {
+                self.clear_creature_occupancy_at(at);
+            }
             for (id, _, _, _) in &rival_departed {
                 self.unlink_combat_target(CombatTarget::Creature(*id));
             }
@@ -25383,6 +26294,8 @@ impl World {
                             self.heroes[index].turncoat_timer =
                                 TURNCOAT_DURATION;
                             self.heroes[index].turncoat_player = side;
+                            let hero_id = self.heroes[index].id;
+                            self.write_hero_occupancy_by_id(hero_id);
                             self.log(format!(
                                 "{name} turns a {hero_name}."
                             ));
@@ -25399,12 +26312,12 @@ impl World {
                     .collect();
                 for id in ids {
                     let at = self.free_spot(heart);
-                    if let Some(creature) = self
+                    if let Some(index) = self
                         .creatures
-                        .iter_mut()
-                        .find(|creature| creature.id == id)
+                        .iter()
+                        .position(|creature| creature.id == id)
                     {
-                        creature.at = at;
+                        self.relocate_creature_occupancy(index, at);
                     }
                 }
                 self.log(format!("{name}'s creatures converge on its heart."));
@@ -25429,6 +26342,7 @@ impl World {
         if let Some(creature) = self.creatures.iter_mut().find(|creature| creature.id == id) {
             creature.owner = owner;
         }
+        self.write_creature_occupancy_by_id(id);
         id
     }
 
@@ -25708,6 +26622,7 @@ impl World {
                     .find(|(id, _)| *id == side)
                     .map(|(_, at)| *at);
                 let before_claim = creatures[index].claim_target;
+                let mut selector_rng = self.map_rng;
                 let (claim_changed, fresh_claim) = update_claim_branch(
                     &mut creatures[index],
                     &grid,
@@ -25718,7 +26633,10 @@ impl World {
                     &snapshots,
                     &self.curves,
                     false,
+                    &mut selector_rng,
+                    self.tick,
                 );
+                self.map_rng = selector_rng;
                 let attacker_key = CombatTarget::Creature(creatures[index].id);
                 if claim_changed {
                     if let Some(old) = before_claim {
@@ -25836,11 +26754,16 @@ impl World {
                         } else {
                             (0, step.1.signum())
                         };
+                        let cast_from = creatures[index].at;
                         self.cast_creature_spell(&mut creatures[index], &allies, &grid, keeper);
+                        if creatures[index].at != cast_from {
+                            grid.clear_cell_occupant(cast_from.0, cast_from.1);
+                            creatures[index].write_map_cell(&mut grid);
+                        }
                         if creatures[index].move_cooldown == 0 {
                             if let Some(step) = path_step_for(&grid, &doors, owner, at, target_at)
                             {
-                                creatures[index].at = step;
+                                creatures[index].relocate_map_cell(&mut grid, step);
                                 creatures[index].move_cooldown =
                                     creatures[index].kind.move_cooldown();
                             } else {
@@ -25860,7 +26783,12 @@ impl World {
             // Nothing hostile in sight: a caster still runs its shipped rows,
             // which is how a wounded ally in front of it draws a Heal. The
             // picker spends nothing when its cone is empty.
+            let cast_from = creatures[index].at;
             self.cast_creature_spell(&mut creatures[index], &allies, &grid, keeper);
+            if creatures[index].at != cast_from {
+                grid.clear_cell_occupant(cast_from.0, cast_from.1);
+                creatures[index].write_map_cell(&mut grid);
+            }
             // A creature with work holds its post instead of drifting back to
             // the heart; `run_creatures` walks it to the seat or room.
             if matches!(
@@ -25882,7 +26810,7 @@ impl World {
                 && creatures[index].move_cooldown == 0
             {
                 if let Some(step) = path_step_for(&grid, &doors, owner, at, heart) {
-                    creatures[index].at = step;
+                    creatures[index].relocate_map_cell(&mut grid, step);
                     creatures[index].move_cooldown = creatures[index].kind.move_cooldown();
                 }
             }
@@ -26014,6 +26942,7 @@ impl World {
             }
             if hero.turncoat_timer > 0 {
                 hero.turncoat_timer -= 1;
+                hero.relocate_map_cell(&mut grid, hero.at);
             }
             if hero.armour_timer > 0 {
                 hero.armour_timer -= 1;
@@ -26425,7 +27354,7 @@ impl World {
                         if let Some(step) = path_step_for(
                             &grid, &doors, side, hero.at, point,
                         ) {
-                            hero.step_to(step);
+                            hero.relocate_map_cell(&mut grid, step);
                             hero.move_cooldown =
                                 hero.kind.move_cooldown();
                         }
@@ -26438,7 +27367,7 @@ impl World {
                     if let Some(step) = path_step_for(
                         &grid, &doors, GOOD_PLAYER, hero.at, self.gate_at,
                     ) {
-                        hero.step_to(step);
+                        hero.relocate_map_cell(&mut grid, step);
                         hero.move_cooldown = hero.kind.move_cooldown();
                     }
                 }
@@ -26470,7 +27399,7 @@ impl World {
                         if let Some(step) = path_step_for(
                             &grid, &doors, side, hero.at, at,
                         ) {
-                            hero.step_to(step);
+                            hero.relocate_map_cell(&mut grid, step);
                             hero.move_cooldown = hero.kind.move_cooldown();
                         }
                     }
@@ -26488,7 +27417,7 @@ impl World {
                     } else if let Some(step) =
                         path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, point)
                     {
-                        hero.step_to(step);
+                        hero.relocate_map_cell(&mut grid, step);
                         hero.move_cooldown = hero.kind.move_cooldown();
                         if hero.at == point {
                             flee_points.remove(&hero.id);
@@ -26507,7 +27436,7 @@ impl World {
                     if let Some(step) =
                         path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, self.gate_at)
                     {
-                        hero.step_to(step);
+                        hero.relocate_map_cell(&mut grid, step);
                         hero.move_cooldown = hero.kind.move_cooldown();
                     }
                 }
@@ -26547,7 +27476,7 @@ impl World {
                                 hero.at,
                                 tag_at,
                             ) {
-                                hero.step_to(step);
+                                hero.relocate_map_cell(&mut grid, step);
                                 hero.move_cooldown =
                                     hero.kind.move_cooldown();
                             }
@@ -26564,7 +27493,7 @@ impl World {
                                     hero.at,
                                     tag_at,
                                 ) {
-                                    hero.step_to(step);
+                                    hero.relocate_map_cell(&mut grid, step);
                                     hero.move_cooldown =
                                         hero.kind.move_cooldown();
                                 }
@@ -26589,7 +27518,7 @@ impl World {
                                     hero.at,
                                     tag_at,
                                 ) {
-                                    hero.step_to(step);
+                                    hero.relocate_map_cell(&mut grid, step);
                                     hero.move_cooldown =
                                         hero.kind.move_cooldown();
                                 }
@@ -26813,7 +27742,7 @@ impl World {
                         if let Some(step) =
                             path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, at)
                         {
-                            hero.step_to(step);
+                            hero.relocate_map_cell(&mut grid, step);
                             hero.move_cooldown = hero.kind.move_cooldown();
                             continue;
                         }
@@ -26902,7 +27831,7 @@ impl World {
                 if let Some(step) =
                     path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, heart_at)
                 {
-                    hero.step_to(step);
+                    hero.relocate_map_cell(&mut grid, step);
                     hero.move_cooldown = hero.kind.move_cooldown();
                     moved = true;
                 }
@@ -26938,7 +27867,7 @@ impl World {
                         } else if let Some(step) =
                             path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, door_at)
                         {
-                            hero.step_to(step);
+                            hero.relocate_map_cell(&mut grid, step);
                             hero.move_cooldown = hero.kind.move_cooldown();
                             moved = true;
                         }
@@ -26961,7 +27890,7 @@ impl World {
                         .expect("the dig field was just built")
                         .1;
                     if let Some(at) = hero_route_step(&mut grid, field, hero.at, damage) {
-                        hero.step_to(at);
+                        hero.relocate_map_cell(&mut grid, at);
                         hero.move_cooldown = hero.kind.move_cooldown();
                     } else {
                         hero.cooldown = ATTACK_COOLDOWN;
@@ -27791,6 +28720,7 @@ impl World {
                 survivors.push(hero);
                 continue;
             }
+            self.clear_hero_occupancy_at(hero.at);
             let party = self.hero_party(hero.id);
             let body_kind = DeadBodyKind::Hero(hero.kind);
             let body_level = hero.level.min(255) as u8;
@@ -27923,6 +28853,7 @@ impl World {
             .collect();
         let fallen_ids: Vec<u32> = fallen.iter().map(|entry| entry.0).collect();
         for (id, name, at, kind, level, leaves_body) in fallen {
+            self.clear_creature_occupancy_at(at);
             self.unlink_combat_target(CombatTarget::Creature(id));
             self.script_raise(script::Subject::Creature(id), 16);
             self.script_raise(script::Subject::Creature(id), 4);
@@ -28064,6 +28995,7 @@ impl World {
         if let Some(creature) = self.creatures.iter_mut().find(|creature| creature.id == id) {
             creature.owner = owner;
         }
+        self.write_creature_occupancy_by_id(id);
         self.log("A graveyard's decomposing dead raise a Vampire.");
     }
 
@@ -31133,12 +32065,12 @@ fn parse_portal_walk(token: &str) -> Option<((i32, i32), PortalWalk)> {
 }
 
 /// Move a creature one step and turn it to face that step.
-fn face_step(creature: &mut Creature, step: (i32, i32)) {
+fn face_step(creature: &mut Creature, grid: &mut Grid, step: (i32, i32)) {
     let delta = (step.0 - creature.at.0, step.1 - creature.at.1);
     if delta != (0, 0) {
         creature.facing = delta;
     }
-    creature.at = step;
+    creature.relocate_map_cell(grid, step);
 }
 
 fn step_creature(
@@ -31152,7 +32084,7 @@ fn step_creature(
         return;
     }
     if let Some(step) = path_step_for(grid, doors, side, creature.at, target) {
-        face_step(creature, step);
+        face_step(creature, grid, step);
         creature.move_cooldown = creature.kind.move_cooldown();
     } else {
         break_blocking_door(creature, grid, doors, side, target);
@@ -31207,7 +32139,7 @@ fn break_blocking_door(
     }
     if creature.move_cooldown == 0 {
         if let Some(step) = path_step_for(grid, doors, side, creature.at, door_at) {
-            face_step(creature, step);
+            face_step(creature, grid, step);
             creature.move_cooldown = creature.kind.move_cooldown();
         }
     }
@@ -32537,6 +33469,8 @@ fn update_claim_branch(
     snapshots: &[CreatureSnapshot],
     curves: &LevelCurves,
     directed: bool,
+    map_rng: &mut u32,
+    tick: u64,
 ) -> (bool, bool) {
     let before = creature.claim_target;
     if let Some(id) = creature.claim_target {
@@ -32590,6 +33524,35 @@ fn update_claim_branch(
         creature.claim_target = Some(hero_id);
         creature.claim_tile = Some(at);
         creature.claim_strength = strength;
+        // Once the claim exists, the original runs the full `0x4604b0`
+        // selector to turn the target into a movement point. The port
+        // only overrides the hero tile when explicit selector data is
+        // present on the brain; otherwise older claim tests keep the
+        // hero's own tile as the recorded mark.
+        if creature.brain.lair_id != 0
+            || creature.brain.lair_point.is_some()
+        {
+            let blocked: BTreeSet<(i32, i32)> = BTreeSet::new();
+            let inputs = TargetSelectorInputs {
+                rooms: Vec::new(),
+                heart_room: owner_at,
+                lair_id: creature.brain.lair_id,
+                lair_point: creature.brain.lair_point,
+                good_things: Vec::new(),
+                scratch_target: Some(TargetSelectorScratch {
+                    at,
+                    class: 0,
+                    live: true,
+                }),
+            };
+            if creature.run_target_selector(
+                grid, &blocked, &inputs, map_rng, tick,
+            ) {
+                if let Some(point) = creature.brain.point {
+                    creature.claim_tile = Some(point);
+                }
+            }
+        }
     } else {
         creature.claim_target = None;
         creature.claim_tile = None;
@@ -51320,7 +52283,7 @@ mod tests {
         goblin.brain.sound_handle = 0x77;
         assert!(goblin.accept_target_block(77));
         assert_eq!(goblin.movement_mode, 1);
-        assert_eq!(goblin.brain.sound_handle, 0x77);
+        assert_eq!(goblin.brain.sound_handle, 0xdc);
         assert_eq!(goblin.brain.target_block_x, 4);
         assert_eq!(goblin.brain.target_block_y, 5);
         assert_eq!(goblin.brain.target_block_deadline, 77);

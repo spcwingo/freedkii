@@ -2771,7 +2771,7 @@ impl World {
     pub(crate) fn step_objective(
         &self,
         creature: &mut Creature,
-        grid: &crate::Grid,
+        grid: &mut crate::Grid,
         doors: &[crate::Door],
     ) {
         let Some(target) = creature.objective else {
@@ -2785,7 +2785,7 @@ impl World {
             if let Some(step) =
                 crate::path_step_for(grid, doors, self.keeper_id(), creature.at, target)
             {
-                crate::face_step(creature, step);
+                crate::face_step(creature, grid, step);
                 creature.move_cooldown = creature.kind.move_cooldown();
             }
         }
