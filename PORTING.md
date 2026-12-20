@@ -969,7 +969,19 @@ raises creature event 8. Room-use handler `4c` now runs in both passes
 with the exact room-kind switch recovered from `0x46d874`/`0x46d890`:
 Treasury, Portal, Heart, Workshop, Torture Chamber and Temple, plus the
 second-action writer that stores `RoomKind::second_action` (Heart `0x47`,
-Prison `0x72`, Torture `0x7f`, Temple `0x65`) into `PrisonOwner`. Combat
+Prison `0x72`, Torture `0x7f`, Temple `0x65`) into `PrisonOwner`.
+The room-use context uses the real tile owner, an 8-neighbour
+same-room interior test and `grid_tile_has_room_thing` for tile
+occupancy. Handler `d3` (`0x47c120`) resets the scale and delegates to
+the shared `0x46d160` room-use body, including the `0x4000`
+definition-bit branch. Portal messages `bf` and `c0`..`c3` run in both
+passes: `bf` marks `Leaving` and posts point `c0` to the nearest
+portal, `c0` posts point `c1` with the vertical centre offset, `c1`
+and `c2` clear the purse and `DeadBodyOnDestroy` and set
+`Job::Leaving`, and `c3` starts job `0x2b` with its cadence sound word.
+Heroes drop out during cleanup when `Leaving`; `be` and the portal
+arrival effects (condition `0x3f`, player record `0x13`, sound `0xdf`)
+remain stand-ins. Combat
 Pit handlers `86`..`89` run in both passes: `86` validates the pit tile
 and posts `87`, `87` clears reach bits 17/18, sets
 `CombatPitFighter`, posts `88` and records `PrisonOwner`, `88` starts
@@ -980,9 +992,12 @@ context structs because the exact room-instance entity list and
 per-creature lair/room mapping are not modelled. Trap-entry `0xce`,
 timeout `0xfc`/`0xfd`, failure `0xfe`, the `0x47f92f` reset and the
 `0x47f290`/`0x47f4c0`/`0x473800` event timers are also modelled in
-`MessageBrain` and both creature/hero passes; spawned type-`0x65` things
-are recorded as `trap_spawn_*` fields rather than spawned world objects,
-and `run_trap_attack_handler` is the documented `0x47bd90` stand-in. The
+`MessageBrain` and both creature/hero passes. The timeout waits the
+creature record's `+0xed0` delay in port ticks, then records the
+type-`0x65` spawn when the tile accepts it or starts action 53 and posts
+`0xfe` on failure, clearing `PrisonOwner`; `trap_spawn_*` fields still
+stand in for spawned world objects, and `run_trap_attack_handler` is the
+documented `0x47bd90` stand-in. The
 cleanups `82` and `84` clear the creature scratch words at
 `+0x64`/`+0x66`/`+0x68`, and `82` also cancels an active job other than
 `0x15`. Heroes carry the same `7f`/`82`/`84` torture

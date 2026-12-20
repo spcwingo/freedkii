@@ -319,6 +319,9 @@ pub struct MessageBrain {
     pub force_vector: [u32; 3],
     /// `Fleeing` bit 18 of `+0x3e9`, cleared by handler `01`.
     pub fleeing: bool,
+    /// `Leaving` bit 14 of `+0x3e5`, set by the portal handlers `bf` and
+    /// `c2`. Transient and not saved.
+    pub leaving: bool,
     /// `DeadBodyOnDestroy` bit 5 of `+0x3e5`; heart offer `47` clears it.
     pub dead_body_on_destroy: bool,
     /// `LeaveNoTrace` bit 6 of `+0x3e5`, which suppresses the corpse.
@@ -435,6 +438,7 @@ impl Default for MessageBrain {
             target_block_deadline: 0,
             force_vector: [0; 3],
             fleeing: false,
+            leaving: false,
             dead_body_on_destroy: true,
             leave_no_trace: false,
             dying: false,
