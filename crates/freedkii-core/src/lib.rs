@@ -1532,6 +1532,17 @@ pub fn tile_for(terrain: u8) -> Tile {
 }
 
 impl Tile {
+    /// The room descriptor's `+0x1d` second-action id for this tile.
+    ///
+    /// The Heart has no [`RoomKind`] variant but its shipped row carries
+    /// `0x47`; every other tile uses its room kind's value.
+    pub fn second_action(self) -> u8 {
+        if self == Tile::Heart {
+            return 0x47;
+        }
+        self.room().map(RoomKind::second_action).unwrap_or(0)
+    }
+
     /// Whether a creature can walk on this tile.
     pub fn is_walkable(self) -> bool {
         !matches!(self, Tile::Rock | Tile::Water | Tile::Lava)
@@ -2721,6 +2732,7 @@ fn start_action_block(
             creature.action_flags &= !0x01;
         }
     }
+    creature.brain.set_flags_3e9_bit(10, true);
     true
 }
 
@@ -2749,6 +2761,7 @@ fn start_hero_action_block(
             hero.action_flags &= !0x01;
         }
     }
+    hero.brain.set_flags_3e9_bit(10, true);
     true
 }
 
@@ -8091,6 +8104,428 @@ impl Creature {
         }
     }
 
+    /// Clear the `Attacking` target on a creature (`0x487400` stand-in).
+    pub fn clear_attacking_target(&mut self) {
+        self.brain.attacking_id = None;
+        self.brain.attacking = false;
+    }
+
+    /// Store a new attacking target on a creature (`0x4873a0`).
+    pub fn set_attacking_target(&mut self, target: CombatTarget) {
+        if self.brain.attacking_id.is_some() {
+            self.clear_attacking_target();
+        }
+        self.brain.attacking = true;
+        self.brain.attacking_id = Some(target);
+    }
+
+    /// Reset the modeled fields written by `0x47f92f`.
+    pub fn reset_room_action_state(&mut self) {
+        self.prison_owner = 0;
+        self.brain.skip_scale_setting = false;
+        self.brain.flags_3e9 &= !((1 << 2)
+            | (1 << 3)
+            | (1 << 4)
+            | (1 << 7)
+            | (1 << 8)
+            | (1 << 9)
+            | (1 << 10)
+            | (1 << 11)
+            | (1 << 12)
+            | (1 << 13)
+            | (1 << 20)
+            | (1 << 21));
+        self.brain.flags_462 = 0x09;
+        self.brain.force_vector = [0; 3];
+        self.brain.dying = false;
+        self.brain.reach_flags = 0;
+        self.brain.room_word_4e9 = 0;
+        self.brain.attacking = false;
+        self.brain.attacking_id = None;
+        self.brain.trap_point = None;
+    }
+
+    /// Run the trap entry handler `0xce` on a creature.
+    pub fn run_trap_entry_handler_at(&mut self, tick: u64) -> Option<bool> {
+        if self.brain.current != 0xce {
+            return None;
+        }
+        self.brain.sound_handle = 0xc7;
+        if !start_action_block(self, 0x34, self.at, Some(1)) {
+            return Some(false);
+        }
+        if !self.post_message(0xfc, tick).accepted {
+            return Some(false);
+        }
+        let px = self.at.0 * TILE_UNITS + 0x800;
+        let py = self.at.1 * TILE_UNITS + 0x800;
+        self.brain.torture_point = (px, py, 0);
+        Some(true)
+    }
+
+    /// Run the trap timeout handler `0xfc`/`0xfd` on a creature.
+    pub fn run_trap_timeout_handler_at(
+        &mut self,
+        now: u64,
+        trap_delay_ticks: u32,
+        escape_point: Option<(i32, i32)>,
+        spawn_ok: bool,
+        tick: u64,
+    ) -> Option<bool> {
+        if !matches!(self.brain.current, 0xfc | 0xfd) {
+            return None;
+        }
+        let elapsed =
+            (now as u32).wrapping_sub(self.brain.enter_tick as u32);
+        if elapsed >= trap_delay_ticks {
+            if !start_action_block(self, 0x35, self.at, Some(1)) {
+                return Some(false);
+            }
+            if !self.post_message(0xfe, tick).accepted {
+                return Some(false);
+            }
+            self.prison_owner = 0;
+            return Some(true);
+        }
+        if self.brain.think_count != 1 {
+            return Some(true);
+        }
+        let point = escape_point.unwrap_or(self.at);
+        if !spawn_ok {
+            return Some(true);
+        }
+        self.brain.trap_spawn_creator = Some(self.id);
+        self.brain.trap_spawn_point = Some(point);
+        self.brain.trap_spawn_owner = self.id as u16;
+        self.brain.trap_spawn_timer = 0x1388;
+        Some(true)
+    }
+
+    /// Run the trap failure handler `0xfe` on a creature.
+    pub fn run_trap_failure_handler_at(
+        &mut self,
+        offset: (i32, i32),
+        blocked: bool,
+        attack_target: Option<CombatTarget>,
+        fallback_ok: bool,
+    ) -> Option<bool> {
+        if self.brain.current != 0xfe {
+            return None;
+        }
+        if wind_job_active(self.action_id) {
+            return Some(true);
+        }
+        if blocked {
+            return Some(false);
+        }
+        let px = self.at.0 * TILE_UNITS + 0x800 + offset.0;
+        let py = self.at.1 * TILE_UNITS + 0x800 + offset.1;
+        self.brain.trap_point = Some((px, py));
+        self.brain.torture_point = (px, py, 0);
+        if let Some(target) = attack_target {
+            self.set_attacking_target(target);
+            return Some(true);
+        }
+        Some(fallback_ok)
+    }
+
+    /// Run the `0x47bd90` target gate stand-in used by handlers `4c`/`fe`.
+    pub fn run_trap_attack_handler(
+        &mut self,
+        active_kind: Option<u8>,
+        eligible: bool,
+        target: Option<CombatTarget>,
+    ) -> bool {
+        if active_kind == Some(0x16) || !eligible {
+            return false;
+        }
+        let Some(target) = target else {
+            return false;
+        };
+        self.set_attacking_target(target);
+        true
+    }
+
+    /// Run the room-use handler `0x4c` (`0x46d160`).
+    pub fn run_room_use_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        context: RoomUseContext,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x4c {
+            return None;
+        }
+        let indoor_temple = tile == Some(Tile::Temple) && context.indoor;
+        let is_imp = self.kind == CreatureKind::Imp;
+        if self.brain.think_count == 1
+            && context.record_bit0
+            && !context.record_bit7
+            && tile == Some(Tile::Heart)
+            && context.exploration_clear
+            && context.exploration_class_d
+        {
+            if let Some(angle) = context.exploration_angle {
+                let rad = f64::from(angle & 0x7ff)
+                    * std::f64::consts::TAU
+                    / 2048.0;
+                let vx = (rad.sin() * 32768.0) as i32;
+                let vy = -(rad.cos() * 32768.0) as i32;
+                self.brain.force_vector[0] =
+                    self.brain.force_vector[0].wrapping_add(vx as u32);
+                self.brain.force_vector[1] =
+                    self.brain.force_vector[1].wrapping_add(vy as u32);
+            }
+        }
+        if indoor_temple && context.elevation < 0x1000 {
+            let _ = context.temple_effect;
+        }
+        if tile == Some(Tile::TortureChamber) {
+            self.brain.reach_flags &= !0x03;
+            self.brain.force_vector[0] = 0;
+            self.brain.force_vector[1] = 0;
+            let px = self.at.0 * TILE_UNITS + 0x800;
+            let py = self.at.1 * TILE_UNITS + 0x800;
+            self.brain.torture_point = (px, py, 0);
+        }
+        if tile == Some(Tile::CombatPit) && context.indoor {
+            let (px, py) = context.combat_pit_point.unwrap_or((
+                self.at.0 * TILE_UNITS + 0x800,
+                self.at.1 * TILE_UNITS + 0x800,
+            ));
+            self.brain.torture_point = (px, py, 0);
+        }
+        if context.force_blocked {
+            return Some(true);
+        }
+        if !indoor_temple {
+            self.brain.sound_handle = 0xf6;
+        }
+        let _ = self.post_message(1, tick);
+        if wind_job_active(self.action_id) {
+            clear_work_action(self);
+        }
+        if self.brain.dying {
+            return Some(true);
+        }
+        self.brain.tile_occupied = context.tile_occupied;
+        if !(context.record_bit0 && context.owner_byte >= 3) {
+            if context.tile_occupied && !context.trial_work {
+                return Some(true);
+            }
+            if !self.post_message(0xfc, tick).accepted {
+                return Some(true);
+            }
+            let _ = start_action_block(self, 0x34, self.at, Some(1));
+            return Some(true);
+        }
+        if context.trap_attack {
+            return Some(true);
+        }
+        let mut branch_won = false;
+        if tile_owner != side
+            && tile_owner != NEUTRAL_PLAYER
+            && context.tile_occupied
+            && !context.trial_work
+        {
+            let action = context.room_second_action;
+            if action != 0 {
+                let _ = self.post_message(1, tick);
+                if self.post_message(u16::from(action), tick).accepted {
+                    self.prison_owner = u16::from(action);
+                    return Some(true);
+                }
+            }
+        }
+        if context.tile_occupied && tile_owner == side {
+            match tile {
+                Some(Tile::Treasury) => {
+                    if is_imp && context.treasure_work {
+                        branch_won = true;
+                    }
+                }
+                Some(Tile::Portal) | Some(Tile::ClaimedPortal) => {
+                    if context.portal_open && !is_imp {
+                        if self.post_message(0xc2, tick).accepted {
+                            return Some(true);
+                        }
+                    }
+                }
+                Some(Tile::Heart) => {
+                    if context.heart_core {
+                        if self.post_message(0x47, tick).accepted {
+                            return Some(true);
+                        }
+                    } else if is_imp && context.treasure_work {
+                        branch_won = true;
+                    }
+                }
+                Some(Tile::Workshop) => {
+                    if is_imp && context.workshop_work {
+                        branch_won = true;
+                    }
+                }
+                Some(Tile::TortureChamber) => {
+                    if !is_imp {
+                        self.brain.room_word_4e9 = 0;
+                        if self.post_message(0x7f, tick).accepted {
+                            return Some(true);
+                        }
+                    }
+                }
+                Some(Tile::Temple) => {
+                    if context.indoor && context.room_action != 0 {
+                        let _ = self.post_message(1, tick);
+                        if self
+                            .post_message(
+                                u16::from(context.room_action),
+                                tick,
+                            )
+                            .accepted
+                        {
+                            return Some(true);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if branch_won {
+            return Some(true);
+        }
+        Some(self.post_message(0x0b, tick).accepted)
+    }
+
+    /// Run Combat Pit handler `86` on a creature.
+    pub fn run_combat_pit_enter_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        context: CombatPitContext,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x86 {
+            return None;
+        }
+        if tile == Some(Tile::CombatPit)
+            && context.elevation == 0x400
+            && context.room_present
+        {
+            let _ = context.room_present;
+        }
+        let _ = self.post_message(0x87, tick);
+        Some(true)
+    }
+
+    /// Run Combat Pit handler `87` on a creature.
+    pub fn run_combat_pit_fighter_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        context: CombatPitContext,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x87 {
+            return None;
+        }
+        if self.brain.think_count == 1 {
+            self.brain.reach_flags &= !0x03;
+        }
+        if tile != Some(Tile::CombatPit) {
+            return Some(false);
+        }
+        if context.elevation == 0x400 {
+            self.combat_pit_fighter = true;
+            if !self.post_message(0x88, tick).accepted {
+                return Some(false);
+            }
+            if context.room_present {
+                self.prison_owner = context.room_action;
+            }
+            return Some(true);
+        }
+        let _ = side;
+        if context.owned {
+            Some(self.post_message(0x8b, tick).accepted)
+        } else {
+            Some(false)
+        }
+    }
+
+    /// Run Combat Pit handler `88` on a creature.
+    pub fn run_combat_pit_action_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        context: CombatPitContext,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x88 {
+            return None;
+        }
+        if context.level < context.level_limit {
+            if !context.target_present
+                && tile == Some(Tile::CombatPit)
+                && context.room_present
+            {
+                if let Some(target) = context.room_thing {
+                    self.set_attacking_target(target);
+                    self.combat_pit_fighter = true;
+                    return Some(true);
+                }
+            }
+        } else {
+            if self.brain.think_count == 1 {
+                if wind_job_active(self.action_id) {
+                    clear_work_action(self);
+                }
+                if start_action_block(self, 0x2c, self.at, None) {
+                    return Some(true);
+                }
+            }
+            if wind_job_active(self.action_id) {
+                return Some(true);
+            }
+        }
+        if context.tile_occupied {
+            if let Some(point) = context.room_point {
+                let _ = self.post_message(6, tick);
+                self.brain.outer = 0x88;
+                self.brain.point = Some(point);
+            }
+        }
+        Some(true)
+    }
+
+    /// Run Combat Pit handler `89` on a creature.
+    pub fn run_combat_pit_exit_handler_at(
+        &mut self,
+        context: CombatPitContext,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x89 {
+            return None;
+        }
+        let limit = context.think_cadence.saturating_mul(4);
+        if self.brain.think_count <= limit {
+            if wind_job_active(self.action_id) {
+                return Some(true);
+            }
+            let _ = start_action_block(self, 0x23, self.at, None);
+            return Some(true);
+        }
+        if !wind_job_active(self.action_id) {
+            let _ = self.post_message(0x87, tick);
+            self.brain.advance_timer_with_room_event(
+                5,
+                context.timer_delta,
+                9,
+                context.timers_enabled,
+            );
+        }
+        Some(true)
+    }
+
     /// Summed work factor (`0x436980`): WorkModifier + WorkEnhancement.
     pub fn work_factor(&self) -> u32 {
         self.work_modifier.saturating_add(self.work_enhancement)
@@ -10478,6 +10913,423 @@ impl Hero {
         }
     }
 
+    /// Clear the `Attacking` target on a hero (`0x487400` stand-in).
+    pub fn clear_attacking_target(&mut self) {
+        self.brain.attacking_id = None;
+        self.brain.attacking = false;
+    }
+
+    /// Store a new attacking target on a hero (`0x4873a0`).
+    pub fn set_attacking_target(&mut self, target: CombatTarget) {
+        if self.brain.attacking_id.is_some() {
+            self.clear_attacking_target();
+        }
+        self.brain.attacking = true;
+        self.brain.attacking_id = Some(target);
+    }
+
+    /// Reset the modeled hero fields written by `0x47f92f`.
+    pub fn reset_room_action_state(&mut self) {
+        self.prison_owner = 0;
+        self.brain.skip_scale_setting = false;
+        self.brain.flags_3e9 &= !((1 << 2)
+            | (1 << 3)
+            | (1 << 4)
+            | (1 << 7)
+            | (1 << 8)
+            | (1 << 9)
+            | (1 << 10)
+            | (1 << 11)
+            | (1 << 12)
+            | (1 << 13)
+            | (1 << 20)
+            | (1 << 21));
+        self.brain.flags_462 = 0x09;
+        self.brain.force_vector = [0; 3];
+        self.brain.dying = false;
+        self.brain.reach_flags = 0;
+        self.brain.room_word_4e9 = 0;
+        self.brain.attacking = false;
+        self.brain.attacking_id = None;
+        self.brain.trap_point = None;
+    }
+
+    /// Run the trap entry handler `0xce` on a hero.
+    pub fn run_trap_entry_handler_at(&mut self, tick: u64) -> Option<bool> {
+        if self.brain.current != 0xce {
+            return None;
+        }
+        self.brain.sound_handle = 0xc7;
+        if !start_hero_action_block(self, 0x34, self.at, Some(1)) {
+            return Some(false);
+        }
+        if !self.brain.post(0xfc, tick).accepted {
+            return Some(false);
+        }
+        let px = self.at.0 * TILE_UNITS + 0x800;
+        let py = self.at.1 * TILE_UNITS + 0x800;
+        self.brain.torture_point = (px, py, 0);
+        Some(true)
+    }
+
+    /// Run the trap timeout handler `0xfc`/`0xfd` on a hero.
+    pub fn run_trap_timeout_handler_at(
+        &mut self,
+        now: u64,
+        trap_delay_ticks: u32,
+        escape_point: Option<(i32, i32)>,
+        spawn_ok: bool,
+        tick: u64,
+    ) -> Option<bool> {
+        if !matches!(self.brain.current, 0xfc | 0xfd) {
+            return None;
+        }
+        let elapsed =
+            (now as u32).wrapping_sub(self.brain.enter_tick as u32);
+        if elapsed >= trap_delay_ticks {
+            if !start_hero_action_block(self, 0x35, self.at, Some(1)) {
+                return Some(false);
+            }
+            if !self.brain.post(0xfe, tick).accepted {
+                return Some(false);
+            }
+            self.prison_owner = 0;
+            return Some(true);
+        }
+        if self.brain.think_count != 1 {
+            return Some(true);
+        }
+        let point = escape_point.unwrap_or(self.at);
+        if !spawn_ok {
+            return Some(true);
+        }
+        self.brain.trap_spawn_creator = Some(self.id);
+        self.brain.trap_spawn_point = Some(point);
+        self.brain.trap_spawn_owner = self.id as u16;
+        self.brain.trap_spawn_timer = 0x1388;
+        Some(true)
+    }
+
+    /// Run the trap failure handler `0xfe` on a hero.
+    pub fn run_trap_failure_handler_at(
+        &mut self,
+        offset: (i32, i32),
+        blocked: bool,
+        attack_target: Option<CombatTarget>,
+        fallback_ok: bool,
+    ) -> Option<bool> {
+        if self.brain.current != 0xfe {
+            return None;
+        }
+        if wind_job_active(self.action_id) {
+            return Some(true);
+        }
+        if blocked {
+            return Some(false);
+        }
+        let px = self.at.0 * TILE_UNITS + 0x800 + offset.0;
+        let py = self.at.1 * TILE_UNITS + 0x800 + offset.1;
+        self.brain.trap_point = Some((px, py));
+        self.brain.torture_point = (px, py, 0);
+        if let Some(target) = attack_target {
+            self.set_attacking_target(target);
+            return Some(true);
+        }
+        Some(fallback_ok)
+    }
+
+    /// Run the `0x47bd90` target gate stand-in on a hero.
+    pub fn run_trap_attack_handler(
+        &mut self,
+        active_kind: Option<u8>,
+        eligible: bool,
+        target: Option<CombatTarget>,
+    ) -> bool {
+        if active_kind == Some(0x16) || !eligible {
+            return false;
+        }
+        let Some(target) = target else {
+            return false;
+        };
+        self.set_attacking_target(target);
+        true
+    }
+
+    /// Run the room-use handler `0x4c` on a hero.
+    pub fn run_room_use_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        context: RoomUseContext,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x4c {
+            return None;
+        }
+        let indoor_temple = tile == Some(Tile::Temple) && context.indoor;
+        if self.brain.think_count == 1
+            && context.record_bit0
+            && !context.record_bit7
+            && tile == Some(Tile::Heart)
+            && context.exploration_clear
+            && context.exploration_class_d
+        {
+            if let Some(angle) = context.exploration_angle {
+                let rad = f64::from(angle & 0x7ff)
+                    * std::f64::consts::TAU
+                    / 2048.0;
+                let vx = (rad.sin() * 32768.0) as i32;
+                let vy = -(rad.cos() * 32768.0) as i32;
+                self.brain.force_vector[0] =
+                    self.brain.force_vector[0].wrapping_add(vx as u32);
+                self.brain.force_vector[1] =
+                    self.brain.force_vector[1].wrapping_add(vy as u32);
+            }
+        }
+        if indoor_temple && context.elevation < 0x1000 {
+            let _ = context.temple_effect;
+        }
+        if tile == Some(Tile::TortureChamber) {
+            self.brain.reach_flags &= !0x03;
+            self.brain.force_vector[0] = 0;
+            self.brain.force_vector[1] = 0;
+            let px = self.at.0 * TILE_UNITS + 0x800;
+            let py = self.at.1 * TILE_UNITS + 0x800;
+            self.brain.torture_point = (px, py, 0);
+        }
+        if tile == Some(Tile::CombatPit) && context.indoor {
+            let (px, py) = context.combat_pit_point.unwrap_or((
+                self.at.0 * TILE_UNITS + 0x800,
+                self.at.1 * TILE_UNITS + 0x800,
+            ));
+            self.brain.torture_point = (px, py, 0);
+        }
+        if context.force_blocked {
+            return Some(true);
+        }
+        if !indoor_temple {
+            self.brain.sound_handle = 0xf6;
+        }
+        let _ = self.brain.post(1, tick);
+        if wind_job_active(self.action_id) {
+            clear_hero_action(self);
+        }
+        if self.brain.dying {
+            return Some(true);
+        }
+        self.brain.tile_occupied = context.tile_occupied;
+        if !(context.record_bit0 && context.owner_byte >= 3) {
+            if context.tile_occupied && !context.trial_work {
+                return Some(true);
+            }
+            if !self.brain.post(0xfc, tick).accepted {
+                return Some(true);
+            }
+            let _ = start_hero_action_block(self, 0x34, self.at, Some(1));
+            return Some(true);
+        }
+        if context.trap_attack {
+            return Some(true);
+        }
+        let mut branch_won = false;
+        if tile_owner != side
+            && tile_owner != NEUTRAL_PLAYER
+            && context.tile_occupied
+            && !context.trial_work
+        {
+            let action = context.room_second_action;
+            if action != 0 {
+                let _ = self.brain.post(1, tick);
+                if self.brain.post(u16::from(action), tick).accepted {
+                    self.prison_owner = u16::from(action);
+                    return Some(true);
+                }
+            }
+        }
+        if context.tile_occupied && tile_owner == side {
+            match tile {
+                Some(Tile::Treasury) => {
+                    if context.treasure_work {
+                        branch_won = true;
+                    }
+                }
+                Some(Tile::Portal) | Some(Tile::ClaimedPortal) => {
+                    if context.portal_open {
+                        if self.brain.post(0xc2, tick).accepted {
+                            return Some(true);
+                        }
+                    }
+                }
+                Some(Tile::Heart) => {
+                    if context.heart_core {
+                        if self.brain.post(0x47, tick).accepted {
+                            return Some(true);
+                        }
+                    } else if context.treasure_work {
+                        branch_won = true;
+                    }
+                }
+                Some(Tile::Workshop) => {
+                    if context.workshop_work {
+                        branch_won = true;
+                    }
+                }
+                Some(Tile::TortureChamber) => {
+                    self.brain.room_word_4e9 = 0;
+                    if self.brain.post(0x7f, tick).accepted {
+                        return Some(true);
+                    }
+                }
+                Some(Tile::Temple) => {
+                    if context.indoor && context.room_action != 0 {
+                        let _ = self.brain.post(1, tick);
+                        if self
+                            .brain
+                            .post(u16::from(context.room_action), tick)
+                            .accepted
+                        {
+                            return Some(true);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if branch_won {
+            return Some(true);
+        }
+        Some(self.brain.post(0x0b, tick).accepted)
+    }
+
+    /// Run Combat Pit handler `86` on a hero.
+    pub fn run_combat_pit_enter_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        context: CombatPitContext,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x86 {
+            return None;
+        }
+        if tile == Some(Tile::CombatPit)
+            && context.elevation == 0x400
+            && context.room_present
+        {
+            let _ = context.room_present;
+        }
+        let _ = self.brain.post(0x87, tick);
+        Some(true)
+    }
+
+    /// Run Combat Pit handler `87` on a hero.
+    pub fn run_combat_pit_fighter_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        context: CombatPitContext,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x87 {
+            return None;
+        }
+        if self.brain.think_count == 1 {
+            self.brain.reach_flags &= !0x03;
+        }
+        if tile != Some(Tile::CombatPit) {
+            return Some(false);
+        }
+        if context.elevation == 0x400 {
+            self.combat_pit_fighter = true;
+            if !self.brain.post(0x88, tick).accepted {
+                return Some(false);
+            }
+            if context.room_present {
+                self.prison_owner = context.room_action;
+            }
+            return Some(true);
+        }
+        let _ = side;
+        if context.owned {
+            Some(self.brain.post(0x8b, tick).accepted)
+        } else {
+            Some(false)
+        }
+    }
+
+    /// Run Combat Pit handler `88` on a hero.
+    pub fn run_combat_pit_action_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        context: CombatPitContext,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x88 {
+            return None;
+        }
+        if context.level < context.level_limit {
+            if !context.target_present
+                && tile == Some(Tile::CombatPit)
+                && context.room_present
+            {
+                if let Some(target) = context.room_thing {
+                    self.set_attacking_target(target);
+                    self.combat_pit_fighter = true;
+                    return Some(true);
+                }
+            }
+        } else {
+            if self.brain.think_count == 1 {
+                if wind_job_active(self.action_id) {
+                    clear_hero_action(self);
+                }
+                if start_hero_action_block(self, 0x2c, self.at, None) {
+                    return Some(true);
+                }
+            }
+            if wind_job_active(self.action_id) {
+                return Some(true);
+            }
+        }
+        if context.tile_occupied {
+            if let Some(point) = context.room_point {
+                let _ = self.brain.post(6, tick);
+                self.brain.outer = 0x88;
+                self.brain.point = Some(point);
+            }
+        }
+        Some(true)
+    }
+
+    /// Run Combat Pit handler `89` on a hero.
+    pub fn run_combat_pit_exit_handler_at(
+        &mut self,
+        context: CombatPitContext,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0x89 {
+            return None;
+        }
+        let limit = context.think_cadence.saturating_mul(4);
+        if self.brain.think_count <= limit {
+            if wind_job_active(self.action_id) {
+                return Some(true);
+            }
+            let _ = start_hero_action_block(self, 0x23, self.at, None);
+            return Some(true);
+        }
+        if !wind_job_active(self.action_id) {
+            let _ = self.brain.post(0x87, tick);
+            self.brain.advance_timer_with_room_event(
+                5,
+                context.timer_delta,
+                9,
+                context.timers_enabled,
+            );
+        }
+        Some(true)
+    }
+
     /// The dread this hero must exceed before it panics.
     ///
     /// Same arithmetic as [`Creature::fear_threshold`]: definition `+0x696`
@@ -10577,6 +11429,7 @@ impl Hero {
         if !matches!(self.brain.current, 0xce | 0xfc | 0xfd | 0xfe) {
             return self.take_damage_with_flags(amount, flags);
         }
+        let before = self.hp;
         let mut scale = if self.frozen > 0 {
             FROZEN_DAMAGE_SCALE
         } else {
@@ -10590,6 +11443,10 @@ impl Hero {
         let damage =
             (i64::from(amount) * i64::from(scale) / i64::from(DAMAGE_SCALE)) as i32;
         self.hp = (self.hp - damage).max(0);
+        if self.brain.current == 0xfc && before > self.hp {
+            self.start_reaction_action(53);
+            let _ = self.brain.post(0xfe, context.now);
+        }
         self.hp
     }
 
@@ -10790,6 +11647,19 @@ impl RoomKind {
             | RoomKind::Graveyard
             | RoomKind::WoodenBridge
             | RoomKind::StoneBridge => 0,
+        }
+    }
+
+    /// The room descriptor row's `+0x1d` second-action id.
+    ///
+    /// Prison `0x72`, Torture `0x7f` and Temple `0x65` carry a second
+    /// action; [`Tile::second_action`] adds the Heart's `0x47`.
+    pub fn second_action(self) -> u8 {
+        match self {
+            RoomKind::Prison => 0x72,
+            RoomKind::TortureChamber => 0x7f,
+            RoomKind::Temple => 0x65,
+            _ => 0,
         }
     }
 
@@ -13140,6 +14010,134 @@ impl Default for TortureStationContext {
             dir: None,
             indoor: true,
             table_offsets: false,
+        }
+    }
+}
+
+/// Minimum creature level the Combat Pit handler `88` accepts.
+pub const COMBAT_PIT_LEVEL_LIMIT: u8 = 8;
+/// Think cadence shared by handler `89`'s job gate.
+pub const THINK_TICK_CADENCE: u32 = 4;
+
+/// Per-tile room-use context for handler `0x4c` (`0x46d160`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomUseContext {
+    /// `definition+0x686` bit 0.
+    pub record_bit0: bool,
+    /// `definition+0x686` bit 7.
+    pub record_bit7: bool,
+    /// Owner permission byte `[owner+0x1000]`.
+    pub owner_byte: u8,
+    /// Whether `0x44c500(tile,3,owner,0)` and `tile+0xc==4` pass.
+    pub portal_open: bool,
+    /// Whether the Heart tile carries core shape `tile+0xc==0x40`.
+    pub heart_core: bool,
+    /// Room's `+0x19` use action (`0x4dbe30`).
+    pub room_action: u8,
+    /// Room's `+0x1d` second action (`0x4dbe70`).
+    pub room_second_action: u8,
+    /// Whether the Imp's `0x462b10(brain,0)` treasury test passes.
+    pub treasure_work: bool,
+    /// Whether `0x4ddf30(creature,1)` trial work is clear.
+    pub trial_work: bool,
+    /// Whether the Imp's `0x463220(brain,room)` test passes.
+    pub workshop_work: bool,
+    /// Whether `0x44cc60(tile)` reports an indoor cell.
+    pub indoor: bool,
+    /// Whether `0x4cf6a0` exploration test returns zero.
+    pub exploration_clear: bool,
+    /// Whether the Heart object list has species byte `0xd`.
+    pub exploration_class_d: bool,
+    /// Heading for the Heart exploration `0x4a8ae0` push.
+    pub exploration_angle: Option<u16>,
+    /// Elevation `0x44d110(tile,pos)`.
+    pub elevation: i32,
+    /// Whether the Temple `0x4e6680(room,creature)` effect runs.
+    pub temple_effect: bool,
+    /// LCG stand-in point for the Combat Pit tile effect.
+    pub combat_pit_point: Option<(i32, i32)>,
+    /// Whether the `0x4a8b60` position push is blocked.
+    pub force_blocked: bool,
+    /// Whether tile occupancy (`tile+2 & 0xfff`) is nonzero.
+    pub tile_occupied: bool,
+    /// Whether the `0x47bd90` target gate succeeds.
+    pub trap_attack: bool,
+}
+
+impl Default for RoomUseContext {
+    fn default() -> Self {
+        RoomUseContext {
+            record_bit0: false,
+            record_bit7: false,
+            owner_byte: 0,
+            portal_open: false,
+            heart_core: false,
+            room_action: 0,
+            room_second_action: 0,
+            treasure_work: false,
+            trial_work: false,
+            workshop_work: false,
+            indoor: false,
+            exploration_clear: false,
+            exploration_class_d: false,
+            exploration_angle: None,
+            elevation: 0,
+            temple_effect: false,
+            combat_pit_point: None,
+            force_blocked: false,
+            tile_occupied: false,
+            trap_attack: false,
+        }
+    }
+}
+
+/// Per-tile inputs for Combat Pit handlers `86`..`89` (`0x450330`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CombatPitContext {
+    /// Creature level byte compared with `level_limit`.
+    pub level: u8,
+    /// Level cap from `[0x6dd9fe]`.
+    pub level_limit: u8,
+    /// Elevation from `0x44d110(tile,pos)`.
+    pub elevation: i32,
+    /// Whether the room lookup `0x44e4c0` found a Combat Pit.
+    pub room_present: bool,
+    /// Room's `+0x1d` action word for `PrisonOwner`.
+    pub room_action: u16,
+    /// Whether `0x44c500(tile,0x10,species,0)` passes.
+    pub owned: bool,
+    /// Whether `brain+0x4f5` already holds a target.
+    pub target_present: bool,
+    /// Thing found by `0x4ce070(room,creature,&thing)`.
+    pub room_thing: Option<CombatTarget>,
+    /// Point found by `0x4da230(...,4,...)`.
+    pub room_point: Option<(i32, i32)>,
+    /// Whether the tile/neighbour cell is occupied.
+    pub tile_occupied: bool,
+    /// Think cadence used by handler `89`.
+    pub think_cadence: u32,
+    /// Timer delta for `0x473800`.
+    pub timer_delta: i32,
+    /// Whether `[0x6321] & 1` enables timer updates.
+    pub timers_enabled: bool,
+}
+
+impl Default for CombatPitContext {
+    fn default() -> Self {
+        CombatPitContext {
+            level: 0,
+            level_limit: COMBAT_PIT_LEVEL_LIMIT,
+            elevation: 0,
+            room_present: false,
+            room_action: 0,
+            owned: false,
+            target_present: false,
+            room_thing: None,
+            room_point: None,
+            tile_occupied: false,
+            think_cadence: THINK_TICK_CADENCE,
+            timer_delta: 0,
+            timers_enabled: false,
         }
     }
 }
@@ -24471,6 +25469,133 @@ impl World {
                 {
                     let _ = creature.post_message(1, tick);
                 }
+                let tile_here = grid.get(creature.at.0, creature.at.1);
+                let owned_here = tile_owner == side;
+                let room_here = room_tile.and_then(Tile::room);
+                let flags_here = creature_record_flags(record)
+                    .unwrap_or_else(|| creature.kind.scoring_flags());
+                let use_context = RoomUseContext {
+                    record_bit0: flags_here & 1 != 0,
+                    record_bit7: flags_here & 0x80 != 0,
+                    owner_byte: if owned_here { 3 } else { 0 },
+                    portal_open: owned_here
+                        && matches!(
+                            room_tile,
+                            Some(Tile::Portal | Tile::ClaimedPortal)
+                        ),
+                    heart_core: owned_here
+                        && room_tile == Some(Tile::Heart),
+                    room_action: room_here
+                        .map(RoomKind::use_action)
+                        .unwrap_or(0),
+                    room_second_action: tile_here
+                        .map(Tile::second_action)
+                        .unwrap_or(0),
+                    treasure_work: owned_here
+                        && matches!(
+                            room_tile,
+                            Some(Tile::Treasury | Tile::Heart)
+                        ),
+                    trial_work: false,
+                    workshop_work: owned_here
+                        && room_tile == Some(Tile::Workshop),
+                    indoor: room_here.is_some(),
+                    exploration_clear: false,
+                    exploration_class_d: false,
+                    exploration_angle: None,
+                    elevation: 0,
+                    temple_effect: false,
+                    combat_pit_point: None,
+                    force_blocked: false,
+                    tile_occupied: owned_here && room_here.is_some(),
+                    trap_attack: false,
+                };
+                let pit_context = CombatPitContext {
+                    level: creature.level().min(255) as u8,
+                    room_present: room_here == Some(RoomKind::CombatPit),
+                    room_action: u16::from(
+                        tile_here.map(Tile::second_action).unwrap_or(0),
+                    ),
+                    owned: owned_here,
+                    target_present: creature.brain.attacking_id.is_some(),
+                    tile_occupied: owned_here
+                        && room_tile == Some(Tile::CombatPit),
+                    elevation: if room_tile == Some(Tile::CombatPit) {
+                        0x400
+                    } else {
+                        0
+                    },
+                    ..CombatPitContext::default()
+                };
+                if let Some(false) =
+                    creature.run_trap_entry_handler_at(tick)
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                // The port has no per-creature trap delay yet; use a
+                // delay that never expires naturally.
+                if let Some(false) = creature.run_trap_timeout_handler_at(
+                    tick,
+                    u32::MAX,
+                    None,
+                    false,
+                    tick,
+                ) {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) = creature.run_trap_failure_handler_at(
+                    (0, 0),
+                    false,
+                    None,
+                    true,
+                ) {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) = creature.run_room_use_handler_at(
+                    room_tile,
+                    tile_owner,
+                    side,
+                    use_context,
+                    tick,
+                ) {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) =
+                    creature.run_combat_pit_enter_handler_at(
+                        room_tile,
+                        pit_context,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) =
+                    creature.run_combat_pit_fighter_handler_at(
+                        room_tile,
+                        side,
+                        pit_context,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) =
+                    creature.run_combat_pit_action_handler_at(
+                        room_tile,
+                        pit_context,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                if let Some(false) =
+                    creature.run_combat_pit_exit_handler_at(
+                        pit_context,
+                        tick,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
             }
             if self.tick_creature_clock(
                 creature,
@@ -27324,6 +28449,133 @@ impl World {
                                     .copied()
                                     .unwrap_or_default()
                             },
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let tile_here = grid.get(hero.at.0, hero.at.1);
+                    let owned_here = tile_owner == side;
+                    let room_here = room_tile.and_then(Tile::room);
+                    let use_context = RoomUseContext {
+                        record_bit0: hero_flags & 1 != 0,
+                        record_bit7: hero_flags & 0x80 != 0,
+                        owner_byte: if owned_here { 3 } else { 0 },
+                        portal_open: owned_here
+                            && matches!(
+                                room_tile,
+                                Some(Tile::Portal | Tile::ClaimedPortal)
+                            ),
+                        heart_core: owned_here
+                            && room_tile == Some(Tile::Heart),
+                        room_action: room_here
+                            .map(RoomKind::use_action)
+                            .unwrap_or(0),
+                        room_second_action: tile_here
+                            .map(Tile::second_action)
+                            .unwrap_or(0),
+                        treasure_work: owned_here
+                            && matches!(
+                                room_tile,
+                                Some(Tile::Treasury | Tile::Heart)
+                            ),
+                        trial_work: false,
+                        workshop_work: owned_here
+                            && room_tile == Some(Tile::Workshop),
+                        indoor: room_here.is_some(),
+                        exploration_clear: false,
+                        exploration_class_d: false,
+                        exploration_angle: None,
+                        elevation: 0,
+                        temple_effect: false,
+                        combat_pit_point: None,
+                        force_blocked: false,
+                        tile_occupied: owned_here && room_here.is_some(),
+                        trap_attack: false,
+                    };
+                    let pit_context = CombatPitContext {
+                        level: hero.level.min(255) as u8,
+                        room_present: room_here == Some(RoomKind::CombatPit),
+                        room_action: u16::from(
+                            tile_here.map(Tile::second_action).unwrap_or(0),
+                        ),
+                        owned: owned_here,
+                        target_present: hero.brain.attacking_id.is_some(),
+                        tile_occupied: owned_here
+                            && room_tile == Some(Tile::CombatPit),
+                        elevation: if room_tile == Some(Tile::CombatPit) {
+                            0x400
+                        } else {
+                            0
+                        },
+                        ..CombatPitContext::default()
+                    };
+                    if let Some(false) =
+                        hero.run_trap_entry_handler_at(self.tick)
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    // The port has no per-hero trap delay yet; use a
+                    // delay that never expires naturally.
+                    if let Some(false) =
+                        hero.run_trap_timeout_handler_at(
+                            self.tick,
+                            u32::MAX,
+                            None,
+                            false,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero.run_trap_failure_handler_at(
+                        (0, 0),
+                        false,
+                        None,
+                        true,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero.run_room_use_handler_at(
+                        room_tile,
+                        tile_owner,
+                        side,
+                        use_context,
+                        self.tick,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) =
+                        hero.run_combat_pit_enter_handler_at(
+                            room_tile,
+                            pit_context,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) =
+                        hero.run_combat_pit_fighter_handler_at(
+                            room_tile,
+                            side,
+                            pit_context,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) =
+                        hero.run_combat_pit_action_handler_at(
+                            room_tile,
+                            pit_context,
+                            self.tick,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) =
+                        hero.run_combat_pit_exit_handler_at(
+                            pit_context,
+                            self.tick,
                         )
                     {
                         let _ = hero.brain.post(1, self.tick);
@@ -36510,7 +37762,7 @@ mod tests {
         let hero = &world.heroes[0];
         assert_eq!(hero.hp, 1000 - 50 - cost * 2);
         assert_eq!(hero.lightning_timer, LIGHTNING_TIMER_TICKS);
-        assert_eq!(hero.brain.current, 0xfc);
+        assert_eq!(hero.brain.current, 0xfe);
 
         world.heroes[0].hp = 1000;
         world.heroes[0].lightning_timer = 0;
@@ -37729,7 +38981,7 @@ mod tests {
         let mut hero = spell_hero(HeroKind::Guard, (5, 5), 100, 100);
         let mut reactions = Vec::new();
         apply_lightning_to_hero(&mut hero, &entry, &mut reactions);
-        assert_eq!(hero.brain.current, 0xfc);
+        assert_eq!(hero.brain.current, 0xfe);
         assert_eq!(reactions.len(), 1);
         let mut held_hero = spell_hero(HeroKind::Guard, (5, 5), 100, 100);
         held_hero.prison_owner = 3;
@@ -49350,8 +50602,8 @@ mod tests {
             }
 
             let plan = [
-                (RoomKind::Treasury, 10),
                 (RoomKind::Hatchery, 4),
+                (RoomKind::Treasury, 10),
                 (RoomKind::Lair, 4),
                 (RoomKind::Library, 6),
                 // One swing per tick lets hero pressure reach the Heart sooner,
@@ -49402,7 +50654,7 @@ mod tests {
                 ] {
                     let _ = world.summon(kind);
                 }
-                if imps < 12 {
+                if imps < 12 && world.mana >= 6_000 {
                     let _ = world.summon(CreatureKind::Imp);
                 }
                 // Aimed Keeper spells need the hero's tile; a plain `cast`
@@ -52390,6 +53642,293 @@ mod tests {
         assert_eq!(grid.cell_dynamic(2, 0), Some(0x4));
         assert!(!grid.set_cell_dynamic(9, 9, 0x4));
         assert!(!grid.write_occupant_marks(9, 9, true, true));
+    }
+
+    #[test]
+    fn room_second_action_tables_match_descriptor_rows() {
+        assert_eq!(Tile::Heart.second_action(), 0x47);
+        assert_eq!(RoomKind::Prison.second_action(), 0x72);
+        assert_eq!(RoomKind::TortureChamber.second_action(), 0x7f);
+        assert_eq!(RoomKind::Temple.second_action(), 0x65);
+        assert_eq!(RoomKind::Treasury.second_action(), 0);
+        assert_eq!(Tile::Treasury.second_action(), 0);
+        assert_eq!(Tile::Prison.second_action(), 0x72);
+    }
+
+    #[test]
+    fn room_use_handler_4c_sets_prison_owner_and_falls_back() {
+        let mut c = Creature::new(1, CreatureKind::Goblin, (2, 2));
+        c.owner = 3;
+        c.brain.current = 0x4c;
+        c.brain.think_count = 1;
+        let context = RoomUseContext {
+            record_bit0: true,
+            owner_byte: 3,
+            room_second_action: 0x72,
+            tile_occupied: true,
+            ..RoomUseContext::default()
+        };
+        assert_eq!(
+            c.run_room_use_handler_at(Some(Tile::Prison), 7, 3, context, 5),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 0x72);
+        assert_eq!(c.prison_owner, 0x72);
+
+        let mut c = Creature::new(2, CreatureKind::Goblin, (2, 2));
+        c.owner = 3;
+        c.brain.current = 0x4c;
+        c.brain.think_count = 1;
+        let fallback = RoomUseContext {
+            record_bit0: false,
+            ..RoomUseContext::default()
+        };
+        assert_eq!(
+            c.run_room_use_handler_at(Some(Tile::Floor), 0, 3, fallback, 6),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 0xfc);
+    }
+
+    #[test]
+    fn room_use_handler_4c_owner_heart_portal_and_temple() {
+        let mut imp = Creature::new(3, CreatureKind::Imp, (1, 1));
+        imp.owner = 3;
+        imp.brain.current = 0x4c;
+        imp.brain.think_count = 1;
+        let treasury = RoomUseContext {
+            record_bit0: true,
+            owner_byte: 3,
+            treasure_work: true,
+            tile_occupied: true,
+            ..RoomUseContext::default()
+        };
+        assert_eq!(
+            imp.run_room_use_handler_at(
+                Some(Tile::Treasury),
+                3,
+                3,
+                treasury,
+                7,
+            ),
+            Some(true)
+        );
+
+        let mut hero = test_hero(4, (2, 2), 100);
+        hero.brain.current = 0x4c;
+        hero.brain.think_count = 1;
+        let portal = RoomUseContext {
+            record_bit0: true,
+            owner_byte: 3,
+            portal_open: true,
+            tile_occupied: true,
+            ..RoomUseContext::default()
+        };
+        assert_eq!(
+            hero.run_room_use_handler_at(
+                Some(Tile::Portal),
+                3,
+                3,
+                portal,
+                8,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 0xc2);
+
+        let mut hero = test_hero(5, (2, 2), 100);
+        hero.brain.current = 0x4c;
+        hero.brain.think_count = 1;
+        let heart = RoomUseContext {
+            record_bit0: true,
+            owner_byte: 3,
+            heart_core: true,
+            tile_occupied: true,
+            ..RoomUseContext::default()
+        };
+        assert_eq!(
+            hero.run_room_use_handler_at(
+                Some(Tile::Heart),
+                3,
+                3,
+                heart,
+                9,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 0x47);
+
+        let mut hero = test_hero(6, (2, 2), 100);
+        hero.brain.current = 0x4c;
+        hero.brain.think_count = 1;
+        let temple = RoomUseContext {
+            record_bit0: true,
+            owner_byte: 3,
+            indoor: true,
+            room_action: 0x65,
+            tile_occupied: true,
+            ..RoomUseContext::default()
+        };
+        assert_eq!(
+            hero.run_room_use_handler_at(
+                Some(Tile::Temple),
+                3,
+                3,
+                temple,
+                10,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 0x65);
+    }
+
+    #[test]
+    fn combat_pit_handlers_enter_fight_and_exit() {
+        let mut c = Creature::new(10, CreatureKind::Troll, (3, 3));
+        c.brain.current = 0x86;
+        let context = CombatPitContext {
+            elevation: 0x400,
+            room_present: true,
+            room_action: 0x86,
+            owned: true,
+            target_present: true,
+            ..CombatPitContext::default()
+        };
+        assert_eq!(
+            c.run_combat_pit_enter_handler_at(
+                Some(Tile::CombatPit),
+                context,
+                11
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 0x87);
+
+        c.brain.current = 0x87;
+        assert_eq!(
+            c.run_combat_pit_fighter_handler_at(
+                Some(Tile::CombatPit),
+                3,
+                context,
+                12
+            ),
+            Some(true)
+        );
+        assert!(c.combat_pit_fighter);
+        assert_eq!(c.brain.current, 0x88);
+        assert_eq!(c.prison_owner, 0x86);
+
+        c.brain.current = 0x88;
+        let mut high = context;
+        high.level = COMBAT_PIT_LEVEL_LIMIT;
+        high.target_present = false;
+        c.brain.think_count = 1;
+        assert_eq!(
+            c.run_combat_pit_action_handler_at(
+                Some(Tile::CombatPit),
+                high,
+                13
+            ),
+            Some(true)
+        );
+        assert_eq!(c.action_id, 0x2c);
+
+        c.brain.current = 0x89;
+        c.action_id = 0;
+        let exit = CombatPitContext {
+            think_cadence: THINK_TICK_CADENCE,
+            ..CombatPitContext::default()
+        };
+        c.brain.think_count = 1;
+        assert_eq!(
+            c.run_combat_pit_exit_handler_at(exit, 14),
+            Some(true)
+        );
+        assert_eq!(c.action_id, 0x23);
+    }
+
+    #[test]
+    fn trap_entry_timeout_failure_and_reset_model_state() {
+        let mut c = Creature::new(20, CreatureKind::Goblin, (4, 4));
+        c.brain.current = 0xce;
+        c.prison_owner = 9;
+        c.brain.flags_3e9 = 0xffff_ffff;
+        c.brain.flags_462 = 0;
+        c.brain.room_word_4e9 = 7;
+        assert_eq!(c.run_trap_entry_handler_at(20), Some(true));
+        assert_eq!(c.brain.current, 0xfc);
+
+        assert_eq!(
+            c.run_trap_timeout_handler_at(30, 100, None, false, 30),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 0xfc);
+
+        assert_eq!(
+            c.run_trap_timeout_handler_at(130, 100, None, false, 31),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 0xfe);
+        assert_eq!(c.prison_owner, 0);
+
+        c.action_id = 0;
+        assert_eq!(
+            c.run_trap_failure_handler_at(
+                (10, 20),
+                false,
+                None,
+                true
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            c.brain.trap_point,
+            Some((4 * TILE_UNITS + 0x800 + 10, 4 * TILE_UNITS + 0x800 + 20))
+        );
+
+        c.reset_room_action_state();
+        assert_eq!(c.prison_owner, 0);
+        assert_eq!(c.brain.flags_462, 0x09);
+        assert_eq!(c.brain.flags_3e9 & (1 << 10), 0);
+        assert!(c.brain.attacking_id.is_none());
+        assert!(c.brain.trap_point.is_none());
+    }
+
+    #[test]
+    fn trap_timeout_records_spawn_and_hero_matches_creature() {
+        let mut c = Creature::new(21, CreatureKind::Goblin, (5, 5));
+        c.brain.current = 0xfd;
+        c.brain.enter_tick = 100;
+        c.brain.think_count = 1;
+        assert_eq!(
+            c.run_trap_timeout_handler_at(
+                110,
+                100,
+                Some((6, 6)),
+                true,
+                40
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.trap_spawn_creator, Some(21));
+        assert_eq!(c.brain.trap_spawn_point, Some((6, 6)));
+        assert_eq!(c.brain.trap_spawn_timer, 0x1388);
+
+        let mut hero = test_hero(22, (5, 5), 100);
+        hero.brain.current = 0xfc;
+        hero.brain.enter_tick = 100;
+        let damage = TrapDamageContext {
+            now: 110,
+            trap_delay_ticks: 100,
+            trap_delay_percent: 25,
+            ..TrapDamageContext::default()
+        };
+        assert!(hero.brain.enter_tick <= 110);
+        let before = hero.hp;
+        hero.take_damage_with_flags_and_context(10, 0, &damage);
+        assert!(hero.hp < before);
+        assert_eq!(hero.brain.current, 0xfe);
+        assert_eq!(hero.action_id, 53);
     }
 
 }

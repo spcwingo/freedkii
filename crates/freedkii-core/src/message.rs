@@ -15,10 +15,11 @@
 //! Combat Pit and embedded target block), and the simple per-message
 //! bodies `47`, `4e`, `9c`, `c7`, `cc`, `cd`, `d0`,
 //! `d1`, `de`, `107`, `108`, `109`, `e0` and `fb` plus the shared no-op
-//! rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`;
-//! heroes run the room-presence, `72` and `01` bodies alongside them.
-//! Other per-message bodies still depend on the job and room-object
-//! managers and are not ported.
+//! rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`; both creatures and
+//! heroes also run room-use `4c`, Combat Pit `86`..`89`, trap-entry `ce`,
+//! timeout `fc`/`fd` and failure `fe`, backed by the modeled timer,
+//! target and spawn fields on [`MessageBrain`]. Other per-message bodies
+//! still depend on the job and room-object managers and are not ported.
 //!
 //! The dispatcher `0x471C10` checks the new row against the current row and
 //! the state table's preemption mask, fires leave/enter handlers, and updates
@@ -342,7 +343,8 @@ pub struct MessageBrain {
     /// bit 6 `0x486130`, bit 7 `0x486160`, and the `0x486200` writer sets
     /// bit 9 of the surrounding word. It starts `0x09`.
     pub flags_462: u8,
-    /// Stored lair id at `+0x4f5`, read by the `0x4604b0` selector.
+    /// Stored lair id at `+0x3b6`, read by the `0x4604b0` selector.
+    /// The `+0x4f5` word is the combat scratch target, not this id.
     pub lair_id: u16,
     /// Stored lair point at `+0x4f7`/`+0x4f9`, in tiles.
     pub lair_point: Option<(i32, i32)>,
@@ -356,9 +358,38 @@ pub struct MessageBrain {
     pub class_trait_0x40: bool,
     /// Bit 26 of `+0x3e5` (`TileOccupied`) stand-in.
     pub tile_occupied: bool,
-    /// Bits 7, 8 and 9 of `+0x3e9`, written by the `0x4861c0`,
-    /// `0x4861de` and `0x486200` setters.
+    /// Bits 7, 8, 9 and 10 of `+0x3e9`, written by the `0x4861c0`,
+    /// `0x4861de`, `0x486200` and `0x48e430` action-start paths.
     pub flags_3e9: u32,
+    /// Six event-timer words at `brain+0x20`..`+0x34` (`0x47f290`).
+    pub timer_counters: [i32; 6],
+    /// Timer threshold at `brain+0x38`; starts at 1 (`0x47f290`).
+    pub timer_threshold: i32,
+    /// Timer state at `brain+0x3c`: 0 below threshold, 1 in band, 2 over
+    /// `0x7fff` (`0x47f4c0`).
+    pub timer_state: i32,
+    /// Room event postponed by `0x473800` (`0x10` or `0x11`).
+    pub timer_room_event: Option<u16>,
+    /// Condition raised by `0x473800` when state 2 is entered (`0xb`).
+    pub timer_condition: Option<u8>,
+    /// `Attacking` bit 2 of `+0x3e5`, set by `0x4873a0`.
+    pub attacking: bool,
+    /// Attacking target id at `+0x3f8`, set by `0x4873a0` and cleared by
+    /// `0x487400`/`0x45e210`.
+    pub attacking_id: Option<crate::CombatTarget>,
+    /// Spawned thing point at `creature+0xf5` for the trap failure body.
+    pub trap_point: Option<(i32, i32)>,
+    /// Outcome of the `0x47baa0` type-`0x65` spawn: creator thing id.
+    pub trap_spawn_creator: Option<u32>,
+    /// Tile where the `0x47baa0` spawned thing was placed.
+    pub trap_spawn_point: Option<(i32, i32)>,
+    /// Owner word stored on the spawned thing (`word[+0x132]`).
+    pub trap_spawn_owner: u16,
+    /// Lifetime dword stored on the spawned thing (`0x1388` at `+0x134`).
+    pub trap_spawn_timer: u32,
+    /// Scratch word at `creature+0x4e9`, cleared by the Torture room-use
+    /// branch in `0x46d160`.
+    pub room_word_4e9: u16,
 }
 
 impl Default for MessageBrain {
@@ -422,6 +453,19 @@ impl Default for MessageBrain {
             class_trait_0x40: false,
             tile_occupied: false,
             flags_3e9: 0,
+            timer_counters: [0; 6],
+            timer_threshold: 1,
+            timer_state: 0,
+            timer_room_event: None,
+            timer_condition: None,
+            attacking: false,
+            attacking_id: None,
+            trap_point: None,
+            trap_spawn_creator: None,
+            trap_spawn_point: None,
+            trap_spawn_owner: 0,
+            trap_spawn_timer: 0,
+            room_word_4e9: 0,
         }
     }
 }
@@ -444,12 +488,13 @@ impl MessageBrain {
         }
     }
 
-    /// Set bit 7, 8 or 9 of the `+0x3e9` flag dword.
+    /// Set bit 7, 8, 9 or 10 of the `+0x3e9` flag dword.
     ///
-    /// Mirrors `0x4861c0` (bit 7), `0x4861de` (bit 8) and `0x486200`
-    /// (bit 9); other bits are left unchanged.
+    /// Mirrors `0x4861c0` (bit 7), `0x4861de` (bit 8), `0x486200`
+    /// (bit 9) and the `0x48e430` action-start writer (bit 10); other
+    /// bits are left unchanged.
     pub fn set_flags_3e9_bit(&mut self, bit: u32, value: bool) {
-        if !matches!(bit, 7 | 8 | 9) {
+        if !matches!(bit, 7 | 8 | 9 | 10) {
             return;
         }
         let mask = 1u32 << bit;
@@ -458,6 +503,77 @@ impl MessageBrain {
         } else {
             self.flags_3e9 &= !mask;
         }
+    }
+
+    /// Reset the six event timers (`0x47f290`).
+    pub fn reset_event_timers(&mut self) {
+        self.timer_counters = [0; 6];
+        self.timer_threshold = 1;
+        self.timer_state = 0;
+        self.timer_room_event = None;
+        self.timer_condition = None;
+    }
+
+    /// Advance one event timer (`0x47f4c0`).
+    ///
+    /// When `enabled` is true the delta is added with the minimum clamped
+    /// to `-3`; otherwise the counters are left as they are. The state is 0
+    /// when the maximum is below `timer_threshold`, 2 when it exceeds
+    /// `0x7fff`, and 1 otherwise. Returns true when the state changed.
+    pub fn advance_event_timer(
+        &mut self,
+        index: usize,
+        delta: i32,
+        enabled: bool,
+    ) -> bool {
+        if index >= self.timer_counters.len() {
+            return false;
+        }
+        if enabled {
+            let sum = self.timer_counters[index].wrapping_add(delta);
+            self.timer_counters[index] = sum.max(-3);
+        }
+        let max = self
+            .timer_counters
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0);
+        let state = if max < self.timer_threshold {
+            0
+        } else if max > 0x7fff {
+            2
+        } else {
+            1
+        };
+        let changed = state != self.timer_state;
+        self.timer_state = state;
+        changed
+    }
+
+    /// Advance a timer and queue its room event (`0x473800`).
+    ///
+    /// `room_event` zero suppresses the event. A transition into state 1
+    /// queues event `0x10`; state 2 queues `0x11` and condition `0xb`.
+    pub fn advance_timer_with_room_event(
+        &mut self,
+        index: usize,
+        delta: i32,
+        room_event: u16,
+        enabled: bool,
+    ) -> bool {
+        let changed = self.advance_event_timer(index, delta, enabled);
+        if changed && room_event != 0 {
+            match self.timer_state {
+                1 => self.timer_room_event = Some(0x10),
+                2 => {
+                    self.timer_room_event = Some(0x11);
+                    self.timer_condition = Some(0xb);
+                }
+                _ => {}
+            }
+        }
+        changed
     }
 
     /// Resolve the active state kind (`0x472F30`).

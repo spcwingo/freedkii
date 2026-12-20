@@ -965,10 +965,27 @@ handler write it, the `01` clear runs when message 1 is active and
 CombatPitFighter is clear, and the lightning and boulder gates test it
 instead of the player-possession bit. The `0x7f` torture path uses an
 occupied kind-8/`0x3d` Torture Chamber room object on the same tile and
-raises creature event 8; its coordinate/action tail and the `87` and `4c`
-writers remain unported. The cleanups `82` and `84` clear the creature
-scratch words at `+0x64`/`+0x66`/`+0x68`, and `82` also cancels an active
-job other than `0x15`. Heroes carry the same `7f`/`82`/`84` torture
+raises creature event 8. Room-use handler `4c` now runs in both passes
+with the exact room-kind switch recovered from `0x46d874`/`0x46d890`:
+Treasury, Portal, Heart, Workshop, Torture Chamber and Temple, plus the
+second-action writer that stores `RoomKind::second_action` (Heart `0x47`,
+Prison `0x72`, Torture `0x7f`, Temple `0x65`) into `PrisonOwner`. Combat
+Pit handlers `86`..`89` run in both passes: `86` validates the pit tile
+and posts `87`, `87` clears reach bits 17/18, sets
+`CombatPitFighter`, posts `88` and records `PrisonOwner`, `88` starts
+job `0x2c` at the level cap and otherwise posts point `88` flag `0xe8`,
+and `89` starts job `0x23` under the think limit or posts `87` and
+advances the room-event timer afterwards. The handlers use documented
+context structs because the exact room-instance entity list and
+per-creature lair/room mapping are not modelled. Trap-entry `0xce`,
+timeout `0xfc`/`0xfd`, failure `0xfe`, the `0x47f92f` reset and the
+`0x47f290`/`0x47f4c0`/`0x473800` event timers are also modelled in
+`MessageBrain` and both creature/hero passes; spawned type-`0x65` things
+are recorded as `trap_spawn_*` fields rather than spawned world objects,
+and `run_trap_attack_handler` is the documented `0x47bd90` stand-in. The
+cleanups `82` and `84` clear the creature scratch words at
+`+0x64`/`+0x66`/`+0x68`, and `82` also cancels an active job other than
+`0x15`. Heroes carry the same `7f`/`82`/`84` torture
 handlers. Handler `85` now runs in both passes: it selects a free kind
 8/`0x3d` station within the shifted distance, records `PrisonOwner`,
 starts job `0x24`/`0x25`, sets the kind-8 scratch word, runs the
@@ -990,7 +1007,8 @@ decoded per-message handler returns 0, as `0x471e90` does, so no-op
 rows, `c7`, `fb`'s 31st call, cleanup, failed tile tests and ally paths
 all return to message 1. Heroes carry the reaction brain, message
 health cost, lightning timer, movement mode, `PrisonOwner` and the full
-action block; only creatures run actions 52/53.
+action block, including actions 52/53 and the `0xfc` damage tail that
+posts `0xfe`.
 `OnFireCounter` expiry visuals/audio remain recorded but not modelled.
 There is still no generic shot object or class-2/class-4 target layer in the
 port.

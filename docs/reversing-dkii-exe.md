@@ -6171,18 +6171,23 @@ port models, so their names rest on the earlier reading of the table: `0x12`
 and `0x13` share init `0x4d3db0` and differ only in one resize handler, `0x14`
 is empty, and `0x15` has its own init `0x4d4760` and tick `0x4d47e0`.
 
-The `+0x1d` word equals `+0x19` in each of the four rows where it is set. The
-`+0x25` word runs 2..9 in build order for Hatchery, Library, Training, Workshop,
-Guard, Torture, Temple and Casino and is 22 for the Prison, which reads like a
-slot index rather than a rule. `+0x1d` is read by the getter at `0x4dbe70`,
-which takes a room and looks the row up by its kind byte; `+0x25` is read by
-`0x4ddf30`'s mode-0 room-work path and tested against the creature's
-permission list by `0x48c1f0`. Both are recorded as values, not names.
+The `+0x1d` second-action word is non-zero in six rows: Portal `0xc2`, Heart
+`0x47`, Prison `0x72`, Torture `0x7f`, Temple `0x65` and Combat Pit `0x86`; in
+those rows it equals `+0x19`, the use action. The `+0x25` word runs 2..9 in
+build order for Hatchery, Library, Training, Workshop, Guard, Torture, Temple
+and Casino and is 22 for the Prison, which reads like a slot index rather than
+a rule. `+0x1d` is read by the getter at `0x4dbe70`, which takes a room and
+looks the row up by its kind byte; `+0x25` is read by `0x4ddf30`'s mode-0
+room-work path and tested against the creature's permission list by
+`0x48c1f0`. Both are recorded as values, not names.
 
 The dispatch code addresses a row as `kind * 0x29 + 0x693d37`, an anchor four
-rows before the first real row (`0x693ddb`). Kinds 0..3 therefore resolve into
-the level-name string data just before the table, so nothing below 4 is a
-usable kind. The `+0x19` word cannot be an object size — the Casino tick reads
+rows before the first real row (`0x693ddb`), so the `+0x19` and `+0x1d` words
+are at offsets `0x19`/`0x1d` in each `0x29`-byte row. The table's `.data` VMA
+`0x693d37` maps to file offset `0x291737`
+(`0x27ca00 + (0x693d37 - 0x67f000)`). Kinds 0..3 resolve into the level-name
+string data just before the table, so nothing below 4 is a usable kind. The
+`+0x19` word cannot be an object size — the Casino tick reads
 `+0xa4` of its own object. Its getter is `0x4dbe30`; the interaction code at
 `0x46d7cb`, which resolves the thing under the cursor through the game vtable
 `+0x1d4`, posts the value through `FUN_00471c10`, which queues a message on the
@@ -7613,24 +7618,25 @@ four ids the trap-damage predicate answers for" above.
 
   If that test is not taken, the tile must be occupied and its owner
   word (`tile+8 & 0xfff`) must equal `creature+0x28`. The room kind at
-  `room+0x18` then selects:
+  `room+0x18` indexes the jump table at `0x46d874` and byte table at
+  `0x46d890` by `kind - 1`; the exact branches are:
 
-  - Treasury (1): requires the creature's `TypeId` (`+0x36e`) to equal the
-    global Imp type at `[0x694de4]` and GoldHeld non-zero (`0x462b10(brain,
-    0) == 1`); it then runs
-    `0x462bb0(brain)`, whose room search picks a free tile and posts
-    events `0x24`..`0x26`.
+  - Treasury (1): requires the creature's `TypeId` to be the Imp type at
+    `[0x694de4]` and `0x462b10(brain, 0)` non-zero; it then runs
+    `0x462bb0(brain)`.
   - Portal (3): requires `0x44c500(tile, 3, creature+0x28, 0)` and
     `tile+0xc == 4`; when its `TypeId` differs from the Imp type at
     `[0x694de4]` it posts `0xc2`.
   - Heart (5): `tile+0xc == 0x40` posts `0x47`; otherwise, when the
-    creature is that Imp type (`[0x694de4]`), it runs `0x462b10(brain, 0)`
-    then `0x462bb0(brain)`.
-  - Guard Room (9): for that Imp type it calls `0x463220(brain, room)`.
-  - Prison (11): when not that Imp type it clears word `creature+0x4e9`
-    and posts `0x7f`.
-  - Torture Chamber (12): when indoor (`0x44cc60(tile)`) and
-    `0x4dbe30(room)` is non-zero, it posts message 1 and that action.
+    creature is that Imp type, it runs `0x462b10(brain, 0)` then
+    `0x462bb0(brain)`.
+  - Workshop (10): for that Imp type it calls `0x463220(brain, room)`
+    and returns that result.
+  - Torture Chamber (12): when not that Imp type it clears word
+    `creature+0x4e9` and posts `0x7f`.
+  - Temple (13): when indoor (`0x44cc60(tile)`) and `0x4dbe30(room)`
+    is non-zero, it posts message 1 and that action.
+  - Any other room kind falls through to the `0xb` post below.
 
   If no branch has returned, it posts `0xb` and returns 1 only when
   that post is accepted. When definition bit 0 is clear or the owner
