@@ -1843,7 +1843,11 @@ The port keeps both eight-slot lists and the scratch target per thing in
 of a pair, uses the selector when appending, and removes an id from either of
 the actor's lists on unlink. Dead, departed, sacrificed and turncoated
 things are cleared from every ring and scratch slot. The `+0x51c` nibble
-switch and the `0x4604b0` random claim tile remain open.
+switch and the `0x4604b0` selection logic remain open. The accepted
+tail is modelled by `Creature::accept_target_block` and
+`Hero::accept_target_block`: movement mode 1, the `0xdc` sound stand-in,
+and the actor's own tile and tick in `+0x51d`/`+0x51f`/`+0x521` for
+species other than Imp.
 
 The port fills the ring only when a creature engages or claims, then follows
 the recovered scan order: a live linked enemy still within aggro is
@@ -4922,13 +4926,18 @@ Eligibility, as the scan applies it:
   `1` or `3` and the constructor fills `8`, so `4` means the byte started at
   `0` (unowned, unblocked, no liquid, `0x2` clear) and the hook ors `0x4`
   while `[creature+0x110]` is set. That is the value the beam walker singles
-  out. The port models the read side in `reach_cell_byte` (owner nibble,
-  solid bit and liquid code) and `reach_transition` (the exact `0x4bec70`
-  edge test above, with compressed flags and liquid permissions). It
-  leaves the dynamic `0x2`/`0x4` bits clear because the port has no cell
-  occupant hook. The level format has one 2D floor per tile and the walk
-  A* ignores tile height, so `path_is_reachable` stays a 2D four-neighbour
-  search and there are no multi-floor or elevation layers to model.
+  out. The port models the read side in   `reach_cell_byte` (owner nibble,
+  solid bit, liquid code and the `Grid::cell_dynamic` `0x2`/`0x4` bits)
+  and `reach_transition` (the exact `0x4bec70` edge test above, with
+  compressed flags and liquid permissions). `Grid` exposes `cell_cover`,
+  `set_cell_cover`, `cell_dynamic`, `set_cell_dynamic` and
+  `write_occupant_marks` for the `0x49d590` write and zero paths; there
+  is no automatic spawn or movement hook and the `+0x110` speech state
+  is not ported. `reach_cell_passable` filters solid bit `0x8` and the
+  liquid bit `0x1`, so dynamic bits do not affect the walk. The level
+  format has one 2D floor per tile and the walk A* ignores tile height,
+  so `path_is_reachable` stays a 2D four-neighbour search and there are
+  no multi-floor or elevation layers to model.
 
   `[creature+0x110]` is a 32-bit state word, not a pointer: the constructor
   stores 0 (`0x49bf97`), the updater compares it with 3 (`0x49cc19`), and its
@@ -7451,15 +7460,18 @@ four-neighbour BFS over the port's single floor that rejects rock, water,
 lava, doors, solid terrain codes and blocked furniture, as the stand-in
 for `0x4c6fc0`; each reach query sets `MessageBrain::reach_flags` bit 2
 for the `0x80` flag. `reach_cell_byte` and `reach_transition` model the
-cell byte and the exact `0x4bec70` lighting edge test, but dynamic cell
-occupant bits are not modelled; there are no stacked floors or
-elevation edges in the level data or the A* search. `47` stands in the
-owned `Tile::Heart` for the Heart room inner 3x3 and `owner_position` for
-the species-`0xd` object;
-on success it clears the purse and health, reports the Create Imp cost as
-mana for the side (clamped by `mana_max`), and the dead actor's later
-cleanup is a port approximation for the original corpse field. Handler
-results feed the same message-1 tail on failure and on a granted offer.
+cell byte, including `Grid::cell_dynamic` bits `0x2`/`0x4`, and the
+exact `0x4bec70` lighting edge test; dynamic bits are set only through
+the `Grid` writers, not an automatic occupant hook. There are no stacked
+floors or elevation edges in the level data or the A* search. `47`
+stands in the owned `Tile::Heart` for the Heart room inner 3x3 and
+`owner_position` for the species-`0xd` object; on success it clears the
+purse and health, clears `DeadBodyOnDestroy`, reports the Create Imp cost
+as mana for the side (clamped by `mana_max`). `World::cleanup` spawns a
+corpse only when `DeadBodyOnDestroy` is set, `LeaveNoTrace` is clear and
+the record's definition flags carry `0x8000` (the Imp row lacks it).
+Handler results feed the same message-1 tail on failure and on a granted
+offer.
 The kind-0 idle/job chooser family `02`..`05`
 runs from both passes through `run_idle_choice_handler`, sharing the
 `brain+0xa7` deadline with the Rogue's `0xcb` timer and consuming the
@@ -7503,8 +7515,14 @@ room-presence handlers, the kind-14 `72` handler and the full kind-1
 GoodJob, posts the Combat Pit sequence, tests the embedded
 `creature+0x4f1` block (target tile words and deadline, now kept in
 `MessageBrain`) against three quarters of maximum health, and sends
-the owner/definition reply. Its `0x485190` map update, force-vector
-clear, Fleeing clear and possessed-follow helper remain unported. The
+the owner/definition reply. Both passes now apply the `0x485190`
+map-mark stand-in through `run_kind_one_handler_at_with_map`, clear the
+`+0x103` force vector and Fleeing bit, and run the possessed-follow
+helper `0x460ca0` before the Combat Pit branch. The stand-in uses fixed
+radius constants and `Grid` marks, and the local map-query skip is an
+unowned actor tile; the original room-object flag writes and sound/event
+calls are not modelled. `accept_target_block` models the accepted
+`0x4604b0` tail, while its selection logic remains open. The
 `7f` torture handler records the room owner from an occupied
 kind-8/`0x3d` room object on the creature's Torture Chamber tile, posts
 `0x80` and raises creature event 8; its action/coordinate tail remains
@@ -7816,11 +7834,23 @@ Shared bodies:
   `0x44a770`; `0x44d680` can instead call `0x4ddd10` when occupied and
   `[thing+0x19]+0x452` is 3, 4 or 8. The routine skips marking when the
   `[0x6cfee0]` map query succeeds and returns a record with
-  `[record+0x10c] == 0`.
+  `[record+0x10c] == 0`. The port stand-in is
+  `update_map_around_actor`: it keeps the early return, local/other
+  radius and `+0x468` count rules (decrementing only when the old count
+  is nonzero and `+0x469` is the local player), marks `Grid` bit 0 for
+  owned tiles in the square and bit 1 for the local owner inside the
+  strict fixed-point radius, and uses constants 2 and `0x2000` for the
+  undecoded definition radii. It treats an unowned actor tile as the
+  `record+0x10c` skip and omits the tile flag writes, sound, event and
+  map-word side effects.
 - `0x460ca0(brain, id)` clears `creature+0x475` when it equals `id`, then
   requires `0x489a40(creature)` and an accepted `0xf3` post. Success stores
   `id` at `+0x475`, sets `+0x471 = now`, calls `0x486cf0` and returns 1;
-  failure clears `+0x475` and returns 0.
+  failure clears `+0x475` and returns 0. The port models the gate in
+  `follow_gate_open` (the `0x489a40` tests) and the body in
+  `run_follow_target_at` on both actors; the `0xf3` post uses the brain
+  path and the `+0x289` selector word is kept as
+  `MessageBrain::selector_289` with no writer.
 - `0x4734c0(brain, job)` is the GoodJob switch already listed under kind-0
   row `df`; it accepts GoodJobs 0..27 (only `0x0a` and `0x10` when owner
   record byte `+0x76` bit 2 is set) and stores the job at `brain+0x64`.
@@ -7862,7 +7892,12 @@ Shared bodies:
   sets `brain+0x7e = now+0xc`, posts 5 and returns 1; else definition bit
   0 posts `0xa` and returns 1; else definition bit 14 posts `0xeb`
   (unless `creature+0x25d == 0xef`) and returns 1; else it posts `0x59`
-  and returns 1 regardless of that post's result.
+  and returns 1 regardless of that post's result. The port runs the
+  map update through `run_kind_one_handler_at_with_map`, zeroes
+  `MessageBrain::force_vector`, clears `fleeing`, runs
+  `run_follow_target_at` when `follow_target` is nonzero, and makes the
+  Combat Pit test require `!dying`; the old single-grid entry point is
+  retained without the map marks.
 - `59` (`0x4727e0`): with bit 21 set it calls `0x458ec0` and returns 1.
   Otherwise it clears bit 20 (`CallToArmsOn`) and bit 3 (`RebelActive`)
   of `+0x3e5`. If word `+0x3f1` (`CasinoBigWinnerGameTickRemaining`) is

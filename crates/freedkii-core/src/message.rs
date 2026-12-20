@@ -11,8 +11,9 @@
 //! `8a` and `97`, the kind-14 Prison handler `72`, the kind-15 torture
 //! handler `7f`, the torture cleanup handlers `82` and `84`, the kind-0
 //! torture ally handler `83` (run at world level), the kind-1 handler
-//! `01` (owner dispatch, Combat Pit and embedded target block), and the
-//! simple per-message bodies `47`, `4e`, `9c`, `c7`, `cc`, `cd`, `d0`,
+//! `01` (map-update marks, force/Fleeing clear, possessed-follow,
+//! Combat Pit and embedded target block), and the simple per-message
+//! bodies `47`, `4e`, `9c`, `c7`, `cc`, `cd`, `d0`,
 //! `d1`, `de`, `107`, `108`, `109`, `e0` and `fb` plus the shared no-op
 //! rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`;
 //! heroes run the room-presence, `72` and `01` bodies alongside them.
@@ -312,6 +313,29 @@ pub struct MessageBrain {
     pub target_block_y: u16,
     /// Deadline dword of the embedded target block (`+0x30`).
     pub target_block_deadline: u32,
+    /// Force vector at `creature+0x103`..`+0x10b`, zeroed by handler
+    /// `01` and `0x458ec0`. Transient and not saved.
+    pub force_vector: [u32; 3],
+    /// `Fleeing` bit 18 of `+0x3e9`, cleared by handler `01`.
+    pub fleeing: bool,
+    /// `DeadBodyOnDestroy` bit 5 of `+0x3e5`; heart offer `47` clears it.
+    pub dead_body_on_destroy: bool,
+    /// `LeaveNoTrace` bit 6 of `+0x3e5`, which suppresses the corpse.
+    pub leave_no_trace: bool,
+    /// `CreatureDying` bit 21 of `+0x3e5`, read by `0x485190` and `01`.
+    pub dying: bool,
+    /// `RebelActive` bit 3 of `+0x3e5`, which gates `0x489a40`.
+    pub rebel_active: bool,
+    /// Possessed-follow target word at `+0x475`.
+    pub follow_target: u32,
+    /// Possessed-follow timestamp word at `+0x471`.
+    pub follow_tick: u32,
+    /// Dword `+0x289`, read by `0x489a40`; the port has no writer.
+    pub selector_289: u32,
+    /// Other-owner map reveal count at `+0x468`.
+    pub map_other_count: u8,
+    /// Player word at `+0x469` paired with the map reveal count.
+    pub map_other_player: u16,
 }
 
 impl Default for MessageBrain {
@@ -355,6 +379,17 @@ impl Default for MessageBrain {
             target_block_x: 0,
             target_block_y: 0,
             target_block_deadline: 0,
+            force_vector: [0; 3],
+            fleeing: false,
+            dead_body_on_destroy: true,
+            leave_no_trace: false,
+            dying: false,
+            rebel_active: false,
+            follow_target: 0,
+            follow_tick: 0,
+            selector_289: 0,
+            map_other_count: 0,
+            map_other_player: 0,
         }
     }
 }

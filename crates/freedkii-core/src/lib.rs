@@ -1758,6 +1758,16 @@ pub struct Grid {
     /// terrain word at `+6`. A tile that is not a wall keeps its terrain's
     /// full value so rebuilding or reloading starts whole.
     walls: Vec<u16>,
+    /// Dynamic visibility bits (`0x2` conceal, `0x4` mark) per cell,
+    /// row-major, set by the occupant hooks `0x49d590` and `0x49d660`.
+    dynamic: Vec<u8>,
+    /// Tile record `+0xb` bit 0 per cell, answered by `0x449b50` and
+    /// written by `0x449b80`.
+    cover: Vec<bool>,
+    /// Map-update marks from `0x485190`: bit 0 is the `0x44d680` square
+    /// mark (`tile+8` bit `0x2000`) and bit 1 the `0x44d790` light mark
+    /// (`tile+0xb` bit `0x40`), both port stand-ins.
+    map_marks: Vec<u8>,
 }
 
 impl Default for Grid {
@@ -1769,6 +1779,9 @@ impl Default for Grid {
             owners: Vec::new(),
             codes: Vec::new(),
             walls: Vec::new(),
+            dynamic: Vec::new(),
+            cover: Vec::new(),
+            map_marks: Vec::new(),
         }
     }
 }
@@ -1783,6 +1796,9 @@ impl Grid {
             owners: vec![0; (width * height) as usize],
             codes: vec![fill.terrain_code(); (width * height) as usize],
             walls: vec![wall_max_for_code(fill.terrain_code()); (width * height) as usize],
+            dynamic: vec![0; (width * height) as usize],
+            cover: vec![false; (width * height) as usize],
+            map_marks: vec![0; (width * height) as usize],
         }
     }
 
@@ -1801,6 +1817,9 @@ impl Grid {
             owners: vec![0; owned],
             codes,
             walls,
+            dynamic: vec![0; owned],
+            cover: vec![false; owned],
+            map_marks: vec![0; owned],
         })
     }
 
@@ -1931,6 +1950,103 @@ impl Grid {
                 true
             }
             None => false,
+        }
+    }
+
+    /// Dynamic cell bits (`0x2` concealed, `0x4` marked) at `(x, y)`.
+    pub fn cell_dynamic(&self, x: i32, y: i32) -> Option<u8> {
+        self.index(x, y).map(|i| self.dynamic[i] & 0x6)
+    }
+
+    /// Replace the dynamic cell bits at `(x, y)`; `false` off the map.
+    pub fn set_cell_dynamic(&mut self, x: i32, y: i32, bits: u8) -> bool {
+        match self.index(x, y) {
+            Some(i) => {
+                self.dynamic[i] = bits & 0x6;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether the tile record `+0xb` bit 0 is set (`0x449b50`).
+    pub fn cell_cover(&self, x: i32, y: i32) -> Option<bool> {
+        self.index(x, y).map(|i| self.cover[i])
+    }
+
+    /// Write the tile record `+0xb` bit 0 (`0x449b80`). The original also
+    /// notifies the 3x3 neighbours; the port has no neighbour light cache.
+    pub fn set_cell_cover(&mut self, x: i32, y: i32, cover: bool) -> bool {
+        match self.index(x, y) {
+            Some(i) => {
+                self.cover[i] = cover;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Apply the dynamic bits written by the occupant hook `0x49d590`.
+    ///
+    /// With `present` set the cell's dynamic bits become `0x4` when `lit`
+    /// is set and `0x2` when [`Grid::cell_cover`] is set, replacing any
+    /// old dynamic bits. With `present` clear they clear only when the
+    /// owner nibble is set, as the original's zero-argument path does.
+    /// The owner nibble and the solid/liquid bits stay in their own
+    /// fields here, so this writes only the dynamic bits.
+    pub fn write_occupant_marks(
+        &mut self,
+        x: i32,
+        y: i32,
+        present: bool,
+        lit: bool,
+    ) -> bool {
+        match self.index(x, y) {
+            Some(i) => {
+                if present {
+                    let mut bits = 0;
+                    if lit {
+                        bits |= 0x4;
+                    }
+                    if self.cover[i] {
+                        bits |= 0x2;
+                    }
+                    self.dynamic[i] = bits;
+                } else if self.owners[i] != 0 {
+                    self.dynamic[i] = 0;
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Map-update marks written by `0x485190` at `(x, y)`.
+    /// Bit 0 is the square mark (`0x44d680`) and bit 1 the light mark
+    /// (`0x44d790`).
+    pub fn map_update_marks(&self, x: i32, y: i32) -> Option<u8> {
+        self.index(x, y).map(|i| self.map_marks[i])
+    }
+
+    /// Replace the map-update marks at `(x, y)`; `false` off the map.
+    pub fn set_map_update_marks(
+        &mut self,
+        x: i32,
+        y: i32,
+        marks: u8,
+    ) -> bool {
+        match self.index(x, y) {
+            Some(i) => {
+                self.map_marks[i] = marks & 0x3;
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn mark_map_update(&mut self, x: i32, y: i32, bit: u8) {
+        if let Some(i) = self.index(x, y) {
+            self.map_marks[i] |= bit;
         }
     }
 
@@ -4712,10 +4828,11 @@ fn line_is_clear(grid: &Grid, from: (i32, i32), to: (i32, i32)) -> bool {
 /// The model follows `0x448a40` and `0x49d590`: bit `0x8` is the walk
 /// blocker (rock, doors, solid terrain and `blocked` furniture), bits
 /// `0..=3` hold liquid code 1 for water and 3 for lava, bit `0x2` is
-/// occupancy and bit `0x4` is the illumination/creature mark, and the
-/// high nibble is the 1-based owner id. The port has no dynamic
-/// occupant map, so `0x2` and `0x4` stay clear here and only the owner
-/// nibble, solid bit and liquid code are populated.
+/// concealment and bit `0x4` is the visibility mark, and the high
+/// nibble is the 1-based owner id. The dynamic `0x2`/`0x4` bits come
+/// from [`Grid::cell_dynamic`], written through
+/// [`Grid::write_occupant_marks`]; they only affect the lighting
+/// predicate [`reach_transition`], not the walk tests.
 fn reach_cell_byte(
     grid: &Grid,
     blocked: &BTreeSet<(i32, i32)>,
@@ -4734,6 +4851,7 @@ fn reach_cell_byte(
     } else if tile == Tile::Lava {
         byte |= 3;
     }
+    byte |= grid.cell_dynamic(x, y).unwrap_or(0) & 0x6;
     Some(byte)
 }
 
@@ -4808,7 +4926,9 @@ pub fn reach_transition(
 /// The original A* `0x4c64b0` reads the level's 2D cell table and floor
 /// component ids; it has no vertical floor layers or elevation edges.
 /// The port stand-in keeps the same 2D floor and rejects out of bounds,
-/// the cell byte's solid bit, water, lava and `blocked` furniture.
+/// the cell byte's solid bit, the liquid bit (water or lava) and
+/// `blocked` furniture. Dynamic bits `0x2`/`0x4` do not affect it; the
+/// tile writer only sets bit 0 for water/lava, so cover alone stays dry.
 fn reach_cell_passable(
     grid: &Grid,
     blocked: &BTreeSet<(i32, i32)>,
@@ -4816,7 +4936,7 @@ fn reach_cell_passable(
     y: i32,
 ) -> bool {
     match reach_cell_byte(grid, blocked, x, y) {
-        Some(byte) => byte & 0x8 == 0 && byte & 3 == 0,
+        Some(byte) => byte & 0x8 == 0 && byte & 1 == 0,
         None => false,
     }
 }
@@ -4865,6 +4985,119 @@ fn path_is_reachable(
         }
     }
     false
+}
+
+/// Stand-in definition radius for `0x485190`'s square map mark.
+const MAP_UPDATE_SQUARE_RADIUS: i32 = 2;
+/// Stand-in `def+0x783` light radius in 12.12 tiles for `0x485190`.
+const MAP_UPDATE_LIGHT_RADIUS: i32 = 0x2000;
+
+/// Prepare the tile marks around an actor for `0x485190`.
+///
+/// This is a documented stand-in for the original's per-tile flag writes
+/// through `0x44d680`/`0x44d790`: the definition radii `+0x77b`/`+0x783`
+/// and the map byte at `+0xb3f` are not decoded in the port tables, so
+/// the caller supplies the radii and the square mark covers owned tiles.
+/// The local current-player map query `+0x21c` and its `record+0x10c`
+/// skip are represented by an unowned actor tile; no map word is written
+/// through `0x44a770` and no sound or tile-centre event is emitted.
+fn update_map_around_actor(
+    grid: &mut Grid,
+    at: (i32, i32),
+    actor_owner: u8,
+    prison_owner: u16,
+    dying: bool,
+    other_count: &mut u8,
+    other_player: u16,
+    local_player: u8,
+    def_radius: i32,
+    def_light_radius: i32,
+) {
+    if prison_owner != 0 || dying {
+        return;
+    }
+    let local = actor_owner == local_player;
+    let mut radius = 0;
+    if local {
+        radius = def_radius.clamp(2, 7);
+    } else if *other_count != 0
+        && other_player == u16::from(local_player)
+    {
+        *other_count -= 1;
+        radius = 1;
+    }
+    if radius != 0 {
+        if local && grid.owner(at.0, at.1) == 0 {
+            return;
+        }
+        let x0 = (at.0 - radius).max(0);
+        let y0 = (at.1 - radius).max(0);
+        let x1 = (at.0 + radius).min(grid.width() - 1);
+        let y1 = (at.1 + radius).min(grid.height() - 1);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if grid.owner(x, y) != 0 {
+                    grid.mark_map_update(x, y, 0x1);
+                }
+            }
+        }
+    }
+    if !local {
+        return;
+    }
+    let r_tiles = def_light_radius >> 12;
+    let r2 = (i64::from(def_light_radius)
+        * i64::from(def_light_radius))
+        >> 12;
+    if r2 <= 0 {
+        return;
+    }
+    let x0 = (at.0 - r_tiles - 1).max(0);
+    let y0 = (at.1 - r_tiles - 1).max(0);
+    let x1 = (at.0 + r_tiles + 1).min(grid.width() - 1);
+    let y1 = (at.1 + r_tiles + 1).min(grid.height() - 1);
+    let cx = at.0 * 0x1000 + 0x800;
+    let cy = at.1 * 0x1000 + 0x800;
+    for y in y0..=y1 {
+        let ty = y * 0x1000 + 0x800;
+        for x in x0..=x1 {
+            let tx = x * 0x1000 + 0x800;
+            let dx = i64::from(tx - cx);
+            let dy = i64::from(ty - cy);
+            let sum = ((dx * dx) >> 12) + ((dy * dy) >> 12);
+            if sum < r2 {
+                grid.mark_map_update(x, y, 0x2);
+            }
+        }
+    }
+}
+
+/// The `0x489a40` gate for the possessed-follow helper `0x460ca0`.
+fn follow_gate_open(
+    current: u16,
+    follow_target: u32,
+    record_flags: u32,
+    prison_owner: u16,
+    rebel_active: bool,
+    selector_289: u32,
+) -> bool {
+    follow_target == 0
+        && record_flags & 0x4000 == 0
+        && crate::message::message(current)
+            .is_some_and(|row| row.group != 1)
+        && prison_owner == 0
+        && !rebel_active
+        && selector_289 == 0
+}
+
+/// Whether the death tail `0x4804a6` spawns a corpse for this actor.
+///
+/// The original requires `LeaveNoTrace` clear, definition `+0x686`
+/// bit `0x8000` set and `DeadBodyOnDestroy` set.
+fn dead_body_allowed(brain: &MessageBrain, def_flags: u32) -> bool {
+    !brain.leave_no_trace
+        && brain.dead_body_on_destroy
+        && def_flags & 0x8000 != 0
 }
 
 /// The engine's alignment score for one point: `0x1000` minus the cosine
@@ -6067,19 +6300,127 @@ impl Creature {
         }
     }
 
+    /// Run the possessed-follow helper `0x460ca0` on a creature.
+    ///
+    /// Clears the stored `+0x475` word when it already equals `target`,
+    /// then requires [`follow_gate_open`] and an accepted `0xf3` post.
+    /// Success stores the target at `+0x475`, stamps `tick as u32` at
+    /// `+0x471` and clears bits 17/18 of `+0x3e5` through `0x486cf0`
+    /// (`reach_flags & !3`). Failure clears `+0x475` and returns false.
+    pub fn run_follow_target_at(
+        &mut self,
+        target: u32,
+        tile: Option<Tile>,
+        record_flags: u32,
+        tick: u64,
+    ) -> bool {
+        if target != 0 && target == self.brain.follow_target {
+            self.brain.follow_target = 0;
+        }
+        let open = follow_gate_open(
+            self.brain.current,
+            self.brain.follow_target,
+            record_flags,
+            self.prison_owner,
+            self.brain.rebel_active,
+            self.brain.selector_289,
+        );
+        if !open {
+            self.brain.follow_target = 0;
+            return false;
+        }
+        if !self.post_message_at(0xf3, tick, tile).accepted {
+            self.brain.follow_target = 0;
+            return false;
+        }
+        self.brain.follow_target = target;
+        self.brain.follow_tick = tick as u32;
+        self.brain.reach_flags &= !3;
+        true
+    }
+
+    /// Apply the accepted tail of the target selector `0x4604b0`.
+    ///
+    /// The original selection logic needs owned-thing chains, room and
+    /// heart lookups, line of sight and the LCG; this helper models only
+    /// the accepted tail. It sets movement mode 1 (`0x480ce0`), keeps the
+    /// sound handle nonzero as the manager event `0xdc` stand-in, and
+    /// for every species except Imp (`+0x36e != 1`) stores the actor's
+    /// own tile in `+0x51d`/`+0x51f` and `tick as u32` in `+0x521`.
+    pub fn accept_target_block(&mut self, tick: u64) -> bool {
+        self.movement_mode = 1;
+        if self.brain.sound_handle == 0 {
+            self.brain.sound_handle = 0xdc;
+        }
+        if self.kind.kwd_index() != 1 {
+            self.brain.target_block_x = self.at.0 as u16;
+            self.brain.target_block_y = self.at.1 as u16;
+            self.brain.target_block_deadline = tick as u32;
+        }
+        true
+    }
+
     /// Run the decoded kind-1 handler `0x01` (`0x472290`).
     ///
-    /// The force-vector clear at `creature+0x103`, the Fleeing bit, the
-    /// `0x485190` map update and the possessed-follow helper `0x460ca0`
-    /// remain unported. Otherwise this follows the original order: the
-    /// Combat Pit branch posts message 1 then `0x87` and clears
-    /// `CombatPitFighter` if that post is refused; the handler clears
-    /// `PrisonOwner` and GoodJob; runs the embedded target block at
-    /// `creature+0x4f1` when its `+0x2c` word is nonzero; then chooses
-    /// the owner and definition reply (`0x5a`, `5`, `0xa`, `0xeb` or
-    /// `0x59`). Returns `None` for other messages and `Some(true)` for
-    /// message 1.
+    /// This entry point has no mutable map handle, so it skips the
+    /// `0x485190` map update and is kept for existing callers; World uses
+    /// [`Creature::run_kind_one_handler_at_with_map`]. Otherwise it
+    /// matches the original order: the force vector is zeroed, Fleeing
+    /// is cleared, a stored follow target runs `0x460ca0` and returns 1
+    /// on success, the Combat Pit branch posts message 1 then `0x87`
+    /// while not dying and clears `CombatPitFighter` if that post is
+    /// refused, `PrisonOwner` and GoodJob clear, then the embedded target
+    /// block and owner/definition reply run. Returns `None` for other
+    /// messages and `Some(true)` for message 1.
     pub fn run_kind_one_handler_at(
+        &mut self,
+        grid: &Grid,
+        blocked: &BTreeSet<(i32, i32)>,
+        tile: Option<Tile>,
+        record_flags: u32,
+        tick: u64,
+    ) -> Option<bool> {
+        self.run_kind_one_handler_body(
+            grid, blocked, tile, record_flags, tick,
+        )
+    }
+
+    /// Run the kind-1 handler `0x01` including the `0x485190` map
+    /// update, which needs mutable grid marks.
+    pub fn run_kind_one_handler_at_with_map(
+        &mut self,
+        grid: &mut Grid,
+        blocked: &BTreeSet<(i32, i32)>,
+        tile: Option<Tile>,
+        record_flags: u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 1 {
+            return None;
+        }
+        let at = self.at;
+        let owner = self.owner;
+        let prison_owner = self.prison_owner;
+        let dying = self.brain.dying;
+        let other_player = self.brain.map_other_player;
+        update_map_around_actor(
+            grid,
+            at,
+            owner,
+            prison_owner,
+            dying,
+            &mut self.brain.map_other_count,
+            other_player,
+            GOOD_PLAYER,
+            MAP_UPDATE_SQUARE_RADIUS,
+            MAP_UPDATE_LIGHT_RADIUS,
+        );
+        self.run_kind_one_handler_body(
+            grid, blocked, tile, record_flags, tick,
+        )
+    }
+
+    fn run_kind_one_handler_body(
         &mut self,
         grid: &Grid,
         blocked: &BTreeSet<(i32, i32)>,
@@ -6090,7 +6431,17 @@ impl Creature {
         if self.brain.current != 1 {
             return None;
         }
-        if self.combat_pit_fighter && self.hp > 0 {
+        self.brain.force_vector = [0; 3];
+        self.brain.fleeing = false;
+        if self.brain.follow_target != 0 {
+            let target = self.brain.follow_target;
+            if self.run_follow_target_at(
+                target, tile, record_flags, tick,
+            ) {
+                return Some(true);
+            }
+        }
+        if self.combat_pit_fighter && !self.brain.dying {
             let _ = self.post_message_at(1, tick, tile);
             if !self.post_message_at(0x87, tick, tile).accepted {
                 self.combat_pit_fighter = false;
@@ -6975,11 +7326,10 @@ impl Creature {
     /// distance (tile distance squared below 4096). The port stands in
     /// the owned `Tile::Heart` for the room's inner 3x3 and `owner_at`
     /// for the heart object, since it has no Heart room-object chain.
-    /// Failure tries `0x0b` then `0xb9`. Success clears the purse, sets
-    /// health to zero (the original vtable `+0x20` zeroes `thing+0x40`;
-    /// the DeadBodyOnDestroy bit clear and corpse handling are not
-    /// modelled), and reports the Create Imp cost as mana for the owner.
-    /// Returns `None` for other messages.
+    /// Failure tries `0x0b` then `0xb9`. Success clears the purse and
+    /// `DeadBodyOnDestroy`, sets health to zero as the original vtable
+    /// `+0x20` does, and reports the Create Imp cost as mana for the
+    /// owner. Returns `None` for other messages.
     pub fn run_heart_offer_handler_at(
         &mut self,
         grid: &Grid,
@@ -7014,6 +7364,7 @@ impl Creature {
             Spell::from_kwd_index(4).map(Spell::cost).unwrap_or(0);
         let owner = if tile_owner == 0 { side } else { tile_owner };
         self.purse = 0;
+        self.brain.dead_body_on_destroy = false;
         self.hp = 0;
         Some(HeartOfferOutcome::Granted { owner, mana })
     }
@@ -8792,6 +9143,7 @@ impl Hero {
             Spell::from_kwd_index(4).map(Spell::cost).unwrap_or(0);
         let owner = if tile_owner == 0 { side } else { tile_owner };
         self.purse = 0;
+        self.brain.dead_body_on_destroy = false;
         self.hp = 0;
         Some(HeartOfferOutcome::Granted { owner, mana })
     }
@@ -8812,15 +9164,110 @@ impl Hero {
         Some(false)
     }
 
+    /// Run the possessed-follow helper `0x460ca0` on a hero.
+    ///
+    /// Same gate, `0xf3` post, target/tick store and `0x486cf0` clear as
+    /// [`Creature::run_follow_target_at`], using the hero brain posts.
+    pub fn run_follow_target_at(
+        &mut self,
+        target: u32,
+        record_flags: u32,
+        tick: u64,
+    ) -> bool {
+        if target != 0 && target == self.brain.follow_target {
+            self.brain.follow_target = 0;
+        }
+        let open = follow_gate_open(
+            self.brain.current,
+            self.brain.follow_target,
+            record_flags,
+            self.prison_owner,
+            self.brain.rebel_active,
+            self.brain.selector_289,
+        );
+        if !open {
+            self.brain.follow_target = 0;
+            return false;
+        }
+        if !self.brain.post(0xf3, tick).accepted {
+            self.brain.follow_target = 0;
+            return false;
+        }
+        self.brain.follow_target = target;
+        self.brain.follow_tick = tick as u32;
+        self.brain.reach_flags &= !3;
+        true
+    }
+
+    /// Apply the accepted tail of the target selector `0x4604b0` on a
+    /// hero, with the same movement mode, sound stand-in and species
+    /// check as [`Creature::accept_target_block`].
+    pub fn accept_target_block(&mut self, tick: u64) -> bool {
+        self.movement_mode = 1;
+        if self.brain.sound_handle == 0 {
+            self.brain.sound_handle = 0xdc;
+        }
+        if self.kind.kwd_index() != 1 {
+            self.brain.target_block_x = self.at.0 as u16;
+            self.brain.target_block_y = self.at.1 as u16;
+            self.brain.target_block_deadline = tick as u32;
+        }
+        true
+    }
+
     /// Run the decoded kind-1 handler `0x01` (`0x472290`) on a hero.
     ///
     /// Same order and branches as [`Creature::run_kind_one_handler_at`],
-    /// using hero posts, effective side, maximum health and action
-    /// helper. Heroes post through the brain directly, so the port has
-    /// no room-state enter hook to apply the requested tile. The
-    /// unported force-vector, Fleeing and possessed-follow work is the
-    /// same as on a creature.
+    /// using hero posts, effective side and maximum health. This entry
+    /// point has no mutable map handle, so it skips the `0x485190` map
+    /// update; World uses [`Hero::run_kind_one_handler_at_with_map`].
     pub fn run_kind_one_handler_at(
+        &mut self,
+        grid: &Grid,
+        blocked: &BTreeSet<(i32, i32)>,
+        record_flags: u32,
+        tick: u64,
+    ) -> Option<bool> {
+        self.run_kind_one_handler_body(
+            grid, blocked, record_flags, tick,
+        )
+    }
+
+    /// Run the kind-1 handler `0x01` on a hero with the `0x485190` map
+    /// update marks applied to the mutable grid.
+    pub fn run_kind_one_handler_at_with_map(
+        &mut self,
+        grid: &mut Grid,
+        blocked: &BTreeSet<(i32, i32)>,
+        record_flags: u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 1 {
+            return None;
+        }
+        let at = self.at;
+        let owner = self.effective_side();
+        let prison_owner = self.prison_owner;
+        let dying = self.brain.dying;
+        let other_player = self.brain.map_other_player;
+        update_map_around_actor(
+            grid,
+            at,
+            owner,
+            prison_owner,
+            dying,
+            &mut self.brain.map_other_count,
+            other_player,
+            GOOD_PLAYER,
+            MAP_UPDATE_SQUARE_RADIUS,
+            MAP_UPDATE_LIGHT_RADIUS,
+        );
+        self.run_kind_one_handler_body(
+            grid, blocked, record_flags, tick,
+        )
+    }
+
+    fn run_kind_one_handler_body(
         &mut self,
         grid: &Grid,
         blocked: &BTreeSet<(i32, i32)>,
@@ -8830,7 +9277,15 @@ impl Hero {
         if self.brain.current != 1 {
             return None;
         }
-        if self.combat_pit_fighter && self.hp > 0 {
+        self.brain.force_vector = [0; 3];
+        self.brain.fleeing = false;
+        if self.brain.follow_target != 0 {
+            let target = self.brain.follow_target;
+            if self.run_follow_target_at(target, record_flags, tick) {
+                return Some(true);
+            }
+        }
+        if self.combat_pit_fighter && !self.brain.dying {
             let _ = self.brain.post(1, tick);
             if !self.brain.post(0x87, tick).accepted {
                 self.combat_pit_fighter = false;
@@ -22905,8 +23360,8 @@ impl World {
                 // message 1 above must wait for the next tick to enter 01.
                 if dispatch_message == 1 {
                     if let Some(false) =
-                        creature.run_kind_one_handler_at(
-                            &grid,
+                        creature.run_kind_one_handler_at_with_map(
+                            &mut grid,
                             blocked,
                             room_tile,
                             record_flags,
@@ -25649,12 +26104,14 @@ impl World {
                         .unwrap_or_else(|| hero.kind.scoring_flags());
                     // One message handler runs per tick, as on a creature.
                     if dispatch_message == 1 {
-                        if let Some(false) = hero.run_kind_one_handler_at(
-                            &grid,
-                            blocked,
-                            hero_flags,
-                            self.tick,
-                        ) {
+                        if let Some(false) = hero
+                            .run_kind_one_handler_at_with_map(
+                                &mut grid,
+                                blocked,
+                                hero_flags,
+                                self.tick,
+                            )
+                        {
                             let _ = hero.brain.post(1, self.tick);
                         }
                     }
@@ -27337,6 +27794,8 @@ impl World {
             let party = self.hero_party(hero.id);
             let body_kind = DeadBodyKind::Hero(hero.kind);
             let body_level = hero.level.min(255) as u8;
+            let hero_flags = self.hero_record_flags(&hero);
+            let leaves_body = dead_body_allowed(&hero.brain, hero_flags);
             dying_heroes.push(hero.id);
             if self
                 .gem_carriers
@@ -27362,7 +27821,9 @@ impl World {
                     .saturating_add(hero.bounty * 20 + self.level * 100);
                 self.note_party_casualty(hero.id, false);
                 self.event(GameEvent::HeroFell);
-                remains.push((hero.at, body_kind, body_level, party));
+                if leaves_body {
+                    remains.push((hero.at, body_kind, body_level, party));
+                }
             } else if hero.kind != HeroKind::Chicken
                 && self.prisoners.len() < capacity
                 && self.rng.percent() < 45
@@ -27386,7 +27847,9 @@ impl World {
                     .saturating_add(hero.bounty * 10 + self.waves_spawned * 5);
                 self.note_party_casualty(hero.id, false);
                 self.event(GameEvent::HeroFell);
-                remains.push((hero.at, body_kind, body_level, party));
+                if leaves_body {
+                    remains.push((hero.at, body_kind, body_level, party));
+                }
                 self.log(format!("A {} falls.", hero.kind.name()));
             }
         }
@@ -27432,26 +27895,40 @@ impl World {
                 yours += 1;
             }
         }
-        let fallen: Vec<(u32, &'static str, (i32, i32), CreatureKind, u8)> = self
+        let fallen: Vec<(
+            u32,
+            &'static str,
+            (i32, i32),
+            CreatureKind,
+            u8,
+            bool,
+        )> = self
             .creatures
             .iter()
             .filter(|creature| creature.hp <= 0)
             .map(|creature| {
+                let flags = creature_record_flags(
+                    creature.kind.kwd_index(),
+                )
+                .unwrap_or_else(|| creature.kind.scoring_flags());
                 (
                     creature.id,
                     creature.kind.name(),
                     creature.at,
                     creature.kind,
                     creature.level().min(255) as u8,
+                    dead_body_allowed(&creature.brain, flags),
                 )
             })
             .collect();
         let fallen_ids: Vec<u32> = fallen.iter().map(|entry| entry.0).collect();
-        for (id, name, at, kind, level) in fallen {
+        for (id, name, at, kind, level, leaves_body) in fallen {
             self.unlink_combat_target(CombatTarget::Creature(id));
             self.script_raise(script::Subject::Creature(id), 16);
             self.script_raise(script::Subject::Creature(id), 4);
-            remains.push((at, DeadBodyKind::Creature(kind), level, None));
+            if leaves_body {
+                remains.push((at, DeadBodyKind::Creature(kind), level, None));
+            }
             if self
                 .gem_carriers
                 .remove(&script::Subject::Creature(id))
@@ -50494,6 +50971,7 @@ mod tests {
         );
         assert_eq!(creature.hp, 0);
         assert_eq!(creature.purse, 0);
+        assert!(!creature.brain.dead_body_on_destroy);
         assert!(hp > 0);
 
         let mut far = Creature::new(3, CreatureKind::Imp, (2, 2));
@@ -50531,6 +51009,7 @@ mod tests {
         );
         assert_eq!(hero.hp, 0);
         assert_eq!(hero.purse, 0);
+        assert!(!hero.brain.dead_body_on_destroy);
     }
 
     #[test]
@@ -50680,6 +51159,274 @@ mod tests {
             world.creatures.iter().all(|creature| creature.id != 30),
             "the sacrificed imp leaves the live list"
         );
+        assert!(
+            world.dead_bodies.is_empty(),
+            "the heart offer clears DeadBodyOnDestroy"
+        );
+    }
+
+    #[test]
+    fn kind_one_handler_01_runs_preamble_and_follow_target() {
+        let grid = Grid::filled(10, 10, Tile::Floor);
+        let blocked = BTreeSet::new();
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.owner = GOOD_PLAYER;
+        creature.brain.current = 1;
+        creature.brain.force_vector = [1, 2, 3];
+        creature.brain.fleeing = true;
+        assert_eq!(
+            creature.run_kind_one_handler_at(
+                &grid, &blocked, Some(Tile::Floor), 0, 10
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.force_vector, [0; 3]);
+        assert!(!creature.brain.fleeing);
+        assert_eq!(creature.brain.current, 0x5a);
+
+        let mut follow = Creature::new(2, CreatureKind::Goblin, (4, 4));
+        follow.owner = GOOD_PLAYER;
+        follow.brain.current = 1;
+        follow.brain.follow_target = 7;
+        follow.brain.reach_flags = 0x7;
+        assert_eq!(
+            follow.run_kind_one_handler_at(
+                &grid, &blocked, Some(Tile::Floor), 0, 20
+            ),
+            Some(true)
+        );
+        assert_eq!(follow.brain.follow_target, 7);
+        assert_eq!(follow.brain.follow_tick, 20);
+        assert_eq!(follow.brain.reach_flags, 0x4);
+        assert_eq!(follow.brain.current, 0xf3);
+
+        let mut blocked_follow =
+            Creature::new(3, CreatureKind::Goblin, (4, 4));
+        blocked_follow.brain.current = 1;
+        blocked_follow.brain.rebel_active = true;
+        blocked_follow.brain.follow_target = 9;
+        assert!(!blocked_follow.run_follow_target_at(
+            9, Some(Tile::Floor), 0, 30
+        ));
+        assert_eq!(blocked_follow.brain.follow_target, 0);
+        assert_eq!(blocked_follow.brain.current, 1);
+
+        let mut hero = test_hero(10, (4, 4), 100);
+        hero.brain.current = 1;
+        hero.brain.follow_target = 11;
+        hero.brain.reach_flags = 0x3;
+        assert_eq!(
+            hero.run_kind_one_handler_at(&grid, &blocked, 0, 40),
+            Some(true)
+        );
+        assert_eq!(hero.brain.follow_target, 11);
+        assert_eq!(hero.brain.follow_tick, 40);
+        assert_eq!(hero.brain.reach_flags, 0);
+    }
+
+    #[test]
+    fn kind_one_handler_01_map_update_marks_owned_tiles() {
+        let blocked = BTreeSet::new();
+        let mut grid = Grid::filled(9, 9, Tile::Floor);
+        for y in 0..9 {
+            for x in 0..9 {
+                grid.set_owner(x, y, GOOD_PLAYER);
+            }
+        }
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.owner = GOOD_PLAYER;
+        creature.brain.current = 1;
+        assert_eq!(
+            creature.run_kind_one_handler_at_with_map(
+                &mut grid,
+                &blocked,
+                Some(Tile::Floor),
+                0,
+                10,
+            ),
+            Some(true)
+        );
+        assert_eq!(grid.map_update_marks(4, 4), Some(0x3));
+        assert_eq!(grid.map_update_marks(4, 3), Some(0x3));
+        assert_eq!(grid.map_update_marks(4, 2), Some(0x1));
+        assert_eq!(grid.map_update_marks(6, 4), Some(0x1));
+        assert_eq!(grid.map_update_marks(7, 4), Some(0));
+
+        let mut cleared = Grid::filled(9, 9, Tile::Floor);
+        for y in 0..9 {
+            for x in 0..9 {
+                cleared.set_owner(x, y, GOOD_PLAYER);
+            }
+        }
+        let mut nope = Creature::new(2, CreatureKind::Goblin, (4, 4));
+        nope.owner = GOOD_PLAYER;
+        nope.brain.current = 1;
+        nope.prison_owner = 2;
+        assert_eq!(
+            nope.run_kind_one_handler_at_with_map(
+                &mut cleared,
+                &blocked,
+                Some(Tile::Floor),
+                0,
+                10,
+            ),
+            Some(true)
+        );
+        assert!(cleared
+            .map_update_marks(4, 4)
+            .is_some_and(|marks| marks == 0));
+
+        let mut other = Grid::filled(9, 9, Tile::Floor);
+        for y in 0..9 {
+            for x in 0..9 {
+                other.set_owner(x, y, 3);
+            }
+        }
+        let mut rival = Creature::new(3, CreatureKind::Goblin, (4, 4));
+        rival.owner = 3;
+        rival.brain.current = 1;
+        rival.brain.map_other_count = 2;
+        rival.brain.map_other_player = u16::from(GOOD_PLAYER);
+        assert_eq!(
+            rival.run_kind_one_handler_at_with_map(
+                &mut other,
+                &blocked,
+                Some(Tile::Floor),
+                0,
+                10,
+            ),
+            Some(true)
+        );
+        assert_eq!(rival.brain.map_other_count, 1);
+        assert_eq!(other.map_update_marks(4, 4), Some(0x1));
+        assert_eq!(other.map_update_marks(5, 5), Some(0x1));
+        assert_eq!(other.map_update_marks(6, 4), Some(0));
+    }
+
+    #[test]
+    fn target_selector_tail_sets_mode_and_skips_imp_tile() {
+        let mut imp = Creature::new(1, CreatureKind::Imp, (4, 5));
+        imp.brain.target_block_x = 9;
+        imp.brain.target_block_y = 8;
+        imp.brain.target_block_deadline = 7;
+        assert!(imp.accept_target_block(77));
+        assert_eq!(imp.movement_mode, 1);
+        assert_eq!(imp.brain.sound_handle, 0xdc);
+        assert_eq!(imp.brain.target_block_x, 9);
+        assert_eq!(imp.brain.target_block_y, 8);
+        assert_eq!(imp.brain.target_block_deadline, 7);
+
+        let mut goblin = Creature::new(2, CreatureKind::Goblin, (4, 5));
+        goblin.brain.sound_handle = 0x77;
+        assert!(goblin.accept_target_block(77));
+        assert_eq!(goblin.movement_mode, 1);
+        assert_eq!(goblin.brain.sound_handle, 0x77);
+        assert_eq!(goblin.brain.target_block_x, 4);
+        assert_eq!(goblin.brain.target_block_y, 5);
+        assert_eq!(goblin.brain.target_block_deadline, 77);
+
+        let mut hero = test_hero(10, (6, 7), 100);
+        assert!(hero.accept_target_block(88));
+        assert_eq!(hero.movement_mode, 1);
+        assert_eq!(hero.brain.target_block_x, 6);
+        assert_eq!(hero.brain.target_block_y, 7);
+        assert_eq!(hero.brain.target_block_deadline, 88);
+    }
+
+    #[test]
+    fn dead_body_tail_honours_definition_and_flags() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.dead_bodies.clear();
+
+        let mut imp = Creature::new(1, CreatureKind::Imp, (5, 5));
+        imp.hp = 0;
+        world.creatures.push(imp);
+        world.cleanup();
+        assert!(
+            world.dead_bodies.is_empty(),
+            "Imp row lacks definition bit 0x8000"
+        );
+
+        let mut goblin = Creature::new(2, CreatureKind::Goblin, (6, 5));
+        goblin.hp = 0;
+        world.creatures.push(goblin);
+        world.cleanup();
+        assert_eq!(world.dead_bodies.len(), 1);
+        assert_eq!(
+            world.dead_bodies[0].kind,
+            DeadBodyKind::Creature(CreatureKind::Goblin)
+        );
+
+        let mut cleared =
+            Creature::new(3, CreatureKind::Goblin, (7, 5));
+        cleared.hp = 0;
+        cleared.brain.dead_body_on_destroy = false;
+        world.creatures.push(cleared);
+        world.cleanup();
+        assert_eq!(world.dead_bodies.len(), 1);
+
+        let mut traced =
+            Creature::new(4, CreatureKind::Goblin, (8, 5));
+        traced.hp = 0;
+        traced.brain.leave_no_trace = true;
+        world.creatures.push(traced);
+        world.cleanup();
+        assert_eq!(world.dead_bodies.len(), 1);
+
+        let mut guard = test_hero(10, (9, 5), 0);
+        guard.hp = 0;
+        world.heroes.push(guard);
+        world.cleanup();
+        assert_eq!(world.dead_bodies.len(), 2);
+        assert_eq!(
+            world.dead_bodies[1].kind,
+            DeadBodyKind::Hero(HeroKind::Guard)
+        );
+
+        let mut hero_cleared = test_hero(11, (10, 5), 0);
+        hero_cleared.hp = 0;
+        hero_cleared.brain.dead_body_on_destroy = false;
+        world.heroes.push(hero_cleared);
+        world.cleanup();
+        assert_eq!(world.dead_bodies.len(), 2);
+    }
+
+    #[test]
+    fn grid_dynamic_bits_follow_cell_writers() {
+        let mut grid = Grid::filled(4, 2, Tile::Floor);
+        grid.set_owner(1, 0, 3);
+        assert!(grid.set_cell_cover(1, 0, true));
+        assert_eq!(grid.cell_cover(1, 0), Some(true));
+        assert!(grid.write_occupant_marks(1, 0, true, true));
+        assert_eq!(grid.cell_dynamic(1, 0), Some(0x6));
+        let empty = BTreeSet::new();
+        let byte = reach_cell_byte(&grid, &empty, 1, 0).unwrap();
+        assert_eq!(byte & 0x6, 0x6);
+        assert_eq!((byte >> 4) & 0xf, 3);
+        assert_eq!(
+            reach_transition(0, byte, 0x02, 3, false, false),
+            None,
+            "flag 0x80 rejects the 0x4 mark on a local cell"
+        );
+        assert_eq!(
+            reach_transition(0, byte, 0x01, 3, false, false),
+            Some(3)
+        );
+        assert!(reach_cell_passable(&grid, &empty, 1, 0));
+        assert!(reach_transition(0, 0x22, 0, 3, false, false).is_none());
+        assert!(grid.write_occupant_marks(1, 0, true, false));
+        assert_eq!(grid.cell_dynamic(1, 0), Some(0x2));
+        assert!(grid.write_occupant_marks(1, 0, false, false));
+        assert_eq!(grid.cell_dynamic(1, 0), Some(0));
+
+        grid.set_owner(2, 0, 0);
+        assert!(grid.set_cell_dynamic(2, 0, 0x4));
+        assert!(grid.write_occupant_marks(2, 0, false, false));
+        assert_eq!(grid.cell_dynamic(2, 0), Some(0x4));
+        assert!(!grid.set_cell_dynamic(9, 9, 0x4));
+        assert!(!grid.write_occupant_marks(9, 9, true, true));
     }
 
 }

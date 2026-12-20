@@ -4323,9 +4323,12 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   the port models, so only room furniture enters the blocking set. The
   level data has one 2D floor and the A* ignores tile height, so
   `path_is_reachable` stays a 2D search; `reach_cell_byte` and
-  `reach_transition` now model the cell byte and exact `0x4bec70`
-  lighting edge test (dynamic occupant bits stay clear), and the
-  original corpse field remains open. The
+  `reach_transition` model the cell byte and exact `0x4bec70` lighting
+  edge test. Dynamic `0x2`/`0x4` bits live on `Grid` through
+  `cell_dynamic`, `set_cell_cover` and `write_occupant_marks`, with no
+  automatic spawn or movement hook yet, and `World::cleanup` gates
+  corpse spawns on `DeadBodyOnDestroy`, `LeaveNoTrace` and definition
+  bit `0x8000`, while `47` success clears `DeadBodyOnDestroy`. The
   `+0x58`/`+0x5c` scale clears, `0x4c71d0`
   calls and exact original room-exit order remain open. With the shared
   no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`, plus the simple
@@ -4374,19 +4377,23 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   runs from both passes. The
   lightning and boulder
   reaction gates test `PrisonOwner` instead of player possession. The
-  decoded kind-1 handler `01` now runs from both passes: it posts the
-  Combat Pit sequence and clears `CombatPitFighter` if `0x87` is
-  refused, clears `PrisonOwner` and GoodJob, runs the embedded target
+  decoded kind-1 handler `01` runs from both passes through
+  `run_kind_one_handler_at_with_map`: it applies the `0x485190`
+  map-mark stand-in (fixed radius constants and `Grid` marks, an
+  unowned actor tile for the local map-query skip), clears the
+  `+0x103` force vector and Fleeing, runs the possessed-follow helper
+  `0x460ca0` with its gate and `0xf3` post, then posts the Combat Pit
+  sequence while not dying and clears `CombatPitFighter` if `0x87` is
+  refused. It clears `PrisonOwner` and GoodJob, runs the embedded target
   block at `creature+0x4f1` (target tile words and deadline in
   `MessageBrain`, tested against three quarters of maximum health and
   the `+0x1f4` deadline), then sends the owner or definition reply.
-  The `0x485190` map update, force-vector clear, Fleeing clear and
-  possessed-follow helper `0x460ca0` remain open, as do other
-  `PrisonOwner` writers. Hero posts have no room-state enter hook, so
-  the Combat Pit tile update is not applied on that path. The
-  random claim
-  tile at `0x4604b0`, the other seven owned-thing indices and the remaining
-  per-message handler bodies remain open. Full job priorities
+  The `0x4604b0` accepted tail is `accept_target_block` on both actors
+  (movement mode 1, sound stand-in, own tile/deadline except Imp); its
+  selection logic and other `PrisonOwner` writers remain open. Hero
+  posts have no room-state enter hook, so the Combat Pit tile update is
+  not applied on that path. The other seven owned-thing indices and the
+  remaining per-message handler bodies remain open. Full job priorities
   are now decoded
   as data (`Player::ai_job_order`, `AI_JOB_NAMES`), the complete 20-realm map
   set and real combat pacing are still open.
