@@ -4376,8 +4376,9 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   automatic spawn or movement hook yet, and `World::cleanup` gates
   corpse spawns on `DeadBodyOnDestroy`, `LeaveNoTrace` and definition
   bit `0x8000`, while `47` success clears `DeadBodyOnDestroy`. The
-  `+0x58`/`+0x5c` scale clears, `0x4c71d0`
-  calls and exact original room-exit order remain open. With the shared
+  `0x4c71d0` calls and exact original room-exit order remain open. The
+  `0x487db0` scale write also clears `+0x58`/`+0x5c`; the port keeps both
+  words in `MessageBrain`. With the shared
   no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`, plus the simple
   `4e` job start, `c7` movement-mode clear, the `fb` counter at
   `brain+0x7e` (1 for 30 calls, then movement mode 0 on the 31st), and

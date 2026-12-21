@@ -295,6 +295,12 @@ pub struct MessageBrain {
     /// `(scale * base) >> 12`. It starts at the definition scale
     /// (`0x1666` for Horny, `0x1000` otherwise) and is transient.
     pub scaled_size: u32,
+    /// Extra scale word at `creature+0x58`, cleared by `0x487db0` on
+    /// every scale write. Transient and not saved.
+    pub scale_anim_58: u32,
+    /// Extra scale word at `creature+0x5c`, cleared by `0x487db0` on
+    /// every scale write. Transient and not saved.
+    pub scale_anim_5c: u32,
     /// Flag at `creature+0x3cc`; `f2`'s reset branch clears it. The
     /// port only models the clear and treats any nonzero as true.
     pub skip_scale_setting: bool,
@@ -497,6 +503,8 @@ impl Default for MessageBrain {
             reaction_target: None,
             scale: 0x1000,
             scaled_size: 0x1000,
+            scale_anim_58: 0,
+            scale_anim_5c: 0,
             skip_scale_setting: false,
             heart_event: None,
             reach_flags: 0,

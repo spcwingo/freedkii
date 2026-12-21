@@ -2565,11 +2565,9 @@ fn room_exit_tile(
     None
 }
 
-/// Apply `0x487db0` to a creature: store the scale argument and compute
-/// the scaled size with the definition scale and level curve row 29.
-///
-/// The original also zeroes `+0x58`/`+0x5c`; the port does not model
-/// those two words.
+/// Apply `0x487db0` to a creature: store the scale argument, compute
+/// the scaled size from the definition scale and level curve row 29,
+/// and clear the two extra scale words at `+0x58`/`+0x5c`.
 fn set_creature_scale(creature: &mut Creature, arg: u32) {
     let base = creature.kind.definition_scale();
     let level = creature.level();
@@ -2581,6 +2579,8 @@ fn set_creature_scale(creature: &mut Creature, arg: u32) {
     creature.brain.scale = arg;
     creature.brain.scaled_size =
         ((u64::from(arg) * u64::from(base)) >> 12) as u32;
+    creature.brain.scale_anim_58 = 0;
+    creature.brain.scale_anim_5c = 0;
 }
 
 /// Apply `0x487db0` to a hero. Every hero definition ships `0x1000`;
@@ -2594,6 +2594,8 @@ fn set_hero_scale(hero: &mut Hero, arg: u32, scale_percent: u32) {
     hero.brain.scale = arg;
     hero.brain.scaled_size =
         ((u64::from(arg) * u64::from(base)) >> 12) as u32;
+    hero.brain.scale_anim_58 = 0;
+    hero.brain.scale_anim_5c = 0;
 }
 
 /// Whether job `job` is selectable through `0x48e3f0`: the action row's
@@ -51879,9 +51881,13 @@ mod tests {
         let mut creature = Creature::new(1, CreatureKind::Imp, (4, 4));
         creature.brain.current = 0xf2;
         creature.brain.scaled_size = 0x0e00;
+        creature.brain.scale_anim_58 = 0x11;
+        creature.brain.scale_anim_5c = 0x22;
         assert_eq!(creature.run_simple_message_handler(10), Some(true));
         assert_eq!(creature.brain.scale, 0x1058);
         assert_eq!(creature.brain.scaled_size, 0x1058);
+        assert_eq!(creature.brain.scale_anim_58, 0);
+        assert_eq!(creature.brain.scale_anim_5c, 0);
 
         let mut horny = Creature::new(2, CreatureKind::Horny, (4, 5));
         assert_eq!(horny.brain.scaled_size, 0x1666);
@@ -51908,12 +51914,16 @@ mod tests {
         hero.level = 3;
         hero.brain.current = 0xf2;
         hero.brain.scaled_size = 0x0e00;
+        hero.brain.scale_anim_58 = 0x33;
+        hero.brain.scale_anim_5c = 0x44;
         assert_eq!(
             hero.run_simple_message_handler_with_scale(40, 50),
             Some(true)
         );
         assert_eq!(hero.brain.scale, 0x1058);
         assert_eq!(hero.brain.scaled_size, 0x82c);
+        assert_eq!(hero.brain.scale_anim_58, 0);
+        assert_eq!(hero.brain.scale_anim_5c, 0);
     }
 
     #[test]

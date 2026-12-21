@@ -7452,8 +7452,8 @@ timers and job checks share `now - brain+0x18` as elapsed time:
   `creature+0x4d2`, computes speed from `definition+0x626` scaled by the
   level table and fixed-point multiply `(a*b)>>12`, writes the result to
   `+0x48` and `+0x4c`, and zeroes `+0x58`/`+0x5c`. The port recomputes
-  the scale and size the same way, including row 29, and tracks the
-  `+0x3cc` skip flag; it does not model the `+0x58`/`+0x5c` clears.
+  the scale and size the same way, including row 29, clears the
+  `+0x58`/`+0x5c` words and tracks the `+0x3cc` skip flag.
 - `f7` (`0x47c6c0`): returns 1 for an active job; otherwise it requires
   `now < brain+0x7e + 0x32` and `0x48e3f0(creature, 0x2b)` non-zero, then
   starts job `0x2b` via `0x48e430(creature, 0x2b, 0, 0, 0)` and returns
