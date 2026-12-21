@@ -432,6 +432,15 @@ pub struct ScriptState {
     pub information: Vec<String>,
     /// Speech ids waiting for a front end to play.
     pub speeches: Vec<u32>,
+    /// Player message ids queued by portal departures `(owner, id)`.
+    /// Transient and not saved; a front end takes and clears them.
+    pub player_messages: Vec<(u8, u16)>,
+    /// Player record/effect ids queued by portal departures `(owner, id)`.
+    /// Transient and not saved; a front end takes and clears them.
+    pub player_records: Vec<(u8, u16)>,
+    /// Manager sound ids queued by portal departures `(owner, id)`.
+    /// Transient and not saved; a front end takes and clears them.
+    pub portal_sounds: Vec<(u8, u16)>,
     /// Action points revealed so far.
     pub revealed: Vec<u8>,
     /// Where the script last asked the viewport to look, in tiles. A front
@@ -565,6 +574,9 @@ impl Default for ScriptState {
             objective: Vec::new(),
             information: Vec::new(),
             speeches: Vec::new(),
+            player_messages: Vec::new(),
+            player_records: Vec::new(),
+            portal_sounds: Vec::new(),
             revealed: Vec::new(),
             camera_target: None,
             camera_rotation: None,

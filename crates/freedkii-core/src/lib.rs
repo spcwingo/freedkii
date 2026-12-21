@@ -8433,7 +8433,7 @@ impl Creature {
         Some(self.post_message(0x0b, tick).accepted)
     }
 
-    /// Run the portal message handlers `bf` and `c0`..`c3`.
+    /// Run the portal message handlers `be`, `bf` and `c0`..`c3`.
     pub fn run_portal_message_handler_at(
         &mut self,
         grid: &Grid,
@@ -8442,21 +8442,69 @@ impl Creature {
         side: u8,
         tick: u64,
     ) -> Option<bool> {
+        let lair_id = self.brain.lair_id;
+        let context = PortalHandlerContext {
+            lair_id,
+            ..PortalHandlerContext::default()
+        };
+        self.run_portal_message_handler_full_at(
+            grid, tile, tile_owner, side, context, tick,
+        )
+    }
+
+    /// Run portal handlers with the world-derived [`PortalHandlerContext`].
+    pub fn run_portal_message_handler_full_at(
+        &mut self,
+        grid: &Grid,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        context: PortalHandlerContext,
+        tick: u64,
+    ) -> Option<bool> {
         let portal_here = matches!(
             tile,
             Some(Tile::Portal | Tile::ClaimedPortal)
         ) && (tile_owner == side || tile_owner == 0);
         match self.brain.current {
+            0xbe => {
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                self.brain.torture_word_95 = 0;
+                self.brain.torture_word_97 = 0;
+                self.brain.torture_word_99 = 0;
+                self.brain.sound_handle = 0xe0;
+                let point = (
+                    self.at.0 * TILE_UNITS + 0x800,
+                    self.at.1 * TILE_UNITS + 0x800,
+                );
+                self.brain.portal_point = Some(point);
+                self.brain.point = Some(self.at);
+                let _ = self.post_message(1, tick);
+                let gates = context.prison_owner == 0
+                    && context.record_5d6
+                    && context.attack_clear
+                    && context.lair_id == 0
+                    && context.record_771 != 0;
+                if gates && context.spawn_available {
+                    self.brain.be_spawn_point = Some(point);
+                    self.brain.be_spawn_owner_byte = context.record_771;
+                    let accepted = self.post_message(0x50, tick).accepted;
+                    self.brain.be_posted_50 = accepted;
+                }
+                Some(true)
+            }
             0xbf => {
                 self.brain.leaving = true;
-                let Some(target) =
-                    nearest_portal_for(grid, self.at, side)
+                let Some(target) = nearest_portal_room(grid, self.at, side)
                 else {
                     return Some(false);
                 };
                 let _ = self.post_message(6, tick);
                 self.brain.outer = 0xc0;
-                self.brain.point = Some(target);
+                self.brain.point = Some(target.tile);
+                self.brain.portal_point = Some(target.centre_fixed);
                 if wind_job_active(self.action_id) {
                     clear_work_action(self);
                 }
@@ -8466,14 +8514,19 @@ impl Creature {
                 if !portal_here && !self.brain.leaving {
                     return Some(false);
                 }
-                let Some(target) =
-                    nearest_portal_for(grid, self.at, side)
+                let Some(target) = nearest_portal_room(grid, self.at, side)
                 else {
                     return Some(false);
                 };
+                let y = if target.room_centre.1 > self.at.1 {
+                    target.centre_fixed.1 - 0x400
+                } else {
+                    target.centre_fixed.1 + 0x400
+                };
                 let _ = self.post_message(6, tick);
                 self.brain.outer = 0xc1;
-                self.brain.point = Some(target);
+                self.brain.point = Some(target.tile);
+                self.brain.portal_point = Some((target.centre_fixed.0, y));
                 if wind_job_active(self.action_id) {
                     clear_work_action(self);
                 }
@@ -8484,19 +8537,37 @@ impl Creature {
                 self.job = Job::Leaving;
                 self.purse = 0;
                 self.brain.dead_body_on_destroy = false;
+                self.brain.portal_condition_raises = self
+                    .brain
+                    .portal_condition_raises
+                    .saturating_add(1);
+                self.brain.portal_owner_messages = self
+                    .brain
+                    .portal_owner_messages
+                    .saturating_add(1);
+                self.brain.portal_remove_now = true;
                 Some(false)
             }
             0xc2 => {
                 if self.brain.think_count == 1 {
                     self.brain.reach_flags &= !0x03;
                 }
-                if !portal_here {
+                if !portal_here || !context.portal_open {
                     return Some(false);
                 }
                 self.brain.leaving = true;
                 self.job = Job::Leaving;
                 self.purse = 0;
                 self.brain.dead_body_on_destroy = false;
+                self.brain.portal_condition_raises = self
+                    .brain
+                    .portal_condition_raises
+                    .saturating_add(2);
+                self.brain.portal_owner_messages = self
+                    .brain
+                    .portal_owner_messages
+                    .saturating_add(2);
+                self.brain.portal_remove_now = true;
                 Some(true)
             }
             0xc3 => {
@@ -11356,7 +11427,7 @@ impl Hero {
         Some(self.brain.post(0x0b, tick).accepted)
     }
 
-    /// Run the portal message handlers `bf` and `c0`..`c3` on a hero.
+    /// Run portal message handlers `be` and `bf`/`c0`..`c3` on a hero.
     pub fn run_portal_message_handler_at(
         &mut self,
         grid: &Grid,
@@ -11365,21 +11436,69 @@ impl Hero {
         side: u8,
         tick: u64,
     ) -> Option<bool> {
+        let lair_id = self.brain.lair_id;
+        let context = PortalHandlerContext {
+            lair_id,
+            ..PortalHandlerContext::default()
+        };
+        self.run_portal_message_handler_full_at(
+            grid, tile, tile_owner, side, context, tick,
+        )
+    }
+
+    /// Run hero portal handlers with the world-derived context.
+    pub fn run_portal_message_handler_full_at(
+        &mut self,
+        grid: &Grid,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        context: PortalHandlerContext,
+        tick: u64,
+    ) -> Option<bool> {
         let portal_here = matches!(
             tile,
             Some(Tile::Portal | Tile::ClaimedPortal)
         ) && (tile_owner == side || tile_owner == 0);
         match self.brain.current {
+            0xbe => {
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                self.brain.torture_word_95 = 0;
+                self.brain.torture_word_97 = 0;
+                self.brain.torture_word_99 = 0;
+                self.brain.sound_handle = 0xe0;
+                let point = (
+                    self.at.0 * TILE_UNITS + 0x800,
+                    self.at.1 * TILE_UNITS + 0x800,
+                );
+                self.brain.portal_point = Some(point);
+                self.brain.point = Some(self.at);
+                let _ = self.brain.post(1, tick);
+                let gates = context.prison_owner == 0
+                    && context.record_5d6
+                    && context.attack_clear
+                    && context.lair_id == 0
+                    && context.record_771 != 0;
+                if gates && context.spawn_available {
+                    self.brain.be_spawn_point = Some(point);
+                    self.brain.be_spawn_owner_byte = context.record_771;
+                    let accepted = self.brain.post(0x50, tick).accepted;
+                    self.brain.be_posted_50 = accepted;
+                }
+                Some(true)
+            }
             0xbf => {
                 self.brain.leaving = true;
-                let Some(target) =
-                    nearest_portal_for(grid, self.at, side)
+                let Some(target) = nearest_portal_room(grid, self.at, side)
                 else {
                     return Some(false);
                 };
                 let _ = self.brain.post(6, tick);
                 self.brain.outer = 0xc0;
-                self.brain.point = Some(target);
+                self.brain.point = Some(target.tile);
+                self.brain.portal_point = Some(target.centre_fixed);
                 if wind_job_active(self.action_id) {
                     clear_hero_action(self);
                 }
@@ -11389,14 +11508,19 @@ impl Hero {
                 if !portal_here && !self.brain.leaving {
                     return Some(false);
                 }
-                let Some(target) =
-                    nearest_portal_for(grid, self.at, side)
+                let Some(target) = nearest_portal_room(grid, self.at, side)
                 else {
                     return Some(false);
                 };
+                let y = if target.room_centre.1 > self.at.1 {
+                    target.centre_fixed.1 - 0x400
+                } else {
+                    target.centre_fixed.1 + 0x400
+                };
                 let _ = self.brain.post(6, tick);
                 self.brain.outer = 0xc1;
-                self.brain.point = Some(target);
+                self.brain.point = Some(target.tile);
+                self.brain.portal_point = Some((target.centre_fixed.0, y));
                 if wind_job_active(self.action_id) {
                     clear_hero_action(self);
                 }
@@ -11406,18 +11530,36 @@ impl Hero {
                 self.brain.leaving = true;
                 self.purse = 0;
                 self.brain.dead_body_on_destroy = false;
+                self.brain.portal_condition_raises = self
+                    .brain
+                    .portal_condition_raises
+                    .saturating_add(1);
+                self.brain.portal_owner_messages = self
+                    .brain
+                    .portal_owner_messages
+                    .saturating_add(1);
+                self.brain.portal_remove_now = true;
                 Some(false)
             }
             0xc2 => {
                 if self.brain.think_count == 1 {
                     self.brain.reach_flags &= !0x03;
                 }
-                if !portal_here {
+                if !portal_here || !context.portal_open {
                     return Some(false);
                 }
                 self.brain.leaving = true;
                 self.purse = 0;
                 self.brain.dead_body_on_destroy = false;
+                self.brain.portal_condition_raises = self
+                    .brain
+                    .portal_condition_raises
+                    .saturating_add(2);
+                self.brain.portal_owner_messages = self
+                    .brain
+                    .portal_owner_messages
+                    .saturating_add(2);
+                self.brain.portal_remove_now = true;
                 Some(true)
             }
             0xc3 => {
@@ -14366,6 +14508,44 @@ impl Default for RoomUseContext {
             force_blocked: false,
             tile_occupied: false,
             trap_attack: false,
+        }
+    }
+}
+
+/// Inputs for portal message handlers `be` and `bf`/`c0`..`c3`.
+///
+/// The original reads the definition row, the player's room chain and
+/// the actor's state words. The port passes the facts its model keeps;
+/// unknown retail definition bytes stay zero and suppress the optional
+/// `be` spawn instead of inventing a thing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PortalHandlerContext {
+    /// `0x44c500(tile,3,owner,0)` and `tile+0xc == 4` for `c2`.
+    pub portal_open: bool,
+    /// Definition dword `+0x5d6 != 0` read by `0x451dd0`.
+    pub record_5d6: bool,
+    /// Definition byte `+0x771`; `0x16` is Goblin's flat-row byte.
+    pub record_771: u8,
+    /// `0x487390(creature) == 0`, approximated by no attack target.
+    pub attack_clear: bool,
+    /// Actor `PrisonOwner` (`+0x3ca`).
+    pub prison_owner: u16,
+    /// Actor `LairId` (`+0x3b6`).
+    pub lair_id: u16,
+    /// Whether `0x4d5680` succeeds in the port's tile model.
+    pub spawn_available: bool,
+}
+
+impl Default for PortalHandlerContext {
+    fn default() -> Self {
+        PortalHandlerContext {
+            portal_open: true,
+            record_5d6: false,
+            record_771: 0,
+            attack_clear: true,
+            prison_owner: 0,
+            lair_id: 0,
+            spawn_available: false,
         }
     }
 }
@@ -21965,7 +22145,9 @@ impl World {
             return false;
         }
 
-        let kind = pool[self.rng.range(0, pool.len() as i32 - 1) as usize];
+        self.map_rng = map_rng_step(self.map_rng);
+        let pick = map_rng_draw(self.map_rng) as usize % pool.len();
+        let kind = pool[pick];
         self.summon_through_portal(kind, portal);
         true
     }
@@ -22075,8 +22257,9 @@ impl World {
                 wheel.push(cumulative);
             }
             if cumulative > 0 {
-                let high = (cumulative - 1).min(i64::from(i32::MAX)) as i32;
-                let pick = i64::from(self.rng.range(0, high));
+                self.map_rng = map_rng_step(self.map_rng);
+                let last = cumulative as u32;
+                let pick = i64::from(map_rng_draw(self.map_rng) % last);
                 for (index, entry) in wheel.iter().enumerate() {
                     if pick <= *entry {
                         picked = Some(records[index].0);
@@ -25859,12 +26042,28 @@ impl World {
                 ) {
                     let _ = creature.post_message(1, tick);
                 }
+                let portal_context = PortalHandlerContext {
+                    portal_open: owned_here
+                        && matches!(
+                            room_tile,
+                            Some(Tile::Portal | Tile::ClaimedPortal)
+                        ),
+                    record_5d6: true,
+                    record_771: portal_definition_771(creature.kind),
+                    attack_clear: !creature.brain.attacking,
+                    prison_owner: creature.prison_owner,
+                    lair_id: creature.brain.lair_id,
+                    spawn_available: tile_here
+                        .is_some_and(Tile::is_walkable)
+                        && !blocked.contains(&creature.at),
+                };
                 if let Some(false) = creature
-                    .run_portal_message_handler_at(
+                    .run_portal_message_handler_full_at(
                         &grid,
                         room_tile,
                         tile_owner,
                         side,
+                        portal_context,
                         tick,
                     )
                 {
@@ -26001,7 +26200,10 @@ impl World {
                 // creatures use (`0x4510e0` / `0x4d1c20`).
                 if creature.job == Job::Leaving {
                     match nearest_owned_portal(&grid, creature.at, owner) {
-                        Some(portal) if creature.at == portal => {
+                        Some(portal)
+                            if creature.at == portal
+                                || creature.brain.portal_remove_now =>
+                        {
                             rival_departed.push((
                                 creature.id,
                                 creature.kind.name(),
@@ -26181,7 +26383,10 @@ impl World {
             // runs `0x4d1c20` and puts that type's `+0xb65` back to ten.
             if creature.job == Job::Leaving {
                 match nearest_owned_portal(&grid, self.heart_at, keeper) {
-                    Some(portal) if creature.at == portal => {
+                    Some(portal)
+                        if creature.at == portal
+                            || creature.brain.portal_remove_now =>
+                    {
                         departed.push((creature.id, creature.kind.name(), creature.kind));
                     }
                     Some(portal) => step_creature(creature, &mut grid, &mut doors, keeper, portal),
@@ -27003,11 +27208,36 @@ impl World {
                 }
             }
         }
-        // Kind 63 `Sacked` is raised on the leaving creature's own tree in
-        // the departure test `FUN_00450d80`, before the portal effect takes
-        // it out of the level.
-        for (id, _, _) in &departed {
-            self.script_raise(script::Subject::Creature(*id), 63);
+        // Kind 63 `Sacked` is raised by the departure test and again by
+        // the portal effect `0x4510e0`; the effect also posts player
+        // message `0x3d`, player record `0x13` and sound `0xdf`.
+        let departed_effects: Vec<(u32, u8, u8, u8)> = departed
+            .iter()
+            .filter_map(|(id, _, _)| {
+                self.creatures.iter().find(|c| c.id == *id).map(|c| {
+                    let raises = if c.brain.portal_condition_raises == 0 {
+                        2
+                    } else {
+                        c.brain.portal_condition_raises
+                    };
+                    let messages = if c.brain.portal_owner_messages == 0 {
+                        2
+                    } else {
+                        c.brain.portal_owner_messages
+                    };
+                    (*id, c.owner, raises, messages)
+                })
+            })
+            .collect();
+        for (id, owner, raises, messages) in &departed_effects {
+            for _ in 0..*raises {
+                self.script_raise(script::Subject::Creature(*id), 63);
+            }
+            for _ in 0..*messages {
+                self.script_state.player_messages.push((*owner, 0x3d));
+            }
+            self.script_state.player_records.push((*owner, 0x13));
+            self.script_state.portal_sounds.push((*owner, 0xdf));
         }
         if !departed.is_empty() {
             let gone_at: Vec<(i32, i32)> = self
@@ -27045,10 +27275,36 @@ impl World {
         for id in tortured_raises {
             self.script_raise(script::Subject::Creature(id), 8);
         }
-        // A rival's departed creature raises the same 63 `Sacked` event on
-        // its own tree and writes 10.0 into its type's portal block.
-        for (id, _, _, _) in &rival_departed {
-            self.script_raise(script::Subject::Creature(*id), 63);
+        // A rival's departed creature runs the same departure and portal
+        // effects as the human Keeper's, including the doubled raise and
+        // message pair from `0x450d80` and `0x4510e0`.
+        let rival_effects: Vec<(u32, u8, u8, u8)> = rival_departed
+            .iter()
+            .filter_map(|(id, _, _, _)| {
+                self.creatures.iter().find(|c| c.id == *id).map(|c| {
+                    let raises = if c.brain.portal_condition_raises == 0 {
+                        2
+                    } else {
+                        c.brain.portal_condition_raises
+                    };
+                    let messages = if c.brain.portal_owner_messages == 0 {
+                        2
+                    } else {
+                        c.brain.portal_owner_messages
+                    };
+                    (*id, c.owner, raises, messages)
+                })
+            })
+            .collect();
+        for (id, owner, raises, messages) in &rival_effects {
+            for _ in 0..*raises {
+                self.script_raise(script::Subject::Creature(*id), 63);
+            }
+            for _ in 0..*messages {
+                self.script_state.player_messages.push((*owner, 0x3d));
+            }
+            self.script_state.player_records.push((*owner, 0x13));
+            self.script_state.portal_sounds.push((*owner, 0xdf));
         }
         if !rival_departed.is_empty() {
             let gone_at: Vec<(i32, i32)> = self
@@ -28877,12 +29133,28 @@ impl World {
                     ) {
                         let _ = hero.brain.post(1, self.tick);
                     }
+                    let portal_context = PortalHandlerContext {
+                        portal_open: owned_here
+                            && matches!(
+                                room_tile,
+                                Some(Tile::Portal | Tile::ClaimedPortal)
+                            ),
+                        record_5d6: true,
+                        record_771: 0,
+                        attack_clear: !hero.brain.attacking,
+                        prison_owner: hero.prison_owner,
+                        lair_id: hero.brain.lair_id,
+                        spawn_available: tile_here
+                            .is_some_and(Tile::is_walkable)
+                            && !blocked.contains(&hero.at),
+                    };
                     if let Some(false) = hero
-                        .run_portal_message_handler_at(
+                        .run_portal_message_handler_full_at(
                             &grid,
                             room_tile,
                             tile_owner,
                             side,
+                            portal_context,
                             self.tick,
                         )
                     {
@@ -30311,9 +30583,26 @@ impl World {
         let mut survivors = Vec::with_capacity(self.heroes.len());
         let mut dying_heroes = Vec::new();
         let mut captured_heroes = Vec::new();
+        let mut leaving_heroes = Vec::new();
         for hero in std::mem::take(&mut self.heroes) {
             if hero.brain.leaving {
                 self.clear_hero_occupancy_at(hero.at);
+                let raises = if hero.brain.portal_condition_raises == 0 {
+                    2
+                } else {
+                    hero.brain.portal_condition_raises
+                };
+                let messages = if hero.brain.portal_owner_messages == 0 {
+                    2
+                } else {
+                    hero.brain.portal_owner_messages
+                };
+                leaving_heroes.push((
+                    hero.id,
+                    hero.effective_side(),
+                    raises,
+                    messages,
+                ));
                 continue;
             }
             if hero.hp > 0 {
@@ -30384,6 +30673,17 @@ impl World {
             }
         }
         self.heroes = survivors;
+        for (id, owner, raises, messages) in &leaving_heroes {
+            self.unlink_combat_target(CombatTarget::Hero(*id));
+            for _ in 0..*raises {
+                self.script_raise(script::Subject::Hero(*id), 63);
+            }
+            for _ in 0..*messages {
+                self.script_state.player_messages.push((*owner, 0x3d));
+            }
+            self.script_state.player_records.push((*owner, 0x13));
+            self.script_state.portal_sounds.push((*owner, 0xdf));
+        }
         // Kind 16 is raised on the dying thing's own tree, as the original's
         // death path does at `0x483d4d`.
         for id in dying_heroes {
@@ -34423,36 +34723,114 @@ fn rival_has_target(rival: &RivalKeeper, target: ResearchTarget) -> bool {
     }
 }
 
-/// The nearest portal tile `owner` holds, claimed or still raw.
-fn nearest_portal_for(
+/// One portal room candidate: the tile to walk to, its room-centre
+/// tile words `+0x27`/`+0x29`, and the built fixed-point centre.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PortalRoomTarget {
+    tile: (i32, i32),
+    room_centre: (i32, i32),
+    centre_fixed: (i32, i32),
+}
+
+/// Nearest portal room by squared 12-bit distance to its centre words.
+///
+/// The port has no room-instance chain, so a room is the connected
+/// component of owned portal tiles and its centre words are the bounding
+/// box midpoint, standing in for `room+0x27`/`+0x29`.
+fn nearest_portal_room(
     grid: &Grid,
     from: (i32, i32),
     owner: u8,
-) -> Option<(i32, i32)> {
-    let mut best: Option<(i32, (i32, i32))> = None;
+) -> Option<PortalRoomTarget> {
+    let mut seen: BTreeSet<(i32, i32)> = BTreeSet::new();
+    let mut best: Option<(i64, PortalRoomTarget)> = None;
+    let fx = i64::from(from.0) * 0x1000 + 0x800;
+    let fy = i64::from(from.1) * 0x1000 + 0x800;
     for y in 0..grid.height() {
         for x in 0..grid.width() {
-            if !matches!(
-                grid.get(x, y),
-                Some(Tile::Portal | Tile::ClaimedPortal)
-            ) {
+            let at = (x, y);
+            if seen.contains(&at)
+                || !matches!(
+                    grid.get(x, y),
+                    Some(Tile::Portal | Tile::ClaimedPortal)
+                )
+            {
                 continue;
             }
             let tile_owner = grid.owner(x, y);
             if tile_owner != 0 && tile_owner != owner {
                 continue;
             }
-            let distance =
-                (x - from.0).abs() + (y - from.1).abs();
-            if best
-                .map(|(nearest, _)| distance < nearest)
-                .unwrap_or(true)
-            {
-                best = Some((distance, (x, y)));
+            let mut tiles = vec![at];
+            seen.insert(at);
+            let mut index = 0;
+            while index < tiles.len() {
+                let (tx, ty) = tiles[index];
+                index += 1;
+                for next in [
+                    (tx + 1, ty),
+                    (tx - 1, ty),
+                    (tx, ty + 1),
+                    (tx, ty - 1),
+                ] {
+                    if seen.contains(&next)
+                        || !matches!(
+                            grid.get(next.0, next.1),
+                            Some(Tile::Portal | Tile::ClaimedPortal)
+                        )
+                    {
+                        continue;
+                    }
+                    let next_owner = grid.owner(next.0, next.1);
+                    if next_owner != 0 && next_owner != owner {
+                        continue;
+                    }
+                    seen.insert(next);
+                    tiles.push(next);
+                }
+            }
+            let min_x = tiles.iter().map(|t| t.0).min().unwrap_or(x);
+            let max_x = tiles.iter().map(|t| t.0).max().unwrap_or(x);
+            let min_y = tiles.iter().map(|t| t.1).min().unwrap_or(y);
+            let max_y = tiles.iter().map(|t| t.1).max().unwrap_or(y);
+            let centre = ((min_x + max_x) / 2, (min_y + max_y) / 2);
+            let centre_fixed = (
+                centre.0 * 0x1000 + 0x800,
+                centre.1 * 0x1000 + 0x800,
+            );
+            let dx = i64::from(centre_fixed.0) - fx;
+            let dy = i64::from(centre_fixed.1) - fy;
+            let distance = dx * dx + dy * dy;
+            let tile = if tiles.contains(&centre) {
+                centre
+            } else {
+                *tiles
+                    .iter()
+                    .min_by_key(|t| {
+                        (t.0 - centre.0).abs() + (t.1 - centre.1).abs()
+                    })
+                    .unwrap_or(&at)
+            };
+            let target = PortalRoomTarget {
+                tile,
+                room_centre: centre,
+                centre_fixed,
+            };
+            if best.map(|(d, _)| distance < d).unwrap_or(true) {
+                best = Some((distance, target));
             }
         }
     }
-    best.map(|(_, at)| at)
+    best.map(|(_, target)| target)
+}
+
+fn portal_definition_771(kind: CreatureKind) -> u8 {
+    // Goblin's flat portal row is the shipped `+0x771 == 0x16` case.
+    if kind == CreatureKind::Goblin {
+        0x16
+    } else {
+        0
+    }
 }
 
 /// The nearest portal tile `owner` holds, claimed or still raw.
@@ -54360,6 +54738,127 @@ mod tests {
             Some(true)
         );
         assert!(hero.brain.leaving);
+    }
+
+    #[test]
+    fn portal_c0_uses_room_centre_and_vertical_offset() {
+        let mut grid = Grid::filled(8, 8, Tile::Floor);
+        grid.set(4, 5, Tile::Portal);
+        let mut c = Creature::new(20, CreatureKind::Goblin, (1, 2));
+        c.owner = 3;
+        c.brain.current = 0xc0;
+        assert_eq!(
+            c.run_portal_message_handler_at(
+                &grid,
+                Some(Tile::Portal),
+                0,
+                3,
+                10,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.point, Some((4, 5)));
+        assert_eq!(c.brain.portal_point, Some((0x4800, 0x5400)));
+
+        let mut above = test_hero(21, (1, 6), 100);
+        above.brain.current = 0xc0;
+        assert_eq!(
+            above.run_portal_message_handler_at(
+                &grid,
+                Some(Tile::Portal),
+                0,
+                1,
+                11,
+            ),
+            Some(true)
+        );
+        assert_eq!(above.brain.portal_point, Some((0x4800, 0x5c00)));
+    }
+
+    #[test]
+    fn portal_be_clears_words_and_runs_spawn_gates() {
+        let mut grid = Grid::filled(8, 8, Tile::Floor);
+        grid.set(3, 4, Tile::Portal);
+        let mut c = Creature::new(22, CreatureKind::Goblin, (3, 4));
+        c.owner = 3;
+        c.brain.current = 0xbe;
+        c.brain.torture_word_95 = 1;
+        c.brain.torture_word_97 = 2;
+        c.brain.torture_word_99 = 3;
+        let context = PortalHandlerContext {
+            record_5d6: true,
+            record_771: 0x16,
+            spawn_available: true,
+            ..PortalHandlerContext::default()
+        };
+        assert_eq!(
+            c.run_portal_message_handler_full_at(
+                &grid,
+                Some(Tile::Portal),
+                3,
+                3,
+                context,
+                12,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 0x50);
+        assert!(c.brain.be_posted_50);
+        assert_eq!(c.brain.sound_handle, 0xe0);
+        assert_eq!(c.brain.torture_word_95, 0);
+        assert_eq!(c.brain.torture_word_97, 0);
+        assert_eq!(c.brain.torture_word_99, 0);
+        assert_eq!(c.brain.point, Some((3, 4)));
+        assert_eq!(c.brain.portal_point, Some((0x3800, 0x4800)));
+        assert_eq!(c.brain.be_spawn_point, Some((0x3800, 0x4800)));
+        assert_eq!(c.brain.be_spawn_owner_byte, 0x16);
+
+        let mut busy = Creature::new(23, CreatureKind::Goblin, (3, 4));
+        busy.owner = 3;
+        busy.brain.current = 0xbe;
+        busy.action_id = 0x35;
+        busy.brain.torture_word_95 = 9;
+        assert_eq!(
+            busy.run_portal_message_handler_full_at(
+                &grid,
+                Some(Tile::Portal),
+                3,
+                3,
+                context,
+                13,
+            ),
+            Some(true)
+        );
+        assert_eq!(busy.brain.torture_word_95, 9);
+    }
+
+    #[test]
+    fn portal_departure_queues_effects_and_uses_level_lcg() {
+        let mut world = World::start(5, 0);
+        world.creatures.clear();
+        world.configure_imps(0, 100_000);
+        let portal = (world.heart_at.0 + 3, world.heart_at.1);
+        world.grid.set(portal.0, portal.1, Tile::ClaimedPortal);
+        world.spawn_creature(CreatureKind::Goblin, portal);
+        let index = world
+            .creatures
+            .iter()
+            .position(|creature| creature.kind == CreatureKind::Goblin)
+            .expect("the Goblin spawned");
+        world.creatures[index].job = Job::Leaving;
+        world.step();
+        assert_eq!(
+            world.script_state.player_messages,
+            vec![(0, 0x3d), (0, 0x3d)]
+        );
+        assert_eq!(world.script_state.player_records, vec![(0, 0x13)]);
+        assert_eq!(world.script_state.portal_sounds, vec![(0, 0xdf)]);
+
+        let mut pool = PortalPool::new();
+        pool.add(CreatureKind::Goblin, 1);
+        let before = world.map_rng;
+        world.draw_portal_from_pool(0, &mut pool, portal);
+        assert_eq!(world.map_rng, map_rng_step(before));
     }
 
     #[test]

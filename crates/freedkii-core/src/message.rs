@@ -322,6 +322,27 @@ pub struct MessageBrain {
     /// `Leaving` bit 14 of `+0x3e5`, set by the portal handlers `bf` and
     /// `c2`. Transient and not saved.
     pub leaving: bool,
+    /// Fixed-point point written by portal handlers `be` and `c0`
+    /// (`creature+0xf5`). Transient and not saved.
+    pub portal_point: Option<(i32, i32)>,
+    /// Condition 63 raises queued by the portal departure effect.
+    /// Transient and not saved.
+    pub portal_condition_raises: u8,
+    /// Owner messages `0x3d` queued by the portal departure effect.
+    /// Transient and not saved.
+    pub portal_owner_messages: u8,
+    /// Set when portal handler `c1` removes the actor through vtable
+    /// `+0x20`. Transient and not saved.
+    pub portal_remove_now: bool,
+    /// Spawn point requested by portal handler `be` through `0x4d5680`.
+    /// Transient and not saved.
+    pub be_spawn_point: Option<(i32, i32)>,
+    /// Owner byte handed to `0x4d5680` by handler `be`.
+    /// Transient and not saved.
+    pub be_spawn_owner_byte: u8,
+    /// Whether handler `be` posted `0x50` to its spawned thing.
+    /// Transient and not saved.
+    pub be_posted_50: bool,
     /// `DeadBodyOnDestroy` bit 5 of `+0x3e5`; heart offer `47` clears it.
     pub dead_body_on_destroy: bool,
     /// `LeaveNoTrace` bit 6 of `+0x3e5`, which suppresses the corpse.
@@ -439,6 +460,13 @@ impl Default for MessageBrain {
             force_vector: [0; 3],
             fleeing: false,
             leaving: false,
+            portal_point: None,
+            portal_condition_raises: 0,
+            portal_owner_messages: 0,
+            portal_remove_now: false,
+            be_spawn_point: None,
+            be_spawn_owner_byte: 0,
+            be_posted_50: false,
             dead_body_on_destroy: true,
             leave_no_trace: false,
             dying: false,

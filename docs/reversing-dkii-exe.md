@@ -759,8 +759,9 @@ for nonnegative remainders, not a rounding step). The first record whose
 cumulative value is `>=` the pick supplies the creature type
 (`0x4d19fe`), so a pick of zero takes the first record even when its
 weight is zero — a tiny boundary skew the port keeps at the same wheel
-position. The game's LCG is not modelled exactly: the port uses the core
-xorshift RNG, so arrival picks are not bit-identical to retail.
+position. The port advances the same LCG at `game+0x15a0` and takes the
+remainder modulo the last cumulative value, so weighted arrival picks now
+follow the retail generator.
 
 `0x4d1de0` then spawns one creature of the selected type and decrements
 that type's pool count through `0x4faf50` (`0x4d1ead`); the count drops

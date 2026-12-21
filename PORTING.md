@@ -974,14 +974,24 @@ The room-use context uses the real tile owner, an 8-neighbour
 same-room interior test and `grid_tile_has_room_thing` for tile
 occupancy. Handler `d3` (`0x47c120`) resets the scale and delegates to
 the shared `0x46d160` room-use body, including the `0x4000`
-definition-bit branch. Portal messages `bf` and `c0`..`c3` run in both
-passes: `bf` marks `Leaving` and posts point `c0` to the nearest
-portal, `c0` posts point `c1` with the vertical centre offset, `c1`
-and `c2` clear the purse and `DeadBodyOnDestroy` and set
-`Job::Leaving`, and `c3` starts job `0x2b` with its cadence sound word.
-Heroes drop out during cleanup when `Leaving`; `be` and the portal
-arrival effects (condition `0x3f`, player record `0x13`, sound `0xdf`)
-remain stand-ins. Combat
+definition-bit branch. Portal messages `be`, `bf` and `c0`..`c3` run in both
+passes: `be` clears words `+0x95`/`+0x97`/`+0x99`, records sound
+`0xe0`, writes the position point, posts 1, and runs the documented
+`0x451dd0` gates and optional `0x50` spawn with a `PortalHandlerContext`;
+`bf` marks `Leaving` and posts point `c0` to the nearest portal by
+squared room-centre distance, `c0` posts point `c1` with the room
+centre shifted `+/-0x400`, `c1` and `c2` clear the purse and
+`DeadBodyOnDestroy`, set `Job::Leaving` and queue the departure
+condition/message counts, and `c3` starts job `0x2b` with its cadence
+sound word. Departures raise condition `0x3f`, queue player message
+`0x3d`, player record `0x13` and sound `0xdf` in `ScriptState`, and
+write the portal block; heroes drop out during cleanup when `Leaving`.
+The weighted portal wheel now advances the level LCG `game+0x15a0` and
+picks modulo the last cumulative value. The `be` definition byte
+`+0x771` is only known for Goblin (`0x16`), so other species suppress
+the optional spawn instead of inventing a record mapping, and
+`record_5d6` is a port default rather than a recovered per-record fact.
+Combat
 Pit handlers `86`..`89` run in both passes: `86` validates the pit tile
 and posts `87`, `87` clears reach bits 17/18, sets
 `CombatPitFighter`, posts `88` and records `PrisonOwner`, `88` starts
@@ -3953,10 +3963,10 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
     `game+0x15a0` (`* 0x19660d + 0x3c6ef35f`, rotate right 13, remainder
     modulo the last cumulative value, identity rounding) and takes the first
     record whose cumulative value is `>=` the pick (`0x4d19fe`; a pick of
-    zero can take a zero-weight first record). The port follows the same
-    normalization and first-`<=` selection but uses the core xorshift RNG
-    rather than the exact LCG, so arrival picks are not bit-identical to
-    retail. A successful spawn calls `0x4d1de0` at the portal and decrements
+    zero can take a zero-weight first record).     The port follows the same
+    normalization, advances the level LCG at `game+0x15a0` once, takes the
+    draw modulo the last cumulative value, and keeps first-`<=` selection.
+    A successful spawn calls `0x4d1de0` at the portal and decrements
     only the chosen type's count (`0x4faf50`, `0x4d1ead`); the draw tail
     subtracts `0x1000` from `+0xb5d` and `+0xb65` for every type whenever
     at least one record was built, whether or not a spawn succeeded and
