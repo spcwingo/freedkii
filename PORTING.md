@@ -4476,7 +4476,19 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   `0xe4`) and `ef` (starts job `0x2e` on think 1 unless job `0x2f` runs,
   sets `+0x9f` bit 0 every call, and from six periods decays `+0x8f` by
   `0x20` to map removal and clears `DeadBodyOnDestroy`) run from both
-  passes. `MessageBrain::owner_flags_76`, `level_overlay_dfa` and
+  passes. Handler `eb` (`0x470020`) runs from both passes: it sets
+  `+0x462` bits 0 and 3 unconditionally, returns 1 without drawing when a
+  job is active, and otherwise rolls the level LCG modulo 3. Remainder 0
+  posts `0xec`; otherwise the world pass supplies the nearest enemy thing
+  selected by the `0x45d5b0` stand-in and the handler stores it through
+  `0x4873a0`, or posts `0xef` flag 0 when none is found. The selector
+  walks war sides in ascending id order, requires a live candidate with
+  an open attacker ring slot (`+0x3e9` bit `0x40`) and a reachable
+  `0x4c6fc0(..., 2)` path, and keeps the smallest fixed-point squared
+  distance. The
+  fallback enemy Hatchery Arch Pillar (`0x5e`) loop is not modelled
+  because the room-object generator never creates one.
+  `MessageBrain::owner_flags_76`, `level_overlay_dfa` and
   `level_screen_in_play` are headless stand-ins for the owner record
   `+0x76` bit 11 and the `[level+4]+0x10` record `+0xdfa`/`+0xda8` reads;
   the port starts them clear. `portal_remove_now` without `leaving` now

@@ -6951,6 +6951,38 @@ impl Creature {
         }
     }
 
+    /// Run the kind-28 `eb` handler (`0x470020`).
+    ///
+    /// Always sets bits 0 and 3 of `+0x462`. With an active job it
+    /// returns 1 without drawing. Otherwise it steps the level LCG and
+    /// takes the draw modulo 3: remainder 0 posts `0xec`; otherwise it
+    /// stores `target` when the `0x45d5b0` selector found one and posts
+    /// `0xef` flag 0 when it did not. Always returns 1.
+    pub fn run_eb_handler_at(
+        &mut self,
+        map_rng: &mut u32,
+        tick: u64,
+        target: Option<CombatTarget>,
+    ) -> Option<bool> {
+        if self.brain.current != 0xeb {
+            return None;
+        }
+        self.brain.set_flags_462_bit(0, true);
+        self.brain.set_flags_462_bit(3, true);
+        if wind_job_active(self.action_id) {
+            return Some(true);
+        }
+        *map_rng = map_rng_step(*map_rng);
+        if map_rng_draw(*map_rng) % 3 == 0 {
+            let _ = self.post_message(0xec, tick);
+        } else if let Some(target) = target {
+            self.set_attacking_target(target);
+        } else {
+            let _ = self.post_message(0xef, tick);
+        }
+        Some(true)
+    }
+
     /// Run handler `10d` (`0x47c730`) on a creature.
     ///
     /// With a non-default job active returns 1. Otherwise it steps the
@@ -10558,6 +10590,35 @@ impl Hero {
             }
             _ => None,
         }
+    }
+
+    /// Run the kind-28 `eb` handler (`0x470020`) on a hero.
+    ///
+    /// Same flags, job gate, level LCG and `0xec`/`0xef`/target split
+    /// as [`Creature::run_eb_handler_at`].
+    pub fn run_eb_handler_at(
+        &mut self,
+        map_rng: &mut u32,
+        tick: u64,
+        target: Option<CombatTarget>,
+    ) -> Option<bool> {
+        if self.brain.current != 0xeb {
+            return None;
+        }
+        self.brain.set_flags_462_bit(0, true);
+        self.brain.set_flags_462_bit(3, true);
+        if wind_job_active(self.action_id) {
+            return Some(true);
+        }
+        *map_rng = map_rng_step(*map_rng);
+        if map_rng_draw(*map_rng) % 3 == 0 {
+            let _ = self.brain.post(0xec, tick);
+        } else if let Some(target) = target {
+            self.set_attacking_target(target);
+        } else {
+            let _ = self.brain.post(0xef, tick);
+        }
+        Some(true)
     }
 
     /// Run handler `10d` (`0x47c730`) on a hero.
@@ -26832,6 +26893,37 @@ impl World {
 
         let held_id = self.held_creature;
         let thrown_id = self.thrown_creature.as_ref().map(|flight| flight.id);
+        let mut eb_targets: BTreeMap<CombatTarget, Option<CombatTarget>> =
+            BTreeMap::new();
+        for actor in &creatures {
+            if actor.brain.current != 0xeb
+                || wind_job_active(actor.action_id)
+            {
+                continue;
+            }
+            let record = actor.kind.kwd_index();
+            let flags = creature_record_flags(record)
+                .unwrap_or_else(|| actor.kind.scoring_flags());
+            if flags & HEALTH_CHANGE_IMMUNE_FLAG == 0 {
+                continue;
+            }
+            let side = creature_side(actor, keeper);
+            let enemies = self.steal_enemy_sides(side);
+            eb_targets.insert(
+                CombatTarget::Creature(actor.id),
+                select_eb_enemy_target(
+                    actor.id,
+                    actor.at,
+                    &enemies,
+                    &creatures,
+                    &self.heroes,
+                    keeper,
+                    &grid,
+                    blocked,
+                    &self.combat_links,
+                ),
+            );
+        }
         for creature in creatures.iter_mut() {
             if Some(creature.id) == held_id
                 || Some(creature.id) == thrown_id
@@ -26931,6 +27023,17 @@ impl World {
                 if let Some(false) =
                     creature.run_wind_message_handler(tick)
                 {
+                    let _ = creature.post_message(1, tick);
+                }
+                let eb_target = eb_targets
+                    .get(&CombatTarget::Creature(creature.id))
+                    .copied()
+                    .flatten();
+                if let Some(false) = creature.run_eb_handler_at(
+                    &mut self.map_rng,
+                    tick,
+                    eb_target,
+                ) {
                     let _ = creature.post_message(1, tick);
                 }
                 if let Some(false) =
@@ -29990,6 +30093,37 @@ impl World {
             self.hero_dig_field.take();
         let mut flee_points = std::mem::take(&mut self.hero_flee_points);
         let mut attacked: Vec<u32> = Vec::new();
+        let mut eb_targets: BTreeMap<CombatTarget, Option<CombatTarget>> =
+            BTreeMap::new();
+        for actor in &heroes {
+            if actor.brain.current != 0xeb
+                || wind_job_active(actor.action_id)
+            {
+                continue;
+            }
+            if self.hero_record_flags(actor)
+                & HEALTH_CHANGE_IMMUNE_FLAG
+                == 0
+            {
+                continue;
+            }
+            let side = actor.effective_side();
+            let enemies = self.steal_enemy_sides(side);
+            eb_targets.insert(
+                CombatTarget::Hero(actor.id),
+                select_eb_enemy_target(
+                    actor.id,
+                    actor.at,
+                    &enemies,
+                    &creatures,
+                    &heroes,
+                    keeper,
+                    &grid,
+                    blocked,
+                    &self.combat_links,
+                ),
+            );
+        }
         for (index, hero) in heroes.iter_mut().enumerate() {
             if hero.cooldown > 0 {
                 hero.cooldown -= 1;
@@ -30143,6 +30277,17 @@ impl World {
                     }
                     let scale_percent =
                         self.curves.scale_percent(hero.level);
+                    let eb_target = eb_targets
+                        .get(&CombatTarget::Hero(hero.id))
+                        .copied()
+                        .flatten();
+                    if let Some(false) = hero.run_eb_handler_at(
+                        &mut self.map_rng,
+                        self.tick,
+                        eb_target,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
                     if let Some(false) = hero
                         .run_simple_message_handler_with_scale(
                             self.tick,
@@ -35625,6 +35770,83 @@ fn creature_side(creature: &Creature, keeper: u8) -> u8 {
     } else {
         creature.owner
     }
+}
+
+/// Select the nearest enemy thing for handler `eb`'s `0x45d5b0` call.
+///
+/// The original walks each enemy player's owned creature list, requires
+/// the ring-free bit `0x40` of `+0x3e9` and a clear `0x4c6fc0` path, and
+/// keeps the smallest squared distance. The port substitutes the
+/// candidate ring's free-slot state for the bit and its reachability
+/// helper for `0x4c6fc0`. The fallback enemy Hatchery Arch Pillar
+/// (`0x5e`) loop has no candidate because the room-object generator
+/// never creates one.
+fn select_eb_enemy_target(
+    actor_id: u32,
+    actor_at: (i32, i32),
+    enemies: &[u8],
+    creatures: &[Creature],
+    heroes: &[Hero],
+    keeper: u8,
+    grid: &Grid,
+    blocked: &BTreeSet<(i32, i32)>,
+    combat_links: &BTreeMap<CombatTarget, CombatRing>,
+) -> Option<CombatTarget> {
+    let mut best: Option<(i64, CombatTarget)> = None;
+    let consider = |at: (i32, i32),
+                    target: CombatTarget,
+                        id: u32,
+                        best: &mut Option<(i64, CombatTarget)>| {
+        if id == actor_id {
+            return;
+        }
+        let open = combat_links
+            .get(&target)
+            .map_or(true, CombatRing::has_free_slot);
+        if !open {
+            return;
+        }
+        let dx = i64::from(at.0 - actor_at.0) * i64::from(TILE_UNITS);
+        let dy = i64::from(at.1 - actor_at.1) * i64::from(TILE_UNITS);
+        let score = (dx * dx >> 12) + (dy * dy >> 12);
+        if !path_is_reachable(grid, blocked, actor_at, at) {
+            return;
+        }
+        if best.map_or(true, |(old, _)| score < old) {
+            *best = Some((score, target));
+        }
+    };
+    for &side in enemies {
+        for candidate in creatures {
+            if candidate.hp <= 0 {
+                continue;
+            }
+            if creature_side(candidate, keeper) != side {
+                continue;
+            }
+            consider(
+                candidate.at,
+                CombatTarget::Creature(candidate.id),
+                candidate.id,
+                &mut best,
+            );
+        }
+        for candidate in heroes {
+            if candidate.hp <= 0 {
+                continue;
+            }
+            if candidate.effective_side() != side {
+                continue;
+            }
+            consider(
+                candidate.at,
+                CombatTarget::Hero(candidate.id),
+                candidate.id,
+                &mut best,
+            );
+        }
+    }
+    best.map(|(_, target)| target)
 }
 
 /// Resolve a Trigger's caught target to its current tile.
@@ -50842,6 +51064,162 @@ mod tests {
         assert_eq!(hero.run_simple_message_handler(86), Some(false));
         assert_eq!(hero.brain.fb_count, 0x1f);
         assert_eq!(hero.movement_mode, 0);
+    }
+
+    #[test]
+    fn eb_handler_sets_flags_rolls_and_posts_or_targets() {
+        let mut creature = Creature::new(1, CreatureKind::Horny, (4, 4));
+        creature.brain.current = 0xeb;
+        creature.brain.flags_462 = 0;
+        creature.action_id = 0x14;
+        let mut rng = 1;
+        assert_eq!(
+            creature.run_eb_handler_at(
+                &mut rng,
+                7,
+                Some(CombatTarget::Hero(2)),
+            ),
+            Some(true)
+        );
+        assert_eq!(rng, 1, "active job skips the roll");
+        assert_eq!(creature.brain.flags_462, 0x09);
+        assert_eq!(creature.brain.attacking_id, None);
+
+        creature.brain.flags_462 = 0;
+        creature.action_id = 0;
+        let mut rng = 1;
+        assert_eq!(
+            creature.run_eb_handler_at(
+                &mut rng,
+                8,
+                Some(CombatTarget::Hero(2)),
+            ),
+            Some(true)
+        );
+        assert_eq!(rng, map_rng_step(1));
+        assert_eq!(creature.brain.flags_462, 0x09);
+        assert_eq!(creature.brain.current, 0xec);
+        assert_eq!(creature.brain.attacking_id, None);
+
+        creature.brain.current = 0xeb;
+        let mut rng = 2;
+        assert_eq!(
+            creature.run_eb_handler_at(
+                &mut rng,
+                9,
+                Some(CombatTarget::Hero(2)),
+            ),
+            Some(true)
+        );
+        assert_eq!(rng, map_rng_step(2));
+        assert!(creature.brain.attacking);
+        assert_eq!(
+            creature.brain.attacking_id,
+            Some(CombatTarget::Hero(2))
+        );
+
+        creature.brain.current = 0xeb;
+        creature.brain.attacking_id = None;
+        let mut rng = 0;
+        assert_eq!(
+            creature.run_eb_handler_at(&mut rng, 10, None),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 0xef);
+        assert_eq!(creature.brain.attacking_id, None);
+
+        let mut hero = statue(3, (4, 4), 100);
+        hero.brain.current = 0xeb;
+        hero.brain.flags_462 = 0;
+        let mut rng = 2;
+        assert_eq!(
+            hero.run_eb_handler_at(
+                &mut rng,
+                11,
+                Some(CombatTarget::Creature(9)),
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.flags_462, 0x09);
+        assert_eq!(
+            hero.brain.attacking_id,
+            Some(CombatTarget::Creature(9))
+        );
+    }
+
+    #[test]
+    fn eb_selector_prefers_nearest_open_enemy_target() {
+        let mut world = open_world_with_rival();
+        let keeper = world.keeper_id();
+        let mut actor = Creature::new(1, CreatureKind::Horny, (4, 4));
+        actor.owner = keeper;
+        let mut ally = Creature::new(2, CreatureKind::Goblin, (5, 4));
+        ally.owner = keeper;
+        let mut rival = Creature::new(3, CreatureKind::Goblin, (7, 4));
+        rival.owner = 4;
+        let hero = statue(20, (8, 4), 100);
+        world.creatures = vec![actor, ally, rival];
+        world.heroes = vec![hero];
+        let enemies = world.steal_enemy_sides(keeper);
+        let blocked = BTreeSet::new();
+        let target = select_eb_enemy_target(
+            1,
+            (4, 4),
+            &enemies,
+            &world.creatures,
+            &world.heroes,
+            keeper,
+            &world.grid,
+            &blocked,
+            &world.combat_links,
+        );
+        assert_eq!(target, Some(CombatTarget::Creature(3)));
+
+        let mut full = CombatRing::default();
+        for slot in full.lists.iter_mut().flatten() {
+            *slot = Some(CombatTarget::Hero(999));
+        }
+        world
+            .combat_links
+            .insert(CombatTarget::Creature(3), full);
+        let target = select_eb_enemy_target(
+            1,
+            (4, 4),
+            &enemies,
+            &world.creatures,
+            &world.heroes,
+            keeper,
+            &world.grid,
+            &blocked,
+            &world.combat_links,
+        );
+        assert_eq!(target, Some(CombatTarget::Hero(20)));
+    }
+
+    #[test]
+    fn world_eb_handler_selects_and_sets_enemy_target() {
+        let mut world = open_world_with_rival();
+        let mut actor = Creature::new(1, CreatureKind::Horny, (4, 4));
+        actor.owner = NEUTRAL_PLAYER;
+        actor.brain.current = 0xeb;
+        actor.brain.flags_462 = 0;
+        world.creatures = vec![actor];
+        let hero = statue(20, (20, 20), 100);
+        world.heroes = vec![hero];
+        world.map_rng = 2;
+        world.run_creatures_with_blocked(&BTreeSet::new());
+        let actor = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 1)
+            .unwrap();
+        assert_eq!(actor.brain.current, 0xeb, "rng {}", world.map_rng);
+        assert_eq!(actor.brain.flags_462, 0x09);
+        assert!(actor.brain.attacking);
+        assert_eq!(
+            actor.brain.attacking_id,
+            Some(CombatTarget::Hero(20))
+        );
     }
 
     #[test]

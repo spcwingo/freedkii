@@ -8413,7 +8413,16 @@ The LCG is the per-level generator at `level+0x15a0`: it stores
 - `eb` (`0x470020`): calls `0x486040(1)` and `0x4860d0(1)`, then, with no
   active job, draws LCG `% 3`. Remainder 0 posts `0xec`; otherwise it calls
   `0x45d5b0(creature, 1)` and if that answers 0 posts `0xef` flag 0. Returns
-  1.
+  1. `0x45d5b0` first checks definition bit `0x4000` (`0x686`). It walks
+  enemies' owned creatures, skips the actor, requires candidate `+0x3e9`
+  bit `0x40` and a clear `0x4c6fc0(..., 2)` path, and keeps the smallest
+  fixed-point squared distance before calling `0x4873a0`. Its fallback
+  walks enemy Hatchery rooms (`byte +0x18 == 5`, `+0x97` bit 0 clear) and
+  their objects for an arch pillar (`byte +0x12b == 0x5e`), scored by
+  tile `x^2 + 2*y^2`, and also calls `0x4873a0` on the nearest. The port
+  implements the enemy-thing loop with its free-ring and reachability
+  stand-ins and returns no fallback target because its room-object
+  generator never creates an arch pillar.
 - `ec` (`0x4700d0`): resolves the current tile and draws the LCG. When its
   low bit is set it searches `0x44c390(tile, 9, 4, &thing)`; a hit posts point
   `0xed` at `thing+0x1a` via `0x46e650`. Accepted: if
