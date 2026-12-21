@@ -4512,7 +4512,19 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   `0x44c500` stand-in, returns 1 without turning on a miss, and on a hit
   turns toward the shifted tile-centre point through the shared
   `0x4a96b0` alignment helper, posting `0xba` only when aligned. The
-  other seven owned-thing indices and the
+  kind-20 `ba` payment handler (`0x46f4e0`) runs from both passes too:
+  a side-owned Treasury/Heart room's reconciled tally pays up to
+  `PaymentNeeded` (`MessageBrain`), zero removed increments
+  `PaymentAttempts` and returns 0, and a payment adds half the removed
+  gold to the capped purse, subtracts the full amount, resets timer slot
+  4 via the `0x47f410` helper `MessageBrain::reset_event_timer_slot` when
+  the bill reaches zero, and stores cue `0xca` with a combined `0xc3`/
+  `0xca` log stand-in. Runtime creature-template job entries are not
+  modelled, so the world pass passes no job-9 match; `job_9` drives the
+  `0x44e840` nearest-owned-Casino point move to `0x8e` directly. The
+  owner `+0xf26` and settings-273 gates use the `owner_f26` stand-in and
+  shipped-zero settings value. The other seven owned-thing indices and
+  the
   remaining per-message handler bodies remain open. Full job priorities are now decoded
 
   as data (`Player::ai_job_order`, `AI_JOB_NAMES`), the complete 20-realm map

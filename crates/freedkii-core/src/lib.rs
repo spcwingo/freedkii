@@ -19637,6 +19637,232 @@ impl World {
         Some(accepted)
     }
 
+    /// Run the kind-20 `ba` payment handler (`0x46f4e0`) on a creature.
+    ///
+    /// The current tile must be a side-owned Treasury or Heart. The room's
+    /// reconciled tally pays up to `PaymentNeeded`; zero removed increments
+    /// `PaymentAttempts` and returns 0. A payment credits half the removed
+    /// gold to the capped purse, subtracts the full amount, and resets
+    /// timer slot 4 through `0x47f410` when the bill reaches zero. The
+    /// sound manager's `0xc3`/`0xca` cues and `0x5041f0` accounting are
+    /// recorded as one log line and the stored cue handle `0xca`. Job-9
+    /// presence comes from the runtime creature template, which is not
+    /// modelled; `job_9` supplies it and on a match runs the `0x44e840`
+    /// Casino tail.
+    pub fn run_kind20_ba_creature(
+        &mut self,
+        creature: &mut Creature,
+        side: u8,
+        keeper: u8,
+        grid: &Grid,
+        tick: u64,
+        job_9: bool,
+    ) -> Option<bool> {
+        if creature.brain.current != 0xba {
+            return None;
+        }
+        let at = creature.at;
+        let tile = grid.get(at.0, at.1);
+        let tile_owner = grid.owner(at.0, at.1);
+        if !tile_owned_by_side(tile_owner, side, keeper)
+            || !matches!(tile, Some(Tile::Treasury) | Some(Tile::Heart))
+        {
+            return Some(false);
+        }
+        let kind = match tile {
+            Some(Tile::Treasury) => 1u8,
+            Some(Tile::Heart) => 5u8,
+            _ => return Some(false),
+        };
+        let room_side = if tile_owner == 0 {
+            keeper
+        } else {
+            tile_owner
+        };
+        let rooms = self.reconcile_steal_gold_rooms(grid, room_side);
+        let Some(index) = rooms.iter().position(|room| {
+            room.kind == kind && room.tiles.contains(&at)
+        }) else {
+            return Some(false);
+        };
+        let needed = creature.brain.payment_needed;
+        if needed == 0 {
+            return Some(false);
+        }
+        let removed = rooms[index].tally.min(needed);
+        if removed == 0 {
+            creature.brain.payment_attempts =
+                creature.brain.payment_attempts.wrapping_add(1);
+            return Some(false);
+        }
+        let room = &rooms[index];
+        self.debit_gold_from_room(room_side, room, removed);
+        creature.brain.sound_handle = 0xc3;
+        Self::add_creature_gold_purse(creature, removed / 2);
+        creature.brain.payment_needed = needed - removed;
+        if creature.brain.payment_needed == 0 {
+            let enabled = self.script_state.creature_moods();
+            creature.brain.reset_event_timer_slot(4, enabled);
+        }
+        creature.brain.sound_handle = 0xca;
+        self.log(format!(
+            "Room payment removes {removed} gold: cues 0xc3 and 0xca."
+        ));
+        if !job_9 {
+            return Some(false);
+        }
+        Some(Self::payment_casino_tail_creature(
+            creature, side, keeper, grid, tick,
+        ))
+    }
+
+    /// Run the kind-20 `ba` payment handler (`0x46f4e0`) on a hero.
+    ///
+    /// Same tile probe, room payment, timer reset and cue rules as
+    /// [`World::run_kind20_ba_creature`], using the hero purse capacity.
+    pub fn run_kind20_ba_hero(
+        &mut self,
+        hero: &mut Hero,
+        record: u8,
+        side: u8,
+        keeper: u8,
+        grid: &Grid,
+        tick: u64,
+        job_9: bool,
+    ) -> Option<bool> {
+        if hero.brain.current != 0xba {
+            return None;
+        }
+        let at = hero.at;
+        let tile = grid.get(at.0, at.1);
+        let tile_owner = grid.owner(at.0, at.1);
+        if !tile_owned_by_side(tile_owner, side, keeper)
+            || !matches!(tile, Some(Tile::Treasury) | Some(Tile::Heart))
+        {
+            return Some(false);
+        }
+        let kind = match tile {
+            Some(Tile::Treasury) => 1u8,
+            Some(Tile::Heart) => 5u8,
+            _ => return Some(false),
+        };
+        let room_side = if tile_owner == 0 {
+            keeper
+        } else {
+            tile_owner
+        };
+        let rooms = self.reconcile_steal_gold_rooms(grid, room_side);
+        let Some(index) = rooms.iter().position(|room| {
+            room.kind == kind && room.tiles.contains(&at)
+        }) else {
+            return Some(false);
+        };
+        let needed = hero.brain.payment_needed;
+        if needed == 0 {
+            return Some(false);
+        }
+        let removed = rooms[index].tally.min(needed);
+        if removed == 0 {
+            hero.brain.payment_attempts =
+                hero.brain.payment_attempts.wrapping_add(1);
+            return Some(false);
+        }
+        let room = &rooms[index];
+        self.debit_gold_from_room(room_side, room, removed);
+        hero.brain.sound_handle = 0xc3;
+        self.add_hero_gold_purse(hero, record, removed / 2);
+        hero.brain.payment_needed = needed - removed;
+        if hero.brain.payment_needed == 0 {
+            let enabled = self.script_state.creature_moods();
+            hero.brain.reset_event_timer_slot(4, enabled);
+        }
+        hero.brain.sound_handle = 0xca;
+        self.log(format!(
+            "Room payment removes {removed} gold: cues 0xc3 and 0xca."
+        ));
+        if !job_9 {
+            return Some(false);
+        }
+        Some(Self::payment_casino_tail_hero(
+            hero, side, keeper, grid, tick,
+        ))
+    }
+
+    /// `0x44e840` Casino tail for a creature after `ba` paid its bill.
+    ///
+    /// A zero owner `+0xf26` requires the purse to exceed the absolute
+    /// settings word 273, which ships zero here and is modelled as zero.
+    /// The room search keeps the nearest owned Casino by tile anchor
+    /// (the port's room position stand-in); the original's room checks
+    /// `0x4da4f0`, `room+0x53` and centre distance are not modelled.
+    /// On a hit it posts point move 7 with outer `0x8e` through the
+    /// `0x46e840` stand-in.
+    fn payment_casino_tail_creature(
+        creature: &mut Creature,
+        side: u8,
+        keeper: u8,
+        grid: &Grid,
+        tick: u64,
+    ) -> bool {
+        const SETTINGS_273: u32 = 0;
+        if creature.brain.owner_f26 == 0
+            && creature.purse <= SETTINGS_273
+        {
+            return false;
+        }
+        let accept_unowned = side == keeper;
+        let casino = grid_room_list_for(grid, side, accept_unowned)
+            .into_iter()
+            .filter(|(kind, _)| *kind == 15)
+            .filter_map(|(_, tiles)| {
+                tiles.first().copied().map(|anchor| (anchor, tiles))
+            })
+            .filter(|(anchor, _)| grid.get(anchor.0, anchor.1).is_some())
+            .min_by_key(|(anchor, _)| {
+                steal_gold_anchor_distance(creature.at, *anchor)
+            })
+            .map(|(anchor, _)| anchor);
+        let Some(anchor) = casino else {
+            return false;
+        };
+        Self::post_creature_point_move(
+            creature, anchor, 7, 0x8e, grid, tick,
+        )
+    }
+
+    /// `0x44e840` Casino tail for a hero after `ba` paid its bill.
+    ///
+    /// Same purse gate, room search and point move as
+    /// [`World::payment_casino_tail_creature`].
+    fn payment_casino_tail_hero(
+        hero: &mut Hero,
+        side: u8,
+        keeper: u8,
+        grid: &Grid,
+        tick: u64,
+    ) -> bool {
+        const SETTINGS_273: u32 = 0;
+        if hero.brain.owner_f26 == 0 && hero.purse <= SETTINGS_273 {
+            return false;
+        }
+        let accept_unowned = side == keeper;
+        let casino = grid_room_list_for(grid, side, accept_unowned)
+            .into_iter()
+            .filter(|(kind, _)| *kind == 15)
+            .filter_map(|(_, tiles)| {
+                tiles.first().copied().map(|anchor| (anchor, tiles))
+            })
+            .filter(|(anchor, _)| grid.get(anchor.0, anchor.1).is_some())
+            .min_by_key(|(anchor, _)| {
+                steal_gold_anchor_distance(hero.at, *anchor)
+            })
+            .map(|(anchor, _)| anchor);
+        let Some(anchor) = casino else {
+            return false;
+        };
+        Self::post_hero_point_move(hero, anchor, 7, 0x8e, grid, tick)
+    }
+
     /// Dispatch handlers `0x98`..`0x9b` for one creature.
     #[allow(clippy::too_many_arguments)]
     pub fn run_steal_gold_chain_creature(
@@ -27281,7 +27507,7 @@ impl World {
                 ) {
                     let _ = creature.post_message(1, tick);
                 }
-                                    if let Some(false) =
+                    if let Some(false) =
                         creature.run_simple_message_handler(tick)
                     {
                         let _ = creature.post_message(1, tick);
@@ -27295,6 +27521,16 @@ impl World {
                             tick,
                         )
                     {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    if let Some(false) = self.run_kind20_ba_creature(
+                        creature,
+                        side,
+                        keeper,
+                        &grid,
+                        tick,
+                        false,
+                    ) {
                         let _ = creature.post_message(1, tick);
                     }
                     if let Some(false) = creature
@@ -30570,6 +30806,17 @@ impl World {
                         hero_side,
                         keeper,
                         self.tick,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = self.run_kind20_ba_hero(
+                        hero,
+                        hero_record,
+                        hero_side,
+                        keeper,
+                        &grid,
+                        self.tick,
+                        false,
                     ) {
                         let _ = hero.brain.post(1, self.tick);
                     }
@@ -43709,6 +43956,181 @@ mod tests {
         }
         assert!(calls > 0 && calls <= 16);
         assert_eq!(hero.brain.current, 0xba);
+    }
+
+    #[test]
+    fn kind20_ba_pays_from_room_gold_and_runs_casino_tail() {
+        let mut world = open_world();
+        let keeper = world.keeper_id();
+        for y in 0..world.grid.height() {
+            for x in 0..world.grid.width() {
+                world.grid.set(x, y, Tile::Floor);
+            }
+        }
+        world.grid.set(18, 8, Tile::Treasury);
+        world.grid.set_owner(18, 8, keeper);
+        world.grid.set(10, 8, Tile::Casino);
+        world.grid.set_owner(10, 8, keeper);
+        world.gold = 0;
+        let grid = world.grid.clone();
+
+        let mut miss = Creature::new(1, CreatureKind::Goblin, (7, 7));
+        miss.owner = keeper;
+        miss.brain.current = 0xba;
+        miss.brain.payment_needed = 50;
+        assert_eq!(
+            world.run_kind20_ba_creature(
+                &mut miss,
+                keeper,
+                keeper,
+                &grid,
+                10,
+                false,
+            ),
+            Some(false)
+        );
+        assert_eq!(miss.brain.payment_needed, 50);
+        assert_eq!(miss.brain.payment_attempts, 0);
+
+        let mut zero = Creature::new(2, CreatureKind::Goblin, (18, 8));
+        zero.owner = keeper;
+        zero.brain.current = 0xba;
+        assert_eq!(
+            world.run_kind20_ba_creature(
+                &mut zero,
+                keeper,
+                keeper,
+                &grid,
+                11,
+                false,
+            ),
+            Some(false)
+        );
+        assert_eq!(zero.brain.payment_attempts, 0);
+
+        let mut short = Creature::new(3, CreatureKind::Goblin, (18, 8));
+        short.owner = keeper;
+        short.brain.current = 0xba;
+        short.brain.payment_needed = 100;
+        assert_eq!(
+            world.run_kind20_ba_creature(
+                &mut short,
+                keeper,
+                keeper,
+                &grid,
+                12,
+                false,
+            ),
+            Some(false)
+        );
+        assert_eq!(short.brain.payment_attempts, 1);
+        assert_eq!(short.brain.payment_needed, 100);
+        assert_eq!(short.purse, 0);
+
+        world.gold = 100;
+        let mut paid = Creature::new(4, CreatureKind::Goblin, (18, 8));
+        paid.owner = keeper;
+        paid.brain.current = 0xba;
+        paid.brain.payment_needed = 80;
+        paid.brain.timer_counters[4] = 40;
+        paid.brain.timer_state = 1;
+        assert_eq!(
+            world.run_kind20_ba_creature(
+                &mut paid,
+                keeper,
+                keeper,
+                &grid,
+                13,
+                false,
+            ),
+            Some(false)
+        );
+        assert_eq!(paid.brain.payment_needed, 0);
+        assert_eq!(paid.purse, 40);
+        assert_eq!(paid.brain.payment_attempts, 0);
+        assert_eq!(paid.brain.sound_handle, 0xca);
+        assert_eq!(paid.brain.timer_counters[4], -3);
+        assert_eq!(paid.brain.timer_state, 0);
+        assert!(world.log.last().unwrap().contains("cues 0xc3 and 0xca"));
+
+        world.gold = 100;
+        let mut tail = Creature::new(5, CreatureKind::Goblin, (18, 8));
+        tail.owner = keeper;
+        tail.brain.current = 0xba;
+        tail.brain.payment_needed = 40;
+        assert_eq!(
+            world.run_kind20_ba_creature(
+                &mut tail,
+                keeper,
+                keeper,
+                &grid,
+                14,
+                true,
+            ),
+            Some(true)
+        );
+        assert_eq!(tail.brain.current, 7);
+        assert_eq!(tail.brain.outer, 0x8e);
+        assert_eq!(tail.brain.point, Some((10, 8)));
+
+        world.gold = 1;
+        let mut gated = Creature::new(6, CreatureKind::Goblin, (18, 8));
+        gated.owner = keeper;
+        gated.brain.current = 0xba;
+        gated.brain.payment_needed = 1;
+        assert_eq!(
+            world.run_kind20_ba_creature(
+                &mut gated,
+                keeper,
+                keeper,
+                &grid,
+                15,
+                true,
+            ),
+            Some(false)
+        );
+        assert_eq!(gated.purse, 0);
+        assert_eq!(gated.brain.current, 0xba);
+        world.gold = 1;
+        gated.brain.payment_needed = 1;
+        gated.brain.owner_f26 = 1;
+        assert_eq!(
+            world.run_kind20_ba_creature(
+                &mut gated,
+                keeper,
+                keeper,
+                &grid,
+                16,
+                true,
+            ),
+            Some(true)
+        );
+        assert_eq!(gated.brain.outer, 0x8e);
+
+        world.gold = 100;
+        let mut hero = statue(7, (18, 8), 100);
+        hero.brain.current = 0xba;
+        hero.brain.payment_needed = 40;
+        hero.brain.timer_counters[4] = 30;
+        assert_eq!(
+            world.run_kind20_ba_hero(
+                &mut hero,
+                HeroKind::Knight.kwd_index(),
+                keeper,
+                keeper,
+                &grid,
+                17,
+                true,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.purse, 20);
+        assert_eq!(hero.brain.payment_needed, 0);
+        assert_eq!(hero.brain.sound_handle, 0xca);
+        assert_eq!(hero.brain.timer_counters[4], -3);
+        assert_eq!(hero.brain.current, 7);
+        assert_eq!(hero.brain.outer, 0x8e);
+        assert_eq!(hero.brain.point, Some((10, 8)));
     }
 
     #[test]

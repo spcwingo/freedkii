@@ -14,7 +14,8 @@
 //! torture ally handler `83` (run at world level), the kind-1 handler
 //! `01` (map-update marks, force/Fleeing clear, possessed-follow,
 //! Combat Pit and embedded target block), the kind-20 Treasury/Heart
-//! handler `b9`, kind-21 alarm reaction `d8`, the kind-2 delayed
+//! handler `b9`, the kind-20 payment handler `ba` (run at world level),
+//! kind-21 alarm reaction `d8`, the kind-2 delayed
 //! outer-message handler `58`, and the simple per-message
 //! bodies `47`, `4e`, `9c`, `c7`, `cc`, `cd`, `d0`,
 //! `d1`, `de`, `107`, `108`, `109`, `e0` and `fb` plus the shared no-op
@@ -242,6 +243,12 @@ pub struct MessageBrain {
     /// kind-28 handler `e1` to skip its early think branch; no writer
     /// is modelled yet. Transient and not saved.
     pub owner_flags_76: u32,
+    /// Stand-in for the owner player-record dword at `+0xf26`
+    /// (`[creature+0x2a]+0xf26`), read by the `0x44e840` Casino tail
+    /// after `ba` pays. Zero runs the purse gate; nonzero skips it. No
+    /// writer is modelled yet, so the port starts it zero. Transient
+    /// and not saved.
+    pub owner_f26: u32,
     /// Stand-in for the front-end overlay word `+0xdfa` of the
     /// `[level+4]+0x10` record read by kind-28 handler `e3`. When set,
     /// `e3` decrements its think count and returns. The headless port
@@ -477,6 +484,14 @@ pub struct MessageBrain {
     /// `0x4734c0`, and state-15 leave zeroes it when the voluntary bit
     /// (`+0x3e9` bit 12) is clear. Transient and not saved.
     pub brain_word_6e: u32,
+    /// `PaymentNeeded` at `creature+0x463`, billed by kind-20 `ba` and
+    /// paid from the current room's gold. Used and cleared by `ba`; the
+    /// rooms that set it remain unported. Transient and not saved.
+    pub payment_needed: u32,
+    /// `PaymentAttempts` at `creature+0x467`; `ba` increments it when the
+    /// room cannot pay any of [`MessageBrain::payment_needed`]. Transient
+    /// and not saved.
+    pub payment_attempts: u8,
 }
 
 impl Default for MessageBrain {
@@ -498,6 +513,7 @@ impl Default for MessageBrain {
             thing_8f: 0,
             thing_9f: 0,
             owner_flags_76: 0,
+            owner_f26: 0,
             level_overlay_dfa: false,
             level_screen_in_play: false,
             torture_word_64: 0,
@@ -576,6 +592,8 @@ impl Default for MessageBrain {
             torture_entered: false,
             torture_enter_pending: false,
             brain_word_6e: 0,
+            payment_needed: 0,
+            payment_attempts: 0,
         }
     }
 }
@@ -659,6 +677,42 @@ impl MessageBrain {
         self.torture_enter_pending = false;
         self.torture_countdown = 0;
         self.torture_room_owner = 0;
+    }
+
+    /// Subtract a timer's own value and rescore (`0x47f410`).
+    ///
+    /// When `enabled` is true the counter at `index` is reduced by its own
+    /// value (zeroed) and the recovered floor path stores `-3`; otherwise
+    /// it is unchanged. The state is always rescored: 0 when the maximum is
+    /// below `timer_threshold`, 2 when it exceeds `0x7fff`, and 1 otherwise.
+    pub fn reset_event_timer_slot(
+        &mut self,
+        index: usize,
+        enabled: bool,
+    ) {
+        if index >= self.timer_counters.len() {
+            return;
+        }
+        if enabled {
+            let current = self.timer_counters[index];
+            let zeroed = current.wrapping_sub(current);
+            self.timer_counters[index] = if zeroed >= 0 { -3 } else {
+                zeroed.max(-3)
+            };
+        }
+        let max = self
+            .timer_counters
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or(0);
+        self.timer_state = if max < self.timer_threshold {
+            0
+        } else if max > 0x7fff {
+            2
+        } else {
+            1
+        };
     }
 
     /// Advance one event timer (`0x47f4c0`).

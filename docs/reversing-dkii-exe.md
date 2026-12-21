@@ -8072,6 +8072,14 @@ Shared bodies:
   `def+0x6e3`. Finally it scans `def+0x78b` entries from
   `0x48c240(def, i)` for byte `+5 == 9`, calls `0x44e840(brain)` on the
   first match and returns its result; no match returns 0.
+  The port implements `ba` on both actors at world level through
+  `World::run_kind20_ba_creature`/`_hero`: the tile probe, room-tally
+  payment, attempt counter, capped half-credit, bill subtraction, timer
+  slot 4 helper, cue stand-in and `0x44e840` purse gate (`owner_f26`,
+  settings 273 shipped zero) plus nearest owned Casino point move to
+  `0x8e`. Runtime creature-template job entries are not modelled; the
+  `job_9` input supplies the `+5 == 9` match and the world pass passes
+  false. `0x4da4f0`/`room+0x53` Casino eligibility is omitted.
 
 **Kind 21 (`d8`).**
 
