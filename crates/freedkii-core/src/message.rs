@@ -217,6 +217,28 @@ pub struct MessageBrain {
     pub kind2_thing: Option<(u16, u8)>,
     /// Kind-2 countdown at `brain+0xef`, decremented by handler `09`.
     pub kind2_wait: u32,
+    /// Kind-2 chase distance threshold at `brain+0xF1`, compared with
+    /// the scaled squared target distance by handler `08`. Transient.
+    pub kind2_threshold: u32,
+    /// Kind-2 chase refresh countdown at `brain+0xF5`, decremented by
+    /// handler `08` before rebuilding its stand-off point. Transient.
+    pub kind2_chase_wait: u32,
+    /// Block byte `+0x34` (`creature+0x525`) written from the fear
+    /// delay by handler `08`. Transient and not saved.
+    pub kind2_block_34: u8,
+    /// Block byte `+0x3F` (`creature+0x530`), the live-target counter
+    /// incremented and reset by handler `08`. Transient.
+    pub kind2_target_counter: u8,
+    /// Block byte `+0x40` (`creature+0x531`), cleared when the counter
+    /// exceeds its threshold in handler `08`. Transient.
+    pub kind2_block_40: u8,
+    /// Block word `+0x3D` (`creature+0x52E`), the next-target id stored
+    /// when the counter exceeds its threshold in handler `08`.
+    pub kind2_next_target: Option<crate::CombatTarget>,
+    /// Low nibble of `creature+0x51C`, the embedded-block selector read
+    /// by handler `08` for cleanup and the short stand-off step. The
+    /// port has no writer; tests set it. Transient and not saved.
+    pub kind2_block_nibble: u8,
     /// First motion endpoint at `+0x84`/`+0x88`, in 12.12 units.
     pub motion_first: (i32, i32),
     /// Second motion endpoint at `+0x8c`/`+0x90`, in 12.12 units.
@@ -527,6 +549,13 @@ impl Default for MessageBrain {
             kind2_point: None,
             kind2_thing: None,
             kind2_wait: 0,
+            kind2_threshold: 0,
+            kind2_chase_wait: 0,
+            kind2_block_34: 0,
+            kind2_target_counter: 0,
+            kind2_block_40: 0,
+            kind2_next_target: None,
+            kind2_block_nibble: 0,
             motion_first: (0, 0),
             motion_second: (0, 0),
             motion_route_done: false,

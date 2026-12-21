@@ -4544,8 +4544,19 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   `kind2_thing` (the port stand-in for `room+4`/`+0x18`); `09` decrements
   `kind2_wait` and cancels at zero. Point posts fill `kind2_point`,
   `kind2_thing`, the endpoints and route counters. Handler `08`
-  (`0x46dc00`), the `+0xf1` threshold and `+0xf5` countdown, and the full
-  velocity path remain open. Full job priorities are now decoded
+  (`0x46dc00`) now runs from both passes with a per-actor
+  `Kind2ChaseContext` built from pass snapshots: missing or dead targets
+  and changed reacquisitions cancel through the outer post; the
+  panic/fear branch fills `kind2_block_34` from the fear delay, dread
+  sample and `.data` ram stand-ins (image default zero) and posts
+  `0xc8`; the live-target counter, distance/LOS cancellation, countdown
+  tail to `06`, category-3 stand-off offset (exact `0x6b59e8`/`0x6b61e8`
+  sin/cos tables) and `kind2_point` commit are modelled, with
+  `0x45e210`/`0x486cf0` cleanup requests applied to `combat_links` and
+  `reach_flags`. The `0x45bea0` reacquisition, `0x45ff30` ring scan,
+  `0x449e70` tile line and the runtime-initialized globals are explicit
+  stand-ins; the full velocity path and `0x45bea0` target finder remain
+  open. Full job priorities are now decoded
 
   as data (`Player::ai_job_order`, `AI_JOB_NAMES`), the complete 20-realm map
   set and real combat pacing are still open.

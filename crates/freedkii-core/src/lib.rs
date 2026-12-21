@@ -6672,8 +6672,8 @@ impl Creature {
     /// clears the movement mode; `fb` counts calls at `brain+0x7e` and
     /// sets movement mode 0 on the 31st; `d2` updates the sound handle
     /// and posts message 1 after fifteen ticks; `f2` grows or resets the
-    /// Run the kind-2 movement handlers `06`, `07` and `09` (`0x46da70`,
-    /// `0x46e220`, `0x46e1f0`).
+    /// Run the kind-2 movement handlers `06`, `07`, `08` and `09`
+    /// (`0x46da70`, `0x46e220`, `0x46dc00`, `0x46e1f0`).
     ///
     /// `06` accepts early when `0x48eaf0` reports action state 4, rebuilds
     /// an Imp's motion endpoints, updates the `+0xf0` stop bit and `+0x3da`
@@ -6682,12 +6682,25 @@ impl Creature {
     /// action gate and marker and accepts only when the tile's room
     /// matches the stored thing id and room class. `09` decrements
     /// `brain+0xef` and tail-calls `06`, cancelling and returning 0 at
-    /// zero. See [`Creature::run_simple_message_handler`] for the other
-    /// messages; this returns `None` for anything except `06`, `07`, `09`.
+    /// zero. `08` is the chase body, run with a default targetless
+    /// context here; the world calls
+    /// [`Self::run_kind2_motion_handler_with_chase`]. This returns
+    /// `None` for anything except `06`, `07`, `08` and `09`.
     pub fn run_kind2_motion_handler_at(
         &mut self,
         grid: &Grid,
         tick: u64,
+    ) -> Option<bool> {
+        let mut chase = Kind2ChaseContext::default();
+        self.run_kind2_motion_handler_with_chase(grid, tick, &mut chase)
+    }
+
+    /// Run the kind-2 movement handlers with a chase context for `08`.
+    pub fn run_kind2_motion_handler_with_chase(
+        &mut self,
+        grid: &Grid,
+        tick: u64,
+        chase: &mut Kind2ChaseContext,
     ) -> Option<bool> {
         match self.brain.current {
             6 => {
@@ -6708,7 +6721,44 @@ impl Creature {
                 Some(self.kind2_six_body(tick))
             }
             7 => Some(self.kind2_seven_body(grid, tick)),
+            8 => Some(self.kind2_eight_body(grid, tick, chase)),
             _ => None,
+        }
+    }
+
+    fn kind2_eight_body(
+        &mut self,
+        grid: &Grid,
+        tick: u64,
+        chase: &mut Kind2ChaseContext,
+    ) -> bool {
+        match kind2_eight_step(
+            &mut self.brain,
+            self.at,
+            grid,
+            chase,
+            self.kind.group_fear(),
+        ) {
+            Kind2ChaseOutcome::Done(accepted) => accepted,
+            Kind2ChaseOutcome::Cancel => {
+                self.brain.reach_flags &= !0x3;
+                chase.clear_reach = true;
+                let outer = self.brain.outer;
+                let accepted = self.post_message(outer, tick).accepted;
+                self.brain.outer = 1;
+                accepted
+            }
+            Kind2ChaseOutcome::PostC8 => {
+                let _ = self.post_message(0xc8, tick);
+                true
+            }
+            Kind2ChaseOutcome::TailSix => {
+                if motion::action_state_is_four(self.action_id) {
+                    true
+                } else {
+                    self.kind2_six_body(tick)
+                }
+            }
         }
     }
 
@@ -10487,15 +10537,29 @@ impl Hero {
         }
     }
 
-    /// Run the kind-2 movement handlers `06`, `07` and `09` for a hero.
+    /// Run the kind-2 movement handlers `06`, `07`, `08` and `09` for a
+    /// hero.
     ///
     /// Same bodies as [`Creature::run_kind2_motion_handler_at`]; heroes
-    /// are never Imps, so the endpoint rebuild is a no-op. Returns `None`
-    /// for messages other than `06`, `07` and `09`.
+    /// are never Imps, so the endpoint rebuild is a no-op. `08` uses a
+    /// default targetless context here; the world calls
+    /// [`Self::run_kind2_motion_handler_with_chase`]. Returns `None` for
+    /// messages other than `06`, `07`, `08` and `09`.
     pub fn run_kind2_motion_handler_at(
         &mut self,
         grid: &Grid,
         tick: u64,
+    ) -> Option<bool> {
+        let mut chase = Kind2ChaseContext::default();
+        self.run_kind2_motion_handler_with_chase(grid, tick, &mut chase)
+    }
+
+    /// Run the kind-2 movement handlers with a chase context for `08`.
+    pub fn run_kind2_motion_handler_with_chase(
+        &mut self,
+        grid: &Grid,
+        tick: u64,
+        chase: &mut Kind2ChaseContext,
     ) -> Option<bool> {
         match self.brain.current {
             6 => {
@@ -10516,7 +10580,44 @@ impl Hero {
                 Some(self.kind2_six_body(tick))
             }
             7 => Some(self.kind2_seven_body(grid, tick)),
+            8 => Some(self.kind2_eight_body(grid, tick, chase)),
             _ => None,
+        }
+    }
+
+    fn kind2_eight_body(
+        &mut self,
+        grid: &Grid,
+        tick: u64,
+        chase: &mut Kind2ChaseContext,
+    ) -> bool {
+        match kind2_eight_step(
+            &mut self.brain,
+            self.at,
+            grid,
+            chase,
+            self.kind.group_fear(),
+        ) {
+            Kind2ChaseOutcome::Done(accepted) => accepted,
+            Kind2ChaseOutcome::Cancel => {
+                self.brain.reach_flags &= !0x3;
+                chase.clear_reach = true;
+                let outer = self.brain.outer;
+                let accepted = self.brain.post(outer, tick).accepted;
+                self.brain.outer = 1;
+                accepted
+            }
+            Kind2ChaseOutcome::PostC8 => {
+                let _ = self.brain.post(0xc8, tick);
+                true
+            }
+            Kind2ChaseOutcome::TailSix => {
+                if motion::action_state_is_four(self.action_id) {
+                    true
+                } else {
+                    self.kind2_six_body(tick)
+                }
+            }
         }
     }
 
@@ -15724,6 +15825,429 @@ fn grid_room_key_at(grid: &Grid, x: i32, y: i32) -> Option<(u16, u8)> {
         }
     }
     None
+}
+
+/// One resolved kind-2 chase target for handler `08` (`0x46DC00`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind2ChaseTarget {
+    /// Port stand-in for the target thing id.
+    pub target: CombatTarget,
+    /// Target class byte (`thing+0x12`): zero for creatures and heroes,
+    /// four for synthetic room objects.
+    pub class: u8,
+    /// Whether the target is live in its table (`0x6D85C8` byte).
+    pub live: bool,
+    /// Target tile.
+    pub tile: (i32, i32),
+    /// Target facing yaw (`thing+0xF3`), when the target has one.
+    pub facing: Option<u16>,
+    /// Next thing id after this target (`word [target+4]`), a stand-in.
+    pub next: Option<CombatTarget>,
+}
+
+/// Inputs and side-effect outputs for chase handler `08` (`0x46DC00`).
+///
+/// The original reads the target ring and thing tables directly. The
+/// port passes a precomputed snapshot and returns the cleanup requests
+/// for the world to apply after the handler borrows the actor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind2ChaseContext {
+    /// Scratch target (`creature+0x4F5`) when it resolves to a live thing.
+    pub target: Option<Kind2ChaseTarget>,
+    /// Result of the `0x45BEA0` reacquisition stand-in.
+    pub reacquired: Option<Kind2ChaseTarget>,
+    /// Whether the scratch word was nonzero even if it named no live
+    /// thing. `0x45E210` clears the attack target only in that case.
+    pub scratch_id_present: bool,
+    /// Target-free dread sample (`block+0x28`, from `DreadState`).
+    pub dread_sample: u16,
+    /// Whether the actor's side is `[0x6DD5D4]` (Good).
+    pub owner_is_good: bool,
+    /// Result of `0x45DF40`: the actor has failed three dread checks.
+    pub panic: bool,
+    /// Result of `0x45FF30`: no other live class-0 hostile stands in
+    /// the eight ring offsets with a different scratch target.
+    pub nearby_clear: bool,
+    /// Result of `0x449E70`: the line between actor and target is clear.
+    pub line_of_sight: bool,
+    /// Explicit actor 12.12 position; defaults to the actor tile.
+    pub actor_point: Option<(i32, i32)>,
+    /// Explicit target 12.12 position; defaults to the target tile.
+    pub target_point: Option<(i32, i32)>,
+    /// Target facing copy for the category-3 stand-off branch.
+    pub companion_facing: Option<u16>,
+    /// Fear delay from definition `+0x696` scaled by row `+0xF3`.
+    pub fear_delay: i32,
+    /// Creature record flags; bit 3 is `ClearRamByte` (`+0x686`).
+    pub record_flags: u32,
+    /// Stand-in for runtime `.data` byte `0x6DDA39` (image default 0).
+    pub ram_low: u8,
+    /// Stand-in for runtime `.data` byte `0x6DDA3A` (image default 0).
+    pub ram_high: u8,
+    /// Stand-in for `.data` byte `0x6DDA3B` (image default 0).
+    pub counter_good_limit: u8,
+    /// Stand-in for `.data` byte `0x6DDA3C` (image default 0).
+    pub counter_scale: u8,
+    /// Stand-in for `dword [[brain+0xC]+4]+8` (image default 0).
+    pub counter_level_word: u32,
+    /// Set when the handler would call `0x45E210`.
+    pub release_target: bool,
+    /// Target whose reciprocal lists lose the actor's id.
+    pub release_from_target: Option<CombatTarget>,
+    /// Scratch value left by the reacquisition (`None` clears it).
+    pub scratch_after_release: Option<CombatTarget>,
+    /// Set when the handler would call `0x486CF0`.
+    pub clear_reach: bool,
+}
+
+impl Default for Kind2ChaseContext {
+    fn default() -> Self {
+        Kind2ChaseContext {
+            target: None,
+            reacquired: None,
+            scratch_id_present: false,
+            dread_sample: 0,
+            owner_is_good: false,
+            panic: false,
+            nearby_clear: true,
+            line_of_sight: false,
+            actor_point: None,
+            target_point: None,
+            companion_facing: None,
+            fear_delay: 0,
+            record_flags: 0,
+            ram_low: 0,
+            ram_high: 0,
+            counter_good_limit: 0,
+            counter_scale: 0,
+            counter_level_word: 0,
+            release_target: false,
+            release_from_target: None,
+            scratch_after_release: None,
+            clear_reach: false,
+        }
+    }
+}
+
+enum Kind2ChaseOutcome {
+    Done(bool),
+    Cancel,
+    PostC8,
+    TailSix,
+}
+
+/// `0x4AA140` walkability of a 12.12 point: its containing tile is in
+/// bounds and its shifted cell byte has bit `0x8` clear.
+fn chase_point_is_walkable(
+    grid: &Grid,
+    point: motion::SubTilePoint,
+) -> bool {
+    let (x, y) = point.tile();
+    reach_cell_byte(grid, &BTreeSet::new(), x, y)
+        .is_some_and(|byte| byte & 0x8 == 0)
+}
+
+/// Apply the cleanup side effects of `0x45E210` that live in the brain.
+fn chase_mark_release(
+    brain: &mut MessageBrain,
+    ctx: &mut Kind2ChaseContext,
+    from_target: Option<CombatTarget>,
+    scratch_after: Option<CombatTarget>,
+) {
+    ctx.release_target = true;
+    ctx.release_from_target = from_target;
+    ctx.scratch_after_release = scratch_after;
+    if brain.attacking && brain.attacking_id.is_some() {
+        brain.attacking = false;
+        brain.attacking_id = None;
+    }
+}
+
+/// The body of kind-2 handler `08` (`0x46DC00`).
+fn kind2_eight_step(
+    brain: &mut MessageBrain,
+    at: (i32, i32),
+    grid: &Grid,
+    ctx: &mut Kind2ChaseContext,
+    category: u8,
+) -> Kind2ChaseOutcome {
+    let original = match ctx.target {
+        Some(target) if target.live => target,
+        _ => {
+            if ctx.scratch_id_present {
+                chase_mark_release(brain, ctx, None, None);
+            }
+            return Kind2ChaseOutcome::Cancel;
+        }
+    };
+    let mut target = original;
+    if !brain.attacking && original.class == 0 {
+        let new = ctx.reacquired.filter(|target| target.live);
+        chase_mark_release(
+            brain,
+            ctx,
+            Some(original.target),
+            new.map(|target| target.target),
+        );
+        if new.map(|target| target.target)
+            != Some(original.target)
+        {
+            return Kind2ChaseOutcome::Cancel;
+        }
+        target = new.unwrap_or(original);
+    }
+    if !ctx.nearby_clear && ctx.panic {
+        if brain.follow_target != 0 {
+            return Kind2ChaseOutcome::Done(true);
+        }
+        let delay = ctx.fear_delay;
+        if delay == 0 {
+            brain.kind2_block_34 = 0;
+        } else {
+            let mut quotient = i32::from(ctx.dread_sample) / delay;
+            if quotient > 4 {
+                quotient = 4;
+            }
+            let diff = i32::from(ctx.ram_high)
+                - i32::from(ctx.ram_low);
+            let mixed = i32::from(ctx.ram_low).wrapping_add(
+                (4 - quotient).wrapping_mul(diff),
+            );
+            brain.kind2_block_34 = mixed as u8;
+        }
+        if ctx.record_flags & 8 != 0 {
+            brain.kind2_block_34 = 0;
+        }
+        return Kind2ChaseOutcome::PostC8;
+    }
+    if target.class == 0 {
+        if brain.current == 6
+            && matches!(brain.outer, 0xf8 | 0xc7)
+        {
+            let count = brain.kind2_target_counter.wrapping_add(1);
+            brain.kind2_target_counter = count;
+            let threshold = if ctx.owner_is_good {
+                u32::from(ctx.counter_good_limit)
+            } else {
+                u32::from(ctx.counter_scale)
+                    .wrapping_mul(ctx.counter_level_word)
+            };
+            if u32::from(count) > threshold {
+                brain.kind2_next_target =
+                    target.next.or(Some(target.target));
+                brain.kind2_block_40 = 0;
+                chase_mark_release(
+                    brain,
+                    ctx,
+                    Some(target.target),
+                    None,
+                );
+                return Kind2ChaseOutcome::Cancel;
+            }
+        } else {
+            brain.kind2_target_counter = 0;
+        }
+    }
+    let actor = ctx
+        .actor_point
+        .map(|(x, y)| motion::SubTilePoint { x, y, z: 0 })
+        .unwrap_or_else(|| {
+            motion::SubTilePoint::from_tile(at)
+        });
+    let target_point = ctx
+        .target_point
+        .map(|(x, y)| motion::SubTilePoint { x, y, z: 0 })
+        .unwrap_or_else(|| {
+            motion::SubTilePoint::from_tile(target.tile)
+        });
+    let distance = motion::arrival_distance(actor, target_point);
+    if distance < i64::from(brain.kind2_threshold)
+        && ctx.line_of_sight
+    {
+        return Kind2ChaseOutcome::Cancel;
+    }
+    let wait = brain.kind2_chase_wait.wrapping_sub(1);
+    brain.kind2_chase_wait = wait;
+    if wait != 0 {
+        return Kind2ChaseOutcome::TailSix;
+    }
+    let mut point = target_point;
+    if category == 3 && target.class == 0 {
+        if let Some(yaw) = ctx.companion_facing {
+            let candidate = motion::chase_standoff_point(
+                target_point,
+                yaw,
+                brain.kind2_block_nibble & 0xf != 0,
+            );
+            if chase_point_is_walkable(grid, candidate) {
+                point = candidate;
+            }
+        }
+    }
+    if !chase_point_is_walkable(grid, point) {
+        return Kind2ChaseOutcome::Cancel;
+    }
+    if brain.kind2_point == Some((actor.x, actor.y)) {
+        return Kind2ChaseOutcome::TailSix;
+    }
+    brain.reach_flags &= !0x7;
+    brain.kind2_point = Some((point.x, point.y));
+    brain.kind2_chase_wait = 0xa;
+    Kind2ChaseOutcome::TailSix
+}
+
+/// The eight ring offsets `0x6B0DF0` scans for `0x45FF30`.
+const KIND2_RING_OFFSETS: [(i32, i32); 8] = [
+    (0, -1),
+    (1, -1),
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (-1, -1),
+];
+
+/// Snapshot of one creature or hero for the handler `08` chase pass.
+#[derive(Clone, Copy, Debug)]
+struct Kind2ActorSnapshot {
+    target: CombatTarget,
+    side: u8,
+    live: bool,
+    at: (i32, i32),
+    facing: Option<u16>,
+    scratch: Option<CombatTarget>,
+}
+
+fn kind2_actor_snapshots(
+    creatures: &[Creature],
+    heroes: &[Hero],
+    keeper: u8,
+    links: &BTreeMap<CombatTarget, CombatRing>,
+) -> Vec<Kind2ActorSnapshot> {
+    let mut actors =
+        Vec::with_capacity(creatures.len() + heroes.len());
+    for creature in creatures {
+        let target = CombatTarget::Creature(creature.id);
+        actors.push(Kind2ActorSnapshot {
+            target,
+            side: creature_side(creature, keeper),
+            live: creature.hp > 0,
+            at: creature.at,
+            facing: facing_yaw(creature.facing),
+            scratch: links.get(&target).and_then(|ring| ring.scratch),
+        });
+    }
+    for hero in heroes {
+        let target = CombatTarget::Hero(hero.id);
+        actors.push(Kind2ActorSnapshot {
+            target,
+            side: hero.effective_side(),
+            live: hero.hp > 0,
+            at: hero.at,
+            facing: facing_yaw(hero.facing),
+            scratch: links.get(&target).and_then(|ring| ring.scratch),
+        });
+    }
+    actors
+}
+
+fn kind2_chase_target(
+    target: CombatTarget,
+    actors: &[Kind2ActorSnapshot],
+    grid: &Grid,
+) -> Option<Kind2ChaseTarget> {
+    if let Some(actor) =
+        actors.iter().find(|actor| actor.target == target)
+    {
+        return Some(Kind2ChaseTarget {
+            target,
+            class: 0,
+            live: actor.live,
+            tile: actor.at,
+            facing: actor.facing,
+            next: Some(target),
+        });
+    }
+    match target {
+        CombatTarget::Object(id) => {
+            let tile = object_target_tile(id)?;
+            let live = grid.get(tile.0, tile.1).is_some();
+            Some(Kind2ChaseTarget {
+                target,
+                class: 4,
+                live,
+                tile,
+                facing: None,
+                next: None,
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Build the handler `08` context from a pass snapshot.
+#[allow(clippy::too_many_arguments)]
+fn kind2_chase_context(
+    actor: CombatTarget,
+    side: u8,
+    at: (i32, i32),
+    panic: bool,
+    fear_delay: i32,
+    record_flags: u32,
+    grid: &Grid,
+    links: &BTreeMap<CombatTarget, CombatRing>,
+    dread: &BTreeMap<CombatTarget, DreadState>,
+    actors: &[Kind2ActorSnapshot],
+    allied: &impl Fn(u8, u8) -> bool,
+) -> Kind2ChaseContext {
+    let scratch = links.get(&actor).and_then(|ring| ring.scratch);
+    let target = scratch
+        .and_then(|scratch| kind2_chase_target(scratch, actors, grid));
+    let live_target = target.filter(|target| target.live);
+    let mut nearby_clear = true;
+    for other in actors {
+        if other.target == actor || !other.live {
+            continue;
+        }
+        if other.side == side || allied(side, other.side) {
+            continue;
+        }
+        let offset = (other.at.0 - at.0, other.at.1 - at.1);
+        if !KIND2_RING_OFFSETS.contains(&offset) {
+            continue;
+        }
+        if other.scratch != scratch {
+            nearby_clear = false;
+            break;
+        }
+    }
+    Kind2ChaseContext {
+        target: live_target,
+        reacquired: live_target,
+        scratch_id_present: scratch.is_some(),
+        dread_sample: dread.get(&actor).map_or(0, |state| state.sample),
+        owner_is_good: side == GOOD_PLAYER,
+        panic,
+        nearby_clear,
+        line_of_sight: live_target.is_some_and(|target| {
+            line_is_clear(grid, at, target.tile)
+        }),
+        actor_point: None,
+        target_point: None,
+        companion_facing: live_target.and_then(|target| target.facing),
+        fear_delay,
+        record_flags,
+        ram_low: 0,
+        ram_high: 0,
+        counter_good_limit: 0,
+        counter_scale: 0,
+        counter_level_word: 0,
+        release_target: false,
+        release_from_target: None,
+        scratch_after_release: None,
+        clear_reach: false,
+    }
 }
 
 /// Rebuild an Imp's embedded motion endpoints for the kind-2 handlers.
@@ -25561,6 +26085,35 @@ impl World {
         }
     }
 
+    /// Apply handler `08`'s `0x45E210` cleanup to the combat rings.
+    fn apply_kind2_chase_release(
+        &mut self,
+        actor: CombatTarget,
+        from_target: Option<CombatTarget>,
+        scratch_after: Option<CombatTarget>,
+    ) {
+        if let Some(target) = from_target {
+            if let Some(ring) = self.combat_links.get_mut(&target) {
+                ring.remove(actor);
+                if ring.iter().next().is_none()
+                    && ring.scratch.is_none()
+                {
+                    self.combat_links.remove(&target);
+                }
+            }
+        }
+        if let Some(ring) = self.combat_links.get_mut(&actor) {
+            ring.scratch = scratch_after;
+            if ring.iter().next().is_none() && ring.scratch.is_none() {
+                self.combat_links.remove(&actor);
+            }
+        } else if let Some(target) = scratch_after {
+            let mut ring = CombatRing::default();
+            ring.scratch = Some(target);
+            self.combat_links.insert(actor, ring);
+        }
+    }
+
     /// Drop a thing that has left play from the reciprocal ring.
     ///
     /// The original resolves ring ids through the live thing table, so a
@@ -27450,6 +28003,12 @@ impl World {
         let tick = self.tick;
         let keeper = self.keeper_id();
         let training_max_level = self.training_max_level;
+        let chase_actors = kind2_actor_snapshots(
+            &creatures,
+            &self.heroes,
+            keeper,
+            &self.combat_links,
+        );
 
         // Research is the researcher's own skill, so only the kinds with a
         // research rate staff a library. A library tile seats one researcher,
@@ -28410,14 +28969,48 @@ impl World {
             // source flee), resets the outer slot to 1 and clears the
             // point. The engine moves in sub-tile steps; the port walks
             // tile by tile.
-            if matches!(creature.brain.current, 6 | 7 | 9) {
-                if let Some(false) =
-                    creature.run_kind2_motion_handler_at(&grid, tick)
-                {
+            if matches!(creature.brain.current, 6 | 7 | 8 | 9) {
+                let mut chase = if creature.brain.current == 8 {
+                    let record = creature.kind.kwd_index();
+                    let flags = creature_record_flags(record)
+                        .unwrap_or_else(|| creature.kind.scoring_flags());
+                    kind2_chase_context(
+                        CombatTarget::Creature(creature.id),
+                        side,
+                        creature.at,
+                        creature.panic >= 3,
+                        creature.fear_threshold(),
+                        flags,
+                        &grid,
+                        &self.combat_links,
+                        &self.dread,
+                        &chase_actors,
+                        &|a, b| self.script_state.allied(a, b),
+                    )
+                } else {
+                    Kind2ChaseContext::default()
+                };
+                let handler = creature
+                    .run_kind2_motion_handler_with_chase(
+                        &grid,
+                        tick,
+                        &mut chase,
+                    );
+                if let Some(false) = handler {
                     let _ = creature.post_message(1, tick);
                 }
-                if matches!(creature.brain.current, 6 | 7 | 9) {
-                    if let Some(point) = creature.brain.point {
+                if chase.release_target {
+                    self.apply_kind2_chase_release(
+                        CombatTarget::Creature(creature.id),
+                        chase.release_from_target,
+                        chase.scratch_after_release,
+                    );
+                }
+                if matches!(creature.brain.current, 6 | 7 | 8 | 9) {
+                    if let Some(point) =
+                        kind2_target_point(&creature.brain)
+                            .map(|point| point.tile())
+                    {
                         let from =
                             motion::SubTilePoint::from_tile(creature.at);
                         let to = motion::SubTilePoint::from_tile(point);
@@ -28435,6 +29028,7 @@ impl World {
                                 creature.post_message_at(outer, tick, tile);
                             creature.brain.outer = 1;
                             creature.brain.point = None;
+                            creature.brain.kind2_point = None;
                             if creature.job != Job::Idle {
                                 creature.job = Job::Idle;
                             }
@@ -30840,6 +31434,12 @@ impl World {
         let mut grid = std::mem::take(&mut self.grid);
         let mut traps = std::mem::take(&mut self.traps);
         let keeper = self.keeper_id();
+        let chase_actors = kind2_actor_snapshots(
+            &creatures,
+            &heroes,
+            keeper,
+            &self.combat_links,
+        );
         let hero_sides: Vec<(u32, (i32, i32), u8)> = heroes
             .iter()
             .filter(|hero| hero.hp > 0 && hero.chicken_timer == 0)
@@ -31720,14 +32320,52 @@ impl World {
                 hero.frozen -= 1;
                 continue;
             }
-            if matches!(hero.brain.current, 6 | 7 | 9) {
-                if let Some(false) =
-                    hero.run_kind2_motion_handler_at(&grid, self.tick)
-                {
+            if matches!(hero.brain.current, 6 | 7 | 8 | 9) {
+                let mut chase = if hero.brain.current == 8 {
+                    let record = self
+                        .hero_species
+                        .get(&hero.id)
+                        .copied()
+                        .unwrap_or_else(|| hero.kind.kwd_index());
+                    let flags = creature_record_flags(record)
+                        .unwrap_or_else(|| hero.kind.scoring_flags());
+                    kind2_chase_context(
+                        CombatTarget::Hero(hero.id),
+                        hero.effective_side(),
+                        hero.at,
+                        hero.panic >= 3,
+                        hero.fear_threshold(&self.curves),
+                        flags,
+                        &grid,
+                        &self.combat_links,
+                        &self.dread,
+                        &chase_actors,
+                        &|a, b| self.script_state.allied(a, b),
+                    )
+                } else {
+                    Kind2ChaseContext::default()
+                };
+                let handler = hero
+                    .run_kind2_motion_handler_with_chase(
+                        &grid,
+                        self.tick,
+                        &mut chase,
+                    );
+                if let Some(false) = handler {
                     let _ = hero.brain.post(1, self.tick);
                 }
-                if matches!(hero.brain.current, 6 | 7 | 9) {
-                    if let Some(point) = hero.brain.point {
+                if chase.release_target {
+                    self.apply_kind2_chase_release(
+                        CombatTarget::Hero(hero.id),
+                        chase.release_from_target,
+                        chase.scratch_after_release,
+                    );
+                }
+                if matches!(hero.brain.current, 6 | 7 | 8 | 9) {
+                    if let Some(point) =
+                        kind2_target_point(&hero.brain)
+                            .map(|point| point.tile())
+                    {
                         let from =
                             motion::SubTilePoint::from_tile(hero.at);
                         let to = motion::SubTilePoint::from_tile(point);
@@ -31736,6 +32374,7 @@ impl World {
                             let _ = hero.brain.post(outer, self.tick);
                             hero.brain.outer = 1;
                             hero.brain.point = None;
+                            hero.brain.kind2_point = None;
                         } else if hero.move_cooldown == 0 {
                             let side = hero.effective_side();
                             if let Some(step) = path_step_for(
@@ -56492,6 +57131,476 @@ mod tests {
         assert_eq!(goblin.brain.current, 0xda);
         assert_eq!(goblin.brain.outer, 1);
         assert_eq!(goblin.action_id, 0);
+    }
+
+    fn chase_target(
+        target: CombatTarget,
+        tile: (i32, i32),
+    ) -> Kind2ChaseTarget {
+        Kind2ChaseTarget {
+            target,
+            class: 0,
+            live: true,
+            tile,
+            facing: None,
+            next: Some(target),
+        }
+    }
+
+    fn chase_context(
+        target: Kind2ChaseTarget,
+    ) -> Kind2ChaseContext {
+        Kind2ChaseContext {
+            target: Some(target),
+            reacquired: Some(target),
+            scratch_id_present: true,
+            nearby_clear: true,
+            ..Kind2ChaseContext::default()
+        }
+    }
+
+    #[test]
+    fn kind2_eight_missing_target_cancels_and_posts_outer() {
+        let grid = Grid::new(8, 8, vec![Tile::Floor; 64]).unwrap();
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        goblin.brain.current = 8;
+        goblin.brain.outer = 0xda;
+        goblin.brain.reach_flags = 0x7;
+        assert_eq!(
+            goblin.run_kind2_motion_handler_at(&grid, 1),
+            Some(true)
+        );
+        assert_eq!(goblin.brain.outer, 1);
+        assert_eq!(goblin.brain.current, 0xda);
+        assert_eq!(goblin.brain.reach_flags, 0x4);
+    }
+
+    #[test]
+    fn kind2_eight_dead_scratch_clears_attack_target() {
+        let grid = Grid::new(8, 8, vec![Tile::Floor; 64]).unwrap();
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        goblin.brain.current = 8;
+        goblin.brain.outer = 0xda;
+        goblin.brain.attacking = true;
+        goblin.brain.attacking_id = Some(CombatTarget::Hero(50));
+        let mut chase = Kind2ChaseContext {
+            scratch_id_present: true,
+            ..Kind2ChaseContext::default()
+        };
+        let result = goblin.run_kind2_motion_handler_with_chase(
+            &grid,
+            1,
+            &mut chase,
+        );
+        assert_eq!(result, Some(true));
+        assert!(chase.release_target);
+        assert_eq!(chase.release_from_target, None);
+        assert_eq!(chase.scratch_after_release, None);
+        assert!(!goblin.brain.attacking);
+        assert_eq!(goblin.brain.attacking_id, None);
+    }
+
+    #[test]
+    fn kind2_eight_reacquired_change_cancels_and_cleans_up() {
+        let grid = Grid::new(8, 8, vec![Tile::Floor; 64]).unwrap();
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        goblin.brain.current = 8;
+        goblin.brain.outer = 0xda;
+        let original = chase_target(CombatTarget::Hero(50), (5, 4));
+        let other = chase_target(CombatTarget::Hero(51), (6, 4));
+        let mut chase = Kind2ChaseContext {
+            reacquired: Some(other),
+            ..chase_context(original)
+        };
+        assert_eq!(
+            goblin.run_kind2_motion_handler_with_chase(
+                &grid,
+                1,
+                &mut chase,
+            ),
+            Some(true)
+        );
+        assert!(chase.release_target);
+        assert_eq!(chase.release_from_target, Some(original.target));
+        assert_eq!(chase.scratch_after_release, Some(other.target));
+        assert_eq!(goblin.brain.outer, 1);
+    }
+
+    #[test]
+    fn kind2_eight_fear_zero_delay_posts_c8_and_keeps_follow() {
+        let grid = Grid::new(8, 8, vec![Tile::Floor; 64]).unwrap();
+        let target = chase_target(CombatTarget::Hero(50), (5, 4));
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        goblin.brain.current = 8;
+        goblin.brain.outer = 0xda;
+        goblin.brain.kind2_block_34 = 9;
+        let mut chase = Kind2ChaseContext {
+            panic: true,
+            nearby_clear: false,
+            fear_delay: 0,
+            ..chase_context(target)
+        };
+        assert_eq!(
+            goblin.run_kind2_motion_handler_with_chase(
+                &grid,
+                1,
+                &mut chase,
+            ),
+            Some(true)
+        );
+        assert_eq!(goblin.brain.kind2_block_34, 0);
+        assert_eq!(goblin.brain.current, 0xc8);
+        assert_eq!(goblin.brain.outer, 0xda);
+        let mut followed = Creature::new(2, CreatureKind::Goblin, (4, 4));
+        followed.brain.current = 8;
+        followed.brain.kind2_block_34 = 9;
+        followed.brain.follow_target = 7;
+        let mut chase = Kind2ChaseContext {
+            panic: true,
+            nearby_clear: false,
+            ..chase_context(target)
+        };
+        assert_eq!(
+            followed.run_kind2_motion_handler_with_chase(
+                &grid,
+                2,
+                &mut chase,
+            ),
+            Some(true)
+        );
+        assert_eq!(followed.brain.kind2_block_34, 9);
+        assert_eq!(followed.brain.current, 8);
+    }
+
+    #[test]
+    fn kind2_eight_fear_delay_mixes_ram_bytes() {
+        let grid = Grid::new(8, 8, vec![Tile::Floor; 64]).unwrap();
+        let target = chase_target(CombatTarget::Hero(50), (5, 4));
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        goblin.brain.current = 8;
+        goblin.brain.outer = 0xda;
+        let mut chase = Kind2ChaseContext {
+            panic: true,
+            nearby_clear: false,
+            fear_delay: 2,
+            dread_sample: 4,
+            ram_low: 1,
+            ram_high: 5,
+            ..chase_context(target)
+        };
+        assert_eq!(
+            goblin.run_kind2_motion_handler_with_chase(
+                &grid,
+                1,
+                &mut chase,
+            ),
+            Some(true)
+        );
+        assert_eq!(goblin.brain.kind2_block_34, 9);
+        let mut capped = Creature::new(2, CreatureKind::Goblin, (4, 4));
+        capped.brain.current = 8;
+        let mut chase = Kind2ChaseContext {
+            panic: true,
+            nearby_clear: false,
+            fear_delay: 2,
+            dread_sample: 10,
+            ram_low: 1,
+            ram_high: 5,
+            ..chase_context(target)
+        };
+        assert_eq!(
+            capped.run_kind2_motion_handler_with_chase(
+                &grid,
+                2,
+                &mut chase,
+            ),
+            Some(true)
+        );
+        assert_eq!(capped.brain.kind2_block_34, 1);
+        let mut cleared = Creature::new(3, CreatureKind::Goblin, (4, 4));
+        cleared.brain.current = 8;
+        cleared.brain.kind2_block_34 = 7;
+        let mut chase = Kind2ChaseContext {
+            panic: true,
+            nearby_clear: false,
+            fear_delay: 2,
+            dread_sample: 4,
+            ram_low: 1,
+            ram_high: 5,
+            record_flags: 8,
+            ..chase_context(target)
+        };
+        assert_eq!(
+            cleared.run_kind2_motion_handler_with_chase(
+                &grid,
+                3,
+                &mut chase,
+            ),
+            Some(true)
+        );
+        assert_eq!(cleared.brain.kind2_block_34, 0);
+    }
+
+    #[test]
+    fn kind2_eight_close_line_of_sight_cancels() {
+        let grid = Grid::new(8, 8, vec![Tile::Floor; 64]).unwrap();
+        let target = chase_target(CombatTarget::Hero(50), (6, 4));
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        goblin.brain.current = 8;
+        goblin.brain.outer = 0xda;
+        goblin.brain.kind2_threshold = 20_000;
+        goblin.brain.reach_flags = 0x7;
+        let mut chase = Kind2ChaseContext {
+            line_of_sight: true,
+            ..chase_context(target)
+        };
+        assert_eq!(
+            goblin.run_kind2_motion_handler_with_chase(
+                &grid,
+                1,
+                &mut chase,
+            ),
+            Some(true)
+        );
+        assert!(chase.release_target);
+        assert_eq!(chase.release_from_target, Some(target.target));
+        assert_eq!(
+            chase.scratch_after_release,
+            Some(target.target)
+        );
+        assert!(chase.clear_reach);
+        assert_eq!(goblin.brain.reach_flags, 0x4);
+        assert_eq!(goblin.brain.outer, 1);
+    }
+
+    #[test]
+    fn kind2_eight_countdown_tail_calls_six() {
+        let grid = Grid::new(8, 8, vec![Tile::Floor; 64]).unwrap();
+        let target = chase_target(CombatTarget::Hero(50), (6, 4));
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        goblin.brain.current = 8;
+        goblin.brain.outer = 0xda;
+        goblin.brain.kind2_chase_wait = 2;
+        goblin.brain.kind2_point = Some((10 << 12, 4 << 12));
+        goblin.brain.motion_route_total = 10;
+        let mut chase = chase_context(target);
+        assert_eq!(
+            goblin.run_kind2_motion_handler_with_chase(
+                &grid,
+                1,
+                &mut chase,
+            ),
+            Some(true)
+        );
+        assert_eq!(goblin.brain.kind2_chase_wait, 1);
+        assert_eq!(goblin.brain.current, 8);
+        assert_eq!(
+            goblin.brain.kind2_point,
+            Some((10 << 12, 4 << 12))
+        );
+        assert!(!chase.clear_reach);
+    }
+
+    #[test]
+    fn kind2_eight_zero_wait_rebuilds_standoff_point() {
+        let grid = Grid::new(12, 12, vec![Tile::Floor; 144]).unwrap();
+        let target = chase_target(CombatTarget::Hero(50), (6, 4));
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        goblin.brain.current = 8;
+        goblin.brain.outer = 0xda;
+        goblin.brain.kind2_chase_wait = 1;
+        goblin.brain.motion_route_total = 10;
+        let mut chase = Kind2ChaseContext {
+            companion_facing: Some(0),
+            ..chase_context(target)
+        };
+        assert_eq!(
+            goblin.run_kind2_motion_handler_with_chase(
+                &grid,
+                1,
+                &mut chase,
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            goblin.brain.kind2_point,
+            Some((6 << 12, 6 << 12))
+        );
+        assert_eq!(goblin.brain.kind2_chase_wait, 0xa);
+        assert_eq!(goblin.brain.current, 8);
+        let mut short = Creature::new(2, CreatureKind::Goblin, (4, 4));
+        short.brain.current = 8;
+        short.brain.kind2_chase_wait = 1;
+        short.brain.kind2_block_nibble = 1;
+        short.brain.motion_route_total = 10;
+        let mut chase = Kind2ChaseContext {
+            companion_facing: Some(0),
+            ..chase_context(target)
+        };
+        assert_eq!(
+            short.run_kind2_motion_handler_with_chase(
+                &grid,
+                2,
+                &mut chase,
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            short.brain.kind2_point,
+            Some((6 << 12, (4 << 12) + 0x400))
+        );
+    }
+
+    #[test]
+    fn kind2_eight_unwalkable_standoff_restores_target() {
+        let mut grid = Grid::new(12, 12, vec![Tile::Floor; 144]).unwrap();
+        assert!(grid.set(6, 6, Tile::Rock));
+        let target = chase_target(CombatTarget::Hero(50), (6, 4));
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        goblin.brain.current = 8;
+        goblin.brain.outer = 0xda;
+        goblin.brain.kind2_chase_wait = 1;
+        goblin.brain.motion_route_total = 10;
+        let mut chase = Kind2ChaseContext {
+            companion_facing: Some(0),
+            ..chase_context(target)
+        };
+        assert_eq!(
+            goblin.run_kind2_motion_handler_with_chase(
+                &grid,
+                1,
+                &mut chase,
+            ),
+            Some(true)
+        );
+        assert_eq!(
+            goblin.brain.kind2_point,
+            Some((6 << 12, 4 << 12))
+        );
+        let mut blocked = Grid::new(12, 12, vec![Tile::Floor; 144])
+            .unwrap();
+        assert!(blocked.set(6, 4, Tile::Rock));
+        let mut second = Creature::new(2, CreatureKind::Goblin, (4, 4));
+        second.brain.current = 8;
+        second.brain.outer = 0xda;
+        second.brain.kind2_chase_wait = 1;
+        let mut chase = Kind2ChaseContext {
+            companion_facing: None,
+            ..chase_context(target)
+        };
+        assert_eq!(
+            second.run_kind2_motion_handler_with_chase(
+                &blocked,
+                2,
+                &mut chase,
+            ),
+            Some(true)
+        );
+        assert!(chase.clear_reach);
+        assert_eq!(second.brain.kind2_point, None);
+    }
+
+    #[test]
+    fn kind2_eight_already_at_commit_skips_point_write() {
+        let grid = Grid::new(12, 12, vec![Tile::Floor; 144]).unwrap();
+        let target = chase_target(CombatTarget::Hero(50), (6, 4));
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        goblin.brain.current = 8;
+        goblin.brain.outer = 0xda;
+        goblin.brain.kind2_chase_wait = 1;
+        goblin.brain.motion_route_total = 10;
+        goblin.brain.kind2_point = Some((4 << 12, 4 << 12));
+        let mut chase = Kind2ChaseContext {
+            companion_facing: Some(0),
+            ..chase_context(target)
+        };
+        assert_eq!(
+            goblin.run_kind2_motion_handler_with_chase(
+                &grid,
+                1,
+                &mut chase,
+            ),
+            Some(true)
+        );
+        assert_eq!(goblin.brain.kind2_chase_wait, 0);
+        assert_eq!(goblin.brain.kind2_point, None);
+        assert_eq!(goblin.brain.current, 0xda);
+        assert_eq!(goblin.brain.outer, 1);
+    }
+
+    #[test]
+    fn kind2_eight_counter_threshold_resets_or_cancels() {
+        let grid = Grid::new(8, 8, vec![Tile::Floor; 64]).unwrap();
+        let original = chase_target(CombatTarget::Hero(50), (5, 4));
+        let other = chase_target(CombatTarget::Hero(51), (6, 4));
+        let mut brain = MessageBrain::default();
+        brain.current = 6;
+        brain.outer = 0xf8;
+        let with_next = Kind2ChaseTarget {
+            next: Some(other.target),
+            ..original
+        };
+        let mut chase = Kind2ChaseContext {
+            owner_is_good: true,
+            counter_good_limit: 0,
+            target: Some(with_next),
+            reacquired: Some(with_next),
+            ..Kind2ChaseContext::default()
+        };
+        let outcome = kind2_eight_step(
+            &mut brain,
+            (4, 4),
+            &grid,
+            &mut chase,
+            1,
+        );
+        assert!(matches!(outcome, Kind2ChaseOutcome::Cancel));
+        assert_eq!(brain.kind2_target_counter, 1);
+        assert_eq!(brain.kind2_next_target, Some(other.target));
+        assert_eq!(brain.kind2_block_40, 0);
+        assert!(chase.release_target);
+        let mut reset = MessageBrain::default();
+        reset.current = 8;
+        reset.kind2_target_counter = 5;
+        let mut chase = chase_context(original);
+        let outcome = kind2_eight_step(
+            &mut reset,
+            (4, 4),
+            &grid,
+            &mut chase,
+            1,
+        );
+        assert!(matches!(outcome, Kind2ChaseOutcome::TailSix));
+        assert_eq!(reset.kind2_target_counter, 0);
+    }
+
+    #[test]
+    fn kind2_eight_world_clears_dead_scratch_attack() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (5, 5));
+        goblin.owner = GOOD_PLAYER;
+        goblin.brain.current = 8;
+        goblin.brain.outer = 0xda;
+        goblin.brain.attacking = true;
+        goblin.brain.attacking_id = Some(CombatTarget::Hero(77));
+        let key = CombatTarget::Creature(1);
+        let mut ring = CombatRing::default();
+        ring.scratch = Some(CombatTarget::Hero(77));
+        world.combat_links.insert(key, ring);
+        world.creatures.push(goblin);
+        world.run_creatures();
+        let goblin = &world.creatures[0];
+        assert!(!goblin.brain.attacking);
+        assert_eq!(goblin.brain.attacking_id, None);
+        assert_eq!(
+            world
+                .combat_links
+                .get(&key)
+                .and_then(|ring| ring.scratch),
+            None
+        );
     }
 
     #[test]

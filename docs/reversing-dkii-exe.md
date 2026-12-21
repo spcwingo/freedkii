@@ -8038,6 +8038,17 @@ Shared bodies:
     copies the point to `brain+0xe3`/`+0xe7`, sets `brain+0xf5 = 0xa`,
     calls `0x46da70` and returns its result. Being already there skips
     straight to `0x46da70`.
+  - The port runs this body as `kind2_eight_step` through
+    `run_kind2_motion_handler_with_chase`; the world builds the context
+    from a per-pass creature/hero snapshot (`Kind2ChaseContext`). The
+    `.data` bytes `0x6dda39..3c`, `[[brain+0xc]+4]+8`, the `0x45bea0`
+    picker, `0x45ff30` ring scan, `0x4aa140` cell test, `0x449e70` tile
+    line and `0x4c70c0` commit are explicit stand-ins and side-effect
+    flags applied to `combat_links`. The `0x45e2c0` test uses
+    `brain.current == 6` and `brain.outer` `0xf8`/`0xc7`. The sin/cos
+    tables are exposed by `motion::sin_angle_6b59e8` and
+    `motion::cos_angle_6b61e8`, exact for all 2048 indices, and the
+    stand-off offset is `motion::chase_standoff_point`.
 
 **Kind 20 (`b8`..`ba`).**
 

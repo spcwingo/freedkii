@@ -79,6 +79,43 @@ pub fn adjust_stop_bit_46da70(from: SubTilePoint, to: SubTilePoint, flags: u8) -
     }
 }
 
+/// The 2048-entry sine table at `0x6B59E8`, indexed by an 11-bit yaw.
+///
+/// Entry `i` is `floor(sin(i * pi / 1024) * 65536)` truncated toward
+/// zero, matching the shipped dwords for all 2048 indices.
+pub fn sin_angle_6b59e8(yaw: u16) -> i32 {
+    let index = usize::from(yaw & 0x7ff) as f64;
+    let radians = index * std::f64::consts::PI / 1024.0;
+    (radians.sin() * 65536.0) as i32
+}
+
+/// The cosine table at `0x6B61E8`, the same table shifted by `0x200`.
+pub fn cos_angle_6b61e8(yaw: u16) -> i32 {
+    sin_angle_6b59e8(yaw.wrapping_add(0x200))
+}
+
+/// The kind-2 handler `08` stand-off point behind a target.
+///
+/// The step is `0x2000` in 12.12 units, or `0x400` for the short step.
+/// The original subtracts the scaled sine from x and adds the scaled
+/// cosine to y, placing the point behind a target facing `yaw`.
+pub fn chase_standoff_point(
+    target: SubTilePoint,
+    yaw: u16,
+    short_step: bool,
+) -> SubTilePoint {
+    let step = if short_step { 0x400i64 } else { 0x2000i64 };
+    let sine =
+        (step * i64::from(sin_angle_6b59e8(yaw))) >> 16;
+    let cosine =
+        (step * i64::from(cos_angle_6b61e8(yaw))) >> 16;
+    SubTilePoint {
+        x: target.x.wrapping_sub(sine as i32),
+        y: target.y.wrapping_add(cosine as i32),
+        z: target.z,
+    }
+}
+
 /// The `creature+0x3e5` word update performed by `0x4C70C0`.
 ///
 /// Flags bit 1 lands in creature bit 17, bit 2 in bit 18, and bit 7 in
