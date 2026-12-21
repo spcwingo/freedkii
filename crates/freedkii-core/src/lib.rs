@@ -6670,10 +6670,15 @@ impl Creature {
     /// scale; `f7` starts job `0x2b` while the `brain+0x7e` deadline is
     /// open; `f6` answers whether both horizontal force components are
     /// nonzero; `10a` toggles bit 0 of `+0xf2`, posts `0xcf` and writes
-    /// the position point on think count 8; `10b` returns 1. The shared
-    /// `0x6172d0` rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`
-    /// return 0 without side effects. Returns `None` for any other
-    /// message.
+    /// the position point on think count 8; `10b` and `ee` return 1;
+    /// `d7` holds while the FreezeTimer is set and then posts 1; `e4`
+    /// starts job `0x2e` on think 1 or posts `0xe5` when idle; `e8`
+    /// clears bit 17 of `+0x3e9` and posts `0xe9` on think 1 and from
+    /// think 12; `e9` toggles `+0xf2` bit 0 and ramps `+0x8f`; `ea`
+    /// starts job `0x2e` on think 1 or sets `+0x462` bits 0 and 3 and
+    /// posts `0xeb`. The shared `0x6172d0` rows `37`, `3a`, `81`,
+    /// `af`, `c6`, `da` and `fa` return 0 without side effects.
+    /// Returns `None` for any other message.
     pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
         let elapsed =
             (tick as u32).wrapping_sub(self.brain.enter_tick as u32);
@@ -6783,7 +6788,62 @@ impl Creature {
                 let _ = self.post_message(0xcf, tick);
                 Some(true)
             }
-            0x10b => Some(true),
+            0x10b | 0xee => Some(true),
+            0xd7 => {
+                if self.frozen != 0 {
+                    return Some(true);
+                }
+                let _ = self.post_message(1, tick);
+                Some(false)
+            }
+            0xe4 => {
+                if self.brain.think_count == 1 {
+                    let _ = start_action_block(
+                        self, 0x2e, (0, 0), Some(1),
+                    );
+                    self.brain.sound_handle = 0x12c;
+                } else if !wind_job_active(self.action_id) {
+                    let _ = self.post_message(0xe5, tick);
+                }
+                Some(true)
+            }
+            0xe8 => {
+                self.brain.set_flags_3e9_bit(17, false);
+                let count = self.brain.think_count;
+                if count == 1 || count >= 12 {
+                    self.brain.sound_handle = 0x32d;
+                    let _ = self.post_message(0xe9, tick);
+                }
+                Some(true)
+            }
+            0xe9 => {
+                if self.brain.think_count == 1 {
+                    self.brain.thing_f2 ^= 1;
+                    self.brain.thing_8f = 0;
+                    self.brain.thing_9f |= 1;
+                }
+                if self.brain.thing_8f < 0xff {
+                    let next = u16::from(self.brain.thing_8f) + 0x20;
+                    self.brain.thing_8f = next.min(0xff) as u8;
+                } else {
+                    self.brain.thing_9f &= !1;
+                    let _ = self.post_message(0xea, tick);
+                }
+                Some(true)
+            }
+            0xea => {
+                if self.brain.think_count == 1 {
+                    let _ = start_action_block(
+                        self, 0x2e, (0, 0), None,
+                    );
+                    self.brain.sound_handle = 0x12c;
+                } else if !wind_job_active(self.action_id) {
+                    self.brain.set_flags_462_bit(0, true);
+                    self.brain.set_flags_462_bit(3, true);
+                    let _ = self.post_message(0xeb, tick);
+                }
+                Some(true)
+            }
             _ => None,
         }
     }
@@ -10115,9 +10175,11 @@ impl Hero {
     /// Same simple bodies as [`Creature::run_simple_message_handler`];
     /// heroes have no action target block, so `cc` and `4e` write only
     /// the action id. `c7` and the 31st `fb` clear the hero's movement
-    /// mode. This entry point uses the shipped 100 percent scale row; the
-    /// world calls [`Hero::run_simple_message_handler_with_scale`] with
-    /// the level's row 29 instead.
+    /// mode. The kind-23/28 handlers `d7`, `ee`, `e4`, `e8`, `e9` and
+    /// `ea` share the creature bodies. This entry point uses the shipped
+    /// 100 percent scale row; the world calls
+    /// [`Hero::run_simple_message_handler_with_scale`] with the level's
+    /// row 29 instead.
     pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
         self.run_simple_message_handler_with_scale(tick, 100)
     }
@@ -10237,7 +10299,62 @@ impl Hero {
                 let _ = self.brain.post(0xcf, tick);
                 Some(true)
             }
-            0x10b => Some(true),
+            0x10b | 0xee => Some(true),
+            0xd7 => {
+                if self.frozen != 0 {
+                    return Some(true);
+                }
+                let _ = self.brain.post(1, tick);
+                Some(false)
+            }
+            0xe4 => {
+                if self.brain.think_count == 1 {
+                    let _ = start_hero_action_block(
+                        self, 0x2e, (0, 0), Some(1),
+                    );
+                    self.brain.sound_handle = 0x12c;
+                } else if !wind_job_active(self.action_id) {
+                    let _ = self.brain.post(0xe5, tick);
+                }
+                Some(true)
+            }
+            0xe8 => {
+                self.brain.set_flags_3e9_bit(17, false);
+                let count = self.brain.think_count;
+                if count == 1 || count >= 12 {
+                    self.brain.sound_handle = 0x32d;
+                    let _ = self.brain.post(0xe9, tick);
+                }
+                Some(true)
+            }
+            0xe9 => {
+                if self.brain.think_count == 1 {
+                    self.brain.thing_f2 ^= 1;
+                    self.brain.thing_8f = 0;
+                    self.brain.thing_9f |= 1;
+                }
+                if self.brain.thing_8f < 0xff {
+                    let next = u16::from(self.brain.thing_8f) + 0x20;
+                    self.brain.thing_8f = next.min(0xff) as u8;
+                } else {
+                    self.brain.thing_9f &= !1;
+                    let _ = self.brain.post(0xea, tick);
+                }
+                Some(true)
+            }
+            0xea => {
+                if self.brain.think_count == 1 {
+                    let _ = start_hero_action_block(
+                        self, 0x2e, (0, 0), None,
+                    );
+                    self.brain.sound_handle = 0x12c;
+                } else if !wind_job_active(self.action_id) {
+                    self.brain.set_flags_462_bit(0, true);
+                    self.brain.set_flags_462_bit(3, true);
+                    let _ = self.brain.post(0xeb, tick);
+                }
+                Some(true)
+            }
             _ => None,
         }
     }
@@ -50470,6 +50587,124 @@ mod tests {
         assert_eq!(hero.run_simple_message_handler(86), Some(false));
         assert_eq!(hero.brain.fb_count, 0x1f);
         assert_eq!(hero.movement_mode, 0);
+    }
+
+    #[test]
+    fn kind_28_and_freeze_handlers_match_recovered_bodies() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0xd7;
+        creature.frozen = 3;
+        assert_eq!(creature.run_simple_message_handler(10), Some(true));
+        assert_eq!(creature.brain.current, 0xd7);
+        creature.frozen = 0;
+        assert_eq!(creature.run_simple_message_handler(11), Some(false));
+        assert_eq!(creature.brain.current, 1);
+
+        creature.brain.current = 0xee;
+        assert_eq!(creature.run_simple_message_handler(12), Some(true));
+
+        creature.brain.current = 0xe4;
+        creature.brain.think_count = 1;
+        creature.action_id = 0;
+        creature.action_timer = 0;
+        assert_eq!(creature.run_simple_message_handler(13), Some(true));
+        assert_eq!(creature.action_id, 0x2e);
+        assert_eq!(creature.action_timer, 2);
+        assert_eq!(creature.brain.sound_handle, 0x12c);
+        creature.brain.current = 0xe4;
+        creature.brain.think_count = 2;
+        creature.action_id = 0;
+        assert_eq!(creature.run_simple_message_handler(14), Some(true));
+        assert_eq!(creature.brain.current, 0xe5);
+
+        creature.brain.current = 0xe8;
+        creature.brain.think_count = 1;
+        creature.brain.flags_3e9 = 1 << 17;
+        assert_eq!(creature.run_simple_message_handler(15), Some(true));
+        assert_eq!(creature.brain.flags_3e9 & (1 << 17), 0);
+        assert_eq!(creature.brain.current, 0xe9);
+        assert_eq!(creature.brain.sound_handle, 0x32d);
+        creature.brain.current = 0xe8;
+        creature.brain.think_count = 6;
+        assert_eq!(creature.run_simple_message_handler(16), Some(true));
+        assert_eq!(creature.brain.current, 0xe8);
+        creature.brain.think_count = 12;
+        assert_eq!(creature.run_simple_message_handler(17), Some(true));
+        assert_eq!(creature.brain.current, 0xe9);
+
+        creature.brain.current = 0xe9;
+        creature.brain.think_count = 1;
+        creature.brain.thing_f2 = 0;
+        creature.brain.thing_8f = 0;
+        creature.brain.thing_9f = 0;
+        assert_eq!(creature.run_simple_message_handler(18), Some(true));
+        assert_eq!(creature.brain.thing_f2, 1);
+        assert_eq!(creature.brain.thing_8f, 0x20);
+        assert_eq!(creature.brain.thing_9f & 1, 1);
+        creature.brain.think_count = 2;
+        creature.brain.thing_8f = 0xe0;
+        assert_eq!(creature.run_simple_message_handler(19), Some(true));
+        assert_eq!(creature.brain.thing_8f, 0xff);
+        creature.brain.thing_8f = 0xff;
+        creature.brain.thing_9f = 1;
+        assert_eq!(creature.run_simple_message_handler(20), Some(true));
+        assert_eq!(creature.brain.thing_9f & 1, 0);
+        assert_eq!(creature.brain.current, 0xea);
+
+        creature.brain.current = 0xea;
+        creature.brain.think_count = 1;
+        creature.action_id = 0;
+        creature.action_timer = 7;
+        assert_eq!(creature.run_simple_message_handler(21), Some(true));
+        assert_eq!(creature.action_id, 0x2e);
+        assert_eq!(creature.action_timer, 0);
+        assert_eq!(creature.brain.sound_handle, 0x12c);
+        creature.brain.current = 0xea;
+        creature.brain.think_count = 2;
+        creature.action_id = 0;
+        creature.brain.flags_462 = 0;
+        assert_eq!(creature.run_simple_message_handler(22), Some(true));
+        assert_eq!(creature.brain.flags_462, 0x09);
+        assert_eq!(creature.brain.current, 0xeb);
+        creature.brain.current = 0xea;
+        creature.action_id = 0x14;
+        creature.brain.flags_462 = 0;
+        assert_eq!(creature.run_simple_message_handler(23), Some(true));
+        assert_eq!(creature.brain.flags_462, 0);
+        assert_eq!(creature.brain.current, 0xea);
+
+        let mut hero = test_hero(905, (5, 5), 100);
+        hero.brain.current = 0xd7;
+        hero.frozen = 2;
+        assert_eq!(hero.run_simple_message_handler(30), Some(true));
+        hero.frozen = 0;
+        assert_eq!(hero.run_simple_message_handler(31), Some(false));
+        assert_eq!(hero.brain.current, 1);
+        hero.brain.current = 0xee;
+        assert_eq!(hero.run_simple_message_handler(32), Some(true));
+        hero.brain.current = 0xe4;
+        hero.brain.think_count = 1;
+        hero.action_id = 0;
+        hero.action_timer = 0;
+        assert_eq!(hero.run_simple_message_handler(33), Some(true));
+        assert_eq!(hero.action_id, 0x2e);
+        assert_eq!(hero.action_timer, 2);
+        hero.brain.current = 0xea;
+        hero.brain.think_count = 2;
+        hero.action_id = 0;
+        hero.brain.flags_462 = 0;
+        assert_eq!(hero.run_simple_message_handler(34), Some(true));
+        assert_eq!(hero.brain.flags_462, 0x09);
+        assert_eq!(hero.brain.current, 0xeb);
+        hero.brain.current = 0xe9;
+        hero.brain.think_count = 1;
+        hero.brain.thing_f2 = 0;
+        hero.brain.thing_8f = 0;
+        hero.brain.thing_9f = 0;
+        assert_eq!(hero.run_simple_message_handler(35), Some(true));
+        assert_eq!(hero.brain.thing_f2, 1);
+        assert_eq!(hero.brain.thing_8f, 0x20);
+        assert_eq!(hero.brain.thing_9f & 1, 1);
     }
 
     #[test]

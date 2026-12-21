@@ -4459,7 +4459,14 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   components nonzero), `10a` (toggle `+0xf2` bit 0, post `0xcf`, write the
   position point at think count 8), `10b` (return 1) and `10d` (band-table
   job roll with definition-bit0 table selection, `0x48e700` start and
-  `0x487db0` scale `0xc00`) run from both passes.
+  `0x487db0` scale `0xc00`) run from both passes. The kind-23/28 handlers
+  `d7` (hold while `FreezeTimer` is set, then post 1), `ee` (return 1),
+  `e4` (think 1 starts job `0x2e` and plays event `0x12c`; idle posts
+  `0xe5`), `e8` (clear `+0x3e9` bit 17; post `0xe9` on think 1 and from
+  think 12 with event `0x32d`), `e9` (toggle `+0xf2` bit 0, ramp `+0x8f`
+  by `0x20` and post `0xea` at `0xff`, clearing `+0x9f` bit 0) and `ea`
+  (think 1 starts job `0x2e`; idle sets `+0x462` bits 0 and 3 and posts
+  `0xeb`) run from both passes.
   The other seven owned-thing indices and the
   remaining per-message handler bodies remain open. Full job priorities are now decoded
 

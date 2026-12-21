@@ -216,9 +216,17 @@ pub struct MessageBrain {
     /// the brain.
     pub wind_spun: bool,
     /// Byte at `creature+0xf2`. Only bit 0 is modelled: handler `10a`
-    /// toggles it on every think and state-15 leave (`0x476160`) toggles
-    /// it on the returned thing. Transient and not saved.
+    /// toggles it on every think, state-15 leave (`0x476160`) toggles
+    /// it on the returned thing, and kind-28 handlers `e9` and `ef`
+    /// toggle it. Transient and not saved.
     pub thing_f2: u8,
+    /// Byte at `creature+0x8f`. Kind-28 handlers `e1`, `e3`, `e9` and
+    /// `ef` ramp it toward `0xff` or back to zero. Transient and not
+    /// saved.
+    pub thing_8f: u8,
+    /// Dword at `creature+0x9f`. Only bit 0 is modelled; kind-28
+    /// handlers `e1`, `e3`, `e9` and `ef` set or clear it. Transient.
+    pub thing_9f: u32,
     /// Scratch word at `creature+0x64`, set to `0x600` by the indoor
     /// obstacle branch of the Torture Chamber handler `80` and cleared
     /// by `82` and `84`. Transient and not saved, like the rest of the
@@ -454,6 +462,8 @@ impl Default for MessageBrain {
             disarm_cooldown: 0,
             wind_spun: false,
             thing_f2: 0,
+            thing_8f: 0,
+            thing_9f: 0,
             torture_word_64: 0,
             torture_word_66: 0,
             torture_word_68: 0,
@@ -550,14 +560,15 @@ impl MessageBrain {
         }
     }
 
-    /// Set bit 7, 8, 9, 10 or 12 of the `+0x3e9` flag dword.
+    /// Set bit 7, 8, 9, 10, 12 or 17 of the `+0x3e9` flag dword.
     ///
     /// Mirrors `0x4861c0` (bit 7), `0x4861de` (bit 8), `0x486200`
-    /// (bit 9), the `0x48e430` action-start writer (bit 10) and
+    /// (bit 9), the `0x48e430` action-start writer (bit 10),
     /// `TortureVoluntary` (bit 12, read and cleared by state-15 leave
-    /// `0x476160`); other bits are left unchanged.
+    /// `0x476160`) and `e8`/`e3` (bit 17); other bits are left
+    /// unchanged.
     pub fn set_flags_3e9_bit(&mut self, bit: u32, value: bool) {
-        if !matches!(bit, 7 | 8 | 9 | 10 | 12) {
+        if !matches!(bit, 7 | 8 | 9 | 10 | 12 | 17) {
             return;
         }
         let mask = 1u32 << bit;
