@@ -534,6 +534,45 @@ pub struct MessageBrain {
     /// room cannot pay any of [`MessageBrain::payment_needed`]. Transient
     /// and not saved.
     pub payment_attempts: u8,
+    /// Kind-3 manager cell slots `1..=0x10`. Each slot stores the tile
+    /// picked by `0x4fcae0`/`0x4fcc70`; `kind3_live` marks occupied slots.
+    pub kind3_cells: [(i32, i32); 17],
+    /// Occupancy bitmask for [`MessageBrain::kind3_cells`].
+    pub kind3_live: u32,
+    /// Saved kind-3 mode at `brain+0x98`.
+    pub kind3_mode: u8,
+    /// Kind-3 flag at `brain+0x99`, set by handler `0b`.
+    pub kind3_flag_99: u8,
+    /// Kind-3 flag at `brain+0xa2`, cleared by handler `0b`.
+    pub kind3_flag_a2: u8,
+    /// Kind-3 timer at `brain+0x9e`, decremented by `0a`.
+    pub kind3_timer_9e: u8,
+    /// Kind-3 deadline at `brain+0x7e`.
+    pub kind3_deadline: u64,
+    /// Kind-3 target cache at `brain+0x8c`/`+0x90`.
+    pub kind3_cache: (i32, i32),
+    /// Saved kind-3 state byte at `brain+0x8a`.
+    pub kind3_saved_8a: u8,
+    /// Kind-3 scratch word at `brain+0x94`.
+    pub kind3_word_94: u16,
+    /// Kind-3 scratch word at `brain+0x96`.
+    pub kind3_word_96: u16,
+    /// Kind-3 busy flag at `creature+0x3d0`.
+    pub kind3_busy_3d0: u8,
+    /// Carried thing id released by the kind-3 leave body.
+    pub kind3_carried: Option<crate::CombatTarget>,
+    /// Dragged thing id released by the kind-3 leave body.
+    pub kind3_dragged: Option<crate::CombatTarget>,
+    /// Owner messages queued by kind-3 handler `11`.
+    pub kind3_owner_messages: u8,
+    /// Set when a kind-3 handler selected a room work bonus.
+    pub kind3_room_bonus: bool,
+    /// Set when kind-3 handler `1d` collected a room object's reward.
+    pub kind3_collected: bool,
+    /// Set when kind-3 handler `30` moved a held thing.
+    pub kind3_placed: bool,
+    /// Kind-3 `creature+0x3c4` thing currently used by the job.
+    pub kind3_thing: Option<crate::CombatTarget>,
 }
 
 impl Default for MessageBrain {
@@ -652,6 +691,25 @@ impl Default for MessageBrain {
             brain_word_6e: 0,
             payment_needed: 0,
             payment_attempts: 0,
+            kind3_cells: [(0, 0); 17],
+            kind3_live: 0,
+            kind3_mode: 0,
+            kind3_flag_99: 0,
+            kind3_flag_a2: 0,
+            kind3_timer_9e: 0,
+            kind3_deadline: 0,
+            kind3_cache: (0, 0),
+            kind3_saved_8a: 0,
+            kind3_word_94: 0,
+            kind3_word_96: 0,
+            kind3_busy_3d0: 0,
+            kind3_carried: None,
+            kind3_dragged: None,
+            kind3_owner_messages: 0,
+            kind3_room_bonus: false,
+            kind3_collected: false,
+            kind3_placed: false,
+            kind3_thing: None,
         }
     }
 }

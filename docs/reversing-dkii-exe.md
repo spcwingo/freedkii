@@ -2087,10 +2087,12 @@ animation byte `+0xf1` remain unmodelled. The recovered sub-tile arithmetic
 lives in
 `motion.rs`: `0x4C70C0`'s `+0x3e5` bits, `0x4CBAD0`'s 16.16 endpoints,
 `0x4CB600`'s progress formula and `0x46DA70`'s `0x200` arrival threshold.
-The port's message-6 body still steps tile by tile toward `brain.point`,
-uses the recovered threshold and stop bit, and on arrival posts the saved
-outer message, resets `outer` to 1 and clears the point; this remains a
-documented stand-in for the complete motion and velocity path.
+`motion::MotionRoute` adds the BFS waypoint route, 12.12 position, 16.16
+remaining length, progress and per-tick `advance`, and
+`velocity_for_move_cooldown` spreads a tile over the cooldown. Kind-2
+world movement syncs route endpoints and counters into `MessageBrain` and
+still steps tile by tile between synced sub-tile updates; the message-6
+body keeps the recovered threshold, stop bit and outer post on arrival.
 
 **The source flee (`0x481FB2`..`0x482331`).** In the creature update, after
 `0x45DF40` has raised panic, a branch tests whether the sampled `+0x519`
@@ -7976,7 +7978,8 @@ Shared bodies:
   `06`/`07`/`09` bodies from both passes: `06` accepts state 4 early,
   rebuilds an Imp's endpoints, updates `+0xf0` and `+0x3da`, and on
   completion cancels, posts `brain+0xdf`, writes 1 and clears the point.
-  Movement still steps tile by tile; the full velocity path is open.
+  Kind-2 world movement syncs BFS route endpoints and tile-step remaining
+  length through `sync_kind2_route` while retaining tile-by-tile stepping.
 - `07` (`0x46e220`): the same owner-dependent position rebuild and
   squared-distance test, but it only clears bit 0 of `+0xf0` below
   `0x200` and toggles it otherwise, without setting `+0x3da`. If
@@ -8040,12 +8043,16 @@ Shared bodies:
     straight to `0x46da70`.
   - The port runs this body as `kind2_eight_step` through
     `run_kind2_motion_handler_with_chase`; the world builds the context
-    from a per-pass creature/hero snapshot (`Kind2ChaseContext`). The
-    `.data` bytes `0x6dda39..3c`, `[[brain+0xc]+4]+8`, the `0x45bea0`
-    picker, `0x45ff30` ring scan, `0x4aa140` cell test, `0x449e70` tile
-    line and `0x4c70c0` commit are explicit stand-ins and side-effect
-    flags applied to `combat_links`. The `0x45e2c0` test uses
-    `brain.current == 6` and `brain.outer` `0xf8`/`0xc7`. The sin/cos
+    from a per-pass creature/hero snapshot (`Kind2ChaseContext`).
+    `kind2_find_target` runs the `0x45bea0` scan over live hostile class-0
+    actors with a free ring slot, scoring with `target_score`: near
+    candidates need `line_is_clear`, non-Imp far candidates fall back to
+    `path_is_reachable`, and the lowest score wins. The `.data` bytes
+    `0x6dda39..3c`, `[[brain+0xc]+4]+8`, `0x45ff30` ring scan, `0x4aa140`
+    cell test, `0x449e70` tile line and `0x4c70c0` commit are explicit
+    stand-ins and side-effect flags applied to `combat_links`. The
+    `0x45e2c0` test uses `brain.current == 6` and `brain.outer`
+    `0xf8`/`0xc7`. The sin/cos
     tables are exposed by `motion::sin_angle_6b59e8` and
     `motion::cos_angle_6b61e8`, exact for all 2048 indices, and the
     stand-off offset is `motion::chase_standoff_point`.
@@ -9128,6 +9135,16 @@ id)`, `0x48c160` and `0x48c3c0`.
 - `34` (`0x463c50`): active job returns 1; `0x4860d0(1)`,
   `0x486040(creature, 1)`; posts stored outer message `brain+0xdf` flag 0;
   returns the acceptance.
+
+The port runs all 43 bodies through `kind3_step` from both creature and
+hero passes via `run_kind3_job_handler`. `Kind3Actor` borrows the brain,
+position, facing and action fields; `Kind3Context` supplies the tile,
+owner, room, cache, target/occupant things, slot state and permission.
+The world builds that context from the tile under the actor and its live
+cache (tile-derived room occupant and an averaged room centre for
+`0x44c910`). Job-manager slots and states become `MessageBrain` fields,
+with explicit stand-ins for manager queries, room geometry and thing
+mutation; posting another kind clears the action and carried/dragged ids.
 
 ## Still open
 

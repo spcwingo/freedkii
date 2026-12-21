@@ -1,9 +1,9 @@
 //! Recovered sub-tile motion helpers (`0x46DA70`, `0x46E650`, `0x4C70C0`).
 //!
 //! Creature positions are 12.12 fixed point (`0x1000` per tile), matching
-//! `creature+0x1a` and `creature+0x1e`. The port still moves tile by tile,
-//! but the message-6 body uses the recovered arrival threshold, and the
-//! commit, flag and progress arithmetic is available for callers and tests.
+//! `creature+0x1a` and `creature+0x1e`. The path model keeps a route of
+//! tile waypoints, a 12.12 position and the remaining 16.16 route length;
+//! `0x4C64B0`/`0x4C6F70` plan the route and `0x4CB600` derives progress.
 
 /// Fixed-point units per tile in 12.12 positions.
 pub const TILE_SCALE: i32 = 0x1000;
@@ -141,6 +141,123 @@ pub fn motion_progress_4cb600(done: bool, total: i32, remaining: i32) -> u32 {
     MOTION_PROGRESS_DONE.wrapping_sub(quotient as u32)
 }
 
+/// One full route planned by the `0x4C64B0`/`0x4C6F70` path search.
+///
+/// Waypoints exclude the starting tile and include the destination tile.
+/// `total` and `remaining` are 16.16 tile lengths, matching the dwords at
+/// `+0xFA`, `+0xFE` and `+0x102`; `position` is the moving 12.12 point at
+/// `entity+0x1a`/`+0x1e`.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct MotionRoute {
+    /// Waypoints in tile coordinates, excluding the start.
+    pub waypoints: Vec<(i32, i32)>,
+    /// Current 12.12 position.
+    pub position: SubTilePoint,
+    /// Index of the waypoint the mover is heading for.
+    pub next: usize,
+    /// Total route length in 16.16 tiles.
+    pub total: i32,
+    /// Remaining route length in 16.16 tiles.
+    pub remaining: i32,
+    /// Whether the final waypoint has been reached.
+    pub done: bool,
+}
+
+impl MotionRoute {
+    /// Plan a route from `from` through `waypoints`.
+    pub fn new(
+        from: SubTilePoint,
+        waypoints: Vec<(i32, i32)>,
+    ) -> MotionRoute {
+        let tiles = waypoints.len() as i32;
+        let total = tiles.saturating_mul(TILE_SCALE).wrapping_shl(4);
+        MotionRoute {
+            waypoints,
+            position: from,
+            next: 0,
+            total,
+            remaining: total,
+            done: tiles == 0,
+        }
+    }
+
+    /// The `0x4CB600` progress value for the current remaining length.
+    pub fn progress(&self) -> u32 {
+        motion_progress_4cb600(
+            self.done,
+            self.total,
+            self.remaining,
+        )
+    }
+
+    /// Advance the 12.12 position by `velocity` units this tick.
+    ///
+    /// The mover consumes the remaining distance to each waypoint centre
+    /// and carries the excess into the next segment, the way the sub-tile
+    /// motion update does. `position` stops short of the final centre when
+    /// the tick's velocity runs out; arriving marks `done`.
+    pub fn advance(&mut self, velocity: i32) -> bool {
+        if self.done {
+            return false;
+        }
+        let mut budget = i64::from(velocity.max(0));
+        let mut remaining_total = i64::from(self.remaining);
+        let mut changed = false;
+        while budget > 0 && !self.done {
+            let Some(&(wx, wy)) = self.waypoints.get(self.next) else {
+                self.done = true;
+                self.remaining = 0;
+                break;
+            };
+            let target = SubTilePoint::from_tile((wx, wy));
+            let dx = i64::from(target.x - self.position.x);
+            let dy = i64::from(target.y - self.position.y);
+            let dist = dx.abs() + dy.abs();
+            if dist <= budget {
+                self.position = target;
+                budget -= dist;
+                self.next += 1;
+                let leg16 = ((dist as i32).max(0).wrapping_mul(16))
+                    as i64;
+                remaining_total =
+                    (remaining_total - leg16).max(0);
+                changed = true;
+                if self.next >= self.waypoints.len() {
+                    self.done = true;
+                    self.remaining = 0;
+                    break;
+                }
+            } else if dist > 0 {
+                let step_x = dx.signum() * budget.min(dx.abs());
+                let step_y = dy.signum() * budget.min(dy.abs());
+                self.position.x += step_x as i32;
+                self.position.y += step_y as i32;
+                remaining_total =
+                    (remaining_total - (budget << 4)).max(0);
+                budget = 0;
+                changed = true;
+            } else {
+                self.next += 1;
+            }
+        }
+        self.remaining =
+            remaining_total.clamp(0, i64::from(self.total)) as i32;
+        changed
+    }
+}
+
+/// Velocity in 12.12 units per tick for a move cooldown in ticks.
+///
+/// A zero cooldown is a one-tile step this tick. Positive cooldowns spread
+/// one tile across that many ticks, at least one 12.12 unit per tick.
+pub fn velocity_for_move_cooldown(cooldown: u32) -> i32 {
+    if cooldown == 0 {
+        TILE_SCALE
+    } else {
+        (TILE_SCALE / cooldown as i32).max(1)
+    }
+}
+
 /// The four dwords `0x4CBAD0` stores at `entity+0x84`..`+0x90`.
 ///
 /// The original shifts every argument left by 4 on the way in, and
@@ -222,5 +339,29 @@ mod tests {
         let endpoints = MotionEndpoints::commit_4cbad0(point);
         assert_eq!(endpoints.first_4cbbf0(), (point.x, point.y));
         assert_eq!(endpoints.second_4cbc20(), (0, 0));
+    }
+
+    #[test]
+    fn route_advance_uses_velocity_and_builds_progress() {
+        let start = SubTilePoint::from_tile((0, 0));
+        let mut route = MotionRoute::new(
+            start,
+            vec![(1, 0), (2, 0)],
+        );
+        assert_eq!(route.total, 2 * TILE_SCALE * 16);
+        assert_eq!(route.progress(), 0);
+        assert!(route.advance(0x800));
+        assert_eq!(route.position.x, 0x800);
+        assert_eq!(route.progress(), 0x4000);
+        assert!(route.advance(0x800));
+        assert_eq!(route.next, 1);
+        assert_eq!(route.progress(), 0x8000);
+        assert!(route.advance(0x1000));
+        assert!(route.done);
+        assert_eq!(route.progress(), MOTION_PROGRESS_DONE);
+        assert_eq!(route.remaining, 0);
+        assert_eq!(velocity_for_move_cooldown(0), TILE_SCALE);
+        assert_eq!(velocity_for_move_cooldown(4), 0x400);
+        assert_eq!(velocity_for_move_cooldown(99), 41);
     }
 }

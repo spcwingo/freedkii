@@ -2396,6 +2396,81 @@ pub fn path_step_for(
     })
 }
 
+/// The full waypoint route behind `path_step_for` (`0x4C64B0`).
+///
+/// The waypoints exclude `from` and include `to`. An unreachable or
+/// already-reached destination yields an empty route.
+fn path_route_for(
+    grid: &Grid,
+    doors: &[Door],
+    side: u8,
+    from: (i32, i32),
+    to: (i32, i32),
+) -> Vec<(i32, i32)> {
+    if from == to {
+        return Vec::new();
+    }
+    let passable = |at: (i32, i32)| -> bool {
+        let Some(tile) = grid.get(at.0, at.1) else {
+            return false;
+        };
+        if tile != Tile::Door {
+            return tile.is_walkable();
+        }
+        match doors.iter().find(|door| door.at == at) {
+            Some(door) => door.owner == side && !door.kind.blocks_everyone(),
+            None => true,
+        }
+    };
+    let width = grid.width();
+    let height = grid.height();
+    let total = (width * height) as usize;
+    let mut previous: Vec<Option<(i32, i32)>> = vec![None; total];
+    let mut seen = vec![false; total];
+    let start = (from.1 * width + from.0) as usize;
+    seen[start] = true;
+    let mut queue = VecDeque::new();
+    queue.push_back(from);
+    while let Some(current) = queue.pop_front() {
+        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let next = (current.0 + dx, current.1 + dy);
+            if next.0 < 0
+                || next.1 < 0
+                || next.0 >= width
+                || next.1 >= height
+            {
+                continue;
+            }
+            let index = (next.1 * width + next.0) as usize;
+            if seen[index] {
+                continue;
+            }
+            if next != to && !passable(next) {
+                continue;
+            }
+            seen[index] = true;
+            previous[index] = Some(current);
+            if next == to {
+                let mut route = Vec::new();
+                let mut cursor = to;
+                while cursor != from {
+                    route.push(cursor);
+                    match previous
+                        [(cursor.1 * width + cursor.0) as usize]
+                    {
+                        Some(step) => cursor = step,
+                        None => return Vec::new(),
+                    }
+                }
+                route.reverse();
+                return route;
+            }
+            queue.push_back(next);
+        }
+    }
+    Vec::new()
+}
+
 fn path_step_where(
     grid: &Grid,
     from: (i32, i32),
@@ -6591,6 +6666,12 @@ impl Creature {
         if kind == 15 {
             self.brain.leave_torture_state();
         }
+        if kind == 3 {
+            clear_work_action(self);
+            self.brain.kind3_busy_3d0 = 0;
+            self.brain.kind3_carried = None;
+            self.brain.kind3_dragged = None;
+        }
     }
 
     /// Recovered enter bodies for the room-member states.
@@ -6661,6 +6742,34 @@ impl Creature {
             0x105 => Some(wind_job_active(self.action_id)),
             _ => None,
         }
+    }
+
+    /// Run the kind-3 job handlers `0x0a`..`0x34` (`0x462570`..).
+    ///
+    /// The port replaces the job manager with [`MessageBrain`] slots and
+    /// takes the current tile/room/occupied-cell state through
+    /// [`Kind3Context`]. Posting a different state kind runs the recovered
+    /// kind-3 leave body, cancelling the action and releasing carried and
+    /// dragged things. Returns `None` outside the kind-3 message range.
+    pub fn run_kind3_job_handler(
+        &mut self,
+        tick: u64,
+        ctx: &Kind3Context,
+        rng: &mut u32,
+    ) -> Option<bool> {
+        if !(0x0a..=0x34).contains(&self.brain.current) {
+            return None;
+        }
+        let mut actor = Kind3Actor {
+            brain: &mut self.brain,
+            at: &mut self.at,
+            facing: &mut self.facing,
+            action_id: &mut self.action_id,
+            action_bits: &mut self.action_bits,
+            action_timer: &mut self.action_timer,
+            action_target: &mut self.action_target,
+        };
+        Some(kind3_step(&mut actor, tick, ctx, rng))
     }
 
     /// Run the decoded simple per-message handlers.
@@ -10681,6 +10790,31 @@ impl Hero {
 
     /// Run the decoded simple per-message handlers.
     ///
+    /// Run the kind-3 job handlers `0x0a`..`0x34` on a hero.
+    ///
+    /// Same bodies as [`Creature::run_kind3_job_handler`]; the hero's
+    /// position, facing and action fields feed the shared job step.
+    pub fn run_kind3_job_handler(
+        &mut self,
+        tick: u64,
+        ctx: &Kind3Context,
+        rng: &mut u32,
+    ) -> Option<bool> {
+        if !(0x0a..=0x34).contains(&self.brain.current) {
+            return None;
+        }
+        let mut actor = Kind3Actor {
+            brain: &mut self.brain,
+            at: &mut self.at,
+            facing: &mut self.facing,
+            action_id: &mut self.action_id,
+            action_bits: &mut self.action_bits,
+            action_timer: &mut self.action_timer,
+            action_target: &mut self.action_target,
+        };
+        Some(kind3_step(&mut actor, tick, ctx, rng))
+    }
+
     /// Same simple bodies as [`Creature::run_simple_message_handler`];
     /// heroes have no action target block, so `cc` and `4e` write only
     /// the action id. `c7` and the 31st `fb` clear the hero's movement
@@ -16117,6 +16251,7 @@ struct Kind2ActorSnapshot {
     at: (i32, i32),
     facing: Option<u16>,
     scratch: Option<CombatTarget>,
+    flags: u32,
 }
 
 fn kind2_actor_snapshots(
@@ -16136,6 +16271,7 @@ fn kind2_actor_snapshots(
             at: creature.at,
             facing: facing_yaw(creature.facing),
             scratch: links.get(&target).and_then(|ring| ring.scratch),
+            flags: creature.kind.scoring_flags(),
         });
     }
     for hero in heroes {
@@ -16147,6 +16283,7 @@ fn kind2_actor_snapshots(
             at: hero.at,
             facing: facing_yaw(hero.facing),
             scratch: links.get(&target).and_then(|ring| ring.scratch),
+            flags: hero.kind.scoring_flags(),
         });
     }
     actors
@@ -16186,6 +16323,98 @@ fn kind2_chase_target(
     }
 }
 
+/// The real `0x45BEA0` candidate scan for handler `08` reacquisition.
+///
+/// Live hostile class-0 actors with a free ring slot are scored with
+/// [`target_score`] using the seeker category, record flags and the
+/// candidate's ring occupancy. A candidate inside the near range needs a
+/// clear line; a non-Imp candidate inside the far range is also accepted
+/// when the port's reach search finds a route. The lowest score wins.
+#[allow(clippy::too_many_arguments)]
+fn kind2_find_target(
+    actor: CombatTarget,
+    side: u8,
+    at: (i32, i32),
+    is_imp: bool,
+    category: u8,
+    flags: u32,
+    actors: &[Kind2ActorSnapshot],
+    grid: &Grid,
+    links: &BTreeMap<CombatTarget, CombatRing>,
+    allied: &impl Fn(u8, u8) -> bool,
+) -> Option<Kind2ChaseTarget> {
+    let range = (TARGET_SCORE_RADIUS * TARGET_SCORE_RADIUS) << 12;
+    let near = if is_imp { 0x1000 } else { range };
+    let far = if is_imp { 0 } else { range };
+    let blocked = BTreeSet::new();
+    let mut best: Option<(i64, Kind2ChaseTarget)> = None;
+    for other in actors {
+        if other.target == actor
+            || !other.live
+            || other.side == side
+            || allied(side, other.side)
+        {
+            continue;
+        }
+        if !links
+            .get(&other.target)
+            .map_or(true, CombatRing::has_free_slot)
+        {
+            continue;
+        }
+        let (ring_twelve, ring_four) = links
+            .get(&other.target)
+            .map(|ring| {
+                let first = ring.lists[0]
+                    .iter()
+                    .filter(|slot| slot.is_some())
+                    .count() as u32;
+                let second = ring.lists[1]
+                    .iter()
+                    .filter(|slot| slot.is_some())
+                    .count() as u32;
+                (first, second)
+            })
+            .unwrap_or((0, 0));
+        let score = target_score(
+            category,
+            flags,
+            0,
+            other.flags,
+            at,
+            other.at,
+            ring_twelve,
+            ring_four,
+        );
+        let accepted = (score < near
+            && line_is_clear(grid, at, other.at))
+            || (score < far
+                && path_is_reachable(
+                    grid,
+                    &blocked,
+                    at,
+                    other.at,
+                ));
+        if !accepted {
+            continue;
+        }
+        if best.map_or(true, |(best_score, _)| score < best_score) {
+            best = Some((
+                score,
+                Kind2ChaseTarget {
+                    target: other.target,
+                    class: 0,
+                    live: true,
+                    tile: other.at,
+                    facing: other.facing,
+                    next: Some(other.target),
+                },
+            ));
+        }
+    }
+    best.map(|(_, target)| target)
+}
+
 /// Build the handler `08` context from a pass snapshot.
 #[allow(clippy::too_many_arguments)]
 fn kind2_chase_context(
@@ -16193,6 +16422,8 @@ fn kind2_chase_context(
     side: u8,
     at: (i32, i32),
     panic: bool,
+    is_imp: bool,
+    category: u8,
     fear_delay: i32,
     record_flags: u32,
     grid: &Grid,
@@ -16222,9 +16453,21 @@ fn kind2_chase_context(
             break;
         }
     }
+    let reacquired = kind2_find_target(
+        actor,
+        side,
+        at,
+        is_imp,
+        category,
+        record_flags,
+        actors,
+        grid,
+        links,
+        allied,
+    );
     Kind2ChaseContext {
         target: live_target,
-        reacquired: live_target,
+        reacquired,
         scratch_id_present: scratch.is_some(),
         dread_sample: dread.get(&actor).map_or(0, |state| state.sample),
         owner_is_good: side == GOOD_PLAYER,
@@ -16248,6 +16491,32 @@ fn kind2_chase_context(
         scratch_after_release: None,
         clear_reach: false,
     }
+}
+
+/// Record a freshly planned kind-2 route in the brain motion fields.
+///
+/// The endpoints use 12.12 units like `0x4C70C0`'s commits at
+/// `creature+0x84`..`+0x90`; the counters stay in the port's tile-step
+/// units used by `kind2_progress_done`.
+fn sync_kind2_route(
+    brain: &mut MessageBrain,
+    at: (i32, i32),
+    route: &[(i32, i32)],
+) {
+    brain.motion_first =
+        (at.0.wrapping_shl(12), at.1.wrapping_shl(12));
+    brain.motion_second = match route.first() {
+        Some(&(x, y)) => (
+            x.wrapping_shl(12).wrapping_add(0x800),
+            y.wrapping_shl(12).wrapping_add(0x800),
+        ),
+        None => (0, 0),
+    };
+    // Existing kind-2 progress fields count tile steps, so keep that unit.
+    let total = route.len() as i32;
+    brain.motion_route_total = total;
+    brain.motion_route_remaining = total;
+    brain.motion_route_done = route.is_empty();
 }
 
 /// Rebuild an Imp's embedded motion endpoints for the kind-2 handlers.
@@ -16337,6 +16606,910 @@ fn kind2_progress_done(brain: &MessageBrain, at: (i32, i32)) -> bool {
     let total = brain.motion_route_total.max(remaining).max(1);
     motion::motion_progress_4cb600(false, total, remaining)
         == motion::MOTION_PROGRESS_DONE
+}
+
+/// One thing or object seen by a kind-3 job handler.
+///
+/// The original reaches the job manager, tile thing chains and room
+/// records directly. The port passes a compact snapshot for the same
+/// fields; unused fields stay zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind3Object {
+    /// Port thing handle.
+    pub target: CombatTarget,
+    /// Thing class byte (`+0x12`).
+    pub class: u8,
+    /// Species byte (`+0x14d` or `+0xf6`).
+    pub species: u8,
+    /// Tile position.
+    pub at: (i32, i32),
+    /// Room kind when the object is a room.
+    pub room: Option<RoomKind>,
+    /// Owner byte of that room.
+    pub room_owner: u8,
+    /// Capacity or current amount.
+    pub amount: i32,
+    /// Capacity limit.
+    pub limit: i32,
+    /// Definition flag byte (`+0xf4`, `+0x59` or tile bit byte).
+    pub flag: u8,
+    /// Property word (`+0x149`) or object points.
+    pub property: i32,
+}
+
+impl Default for Kind3Object {
+    fn default() -> Self {
+        Kind3Object {
+            target: CombatTarget::Object(0),
+            class: 0,
+            species: 0,
+            at: (0, 0),
+            room: None,
+            room_owner: 0,
+            amount: 0,
+            limit: 0,
+            flag: 0,
+            property: 0,
+        }
+    }
+}
+
+/// Inputs for the kind-3 job handlers `0x0a`..`0x34`.
+///
+/// The job manager is replaced by slots on [`MessageBrain`] and the
+/// current tile/room/occupied-cell state is supplied here. `permission`
+/// stands in for the owner permission helpers `0x48c5d0`/`0x48c770`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind3Context {
+    /// Keeper id of the actor.
+    pub owner: u8,
+    /// Tile under the actor.
+    pub tile: Option<Tile>,
+    /// Owner byte of that tile (keeper when unowned).
+    pub tile_owner: u8,
+    /// Room kind under the actor.
+    pub room: Option<RoomKind>,
+    /// Centre of the room under the actor, if any.
+    pub room_centre: Option<(i32, i32)>,
+    /// Target cached tile or the tile selected by `0x4fcc30`.
+    pub cache: (i32, i32),
+    /// Target thing at the cache tile.
+    pub target: Option<Kind3Object>,
+    /// Tile occupant or room object at `creature+0x3c4`.
+    pub occupant: Option<Kind3Object>,
+    /// Linked creature on the cached tile (`+0x2a` link `+0xc`/`+0xe`).
+    pub linked: Option<Kind3Object>,
+    /// Whether the cached tile is walkable.
+    pub walkable: bool,
+    /// Whether `0x4a96b0` reports the turn complete.
+    pub turn_ready: bool,
+    /// State byte returned by `0x4fcb20` (1 or 2 in handlers `11`/`13`).
+    pub slot_state: u8,
+    /// Owner permission query result.
+    pub permission: bool,
+    /// Whether `0x44c810`/`0x44cac0` accepts an empty cell.
+    pub empty_cell_ok: bool,
+    /// Room kind returned by `0x44e4c0` when no room is underfoot.
+    pub target_room: Option<RoomKind>,
+}
+
+impl Default for Kind3Context {
+    fn default() -> Self {
+        Kind3Context {
+            owner: 0,
+            tile: Some(Tile::Floor),
+            tile_owner: 0,
+            room: None,
+            room_centre: None,
+            cache: (0, 0),
+            target: None,
+            occupant: None,
+            linked: None,
+            walkable: true,
+            turn_ready: true,
+            slot_state: 0,
+            permission: true,
+            empty_cell_ok: true,
+            target_room: None,
+        }
+    }
+}
+
+struct Kind3Actor<'a> {
+    brain: &'a mut MessageBrain,
+    at: &'a mut (i32, i32),
+    facing: &'a mut (i32, i32),
+    action_id: &'a mut u8,
+    action_bits: &'a mut u8,
+    action_timer: &'a mut u8,
+    action_target: &'a mut (i32, i32),
+}
+
+impl Kind3Actor<'_> {
+    fn clear_action(&mut self) {
+        *self.action_id = 0;
+        *self.action_bits = 0;
+        *self.action_timer = 0;
+        *self.action_target = (0, 0);
+    }
+
+    fn start_action(&mut self, id: u8, target: (i32, i32)) -> bool {
+        if id == 0 {
+            return false;
+        }
+        *self.action_id = id;
+        *self.action_bits = 0;
+        *self.action_timer = 0;
+        *self.action_target = target;
+        true
+    }
+
+    fn active(&self) -> bool {
+        wind_job_active(*self.action_id)
+    }
+
+    fn post(&mut self, id: u16, tick: u64) -> bool {
+        let outcome = self.brain.post(id, tick);
+        if outcome.left == Some(3) {
+            self.clear_action();
+            self.brain.kind3_carried = None;
+            self.brain.kind3_dragged = None;
+        }
+        outcome.accepted
+    }
+
+    fn set_slot(&mut self, slot: usize, at: (i32, i32)) {
+        if slot < self.brain.kind3_cells.len() {
+            self.brain.kind3_cells[slot] = at;
+            self.brain.kind3_live |= 1u32 << slot;
+        }
+    }
+
+    fn clear_slot(&mut self, slot: usize) {
+        if slot < self.brain.kind3_cells.len() {
+            self.brain.kind3_live &= !(1u32 << slot);
+        }
+    }
+
+    fn has_slot(&self, slot: usize) -> bool {
+        slot < self.brain.kind3_cells.len()
+            && self.brain.kind3_live & (1u32 << slot) != 0
+    }
+
+    fn face(&mut self, to: (i32, i32)) {
+        let delta = (to.0 - self.at.0, to.1 - self.at.1);
+        if delta != (0, 0) {
+            *self.facing = delta;
+        }
+    }
+
+    fn at_cache(&self, cache: (i32, i32)) -> bool {
+        *self.at == cache
+            || ((self.at.0 - cache.0).abs()
+                + (self.at.1 - cache.1).abs()
+                <= 1)
+    }
+}
+
+fn kind3_room_available(
+    ctx: &Kind3Context,
+    occupant: Option<Kind3Object>,
+) -> Option<RoomKind> {
+    occupant
+        .and_then(|object| object.room)
+        .or(ctx.target_room)
+}
+
+fn kind3_step(
+    actor: &mut Kind3Actor<'_>,
+    tick: u64,
+    ctx: &Kind3Context,
+    rng: &mut u32,
+) -> bool {
+    let cache = ctx.cache;
+    match actor.brain.current {
+        0x0a => {
+            if actor.brain.kind3_timer_9e > 0 {
+                actor.brain.kind3_timer_9e -= 1;
+            }
+            if actor.brain.kind3_deadline != 0
+                && tick >= actor.brain.kind3_deadline
+            {
+                actor.brain.kind3_deadline = 0;
+                return actor.post(0x0c, tick);
+            }
+            if actor.brain.kind3_timer_9e == 0 {
+                let mode = actor.brain.kind3_mode;
+                let msg = match mode {
+                    0 => 0x0e,
+                    1 => 0x0d,
+                    2 => 0x0c,
+                    3 => 9,
+                    4 => 1,
+                    _ => 0x0b,
+                };
+                let timer = ctx
+                    .target
+                    .map(|target| target.species)
+                    .unwrap_or(0)
+                    .saturating_add(0x22)
+                    .saturating_add(
+                        (actor.brain.kind3_word_94 as u8)
+                            .wrapping_mul(29),
+                    );
+                actor.brain.kind3_timer_9e = timer.max(1);
+                if mode == 0 && actor.brain.outer == 0 {
+                    if actor.post(0x0f, tick) {
+                        actor.brain.kind3_mode = 0;
+                    }
+                } else if actor.post(msg, tick) {
+                    actor.brain.kind3_mode = 0;
+                }
+            }
+            true
+        }
+        0x0b => {
+            actor.brain.kind3_busy_3d0 = 0;
+            let accepted = actor.post(0x0a, tick);
+            if accepted {
+                actor.brain.kind3_mode = 0;
+                actor.brain.kind3_flag_99 = 1;
+                actor.brain.kind3_flag_a2 = 0;
+            }
+            accepted
+        }
+        0x0c => {
+            actor.brain.kind3_busy_3d0 = 1;
+            if actor.active() {
+                return true;
+            }
+            if actor.brain.kind3_deadline != 0
+                && tick >= actor.brain.kind3_deadline
+            {
+                actor.brain.kind3_busy_3d0 = 0;
+                return actor.post(0x0a, tick);
+            }
+            *rng = map_rng_step(*rng);
+            let roll = map_rng_draw(*rng) & 0xff;
+            if (0x1a..=0x4a).contains(&roll) {
+                actor.start_action(0x2b, (0, 0));
+            } else if roll > 0x4b {
+                actor.start_action(0x2c, (0, 0));
+            } else if actor.post(0x57, tick) {
+                actor.brain.disarm_deadline = tick + 0x20;
+            }
+            true
+        }
+        0x0d => {
+            actor.set_slot(1, cache);
+            if actor.at_cache(cache) {
+                actor.face(cache);
+                if actor.post(0x0e, tick) {
+                    actor.brain.kind3_saved_8a = 1;
+                    return true;
+                }
+            }
+            actor.clear_slot(1);
+            actor.brain.kind3_saved_8a = 0;
+            actor.brain.kind3_carried = None;
+            actor.post(0x0a, tick)
+        }
+        0x0e => {
+            if actor.active() {
+                return true;
+            }
+            if !actor.has_slot(1) {
+                actor.post(0x0a, tick);
+                return false;
+            }
+            if ctx.walkable {
+                actor.start_action(1, cache);
+                true
+            } else {
+                actor.clear_slot(1);
+                actor.post(0x0a, tick)
+            }
+        }
+        0x0f => {
+            if actor.active() {
+                return true;
+            }
+            if actor.has_slot(3)
+                && actor.has_slot(0x0e)
+                && actor.at_cache(cache)
+            {
+                actor.post(0x10, tick)
+            } else {
+                actor.clear_slot(3);
+                actor.clear_slot(0x0e);
+                actor.clear_action();
+                actor.post(0x0a, tick)
+            }
+        }
+        0x10 => {
+            if actor.active() {
+                return true;
+            }
+            if actor.has_slot(3) || actor.has_slot(0x0e) {
+                actor.start_action(4, cache);
+                return true;
+            }
+            actor.clear_slot(3);
+            actor.clear_slot(0x0e);
+            actor.post(0x0a, tick);
+            actor.brain.kind3_mode = 3;
+            false
+        }
+        0x11 => {
+            if actor.active() {
+                return true;
+            }
+            if actor.has_slot(3)
+                && ctx.slot_state == 1
+                && ctx.walkable
+            {
+                let accepted = actor.post(0x12, tick);
+                if accepted {
+                    actor.brain.kind3_owner_messages =
+                        actor.brain.kind3_owner_messages.saturating_add(1);
+                    return true;
+                }
+            }
+            actor.clear_slot(3);
+            actor.post(0x0a, tick)
+        }
+        0x12 => {
+            if actor.active() {
+                return true;
+            }
+            if actor.has_slot(3) && ctx.walkable {
+                actor.start_action(0x0a, cache);
+                true
+            } else {
+                actor.clear_slot(3);
+                actor.post(0x0a, tick)
+            }
+        }
+        0x13 | 0x14 => {
+            if actor.active() {
+                return true;
+            }
+            if !actor.has_slot(3) {
+                actor.post(0x0a, tick);
+                return false;
+            }
+            if actor.brain.current == 0x13 {
+                if ctx.slot_state == 2 {
+                    let accepted = actor.post(0x14, tick);
+                    if accepted {
+                        actor.brain.kind3_word_94 =
+                            ctx.occupant.map_or(0, |o| o.flag as u16);
+                        return true;
+                    }
+                }
+                actor.clear_slot(3);
+                return actor.post(0x0a, tick);
+            }
+            if ctx.walkable {
+                actor.start_action(5, cache);
+                true
+            } else {
+                actor.clear_slot(3);
+                actor.post(0x0f, tick)
+            }
+        }
+        0x15 | 0x17 | 0x19 => {
+            let slot = match actor.brain.current {
+                0x15 => 6,
+                0x17 => 0x10,
+                _ => 2,
+            };
+            let msg = match actor.brain.current {
+                0x15 => 0x16,
+                0x17 => 0x18,
+                _ => 0x1a,
+            };
+            if actor.has_slot(slot) && actor.at_cache(cache) {
+                actor.face(cache);
+                if actor.post(msg, tick) {
+                    return true;
+                }
+            }
+            actor.clear_slot(slot);
+            actor.clear_action();
+            actor.brain.kind3_carried = None;
+            actor.post(0x0a, tick);
+            false
+        }
+        0x16 | 0x18 => {
+            if actor.active() {
+                return true;
+            }
+            let (slot, action) = if actor.brain.current == 0x16 {
+                (6, 7)
+            } else {
+                (0x10, 8)
+            };
+            if actor.has_slot(slot) && ctx.walkable {
+                actor.start_action(action, cache);
+                true
+            } else {
+                actor.clear_slot(slot);
+                actor.post(0x0a, tick)
+            }
+        }
+        0x1a => {
+            if actor.active() {
+                return true;
+            }
+            if !actor.has_slot(2) {
+                actor.post(0x0a, tick);
+                return false;
+            }
+            actor.brain.kind3_word_94 =
+                (cache.0 as u16).wrapping_shl(8) | cache.1 as u16;
+            actor.brain.kind3_word_96 = 0;
+            if ctx.walkable && ctx.slot_state == 1 {
+                actor.start_action(2, cache);
+                true
+            } else {
+                actor.clear_slot(2);
+                actor.post(0x0a, tick)
+            }
+        }
+        0x1b => {
+            actor.brain.kind3_word_94 = 0;
+            actor.brain.kind3_word_96 = 0;
+            if !actor.has_slot(7) {
+                actor.post(0x0a, tick);
+                return false;
+            }
+            let Some(target) = ctx.target else {
+                actor.post(0x0a, tick);
+                return false;
+            };
+            if target.class == 2
+                && (1..=3).contains(&target.species)
+                && target.property <= 0x555
+            {
+                let amount = target
+                    .property
+                    .min(ctx.occupant.map_or(0, |o| o.amount));
+                actor.clear_slot(7);
+                if amount > 0 {
+                    actor.brain.kind3_word_94 = amount as u16;
+                }
+                actor.post(0x0a, tick)
+            } else {
+                actor.post(0x0a, tick)
+            }
+        }
+        0x1c => {
+            actor.face(ctx.room_centre.unwrap_or(cache));
+            if actor.brain.kind3_turn_ready(ctx.turn_ready) {
+                actor.post(0x1d, tick)
+            } else {
+                false
+            }
+        }
+        0x1d => {
+            let Some(occupant) = ctx.occupant else {
+                actor.post(0x0a, tick);
+                return false;
+            };
+            if occupant.class != 2 {
+                actor.post(0x0a, tick);
+                return false;
+            }
+            let reward = match occupant.flag {
+                5 => (16 * 4) - occupant.property,
+                1 => occupant.amount.saturating_mul(4)
+                    - occupant.property,
+                _ => occupant.amount,
+            }
+            .max(0);
+            actor.brain.kind3_word_94 =
+                reward.min(i32::from(u16::MAX)) as u16;
+            actor.brain.kind3_collected = reward > 0;
+            actor.post(0x0a, tick);
+            true
+        }
+        0x1e => {
+            let ok = ctx
+                .target
+                .is_some_and(|target| {
+                    target.class == 2 && target.property == 0
+                        && target.flag & 0x1c != 0
+                });
+            actor.clear_slot(8);
+            if ok {
+                actor.brain.kind3_thing = ctx.target.map(|t| t.target);
+            }
+            actor.post(0x0a, tick)
+        }
+        0x1f | 0x20 | 0x21 => {
+            let bit = match actor.brain.current {
+                0x1f => 8,
+                0x20 => 0x10,
+                _ => 4,
+            };
+            let room = actor.brain.current != 0x21;
+            let ok = ctx.target.is_some_and(|target| {
+                target.class == 2 && target.flag & bit != 0
+            }) && room
+                && ctx.permission
+                && ctx
+                    .occupant
+                    .map_or(true, |o| o.class != 2);
+            if ok {
+                actor.brain.kind3_room_bonus = true;
+                actor.brain.kind3_thing = ctx.target.map(|t| t.target);
+            }
+            actor.post(0x0a, tick)
+        }
+        0x22 | 0x24 => {
+            let want_property = if actor.brain.current == 0x22 {
+                1
+            } else {
+                0
+            };
+            let msg = if want_property == 1 {
+                0x23u16
+            } else {
+                0x25u16
+            };
+            let Some(target) = ctx.occupant else {
+                actor.clear_slot(1);
+                actor.post(0x0a, tick);
+                return false;
+            };
+            let ok = target.class == 2
+                && target.flag & 0x10 != 0
+                && target.property == want_property
+                && target.species as u16
+                    == actor.brain.kind3_word_94;
+            if ok {
+                actor.set_slot(1, cache);
+                if actor.post(msg, tick) {
+                    actor.brain.kind3_room_bonus = true;
+                    actor.brain.kind3_thing = Some(target.target);
+                    actor.post(0x0a, tick);
+                    return true;
+                }
+            }
+            actor.clear_slot(1);
+            actor.post(0x0a, tick)
+        }
+        0x23 | 0x25 => {
+            let want_property = if actor.brain.current == 0x23 {
+                1
+            } else {
+                0
+            };
+            let Some(linked) = ctx.linked else {
+                actor.clear_slot(1);
+                actor.post(0x0a, tick);
+                return false;
+            };
+            let ok = linked.at == cache
+                && linked.class == 2
+                && linked.flag & 0x10 != 0
+                && linked.property == want_property
+                && linked.species as u16
+                    == actor.brain.kind3_word_94;
+            if ok {
+                actor.brain.kind3_thing = Some(linked.target);
+                actor.brain.kind3_owner_messages =
+                    actor.brain.kind3_owner_messages.saturating_add(1);
+                actor.clear_slot(1);
+                if want_property == 0 {
+                    actor.brain.kind3_collected = true;
+                }
+                actor.post(0x0a, tick);
+                return true;
+            }
+            actor.clear_slot(1);
+            actor.post(0x0a, tick)
+        }
+        0x26 => {
+            actor.set_slot(0x0b, cache);
+            if actor.at_cache(cache) {
+                actor.face(ctx.room_centre.unwrap_or(cache));
+                if actor.post(0x27, tick) {
+                    if ctx.walkable {
+                        actor.start_action(1, cache);
+                    }
+                    return true;
+                }
+            }
+            actor.clear_slot(0x0b);
+            actor.brain.kind3_carried = None;
+            actor.brain.kind3_dragged = None;
+            actor.post(0x0a, tick)
+        }
+        0x27 => {
+            if actor.active() {
+                return true;
+            }
+            actor.clear_slot(0x0b);
+            false
+        }
+        0x28 | 0x29 => {
+            if actor.brain.current == 0x28 {
+                if actor.active() {
+                    return true;
+                }
+                if !actor.has_slot(0x0c) {
+                    actor.post(0x0a, tick);
+                    return false;
+                }
+                actor.clear_slot(0x0c);
+            }
+            if let Some(occupant) = ctx.occupant {
+                if occupant.class == 2
+                    && occupant.property == 0
+                    && occupant.amount > 0
+                {
+                    if actor.brain.current == 0x28
+                        && actor.post(0x29, tick)
+                    {
+                        actor.brain.kind3_saved_8a = 0x0c;
+                        actor.brain.kind3_cache = occupant.at;
+                        actor.brain.kind3_thing = Some(occupant.target);
+                        actor.post(0x0a, tick);
+                        return true;
+                    }
+                    if actor.brain.current == 0x29 {
+                        actor.brain.kind3_collected = true;
+                        actor.clear_action();
+                        return actor.post(0x0a, tick);
+                    }
+                }
+            }
+            actor.post(0x0a, tick)
+        }
+        0x2a => {
+            let ok = actor.has_slot(0x0d);
+            actor.clear_slot(0x0d);
+            if ok && ctx.target.is_some_and(|t| t.class == 0) {
+                actor.brain.kind3_thing = ctx.target.map(|t| t.target);
+                actor.post(0x0a, tick);
+                true
+            } else {
+                actor.post(0x0a, tick);
+                false
+            }
+        }
+        0x2b | 0x2c => {
+            let Some(held) = ctx.target else {
+                actor.post(0x0a, tick);
+                return false;
+            };
+            if held.class != 0 {
+                actor.post(0x0a, tick);
+                return false;
+            }
+            let capacity_ok = ctx.occupant.is_some_and(|object| {
+                object.room.is_some()
+                    && object.limit > 0
+                    && object.amount
+                        + i32::from(object.room_owner)
+                        <= object.limit
+            });
+            let same_tile = cache == *actor.at
+                || (held.at.0 - cache.0).abs()
+                    + (held.at.1 - cache.1).abs()
+                    <= 1;
+            if actor.brain.current == 0x2b && capacity_ok && same_tile {
+                if actor.post(0x2c, tick) {
+                    actor.brain.kind3_saved_8a = 0x0d;
+                    actor.brain.kind3_cache = cache;
+                    actor.brain.kind3_carried = Some(held.target);
+                    actor.brain.set_flags_462_bit(3, true);
+                    actor.brain.set_flags_462_bit(0, true);
+                    return true;
+                }
+                actor.post(0x0a, tick);
+                return false;
+            }
+            if capacity_ok {
+                if actor.brain.current == 0x2c
+                    && actor.post(0x2e, tick)
+                    || actor.brain.current == 0x2b
+                        && actor.post(0x2b, tick)
+                {
+                    actor.brain.kind3_dragged = Some(held.target);
+                    actor.brain.set_flags_462_bit(3, true);
+                    actor.brain.set_flags_462_bit(0, true);
+                    return true;
+                }
+                actor.post(0x2b, tick);
+                return false;
+            }
+            actor.brain.set_flags_462_bit(3, true);
+            actor.brain.set_flags_462_bit(0, true);
+            actor.post(0x0a, tick);
+            false
+        }
+        0x2d => {
+            let room_owned = ctx
+                .occupant
+                .is_some_and(|object| object.flag & 1 != 0);
+            if room_owned {
+                actor.brain.set_flags_462_bit(3, true);
+                actor.brain.set_flags_462_bit(0, true);
+                actor.post(0x0a, tick);
+                return false;
+            }
+            let target = ctx.target.or(ctx.linked);
+            if target.is_some_and(|t| t.class == 0) {
+                actor.brain.set_flags_462_bit(3, true);
+                actor.brain.set_flags_462_bit(0, true);
+                actor.post(0x0a, tick);
+                true
+            } else {
+                actor.post(0x0a, tick);
+                false
+            }
+        }
+        0x2e => {
+            actor.brain.set_flags_462_bit(3, true);
+            actor.brain.set_flags_462_bit(0, true);
+            actor.post(0x0a, tick)
+        }
+        0x2f | 0x30 => {
+            if actor.brain.current == 0x2f {
+                actor.brain.set_flags_462_bit(3, true);
+                actor.brain.set_flags_462_bit(0, true);
+                let room = kind3_room_available(ctx, ctx.occupant);
+                if room.is_some() && ctx.room_centre.is_some() {
+                    actor.set_slot(3, cache);
+                    return actor.post(0x30, tick);
+                }
+                actor.post(1, tick);
+                return actor.post(0x30, tick);
+            }
+            let held = ctx.target.filter(|t| t.class == 0);
+            if let Some(held) = held {
+                actor.brain.kind3_placed = true;
+                actor.brain.kind3_cache = held.at;
+                actor.brain.kind3_carried = None;
+                actor.brain.kind3_dragged = None;
+                *actor.facing = (-1, 0);
+                actor.post(0x0a, tick);
+                true
+            } else {
+                actor.post(0x0a, tick);
+                false
+            }
+        }
+        0x31 => {
+            actor.brain.portal_remove_now = true;
+            actor.clear_action();
+            true
+        }
+        0x32 => true,
+        0x33 => {
+            if actor.active() && *actor.action_id != 0x15 {
+                return true;
+            }
+            actor.start_action(0x3d, (0, 0));
+            actor.post(0x34, tick);
+            true
+        }
+        0x34 => {
+            if actor.active() {
+                return true;
+            }
+            actor.brain.set_flags_462_bit(3, true);
+            actor.brain.set_flags_462_bit(0, true);
+            let outer = actor.brain.outer;
+            actor.post(outer, tick)
+        }
+        _ => false,
+    }
+}
+
+impl MessageBrain {
+    fn kind3_turn_ready(&self, ready: bool) -> bool {
+        ready
+    }
+}
+
+/// Build the kind-3 context from the tile under an actor and its cache.
+fn kind3_context_for(
+    grid: &Grid,
+    at: (i32, i32),
+    owner: u8,
+    brain: &MessageBrain,
+) -> Kind3Context {
+    let tile = grid.get(at.0, at.1);
+    let room = tile.and_then(Tile::room);
+    let tile_owner = match grid.owner(at.0, at.1) {
+        0 => owner,
+        value => value,
+    };
+    let cache = if brain.kind3_live != 0 {
+        let slot = (0..brain.kind3_cells.len())
+            .rev()
+            .find(|slot| brain.kind3_live & (1u32 << slot) != 0)
+            .unwrap_or(0);
+        brain.kind3_cells[slot]
+    } else if brain.kind3_cache != (0, 0) {
+        brain.kind3_cache
+    } else {
+        at
+    };
+    let cache_tile = grid.get(cache.0, cache.1);
+    let cache_room = cache_tile.and_then(Tile::room);
+    let cache_owner = match grid.owner(cache.0, cache.1) {
+        0 => owner,
+        value => value,
+    };
+    let object = cache_room.map(|room| Kind3Object {
+        target: CombatTarget::Object(
+            ((cache.0 as u32) << 16) | (cache.1 as u32),
+        ),
+        class: 2,
+        species: 1,
+        at: cache,
+        room: Some(room),
+        room_owner: cache_owner,
+        amount: 1,
+        limit: 100,
+        flag: 0x10,
+        property: 0,
+    });
+    let centre = if cache_room.is_some() {
+        kind3_room_centre(grid, cache, cache_owner, cache_room)
+    } else {
+        kind3_room_centre(grid, at, tile_owner, room)
+    };
+    Kind3Context {
+        owner,
+        tile,
+        tile_owner,
+        room,
+        room_centre: centre,
+        cache,
+        target: object,
+        occupant: object,
+        linked: None,
+        walkable: cache_tile.is_some_and(Tile::is_walkable),
+        turn_ready: true,
+        slot_state: if object.is_some() { 1 } else { 0 },
+        permission: true,
+        empty_cell_ok: true,
+        target_room: cache_room.or(room),
+    }
+}
+
+/// Approximate the centre `0x44c910` returns for a room at `at`.
+fn kind3_room_centre(
+    grid: &Grid,
+    at: (i32, i32),
+    owner: u8,
+    room: Option<RoomKind>,
+) -> Option<(i32, i32)> {
+    let kind = room?;
+    let mut sum_x = 0i64;
+    let mut sum_y = 0i64;
+    let mut count = 0i64;
+    for (other, tiles) in grid_room_list_for(grid, owner, owner == 0) {
+        let decoded = RoomKind::from_kwd_index(u32::from(other));
+        if decoded != Some(kind) || !tiles.contains(&at) {
+            continue;
+        }
+        for &(x, y) in &tiles {
+            sum_x += i64::from(x);
+            sum_y += i64::from(y);
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    Some(((sum_x / count) as i32, (sum_y / count) as i32))
 }
 
 /// `room_index_at_for` over an explicit grid, so callers holding a grid
@@ -28406,6 +29579,19 @@ impl World {
                     {
                         let _ = creature.post_message(1, tick);
                     }
+                    let kind3_ctx = kind3_context_for(
+                        &grid,
+                        creature.at,
+                        side,
+                        &creature.brain,
+                    );
+                    if let Some(false) = creature.run_kind3_job_handler(
+                        tick,
+                        &kind3_ctx,
+                        &mut self.map_rng,
+                    ) {
+                        let _ = creature.post_message(1, tick);
+                    }
                     if let Some(false) = creature
                         .run_kind20_b9_handler_at(
                             room_tile,
@@ -28979,6 +30165,8 @@ impl World {
                         side,
                         creature.at,
                         creature.panic >= 3,
+                        creature.kind == CreatureKind::Imp,
+                        creature.kind.group_fear(),
                         creature.fear_threshold(),
                         flags,
                         &grid,
@@ -29011,6 +30199,15 @@ impl World {
                         kind2_target_point(&creature.brain)
                             .map(|point| point.tile())
                     {
+                        let side = creature_side(creature, keeper);
+                        let route = path_route_for(
+                            &grid, &doors, side, creature.at, point,
+                        );
+                        sync_kind2_route(
+                            &mut creature.brain,
+                            creature.at,
+                            &route,
+                        );
                         let from =
                             motion::SubTilePoint::from_tile(creature.at);
                         let to = motion::SubTilePoint::from_tile(point);
@@ -31744,6 +32941,19 @@ impl World {
                     {
                         let _ = hero.brain.post(1, self.tick);
                     }
+                    let kind3_ctx = kind3_context_for(
+                        &grid,
+                        hero.at,
+                        hero.effective_side(),
+                        &hero.brain,
+                    );
+                    if let Some(false) = hero.run_kind3_job_handler(
+                        self.tick,
+                        &kind3_ctx,
+                        &mut self.map_rng,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
                     let b9_tile = grid.get(hero.at.0, hero.at.1);
                     let b9_owner = grid.owner(hero.at.0, hero.at.1);
                     if let Some(false) = hero.run_kind20_b9_handler_at(
@@ -32334,6 +33544,8 @@ impl World {
                         hero.effective_side(),
                         hero.at,
                         hero.panic >= 3,
+                        false,
+                        0,
                         hero.fear_threshold(&self.curves),
                         flags,
                         &grid,
@@ -32366,6 +33578,15 @@ impl World {
                         kind2_target_point(&hero.brain)
                             .map(|point| point.tile())
                     {
+                        let side = hero.effective_side();
+                        let route = path_route_for(
+                            &grid, &doors, side, hero.at, point,
+                        );
+                        sync_kind2_route(
+                            &mut hero.brain,
+                            hero.at,
+                            &route,
+                        );
                         let from =
                             motion::SubTilePoint::from_tile(hero.at);
                         let to = motion::SubTilePoint::from_tile(point);
@@ -57572,6 +58793,147 @@ mod tests {
         );
         assert!(matches!(outcome, Kind2ChaseOutcome::TailSix));
         assert_eq!(reset.kind2_target_counter, 0);
+    }
+
+    #[test]
+    fn kind2_world_reacquires_lowest_scoring_live_enemy() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut goblin = Creature::new(1, CreatureKind::Troll, (5, 5));
+        goblin.owner = GOOD_PLAYER;
+        goblin.brain.current = 8;
+        goblin.brain.outer = 0xda;
+        let key = CombatTarget::Creature(1);
+        let mut ring = CombatRing::default();
+        ring.scratch = Some(CombatTarget::Hero(50));
+        world.combat_links.insert(key, ring);
+        world.creatures.push(goblin);
+        let mut far = test_hero(50, (9, 5), 100);
+        far.turncoat_timer = 1;
+        far.turncoat_player = 3;
+        let mut near = test_hero(20, (6, 5), 100);
+        near.turncoat_timer = 1;
+        near.turncoat_player = 3;
+        world.heroes.push(far);
+        world.heroes.push(near);
+        world.run_creatures();
+        let ring = &world.combat_links[&key];
+        assert_eq!(
+            ring.scratch,
+            Some(CombatTarget::Hero(20)),
+            "the nearer hero wins the score"
+        );
+        assert_eq!(
+            (
+                world.creatures[0].brain.current,
+                world.creatures[0].brain.outer,
+            ),
+            (0xda, 1),
+            "a changed target cancels the chase"
+        );
+    }
+
+    #[test]
+    fn kind3_job_handlers_follow_jobs_slots_and_leave() {
+        let mut c = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        let mut ctx = Kind3Context {
+            cache: (4, 4),
+            ..Kind3Context::default()
+        };
+        let mut rng = 1;
+        c.brain.current = 0x0b;
+        assert_eq!(c.run_kind3_job_handler(1, &ctx, &mut rng), Some(true));
+        assert_eq!(c.brain.current, 0x0a);
+        assert_eq!(c.brain.kind3_flag_99, 1);
+        assert_eq!(c.brain.kind3_busy_3d0, 0);
+
+        c.brain.current = 0x0c;
+        c.brain.kind3_deadline = 100;
+        c.action_id = 0;
+        rng = 0xffff_ff80;
+        assert_eq!(c.run_kind3_job_handler(5, &ctx, &mut rng), Some(true));
+        assert_eq!(c.brain.kind3_busy_3d0, 1);
+        assert!(c.action_id != 0 || c.brain.current == 0x57);
+
+        c.brain.current = 0x0d;
+        ctx.walkable = true;
+        c.at = (4, 4);
+        assert_eq!(c.run_kind3_job_handler(6, &ctx, &mut rng), Some(true));
+        assert_eq!(c.brain.current, 0x0e);
+        c.action_id = 0;
+        assert_eq!(c.run_kind3_job_handler(7, &ctx, &mut rng), Some(true));
+        assert_eq!(c.action_id, 1);
+        assert_eq!(c.action_target, (4, 4));
+
+        c.brain.current = 0x31;
+        assert_eq!(c.run_kind3_job_handler(8, &ctx, &mut rng), Some(true));
+        assert!(c.brain.portal_remove_now);
+        c.brain.current = 0x33;
+        c.action_id = 0;
+        assert_eq!(c.run_kind3_job_handler(9, &ctx, &mut rng), Some(true));
+        assert_eq!(c.action_id, 0x3d);
+        c.brain.kind3_carried = Some(CombatTarget::Creature(9));
+        c.brain.current = 0x31;
+        c.post_message(1, 10);
+        assert_eq!(c.action_id, 0, "leaving kind 3 cancels the job");
+        assert_eq!(c.brain.kind3_carried, None);
+    }
+
+    #[test]
+    fn kind3_room_handlers_keep_carried_thing_and_collect() {
+        let mut c = Creature::new(1, CreatureKind::Imp, (4, 4));
+        let held = Kind3Object {
+            target: CombatTarget::Object(7),
+            class: 0,
+            at: (4, 4),
+            ..Kind3Object::default()
+        };
+        let room = Kind3Object {
+            target: CombatTarget::Object(8),
+            class: 2,
+            room: Some(RoomKind::Treasury),
+            room_owner: 0,
+            amount: 3,
+            limit: 9,
+            flag: 0x10,
+            ..Kind3Object::default()
+        };
+        let ctx = Kind3Context {
+            cache: (4, 4),
+            target: Some(held),
+            occupant: Some(room),
+            ..Kind3Context::default()
+        };
+        let mut rng = 1;
+        c.brain.current = 0x2b;
+        assert_eq!(c.run_kind3_job_handler(1, &ctx, &mut rng), Some(true));
+        assert_eq!(c.brain.current, 0x2c);
+        assert_eq!(c.brain.kind3_saved_8a, 0x0d);
+        assert_eq!(c.brain.kind3_carried, Some(CombatTarget::Object(7)));
+        assert_ne!(c.brain.flags_462 & 0x09, 0);
+
+        let mut collector = Creature::new(2, CreatureKind::Imp, (4, 4));
+        collector.brain.current = 0x29;
+        let mut reward = room;
+        reward.amount = 5;
+        let ctx = Kind3Context {
+            cache: (4, 4),
+            occupant: Some(reward),
+            ..Kind3Context::default()
+        };
+        assert_eq!(
+            collector.run_kind3_job_handler(2, &ctx, &mut rng),
+            Some(true)
+        );
+        assert!(collector.brain.kind3_collected);
+        assert_eq!(collector.brain.current, 0x0a);
+
+        let mut hero = test_hero(9, (4, 4), 100);
+        hero.brain.current = 0x32;
+        assert_eq!(hero.run_kind3_job_handler(3, &ctx, &mut rng), Some(true));
+        hero.brain.current = 0x40;
+        assert_eq!(hero.run_kind3_job_handler(4, &ctx, &mut rng), None);
     }
 
     #[test]

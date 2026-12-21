@@ -826,8 +826,12 @@ both passes: action-state 4 accepts early, an Imp rebuilds its endpoints,
 the threshold updates the stop bit and marker, `07` checks the target
 room through a scan-order anchor stand-in, and `09` counts down in
 `kind2_wait` before tail-calling `06` or cancelling. Point posts populate
-the 12.12 target union and endpoint state. The port still steps tile by
-tile, and the full velocity path remains unported.
+the 12.12 target union and endpoint state. `motion.rs` now carries the
+route model: `MotionRoute` holds BFS waypoints, a 12.12 position, 16.16
+remaining length, `0x4CB600` progress and per-tick `advance`, and
+`velocity_for_move_cooldown` spreads a tile over the cooldown. Kind-2
+world movement syncs the route endpoints and counters into `MessageBrain`;
+the world still steps tile by tile between synced sub-tile updates.
 
 `+0xF0E` is **health per chicken**: the
 definition word `+0x694` that all four eating paths heal by, capped by the
@@ -4553,10 +4557,17 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   tail to `06`, category-3 stand-off offset (exact `0x6b59e8`/`0x6b61e8`
   sin/cos tables) and `kind2_point` commit are modelled, with
   `0x45e210`/`0x486cf0` cleanup requests applied to `combat_links` and
-  `reach_flags`. The `0x45bea0` reacquisition, `0x45ff30` ring scan,
-  `0x449e70` tile line and the runtime-initialized globals are explicit
-  stand-ins; the full velocity path and `0x45bea0` target finder remain
-  open. Full job priorities are now decoded
+  `reach_flags`. `kind2_find_target` now runs the real `0x45bea0` scan:
+  live hostile class-0 actors with a free ring slot are scored by
+  `target_score`; near candidates need `line_is_clear`, non-Imp far
+  candidates fall back to `path_is_reachable`, and the lowest score wins.
+  `0x45ff30` ring scan, `0x449e70` tile line and runtime-initialized
+  globals remain stand-ins. All 43 kind-3 handlers `0x0a`..`0x34` run from
+  both passes through `Kind3Actor`/`Kind3Context`/`kind3_step`, with
+  `MessageBrain` slots replacing the job manager, tile/cache/room context
+  built per pass, and explicit stand-ins for manager queries; leaving kind
+  3 cancels the action and clears carried and dragged ids. Full job
+  priorities are now decoded
 
   as data (`Player::ai_job_order`, `AI_JOB_NAMES`), the complete 20-realm map
   set and real combat pacing are still open.
