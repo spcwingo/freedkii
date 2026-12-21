@@ -509,6 +509,12 @@ pub const TRAP_REPAIR_PERIOD_TICKS: u32 =
 pub const TRAP_PULSE_STEP_TICKS: u32 = TICKS_PER_ENGINE_TURN;
 /// Steps of the Trigger pulse countdown (`+0x10C` starts at 4).
 pub const TRAP_PULSE_STEPS: u8 = 4;
+/// The level cadence in engine turns, `DAT_006dd618`.
+///
+/// Every shipped level carries 4 at its record's `+0x1182` word. State-15
+/// torture uses this byte for its countdown, duration step and threshold
+/// scale.
+pub const LEVEL_CADENCE_TURNS: u8 = 4;
 /// Engine ticks in one level cadence step.
 ///
 /// `Level+0x12b6` is copied from the level record's `+0x1182` word and is 4 in
@@ -517,7 +523,8 @@ pub const TRAP_PULSE_STEPS: u8 = 4;
 /// counter by. The count is engine turns, and the simulation runs four of
 /// them a second, so one cadence step is a second, or
 /// [`TICKS_PER_ENGINE_TURN`] × 4 port ticks.
-pub const ROOM_CADENCE_TICKS: u64 = 4 * TICKS_PER_ENGINE_TURN as u64;
+pub const ROOM_CADENCE_TICKS: u64 =
+    LEVEL_CADENCE_TURNS as u64 * TICKS_PER_ENGINE_TURN as u64;
 /// The exponent in the hatchery's generation-time curve.
 ///
 /// `FUN_004d33d0` divides the base time by `pow(tiles, 0.315477776)`, the double
@@ -1103,6 +1110,7 @@ pub struct LevelCurves {
     gold: [u16; MAX_LEVEL as usize + 1],
     disarm: [u16; MAX_LEVEL as usize + 1],
     scale: [u16; MAX_LEVEL as usize + 1],
+    torture: [u16; MAX_LEVEL as usize + 1],
 }
 
 impl Default for LevelCurves {
@@ -1119,6 +1127,7 @@ impl Default for LevelCurves {
             gold: [100; MAX_LEVEL as usize + 1],
             disarm: [100; MAX_LEVEL as usize + 1],
             scale: [100; MAX_LEVEL as usize + 1],
+            torture: [100; MAX_LEVEL as usize + 1],
         }
     }
 }
@@ -1148,6 +1157,7 @@ impl LevelCurves {
             17 => &mut self.research,
             18 => &mut self.manufacturing,
             20 => &mut self.disarm,
+            24 => &mut self.torture,
             29 => &mut self.scale,
             _ => return false,
         };
@@ -1229,6 +1239,15 @@ impl LevelCurves {
         u32::from(self.scale[level.min(MAX_LEVEL) as usize])
     }
 
+    /// Torture-threshold percentage at `level` (row 24).
+    ///
+    /// State-15 think `0x476230` scales the definition threshold
+    /// `def+0x76c` by this row for levels above 1. The shipped cells are
+    /// 105, 110, 115, 120, 130, 140, 150, 200 and 300 at levels 2..10.
+    pub fn torture_percent(&self, level: u32) -> u32 {
+        u32::from(self.torture[level.min(MAX_LEVEL) as usize])
+    }
+
     /// Mana-contribution percentage at `level` (row 10, definition `+0x6a2`).
     ///
     /// The shipped cells are 100 % at every level but 4, where the global
@@ -1250,8 +1269,8 @@ impl LevelCurves {
     }
 
     /// The percentages in save order: health, damage, experience, research,
-    /// manufacturing, mana, gold speed, fear, threat, disarm and scale for
-    /// levels 1..=10.
+    /// manufacturing, mana, gold speed, fear, threat, disarm, scale and
+    /// torture for levels 1..=10.
     ///
     /// Each row is appended after the earlier ones so a save written before
     /// it maps the words it has and leaves the rest at 100.
@@ -1269,6 +1288,7 @@ impl LevelCurves {
             &self.threat,
             &self.disarm,
             &self.scale,
+            &self.torture,
         ] {
             for level in 1..=MAX_LEVEL as usize {
                 out.push_str(&format!(" {}", row[level]));
@@ -1283,7 +1303,8 @@ impl LevelCurves {
     /// saves from before the mana row carry 50 and keep its default of 100;
     /// saves from before the gold row carry 60 and keep its default of 100;
     /// saves from before the disarm row carry 90 and keep its default of 100;
-    /// saves before the scale row carry 100 and keep its default of 100.
+    /// saves before the scale row carry 100 and keep its default of 100;
+    /// saves before the torture row carry 110 and keep its default of 100.
     pub fn set_save_words(&mut self, words: &[u16]) -> bool {
         let width = MAX_LEVEL as usize;
         if words.len() < 3 * width || words.len() % width != 0 {
@@ -1301,6 +1322,7 @@ impl LevelCurves {
             &mut self.threat,
             &mut self.disarm,
             &mut self.scale,
+            &mut self.torture,
         ];
         for (row, slot) in rows.into_iter().enumerate() {
             if row * width >= words.len() {
@@ -3318,6 +3340,97 @@ pub fn creature_record_message_cost(kwd_index: u8) -> Option<u32> {
 /// which makes `FUN_004a60e0` skip the lightning block entirely.
 pub fn creature_record_lightning_skip(kwd_index: u8) -> bool {
     matches!(kwd_index, 21 | 28)
+}
+
+/// Shipped `Creatures.kwd` `+0x107F` torture health deltas, in 1-based
+/// record order. Negative values damage the victim; zero rows (Troll and
+/// Mistress-like set) take no health.
+const CREATURE_RECORD_TORTURE_DAMAGE: [i16; 44] = [
+    -9, -15, -25, 0, -8, -18, -10, -13, -13, -8, -15, -12, -17, -8, -25,
+    -12, -7, -15, -12, -12, -9, -15, -15, -15, -14, -15, -9, -9, -25,
+    -30, -15, -12, -10, -8, -8, -18, -13, 0, -15, -15, -25, -12, -15,
+    -15,
+];
+
+/// Torture health delta at `Creatures.kwd +0x107F` for a 1-based row.
+pub fn creature_record_torture_damage(kwd_index: u8) -> Option<i32> {
+    let index = usize::from(kwd_index).checked_sub(1)?;
+    CREATURE_RECORD_TORTURE_DAMAGE
+        .get(index)
+        .map(|value| i32::from(*value))
+}
+
+/// Shipped `Creatures.kwd` `+0x1081` torture event-timer deltas, in 1-based
+/// record order: 1092 everywhere but row 4 (zero) and row 38 (-1000).
+const CREATURE_RECORD_TORTURE_TIMER: [i16; 44] = [
+    1092, 1092, 1092, 0, 1092, 1092, 1092, 1092, 1092, 1092, 1092,
+    1092, 1092, 1092, 1092, 1092, 1092, 1092, 1092, 1092, 1092, 1092,
+    1092, 1092, 1092, 1092, 1092, 1092, 1092, 1092, 1092, 1092, 1092,
+    1092, 1092, 1092, 1092, -1000, 1092, 1092, 1092, 1092, 1092, 1092,
+];
+
+/// Torture timer delta at `Creatures.kwd +0x1081` for a 1-based row.
+pub fn creature_record_torture_timer_delta(kwd_index: u8) -> Option<i32> {
+    let index = usize::from(kwd_index).checked_sub(1)?;
+    CREATURE_RECORD_TORTURE_TIMER
+        .get(index)
+        .map(|value| i32::from(*value))
+}
+
+/// Shipped `Creatures.kwd` `+0xEF4` raw torture thresholds, in 1-based
+/// record order.
+const CREATURE_RECORD_TORTURE_RAW: [i32; 44] = [
+    327680, 1228800, 819200, 1146880, 491520, 327680, 327680, 983040,
+    491520, 491520, 491520, 163840, 983040, 327680, 819200, 491520,
+    327680, 491520, 983040, 655360, 131072000, 983040, 983040, 491520,
+    983040, 1228800, 327680, 131072000, 1474560, 1474560, 1228800,
+    163840, 327680, 491520, 491520, 327680, 491520, 1146880, 491520,
+    491520, 819200, 983040, 983040, 983040,
+];
+
+/// Raw torture threshold `Creatures.kwd +0xEF4` for a 1-based row.
+pub fn creature_record_torture_threshold_raw(kwd_index: u8) -> Option<i32> {
+    let index = usize::from(kwd_index).checked_sub(1)?;
+    CREATURE_RECORD_TORTURE_RAW.get(index).copied()
+}
+
+/// Definition torture threshold `def+0x76c = (raw * cadence) >> 12`.
+///
+/// The loader computes this with 32-bit `imul` and a logical shift right
+/// by 12 (`0x48b6ac`). `cadence` is the shipped level cadence 4.
+pub fn creature_record_torture_threshold(
+    kwd_index: u8,
+    cadence: u8,
+) -> Option<i32> {
+    let raw = creature_record_torture_threshold_raw(kwd_index)?;
+    let scaled = (i64::from(raw) * i64::from(cadence)) >> 12;
+    Some(scaled as i32)
+}
+
+/// Shipped `Creatures.kwd` `+0xF4D` room-space weights, in 1-based order.
+/// Every shipped row is 1.
+const CREATURE_RECORD_ROOM_SPACE: [u8; 44] = [1; 44];
+
+/// Room capacity a creature takes in a room, `def+0x672` (`+0xF4D`).
+pub fn creature_record_room_space(kwd_index: u8) -> Option<u32> {
+    let index = usize::from(kwd_index).checked_sub(1)?;
+    CREATURE_RECORD_ROOM_SPACE
+        .get(index)
+        .map(|value| u32::from(*value))
+}
+
+/// Shipped `Creatures.kwd` `+0xF02` owner-change groups, in 1-based order.
+/// Values 0, 1 and 2 select the three relation-action pairs in `0x4e6f50`.
+const CREATURE_RECORD_OWNER_CHANGE_GROUP: [u8; 44] = [
+    3, 2, 2, 2, 1, 2, 2, 1, 2, 0, 2, 3, 2, 3, 2, 1, 2, 3, 1, 2, 2,
+    2, 2, 3, 2, 2, 2, 2, 2, 2, 2, 3, 2, 1, 0, 2, 2, 2, 2, 3, 2, 1,
+    2, 2,
+];
+
+/// Owner-change group at `Creatures.kwd +0xF02` for a 1-based row.
+pub fn creature_record_owner_change_group(kwd_index: u8) -> Option<u8> {
+    let index = usize::from(kwd_index).checked_sub(1)?;
+    CREATURE_RECORD_OWNER_CHANGE_GROUP.get(index).copied()
 }
 
 /// The creature types available to the Keeper. Names are the shipped DK2
@@ -6437,6 +6550,9 @@ impl Creature {
         if matches!(kind, 4 | 5 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 31) {
             self.room_member = None;
         }
+        if kind == 15 {
+            self.brain.leave_torture_state();
+        }
     }
 
     /// Recovered enter bodies for the room-member states.
@@ -6444,6 +6560,12 @@ impl Creature {
         let room = tile.and_then(Tile::room);
         if matches!(kind, 4 | 5 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 31) {
             self.room_member = room;
+        }
+        if kind == 15 {
+            self.brain.torture_entered = false;
+            self.brain.torture_enter_pending = true;
+            self.brain.torture_countdown = 0;
+            self.brain.torture_room_owner = 0;
         }
         match kind {
             16 => {
@@ -7386,6 +7508,140 @@ impl Creature {
         Some(self.post_message(0x7d, tick).accepted)
     }
 
+    /// Run the state-15 enter handler `0x4760f0`.
+    ///
+    /// The tile must be a room tile, the room must belong to the actor's
+    /// side or be a Prison, Torture Chamber, Casino or Combat Pit, and the
+    /// room must have space for the actor's record room weight. On success
+    /// the actor joins the room, records the room owner and loads the
+    /// countdown with the shipped cadence 4.
+    pub fn run_torture_state_enter_at(
+        &mut self,
+        context: TortureStateContext,
+    ) -> Option<bool> {
+        if self.brain.active_kind() != Some(15) {
+            return None;
+        }
+        let Some(room) = context.tile.and_then(Tile::room) else {
+            return Some(false);
+        };
+        let owned = context.room_owner == context.actor_side;
+        let open = matches!(
+            room,
+            RoomKind::Prison
+                | RoomKind::TortureChamber
+                | RoomKind::Casino
+                | RoomKind::CombatPit
+        );
+        if !owned && !open {
+            return Some(false);
+        }
+        let space = creature_record_room_space(context.record).unwrap_or(1);
+        if space.saturating_add(context.used) > context.capacity {
+            return Some(false);
+        }
+        self.room_member = Some(room);
+        self.brain.torture_entered = true;
+        self.brain.torture_countdown = LEVEL_CADENCE_TURNS;
+        self.brain.torture_room_owner = context.room_owner;
+        Some(true)
+    }
+
+    /// Run the state-15 think handler `0x476230`.
+    ///
+    /// Decrements the countdown byte and returns while it is nonzero. Once
+    /// it expires, the handler adds the shipped cadence to
+    /// `TorturedDuration`, applies the record health delta, advances timer
+    /// index 5 when the saved room owner still matches, and either runs the
+    /// owner-change branch when leaving, or resets the countdown and tests
+    /// the level-scaled threshold. Crossing the threshold rolls variable
+    /// 234 for a kill or runs the conversion owner change.
+    pub fn run_torture_state_think_at(
+        &mut self,
+        grid: &mut Grid,
+        map_rng: &mut u32,
+        curves: &LevelCurves,
+        context: TortureStateContext,
+    ) -> Option<TortureThinkOutcome> {
+        if self.brain.active_kind() != Some(15) {
+            return None;
+        }
+        if self.brain.torture_countdown != 0 {
+            self.brain.torture_countdown -= 1;
+            return Some(TortureThinkOutcome::Returned(true));
+        }
+        let tile = grid.get(self.at.0, self.at.1);
+        let record = context.record;
+        self.brain.torture_duration = self
+            .brain
+            .torture_duration
+            .wrapping_add(u16::from(LEVEL_CADENCE_TURNS));
+        let delta = creature_record_torture_damage(record).unwrap_or(0);
+        if delta < 0 {
+            self.take_damage_with_flags(-delta, context.record_flags);
+        } else if delta > 0
+            && self.hp > 0
+            && context.record_flags & HEALTH_CHANGE_IMMUNE_FLAG == 0
+        {
+            let max = self.max_hp();
+            self.hp = self.hp.saturating_add(delta).min(max);
+        }
+        if self.brain.torture_room_owner == context.actor_side {
+            let timer =
+                creature_record_torture_timer_delta(record).unwrap_or(0);
+            self.brain.advance_timer_with_room_event(
+                5,
+                timer,
+                8,
+                context.timers_enabled,
+            );
+        }
+        if tile.and_then(Tile::room).is_none() {
+            return Some(TortureThinkOutcome::Returned(true));
+        }
+        if context.actor_side != context.room_owner && self.brain.leaving {
+            let action = torture_owner_change_action(
+                record,
+                context.owner_allied,
+                map_rng,
+            );
+            return Some(TortureThinkOutcome::OwnerChanged(action));
+        }
+        self.brain.torture_countdown = LEVEL_CADENCE_TURNS;
+        let base = creature_record_torture_threshold(
+            record,
+            LEVEL_CADENCE_TURNS,
+        )
+        .unwrap_or(0);
+        let level = self.level();
+        let threshold = if level <= 1 {
+            base
+        } else {
+            let percent = curves.torture_percent(level) as i32;
+            ((i64::from(base) * i64::from(percent)) / 100) as i32
+        };
+        if i32::from(self.brain.torture_duration) <= threshold {
+            return Some(TortureThinkOutcome::Returned(true));
+        }
+        self.brain.torture_duration = 0;
+        if context.actor_side == context.room_owner {
+            return Some(TortureThinkOutcome::Returned(true));
+        }
+        if torture_kill_roll(map_rng) < u32::from(context.kill_percent) {
+            self.hp = 0;
+            return Some(TortureThinkOutcome::Killed);
+        }
+        let from = context.actor_side;
+        let to = context.room_owner;
+        self.set_owner_mapped(grid, to);
+        self.brain.reset_event_timer_block(context.timers_enabled);
+        self.brain.torture_word_66 = 0;
+        self.brain.torture_word_95 = 0;
+        self.brain.torture_word_97 = 0;
+        self.brain.torture_word_99 = 0;
+        Some(TortureThinkOutcome::Converted { from, to })
+    }
+
     /// Run the decoded kind-15 Torture Chamber handler `0x7f`.
     ///
     /// Requires a Torture Chamber tile and an occupied station object in
@@ -8228,7 +8484,7 @@ impl Creature {
         self.brain.force_vector = [0; 3];
         self.brain.dying = false;
         self.brain.reach_flags = 0;
-        self.brain.room_word_4e9 = 0;
+        self.brain.torture_duration = 0;
         self.brain.attacking = false;
         self.brain.attacking_id = None;
         self.brain.trap_point = None;
@@ -8493,7 +8749,7 @@ impl Creature {
                 }
                 Some(Tile::TortureChamber) => {
                     if !is_imp {
-                        self.brain.room_word_4e9 = 0;
+                        self.brain.torture_duration = 0;
                         if self.post_message(0x7f, tick).accepted {
                             return Some(true);
                         }
@@ -11093,6 +11349,129 @@ impl Hero {
         Some(true)
     }
 
+    /// Hero state-15 enter `0x4760f0`; see
+    /// [`Creature::run_torture_state_enter_at`].
+    pub fn run_torture_state_enter_at(
+        &mut self,
+        context: TortureStateContext,
+    ) -> Option<bool> {
+        if self.brain.active_kind() != Some(15) {
+            return None;
+        }
+        let Some(room) = context.tile.and_then(Tile::room) else {
+            return Some(false);
+        };
+        let owned = context.room_owner == context.actor_side;
+        let open = matches!(
+            room,
+            RoomKind::Prison
+                | RoomKind::TortureChamber
+                | RoomKind::Casino
+                | RoomKind::CombatPit
+        );
+        if !owned && !open {
+            return Some(false);
+        }
+        let space = creature_record_room_space(context.record).unwrap_or(1);
+        if space.saturating_add(context.used) > context.capacity {
+            return Some(false);
+        }
+        self.brain.torture_entered = true;
+        self.brain.torture_countdown = LEVEL_CADENCE_TURNS;
+        self.brain.torture_room_owner = context.room_owner;
+        Some(true)
+    }
+
+    /// Hero state-15 think `0x476230`; see
+    /// [`Creature::run_torture_state_think_at`].
+    pub fn run_torture_state_think_at(
+        &mut self,
+        grid: &mut Grid,
+        map_rng: &mut u32,
+        curves: &LevelCurves,
+        context: TortureStateContext,
+    ) -> Option<TortureThinkOutcome> {
+        if self.brain.active_kind() != Some(15) {
+            return None;
+        }
+        if self.brain.torture_countdown != 0 {
+            self.brain.torture_countdown -= 1;
+            return Some(TortureThinkOutcome::Returned(true));
+        }
+        let tile = grid.get(self.at.0, self.at.1);
+        let record = context.record;
+        self.brain.torture_duration = self
+            .brain
+            .torture_duration
+            .wrapping_add(u16::from(LEVEL_CADENCE_TURNS));
+        let delta = creature_record_torture_damage(record).unwrap_or(0);
+        if delta < 0 {
+            self.take_damage_with_flags(-delta, context.record_flags);
+        } else if delta > 0
+            && self.hp > 0
+            && context.record_flags & HEALTH_CHANGE_IMMUNE_FLAG == 0
+        {
+            self.hp = self
+                .hp
+                .saturating_add(delta)
+                .min(self.max_hp.max(1));
+        }
+        if self.brain.torture_room_owner == context.actor_side {
+            let timer =
+                creature_record_torture_timer_delta(record).unwrap_or(0);
+            self.brain.advance_timer_with_room_event(
+                5,
+                timer,
+                8,
+                context.timers_enabled,
+            );
+        }
+        if tile.and_then(Tile::room).is_none() {
+            return Some(TortureThinkOutcome::Returned(true));
+        }
+        if context.actor_side != context.room_owner && self.brain.leaving {
+            let action = torture_owner_change_action(
+                record,
+                context.owner_allied,
+                map_rng,
+            );
+            return Some(TortureThinkOutcome::OwnerChanged(action));
+        }
+        self.brain.torture_countdown = LEVEL_CADENCE_TURNS;
+        let base = creature_record_torture_threshold(
+            record,
+            LEVEL_CADENCE_TURNS,
+        )
+        .unwrap_or(0);
+        let level = self.level;
+        let threshold = if level <= 1 {
+            base
+        } else {
+            let percent = curves.torture_percent(level) as i32;
+            ((i64::from(base) * i64::from(percent)) / 100) as i32
+        };
+        if i32::from(self.brain.torture_duration) <= threshold {
+            return Some(TortureThinkOutcome::Returned(true));
+        }
+        self.brain.torture_duration = 0;
+        if context.actor_side == context.room_owner {
+            return Some(TortureThinkOutcome::Returned(true));
+        }
+        if torture_kill_roll(map_rng) < u32::from(context.kill_percent) {
+            self.hp = 0;
+            return Some(TortureThinkOutcome::Killed);
+        }
+        let from = context.actor_side;
+        let to = context.room_owner;
+        self.set_owner_mapped(grid, to);
+        self.brain.reset_event_timer_block(context.timers_enabled);
+        self.brain.torture_word_66 = 0;
+        self.brain.torture_word_95 = 0;
+        self.brain.torture_word_97 = 0;
+        self.brain.torture_word_99 = 0;
+        Some(TortureThinkOutcome::Converted { from, to })
+    }
+
     /// Run the Torture Chamber station handler `0x85` on a hero.
     ///
     /// Same station, distance, owner, action-block, scratch-word, facing
@@ -11311,7 +11690,7 @@ impl Hero {
         self.brain.force_vector = [0; 3];
         self.brain.dying = false;
         self.brain.reach_flags = 0;
-        self.brain.room_word_4e9 = 0;
+        self.brain.torture_duration = 0;
         self.brain.attacking = false;
         self.brain.attacking_id = None;
         self.brain.trap_point = None;
@@ -11575,7 +11954,7 @@ impl Hero {
                     }
                 }
                 Some(Tile::TortureChamber) => {
-                    self.brain.room_word_4e9 = 0;
+                    self.brain.torture_duration = 0;
                     if self.brain.post(0x7f, tick).accepted {
                         return Some(true);
                     }
@@ -14775,6 +15154,103 @@ impl Default for CombatPitContext {
     }
 }
 
+/// One actor already held by a Torture Chamber, for `room+0x68`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TortureOccupant {
+    /// Mapped owner side.
+    pub side: u8,
+    /// Current tile.
+    pub at: (i32, i32),
+    /// Record room-space weight (`+0xF4D`, 1 for every shipped row).
+    pub space: u32,
+}
+
+/// Inputs for the state-15 enter/think handlers `0x4760f0`/`0x476230`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TortureStateContext {
+    /// Tile under the actor.
+    pub tile: Option<Tile>,
+    /// Normalised room owner (an unowned room belongs to the Keeper).
+    pub room_owner: u8,
+    /// Connected room capacity (`room+0x64`).
+    pub capacity: u32,
+    /// Room capacity already used (`room+0x68`).
+    pub used: u32,
+    /// Actor's mapped owner side.
+    pub actor_side: u8,
+    /// The actor's 1-based `Creatures.kwd` record.
+    pub record: u8,
+    /// Record flags for the health change `0x4a98b0`.
+    pub record_flags: u32,
+    /// Whether the port's script alliances treat the sides as allied.
+    pub owner_allied: bool,
+    /// Whether `[0x6321]` bit 0 enables timer updates.
+    pub timers_enabled: bool,
+    /// Variable 234 kill percentage (`[0x6dda75]`, shipped 0).
+    pub kill_percent: u8,
+}
+
+impl Default for TortureStateContext {
+    fn default() -> Self {
+        TortureStateContext {
+            tile: None,
+            room_owner: 0,
+            capacity: 0,
+            used: 0,
+            actor_side: 0,
+            record: 0,
+            record_flags: 0,
+            owner_allied: false,
+            timers_enabled: false,
+            kill_percent: 0,
+        }
+    }
+}
+
+/// Result of one state-15 think call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TortureThinkOutcome {
+    /// Handler returned true or false.
+    Returned(bool),
+    /// The owner-change branch `0x4e6f50` chose this action id.
+    OwnerChanged(u8),
+    /// The conversion branch `0x4e73c0` changed owner.
+    Converted { from: u8, to: u8 },
+    /// The kill roll reached vtable `+0x20` and zeroed health.
+    Killed,
+}
+
+/// Choose the owner-change action `0x4e6f50` queues.
+///
+/// Without a player relationship matrix, different owners add every
+/// group action (all zero in the model) plus action 10, and always add
+/// action 11; allied owners add only action 11. The map RNG advances once.
+fn torture_owner_change_action(
+    record: u8,
+    owner_allied: bool,
+    map_rng: &mut u32,
+) -> u8 {
+    let choices: &[u8] = if owner_allied {
+        &[11]
+    } else {
+        match creature_record_owner_change_group(record).unwrap_or(3) {
+            0 => &[3, 7, 10, 11],
+            1 => &[4, 9, 10, 11],
+            2 => &[5, 8, 10, 11],
+            _ => &[10, 11],
+        }
+    };
+    *map_rng = map_rng_step(*map_rng);
+    let draw = map_rng_draw(*map_rng);
+    choices[(draw % choices.len() as u32) as usize]
+}
+
+/// Advance the map RNG and return the kill roll `% 100`.
+fn torture_kill_roll(map_rng: &mut u32) -> u32 {
+    *map_rng = map_rng_step(*map_rng);
+    map_rng_draw(*map_rng) % 100
+}
+
 enum TortureTail {
     DirectFalse,
     Continue { setup_complete: bool },
@@ -15310,6 +15786,9 @@ pub struct World {
     /// shipped, overridden nowhere. Same adoption as the hatchery base; the
     /// original gates `[player + 0x1c1] < 0x6dd953` at `0x4d3726`.
     pub chicken_cap: u32,
+    /// Variable 234 kill percentage at `0x6dda75`, shipped as 0. State-15
+    /// think rolls `% 100` and kills the victim when the roll is below it.
+    pub torture_death_percent: u8,
     /// The level clock each Keeper's hatchery last laid on: the port's
     /// per-owner `+0x49` stamp. The original stamps each room separately;
     /// one clock per owner is the port's simplification.
@@ -16143,6 +16622,7 @@ impl World {
             chickens: Vec::new(),
             hatchery_base: HATCHERY_BASE,
             chicken_cap: CHICKEN_CAP_PER_SIDE,
+            torture_death_percent: 0,
             hatchery_last: std::collections::BTreeMap::new(),
             heroes_slain: 0,
             score: 0,
@@ -18937,6 +19417,84 @@ impl World {
             dir,
             indoor,
             table_offsets: self.torture_wheel_table_offsets,
+        }
+    }
+
+    /// Build the state-15 inputs from the current grid and occupants.
+    ///
+    /// Room capacity is the connected room's tile count, which is the
+    /// shipped Torture Chamber furniture count. A room owner byte of zero
+    /// is the Keeper, matching [`World::room_list_for`].
+    fn torture_state_context(
+        &self,
+        actor_side: u8,
+        at: (i32, i32),
+        record: u8,
+        record_flags: u32,
+        grid: &Grid,
+        occupants: &[TortureOccupant],
+    ) -> TortureStateContext {
+        let tile = grid.get(at.0, at.1);
+        let keeper = self.keeper_id();
+        let raw_owner = grid.owner(at.0, at.1);
+        let room_owner = if raw_owner == 0 { keeper } else { raw_owner };
+        let mut capacity = 0u32;
+        let mut used = 0u32;
+        if let Some(room) = tile.and_then(Tile::room) {
+            let kind = room.kwd_index();
+            let accept_unowned = room_owner == keeper;
+            let mut tiles = vec![at];
+            let mut seen = BTreeSet::new();
+            seen.insert(at);
+            let mut cursor = 0usize;
+            while cursor < tiles.len() {
+                let (x, y) = tiles[cursor];
+                cursor += 1;
+                for next in [
+                    (x + 1, y),
+                    (x - 1, y),
+                    (x, y + 1),
+                    (x, y - 1),
+                ] {
+                    if seen.contains(&next) {
+                        continue;
+                    }
+                    if grid_room_index_at_for(
+                        grid,
+                        next.0,
+                        next.1,
+                        room_owner,
+                        accept_unowned,
+                    ) == Some(kind)
+                    {
+                        seen.insert(next);
+                        tiles.push(next);
+                    }
+                }
+            }
+            capacity = tiles.len() as u32;
+            used = occupants
+                .iter()
+                .filter(|occupant| {
+                    occupant.side == room_owner
+                        && seen.contains(&occupant.at)
+                })
+                .map(|occupant| occupant.space)
+                .sum();
+        }
+        TortureStateContext {
+            tile,
+            room_owner,
+            capacity,
+            used,
+            actor_side,
+            record,
+            record_flags,
+            owner_allied: self
+                .script_state
+                .allied(actor_side, room_owner),
+            timers_enabled: self.script_state.creature_moods(),
+            kill_percent: self.torture_death_percent,
         }
     }
 
@@ -21843,6 +22401,13 @@ impl World {
         if cap > 0 {
             self.chicken_cap = cap as u32;
         }
+    }
+
+    /// Adopt the level's torture kill percentage (variable 234). The
+    /// original stores it in the byte at `0x6dda75`; values are clamped
+    /// to the byte range and the shipped default is 0.
+    pub fn configure_torture_death_percent(&mut self, percent: i32) {
+        self.torture_death_percent = percent.clamp(0, 255) as u8;
     }
 
     /// Adopt the level's training-room cap: `TRAINING_ROOM_MAX_EXPERIENCE_LEVEL`
@@ -25725,6 +26290,42 @@ impl World {
         let mut pending_summons: Vec<((i32, i32), u8)> = Vec::new();
         let mut lightning_reactions: Vec<CombatTarget> = Vec::new();
         let mut tortured_raises: Vec<u32> = Vec::new();
+        let torture_occupants: Vec<TortureOccupant> = creatures
+            .iter()
+            .filter(|creature| {
+                creature.hp > 0
+                    && creature.brain.torture_entered
+                    && creature.brain.active_kind() == Some(15)
+            })
+            .map(|creature| TortureOccupant {
+                side: creature_side(creature, keeper),
+                at: creature.at,
+                space: creature_record_room_space(creature.kind.kwd_index())
+                    .unwrap_or(1),
+            })
+            .chain(
+                self.heroes
+                    .iter()
+                    .filter(|hero| {
+                        hero.hp > 0
+                            && hero.brain.torture_entered
+                            && hero.brain.active_kind() == Some(15)
+                    })
+                    .map(|hero| {
+                        let record = self
+                            .hero_species
+                            .get(&hero.id)
+                            .copied()
+                            .unwrap_or_else(|| hero.kind.kwd_index());
+                        TortureOccupant {
+                            side: hero.effective_side(),
+                            at: hero.at,
+                            space: creature_record_room_space(record)
+                                .unwrap_or(1),
+                        }
+                    }),
+            )
+            .collect();
         let torture_allies: Vec<TortureAlly> = creatures
             .iter()
             .filter(|creature| creature.hp > 0)
@@ -25787,9 +26388,89 @@ impl World {
             let fleeing = matches!(creature.brain.current, 6 | 7)
                 && creature.brain.point.is_some();
             if !fleeing {
+                if creature.brain.torture_entered
+                    && creature.brain.active_kind() != Some(15)
+                {
+                    creature.brain.leave_torture_state();
+                    if creature.room_member == Some(RoomKind::TortureChamber) {
+                        creature.room_member = None;
+                    }
+                }
+                let torture_record = creature.kind.kwd_index();
+                let torture_flags = creature_record_flags(torture_record)
+                    .unwrap_or_else(|| creature.kind.scoring_flags());
+                let mut torture_newly_entered = false;
+                if creature.brain.torture_enter_pending {
+                    creature.brain.torture_enter_pending = false;
+                    let context = self.torture_state_context(
+                        side,
+                        creature.at,
+                        torture_record,
+                        torture_flags,
+                        &grid,
+                        &torture_occupants,
+                    );
+                    match creature.run_torture_state_enter_at(context) {
+                        Some(true) => torture_newly_entered = true,
+                        Some(false) => {
+                            creature.brain.current = 1;
+                            creature.brain.torture_entered = false;
+                            creature.brain.torture_countdown = 0;
+                            creature.brain.torture_room_owner = 0;
+                            creature.room_member = None;
+                            continue;
+                        }
+                        None => {}
+                    }
+                }
                 creature.refresh_room_work_bonus_at(room_tile, self.tick);
                 dispatch_handlerless_action(creature);
-                let _think_state = creature.think_message();
+                let think_state = creature.think_message();
+                if !torture_newly_entered
+                    && think_state == Some(15)
+                    && tick % u64::from(TICKS_PER_ENGINE_TURN) == 0
+                {
+                    let context = self.torture_state_context(
+                        side,
+                        creature.at,
+                        torture_record,
+                        torture_flags,
+                        &grid,
+                        &torture_occupants,
+                    );
+                    let outcome = creature.run_torture_state_think_at(
+                        &mut grid,
+                        &mut self.map_rng,
+                        &self.curves,
+                        context,
+                    );
+                    match outcome {
+                        Some(TortureThinkOutcome::Returned(false)) => {
+                            let _ = creature.post_message(1, tick);
+                        }
+                        Some(TortureThinkOutcome::Converted {
+                            from,
+                            to,
+                        }) => {
+                            let _ = from;
+                            self.script_state.creatures_tortured = self
+                                .script_state
+                                .creatures_tortured
+                                .saturating_add(1);
+                            let name = creature.kind.name();
+                            self.log(format!(
+                                "A {name} breaks under torture and joins side {to}."
+                            ));
+                        }
+                        Some(TortureThinkOutcome::Killed) => {
+                            let name = creature.kind.name();
+                            self.log(format!(
+                                "A {name} dies on the torture rack."
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
                 let dispatch_message = creature.brain.current;
                 if let Some(false) =
                     creature.run_wind_message_handler(tick)
@@ -28778,6 +29459,42 @@ impl World {
             .collect();
         let mut pending_ally_messages: Vec<(AllyMessageTarget, u16)> =
             Vec::new();
+        let torture_occupants: Vec<TortureOccupant> = creatures
+            .iter()
+            .filter(|creature| {
+                creature.hp > 0
+                    && creature.brain.torture_entered
+                    && creature.brain.active_kind() == Some(15)
+            })
+            .map(|creature| TortureOccupant {
+                side: creature_side(creature, keeper),
+                at: creature.at,
+                space: creature_record_room_space(creature.kind.kwd_index())
+                    .unwrap_or(1),
+            })
+            .chain(
+                heroes
+                    .iter()
+                    .filter(|hero| {
+                        hero.hp > 0
+                            && hero.brain.torture_entered
+                            && hero.brain.active_kind() == Some(15)
+                    })
+                    .map(|hero| {
+                        let record = self
+                            .hero_species
+                            .get(&hero.id)
+                            .copied()
+                            .unwrap_or_else(|| hero.kind.kwd_index());
+                        TortureOccupant {
+                            side: hero.effective_side(),
+                            at: hero.at,
+                            space: creature_record_room_space(record)
+                                .unwrap_or(1),
+                        }
+                    }),
+            )
+            .collect();
         let mut pending_hero_hits: Vec<(u32, i32)> = Vec::new();
         let mut pending_wind_casts: Vec<(u32, (i32, i32), i32)> =
             Vec::new();
@@ -28867,8 +29584,93 @@ impl World {
                     matches!(hero.brain.current, 6 | 7)
                         && hero.brain.point.is_some();
                 if !moving_to_point {
+                    if hero.brain.torture_entered
+                        && hero.brain.active_kind() != Some(15)
+                    {
+                        hero.brain.leave_torture_state();
+                    }
+                    let hero_record = self
+                        .hero_species
+                        .get(&hero.id)
+                        .copied()
+                        .unwrap_or_else(|| hero.kind.kwd_index());
+                    let hero_record_flags = creature_record_flags(hero_record)
+                        .unwrap_or_else(|| hero.kind.scoring_flags());
+                    let hero_side = hero.effective_side();
+                    let hero_at = hero.at;
+                    let mut torture_newly_entered = false;
+                    if hero.brain.torture_enter_pending {
+                        hero.brain.torture_enter_pending = false;
+                        let context = self.torture_state_context(
+                            hero_side,
+                            hero_at,
+                            hero_record,
+                            hero_record_flags,
+                            &grid,
+                            &torture_occupants,
+                        );
+                        match hero.run_torture_state_enter_at(context) {
+                            Some(true) => torture_newly_entered = true,
+                            Some(false) => {
+                                hero.brain.current = 1;
+                                hero.brain.torture_entered = false;
+                                hero.brain.torture_countdown = 0;
+                                hero.brain.torture_room_owner = 0;
+                                continue;
+                            }
+                            None => {}
+                        }
+                    }
+                    let mut think_state = None;
                     if hero.brain.current != 0 {
-                        let _ = hero.brain.think();
+                        think_state = hero.brain.think();
+                    }
+                    if !torture_newly_entered
+                        && think_state == Some(15)
+                        && self.tick
+                            % u64::from(TICKS_PER_ENGINE_TURN)
+                            == 0
+                    {
+                        let context = self.torture_state_context(
+                            hero.effective_side(),
+                            hero.at,
+                            hero_record,
+                            hero_record_flags,
+                            &grid,
+                            &torture_occupants,
+                        );
+                        let outcome = hero.run_torture_state_think_at(
+                            &mut grid,
+                            &mut self.map_rng,
+                            &self.curves,
+                            context,
+                        );
+                        match outcome {
+                            Some(TortureThinkOutcome::Returned(false)) => {
+                                let _ = hero.brain.post(1, self.tick);
+                            }
+                            Some(TortureThinkOutcome::Converted {
+                                from,
+                                to,
+                            }) => {
+                                let _ = from;
+                                self.script_state.creatures_tortured = self
+                                    .script_state
+                                    .creatures_tortured
+                                    .saturating_add(1);
+                                let name = hero.kind.name();
+                                self.log(format!(
+                                    "A {name} breaks under torture and joins side {to}."
+                                ));
+                            }
+                            Some(TortureThinkOutcome::Killed) => {
+                                let name = hero.kind.name();
+                                self.log(format!(
+                                    "A {name} dies on the torture rack."
+                                ));
+                            }
+                            _ => {}
+                        }
                     }
                     let dispatch_message = hero.brain.current;
                     dispatch_hero_action(hero);
@@ -34044,6 +34846,7 @@ impl World {
             chickens,
             hatchery_base,
             chicken_cap,
+            torture_death_percent: 0,
             hatchery_last,
             graveyard_decompose,
             map_rng,
@@ -37007,7 +37810,7 @@ mod tests {
         for line in text.lines() {
             if let Some(words) = line.strip_prefix("curves") {
                 let words: Vec<&str> = words.split_whitespace().collect();
-                assert_eq!(words.len(), 110, "eleven rows of ten levels");
+                assert_eq!(words.len(), 120, "twelve rows of ten levels");
                 legacy.push_str("curves");
                 for word in &words[..30] {
                     legacy.push(' ');
@@ -49572,18 +50375,25 @@ mod tests {
         assert_eq!(curves.scale_percent(3), 100);
         assert!(curves.set(29, 3, 150));
         assert_eq!(curves.scale_percent(3), 150);
+        assert!(curves.set(24, 3, 110));
+        assert_eq!(curves.torture_percent(3), 110);
         let words: Vec<u16> = curves
             .save_words()
             .split_whitespace()
             .map(|word| word.parse().expect("save word"))
             .collect();
-        assert_eq!(words.len(), 110);
+        assert_eq!(words.len(), 120);
         let mut loaded = LevelCurves::default();
         assert!(loaded.set_save_words(&words));
         assert_eq!(loaded.scale_percent(3), 150);
+        assert_eq!(loaded.torture_percent(3), 110);
         let mut old = LevelCurves::default();
         assert!(old.set_save_words(&words[..100]));
         assert_eq!(old.scale_percent(3), 100);
+        assert_eq!(old.torture_percent(3), 100);
+        let mut rounded = LevelCurves::default();
+        assert!(rounded.set_save_words(&words[..110]));
+        assert_eq!(rounded.torture_percent(3), 100);
     }
 
     #[test]
@@ -55265,7 +56075,7 @@ mod tests {
         c.prison_owner = 9;
         c.brain.flags_3e9 = 0xffff_ffff;
         c.brain.flags_462 = 0;
-        c.brain.room_word_4e9 = 7;
+        c.brain.torture_duration = 7;
         assert_eq!(c.run_trap_entry_handler_at(20), Some(true));
         assert_eq!(c.brain.current, 0xfc);
 
@@ -55357,4 +56167,293 @@ mod tests {
         assert_eq!(hero.action_id, 53);
     }
 
+    #[test]
+    fn torture_state_enter_checks_room_ownership_and_capacity() {
+        let mut c = Creature::new(30, CreatureKind::Goblin, (4, 4));
+        c.brain.current = 0;
+        assert_eq!(
+            c.run_torture_state_enter_at(TortureStateContext::default()),
+            None
+        );
+        c.brain.current = 0x7f;
+        let base = TortureStateContext {
+            tile: Some(Tile::TortureChamber),
+            room_owner: 0,
+            capacity: 4,
+            used: 0,
+            actor_side: 0,
+            record: 7,
+            record_flags: 0,
+            owner_allied: true,
+            timers_enabled: true,
+            kill_percent: 0,
+        };
+        assert_eq!(c.run_torture_state_enter_at(base), Some(true));
+        assert_eq!(c.room_member, Some(RoomKind::TortureChamber));
+        assert_eq!(c.brain.torture_countdown, LEVEL_CADENCE_TURNS);
+        assert_eq!(c.brain.torture_room_owner, 0);
+
+        let mut closed = Creature::new(31, CreatureKind::Goblin, (4, 4));
+        closed.brain.current = 0x7f;
+        let other_room = TortureStateContext {
+            tile: Some(Tile::Lair),
+            room_owner: 2,
+            ..base
+        };
+        assert_eq!(
+            closed.run_torture_state_enter_at(other_room),
+            Some(false)
+        );
+        let open_room = TortureStateContext {
+            tile: Some(Tile::Prison),
+            room_owner: 2,
+            ..base
+        };
+        assert_eq!(
+            closed.run_torture_state_enter_at(open_room),
+            Some(true)
+        );
+        closed.brain.torture_entered = false;
+        let owned_room = TortureStateContext {
+            tile: Some(Tile::Lair),
+            room_owner: 0,
+            ..base
+        };
+        assert_eq!(
+            closed.run_torture_state_enter_at(owned_room),
+            Some(true)
+        );
+        closed.brain.torture_entered = false;
+        let full = TortureStateContext { used: 4, ..base };
+        assert_eq!(
+            closed.run_torture_state_enter_at(full),
+            Some(false)
+        );
+        let no_tile = TortureStateContext { tile: None, ..base };
+        assert_eq!(
+            closed.run_torture_state_enter_at(no_tile),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn torture_state_think_damages_timers_and_converts_or_kills() {
+        let mut grid = Grid::new(3, 3, vec![Tile::Floor; 9]).unwrap();
+        assert!(grid.set(1, 1, Tile::TortureChamber));
+        let mut c = Creature::new(40, CreatureKind::Goblin, (1, 1));
+        c.hp = 100;
+        c.brain.current = 0x7f;
+        c.brain.torture_entered = true;
+        c.brain.torture_countdown = LEVEL_CADENCE_TURNS;
+        let context = TortureStateContext {
+            tile: Some(Tile::TortureChamber),
+            room_owner: 0,
+            capacity: 3,
+            used: 1,
+            actor_side: 0,
+            record: 7,
+            record_flags: 0,
+            owner_allied: true,
+            timers_enabled: true,
+            kill_percent: 0,
+        };
+        let mut rng = 1u32;
+        let curves = LevelCurves::default();
+        for _ in 0..LEVEL_CADENCE_TURNS {
+            let out = c.run_torture_state_think_at(
+                &mut grid,
+                &mut rng,
+                &curves,
+                context,
+            );
+            assert_eq!(out, Some(TortureThinkOutcome::Returned(true)));
+            assert_eq!(c.hp, 100);
+        }
+        let out = c.run_torture_state_think_at(
+            &mut grid,
+            &mut rng,
+            &curves,
+            context,
+        );
+        assert_eq!(out, Some(TortureThinkOutcome::Returned(true)));
+        assert_eq!(c.brain.torture_duration, u16::from(LEVEL_CADENCE_TURNS));
+        assert_eq!(c.hp, 100 - 10);
+        assert_eq!(c.brain.timer_counters[5], 1092);
+        assert_eq!(c.brain.torture_countdown, LEVEL_CADENCE_TURNS);
+        assert_eq!(c.brain.timer_room_event, Some(0x10));
+
+        let mut rival = Creature::new(41, CreatureKind::Goblin, (1, 1));
+        rival.hp = 100;
+        rival.brain.current = 0x7f;
+        rival.brain.torture_entered = true;
+        rival.brain.torture_countdown = 0;
+        let threshold = creature_record_torture_threshold(7, 4).unwrap();
+        rival.brain.torture_duration = threshold as u16;
+        let rival_context = TortureStateContext {
+            actor_side: 2,
+            owner_allied: false,
+            ..context
+        };
+        let out = rival.run_torture_state_think_at(
+            &mut grid,
+            &mut rng,
+            &curves,
+            rival_context,
+        );
+        assert_eq!(
+            out,
+            Some(TortureThinkOutcome::Converted { from: 2, to: 0 })
+        );
+        assert_eq!(creature_side(&rival, 0), 0);
+        assert_eq!(rival.brain.torture_duration, 0);
+
+        let mut doomed = Creature::new(42, CreatureKind::Goblin, (1, 1));
+        doomed.hp = 100;
+        doomed.brain.current = 0x7f;
+        doomed.brain.torture_entered = true;
+        doomed.brain.torture_countdown = 0;
+        doomed.brain.torture_duration = threshold as u16;
+        let lethal = TortureStateContext {
+            kill_percent: 100,
+            ..rival_context
+        };
+        let out = doomed.run_torture_state_think_at(
+            &mut grid,
+            &mut rng,
+            &curves,
+            lethal,
+        );
+        assert_eq!(out, Some(TortureThinkOutcome::Killed));
+        assert_eq!(doomed.hp, 0);
+
+        let mut leaving = Creature::new(43, CreatureKind::Goblin, (1, 1));
+        leaving.hp = 100;
+        leaving.brain.current = 0x7f;
+        leaving.brain.torture_entered = true;
+        leaving.brain.torture_countdown = 0;
+        leaving.brain.leaving = true;
+        let before = rng;
+        let out = leaving.run_torture_state_think_at(
+            &mut grid,
+            &mut rng,
+            &curves,
+            rival_context,
+        );
+        assert_eq!(out, Some(TortureThinkOutcome::OwnerChanged(5)));
+        assert_ne!(rng, before);
+        assert_eq!(leaving.brain.torture_duration, 4);
+        assert_eq!(leaving.hp, 90);
+    }
+
+    #[test]
+    fn torture_leave_clears_voluntary_and_conditional_word() {
+        let mut c = Creature::new(50, CreatureKind::Goblin, (2, 2));
+        c.brain.current = 0x80;
+        c.room_member = Some(RoomKind::TortureChamber);
+        c.brain.brain_word_6e = 9;
+        c.leave_message_state(15);
+        assert_eq!(c.room_member, None);
+        assert_eq!(c.brain.brain_word_6e, 0);
+        assert_eq!(c.brain.flags_3e9 & (1 << 12), 0);
+
+        c.brain.set_flags_3e9_bit(12, true);
+        c.brain.brain_word_6e = 11;
+        c.leave_message_state(15);
+        assert_eq!(c.brain.brain_word_6e, 11);
+        assert_eq!(c.brain.flags_3e9 & (1 << 12), 0);
+    }
+
+    #[test]
+    fn torture_level_percent_scales_threshold_and_config_clamps() {
+        let mut curves = LevelCurves::default();
+        assert!(curves.set(24, 3, 110));
+        let mut grid = Grid::new(3, 3, vec![Tile::Floor; 9]).unwrap();
+        assert!(grid.set(1, 1, Tile::TortureChamber));
+        let base = creature_record_torture_threshold(7, 4).unwrap();
+        let mut c = Creature::new(60, CreatureKind::Goblin, (1, 1));
+        c.xp = c.curves.total_xp_for(3);
+        c.hp = 500;
+        c.brain.current = 0x7f;
+        c.brain.torture_entered = true;
+        c.brain.torture_countdown = 0;
+        c.brain.torture_duration = (base * 109 / 100) as u16;
+        let context = TortureStateContext {
+            tile: Some(Tile::TortureChamber),
+            room_owner: 0,
+            capacity: 3,
+            used: 0,
+            actor_side: 0,
+            record: 7,
+            record_flags: 0,
+            owner_allied: true,
+            timers_enabled: true,
+            kill_percent: 0,
+        };
+        let mut rng = 1u32;
+        let out = c.run_torture_state_think_at(
+            &mut grid,
+            &mut rng,
+            &curves,
+            context,
+        );
+        assert_eq!(out, Some(TortureThinkOutcome::Returned(true)));
+        assert_eq!(c.brain.timer_counters[5], 1092);
+
+        let mut world = open_world();
+        assert_eq!(world.torture_death_percent, 0);
+        world.configure_torture_death_percent(150);
+        assert_eq!(world.torture_death_percent, 150);
+        world.configure_torture_death_percent(-3);
+        assert_eq!(world.torture_death_percent, 0);
+        world.configure_torture_death_percent(999);
+        assert_eq!(world.torture_death_percent, 255);
+    }
+
+    #[test]
+    fn hero_torture_state_enter_and_conversion_match_creature() {
+        let mut grid = Grid::new(3, 3, vec![Tile::Floor; 9]).unwrap();
+        assert!(grid.set(1, 1, Tile::TortureChamber));
+        assert!(grid.set_owner(1, 1, 3));
+        let mut hero = test_hero(70, (1, 1), 100);
+        let record = hero.kind.kwd_index();
+        let threshold = creature_record_torture_threshold(record, 4).unwrap();
+        let delta = creature_record_torture_damage(record).unwrap();
+        hero.brain.current = 0x7f;
+        let context = TortureStateContext {
+            tile: Some(Tile::TortureChamber),
+            room_owner: 3,
+            capacity: 3,
+            used: 0,
+            actor_side: 1,
+            record,
+            record_flags: 0,
+            owner_allied: false,
+            timers_enabled: true,
+            kill_percent: 0,
+        };
+        assert_eq!(hero.run_torture_state_enter_at(context), Some(true));
+        assert_eq!(hero.brain.torture_countdown, LEVEL_CADENCE_TURNS);
+        hero.brain.torture_countdown = 0;
+        hero.brain.torture_duration = threshold as u16;
+        let mut rng = 1u32;
+        let curves = LevelCurves::default();
+        let out = hero.run_torture_state_think_at(
+            &mut grid,
+            &mut rng,
+            &curves,
+            context,
+        );
+        assert_eq!(out, Some(TortureThinkOutcome::Converted { from: 1, to: 3 }));
+        assert_eq!(hero.effective_side(), 3);
+        if delta < 0 {
+            assert_eq!(hero.hp, 100 + delta);
+        } else {
+            assert_eq!(hero.hp, 100);
+        }
+        hero.brain.current = 0x80;
+        hero.brain.set_flags_3e9_bit(12, true);
+        hero.brain.leave_torture_state();
+        assert!(!hero.brain.torture_entered);
+        assert_eq!(hero.brain.flags_3e9 & (1 << 12), 0);
+    }
 }

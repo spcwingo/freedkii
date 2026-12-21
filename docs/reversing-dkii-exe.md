@@ -6344,8 +6344,9 @@ the flat health cost the receiver pays for accepting a message, not an attack
 stat carried by the message, and it is scaled by the target's current damage
 factors. The port reads the table in `creature_record_message_cost` and
 applies it on accepted `0xce`/`0xfc` reactions for creatures and heroes, while
-`0xfd`/`0xfe` cost nothing; torture health loss remains unmodelled and
-creature repair comes from the separate `0x476600` step instead.
+`0xfd`/`0xfe` cost nothing; torture health loss comes from state-15 think
+and its record `+0x107f` delta, and creature repair comes from the
+separate `0x476600` step instead.
 
 ## Recovered: the creature reaction table behind `+0x25D`
 
@@ -6678,7 +6679,12 @@ retail binary carries no state-name strings):
   room, and leave clears bit 12 (`TortureVoluntary`, mask `0x1000`) of
   `+0x3e9` (the earlier note's `0x4000` was a byte-test misread) and toggles
   bit 0 of `+0xf2` on the returned thing; think `0x476230` counts `+0x4e9`
-  `TorturedDuration` against `+0x76c`. Handlers `0x7f`..`0x82` are decoded
+  `TorturedDuration` against `+0x76c`, scaled for levels above 1 by level
+  row 24 (shipped 105, 110, 115, 120, 130, 140, 150, 200, 300), and rolls
+  variable 234 (`0x6dda75`, shipped 0) for the kill branch. The port runs
+  enter/think/leave for creatures and heroes with the connected-room tile
+  count as capacity; the relationship matrix, reveal events and station
+  bit toggles stay stand-ins. Handlers `0x7f`..`0x82` are decoded
   below.
 - **16 / 31**: combat-pit flag. 16's enter `0x475820` sets bit 15 (`0x8000`,
   `CombatPitFighter`) of `+0x3e5` after the room test; 31's enter `0x475720`

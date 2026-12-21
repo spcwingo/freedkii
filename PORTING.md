@@ -1080,8 +1080,8 @@ The `0xce`/`0xfc` tail `0x484208` applies `-word[record+0x61a]` through
 `0x4a98b0`, so entering those messages costs health at the current damage
 factors. `creature_record_message_cost` reads the table; accepted `0xce` or
 `0xfc` reactions (trap effects, lightning hits, boulder hits) apply it for
-creatures and heroes, while `0xfd`/`0xfe` cost nothing. Torture health loss is
-still not modelled.
+creatures and heroes, while `0xfd`/`0xfe` cost nothing. Torture health loss
+is now applied by state-15 think from the record's `+0x107f` signed delta.
 
 The creature health entrance is ported too. `Creature::take_damage` is
 `FUN_004a98b0` for a creature: the amount is scaled by 128/128 and by 160/128
@@ -4388,7 +4388,19 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   occupied kind-8/`0x3d` room object, posts `0x80` and raises creature
   event 8. Handler `80` restores the saved facing, gates on action slot
   `0x11`, reapplies the station point/tail and starts job `0x24`/`0x25`
-  for both creatures and heroes. The Torture Chamber cleanup rows `82`
+  for both creatures and heroes. State-15 enter `0x4760f0`, think `0x476230`
+  and leave `0x476160` now run for creatures and heroes. A transition into
+  kind 15 queues the enter check, run lazily in the world loop on the next
+  tick: it validates the room tile, ownership and connected-room capacity,
+  then loads the shipped cadence `4` countdown and saves the room owner.
+  Think runs once per engine turn: it counts down, adds `4` to
+  `TorturedDuration`, applies the record health delta at `+0x107f`, advances
+  timer index 5 by the `+0x1081` delta when the saved owner matches, scales
+  the `+0xef4` threshold by level row 24, and either converts the owner or
+  rolls variable 234 for a kill. Leave clears `TortureVoluntary` (bit 12)
+  and, when it was clear, zeroes `brain+0x6e`. The player relationship
+  matrix, room reveal/events and station bit toggles remain stand-ins.
+  The Torture Chamber cleanup rows `82`
   and `84` clear the creature scratch words at `+0x64`/`+0x66`/`+0x68`,
   with `82` also cancelling an active job other than `0x15`. The kind-0
   torture ally handler `83` runs from both the creature and hero passes: after think

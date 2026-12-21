@@ -15,8 +15,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use freedkii_core::{
-    creature_record_action_script, creature_record_turn_rate, CreatureKind,
-    HeroKind, MANA_PER_CREATURE,
+    creature_record_action_script, creature_record_owner_change_group,
+    creature_record_room_space, creature_record_torture_damage,
+    creature_record_torture_timer_delta, creature_record_torture_threshold,
+    creature_record_turn_rate, CreatureKind, HeroKind, MANA_PER_CREATURE,
 };
 use freedkii_kwd::Table;
 
@@ -104,6 +106,59 @@ fn keeper_creature_stats_match_the_core() {
     }
 
     assert_eq!(table.count(), 44, "the table ships 44 creature records");
+}
+
+#[test]
+fn torture_columns_match_the_core() {
+    let Some(bytes) = creature_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+    assert_eq!(table.count(), 44);
+    for index in 0..table.count() as usize {
+        let id = index as u8 + 1;
+        let record = table.record(index).unwrap();
+        let delta = i32::from(i16::from_le_bytes([
+            record[0x107f],
+            record[0x1080],
+        ]));
+        assert_eq!(
+            creature_record_torture_damage(id),
+            Some(delta),
+            "record {id} torture health delta"
+        );
+        let timer = i32::from(i16::from_le_bytes([
+            record[0x1081],
+            record[0x1082],
+        ]));
+        assert_eq!(
+            creature_record_torture_timer_delta(id),
+            Some(timer),
+            "record {id} torture timer delta"
+        );
+        let raw = i32::from_le_bytes([
+            record[0xef4],
+            record[0xef5],
+            record[0xef6],
+            record[0xef7],
+        ]);
+        assert_eq!(
+            creature_record_torture_threshold(id, 4),
+            Some((raw * 4) >> 12),
+            "record {id} torture threshold"
+        );
+        assert_eq!(
+            creature_record_room_space(id),
+            Some(u32::from(record[0xf4d])),
+            "record {id} room space"
+        );
+        assert_eq!(
+            creature_record_owner_change_group(id),
+            Some(record[0xf02]),
+            "record {id} owner-change group"
+        );
+    }
 }
 
 #[test]

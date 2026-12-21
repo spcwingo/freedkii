@@ -159,6 +159,12 @@ pub mod id {
     /// applies the shipped 12 as a per-side live-chicken ceiling. No shipped
     /// level overrides it.
     pub const CHICKEN_LAYING_CAP: u16 = 86;
+    /// Torture kill percentage at `0x6dda75`. Global 0.
+    ///
+    /// The setter table reads the byte into `0x6dda75`; state-15 think
+    /// (`0x476230`) rolls the map RNG `% 100` and calls vtable `+0x20`
+    /// when the remainder is below this byte.
+    pub const TORTURE_DEATH_PERCENT: u16 = 234;
     /// Hit points a dead body keeps before it rots. Global 60 s.
     pub const DEAD_BODY_DIES_AFTER_SECONDS: u16 = 23;
     /// Gold a treasury tile can hold. Global 3000.

@@ -412,9 +412,28 @@ pub struct MessageBrain {
     pub trap_spawn_owner: u16,
     /// Lifetime dword stored on the spawned thing (`0x1388` at `+0x134`).
     pub trap_spawn_timer: u32,
-    /// Scratch word at `creature+0x4e9`, cleared by the Torture room-use
-    /// branch in `0x46d160`.
-    pub room_word_4e9: u16,
+    /// `TorturedDuration` word at `creature+0x4e9`, cleared by the
+    /// Torture room-use branch in `0x46d160` and incremented by state-15
+    /// think `0x476230` once per cycle.
+    pub torture_duration: u16,
+    /// State-15 countdown byte at `brain+0xac` (`0x4760f0`/`0x476230`),
+    /// loaded with the shipped level cadence 4 on a successful enter.
+    pub torture_countdown: u8,
+    /// Port stand-in for the saved room slot at `creature+0x3b8` owner:
+    /// the room owner captured when state-15 enter succeeds.
+    pub torture_room_owner: u8,
+    /// Whether state-15 enter has run for the current stay. The port
+    /// calls the enter check lazily from the world loop because posts
+    /// normally carry no room tile.
+    pub torture_entered: bool,
+    /// Set when a dispatch transitions into state 15, so the world loop
+    /// runs the room-dependent enter validation on its next tick. Same-kind
+    /// messages such as `0x82` do not set it.
+    pub torture_enter_pending: bool,
+    /// Dword at `brain+0x6e`; handler 01 tries its pending job through
+    /// `0x4734c0`, and state-15 leave zeroes it when the voluntary bit
+    /// (`+0x3e9` bit 12) is clear. Transient and not saved.
+    pub brain_word_6e: u32,
 }
 
 impl Default for MessageBrain {
@@ -498,7 +517,12 @@ impl Default for MessageBrain {
             trap_spawn_point: None,
             trap_spawn_owner: 0,
             trap_spawn_timer: 0,
-            room_word_4e9: 0,
+            torture_duration: 0,
+            torture_countdown: 0,
+            torture_room_owner: 0,
+            torture_entered: false,
+            torture_enter_pending: false,
+            brain_word_6e: 0,
         }
     }
 }
@@ -521,13 +545,14 @@ impl MessageBrain {
         }
     }
 
-    /// Set bit 7, 8, 9 or 10 of the `+0x3e9` flag dword.
+    /// Set bit 7, 8, 9, 10 or 12 of the `+0x3e9` flag dword.
     ///
     /// Mirrors `0x4861c0` (bit 7), `0x4861de` (bit 8), `0x486200`
-    /// (bit 9) and the `0x48e430` action-start writer (bit 10); other
-    /// bits are left unchanged.
+    /// (bit 9), the `0x48e430` action-start writer (bit 10) and
+    /// `TortureVoluntary` (bit 12, read and cleared by state-15 leave
+    /// `0x476160`); other bits are left unchanged.
     pub fn set_flags_3e9_bit(&mut self, bit: u32, value: bool) {
-        if !matches!(bit, 7 | 8 | 9 | 10) {
+        if !matches!(bit, 7 | 8 | 9 | 10 | 12) {
             return;
         }
         let mask = 1u32 << bit;
@@ -545,6 +570,39 @@ impl MessageBrain {
         self.timer_state = 0;
         self.timer_room_event = None;
         self.timer_condition = None;
+    }
+
+    /// Reset and rescore the event-timer block (`0x47f2b0`).
+    ///
+    /// When `enabled` is true the six counters are zeroed; the threshold,
+    /// queued room event and condition are preserved. The state is 0 when
+    /// the maximum counter is below the threshold, 2 when it is at least
+    /// `0x8000`, and 1 otherwise.
+    pub fn reset_event_timer_block(&mut self, enabled: bool) {
+        if enabled {
+            self.timer_counters = [0; 6];
+        }
+        let best = self.timer_counters.iter().copied().max().unwrap_or(0);
+        self.timer_state = if best < self.timer_threshold {
+            0
+        } else if best < 0x8000 {
+            1
+        } else {
+            2
+        };
+    }
+
+    /// State-15 leave cleanup (`0x476160`): clear the voluntary bit and,
+    /// when it was clear, zero the pending-job word at `brain+0x6e`.
+    pub fn leave_torture_state(&mut self) {
+        if self.flags_3e9 & (1 << 12) == 0 {
+            self.brain_word_6e = 0;
+        }
+        self.set_flags_3e9_bit(12, false);
+        self.torture_entered = false;
+        self.torture_enter_pending = false;
+        self.torture_countdown = 0;
+        self.torture_room_owner = 0;
     }
 
     /// Advance one event timer (`0x47f4c0`).

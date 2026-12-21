@@ -1253,6 +1253,11 @@ impl LoadedLevel {
             // live-chicken ceiling beside the two-per-tile rule.
             let chicken_cap = variables.value_or(variables::id::CHICKEN_LAYING_CAP, 12);
             world.configure_chicken_cap(chicken_cap);
+            // State-15 torture kill probability, the byte at `0x6dda75`:
+            // variable 234, shipped as 0.
+            let torture_percent =
+                variables.value_or(variables::id::TORTURE_DEATH_PERCENT, 0);
+            world.configure_torture_death_percent(torture_percent);
             // Condition 73's group ceiling, the low byte of `0x6dda58`.
             if let Some(cap) = variables.value(variables::id::MAXIMUM_GROUP_NUMBER_OF_FOLLOWERS) {
                 if cap >= 0 {
