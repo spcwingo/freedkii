@@ -13,8 +13,9 @@
 //! `82` and `84`, the kind-0
 //! torture ally handler `83` (run at world level), the kind-1 handler
 //! `01` (map-update marks, force/Fleeing clear, possessed-follow,
-//! Combat Pit and embedded target block), kind-21 alarm reaction `d8`,
-//! the kind-2 delayed outer-message handler `58`, and the simple per-message
+//! Combat Pit and embedded target block), the kind-20 Treasury/Heart
+//! handler `b9`, kind-21 alarm reaction `d8`, the kind-2 delayed
+//! outer-message handler `58`, and the simple per-message
 //! bodies `47`, `4e`, `9c`, `c7`, `cc`, `cd`, `d0`,
 //! `d1`, `de`, `107`, `108`, `109`, `e0` and `fb` plus the shared no-op
 //! rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`; both creatures and

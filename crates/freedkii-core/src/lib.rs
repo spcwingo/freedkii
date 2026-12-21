@@ -5944,13 +5944,14 @@ fn tile_owned_by_side(tile_owner: u8, side: u8, keeper: u8) -> bool {
     tile_owner == side || (side == keeper && tile_owner == 0)
 }
 
-/// Turn `facing` toward the point handler `0x99` builds from the actor's
-/// own fixed position, returning whether `0x4a96b0` leaves zero.
+/// Turn `facing` toward the tile-centre point `0x99` and `0xb9` build
+/// from the actor's own fixed position, returning whether `0x4a96b0`
+/// leaves zero.
 ///
 /// The executable shifts each fixed-position dword left 12 and adds
 /// `0x800`, wrapping in 32 bits; the port keeps only the tile, so the
 /// fixed position starts at the tile centre.
-fn steal_gold_99_aligned(
+fn tile_centre_turn_aligned(
     facing: &mut (i32, i32),
     at: (i32, i32),
     turn_rate: u32,
@@ -8289,7 +8290,7 @@ impl Creature {
         }
         if tile_owned_by_side(tile_owner, side, keeper)
             && matches!(tile, Some(Tile::Treasury) | Some(Tile::Heart))
-            && steal_gold_99_aligned(
+            && tile_centre_turn_aligned(
                 &mut self.facing,
                 self.at,
                 self.kind.turn_rate(),
@@ -8297,6 +8298,38 @@ impl Creature {
         {
             let _ = self.post_message(1, tick);
             let _ = self.post_message(0x9a, tick);
+        }
+        Some(true)
+    }
+
+    /// Run the kind-20 `b9` handler (`0x46f430`).
+    ///
+    /// Probes the current tile with `0x44c500(tile, 1, side, 0)` and
+    /// `0x44c500(tile, 5, side, 0)`. When neither matches it returns 1
+    /// without turning. On an owned Treasury or Heart it turns toward the
+    /// tile-centre point through `0x4a96b0`; only when aligned does it
+    /// post `0xba`. Always returns 1. Returns `None` for other messages.
+    pub fn run_kind20_b9_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        keeper: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0xb9 {
+            return None;
+        }
+        let owned = tile_owned_by_side(tile_owner, side, keeper)
+            && matches!(tile, Some(Tile::Treasury) | Some(Tile::Heart));
+        if owned
+            && tile_centre_turn_aligned(
+                &mut self.facing,
+                self.at,
+                self.kind.turn_rate(),
+            )
+        {
+            let _ = self.post_message(0xba, tick);
         }
         Some(true)
     }
@@ -11011,7 +11044,7 @@ impl Hero {
         }
         if tile_owned_by_side(tile_owner, side, keeper)
             && matches!(tile, Some(Tile::Treasury) | Some(Tile::Heart))
-            && steal_gold_99_aligned(
+            && tile_centre_turn_aligned(
                 &mut self.facing,
                 self.at,
                 self.kind.turn_rate(),
@@ -11019,6 +11052,35 @@ impl Hero {
         {
             let _ = self.brain.post(1, tick);
             let _ = self.brain.post(0x9a, tick);
+        }
+        Some(true)
+    }
+
+    /// Run the kind-20 `b9` handler (`0x46f430`) on a hero.
+    ///
+    /// Same tile, turning and `0xba` post rules as
+    /// [`Creature::run_kind20_b9_handler_at`].
+    pub fn run_kind20_b9_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        tile_owner: u8,
+        side: u8,
+        keeper: u8,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0xb9 {
+            return None;
+        }
+        let owned = tile_owned_by_side(tile_owner, side, keeper)
+            && matches!(tile, Some(Tile::Treasury) | Some(Tile::Heart));
+        if owned
+            && tile_centre_turn_aligned(
+                &mut self.facing,
+                self.at,
+                self.kind.turn_rate(),
+            )
+        {
+            let _ = self.brain.post(0xba, tick);
         }
         Some(true)
     }
@@ -27219,13 +27281,24 @@ impl World {
                 ) {
                     let _ = creature.post_message(1, tick);
                 }
-                if let Some(false) =
-                    creature.run_simple_message_handler(tick)
-                {
-                    let _ = creature.post_message(1, tick);
-                }
-                if let Some(false) = creature
-                    .run_alarm_message_handler_at(&grid, tick)
+                                    if let Some(false) =
+                        creature.run_simple_message_handler(tick)
+                    {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    if let Some(false) = creature
+                        .run_kind20_b9_handler_at(
+                            room_tile,
+                            tile_owner,
+                            side,
+                            keeper,
+                            tick,
+                        )
+                    {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    if let Some(false) = creature
+                        .run_alarm_message_handler_at(&grid, tick)
                 {
                     let _ = creature.post_message(1, tick);
                 }
@@ -30487,6 +30560,17 @@ impl World {
                             scale_percent,
                         )
                     {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let b9_tile = grid.get(hero.at.0, hero.at.1);
+                    let b9_owner = grid.owner(hero.at.0, hero.at.1);
+                    if let Some(false) = hero.run_kind20_b9_handler_at(
+                        b9_tile,
+                        b9_owner,
+                        hero_side,
+                        keeper,
+                        self.tick,
+                    ) {
                         let _ = hero.brain.post(1, self.tick);
                     }
                     if let Some(false) = hero.run_alarm_message_handler_at(
@@ -43545,6 +43629,86 @@ mod tests {
             calls += 1;
         }
         assert_eq!(hero.brain.current, 0x9a);
+    }
+
+    #[test]
+    fn kind20_b9_turns_on_owned_room_and_posts_ba() {
+        let mut actor =
+            Creature::new(1, CreatureKind::Goblin, (18, 8));
+        actor.brain.current = 0xb9;
+        let facing = actor.facing;
+        assert_eq!(
+            actor.run_kind20_b9_handler_at(
+                Some(Tile::Floor),
+                1,
+                1,
+                0,
+                10,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.brain.current, 0xb9);
+        assert_eq!(actor.facing, facing);
+        assert_eq!(
+            actor.run_kind20_b9_handler_at(
+                Some(Tile::Treasury),
+                2,
+                1,
+                0,
+                11,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.brain.current, 0xb9);
+        assert_eq!(actor.facing, facing);
+        let mut calls = 0;
+        while actor.brain.current == 0xb9 && calls < 16 {
+            assert_eq!(
+                actor.run_kind20_b9_handler_at(
+                    Some(Tile::Treasury),
+                    1,
+                    1,
+                    0,
+                    20 + calls as u64,
+                ),
+                Some(true)
+            );
+            calls += 1;
+        }
+        assert!(calls > 0 && calls <= 16);
+        assert_eq!(actor.brain.current, 0xba);
+
+        let mut hero = statue(3, (18, 8), 100);
+        hero.brain.current = 0xb9;
+        let facing = hero.facing;
+        assert_eq!(
+            hero.run_kind20_b9_handler_at(
+                Some(Tile::Heart),
+                0,
+                4,
+                3,
+                30,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 0xb9);
+        assert_eq!(hero.facing, facing);
+        let mut calls = 0;
+        while hero.brain.current == 0xb9 && calls < 16 {
+            assert_eq!(
+                hero.run_kind20_b9_handler_at(
+                    Some(Tile::Heart),
+                    4,
+                    4,
+                    3,
+                    40 + calls as u64,
+                ),
+                Some(true)
+            );
+            calls += 1;
+        }
+        assert!(calls > 0 && calls <= 16);
+        assert_eq!(hero.brain.current, 0xba);
     }
 
     #[test]

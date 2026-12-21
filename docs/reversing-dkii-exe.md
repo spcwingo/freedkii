@@ -8057,6 +8057,8 @@ Shared bodies:
   `0x44c500(tile, 5, owner, 0)` vanish. Otherwise it builds the
   creature's tile-centre point, calls `0x4a96b0(&point, &word)`, and
   posts `0xba` through `0x471c10` when that word is zero. Always 1.
+  The port implements this body on both actors, sharing the `0x4a96b0`
+  alignment helper with `99`.
 - `ba` (`0x46f4e0`): same tile and kind 1/5 probe; a miss returns 0. It
   takes the room with `0x44e4c0(tile)`, requires `PaymentNeeded` `+0x463`
   non-zero, and calls `0x4e90e0(room, xTile, yTile, PaymentNeeded)`. A

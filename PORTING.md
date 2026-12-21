@@ -4507,7 +4507,12 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   `+0x76` bit 11 and the `[level+4]+0x10` record `+0xdfa`/`+0xda8` reads;
   the port starts them clear. `portal_remove_now` without `leaving` now
   removes a creature or hero from the map in `World::cleanup`.
-  The other seven owned-thing indices and the
+  The kind-20 `b9` handler (`0x46f430`) runs from both passes: it probes
+  the current tile for an owned Treasury or Heart through the
+  `0x44c500` stand-in, returns 1 without turning on a miss, and on a hit
+  turns toward the shifted tile-centre point through the shared
+  `0x4a96b0` alignment helper, posting `0xba` only when aligned. The
+  other seven owned-thing indices and the
   remaining per-message handler bodies remain open. Full job priorities are now decoded
 
   as data (`Player::ai_job_order`, `AI_JOB_NAMES`), the complete 20-realm map
