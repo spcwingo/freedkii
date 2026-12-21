@@ -215,6 +215,10 @@ pub struct MessageBrain {
     /// other job is active. Transient and not saved, like the rest of
     /// the brain.
     pub wind_spun: bool,
+    /// Byte at `creature+0xf2`. Only bit 0 is modelled: handler `10a`
+    /// toggles it on every think and state-15 leave (`0x476160`) toggles
+    /// it on the returned thing. Transient and not saved.
+    pub thing_f2: u8,
     /// Scratch word at `creature+0x64`, set to `0x600` by the indoor
     /// obstacle branch of the Torture Chamber handler `80` and cleared
     /// by `82` and `84`. Transient and not saved, like the rest of the
@@ -449,6 +453,7 @@ impl Default for MessageBrain {
             disarm_deadline: 0,
             disarm_cooldown: 0,
             wind_spun: false,
+            thing_f2: 0,
             torture_word_64: 0,
             torture_word_66: 0,
             torture_word_68: 0,
@@ -592,13 +597,15 @@ impl MessageBrain {
         };
     }
 
-    /// State-15 leave cleanup (`0x476160`): clear the voluntary bit and,
-    /// when it was clear, zero the pending-job word at `brain+0x6e`.
+    /// State-15 leave cleanup (`0x476160`): clear the voluntary bit,
+    /// zero the pending-job word at `brain+0x6e` when it was clear, and
+    /// toggle bit 0 of `creature+0xf2` on the returned thing.
     pub fn leave_torture_state(&mut self) {
         if self.flags_3e9 & (1 << 12) == 0 {
             self.brain_word_6e = 0;
         }
         self.set_flags_3e9_bit(12, false);
+        self.thing_f2 ^= 1;
         self.torture_entered = false;
         self.torture_enter_pending = false;
         self.torture_countdown = 0;

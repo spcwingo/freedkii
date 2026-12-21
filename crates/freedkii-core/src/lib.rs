@@ -2815,6 +2815,39 @@ fn wind_job_active(action_id: u8) -> bool {
     action_id != 0 && action_id != 0x15
 }
 
+/// Handler `10d` band table `0x68a410`, used when definition bit 0 is
+/// clear. Each entry is `{low, high, job}` over a roll modulo 100.
+const BAND_JOBS_BIT0_CLEAR: [(u32, u32, u8); 9] = [
+    (0x00, 0x13, 0x47),
+    (0x14, 0x27, 0x48),
+    (0x28, 0x36, 0x49),
+    (0x37, 0x40, 0x4a),
+    (0x41, 0x4a, 0x4b),
+    (0x4b, 0x54, 0x4d),
+    (0x55, 0x5e, 0x4e),
+    (0x5f, 0x63, 0x4c),
+    (0x64, 0x64, 0x4c),
+];
+
+/// Handler `10d` band table `0x68a488`, used when definition bit 0 is
+/// set.
+const BAND_JOBS_BIT0_SET: [(u32, u32, u8); 5] = [
+    (0x00, 0x1d, 0x47),
+    (0x1e, 0x3b, 0x48),
+    (0x3c, 0x59, 0x49),
+    (0x5a, 0x63, 0x4c),
+    (0x64, 0x64, 0x4c),
+];
+
+/// Pick the band list for handler `10d` from definition bit 0.
+fn band_jobs(record_flags: u32) -> &'static [(u32, u32, u8)] {
+    if record_flags & 1 != 0 {
+        &BAND_JOBS_BIT0_SET
+    } else {
+        &BAND_JOBS_BIT0_CLEAR
+    }
+}
+
 /// Whether the action dispatcher `0x48e7d0` clears this row on the same call.
 ///
 /// A handler-less type-3 row with nonzero flag opens both bits when
@@ -6635,9 +6668,12 @@ impl Creature {
     /// sets movement mode 0 on the 31st; `d2` updates the sound handle
     /// and posts message 1 after fifteen ticks; `f2` grows or resets the
     /// scale; `f7` starts job `0x2b` while the `brain+0x7e` deadline is
-    /// open. The shared `0x6172d0` rows `37`, `3a`, `81`, `af`, `c6`,
-    /// `da` and `fa` return 0 without side effects. Returns `None` for
-    /// any other message.
+    /// open; `f6` answers whether both horizontal force components are
+    /// nonzero; `10a` toggles bit 0 of `+0xf2`, posts `0xcf` and writes
+    /// the position point on think count 8; `10b` returns 1. The shared
+    /// `0x6172d0` rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`
+    /// return 0 without side effects. Returns `None` for any other
+    /// message.
     pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
         let elapsed =
             (tick as u32).wrapping_sub(self.brain.enter_tick as u32);
@@ -6720,6 +6756,10 @@ impl Creature {
                 Some(true)
             }
             0xe0 => Some(true),
+            0xf6 => Some(
+                self.brain.force_vector[0] != 0
+                    && self.brain.force_vector[1] != 0,
+            ),
             0xfb => {
                 self.brain.fb_count =
                     self.brain.fb_count.wrapping_add(1);
@@ -6730,8 +6770,54 @@ impl Creature {
                     Some(false)
                 }
             }
+            0x10a => {
+                if self.brain.think_count == 8 {
+                    let point = (
+                        self.at.0 * 0x1000 + 0x800,
+                        self.at.1 * 0x1000 + 0x800,
+                        0x2000,
+                    );
+                    self.brain.torture_point = point;
+                }
+                self.brain.thing_f2 ^= 1;
+                let _ = self.post_message(0xcf, tick);
+                Some(true)
+            }
+            0x10b => Some(true),
             _ => None,
         }
+    }
+
+    /// Run handler `10d` (`0x47c730`) on a creature.
+    ///
+    /// With a non-default job active returns 1. Otherwise it steps the
+    /// map LCG once, takes the draw modulo 100, scans the definition-bit0
+    /// selected band table and starts the first matching job that
+    /// `0x48e700` accepts with argument 1. On success it stores scale
+    /// `0xc00` through `0x487db0` and returns 1; otherwise it returns 0.
+    pub fn run_band_job_handler(
+        &mut self,
+        map_rng: &mut u32,
+        record_flags: u32,
+    ) -> Option<bool> {
+        if self.brain.current != 0x10d {
+            return None;
+        }
+        if wind_job_active(self.action_id) {
+            return Some(true);
+        }
+        *map_rng = map_rng_step(*map_rng);
+        let roll = map_rng_draw(*map_rng) % 100;
+        for &(low, high, job) in band_jobs(record_flags) {
+            if roll < low || roll > high {
+                continue;
+            }
+            if start_action_block(self, job, self.at, Some(1)) {
+                set_creature_scale(self, 0xc00);
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     /// The shared idle/random chooser `0x4725a0`.
@@ -10124,6 +10210,10 @@ impl Hero {
                 Some(true)
             }
             0xe0 => Some(true),
+            0xf6 => Some(
+                self.brain.force_vector[0] != 0
+                    && self.brain.force_vector[1] != 0,
+            ),
             0xfb => {
                 self.brain.fb_count =
                     self.brain.fb_count.wrapping_add(1);
@@ -10134,8 +10224,52 @@ impl Hero {
                     Some(false)
                 }
             }
+            0x10a => {
+                if self.brain.think_count == 8 {
+                    let point = (
+                        self.at.0 * 0x1000 + 0x800,
+                        self.at.1 * 0x1000 + 0x800,
+                        0x2000,
+                    );
+                    self.brain.torture_point = point;
+                }
+                self.brain.thing_f2 ^= 1;
+                let _ = self.brain.post(0xcf, tick);
+                Some(true)
+            }
+            0x10b => Some(true),
             _ => None,
         }
+    }
+
+    /// Run handler `10d` (`0x47c730`) on a hero.
+    ///
+    /// Same band scan and gates as [`Creature::run_band_job_handler`],
+    /// using the hero action block and row-29 scale percentage.
+    pub fn run_band_job_handler(
+        &mut self,
+        map_rng: &mut u32,
+        record_flags: u32,
+        scale_percent: u32,
+    ) -> Option<bool> {
+        if self.brain.current != 0x10d {
+            return None;
+        }
+        if wind_job_active(self.action_id) {
+            return Some(true);
+        }
+        *map_rng = map_rng_step(*map_rng);
+        let roll = map_rng_draw(*map_rng) % 100;
+        for &(low, high, job) in band_jobs(record_flags) {
+            if roll < low || roll > high {
+                continue;
+            }
+            if start_hero_action_block(self, job, self.at, Some(1)) {
+                set_hero_scale(self, 0xc00, scale_percent);
+                return Some(true);
+            }
+        }
+        Some(false)
     }
 
     /// The shared idle/random chooser `0x4725a0` for a hero.
@@ -18979,15 +19113,19 @@ impl World {
     /// `0xa7`/`0xa8`.
     ///
     /// The original walks the player list and checks each side's war
-    /// flag with the actor's owner. The port has no alliance table, so
-    /// every other known side qualifies: the Keeper, the Good player and
-    /// every rival, in ascending player-id order.
+    /// flag with the actor's owner. The script alliance table carries
+    /// the same flag (`allied` is true when the pair is marked, at war
+    /// otherwise), so every other known side not allied with the owner
+    /// qualifies: the Keeper, the Good player and every rival, in
+    /// ascending player-id order.
     fn steal_enemy_sides(&self, owner: u8) -> Vec<u8> {
         let mut sides = vec![self.keeper_id(), GOOD_PLAYER];
         sides.extend(self.rivals.iter().map(|rival| rival.id));
         sides.sort_unstable();
         sides.dedup();
-        sides.retain(|side| *side != owner);
+        sides.retain(|side| {
+            *side != owner && !self.script_state.allied(owner, *side)
+        });
         sides
     }
 
@@ -26556,8 +26694,14 @@ impl World {
                     let _ = creature.post_message(1, tick);
                 }
                 let record = creature.kind.kwd_index();
-                let record_flags =
-                    creature_record_flags(record).unwrap_or(0);
+                let record_flags = creature_record_flags(record)
+                    .unwrap_or_else(|| creature.kind.scoring_flags());
+                if let Some(false) = creature.run_band_job_handler(
+                    &mut self.map_rng,
+                    record_flags,
+                ) {
+                    let _ = creature.post_message(1, tick);
+                }
                 // One message handler runs per tick: a handler that posted
                 // message 1 above must wait for the next tick to enter 01.
                 if dispatch_message == 1 {
@@ -29729,6 +29873,13 @@ impl World {
                     let side = hero.effective_side();
                     let hero_flags = creature_record_flags(record)
                         .unwrap_or_else(|| hero.kind.scoring_flags());
+                    if let Some(false) = hero.run_band_job_handler(
+                        &mut self.map_rng,
+                        hero_flags,
+                        scale_percent,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
                     // One message handler runs per tick, as on a creature.
                     if dispatch_message == 1 {
                         if let Some(false) = hero
@@ -41707,6 +41858,23 @@ mod tests {
     }
 
     #[test]
+    fn steal_enemy_sides_skips_script_allies() {
+        let mut world = open_world_with_rival();
+        let keeper = world.keeper_id();
+        let rival = world.rivals[0].id;
+        let sides = world.steal_enemy_sides(keeper);
+        assert!(sides.contains(&GOOD_PLAYER));
+        assert!(sides.contains(&rival));
+        assert!(!sides.contains(&keeper));
+        world.script_state.alliances.push((1, keeper));
+        let sides = world.steal_enemy_sides(keeper);
+        assert!(!sides.contains(&GOOD_PLAYER));
+        assert!(sides.contains(&rival));
+        world.script_state.alliances.push((keeper, rival));
+        assert!(world.steal_enemy_sides(keeper).is_empty());
+    }
+
+    #[test]
     fn steal_enemy_gold_chain_a7_a8_a9_for_creature() {
         let mut world = open_world_with_rival();
         let keeper = world.keeper_id();
@@ -50302,6 +50470,118 @@ mod tests {
         assert_eq!(hero.run_simple_message_handler(86), Some(false));
         assert_eq!(hero.brain.fb_count, 0x1f);
         assert_eq!(hero.movement_mode, 0);
+    }
+
+    #[test]
+    fn force_handler_f6_and_trivial_10b_follow_the_force_vector() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0xf6;
+        assert_eq!(creature.run_simple_message_handler(10), Some(false));
+        creature.brain.force_vector[0] = 0x1000;
+        assert_eq!(creature.run_simple_message_handler(10), Some(false));
+        creature.brain.force_vector[1] = 0xffff_fff0;
+        assert_eq!(creature.run_simple_message_handler(10), Some(true));
+        creature.brain.current = 0x10b;
+        assert_eq!(creature.run_simple_message_handler(10), Some(true));
+
+        let mut hero = test_hero(904, (5, 5), 100);
+        hero.brain.current = 0xf6;
+        hero.brain.force_vector = [1, 1, 0];
+        assert_eq!(hero.run_simple_message_handler(10), Some(true));
+        hero.brain.force_vector[1] = 0;
+        assert_eq!(hero.run_simple_message_handler(10), Some(false));
+        hero.brain.current = 0x10b;
+        assert_eq!(hero.run_simple_message_handler(10), Some(true));
+    }
+
+    #[test]
+    fn handler_10a_toggles_thing_f2_and_writes_the_point_on_think_8() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 5));
+        creature.brain.current = 0x10a;
+        creature.brain.think_count = 8;
+        assert_eq!(creature.run_simple_message_handler(100), Some(true));
+        assert_eq!(creature.brain.thing_f2, 1);
+        assert_eq!(
+            creature.brain.torture_point,
+            (4 * 0x1000 + 0x800, 5 * 0x1000 + 0x800, 0x2000)
+        );
+        creature.brain.current = 0x10a;
+        creature.brain.think_count = 7;
+        creature.brain.torture_point = (0, 0, 0);
+        assert_eq!(creature.run_simple_message_handler(101), Some(true));
+        assert_eq!(creature.brain.thing_f2, 0);
+        assert_eq!(creature.brain.torture_point, (0, 0, 0));
+
+        let mut hero = test_hero(905, (6, 7), 100);
+        hero.brain.current = 0x10a;
+        hero.brain.think_count = 8;
+        assert_eq!(hero.run_simple_message_handler(100), Some(true));
+        assert_eq!(hero.brain.thing_f2, 1);
+        assert_eq!(
+            hero.brain.torture_point,
+            (6 * 0x1000 + 0x800, 7 * 0x1000 + 0x800, 0x2000)
+        );
+    }
+
+    #[test]
+    fn handler_10d_rolls_the_band_table_and_scales_on_success() {
+        let mut seed = 0u32;
+        let chosen = loop {
+            let next = map_rng_step(seed);
+            let roll = map_rng_draw(next) % 100;
+            if (0x28..=0x36).contains(&roll) {
+                break seed;
+            }
+            seed = seed.wrapping_add(1);
+        };
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0x10d;
+        let mut rng = chosen;
+        assert_eq!(
+            creature.run_band_job_handler(&mut rng, 0),
+            Some(true)
+        );
+        assert_eq!(creature.action_id, 0x49);
+        assert_eq!(creature.action_timer, 2);
+        assert_eq!(creature.brain.scale, 0xc00);
+
+        creature.action_id = 0;
+        creature.brain.current = 0x10d;
+        rng = chosen;
+        assert_eq!(
+            creature.run_band_job_handler(&mut rng, 1),
+            Some(true)
+        );
+        assert_eq!(creature.action_id, 0x48);
+        assert_eq!(creature.brain.scale, 0xc00);
+
+        creature.action_id = 0x23;
+        let saved = rng;
+        assert_eq!(
+            creature.run_band_job_handler(&mut rng, 0),
+            Some(true)
+        );
+        assert_eq!(rng, saved, "an active job does not roll");
+
+        let mut hero = test_hero(906, (5, 5), 100);
+        hero.brain.current = 0x10d;
+        let mut rng = chosen;
+        assert_eq!(
+            hero.run_band_job_handler(&mut rng, 0, 100),
+            Some(true)
+        );
+        assert_eq!(hero.action_id, 0x49);
+        assert_eq!(hero.action_timer, 2);
+        assert_eq!(hero.brain.scale, 0xc00);
+    }
+
+    #[test]
+    fn leave_torture_state_toggles_the_thing_f2_byte() {
+        let mut brain = MessageBrain::default();
+        brain.leave_torture_state();
+        assert_eq!(brain.thing_f2, 1);
+        brain.leave_torture_state();
+        assert_eq!(brain.thing_f2, 0);
     }
 
     #[test]

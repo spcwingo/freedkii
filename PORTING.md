@@ -4397,8 +4397,9 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   `TorturedDuration`, applies the record health delta at `+0x107f`, advances
   timer index 5 by the `+0x1081` delta when the saved owner matches, scales
   the `+0xef4` threshold by level row 24, and either converts the owner or
-  rolls variable 234 for a kill. Leave clears `TortureVoluntary` (bit 12)
-  and, when it was clear, zeroes `brain+0x6e`. The player relationship
+  rolls variable 234 for a kill. Leave clears `TortureVoluntary` (bit 12),
+  when it was clear zeroes `brain+0x6e`, and toggles bit 0 of `creature+0xf2`
+  (`MessageBrain::thing_f2`). The player relationship
   matrix, room reveal/events and station bit toggles remain stand-ins.
   The Torture Chamber cleanup rows `82`
   and `84` clear the creature scratch words at `+0x64`/`+0x66`/`+0x68`,
@@ -4414,8 +4415,9 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   record has action `0x17`, records the Dungeon Heart room cue `14`
   (`Rooms.kwd` row 5 `+0x421`) for a surrogate world log on think count
   4, and posts message 1 when idle. Handlers `a7`..`a9` run from both
-  passes through the steal-enemy-gold chain: with no alliance table every
-  other known side is at war in ascending id order; `a7` selects the
+  passes through the steal-enemy-gold chain: script alliance pairs mark
+  sides as allied and every other known side is at war in ascending id
+  order; `a7` selects the
   first side with a nonempty reconciled Treasury and posts message 6 with
   outer `a8` to the room anchor; `a8` debits the enemy room by up to the
   missing purse capacity, adds half to the purse, and posts `a9` to the
@@ -4453,9 +4455,14 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   (movement mode 1, sound stand-in, own tile/deadline except Imp); its
   selection logic and other `PrisonOwner` writers remain open. Hero
   posts have no room-state enter hook, so the Combat Pit tile update is
-  not applied on that path. The other seven owned-thing indices and the
-  remaining per-message handler bodies remain open. Full job priorities
-  are now decoded
+    not applied on that path. The simple handlers `f6` (both horizontal force
+  components nonzero), `10a` (toggle `+0xf2` bit 0, post `0xcf`, write the
+  position point at think count 8), `10b` (return 1) and `10d` (band-table
+  job roll with definition-bit0 table selection, `0x48e700` start and
+  `0x487db0` scale `0xc00`) run from both passes.
+  The other seven owned-thing indices and the
+  remaining per-message handler bodies remain open. Full job priorities are now decoded
+
   as data (`Player::ai_job_order`, `AI_JOB_NAMES`), the complete 20-realm map
   set and real combat pacing are still open.
 - **M5 (partly done)** — the `.sdt` sound banks are decoded and the nine game
