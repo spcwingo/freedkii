@@ -14,6 +14,16 @@ pub const MOTION_PROGRESS_DONE: u32 = 0x10000;
 /// Bit 0 of `creature+0xf0`, toggled by `0x46DA70` while moving.
 pub const MOTION_STOP_BIT: u8 = 0x01;
 
+/// Whether `0x48eaf0` reports action-state byte `4` for `action_id`.
+///
+/// The 29-byte-stride table at `0x6cf09c` is runtime initialized. The
+/// parsed constructor stores write state byte `4` only for action ids
+/// `0x13` and `0x15`; the remaining rows stay zero or undecoded. This
+/// helper exposes the recovered writes for handler `06`'s early accept.
+pub fn action_state_is_four(action_id: u8) -> bool {
+    matches!(action_id, 0x13 | 0x15)
+}
+
 /// A 12.12 world position, the layout of `creature+0x1a`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct SubTilePoint {

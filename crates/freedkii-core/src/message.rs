@@ -209,6 +209,26 @@ pub struct MessageBrain {
     /// 12.12 world coordinates for the kind-2 chase messages. Transient
     /// and not saved, like the rest of the brain.
     pub point: Option<(i32, i32)>,
+    /// Kind-2 point target at `brain+0xe3`/`+0xe7` in 12.12 units.
+    pub kind2_point: Option<(i32, i32)>,
+    /// Kind-2 thing target at `brain+0xe3`/`+0xe5`: the low thing id
+    /// word and the class byte. The point bytes `+0xe6`/`+0xea` use
+    /// [`Self::kind2_point`]; `+0xee` is the trailing zero dword.
+    pub kind2_thing: Option<(u16, u8)>,
+    /// Kind-2 countdown at `brain+0xef`, decremented by handler `09`.
+    pub kind2_wait: u32,
+    /// First motion endpoint at `+0x84`/`+0x88`, in 12.12 units.
+    pub motion_first: (i32, i32),
+    /// Second motion endpoint at `+0x8c`/`+0x90`, in 12.12 units.
+    pub motion_second: (i32, i32),
+    /// Motion done bit `+0x10e` bit 6 read by `0x4cbc50`.
+    pub motion_route_done: bool,
+    /// Motion route total at `+0xfa`, a port tile-distance stand-in.
+    pub motion_route_total: i32,
+    /// Motion route remaining at `+0xfe`/`+0x102`, a port stand-in.
+    pub motion_route_remaining: i32,
+    /// The `creature+0x3da` marker set by handler `06` on arrival.
+    pub motion_reached_3da: bool,
     /// Trap tile this Rogue is working on (`creature+0x43C`). Saved with
     /// the Rogue's kind-24 state in format 72.
     pub trap_tag: Option<(i32, i32)>,
@@ -504,6 +524,15 @@ impl Default for MessageBrain {
             enter_tick: 0,
             think_count: 0,
             point: None,
+            kind2_point: None,
+            kind2_thing: None,
+            kind2_wait: 0,
+            motion_first: (0, 0),
+            motion_second: (0, 0),
+            motion_route_done: false,
+            motion_route_total: 0,
+            motion_route_remaining: 0,
+            motion_reached_3da: false,
             trap_tag: None,
             alarm_position: (0, 0),
             disarm_deadline: 0,

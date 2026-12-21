@@ -7972,9 +7972,11 @@ Shared bodies:
   `creature+0x3e5` and commits the point through `0x4cbad0`, which stores
   shifted-by-4 16.16 endpoints at `+0x84`..`+0x90` (read back by
   `0x4cbbf0` and `0x4cbc20`). The port's `motion` module reproduces these
-  helpers and the stop bit; the message-6 body still steps tile by tile
-  toward the recorded point, and on arrival posts `brain+0xdf`, writes 1
-  there, clears the point, and clears an active job.
+  helpers and the stop bit, and `run_kind2_motion_handler_at` now runs the
+  `06`/`07`/`09` bodies from both passes: `06` accepts state 4 early,
+  rebuilds an Imp's endpoints, updates `+0xf0` and `+0x3da`, and on
+  completion cancels, posts `brain+0xdf`, writes 1 and clears the point.
+  Movement still steps tile by tile; the full velocity path is open.
 - `07` (`0x46e220`): the same owner-dependent position rebuild and
   squared-distance test, but it only clears bit 0 of `+0xf0` below
   `0x200` and toggles it otherwise, without setting `+0x3da`. If
@@ -7984,10 +7986,13 @@ Shared bodies:
   from `0x44e4c0`, `word [room+4] == word [brain+0xe3]` and
   `byte [room+0x18] == byte [brain+0xe5]`. Only when all hold does it
   cancel with `0x486cf0`, post `brain+0xdf`, store 1 and return 1 on
-  acceptance; any other path returns 0.
+  acceptance; any other path returns 0. The port stores the target room
+  as a synthetic anchor id and kind (`kind2_thing`) and compares it with
+  `grid_room_key_at`; endpoint rebuild and cancellation follow `06`.
 - `09` (`0x46e1f0`): with dword `brain+0xef` non-zero it decrements that
   field and tail-jumps to `0x46da70`; at zero it calls `0x486cf0` and
-  returns 0.
+  returns 0. The port tracks the countdown in `kind2_wait` and tail-calls
+  the `06` body.
 - `08` (`0x46dc00`): the chase/interaction variant. Let `block` be
   `creature+0x4f1` and `targetId` be `word [block+4]` (`creature+0x4f5`).
   - If `0x6d85c8[targetId]` is zero it calls `0x45e210(creature)` and

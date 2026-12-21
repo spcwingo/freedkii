@@ -6672,6 +6672,112 @@ impl Creature {
     /// clears the movement mode; `fb` counts calls at `brain+0x7e` and
     /// sets movement mode 0 on the 31st; `d2` updates the sound handle
     /// and posts message 1 after fifteen ticks; `f2` grows or resets the
+    /// Run the kind-2 movement handlers `06`, `07` and `09` (`0x46da70`,
+    /// `0x46e220`, `0x46e1f0`).
+    ///
+    /// `06` accepts early when `0x48eaf0` reports action state 4, rebuilds
+    /// an Imp's motion endpoints, updates the `+0xf0` stop bit and `+0x3da`
+    /// marker from the `0x200` arrival threshold, then cancels and posts
+    /// the outer id when `0x4cbc50` reports `0x10000`. `07` omits the
+    /// action gate and marker and accepts only when the tile's room
+    /// matches the stored thing id and room class. `09` decrements
+    /// `brain+0xef` and tail-calls `06`, cancelling and returning 0 at
+    /// zero. See [`Creature::run_simple_message_handler`] for the other
+    /// messages; this returns `None` for anything except `06`, `07`, `09`.
+    pub fn run_kind2_motion_handler_at(
+        &mut self,
+        grid: &Grid,
+        tick: u64,
+    ) -> Option<bool> {
+        match self.brain.current {
+            6 => {
+                if motion::action_state_is_four(self.action_id) {
+                    return Some(true);
+                }
+                Some(self.kind2_six_body(tick))
+            }
+            9 => {
+                if self.brain.kind2_wait == 0 {
+                    clear_work_action(self);
+                    return Some(false);
+                }
+                self.brain.kind2_wait -= 1;
+                if motion::action_state_is_four(self.action_id) {
+                    return Some(true);
+                }
+                Some(self.kind2_six_body(tick))
+            }
+            7 => Some(self.kind2_seven_body(grid, tick)),
+            _ => None,
+        }
+    }
+
+    fn kind2_six_body(&mut self, tick: u64) -> bool {
+        kind2_rebuild_endpoints(
+            &mut self.brain,
+            &mut self.at,
+            self.kind == CreatureKind::Imp,
+        );
+        kind2_toggle_stop(
+            &mut self.brain,
+            self.at,
+            &mut self.action_flags,
+            true,
+        );
+        if !kind2_progress_done(&self.brain, self.at) {
+            return true;
+        }
+        clear_work_action(self);
+        let outer = self.brain.outer;
+        let accepted = self.post_message(outer, tick).accepted;
+        self.brain.outer = 1;
+        self.brain.point = None;
+        self.brain.kind2_point = None;
+        self.brain.motion_route_done = true;
+        accepted
+    }
+
+    fn kind2_seven_body(&mut self, grid: &Grid, tick: u64) -> bool {
+        kind2_rebuild_endpoints(
+            &mut self.brain,
+            &mut self.at,
+            self.kind == CreatureKind::Imp,
+        );
+        kind2_toggle_stop(
+            &mut self.brain,
+            self.at,
+            &mut self.action_flags,
+            false,
+        );
+        if !kind2_progress_done(&self.brain, self.at) {
+            return true;
+        }
+        let at = self.at;
+        self.brain.motion_first =
+            (at.0.wrapping_shl(12), at.1.wrapping_shl(12));
+        self.brain.motion_second = (0, 0);
+        let here = grid_room_key_at(grid, at.0, at.1);
+        let tracked = self.brain.kind2_thing.is_some()
+            || self.brain.kind2_point.is_some();
+        let matched = !tracked
+            || (grid_tile_has_room_thing(grid, at.0, at.1)
+                && matches!(
+                    (self.brain.kind2_thing, here),
+                    (Some(want), Some(have)) if want == have
+                ));
+        if !matched {
+            return false;
+        }
+        clear_work_action(self);
+        let outer = self.brain.outer;
+        let accepted = self.post_message(outer, tick).accepted;
+        self.brain.outer = 1;
+        self.brain.point = None;
+        self.brain.kind2_point = None;
+        self.brain.motion_route_done = true;
+        accepted
+    }
+
     /// scale; `f7` starts job `0x2b` while the `brain+0x7e` deadline is
     /// open; `f6` answers whether both horizontal force components are
     /// nonzero; `58` delays its outer post by `kind2_delay`, starting
@@ -10379,6 +10485,97 @@ impl Hero {
             0x105 => Some(wind_job_active(self.action_id)),
             _ => None,
         }
+    }
+
+    /// Run the kind-2 movement handlers `06`, `07` and `09` for a hero.
+    ///
+    /// Same bodies as [`Creature::run_kind2_motion_handler_at`]; heroes
+    /// are never Imps, so the endpoint rebuild is a no-op. Returns `None`
+    /// for messages other than `06`, `07` and `09`.
+    pub fn run_kind2_motion_handler_at(
+        &mut self,
+        grid: &Grid,
+        tick: u64,
+    ) -> Option<bool> {
+        match self.brain.current {
+            6 => {
+                if motion::action_state_is_four(self.action_id) {
+                    return Some(true);
+                }
+                Some(self.kind2_six_body(tick))
+            }
+            9 => {
+                if self.brain.kind2_wait == 0 {
+                    clear_hero_action(self);
+                    return Some(false);
+                }
+                self.brain.kind2_wait -= 1;
+                if motion::action_state_is_four(self.action_id) {
+                    return Some(true);
+                }
+                Some(self.kind2_six_body(tick))
+            }
+            7 => Some(self.kind2_seven_body(grid, tick)),
+            _ => None,
+        }
+    }
+
+    fn kind2_six_body(&mut self, tick: u64) -> bool {
+        kind2_rebuild_endpoints(&mut self.brain, &mut self.at, false);
+        kind2_toggle_stop(
+            &mut self.brain,
+            self.at,
+            &mut self.action_flags,
+            true,
+        );
+        if !kind2_progress_done(&self.brain, self.at) {
+            return true;
+        }
+        clear_hero_action(self);
+        let outer = self.brain.outer;
+        let accepted = self.brain.post(outer, tick).accepted;
+        self.brain.outer = 1;
+        self.brain.point = None;
+        self.brain.kind2_point = None;
+        self.brain.motion_route_done = true;
+        accepted
+    }
+
+    fn kind2_seven_body(&mut self, grid: &Grid, tick: u64) -> bool {
+        kind2_rebuild_endpoints(&mut self.brain, &mut self.at, false);
+        kind2_toggle_stop(
+            &mut self.brain,
+            self.at,
+            &mut self.action_flags,
+            false,
+        );
+        if !kind2_progress_done(&self.brain, self.at) {
+            return true;
+        }
+        let at = self.at;
+        self.brain.motion_first =
+            (at.0.wrapping_shl(12), at.1.wrapping_shl(12));
+        self.brain.motion_second = (0, 0);
+        let here = grid_room_key_at(grid, at.0, at.1);
+        let tracked = self.brain.kind2_thing.is_some()
+            || self.brain.kind2_point.is_some();
+        let matched = !tracked
+            || (grid_tile_has_room_thing(grid, at.0, at.1)
+                && matches!(
+                    (self.brain.kind2_thing, here),
+                    (Some(want), Some(have)) if want == have
+                ));
+        if !matched {
+            return false;
+        }
+        clear_hero_action(self);
+        let outer = self.brain.outer;
+        let accepted = self.brain.post(outer, tick).accepted;
+        self.brain.outer = 1;
+        self.brain.point = None;
+        self.brain.kind2_point = None;
+        self.brain.motion_route_done = true;
+        accepted
     }
 
     /// Run the decoded simple per-message handlers.
@@ -15512,6 +15709,112 @@ fn grid_tile_has_room_thing(grid: &Grid, x: i32, y: i32) -> bool {
     matches!(grid.terrain_code(x, y), 28 | 29 | 33 | 34 | 36 | 37)
 }
 
+/// The room identity handler `07` compares: a synthetic thing id made
+/// from the room's scan-order anchor tile and the room kind byte
+/// (`room+0x18`). Port rooms are tile groups with no thing id, so this
+/// stands in for the original's `room+4` word and class byte.
+fn grid_room_key_at(grid: &Grid, x: i32, y: i32) -> Option<(u16, u8)> {
+    let owner = grid.owner(x, y);
+    let accept_unowned = owner == 0;
+    for (kind, tiles) in grid_room_list_for(grid, owner, accept_unowned) {
+        if tiles.contains(&(x, y)) {
+            let anchor = tiles[0];
+            let id = ((anchor.0 as u16) << 8) | (anchor.1 as u16);
+            return Some((id, kind));
+        }
+    }
+    None
+}
+
+/// Rebuild an Imp's embedded motion endpoints for the kind-2 handlers.
+///
+/// `0x46DA70` and `0x46E220` test `+0x36e == [0x694de4]`, read the
+/// second endpoint (`0x4CBC20`), recompute through `0x4CBB70` when
+/// `+0xe2` is set (not modeled), call `0x4CBAD0` and snap the actor to
+/// the first endpoint read by `0x4CBBF0`. The port keeps the 12.12
+/// first and second endpoints in [`MessageBrain`] and snaps to their
+/// containing tile.
+fn kind2_rebuild_endpoints(
+    brain: &mut MessageBrain,
+    at: &mut (i32, i32),
+    is_imp: bool,
+) {
+    if !is_imp {
+        return;
+    }
+    let from = motion::SubTilePoint::from_tile(*at);
+    let second = motion::SubTilePoint {
+        x: brain.motion_second.0,
+        y: brain.motion_second.1,
+        z: 0,
+    };
+    let endpoints = motion::MotionEndpoints {
+        from_x16: from.x.wrapping_shl(4),
+        from_y16: from.y.wrapping_shl(4),
+        to_x16: second.x.wrapping_shl(4),
+        to_y16: second.y.wrapping_shl(4),
+    };
+    let first = endpoints.first_4cbbf0();
+    brain.motion_first = first;
+    let first = motion::SubTilePoint {
+        x: first.0,
+        y: first.1,
+        z: 0,
+    };
+    *at = first.tile();
+}
+
+/// The kind-2 target point, preferring the 12.12 target union and
+/// falling back to the tile-level [`MessageBrain::point`].
+fn kind2_target_point(brain: &MessageBrain) -> Option<motion::SubTilePoint> {
+    brain
+        .kind2_point
+        .map(|(x, y)| motion::SubTilePoint { x, y, z: 0 })
+        .or_else(|| brain.point.map(motion::SubTilePoint::from_tile))
+}
+
+/// The `0x46DA70`/`0x46E220` stop-bit update and optional `+0x3da`
+/// marker. Below the threshold bit 0 clears and `mark` writes the
+/// marker; otherwise bit 0 toggles and the marker is preserved.
+fn kind2_toggle_stop(
+    brain: &mut MessageBrain,
+    at: (i32, i32),
+    flags: &mut u8,
+    mark: bool,
+) {
+    let Some(target) = kind2_target_point(brain) else {
+        return;
+    };
+    let from = motion::SubTilePoint::from_tile(at);
+    if motion::arrives_46da70(from, target) {
+        *flags &= !motion::MOTION_STOP_BIT;
+        if mark {
+            brain.motion_reached_3da = true;
+        }
+    } else {
+        *flags ^= motion::MOTION_STOP_BIT;
+    }
+}
+
+/// Whether `0x4CBC50` reports `0x10000`. The port uses the stored done
+/// bit or arrival at the target tile and derives a remaining tile
+/// distance for `0x4CB600`, so tile-by-tile movement completes on the
+/// tile the target lies in.
+fn kind2_progress_done(brain: &MessageBrain, at: (i32, i32)) -> bool {
+    let Some(target) = kind2_target_point(brain) else {
+        return brain.motion_route_done || brain.motion_route_total == 0;
+    };
+    let target_tile = target.tile();
+    if brain.motion_route_done || at == target_tile {
+        return true;
+    }
+    let remaining = (target_tile.0 - at.0).abs()
+        + (target_tile.1 - at.1).abs();
+    let total = brain.motion_route_total.max(remaining).max(1);
+    motion::motion_progress_4cb600(false, total, remaining)
+        == motion::MOTION_PROGRESS_DONE
+}
+
 /// `room_index_at_for` over an explicit grid, so callers holding a grid
 /// taken out of [`World`] see the same rooms.
 fn grid_room_index_at_for(
@@ -19983,6 +20286,22 @@ impl World {
         let _ = creature.post_message(msg, tick);
         creature.brain.outer = outer;
         creature.brain.point = Some(target);
+        let from = motion::SubTilePoint::from_tile(creature.at);
+        let to = motion::SubTilePoint::from_tile(target);
+        let distance = (target.0 - creature.at.0).abs()
+            + (target.1 - creature.at.1).abs();
+        creature.brain.kind2_point = Some((to.x, to.y));
+        creature.brain.kind2_thing = if msg == 7 {
+            grid_room_key_at(grid, target.0, target.1)
+        } else {
+            None
+        };
+        creature.brain.motion_first = (from.x, from.y);
+        creature.brain.motion_second = (to.x, to.y);
+        creature.brain.motion_route_total = distance.max(1);
+        creature.brain.motion_route_remaining = distance;
+        creature.brain.motion_route_done = false;
+        creature.brain.motion_reached_3da = false;
         if wind_job_active(creature.action_id) {
             clear_work_action(creature);
         }
@@ -20005,6 +20324,22 @@ impl World {
         let _ = hero.brain.post(msg, tick);
         hero.brain.outer = outer;
         hero.brain.point = Some(target);
+        let from = motion::SubTilePoint::from_tile(hero.at);
+        let to = motion::SubTilePoint::from_tile(target);
+        let distance = (target.0 - hero.at.0).abs()
+            + (target.1 - hero.at.1).abs();
+        hero.brain.kind2_point = Some((to.x, to.y));
+        hero.brain.kind2_thing = if msg == 7 {
+            grid_room_key_at(grid, target.0, target.1)
+        } else {
+            None
+        };
+        hero.brain.motion_first = (from.x, from.y);
+        hero.brain.motion_second = (to.x, to.y);
+        hero.brain.motion_route_total = distance.max(1);
+        hero.brain.motion_route_remaining = distance;
+        hero.brain.motion_route_done = false;
+        hero.brain.motion_reached_3da = false;
         if wind_job_active(hero.action_id) {
             clear_hero_action(hero);
         }
@@ -28075,33 +28410,44 @@ impl World {
             // source flee), resets the outer slot to 1 and clears the
             // point. The engine moves in sub-tile steps; the port walks
             // tile by tile.
-            if matches!(creature.brain.current, 6 | 7) {
-                if let Some(point) = creature.brain.point {
-                    let from = motion::SubTilePoint::from_tile(creature.at);
-                    let to = motion::SubTilePoint::from_tile(point);
-                    creature.action_flags = motion::adjust_stop_bit_46da70(
-                        from,
-                        to,
-                        creature.action_flags,
-                    );
-                    if motion::arrives_46da70(from, to) {
-                        let outer = creature.brain.outer;
-                        let tile = grid.get(creature.at.0, creature.at.1);
-                        let _ = creature.post_message_at(outer, tick, tile);
-                        creature.brain.outer = 1;
-                        creature.brain.point = None;
-                        if creature.job != Job::Idle {
-                            creature.job = Job::Idle;
+            if matches!(creature.brain.current, 6 | 7 | 9) {
+                if let Some(false) =
+                    creature.run_kind2_motion_handler_at(&grid, tick)
+                {
+                    let _ = creature.post_message(1, tick);
+                }
+                if matches!(creature.brain.current, 6 | 7 | 9) {
+                    if let Some(point) = creature.brain.point {
+                        let from =
+                            motion::SubTilePoint::from_tile(creature.at);
+                        let to = motion::SubTilePoint::from_tile(point);
+                        creature.action_flags =
+                            motion::adjust_stop_bit_46da70(
+                                from,
+                                to,
+                                creature.action_flags,
+                            );
+                        if motion::arrives_46da70(from, to) {
+                            let outer = creature.brain.outer;
+                            let tile =
+                                grid.get(creature.at.0, creature.at.1);
+                            let _ =
+                                creature.post_message_at(outer, tick, tile);
+                            creature.brain.outer = 1;
+                            creature.brain.point = None;
+                            if creature.job != Job::Idle {
+                                creature.job = Job::Idle;
+                            }
+                        } else if creature.move_cooldown == 0 {
+                            let side = creature_side(creature, keeper);
+                            step_creature(
+                                creature,
+                                &mut grid,
+                                &mut doors,
+                                side,
+                                point,
+                            );
                         }
-                    } else if creature.move_cooldown == 0 {
-                        let side = creature_side(creature, keeper);
-                        step_creature(
-                            creature,
-                            &mut grid,
-                            &mut doors,
-                            side,
-                            point,
-                        );
                     }
                 }
                 continue;
@@ -31374,23 +31720,31 @@ impl World {
                 hero.frozen -= 1;
                 continue;
             }
-            if matches!(hero.brain.current, 6 | 7) {
-                if let Some(point) = hero.brain.point {
-                    let from = motion::SubTilePoint::from_tile(hero.at);
-                    let to = motion::SubTilePoint::from_tile(point);
-                    if motion::arrives_46da70(from, to) {
-                        let outer = hero.brain.outer;
-                        let _ = hero.brain.post(outer, self.tick);
-                        hero.brain.outer = 1;
-                        hero.brain.point = None;
-                    } else if hero.move_cooldown == 0 {
-                        let side = hero.effective_side();
-                        if let Some(step) = path_step_for(
-                            &grid, &doors, side, hero.at, point,
-                        ) {
-                            hero.relocate_map_cell(&mut grid, step);
-                            hero.move_cooldown =
-                                hero.kind.move_cooldown();
+            if matches!(hero.brain.current, 6 | 7 | 9) {
+                if let Some(false) =
+                    hero.run_kind2_motion_handler_at(&grid, self.tick)
+                {
+                    let _ = hero.brain.post(1, self.tick);
+                }
+                if matches!(hero.brain.current, 6 | 7 | 9) {
+                    if let Some(point) = hero.brain.point {
+                        let from =
+                            motion::SubTilePoint::from_tile(hero.at);
+                        let to = motion::SubTilePoint::from_tile(point);
+                        if motion::arrives_46da70(from, to) {
+                            let outer = hero.brain.outer;
+                            let _ = hero.brain.post(outer, self.tick);
+                            hero.brain.outer = 1;
+                            hero.brain.point = None;
+                        } else if hero.move_cooldown == 0 {
+                            let side = hero.effective_side();
+                            if let Some(step) = path_step_for(
+                                &grid, &doors, side, hero.at, point,
+                            ) {
+                                hero.relocate_map_cell(&mut grid, step);
+                                hero.move_cooldown =
+                                    hero.kind.move_cooldown();
+                            }
                         }
                     }
                 }
@@ -56044,6 +56398,100 @@ mod tests {
         assert_eq!(world.heroes[0].brain.current, 0xda);
         assert_eq!(world.heroes[0].brain.outer, 1);
         assert_eq!(world.heroes[0].brain.point, None);
+    }
+
+    #[test]
+    fn kind2_six_rebuilds_imp_endpoints_and_completes_at_target() {
+        let grid = Grid::new(8, 8, vec![Tile::Floor; 64]).unwrap();
+        let mut imp = Creature::new(1, CreatureKind::Imp, (4, 4));
+        imp.brain.current = 6;
+        imp.brain.outer = 0xda;
+        imp.action_id = 0x13;
+        assert_eq!(imp.run_kind2_motion_handler_at(&grid, 1), Some(true));
+        assert_eq!(imp.brain.current, 6);
+        imp.action_id = 0;
+        imp.brain.point = Some((6, 4));
+        imp.brain.kind2_point = Some((6 << 12, 4 << 12));
+        imp.brain.motion_second = (5 << 12, 4 << 12);
+        imp.brain.motion_route_total = 2;
+        imp.action_flags = 1;
+        assert_eq!(imp.run_kind2_motion_handler_at(&grid, 2), Some(true));
+        assert_eq!(imp.at, (4, 4));
+        assert_eq!(imp.brain.motion_first, (4 << 12, 4 << 12));
+        assert_eq!(imp.brain.motion_second, (5 << 12, 4 << 12));
+        assert_eq!(imp.action_flags, 0);
+        assert!(!imp.brain.motion_reached_3da);
+        assert_eq!(imp.brain.current, 6);
+        imp.at = (6, 4);
+        imp.action_flags = 1;
+        assert_eq!(imp.run_kind2_motion_handler_at(&grid, 3), Some(true));
+        assert_eq!(imp.action_flags, 0);
+        assert!(imp.brain.motion_reached_3da);
+        assert_eq!(imp.brain.current, 0xda);
+        assert_eq!(imp.brain.outer, 1);
+        assert_eq!(imp.brain.point, None);
+        assert_eq!(imp.action_id, 0);
+    }
+
+    #[test]
+    fn kind2_nine_counts_down_then_cancels_at_zero() {
+        let grid = Grid::new(8, 8, vec![Tile::Floor; 64]).unwrap();
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        goblin.brain.current = 9;
+        goblin.brain.kind2_wait = 1;
+        goblin.brain.point = Some((5, 4));
+        goblin.brain.kind2_point = Some((5 << 12, 4 << 12));
+        goblin.brain.motion_route_total = 1;
+        goblin.action_id = 0x20;
+        assert_eq!(
+            goblin.run_kind2_motion_handler_at(&grid, 1),
+            Some(true)
+        );
+        assert_eq!(goblin.brain.kind2_wait, 0);
+        assert_eq!(goblin.brain.current, 9);
+        goblin.at = (5, 4);
+        assert_eq!(
+            goblin.run_kind2_motion_handler_at(&grid, 2),
+            Some(false)
+        );
+        assert_eq!(goblin.action_id, 0);
+        let mut hero = test_hero(902, (4, 4), 100);
+        hero.brain.current = 9;
+        hero.brain.kind2_wait = 0;
+        hero.action_id = 0x20;
+        assert_eq!(hero.run_kind2_motion_handler_at(&grid, 3), Some(false));
+        assert_eq!(hero.action_id, 0);
+    }
+
+    #[test]
+    fn kind2_seven_accepts_only_the_target_room() {
+        let mut grid = Grid::new(8, 8, vec![Tile::Floor; 64]).unwrap();
+        grid.set(3, 3, Tile::Hatchery);
+        grid.set_owner(3, 3, 1);
+        let key = grid_room_key_at(&grid, 3, 3).unwrap();
+        assert_eq!(key.1, 4);
+        let mut goblin = Creature::new(1, CreatureKind::Goblin, (3, 3));
+        goblin.brain.current = 7;
+        goblin.brain.outer = 0xda;
+        goblin.brain.point = Some((3, 3));
+        goblin.brain.kind2_point = Some((3 << 12, 3 << 12));
+        goblin.brain.kind2_thing = Some((0, 4));
+        goblin.action_id = 0x20;
+        assert_eq!(
+            goblin.run_kind2_motion_handler_at(&grid, 1),
+            Some(false)
+        );
+        assert_eq!(goblin.brain.current, 7);
+        assert_eq!(goblin.brain.motion_second, (0, 0));
+        assert_eq!(goblin.action_id, 0x20);
+        goblin.brain.kind2_thing = Some(key);
+        assert_eq!(
+            goblin.run_kind2_motion_handler_at(&grid, 2),
+            Some(true)
+        );
+        assert_eq!(goblin.brain.current, 0xda);
+        assert_eq!(goblin.brain.outer, 1);
+        assert_eq!(goblin.action_id, 0);
     }
 
     #[test]

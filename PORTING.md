@@ -816,11 +816,17 @@ ported for its Fear trap branch and now also for live TurncoatTimer and
 ChickenTimer fields: on a sample above the threshold with a live Fear trap
 source or either timer nonzero, the possessed creature releases possession
 (the effect type `0x15` clearing the owner's possession bit) and logs sound
-cue `0x317`. The `0x3da` marker, the never-set fearless bit and the `+0xf1`
-byte remain unmodelled. The recovered sub-tile helpers
+cue `0x317`. The never-set fearless bit, the `+0xf1` byte and the `+0xf5`
+countdown remain unmodelled; the `+0x3da` marker is tracked in
+`MessageBrain::motion_reached_3da`. The recovered sub-tile helpers
 in `motion.rs` reproduce `0x4C70C0`'s flags, `0x4CBAD0`'s endpoints,
-`0x4CB600`'s progress and `0x46DA70`'s `0x200` arrival and stop bit; the
-message-6 body uses the threshold and stop bit but still steps tile by
+`0x4CB600`'s progress and `0x46DA70`'s `0x200` arrival and stop bit.
+`run_kind2_motion_handler_at` now runs the `06`, `07` and `09` bodies from
+both passes: action-state 4 accepts early, an Imp rebuilds its endpoints,
+the threshold updates the stop bit and marker, `07` checks the target
+room through a scan-order anchor stand-in, and `09` counts down in
+`kind2_wait` before tail-calling `06` or cancelling. Point posts populate
+the 12.12 target union and endpoint state. The port still steps tile by
 tile, and the full velocity path remains unported.
 
 `+0xF0E` is **health per chicken**: the
@@ -4525,7 +4531,21 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   owner `+0xf26` and settings-273 gates use the `owner_f26` stand-in and
   shipped-zero settings value. The other seven owned-thing indices and
   the
-  remaining per-message handler bodies remain open. Full job priorities are now decoded
+  remaining per-message handler bodies remain open. The kind-2 movement
+  bodies `06` (`0x46da70`), `07` (`0x46e220`) and `09` (`0x46e1f0`) now
+  run from both passes in `run_kind2_motion_handler_at`: state byte 4
+  from the runtime-initialized `0x6cf09c` table (action ids `0x13` and
+  `0x15` in the parsed constructor writes) accepts `06` early; an Imp
+  rebuilds motion endpoints through `0x4cbc20`/`0x4cbad0`/`0x4cbbf0`;
+  the `0x200` arrival threshold clears bit 0 of `+0xf0` and sets
+  `motion_reached_3da` for `06` or toggles it otherwise; completion posts
+  the outer id and clears the point; `07` additionally accepts only when
+  the tile has a room whose kind and scan-order anchor id match
+  `kind2_thing` (the port stand-in for `room+4`/`+0x18`); `09` decrements
+  `kind2_wait` and cancels at zero. Point posts fill `kind2_point`,
+  `kind2_thing`, the endpoints and route counters. Handler `08`
+  (`0x46dc00`), the `+0xf1` threshold and `+0xf5` countdown, and the full
+  velocity path remain open. Full job priorities are now decoded
 
   as data (`Player::ai_job_order`, `AI_JOB_NAMES`), the complete 20-realm map
   set and real combat pacing are still open.
