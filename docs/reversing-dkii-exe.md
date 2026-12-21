@@ -179,12 +179,23 @@ the recovered structures belong.
   interior tiles with the persistent map RNG (`state*0x19660d+0x3c6ef35f`,
   draw `ror 13`, `% count`), one step per successful roll.
 
+  A Dungeon Heart room (`0x4d0bc0`) first clears the room auto list via
+  `0x4dbd60`, then walks the tile chain from `room+0x2d/+0x2e` (next tile
+  coordinates at map cell `+4`, zero pair ending the chain). After each
+  tile the zero-based counter increments; counters 7, 16 and 18 spawn an
+  Arch Pillar (`0x5e`) at offsets `(0,-0x333)`, `(-0x199,-0x666)` and
+  `(+0x199,-0x666)` from the tile centre (facing 0). Counter 12 (`0xc`)
+  spawns the heart obstacle `0x64`, the Dungeon Heart `0x0d`, three Big
+  Steps `0x58` and Arches `0x56`, then runs the heart setup. Every spawn
+  goes through `0x4db390` and sets `thing+0x132 = 1`.
+
   The port's `World::refresh_room_objects` rebuilds every owner's list each
   tick in global scan order, simulates the same map RNG consumption for
   Hatchery, Graveyard and kind-29 placements, and stores the rolled crypts.
   `World::room_objects` reports structural, first-block and second-block
-  objects with facing and offset; furniture counts and Graveyard Vampire
-  placement follow the same lists. Save format 63 stores the persistent
+  objects with facing and offset, including the three Dungeon Heart Arch
+  Pillars; furniture counts and Graveyard Vampire placement follow the
+  same lists. Save format 63 stores the persistent
   `map_rng` and each room's `crypt` tiles.
 
   The list is the local player's, and the Portal and the Heart are in it.
@@ -8417,12 +8428,12 @@ The LCG is the per-level generator at `level+0x15a0`: it stores
   enemies' owned creatures, skips the actor, requires candidate `+0x3e9`
   bit `0x40` and a clear `0x4c6fc0(..., 2)` path, and keeps the smallest
   fixed-point squared distance before calling `0x4873a0`. Its fallback
-  walks enemy Hatchery rooms (`byte +0x18 == 5`, `+0x97` bit 0 clear) and
-  their objects for an arch pillar (`byte +0x12b == 0x5e`), scored by
-  tile `x^2 + 2*y^2`, and also calls `0x4873a0` on the nearest. The port
-  implements the enemy-thing loop with its free-ring and reachability
-  stand-ins and returns no fallback target because its room-object
-  generator never creates an arch pillar.
+  walks enemy Dungeon Heart rooms (`byte +0x18 == 5`, `+0x97` bit 0
+  clear) and their objects for an Arch Pillar (`byte +0x12b == 0x5e`),
+  scored by tile `x^2 + 2*y^2`, and also calls `0x4873a0` on the nearest.
+  The port implements both loops with its free-ring and reachability
+  stand-ins; the fallback target is carried as `CombatTarget::Object`,
+  and Dungeon Heart rooms generate the same three Arch Pillars.
 - `ec` (`0x4700d0`): resolves the current tile and draws the LCG. When its
   low bit is set it searches `0x44c390(tile, 9, 4, &thing)`; a hit posts point
   `0xed` at `thing+0x1a` via `0x46e650`. Accepted: if

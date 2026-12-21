@@ -99,6 +99,7 @@ pub fn room_colour(room: RoomKind) -> [u8; 4] {
         RoomKind::TortureChamber => [86, 52, 92, 255],
         RoomKind::WoodenBridge => [120, 86, 52, 255],
         RoomKind::StoneBridge => [110, 110, 114, 255],
+        RoomKind::DungeonHeart => [110, 44, 48, 255],
     }
 }
 

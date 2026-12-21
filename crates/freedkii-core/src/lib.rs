@@ -343,6 +343,8 @@ pub enum CombatTarget {
     Hero(u32),
     /// A Keeper creature id.
     Creature(u32),
+    /// A synthetic room-object id (encoded tile coordinates).
+    Object(u32),
 }
 
 /// One thing's recovered combat ring: the two eight-slot lists at `+0x4f7`
@@ -12984,6 +12986,8 @@ pub enum RoomKind {
     WoodenBridge,
     /// Crosses water or lava.
     StoneBridge,
+    /// The Dungeon Heart room (record 5), never player-buildable.
+    DungeonHeart,
 }
 
 impl RoomKind {
@@ -13031,6 +13035,7 @@ impl RoomKind {
             RoomKind::TortureChamber => 1500,
             RoomKind::WoodenBridge => 200,
             RoomKind::StoneBridge => 500,
+            RoomKind::DungeonHeart => 0,
         }
     }
 
@@ -13058,7 +13063,8 @@ impl RoomKind {
             | RoomKind::CombatPit
             | RoomKind::Graveyard
             | RoomKind::WoodenBridge
-            | RoomKind::StoneBridge => 0,
+            | RoomKind::StoneBridge
+            | RoomKind::DungeonHeart => 0,
         }
     }
 
@@ -13089,7 +13095,8 @@ impl RoomKind {
             | RoomKind::Lair
             | RoomKind::Graveyard
             | RoomKind::WoodenBridge
-            | RoomKind::StoneBridge => 0,
+            | RoomKind::StoneBridge
+            | RoomKind::DungeonHeart => 0,
         }
     }
 
@@ -13124,6 +13131,7 @@ impl RoomKind {
             RoomKind::TortureChamber => Tile::TortureChamber,
             RoomKind::WoodenBridge => Tile::WoodenBridge,
             RoomKind::StoneBridge => Tile::StoneBridge,
+            RoomKind::DungeonHeart => Tile::Heart,
         }
     }
 
@@ -13150,6 +13158,7 @@ impl RoomKind {
             RoomKind::TortureChamber => "torture chamber",
             RoomKind::WoodenBridge => "wooden bridge",
             RoomKind::StoneBridge => "stone bridge",
+            RoomKind::DungeonHeart => "dungeon heart",
         }
     }
 
@@ -13171,6 +13180,7 @@ impl RoomKind {
             RoomKind::TortureChamber => "faster conversion, bonus mana",
             RoomKind::WoodenBridge => "crosses water",
             RoomKind::StoneBridge => "crosses water and lava",
+            RoomKind::DungeonHeart => "houses the Dungeon Heart",
         }
     }
 
@@ -13192,6 +13202,7 @@ impl RoomKind {
             RoomKind::TortureChamber => "torture",
             RoomKind::WoodenBridge => "woodenbridge",
             RoomKind::StoneBridge => "stonebridge",
+            RoomKind::DungeonHeart => "dungeonheart",
         }
     }
 
@@ -13201,13 +13212,13 @@ impl RoomKind {
     /// 5 Dungeon Heart, 6 Library, 7 Training Room, 8 Wooden Bridge,
     /// 9 Guard Room, 10 Workshop, 11 Prison, 12 Torture Chamber, 13 Temple,
     /// 14 Graveyard, 15 Casino, 16 Combat Pit and 17 Stone Bridge. The portal
-    /// and heart are tiles rather than buildable rooms; the two bridges are
-    /// rooms built on water or lava.
+    /// is a tile rather than a room; the heart is a non-buildable room.
     pub fn from_kwd_index(index: u32) -> Option<RoomKind> {
         Some(match index {
             1 => RoomKind::Treasury,
             2 => RoomKind::Lair,
             4 => RoomKind::Hatchery,
+            5 => RoomKind::DungeonHeart,
             6 => RoomKind::Library,
             7 => RoomKind::TrainingRoom,
             9 => RoomKind::GuardRoom,
@@ -13243,6 +13254,7 @@ impl RoomKind {
             RoomKind::CombatPit => 16,
             RoomKind::WoodenBridge => 8,
             RoomKind::StoneBridge => 17,
+            RoomKind::DungeonHeart => 5,
         }
     }
 
@@ -14967,6 +14979,45 @@ fn push_room_object(
     }
 }
 
+/// The three Arch Pillars `0x4d0bc0` places in a Dungeon Heart room.
+///
+/// The original walks the room's tile chain in row-major order and
+/// spawns kind `0x5e` at zero-based counters 7, 16 and 18 with these
+/// offsets from the tile centre. Only [the tiles, offset] pairs are
+/// returned; missing counters are skipped.
+fn heart_arch_pillars(
+    tiles: &[(i32, i32)],
+) -> Vec<((i32, i32), (i32, i32))> {
+    const OFFSETS: [(usize, (i32, i32)); 3] = [
+        (7, (0, -0x333)),
+        (16, (-0x199, -0x666)),
+        (18, (0x199, -0x666)),
+    ];
+    let mut ordered = tiles.to_vec();
+    ordered.sort_by_key(|&(x, y)| (y, x));
+    OFFSETS
+        .iter()
+        .filter_map(|&(index, offset)| {
+            ordered.get(index).map(|&at| (at, offset))
+        })
+        .collect()
+}
+
+/// Encode an Arch Pillar tile as a [`CombatTarget::Object`] id.
+fn arch_pillar_target_id(at: (i32, i32)) -> u32 {
+    0x8000_0000
+        | ((at.0 as u32 & 0x7fff) << 16)
+        | (at.1 as u32 & 0xffff)
+}
+
+/// Decode a synthetic room-object target id back to its tile.
+fn object_target_tile(id: u32) -> Option<(i32, i32)> {
+    if id & 0x8000_0000 == 0 {
+        return None;
+    }
+    Some((((id >> 16) & 0x7fff) as i32, (id & 0xffff) as i32))
+}
+
 /// The six auto-list bytes at `Rooms.kwd` record `+0x39a` (runtime definition
 /// `+0x431`).
 fn room_object_list(room: RoomKind) -> [u8; 6] {
@@ -15000,6 +15051,7 @@ fn room_auto_flags(room: RoomKind) -> u32 {
         RoomKind::Graveyard => 0x10ac,
         RoomKind::CombatPit => 0x12ac,
         RoomKind::WoodenBridge | RoomKind::StoneBridge => 0x1083,
+        RoomKind::DungeonHeart => 0,
     }
 }
 
@@ -18842,7 +18894,9 @@ impl World {
         self.room_list()
             .into_iter()
             .filter_map(|(kind, tiles)| {
-                RoomKind::from_kwd_index(u32::from(kind)).map(|room| (room, tiles))
+                RoomKind::from_kwd_index(u32::from(kind))
+                    .filter(|room| *room != RoomKind::DungeonHeart)
+                    .map(|room| (room, tiles))
             })
             .collect()
     }
@@ -18933,6 +18987,40 @@ impl World {
                 .map(RivalKeeper::alive)
                 .unwrap_or(false)
         }
+    }
+
+    /// Arch Pillar positions of every intact Dungeon Heart room.
+    ///
+    /// The sites are returned as `(owner, tile)` pairs in room scan
+    /// order. A side whose heart is no longer intact contributes none,
+    /// mirroring the room's Destroyed flag test.
+    fn intact_heart_pillars(
+        &self,
+        grid: &Grid,
+    ) -> Vec<(u8, (i32, i32))> {
+        let mut sides = BTreeSet::new();
+        sides.insert(self.keeper_id());
+        for rival in &self.rivals {
+            sides.insert(rival.id);
+        }
+        let mut out = Vec::new();
+        for side in sides {
+            if !self.heart_intact_for(side) {
+                continue;
+            }
+            let accept_unowned = side == self.keeper_id();
+            for (kind, tiles) in
+                grid_room_list_for(grid, side, accept_unowned)
+            {
+                if kind != 5 {
+                    continue;
+                }
+                for (at, _) in heart_arch_pillars(&tiles) {
+                    out.push((side, at));
+                }
+            }
+        }
+        out
     }
 
     /// Owner Treasury and Dungeon Heart rooms for `side`, in scan order.
@@ -20602,6 +20690,19 @@ impl World {
                         owner,
                         0x200,
                         (0, 0),
+                    );
+                }
+            }
+            RoomKind::DungeonHeart => {
+                for (at, offset) in heart_arch_pillars(&sorted) {
+                    push_room_object(
+                        &mut objects,
+                        room,
+                        0x5e,
+                        at,
+                        owner,
+                        0,
+                        offset,
                     );
                 }
             }
@@ -25461,6 +25562,7 @@ impl World {
                 .iter()
                 .find(|hero| hero.id == id && hero.hp > 0)
                 .map(|hero| hero.at),
+            CombatTarget::Object(id) => object_target_tile(id),
         }
     }
 
@@ -25531,6 +25633,7 @@ impl World {
                         },
                     )
                 }
+                CombatTarget::Object(_) => None,
                 CombatTarget::Hero(id) => {
                     self.heroes.iter().find(|hero| hero.id == id).map(|hero| {
                         let skipped = hero.fear > 0
@@ -25680,6 +25783,7 @@ impl World {
                         .heroes
                         .iter()
                         .any(|hero| hero.id == id && hero.hp > 0),
+                    CombatTarget::Object(_) => false,
                 };
                 if non_imp {
                     return true;
@@ -26893,6 +26997,7 @@ impl World {
 
         let held_id = self.held_creature;
         let thrown_id = self.thrown_creature.as_ref().map(|flight| flight.id);
+        let heart_pillars = self.intact_heart_pillars(&grid);
         let mut eb_targets: BTreeMap<CombatTarget, Option<CombatTarget>> =
             BTreeMap::new();
         for actor in &creatures {
@@ -26917,6 +27022,7 @@ impl World {
                     &enemies,
                     &creatures,
                     &self.heroes,
+                    &heart_pillars,
                     keeper,
                     &grid,
                     blocked,
@@ -28060,7 +28166,8 @@ impl World {
                                         && hero.chicken_timer == 0
                                         && hero.effective_side() != side
                                 }),
-                            CombatTarget::Creature(_) => None,
+                            CombatTarget::Creature(_)
+                            | CombatTarget::Object(_) => None,
                         })
                         .map(|index| {
                             (
@@ -28233,7 +28340,8 @@ impl World {
                                                 + (at.1 - creature.at.1).abs(),
                                         )
                                     }),
-                                CombatTarget::Hero(_) => None,
+                                CombatTarget::Hero(_)
+                                | CombatTarget::Object(_) => None,
                             })
                             .next()
                     })
@@ -28657,6 +28765,7 @@ impl World {
                 CombatTarget::Hero(id) => {
                     self.script_raise(script::Subject::Hero(id), 15);
                 }
+                CombatTarget::Object(_) => {}
             }
         }
         // Kind 63 `Sacked` is raised by the departure test and again by
@@ -30093,6 +30202,7 @@ impl World {
             self.hero_dig_field.take();
         let mut flee_points = std::mem::take(&mut self.hero_flee_points);
         let mut attacked: Vec<u32> = Vec::new();
+        let heart_pillars = self.intact_heart_pillars(&grid);
         let mut eb_targets: BTreeMap<CombatTarget, Option<CombatTarget>> =
             BTreeMap::new();
         for actor in &heroes {
@@ -30117,6 +30227,7 @@ impl World {
                     &enemies,
                     &creatures,
                     &heroes,
+                    &heart_pillars,
                     keeper,
                     &grid,
                     blocked,
@@ -31495,6 +31606,7 @@ impl World {
                 CombatTarget::Hero(id) => {
                     self.script_raise(script::Subject::Hero(id), 15);
                 }
+                CombatTarget::Object(_) => {}
             }
         }
     }
@@ -31855,6 +31967,7 @@ impl World {
                 CombatTarget::Hero(id) => {
                     self.script_raise(script::Subject::Hero(id), 15);
                 }
+                CombatTarget::Object(_) => {}
             }
         }
         self.run_trap_dread_fields();
@@ -32150,6 +32263,7 @@ impl World {
                 CombatTarget::Hero(id) => {
                     self.script_raise(script::Subject::Hero(id), 15);
                 }
+                CombatTarget::Object(_) => {}
             }
         }
     }
@@ -32953,6 +33067,7 @@ impl World {
             let (tag, id) = match trap.trigger_target {
                 Some(CombatTarget::Hero(id)) => (1u64, id as u64),
                 Some(CombatTarget::Creature(id)) => (2u64, id as u64),
+                Some(CombatTarget::Object(id)) => (3u64, id as u64),
                 None => (0, 0),
             };
             mix(tag);
@@ -33560,6 +33675,7 @@ impl World {
             let target = match trap.trigger_target {
                 Some(CombatTarget::Hero(id)) => format!("h{id}"),
                 Some(CombatTarget::Creature(id)) => format!("c{id}"),
+                Some(CombatTarget::Object(id)) => format!("o{id}"),
                 None => "-".to_string(),
             };
             let disarmer = match trap.disarmer {
@@ -35778,15 +35894,17 @@ fn creature_side(creature: &Creature, keeper: u8) -> u8 {
 /// the ring-free bit `0x40` of `+0x3e9` and a clear `0x4c6fc0` path, and
 /// keeps the smallest squared distance. The port substitutes the
 /// candidate ring's free-slot state for the bit and its reachability
-/// helper for `0x4c6fc0`. The fallback enemy Hatchery Arch Pillar
-/// (`0x5e`) loop has no candidate because the room-object generator
-/// never creates one.
+/// helper for `0x4c6fc0`. If that loop finds nothing, the `0x45d5b0`
+/// fallback scans enemy Dungeon Heart rooms for Arch Pillars (`0x5e`),
+/// scoring `dx^2 + 2 * dy^2` in tile units and keeping the smallest
+/// reachable score.
 fn select_eb_enemy_target(
     actor_id: u32,
     actor_at: (i32, i32),
     enemies: &[u8],
     creatures: &[Creature],
     heroes: &[Hero],
+    heart_pillars: &[(u8, (i32, i32))],
     keeper: u8,
     grid: &Grid,
     blocked: &BTreeSet<(i32, i32)>,
@@ -35846,7 +35964,29 @@ fn select_eb_enemy_target(
             );
         }
     }
-    best.map(|(_, target)| target)
+    if best.is_some() {
+        return best.map(|(_, target)| target);
+    }
+    let mut best_heart: Option<(u32, CombatTarget)> = None;
+    for &(side, at) in heart_pillars {
+        if !enemies.contains(&side) {
+            continue;
+        }
+        let dx = i64::from(at.0 - actor_at.0);
+        let dy = i64::from(at.1 - actor_at.1);
+        let score = (dx * dx + 2 * dy * dy) as u32;
+        if best_heart.map_or(false, |(old, _)| score >= old) {
+            continue;
+        }
+        if !path_is_reachable(grid, blocked, actor_at, at) {
+            continue;
+        }
+        best_heart = Some((
+            score,
+            CombatTarget::Object(arch_pillar_target_id(at)),
+        ));
+    }
+    best_heart.map(|(_, target)| target)
 }
 
 /// Resolve a Trigger's caught target to its current tile.
@@ -35864,6 +36004,9 @@ fn trap_target_tile(
         Some(CombatTarget::Creature(id)) => {
             creatures.iter().find(|c| c.id == id && c.hp > 0)
                 .map(|c| c.at).unwrap_or(fallback)
+        }
+        Some(CombatTarget::Object(id)) => {
+            object_target_tile(id).unwrap_or(fallback)
         }
         None => fallback,
     }
@@ -51168,6 +51311,7 @@ mod tests {
             &enemies,
             &world.creatures,
             &world.heroes,
+            &[],
             keeper,
             &world.grid,
             &blocked,
@@ -51188,12 +51332,115 @@ mod tests {
             &enemies,
             &world.creatures,
             &world.heroes,
+            &[],
             keeper,
             &world.grid,
             &blocked,
             &world.combat_links,
         );
         assert_eq!(target, Some(CombatTarget::Hero(20)));
+    }
+
+    #[test]
+    fn heart_room_objects_place_three_arch_pillars() {
+        let mut world = open_world_with_rival();
+        let keeper = world.keeper_id();
+        for y in 2..7 {
+            for x in 2..7 {
+                world.grid.set(x, y, Tile::Heart);
+                world.grid.set_owner(x, y, keeper);
+            }
+        }
+        let pillars: Vec<RoomObject> = world
+            .room_objects()
+            .into_iter()
+            .filter(|object| object.room == RoomKind::DungeonHeart)
+            .collect();
+        assert_eq!(pillars.len(), 3);
+        assert_eq!(pillars[0].kind, 0x5e);
+        assert_eq!(pillars[0].at, (4, 3));
+        assert_eq!(pillars[0].offset, (0, -0x333));
+        assert_eq!(pillars[1].kind, 0x5e);
+        assert_eq!(pillars[1].at, (3, 5));
+        assert_eq!(pillars[1].offset, (-0x199, -0x666));
+        assert_eq!(pillars[2].kind, 0x5e);
+        assert_eq!(pillars[2].at, (5, 5));
+        assert_eq!(pillars[2].offset, (0x199, -0x666));
+    }
+
+    #[test]
+    fn eb_selector_falls_back_to_arch_pillar() {
+        let world = open_world_with_rival();
+        let keeper = world.keeper_id();
+        let blocked = BTreeSet::new();
+        let pillars = [(4, (10, 4)), (4, (4, 10)), (7, (5, 4))];
+        let target = select_eb_enemy_target(
+            1,
+            (4, 4),
+            &[4],
+            &[],
+            &[],
+            &pillars,
+            keeper,
+            &world.grid,
+            &blocked,
+            &world.combat_links,
+        );
+        assert_eq!(
+            target,
+            Some(CombatTarget::Object(arch_pillar_target_id((10, 4))))
+        );
+    }
+
+    #[test]
+    fn world_eb_handler_targets_enemy_heart_pillar() {
+        let mut world = open_world_with_rival();
+        for y in 23..28 {
+            for x in 23..28 {
+                world.grid.set(x, y, Tile::Heart);
+                world.grid.set_owner(x, y, 4);
+            }
+        }
+        let mut actor = Creature::new(1, CreatureKind::Horny, (4, 4));
+        actor.owner = NEUTRAL_PLAYER;
+        actor.brain.current = 0xeb;
+        actor.brain.flags_462 = 0;
+        world.creatures = vec![actor];
+        world.heroes.clear();
+        let pillars = world.intact_heart_pillars(&world.grid);
+        assert_eq!(
+            pillars,
+            vec![(4, (25, 24)), (4, (24, 26)), (4, (26, 26))]
+        );
+        world.map_rng = 2;
+        world.run_creatures_with_blocked(&BTreeSet::new());
+        let actor = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 1)
+            .unwrap();
+        assert!(actor.brain.attacking, "rng {}", world.map_rng);
+        assert_eq!(
+            actor.brain.attacking_id,
+            Some(CombatTarget::Object(arch_pillar_target_id((25, 24))))
+        );
+
+        world.rivals[0].heart_hp = 0;
+        let mut actor = actor.clone();
+        actor.brain.current = 0xeb;
+        actor.brain.attacking = false;
+        actor.brain.attacking_id = None;
+        actor.action_id = 0;
+        world.creatures = vec![actor.clone()];
+        world.map_rng = 2;
+        world.run_creatures_with_blocked(&BTreeSet::new());
+        let actor = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 1)
+            .unwrap();
+        assert!(!actor.brain.attacking, "rng {}", world.map_rng);
+        assert_eq!(actor.brain.attacking_id, None);
     }
 
     #[test]
@@ -56171,8 +56418,9 @@ mod tests {
         assert!(
             blocked.iter().all(|&(x, y)| {
                 (4..11).contains(&x) && (4..11).contains(&y)
+                    || world.grid.get(x, y) == Some(Tile::Heart)
             }),
-            "blocking set stays inside the room"
+            "blocking set stays inside the room or heart chamber"
         );
     }
 

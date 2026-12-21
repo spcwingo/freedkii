@@ -4485,9 +4485,13 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   walks war sides in ascending id order, requires a live candidate with
   an open attacker ring slot (`+0x3e9` bit `0x40`) and a reachable
   `0x4c6fc0(..., 2)` path, and keeps the smallest fixed-point squared
-  distance. The
-  fallback enemy Hatchery Arch Pillar (`0x5e`) loop is not modelled
-  because the room-object generator never creates one.
+  distance. Its fallback walks enemy Dungeon Heart rooms (`byte +0x18 ==
+  5`, `+0x97` bit 0 clear), scans auto objects for Arch Pillars (`0x5e`)
+  and keeps the nearest by `dx^2 + 2*dy^2` in tile units. Dungeon Heart
+  rooms generate those three Arch Pillars via `0x4d0bc0`: tile-chain
+  counters 7, 16 and 18 spawn at offsets `(0,-0x333)`, `(-0x199,-0x666)`
+  and `(+0x199,-0x666)` from the tile centre. The port uses row-major
+  counter order and encodes the fallback target as `CombatTarget::Object`.
   `MessageBrain::owner_flags_76`, `level_overlay_dfa` and
   `level_screen_in_play` are headless stand-ins for the owner record
   `+0x76` bit 11 and the `[level+4]+0x10` record `+0xdfa`/`+0xda8` reads;

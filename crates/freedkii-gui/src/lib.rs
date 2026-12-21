@@ -1091,6 +1091,7 @@ fn room_key(room: RoomKind) -> &'static str {
         RoomKind::TortureChamber => "room.torture_chamber",
         RoomKind::WoodenBridge => "room.wooden_bridge",
         RoomKind::StoneBridge => "room.stone_bridge",
+        RoomKind::DungeonHeart => "room.dungeon_heart",
     }
 }
 
@@ -1237,6 +1238,7 @@ impl UiArt {
                 RoomKind::TortureChamber => "torture.png",
                 RoomKind::WoodenBridge => "bridge.png",
                 RoomKind::StoneBridge => "stone_bridge.png",
+                RoomKind::DungeonHeart => "heart.png",
             })
             .collect();
         let trap_names: Vec<&str> = TrapKind::ALL
@@ -1772,7 +1774,9 @@ fn room_furniture(room: RoomKind) -> Option<(&'static str, f64)> {
         RoomKind::CombatPit => ("Pit_Pillar.kmf", 2.6),
         RoomKind::Graveyard => ("TombStone1.kmf", 1.5),
         RoomKind::TortureChamber => ("Torture_Pendulum.kmf", 2.4),
-        RoomKind::WoodenBridge | RoomKind::StoneBridge => return None,
+        RoomKind::WoodenBridge
+        | RoomKind::StoneBridge
+        | RoomKind::DungeonHeart => return None,
     })
 }
 
@@ -8201,6 +8205,7 @@ fn draw_room_prop(canvas: &mut Canvas, room: RoomKind, cx: i32, top: i32, half_w
                 );
             }
         }
+        RoomKind::DungeonHeart => {}
     }
 }
 
