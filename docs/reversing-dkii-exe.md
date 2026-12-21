@@ -2072,9 +2072,10 @@ for targeting and dread ownership. Tile Bresenham `line_is_clear` stands in
 for `0x449e70`. Human/rival owner
 positions come from their heart tiles; Good, Neutral and wild sides use
 the record's zero-initialised `(0, 0)` fallback. Heroes are broadcast
-sources and class-0 targets too, with `GOOD_PLAYER` as their side; they
-keep their source-flee point in `World::hero_flee_points` and step toward
-it in `run_heroes`, with no port brain or outer-message re-post yet. A live
+sources and class-0 targets too, with `GOOD_PLAYER` as their side; their
+source flee posts message 1 and then message 6 with outer `0xda` into the
+hero brain, mirrors the point in `World::hero_flee_points`, and posts the
+saved outer id on arrival. A live
 boulder or live trap source is resolved to its tile; `DreadSource::Trap`
 names the trap by tile and kind. The possessed-object/trap tail
 (`0x482343`) is ported for the Fear trap branch and the live TurncoatTimer

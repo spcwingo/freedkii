@@ -28587,6 +28587,11 @@ impl World {
             if snapshot.hp <= 0 {
                 continue;
             }
+            if snapshot.brain.current == 6
+                && snapshot.brain.outer == 0xda
+            {
+                continue;
+            }
             let at = snapshot.at;
             let Some(source_pos) =
                 self.resolve_dread_source(state.source)
@@ -28599,6 +28604,16 @@ impl World {
                 self.clear_dread_source(target);
                 continue;
             };
+            let accepted = self
+                .heroes
+                .iter_mut()
+                .find(|hero| hero.id == id)
+                .map(|hero| hero.brain.post(1, tick).accepted)
+                .unwrap_or(false);
+            if !accepted {
+                self.clear_dread_source(target);
+                continue;
+            }
             let Some(tile) = self.grid.get(point.0, point.1) else {
                 self.clear_dread_source(target);
                 continue;
@@ -28606,6 +28621,25 @@ impl World {
             if !tile.is_walkable() {
                 self.clear_dread_source(target);
                 continue;
+            }
+            if let Some(hero) = self
+                .heroes
+                .iter_mut()
+                .find(|hero| hero.id == id)
+            {
+                let _ = hero.brain.post(6, tick);
+                hero.brain.outer = 0xda;
+                hero.brain.point = Some(point);
+                let from = motion::SubTilePoint::from_tile(hero.at);
+                let to = motion::SubTilePoint::from_tile(point);
+                let distance = (point.0 - hero.at.0).abs()
+                    + (point.1 - hero.at.1).abs();
+                hero.brain.kind2_point = Some((to.x, to.y));
+                hero.brain.motion_first = (from.x, from.y);
+                hero.brain.motion_second = (to.x, to.y);
+                hero.brain.motion_route_total = distance.max(1);
+                hero.brain.motion_route_remaining = distance;
+                hero.brain.motion_route_done = false;
             }
             self.hero_flee_points.insert(id, point);
             self.clear_dread_source(target);
@@ -33596,6 +33630,7 @@ impl World {
                             hero.brain.outer = 1;
                             hero.brain.point = None;
                             hero.brain.kind2_point = None;
+                            flee_points.remove(&hero.id);
                         } else if hero.move_cooldown == 0 {
                             let side = hero.effective_side();
                             if let Some(step) = path_step_for(
@@ -33656,6 +33691,10 @@ impl World {
             }
             let hero_side = hero.effective_side();
             if let Some(point) = flee_points.get(&hero.id).copied() {
+                if hero.brain.point != Some(point) {
+                    flee_points.remove(&hero.id);
+                    continue;
+                }
                 if hero.fear > 0 {
                     hero.fear -= 1;
                 }
@@ -57947,9 +57986,26 @@ mod tests {
         );
         assert_eq!(world.dread[&target].source, None);
         assert_eq!(world.script_state.creatures_afraid, 1);
+        assert_eq!(world.heroes[0].brain.current, 6);
+        assert_eq!(world.heroes[0].brain.outer, 0xda);
+        assert_eq!(
+            world.heroes[0].brain.point,
+            Some((expected_x, expected_y))
+        );
         world.heroes[0].move_cooldown = 0;
         world.run_heroes();
         assert_ne!(world.heroes[0].at, (20, 10));
+        let mut ticks = 0;
+        while world.hero_flee_points.contains_key(&40) && ticks < 200 {
+            world.heroes[0].move_cooldown = 0;
+            world.run_heroes();
+            ticks += 1;
+        }
+        assert!(ticks < 200, "the hero never finished fleeing");
+        assert_eq!(world.heroes[0].at, (expected_x, expected_y));
+        assert_eq!(world.heroes[0].brain.outer, 1);
+        assert_eq!(world.heroes[0].brain.point, None);
+        assert_eq!(world.heroes[0].brain.kind2_point, None);
     }
 
     #[test]

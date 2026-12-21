@@ -802,11 +802,12 @@ and hero sources are cleared without fleeing. A live boulder, or a trap with
 an armed `+0x10E` field (matched by tile and kind), within five tiles is
 chased with five LCG attempts for a point away from it; an accepted message
 1 and a walkable tile lead to point message 6 with `outer = 0xda` for a
-creature. Heroes store the chosen point in the transient
-`World::hero_flee_points` and `run_heroes` steps them toward it; they have no
-port brain, so there is no message-6 outer post or arrival re-post for them
-yet. The port's stand-in for the original motion component is tile-by-tile
-stepping toward the point for both creatures and heroes. Panic 3 still sends
+creature. Heroes take the same path: an accepted message 1, the walkable
+tile and message 6 with `outer = 0xda` are stored in the hero brain, the
+chosen point is mirrored in `World::hero_flee_points`, and arriving posts
+the saved outer message and clears both copies. The port's stand-in for the
+original motion component is tile-by-tile stepping toward the point for
+both creatures and heroes. Panic 3 still sends
 a creature home and a hero to its gate on the fallback flight branch. Heroes
 are broadcast sources and class-0 targets too, with `GOOD_PLAYER` as their
 side. The creature's `fear` field is now only a legacy saved timer; the Fear
@@ -4315,8 +4316,9 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   within five tiles is chased through a deterministic point message 6, and a
   creature whose panic reaches 3 runs for its heart on the fallback flight
   branch. Heroes take
-  the same source-flee point branch (kept in `hero_flee_points` until they
-  reach it), carry the same panic counter and shipped fear/group-fear bytes,
+  the same source-flee branch through their brain's message 6 and outer
+  `0xda` post (kept in `hero_flee_points` until they reach it), carry the
+  same panic counter and shipped fear/group-fear bytes,
   and fall back on their gate at panic 3. Triggered traps whose shipped
   duration and amount are nonzero run the recovered lingering dread field
   each tick, splitting the amount over the outer radius and applying the
