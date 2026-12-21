@@ -7430,6 +7430,95 @@ impl Creature {
         Some(true)
     }
 
+    /// Run the kind-15 Torture Chamber work handler `0x80`.
+    ///
+    /// Restores any saved wall facing, gates the job on action slot
+    /// `0x11`, requires a Torture Chamber tile and a station selected by
+    /// `select_torture_station`, applies the station point and tail, and
+    /// starts job `0x24` on a kind-8 wheel or `0x25` on a kind `0x3d`
+    /// chair. The tail's indoor obstacle branch sets `+0x64 = 0x600`,
+    /// clears `+0x66` and rotates the facing. Returns `None` for any
+    /// other message.
+    #[cfg(test)]
+    pub(crate) fn run_torture_job_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        stations: &[RoomObject],
+        allies: &[TortureAlly],
+        record_flags: u32,
+        tick: u64,
+    ) -> Option<bool> {
+        self.run_torture_job_handler_full_at(
+            tile,
+            side,
+            stations,
+            allies,
+            record_flags,
+            tick,
+            |_| TortureStationContext::default(),
+        )
+    }
+
+    /// [`Creature::run_torture_job_handler_at`] with world-derived station
+    /// contexts.
+    pub(crate) fn run_torture_job_handler_full_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        stations: &[RoomObject],
+        allies: &[TortureAlly],
+        record_flags: u32,
+        tick: u64,
+        context_for: impl Fn(RoomObject) -> TortureStationContext,
+    ) -> Option<bool> {
+        if self.brain.current != 0x80 {
+            return None;
+        }
+        restore_torture_facing(&mut self.brain, &mut self.facing);
+        if !creature_record_action_script(self.kind.kwd_index(), 0x11) {
+            return Some(false);
+        }
+        if tile != Some(Tile::TortureChamber) {
+            return Some(false);
+        }
+        let target = AllyMessageTarget::Creature(self.id);
+        let Some(station) =
+            select_torture_station(self.at, side, stations, allies, target)
+        else {
+            return Some(false);
+        };
+        let context = context_for(station);
+        apply_torture_station_point(
+            &mut self.brain,
+            &mut self.facing,
+            &station,
+            context,
+        );
+        self.prison_owner = u16::from(station.owner) + 1;
+        let job = if station.kind == 8 { 0x24 } else { 0x25 };
+        if wind_job_active(self.action_id) {
+            clear_work_action(self);
+        }
+        let _ = start_action_block(self, job, station.at, None);
+        match apply_torture_station_tail(
+            &mut self.brain,
+            &mut self.facing,
+            &station,
+            context,
+            record_flags,
+        ) {
+            TortureTail::DirectFalse => Some(false),
+            TortureTail::Continue { setup_complete } => {
+                if !setup_complete {
+                    clear_torture_words(&mut self.brain);
+                }
+                let _ = tick;
+                Some(true)
+            }
+        }
+    }
+
     /// Run the Torture Chamber cleanup handlers `0x82` and `0x84`.
     ///
     /// Both clear the creature scratch words at `+0x64`, `+0x68` and
@@ -11102,6 +11191,91 @@ impl Hero {
         }
     }
 
+    /// Run the kind-15 Torture Chamber work handler `0x80` on a hero.
+    ///
+    /// Same facing restore, action-slot `0x11` gate, station selection,
+    /// coordinate tail and job start as
+    /// [`Creature::run_torture_job_handler_at`].
+    #[cfg(test)]
+    pub(crate) fn run_torture_job_handler_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        stations: &[RoomObject],
+        allies: &[TortureAlly],
+        record_flags: u32,
+        tick: u64,
+    ) -> Option<bool> {
+        self.run_torture_job_handler_full_at(
+            tile,
+            side,
+            stations,
+            allies,
+            record_flags,
+            tick,
+            |_| TortureStationContext::default(),
+        )
+    }
+
+    /// [`Hero::run_torture_job_handler_at`] with world-derived station
+    /// contexts.
+    pub(crate) fn run_torture_job_handler_full_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        stations: &[RoomObject],
+        allies: &[TortureAlly],
+        record_flags: u32,
+        tick: u64,
+        context_for: impl Fn(RoomObject) -> TortureStationContext,
+    ) -> Option<bool> {
+        if self.brain.current != 0x80 {
+            return None;
+        }
+        restore_torture_facing(&mut self.brain, &mut self.facing);
+        if !creature_record_action_script(self.kind.kwd_index(), 0x11) {
+            return Some(false);
+        }
+        if tile != Some(Tile::TortureChamber) {
+            return Some(false);
+        }
+        let target = AllyMessageTarget::Hero(self.id);
+        let Some(station) =
+            select_torture_station(self.at, side, stations, allies, target)
+        else {
+            return Some(false);
+        };
+        let context = context_for(station);
+        apply_torture_station_point(
+            &mut self.brain,
+            &mut self.facing,
+            &station,
+            context,
+        );
+        self.prison_owner = u16::from(station.owner) + 1;
+        let job = if station.kind == 8 { 0x24 } else { 0x25 };
+        if wind_job_active(self.action_id) {
+            clear_hero_action(self);
+        }
+        let _ = start_hero_action_block(self, job, station.at, None);
+        match apply_torture_station_tail(
+            &mut self.brain,
+            &mut self.facing,
+            &station,
+            context,
+            record_flags,
+        ) {
+            TortureTail::DirectFalse => Some(false),
+            TortureTail::Continue { setup_complete } => {
+                if !setup_complete {
+                    clear_torture_words(&mut self.brain);
+                }
+                let _ = tick;
+                Some(true)
+            }
+        }
+    }
+
     /// Clear the `Attacking` target on a hero (`0x487400` stand-in).
     pub fn clear_attacking_target(&mut self) {
         self.brain.attacking_id = None;
@@ -14604,6 +14778,21 @@ impl Default for CombatPitContext {
 enum TortureTail {
     DirectFalse,
     Continue { setup_complete: bool },
+}
+
+/// Restore the facing saved at `brain+0xab` unless it is `0xff`.
+fn restore_torture_facing(
+    brain: &mut MessageBrain,
+    facing: &mut (i32, i32),
+) {
+    let dir = brain.torture_dir;
+    if dir == 0xff {
+        return;
+    }
+    let angle = (((i32::from(dir) + 2) & 3) << 9) & 0x7ff;
+    brain.torture_facing = angle as u16;
+    brain.torture_saved_facing = angle as u16;
+    *facing = rotate_facing((0, -1), angle);
 }
 
 fn apply_torture_station_point(
@@ -25931,6 +26120,22 @@ impl World {
                 {
                     let _ = creature.post_message(1, tick);
                 }
+                if let Some(false) = creature.run_torture_job_handler_full_at(
+                    room_tile,
+                    side,
+                    &torture_objects,
+                    &torture_allies,
+                    creature.kind.scoring_flags(),
+                    tick,
+                    |station| {
+                        torture_contexts
+                            .get(&Self::torture_station_key(&station))
+                            .copied()
+                            .unwrap_or_default()
+                    },
+                ) {
+                    let _ = creature.post_message(1, tick);
+                }
                 let tile_here = grid.get(creature.at.0, creature.at.1);
                 let owned_here = tile_owner == side;
                 let room_here = room_tile.and_then(Tile::room);
@@ -29017,6 +29222,22 @@ impl World {
                             },
                         )
                     {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero.run_torture_job_handler_full_at(
+                        room_tile,
+                        side,
+                        &torture_objects,
+                        &torture_allies,
+                        flags,
+                        self.tick,
+                        |station| {
+                            torture_contexts
+                                .get(&Self::torture_station_key(&station))
+                                .copied()
+                                .unwrap_or_default()
+                        },
+                    ) {
                         let _ = hero.brain.post(1, self.tick);
                     }
                     let tile_here = grid.get(hero.at.0, hero.at.1);
@@ -42146,6 +42367,117 @@ mod tests {
         assert_eq!(chair_actor.brain.current, 0x7f);
         assert_eq!(chair_actor.brain.torture_word_64, 0x600);
         assert_eq!(chair_actor.brain.torture_word_68, 9);
+    }
+
+    #[test]
+    fn torture_job_80_uses_action_gate_and_station_tail() {
+        let wheel = RoomObject {
+            kind: 8,
+            at: (4, 4),
+            owner: 3,
+            room: RoomKind::TortureChamber,
+            facing: 0,
+            offset: (0, 0),
+        };
+        let chair = RoomObject {
+            kind: 0x3d,
+            at: (4, 4),
+            ..wheel
+        };
+        let mut imp = Creature::new(1, CreatureKind::Imp, (4, 4));
+        imp.brain.current = 0x80;
+        assert!(!imp.kind.has_action_script(0x11));
+        assert_eq!(
+            imp.run_torture_job_handler_at(
+                Some(Tile::TortureChamber),
+                3,
+                &[wheel],
+                &[],
+                0,
+                10,
+            ),
+            Some(false)
+        );
+        assert_eq!(imp.action_id, 0);
+
+        let mut creature = Creature::new(2, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0x80;
+        creature.action_id = 0x20;
+        creature.facing = (0, 1);
+        creature.brain.torture_dir = 1;
+        assert_eq!(
+            creature.run_torture_job_handler_at(
+                Some(Tile::Prison),
+                3,
+                &[wheel],
+                &[],
+                0,
+                11,
+            ),
+            Some(false)
+        );
+        assert_eq!(creature.action_id, 0x20);
+        assert_eq!(creature.brain.torture_facing, 0x600);
+        assert_eq!(creature.brain.torture_saved_facing, 0x600);
+        assert_eq!(creature.facing, rotate_facing((0, -1), 0x600));
+
+        creature.brain.current = 0x80;
+        creature.brain.torture_dir = 0xff;
+        creature.facing = (0, 1);
+        assert_eq!(
+            creature.run_torture_job_handler_at(
+                Some(Tile::TortureChamber),
+                3,
+                &[wheel],
+                &[],
+                0,
+                12,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.prison_owner, 4);
+        assert_eq!(creature.action_id, 0x24);
+        assert_eq!(creature.action_target, (4, 4));
+        assert_eq!(creature.brain.torture_word_64, 0x600);
+        assert_eq!(creature.brain.torture_word_66, 0);
+        assert_eq!(creature.brain.torture_facing, 0x3fc);
+        assert_eq!(creature.facing, rotate_facing((0, -1), 0x3fc));
+
+        let mut chaired = Creature::new(3, CreatureKind::Goblin, (4, 4));
+        chaired.brain.current = 0x80;
+        assert_eq!(
+            chaired.run_torture_job_handler_at(
+                Some(Tile::TortureChamber),
+                3,
+                &[chair],
+                &[],
+                0x80000,
+                13,
+            ),
+            Some(true)
+        );
+        assert_eq!(chaired.action_id, 0x25);
+        assert_eq!(chaired.brain.torture_word_64, 0);
+        assert_eq!(chaired.brain.torture_facing, 0);
+
+        let mut hero = statue(4, (4, 4), 100);
+        hero.brain.current = 0x80;
+        hero.brain.torture_dir = 2;
+        assert_eq!(
+            hero.run_torture_job_handler_at(
+                Some(Tile::TortureChamber),
+                3,
+                &[wheel],
+                &[],
+                0,
+                14,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.prison_owner, 4);
+        assert_eq!(hero.action_id, 0x24);
+        assert_eq!(hero.brain.torture_word_64, 0x600);
+        assert_eq!(hero.brain.torture_facing, 0x7fc);
     }
 
     #[test]

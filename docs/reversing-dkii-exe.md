@@ -8787,6 +8787,9 @@ casino (`0x8e`..`0x96`). Each handler is named below with its address.
     kind `0xc` and `0x4e6d60`, uses the coordinate helpers and starts job
     `0x24` or `0x25` for species 8/`0x3d`; the tile obstacle branch sets
     `creature+0x64 = 0x600`, `creature+0x66 = 0` and rotates the facing.
+    The port models the facing restore, action-slot `0x11` gate, free
+    station selection, coordinate point/tail (including the indoor
+    obstacle face and chair bit) and job start on creatures and heroes.
   - `81` (`0x6172d0`): shared no-op returning 0.
   - `82` (`0x4569d0`): clears `creature+0x64`/`+0x68`/`+0x66`, cancels
     the active job via `0x48ea30` when it is not `0x15`, returns 0.

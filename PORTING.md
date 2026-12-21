@@ -1015,10 +1015,14 @@ handlers. Handler `85` now runs in both passes: it selects a free kind
 8/`0x3d` station within the shifted distance, records `PrisonOwner`,
 starts job `0x24`/`0x25`, sets the kind-8 scratch word, runs the
 facing/stride/animation tail from connected chamber tiles, handles the
-chair `0x80000` flag, and posts `0x7f`. Station order is row-major, the
-`[0x749804]` wheel-table flag defaults false, and the `0x80`/`0x85` busy
-messages are approximations. Handlers `48`/`49` run from the creature
-pass and `95`..`9b` from both passes: `98` selects an owned Treasury or
+chair `0x80000` flag, and posts `0x7f`. Handler `80` runs in both
+passes: it restores the saved `brain+0xab` facing unless `0xff`, gates
+on action slot `0x11`, selects a free station, reapplies the point and
+indoor obstacle/chair tail, records `PrisonOwner` and starts job
+`0x24`/`0x25`. Station order is row-major, the `[0x749804]` wheel-table
+flag defaults false, and the `0x85` busy message remains approximate.
+Handlers `48`/`49` run from the creature pass and `95`..`9b` from both
+passes: `98` selects an owned Treasury or
 intact Heart using a per-room GoldTally reconciled from the pooled gold
 (deficits filled in scan order, excess trimmed in reverse) and
 tile-granular points, `99` turns and posts `9a`, `9a` moves the current
@@ -4382,10 +4386,12 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   records the room owner; the kind-15 `7f` torture handler records the room
   owner from an
   occupied kind-8/`0x3d` room object, posts `0x80` and raises creature
-  event 8. The Torture Chamber cleanup rows `82` and `84` clear the
-  creature scratch words at `+0x64`/`+0x66`/`+0x68`, with `82` also
-  cancelling an active job other than `0x15`. The kind-0 torture ally
-  handler `83` runs from both the creature and hero passes: after think
+  event 8. Handler `80` restores the saved facing, gates on action slot
+  `0x11`, reapplies the station point/tail and starts job `0x24`/`0x25`
+  for both creatures and heroes. The Torture Chamber cleanup rows `82`
+  and `84` clear the creature scratch words at `+0x64`/`+0x66`/`+0x68`,
+  with `82` also cancelling an active job other than `0x15`. The kind-0
+  torture ally handler `83` runs from both the creature and hero passes: after think
   count 1 it posts `0x82` to an allied kind-15 actor on its own tile, or
   walks to the nearest such actor in its Torture Chamber and posts point
   message `0x83` through the message-6 stand-in. Handler `85` runs from
