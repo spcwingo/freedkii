@@ -14,7 +14,7 @@
 //! torture ally handler `83` (run at world level), the kind-1 handler
 //! `01` (map-update marks, force/Fleeing clear, possessed-follow,
 //! Combat Pit and embedded target block), kind-21 alarm reaction `d8`,
-//! and the simple per-message
+//! the kind-2 delayed outer-message handler `58`, and the simple per-message
 //! bodies `47`, `4e`, `9c`, `c7`, `cc`, `cd`, `d0`,
 //! `d1`, `de`, `107`, `108`, `109`, `e0` and `fb` plus the shared no-op
 //! rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`; both creatures and
@@ -195,6 +195,10 @@ pub struct MessageBrain {
     pub outer: u16,
     /// Saved outer id (`+0x40`) while a kind-2 message is active.
     pub saved_outer: u16,
+    /// Dword at `brain+0xE3`, the delay threshold read by kind-2 handler
+    /// `58`. It overlaps the first point dword; the writer remains
+    /// unported. Transient and not saved.
+    pub kind2_delay: u32,
     /// Tick at which the current message was entered (`+0x18`).
     pub enter_tick: u64,
     /// Think count (`+0x1C`).
@@ -480,6 +484,7 @@ impl Default for MessageBrain {
             current: 0,
             outer: 0,
             saved_outer: 0,
+            kind2_delay: 0,
             enter_tick: 0,
             think_count: 0,
             point: None,

@@ -7953,6 +7953,9 @@ Shared bodies:
   `0x48e700(creature, 0x2b, 1, 0, 0, 0)`, ignores the result and returns
   1. Otherwise it posts `brain+0xdf` with flag 0, stores 1 at
   `brain+0xdf`, and returns 1 only if that post is accepted.
+  The port runs this body from both passes through
+  `run_simple_message_handler`; `MessageBrain::kind2_delay` holds the
+  `+0xe3` threshold word, whose writer remains unported.
 - `06` (`0x46da70`): when `0x48eaf0(creature)` returns low byte 4 it
   returns 1. When the owner is local it rebuilds the creature position
   through `0x4cbc20`, `0x4cbad0`, `0x4cbb70`, `0x4cbbf0` and

@@ -4351,7 +4351,12 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   its audio is not modelled. Kind-21 alarm reaction `d8` now runs from both
   passes: it posts point message 1 through the `0x46e650` tail with flag
   `0x80` at the centre of the stored `AlarmPosition` words
-  (`+0x438`/`+0x43a`); that pair's writer remains unported. The idle
+  (`+0x438`/`+0x43a`); that pair's writer remains unported. The kind-2
+  delayed handler `58` now runs from both passes: it returns 1 for an
+  active job, starts action `0x2b` with timer argument 1 while elapsed
+  time is below the stored `+0xe3` threshold, and otherwise posts the
+  saved outer id and forces it to 1; the threshold writer remains
+  unported. The idle
   chooser handlers `02`..`05` now run
   from both passes through the shared `brain+0xa7` deadline and map RNG,
   consuming the Bile Demon second roll while the shot spawn stays

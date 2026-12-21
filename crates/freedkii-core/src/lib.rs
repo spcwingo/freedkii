@@ -6673,7 +6673,9 @@ impl Creature {
     /// and posts message 1 after fifteen ticks; `f2` grows or resets the
     /// scale; `f7` starts job `0x2b` while the `brain+0x7e` deadline is
     /// open; `f6` answers whether both horizontal force components are
-    /// nonzero; `10a` toggles bit 0 of `+0xf2`, posts `0xcf` and writes
+    /// nonzero; `58` delays its outer post by `kind2_delay`, starting
+    /// action `0x2b` while early and forcing outer id 1 after the post;
+    /// `10a` toggles bit 0 of `+0xf2`, posts `0xcf` and writes
     /// the position point on think count 8; `10b` and `ee` return 1;
     /// `d7` holds while the FreezeTimer is set and then posts 1; `e4`
     /// starts job `0x2e` on think 1 or posts `0xe5` when idle; `e8`
@@ -6701,6 +6703,19 @@ impl Creature {
                     start_work_action(self, 0x12, (0, 0));
                 }
                 Some(true)
+            }
+            0x58 => {
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                if elapsed < self.brain.kind2_delay {
+                    self.start_reaction_action(0x2b);
+                    return Some(true);
+                }
+                let outer = self.brain.outer;
+                let accepted = self.post_message(outer, tick).accepted;
+                self.brain.outer = 1;
+                Some(accepted)
             }
             0xc7 => {
                 self.movement_mode = 0;
@@ -10367,6 +10382,19 @@ impl Hero {
                     start_hero_work_action(self, 0x12, (0, 0));
                 }
                 Some(true)
+            }
+            0x58 => {
+                if wind_job_active(self.action_id) {
+                    return Some(true);
+                }
+                if elapsed < self.brain.kind2_delay {
+                    self.start_reaction_action(0x2b);
+                    return Some(true);
+                }
+                let outer = self.brain.outer;
+                let accepted = self.brain.post(outer, tick).accepted;
+                self.brain.outer = 1;
+                Some(accepted)
             }
             0xc7 => {
                 self.movement_mode = 0;
@@ -51931,6 +51959,67 @@ mod tests {
         assert_eq!(hero.brain.sound_handle, 0xcb);
         assert_eq!(hero.run_simple_message_handler(25), Some(true));
         assert_eq!(hero.brain.current, 1);
+    }
+
+    #[test]
+    fn kind_2_delay_handler_times_action_then_posts_outer() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0x58;
+        creature.brain.enter_tick = 100;
+        creature.brain.kind2_delay = 20;
+        creature.action_id = 0;
+        creature.action_flags = 1;
+        assert_eq!(creature.run_simple_message_handler(119), Some(true));
+        assert_eq!(creature.brain.current, 0x58);
+        assert_eq!(creature.action_id, 0x2b);
+        assert_eq!(creature.action_timer, 2);
+        assert_eq!(creature.action_flags, 0);
+
+        creature.action_id = 0x14;
+        creature.brain.outer = 0x123;
+        assert_eq!(creature.run_simple_message_handler(200), Some(true));
+        assert_eq!(creature.brain.current, 0x58);
+        assert_eq!(creature.brain.outer, 0x123);
+        assert_eq!(creature.action_id, 0x14);
+
+        creature.action_id = 0;
+        creature.brain.outer = 1;
+        assert_eq!(creature.run_simple_message_handler(120), Some(true));
+        assert_eq!(creature.brain.current, 1);
+        assert_eq!(creature.brain.outer, 1);
+
+        creature.brain.current = 0x58;
+        creature.brain.enter_tick = 0;
+        creature.brain.kind2_delay = 0;
+        creature.brain.outer = 300;
+        assert_eq!(creature.run_simple_message_handler(1), Some(false));
+        assert_eq!(creature.brain.current, 0x58);
+        assert_eq!(
+            creature.brain.outer,
+            1,
+            "outer is forced even on refusal"
+        );
+
+        let mut hero = test_hero(904, (5, 5), 100);
+        hero.brain.current = 0x58;
+        hero.brain.enter_tick = 10;
+        hero.brain.kind2_delay = 5;
+        hero.action_id = 0;
+        assert_eq!(hero.run_simple_message_handler(14), Some(true));
+        assert_eq!(hero.action_id, 0x2b);
+        assert_eq!(hero.action_timer, 2);
+        hero.action_id = 0;
+        hero.brain.outer = 1;
+        assert_eq!(hero.run_simple_message_handler(15), Some(true));
+        assert_eq!(hero.brain.current, 1);
+        assert_eq!(hero.brain.outer, 1);
+        hero.brain.current = 0x58;
+        hero.brain.enter_tick = 0;
+        hero.brain.kind2_delay = 0;
+        hero.brain.outer = 300;
+        assert_eq!(hero.run_simple_message_handler(1), Some(false));
+        assert_eq!(hero.brain.current, 0x58);
+        assert_eq!(hero.brain.outer, 1);
     }
 
     #[test]
