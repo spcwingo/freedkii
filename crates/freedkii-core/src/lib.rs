@@ -56431,6 +56431,30 @@ mod tests {
     }
 
     #[test]
+    fn portal_remove_now_removes_creatures_and_heroes() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.dead_bodies.clear();
+        let mut imp = Creature::new(1, CreatureKind::Imp, (5, 5));
+        imp.brain.portal_remove_now = true;
+        world.creatures.push(imp);
+        let mut goblin =
+            Creature::new(2, CreatureKind::Goblin, (6, 5));
+        goblin.brain.portal_remove_now = true;
+        goblin.brain.leaving = true;
+        world.creatures.push(goblin);
+        let mut hero = test_hero(10, (7, 5), 100);
+        hero.brain.portal_remove_now = true;
+        world.heroes.push(hero);
+        world.cleanup();
+        assert_eq!(world.creatures.len(), 1);
+        assert_eq!(world.creatures[0].id, 2);
+        assert!(world.heroes.is_empty());
+        assert!(world.dead_bodies.is_empty());
+    }
+
+    #[test]
     fn grid_dynamic_bits_follow_cell_writers() {
         let mut grid = Grid::filled(4, 2, Tile::Floor);
         grid.set_owner(1, 0, 3);
