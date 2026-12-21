@@ -6716,6 +6716,8 @@ retail binary carries no state-name strings):
   room.
 - **21**: alarm reaction. `0xd8` (`0x47c340`) posts point message 1 at the
   centre of `creature+0x438` `AlarmPosition` with `0x46e650` flag `0x80`.
+  The port runs the body from both passes through the point tail and
+  keeps `AlarmPosition` in `MessageBrain`; that pair's writer is open.
 - **22**: enter `0x4754e0` cancels the job/motion via `0x486cf0`, zeroes
   seven words and sets movement mode 0 via `0x480ce0`; think `0x475550` acts
   only on messages `0xc4`/`0xc5`; leave calls `0x45a130` and
@@ -8071,6 +8073,9 @@ Shared bodies:
 - `d8` (`0x47c340`): builds a point from `AlarmPosition` words `+0x438`
   and `+0x43a` (`<<12+0x800`, z 0) and calls
   `0x46e650(brain, &point, 1, 0x80)`. It returns 1 when accepted, else 0.
+  The port implements this body on both actors with the `0x46e650` tail:
+  message 6, outer id 1, the point and flag `0x80`, and an active-job
+  cancel. `AlarmPosition` is stored transiently on `MessageBrain`.
 
 **Kind 24 (`c9`..`cb`).**
 

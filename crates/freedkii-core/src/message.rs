@@ -13,7 +13,8 @@
 //! `82` and `84`, the kind-0
 //! torture ally handler `83` (run at world level), the kind-1 handler
 //! `01` (map-update marks, force/Fleeing clear, possessed-follow,
-//! Combat Pit and embedded target block), and the simple per-message
+//! Combat Pit and embedded target block), kind-21 alarm reaction `d8`,
+//! and the simple per-message
 //! bodies `47`, `4e`, `9c`, `c7`, `cc`, `cd`, `d0`,
 //! `d1`, `de`, `107`, `108`, `109`, `e0` and `fb` plus the shared no-op
 //! rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`; both creatures and
@@ -205,6 +206,10 @@ pub struct MessageBrain {
     /// Trap tile this Rogue is working on (`creature+0x43C`). Saved with
     /// the Rogue's kind-24 state in format 72.
     pub trap_tag: Option<(i32, i32)>,
+    /// Alarm reaction tile (`creature+0x438`/`+0x43A`), stored as the
+    /// two unsigned tile words the alarm handler `d8` centres. Transient
+    /// and not saved; the writer remains unported.
+    pub alarm_position: (u16, u16),
     /// Shared scratch deadline (`brain+0xA7`): the engine turn the Rogue
     /// finishes its `0xCB` wait, or the idle chooser's `02`..`05` timer.
     pub disarm_deadline: u64,
@@ -479,6 +484,7 @@ impl Default for MessageBrain {
             think_count: 0,
             point: None,
             trap_tag: None,
+            alarm_position: (0, 0),
             disarm_deadline: 0,
             disarm_cooldown: 0,
             wind_spun: false,

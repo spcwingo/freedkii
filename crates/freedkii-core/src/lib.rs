@@ -6955,6 +6955,30 @@ impl Creature {
         }
     }
 
+    /// Run the kind-21 alarm reaction handler `d8` (`0x47c340`).
+    ///
+    /// Builds the centre of the stored `AlarmPosition` words
+    /// (`+0x438`/`+0x43a`) and posts point message 1 through the
+    /// `0x46e650` tail with flag `0x80`. The tail commits message 6,
+    /// records outer id 1, the point and flag, and cancels an active
+    /// job. Returns `None` for other messages; an off-map alarm tile
+    /// fails the point commit and returns 0 without changing state.
+    pub fn run_alarm_message_handler_at(
+        &mut self,
+        grid: &Grid,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0xd8 {
+            return None;
+        }
+        let (ax, ay) = self.brain.alarm_position;
+        let point = (
+            i32::from(ax) * 0x1000 + 0x800,
+            i32::from(ay) * 0x1000 + 0x800,
+        );
+        Some(self.post_selector_point(grid, point, 1, 0x80, tick))
+    }
+
     /// Run the kind-28 `eb` handler (`0x470020`).
     ///
     /// Always sets bits 0 and 3 of `+0x462`. With an active job it
@@ -10315,8 +10339,9 @@ impl Hero {
     /// heroes have no action target block, so `cc` and `4e` write only
     /// the action id. `c7` and the 31st `fb` clear the hero's movement
     /// mode. The kind-23/28 handlers `d7`, `ee`, `e4`, `e8`, `e9`,
-    /// `ea`, `e1`, `e2`, `e3` and `ef` share the creature bodies. This
-    /// entry point uses the shipped
+    /// `ea`, `e1`, `e2`, `e3` and `ef` share the creature bodies. The
+    /// kind-21 alarm reaction `d8` has its own grid-aware entry point.
+    /// This entry point uses the shipped
     /// 100 percent scale row; the world calls
     /// [`Hero::run_simple_message_handler_with_scale`] with the level's
     /// row 29 instead.
@@ -10594,6 +10619,28 @@ impl Hero {
             }
             _ => None,
         }
+    }
+
+    /// Run the kind-21 alarm reaction handler `d8` on a hero.
+    ///
+    /// Same stored `AlarmPosition` point, message 1 outer id and `0x80`
+    /// flag as [`Creature::run_alarm_message_handler_at`]. An off-map
+    /// alarm tile returns 0 without changing state; other messages
+    /// return `None`.
+    pub fn run_alarm_message_handler_at(
+        &mut self,
+        grid: &Grid,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0xd8 {
+            return None;
+        }
+        let (ax, ay) = self.brain.alarm_position;
+        let point = (
+            i32::from(ax) * 0x1000 + 0x800,
+            i32::from(ay) * 0x1000 + 0x800,
+        );
+        Some(self.post_selector_point(grid, point, 1, 0x80, tick))
     }
 
     /// Run the kind-28 `eb` handler (`0x470020`) on a hero.
@@ -27149,6 +27196,11 @@ impl World {
                 {
                     let _ = creature.post_message(1, tick);
                 }
+                if let Some(false) = creature
+                    .run_alarm_message_handler_at(&grid, tick)
+                {
+                    let _ = creature.post_message(1, tick);
+                }
                 if let Some(false) = creature.run_idle_choice_handler(
                     &mut self.map_rng,
                     tick,
@@ -30407,6 +30459,11 @@ impl World {
                             scale_percent,
                         )
                     {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero.run_alarm_message_handler_at(
+                        &grid, self.tick,
+                    ) {
                         let _ = hero.brain.post(1, self.tick);
                     }
                     if let Some(false) = hero.run_room_exit_handler_at(
@@ -51874,6 +51931,60 @@ mod tests {
         assert_eq!(hero.brain.sound_handle, 0xcb);
         assert_eq!(hero.run_simple_message_handler(25), Some(true));
         assert_eq!(hero.brain.current, 1);
+    }
+
+    #[test]
+    fn kind_21_alarm_handler_posts_message_one_at_alarm_position() {
+        let grid = Grid::new(3, 3, vec![Tile::Floor; 9]).unwrap();
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (0, 0));
+        creature.brain.current = 0xd8;
+        creature.brain.alarm_position = (1, 2);
+        creature.action_id = 0x14;
+        assert_eq!(
+            creature.run_alarm_message_handler_at(&grid, 10),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 6);
+        assert_eq!(creature.brain.outer, 1);
+        assert_eq!(creature.brain.point, Some((1, 2)));
+        assert_eq!(creature.brain.point_flag, 0x80);
+        assert_eq!(creature.action_id, 0, "the point commit cancels a job");
+
+        creature.brain.current = 0xd8;
+        creature.brain.alarm_position = (3, 1);
+        creature.action_id = 0x14;
+        assert_eq!(
+            creature.run_alarm_message_handler_at(&grid, 11),
+            Some(false)
+        );
+        assert_eq!(creature.brain.current, 0xd8);
+        assert_eq!(creature.action_id, 0x14, "a miss leaves the job");
+        creature.brain.current = 0xd7;
+        assert_eq!(
+            creature.run_alarm_message_handler_at(&grid, 12),
+            None
+        );
+
+        let mut hero = test_hero(903, (0, 0), 100);
+        hero.brain.current = 0xd8;
+        hero.brain.alarm_position = (2, 1);
+        hero.action_id = 0x14;
+        assert_eq!(
+            hero.run_alarm_message_handler_at(&grid, 20),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 6);
+        assert_eq!(hero.brain.outer, 1);
+        assert_eq!(hero.brain.point, Some((2, 1)));
+        assert_eq!(hero.brain.point_flag, 0x80);
+        assert_eq!(hero.action_id, 0);
+        hero.brain.current = 0xd8;
+        hero.brain.alarm_position = (0, 4);
+        assert_eq!(
+            hero.run_alarm_message_handler_at(&grid, 21),
+            Some(false)
+        );
+        assert_eq!(hero.brain.current, 0xd8);
     }
 
     #[test]
