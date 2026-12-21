@@ -831,8 +831,11 @@ the 12.12 target union and endpoint state. `motion.rs` now carries the
 route model: `MotionRoute` holds BFS waypoints, a 12.12 position, 16.16
 remaining length, `0x4CB600` progress and per-tick `advance`, and
 `velocity_for_move_cooldown` spreads a tile over the cooldown. Kind-2
-world movement syncs the route endpoints and counters into `MessageBrain`;
-the world still steps tile by tile between synced sub-tile updates.
+world movement caches a `MotionRoute` per actor in `World::kind2_motion`
+and advances its 12.12 sub-tile position every tick, syncing endpoints,
+face and counters into `MessageBrain` and stopping only when the next
+move would cross into the null route; tile steps remain the round-trip
+arrival boundary for the handler fields.
 
 `+0xF0E` is **health per chicken**: the
 definition word `+0x694` that all four eating paths heal by, capped by the
@@ -4531,13 +4534,16 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   gold to the capped purse, subtracts the full amount, resets timer slot
   4 via the `0x47f410` helper `MessageBrain::reset_event_timer_slot` when
   the bill reaches zero, and stores cue `0xca` with a combined `0xc3`/
-  `0xca` log stand-in. Runtime creature-template job entries are not
-  modelled, so the world pass passes no job-9 match; `job_9` drives the
-  `0x44e840` nearest-owned-Casino point move to `0x8e` directly. The
-  owner `+0xf26` and settings-273 gates use the `owner_f26` stand-in and
-  shipped-zero settings value. The other seven owned-thing indices and
-  the
-  remaining per-message handler bodies remain open. The kind-2 movement
+  `0xca` log stand-in. Creature-template job entries are now modelled
+  from the shipped `Creatures.kwd` `+0xE14` slots
+  (`creature_record_job_entries`/`creature_record_has_job`, pinned by
+  `freedkii-kwd`), so both `ba` handlers derive the job-9 match from the
+  actor's record instead of a caller flag; only row 29 (Lord Of The Land)
+  lists job 9. The `0x44e840` tail runs the nearest-owned-Casino point
+  move to `0x8e` directly. The owner `+0xf26` and settings-273 gates use
+  the `owner_f26` stand-in and shipped-zero settings value. The other
+  seven owned-thing indices and the remaining per-message handler bodies
+  remain open. The kind-2 movement
   bodies `06` (`0x46da70`), `07` (`0x46e220`) and `09` (`0x46e1f0`) now
   run from both passes in `run_kind2_motion_handler_at`: state byte 4
   from the runtime-initialized `0x6cf09c` table (action ids `0x13` and
@@ -4564,7 +4570,14 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   `target_score`; near candidates need `line_is_clear`, non-Imp far
   candidates fall back to `path_is_reachable`, and the lowest score wins.
   `0x45ff30` ring scan, `0x449e70` tile line and runtime-initialized
-  globals remain stand-ins. All 43 kind-3 handlers `0x0a`..`0x34` run from
+  globals remain stand-ins. Hero march/attack selection now shares the
+  same `target_score`/`ring_index` rules through `hero_pick_target`:
+  hostile-side actors and rival/human hearts compete, creatures need a
+  free ring and either range-line-of-sight or a reachable path (hearts
+  always pass), the lowest score wins with earlier candidates on ties,
+  and a live linked creature within Manhattan 6 is preferred before
+  falling back to dig/door goals. All 43 kind-3 handlers `0x0a`..`0x34`
+  run from
   both passes through `Kind3Actor`/`Kind3Context`/`kind3_step`, with
   `MessageBrain` slots replacing the job manager, tile/cache/room context
   built per pass, and explicit stand-ins for manager queries; leaving kind

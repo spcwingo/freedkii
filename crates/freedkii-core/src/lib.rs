@@ -3419,6 +3419,92 @@ pub fn creature_record_action_script(kwd_index: u8, action: u8) -> bool {
         .is_some_and(|mask| mask & (1u64 << action) != 0)
 }
 
+/// One creature-template job entry from `Creatures.kwd` `+0xE14`.
+///
+/// The filler `0x55F170` copies three 12-byte slots from record `+0xE14`
+/// into settings `+0x1204`; the definition copier `0x48A150` packs only
+/// the present entries into definition `+0x628 + count * 6`. The entry's
+/// job id is the low byte of the record dword, stored at definition `+5`;
+/// the two words and the trailing byte land at definition `+0..+4`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct CreatureJobEntry {
+    /// Job id (low byte of the record dword, definition entry `+5`).
+    pub job: u8,
+    /// First word (definition entry `+0`).
+    pub first: u16,
+    /// Second word (definition entry `+2`).
+    pub second: u16,
+    /// Trailing percentage/weight byte (definition entry `+4`).
+    pub weight: u8,
+}
+
+/// Shipped `Creatures.kwd` `+0xE14` job slots, in 1-based id order.
+///
+/// Each row has three 12-byte slots; a zero slot is an absent entry (the
+/// runtime definition still carries all three packed entries, and the job
+/// picker skips entries whose id byte is zero).
+const CREATURE_RECORD_JOB_ENTRIES: [[CreatureJobEntry; 3]; 44] = [
+    [CreatureJobEntry { job: 24, first: 0, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 4, first: 50, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 4, first: 0, second: 0, weight: 50 }, CreatureJobEntry { job: 5, first: 0, second: 0, weight: 50 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 4, first: 10, second: 0, weight: 50 }, CreatureJobEntry { job: 7, first: 0, second: 0, weight: 50 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 3, first: 0, second: 0, weight: 90 }, CreatureJobEntry { job: 4, first: 0, second: 0, weight: 10 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 6, first: 0, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 4, first: 10, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 3, first: 20, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 4, first: 0, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 5, first: 10, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 4, first: 10, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 24, first: 0, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 4, first: 0, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 24, first: 0, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 5, first: 0, second: 0, weight: 50 }, CreatureJobEntry { job: 4, first: 0, second: 0, weight: 50 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 3, first: 10, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 6, first: 0, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 4, first: 10, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 8, first: 20, second: 100, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 3, first: 0, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 4, first: 10, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 4, first: 0, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 3, first: 0, second: 0, weight: 50 }, CreatureJobEntry { job: 4, first: 0, second: 0, weight: 50 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 24, first: 0, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 6, first: 10, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 5, first: 0, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 5, first: 0, second: 0, weight: 50 }, CreatureJobEntry { job: 4, first: 0, second: 0, weight: 50 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 9, first: 0, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 6, first: 0, second: 0, weight: 100 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+    [CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }, CreatureJobEntry { job: 0, first: 0, second: 0, weight: 0 }],
+];
+
+/// The three shipped job slots for a 1-based `Creatures.kwd` row.
+pub fn creature_record_job_entries(
+    kwd_index: u8,
+) -> Option<[CreatureJobEntry; 3]> {
+    let index = usize::from(kwd_index).checked_sub(1)?;
+    CREATURE_RECORD_JOB_ENTRIES.get(index).copied()
+}
+
+/// Whether a 1-based `Creatures.kwd` row lists `job` in its three slots.
+pub fn creature_record_has_job(kwd_index: u8, job: u8) -> bool {
+    job != 0
+        && creature_record_job_entries(kwd_index)
+            .is_some_and(|entries| entries.iter().any(|entry| entry.job == job))
+}
+
 /// Shipped `Creatures.kwd` record `+0xed0` trap-reaction delay values,
 /// in 1-based id order, already converted to engine turns (`raw * 4 >> 12`).
 const CREATURE_RECORD_TRAP_DELAY: [u32; 44] = [
@@ -16498,25 +16584,59 @@ fn kind2_chase_context(
 /// The endpoints use 12.12 units like `0x4C70C0`'s commits at
 /// `creature+0x84`..`+0x90`; the counters stay in the port's tile-step
 /// units used by `kind2_progress_done`.
-fn sync_kind2_route(
-    brain: &mut MessageBrain,
+/// One tick of continuous kind-2 route movement.
+///
+/// Plans or reuses the actor's route in 12.12 units, advances it by
+/// `velocity`, and mirrors the progress onto the brain's tile-step fields
+/// so the kind-2 message handlers keep their existing units. Returns the
+/// new 12.12 position, its containing tile, and whether the route arrived.
+fn advance_kind2_motion(
+    routes: &mut BTreeMap<CombatTarget, motion::MotionRoute>,
+    actor: CombatTarget,
     at: (i32, i32),
-    route: &[(i32, i32)],
-) {
-    brain.motion_first =
-        (at.0.wrapping_shl(12), at.1.wrapping_shl(12));
-    brain.motion_second = match route.first() {
-        Some(&(x, y)) => (
+    point: motion::SubTilePoint,
+    waypoints: Vec<(i32, i32)>,
+    velocity: i32,
+    brain: &mut MessageBrain,
+) -> (motion::SubTilePoint, (i32, i32), bool) {
+    let goal = point.tile();
+    let stale = routes.get(&actor).map_or(true, |route| {
+        route.waypoints.last() != Some(&goal)
+    });
+    if stale {
+        let waypoints = if at == goal { Vec::new() } else { waypoints };
+        let from = motion::SubTilePoint::from_tile(at);
+        routes.insert(actor, motion::MotionRoute::new(from, waypoints));
+    }
+    let route = routes
+        .get_mut(&actor)
+        .expect("the kind-2 route was just planned");
+    let done_before = !stale && route.done;
+    if !route.done {
+        let step = if stale {
+            velocity.max(motion::TILE_SCALE)
+        } else {
+            velocity
+        };
+        route.advance(step);
+    }
+    let position = route.position;
+    let total = route.waypoints.len() as i32;
+    let left = total.saturating_sub(route.next as i32);
+    let next = route.waypoints.get(route.next).copied();
+    let arrived = route.done && (done_before || route.waypoints.is_empty());
+    brain.motion_route_total = total;
+    brain.motion_route_remaining = left;
+    brain.motion_route_done = arrived;
+    brain.motion_first = (position.x, position.y);
+    brain.motion_second = match next {
+        Some((x, y)) => (
             x.wrapping_shl(12).wrapping_add(0x800),
             y.wrapping_shl(12).wrapping_add(0x800),
         ),
         None => (0, 0),
     };
-    // Existing kind-2 progress fields count tile steps, so keep that unit.
-    let total = route.len() as i32;
-    brain.motion_route_total = total;
-    brain.motion_route_remaining = total;
-    brain.motion_route_done = route.is_empty();
+    (position, position.tile(), arrived)
 }
 
 /// Rebuild an Imp's embedded motion endpoints for the kind-2 handlers.
@@ -18337,6 +18457,12 @@ pub struct World {
     /// claim branch is shared by human and rival Keepers; its scratch target
     /// names the marked hero. Not saved.
     pub combat_links: BTreeMap<CombatTarget, CombatRing>,
+    /// Active kind-2 motion routes in 12.12 world units, keyed by actor.
+    ///
+    /// The brain's kind-2 fields keep their tile-step units for the message
+    /// handlers; this map holds the sub-tile position and waypoint cursor
+    /// the world movement branches advance each tick. Transient, not saved.
+    pub kind2_motion: BTreeMap<CombatTarget, motion::MotionRoute>,
     /// Per-thing dread accumulators, samples and last source.
     ///
     /// The original keeps `+0x517`/`+0x519` on every creature thing and rolls
@@ -19228,6 +19354,7 @@ impl World {
             | 1);
         let mut world = World {
             combat_links: BTreeMap::new(),
+            kind2_motion: BTreeMap::new(),
             dread: BTreeMap::new(),
             hero_flee_points: BTreeMap::new(),
             trap_dread_fields: Vec::new(),
@@ -21645,10 +21772,10 @@ impl World {
     /// gold to the capped purse, subtracts the full amount, and resets
     /// timer slot 4 through `0x47f410` when the bill reaches zero. The
     /// sound manager's `0xc3`/`0xca` cues and `0x5041f0` accounting are
-    /// recorded as one log line and the stored cue handle `0xca`. Job-9
-    /// presence comes from the runtime creature template, which is not
-    /// modelled; `job_9` supplies it and on a match runs the `0x44e840`
-    /// Casino tail.
+    /// recorded as one log line and the stored cue handle `0xca`. On a
+    /// template that lists job 9 (`0x46f4e0` scans definition `+0x78b`
+    /// entries from `0x48c240`, now modelled by
+    /// [`creature_record_job_entries`]) the `0x44e840` Casino tail runs.
     pub fn run_kind20_ba_creature(
         &mut self,
         creature: &mut Creature,
@@ -21656,11 +21783,11 @@ impl World {
         keeper: u8,
         grid: &Grid,
         tick: u64,
-        job_9: bool,
     ) -> Option<bool> {
         if creature.brain.current != 0xba {
             return None;
         }
+        let job_9 = creature_record_has_job(creature.kind.kwd_index(), 9);
         let at = creature.at;
         let tile = grid.get(at.0, at.1);
         let tile_owner = grid.owner(at.0, at.1);
@@ -21728,11 +21855,11 @@ impl World {
         keeper: u8,
         grid: &Grid,
         tick: u64,
-        job_9: bool,
     ) -> Option<bool> {
         if hero.brain.current != 0xba {
             return None;
         }
+        let job_9 = creature_record_has_job(record, 9);
         let at = hero.at;
         let tile = grid.get(at.0, at.1);
         let tile_owner = grid.owner(at.0, at.1);
@@ -29643,7 +29770,6 @@ impl World {
                         keeper,
                         &grid,
                         tick,
-                        false,
                     ) {
                         let _ = creature.post_message(1, tick);
                     }
@@ -30228,30 +30354,38 @@ impl World {
                         chase.scratch_after_release,
                     );
                 }
+                let actor = CombatTarget::Creature(creature.id);
                 if matches!(creature.brain.current, 6 | 7 | 8 | 9) {
-                    if let Some(point) =
-                        kind2_target_point(&creature.brain)
-                            .map(|point| point.tile())
-                    {
+                    if let Some(target) = kind2_target_point(&creature.brain) {
+                        let point = target.tile();
                         let side = creature_side(creature, keeper);
                         let route = path_route_for(
                             &grid, &doors, side, creature.at, point,
                         );
-                        sync_kind2_route(
-                            &mut creature.brain,
-                            creature.at,
-                            &route,
+                        let velocity = motion::velocity_for_move_cooldown(
+                            creature.kind.move_cooldown(),
                         );
-                        let from =
-                            motion::SubTilePoint::from_tile(creature.at);
-                        let to = motion::SubTilePoint::from_tile(point);
+                        let (position, new_at, arrived) =
+                            advance_kind2_motion(
+                                &mut self.kind2_motion,
+                                actor,
+                                creature.at,
+                                target,
+                                route,
+                                velocity,
+                                &mut creature.brain,
+                            );
+                        if new_at != creature.at {
+                            face_step(creature, &mut grid, new_at);
+                        }
                         creature.action_flags =
                             motion::adjust_stop_bit_46da70(
-                                from,
-                                to,
+                                position,
+                                target,
                                 creature.action_flags,
                             );
-                        if motion::arrives_46da70(from, to) {
+                        if arrived {
+                            self.kind2_motion.remove(&actor);
                             let outer = creature.brain.outer;
                             let tile =
                                 grid.get(creature.at.0, creature.at.1);
@@ -30263,17 +30397,10 @@ impl World {
                             if creature.job != Job::Idle {
                                 creature.job = Job::Idle;
                             }
-                        } else if creature.move_cooldown == 0 {
-                            let side = creature_side(creature, keeper);
-                            step_creature(
-                                creature,
-                                &mut grid,
-                                &mut doors,
-                                side,
-                                point,
-                            );
                         }
                     }
+                } else {
+                    self.kind2_motion.remove(&actor);
                 }
                 continue;
             }
@@ -32803,6 +32930,8 @@ impl World {
                 ),
             );
         }
+        let ring_index =
+            ring_index(&self.combat_links, &creatures, &heroes);
         for (index, hero) in heroes.iter_mut().enumerate() {
             if hero.cooldown > 0 {
                 hero.cooldown -= 1;
@@ -32854,6 +32983,13 @@ impl World {
             {
                 clear_hero_trap_link(hero, &mut traps);
             }
+            let hero_record_index = self
+                .hero_species
+                .get(&hero.id)
+                .copied()
+                .unwrap_or_else(|| hero.kind.kwd_index());
+            let hero_scoring_flags = creature_record_flags(hero_record_index)
+                .unwrap_or_else(|| hero.kind.scoring_flags());
             if hero.hp > 0 {
                 let moving_to_point =
                     matches!(hero.brain.current, 6 | 7)
@@ -33006,7 +33142,6 @@ impl World {
                         keeper,
                         &grid,
                         self.tick,
-                        false,
                     ) {
                         let _ = hero.brain.post(1, self.tick);
                     }
@@ -33607,41 +33742,44 @@ impl World {
                         chase.scratch_after_release,
                     );
                 }
+                let actor = CombatTarget::Hero(hero.id);
                 if matches!(hero.brain.current, 6 | 7 | 8 | 9) {
-                    if let Some(point) =
-                        kind2_target_point(&hero.brain)
-                            .map(|point| point.tile())
-                    {
+                    if let Some(target) = kind2_target_point(&hero.brain) {
+                        let point = target.tile();
                         let side = hero.effective_side();
                         let route = path_route_for(
                             &grid, &doors, side, hero.at, point,
                         );
-                        sync_kind2_route(
-                            &mut hero.brain,
-                            hero.at,
-                            &route,
+                        let velocity = motion::velocity_for_move_cooldown(
+                            hero.kind.move_cooldown(),
                         );
-                        let from =
-                            motion::SubTilePoint::from_tile(hero.at);
-                        let to = motion::SubTilePoint::from_tile(point);
-                        if motion::arrives_46da70(from, to) {
+                        let (_position, new_at, arrived) =
+                            advance_kind2_motion(
+                                &mut self.kind2_motion,
+                                actor,
+                                hero.at,
+                                target,
+                                route,
+                                velocity,
+                                &mut hero.brain,
+                            );
+                        if new_at != hero.at {
+                            hero.facing =
+                                (new_at.0 - hero.at.0, new_at.1 - hero.at.1);
+                            hero.relocate_map_cell(&mut grid, new_at);
+                        }
+                        if arrived {
+                            self.kind2_motion.remove(&actor);
                             let outer = hero.brain.outer;
                             let _ = hero.brain.post(outer, self.tick);
                             hero.brain.outer = 1;
                             hero.brain.point = None;
                             hero.brain.kind2_point = None;
                             flee_points.remove(&hero.id);
-                        } else if hero.move_cooldown == 0 {
-                            let side = hero.effective_side();
-                            if let Some(step) = path_step_for(
-                                &grid, &doors, side, hero.at, point,
-                            ) {
-                                hero.relocate_map_cell(&mut grid, step);
-                                hero.move_cooldown =
-                                    hero.kind.move_cooldown();
-                            }
                         }
                     }
+                } else {
+                    self.kind2_motion.remove(&actor);
                 }
                 continue;
             }
@@ -33958,13 +34096,33 @@ impl World {
                 }
             }
 
-            let adjacent = creatures.iter().position(|creature| {
-                creature.hp > 0
-                    && creature_side(creature, keeper) != hero_side
-                    && (creature.at.0 - hero.at.0).abs()
-                        + (creature.at.1 - hero.at.1).abs()
-                        <= 1
-            });
+            let pick_score = |creature: &Creature| {
+                let target = CombatTarget::Creature(creature.id);
+                let (first, second) =
+                    ring_index.get(&target).copied().unwrap_or((0, 0));
+                target_score(
+                    hero.kind.group_fear(),
+                    hero_scoring_flags,
+                    creature.kind.group_fear(),
+                    creature.kind.scoring_flags(),
+                    hero.at,
+                    creature.at,
+                    first,
+                    second,
+                )
+            };
+            let adjacent = creatures
+                .iter()
+                .enumerate()
+                .filter(|(_, creature)| {
+                    creature.hp > 0
+                        && creature_side(creature, keeper) != hero_side
+                        && (creature.at.0 - hero.at.0).abs()
+                            + (creature.at.1 - hero.at.1).abs()
+                            <= 1
+                })
+                .min_by_key(|(_, creature)| pick_score(creature))
+                .map(|(index, _)| index);
             if let Some(index) = adjacent {
                 if hero.cooldown == 0 {
                     creatures[index].take_damage(hero.damage_now());
@@ -33978,13 +34136,18 @@ impl World {
 
             let range = hero.kind.range();
             if range > 1 {
-                let in_range = creatures.iter().position(|creature| {
-                    creature.hp > 0
-                        && creature_side(creature, keeper) != hero_side
-                        && (creature.at.0 - hero.at.0).abs()
-                            + (creature.at.1 - hero.at.1).abs()
-                            <= range
-                });
+                let in_range = creatures
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, creature)| {
+                        creature.hp > 0
+                            && creature_side(creature, keeper) != hero_side
+                            && (creature.at.0 - hero.at.0).abs()
+                                + (creature.at.1 - hero.at.1).abs()
+                                <= range
+                    })
+                    .min_by_key(|(_, creature)| pick_score(creature))
+                    .map(|(index, _)| index);
                 if let Some(index) = in_range {
                     if hero.cooldown == 0 {
                         creatures[index].take_damage(hero.damage_now());
@@ -34060,45 +34223,114 @@ impl World {
                 continue;
             }
 
-            // The recovered target search treats every non-allied thing as a
-            // candidate and names Keeper hearts among them; nothing keeps a
-            // hero off a rival Keeper's heart. The port's simpler scorer
-            // takes the nearest living Keeper heart, the player's first on a
-            // tie, so a rival's heart no longer passes the heroes by.
-            let Some((heart_target, heart_at)) = hero_heart_target(
-                self.heart_hp,
-                self.heart_at,
-                &self.rivals,
-                hero.at,
-            ) else {
+            // The recovered target search scores every hostile creature and
+            // Keeper heart with `target_score`, including rival hearts and
+            // creatures that have a free attacker ring slot. A live linked
+            // enemy still within aggro is preferred over a fresh pick.
+            let linked = self
+                .combat_links
+                .get(&CombatTarget::Hero(hero.id))
+                .and_then(|ring| {
+                    ring.slot_order().find_map(|link| match link {
+                        CombatTarget::Creature(id) => {
+                            creatures.iter().position(|other| {
+                                other.id == id
+                                    && other.hp > 0
+                                    && creature_side(other, keeper) != hero_side
+                                    && (other.at.0 - hero.at.0).abs()
+                                        + (other.at.1 - hero.at.1).abs()
+                                        <= 6
+                            })
+                        }
+                        CombatTarget::Hero(_) | CombatTarget::Object(_) => None,
+                    })
+                });
+            let pick = linked
+                .map(|index| HeroPick::Creature(index, creatures[index].at))
+                .or_else(|| {
+                    hero_pick_target(
+                        hero,
+                        hero_side,
+                        hero_scoring_flags,
+                        self.heart_hp,
+                        self.heart_at,
+                        keeper,
+                        &self.rivals,
+                        &creatures,
+                        &self.combat_links,
+                        &ring_index,
+                        &grid,
+                        &doors,
+                        &|a, b| self.script_state.allied(a, b),
+                    )
+                });
+            let Some(pick) = pick else {
                 continue;
             };
-            let heart_distance =
-                (heart_at.0 - hero.at.0).abs() + (heart_at.1 - hero.at.1).abs();
-            if heart_distance <= 1 {
+            let heart_target = match pick {
+                HeroPick::KeeperHeart(_) => Some(HeroHeartTarget::Keeper),
+                HeroPick::RivalHeart(index, _) => Some(HeroHeartTarget::Rival(index)),
+                HeroPick::Creature(..) => None,
+            };
+            let target_at = match pick {
+                HeroPick::KeeperHeart(at)
+                | HeroPick::RivalHeart(_, at)
+                | HeroPick::Creature(_, at) => at,
+            };
+            if let HeroPick::Creature(index, _) = pick {
+                let id = creatures[index].id;
+                self.link_combat_between(
+                    CombatTarget::Hero(hero.id),
+                    CombatTarget::Creature(id),
+                    0,
+                );
+            }
+            let distance =
+                (target_at.0 - hero.at.0).abs() + (target_at.1 - hero.at.1).abs();
+            if distance <= 1 {
                 if hero.cooldown == 0 {
-                    let damage = hero.damage_now();
-                    hero.cooldown = ATTACK_COOLDOWN;
-                    match heart_target {
-                        HeroHeartTarget::Keeper => {
-                            self.heart_hp -= damage;
-                            if self.heart_hp <= 0 {
-                                self.heart_hp = 0;
-                                // The heroes' blow fells the heart, so the
-                                // Keeper's `KilledByPlayerId` names the good
-                                // player.
-                                self.heart_killed_by = Some(GOOD_PLAYER);
+                    match pick {
+                        HeroPick::Creature(index, _) => {
+                            if creatures[index].hp > 0 {
+                                creatures[index].take_damage(hero.damage_now());
+                                hero.cooldown = ATTACK_COOLDOWN;
+                                self.script_state.creatures_attacked = self
+                                    .script_state
+                                    .creatures_attacked
+                                    .saturating_add(1);
+                                attacked.push(creatures[index].id);
                             }
                         }
-                        HeroHeartTarget::Rival(index) => {
-                            self.rivals[index].heart_hp -= damage;
-                            if self.rivals[index].heart_hp <= 0 {
-                                self.rivals[index].heart_hp = 0;
-                                self.rivals[index].killed_by = Some(GOOD_PLAYER);
-                                let name = self.rivals[index].name.clone();
-                                let message =
-                                    self.felled_heart_message(&name, GOOD_PLAYER);
-                                self.log(message);
+                        _ => {
+                            let damage = hero.damage_now();
+                            hero.cooldown = ATTACK_COOLDOWN;
+                            match heart_target {
+                                Some(HeroHeartTarget::Keeper) => {
+                                    self.heart_hp -= damage;
+                                    if self.heart_hp <= 0 {
+                                        self.heart_hp = 0;
+                                        // The heroes' blow fells the heart,
+                                        // so `KilledByPlayerId` names the
+                                        // good player.
+                                        self.heart_killed_by = Some(GOOD_PLAYER);
+                                    }
+                                }
+                                Some(HeroHeartTarget::Rival(index)) => {
+                                    self.rivals[index].heart_hp -= damage;
+                                    if self.rivals[index].heart_hp <= 0 {
+                                        self.rivals[index].heart_hp = 0;
+                                        self.rivals[index].killed_by =
+                                            Some(GOOD_PLAYER);
+                                        let name =
+                                            self.rivals[index].name.clone();
+                                        let message = self.felled_heart_message(
+                                            &name,
+                                            GOOD_PLAYER,
+                                        );
+                                        self.log(message);
+                                    }
+                                }
+                                None => {}
                             }
                         }
                     }
@@ -34107,7 +34339,7 @@ impl World {
             }
 
             if hero.move_cooldown == 0 {
-                // The road to the heart first, then the nearest door of the
+                // The road to the target first, then the nearest door of the
                 // Keeper's, and only when neither can be walked does the hero
                 // break its own way in. The door leg has to fall through as
                 // well: level 10 has doors the heroes can see and cannot
@@ -34115,9 +34347,13 @@ impl World {
                 // at the water's edge for 17 000 ticks with the heart
                 // untouched while 187 of them queued behind.
                 let mut moved = false;
-                if let Some(step) =
-                    path_step_for(&grid, &doors, GOOD_PLAYER, hero.at, heart_at)
-                {
+                if let Some(step) = path_step_for(
+                    &grid,
+                    &doors,
+                    GOOD_PLAYER,
+                    hero.at,
+                    target_at,
+                ) {
                     hero.relocate_map_cell(&mut grid, step);
                     hero.move_cooldown = hero.kind.move_cooldown();
                     moved = true;
@@ -34169,8 +34405,8 @@ impl World {
                     // the recovered non-Imp arm [`DIG_WORK_OTHER`] (624), the
                     // value every shipped type other than the Imp gets.
                     let damage = DIG_WORK_OTHER;
-                    if dig_field.as_ref().map(|(target, _)| *target) != Some(heart_at) {
-                        dig_field = Some((heart_at, hero_dig_field(&grid, heart_at)));
+                    if dig_field.as_ref().map(|(target, _)| *target) != Some(target_at) {
+                        dig_field = Some((target_at, hero_dig_field(&grid, target_at)));
                     }
                     let field = &mut dig_field
                         .as_mut()
@@ -38189,6 +38425,7 @@ impl World {
         }
         let mut world = World {
             combat_links: BTreeMap::new(),
+            kind2_motion: BTreeMap::new(),
             dread: BTreeMap::new(),
             hero_dig_field: None,
             hero_flee_points: BTreeMap::new(),
@@ -39536,45 +39773,94 @@ enum HeroHeartTarget {
     Rival(usize),
 }
 
-/// The nearest living Keeper heart to `at`, the human Keeper's on a tie.
+/// What a hero's recovered target search selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HeroPick {
+    /// The human Keeper's heart.
+    KeeperHeart((i32, i32)),
+    /// A living rival Keeper's heart, by index in [`World::rivals`].
+    RivalHeart(usize, (i32, i32)),
+    /// A hostile creature, by index in the pass's creature list.
+    Creature(usize, (i32, i32)),
+}
+
+/// The recovered hero target search.
 ///
-/// The original target search scores every non-allied candidate and names
-/// Keeper hearts among them; it has no rule that keeps a hero off a rival
-/// Keeper's heart. This port stands in with Manhattan distance and a stable
-/// main-heart tie break rather than the original scorers and ring order.
-fn hero_heart_target(
+/// Hostile creatures and Keeper hearts are candidates; a creature needs a
+/// free attacker ring slot and must pass the sight-under-range or reachable
+/// path test, while hearts are always reachable goals. The lowest
+/// [`target_score`] wins, keeping the earlier candidate on a tie, and a
+/// never-linked hero therefore prefers a heart on a tie.
+#[allow(clippy::too_many_arguments)]
+fn hero_pick_target(
+    hero: &Hero,
+    hero_side: u8,
+    hero_flags: u32,
     keeper_heart_hp: i32,
     keeper_heart_at: (i32, i32),
+    keeper: u8,
     rivals: &[RivalKeeper],
-    at: (i32, i32),
-) -> Option<(HeroHeartTarget, (i32, i32))> {
-    let distance = |point: (i32, i32)| {
-        (point.0 - at.0).abs() + (point.1 - at.1).abs()
-    };
-    let mut best: Option<(HeroHeartTarget, (i32, i32), i32)> =
-        if keeper_heart_hp > 0 {
-            Some((
-                HeroHeartTarget::Keeper,
-                keeper_heart_at,
-                distance(keeper_heart_at),
-            ))
-        } else {
-            None
-        };
-    for (index, rival) in rivals.iter().enumerate() {
-        if !rival.alive() {
-            continue;
+    creatures: &[Creature],
+    links: &BTreeMap<CombatTarget, CombatRing>,
+    ring_index: &BTreeMap<CombatTarget, (u32, u32)>,
+    grid: &Grid,
+    doors: &[Door],
+    allied: &impl Fn(u8, u8) -> bool,
+) -> Option<HeroPick> {
+    let category = hero.kind.group_fear();
+    let mut best: Option<(i64, HeroPick)> = None;
+    let mut consider = |score: i64, pick: HeroPick| {
+        if best.map_or(true, |(old, _)| score < old) {
+            best = Some((score, pick));
         }
-        let d = distance(rival.heart_at);
-        if best.map_or(true, |(_, _, best_d)| d < best_d) {
-            best = Some((
-                HeroHeartTarget::Rival(index),
-                rival.heart_at,
-                d,
-            ));
+    };
+    let hostile = |side: u8| side != hero_side && !allied(hero_side, side);
+    let heart = |point: (i32, i32)| {
+        target_score(category, hero_flags, 0, 0, hero.at, point, 0, 0)
+    };
+    if keeper_heart_hp > 0 && hostile(keeper) {
+        consider(heart(keeper_heart_at), HeroPick::KeeperHeart(keeper_heart_at));
+    }
+    for (index, rival) in rivals.iter().enumerate() {
+        if rival.alive() && hostile(rival.id) {
+            consider(
+                heart(rival.heart_at),
+                HeroPick::RivalHeart(index, rival.heart_at),
+            );
         }
     }
-    best.map(|(target, point, _)| (target, point))
+    let range = (TARGET_SCORE_RADIUS * TARGET_SCORE_RADIUS) << 12;
+    for (index, other) in creatures.iter().enumerate() {
+        if other.hp <= 0 || !hostile(creature_side(other, keeper)) {
+            continue;
+        }
+        let target = CombatTarget::Creature(other.id);
+        if links.get(&target).is_some_and(|ring| !ring.has_free_slot()) {
+            continue;
+        }
+        let (ring_twelve, ring_four) =
+            ring_index.get(&target).copied().unwrap_or((0, 0));
+        let score = target_score(
+            category,
+            hero_flags,
+            other.kind.group_fear(),
+            other.kind.scoring_flags(),
+            hero.at,
+            other.at,
+            ring_twelve,
+            ring_four,
+        );
+        let seen = score < range
+            && line_is_clear(grid, hero.at, other.at);
+        if !seen
+            && path_step_for(grid, doors, hero_side, hero.at, other.at)
+                .is_none()
+        {
+            continue;
+        }
+        consider(score, HeroPick::Creature(index, other.at));
+    }
+    best.map(|(_, pick)| pick)
 }
 
 /// The rival whose dungeon-heart tile stands on or next to `at`.
@@ -46238,7 +46524,6 @@ mod tests {
                 keeper,
                 &grid,
                 10,
-                false,
             ),
             Some(false)
         );
@@ -46255,7 +46540,6 @@ mod tests {
                 keeper,
                 &grid,
                 11,
-                false,
             ),
             Some(false)
         );
@@ -46272,7 +46556,6 @@ mod tests {
                 keeper,
                 &grid,
                 12,
-                false,
             ),
             Some(false)
         );
@@ -46294,7 +46577,6 @@ mod tests {
                 keeper,
                 &grid,
                 13,
-                false,
             ),
             Some(false)
         );
@@ -46307,6 +46589,8 @@ mod tests {
         assert!(world.log.last().unwrap().contains("cues 0xc3 and 0xca"));
 
         world.gold = 100;
+        // Goblin's template lists job 4, not job 9, so the payment does not
+        // run the Casino tail.
         let mut tail = Creature::new(5, CreatureKind::Goblin, (18, 8));
         tail.owner = keeper;
         tail.brain.current = 0xba;
@@ -46318,27 +46602,25 @@ mod tests {
                 keeper,
                 &grid,
                 14,
-                true,
             ),
-            Some(true)
+            Some(false)
         );
-        assert_eq!(tail.brain.current, 7);
-        assert_eq!(tail.brain.outer, 0x8e);
-        assert_eq!(tail.brain.point, Some((10, 8)));
+        assert_eq!(tail.brain.current, 0xba);
+        assert_eq!(tail.brain.point, None);
 
+        // Row 29 (Lord Of The Land) is the only template with job 9.
         world.gold = 1;
-        let mut gated = Creature::new(6, CreatureKind::Goblin, (18, 8));
-        gated.owner = keeper;
+        let mut gated = statue(6, (18, 8), 100);
         gated.brain.current = 0xba;
         gated.brain.payment_needed = 1;
         assert_eq!(
-            world.run_kind20_ba_creature(
+            world.run_kind20_ba_hero(
                 &mut gated,
+                29,
                 keeper,
                 keeper,
                 &grid,
                 15,
-                true,
             ),
             Some(false)
         );
@@ -46348,13 +46630,13 @@ mod tests {
         gated.brain.payment_needed = 1;
         gated.brain.owner_f26 = 1;
         assert_eq!(
-            world.run_kind20_ba_creature(
+            world.run_kind20_ba_hero(
                 &mut gated,
+                29,
                 keeper,
                 keeper,
                 &grid,
                 16,
-                true,
             ),
             Some(true)
         );
@@ -46368,12 +46650,11 @@ mod tests {
         assert_eq!(
             world.run_kind20_ba_hero(
                 &mut hero,
-                HeroKind::Knight.kwd_index(),
+                29,
                 keeper,
                 keeper,
                 &grid,
                 17,
-                true,
             ),
             Some(true)
         );
@@ -46384,6 +46665,18 @@ mod tests {
         assert_eq!(hero.brain.current, 7);
         assert_eq!(hero.brain.outer, 0x8e);
         assert_eq!(hero.brain.point, Some((10, 8)));
+        assert!(creature_record_has_job(29, 9));
+        assert!(!creature_record_has_job(7, 9));
+        let imp = creature_record_job_entries(1).unwrap();
+        assert_eq!(
+            (imp[0].job, imp[0].weight, imp[1].job),
+            (24, 100, 0)
+        );
+        let monk = creature_record_job_entries(19).unwrap();
+        assert_eq!(
+            (monk[0].job, monk[0].first, monk[0].second),
+            (8, 20, 100)
+        );
     }
 
     #[test]

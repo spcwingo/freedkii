@@ -941,3 +941,55 @@ fn creature_flags_and_immunity_bits_match_the_kwd_table() {
         );
     }
 }
+
+#[test]
+fn creature_job_entries_match_the_kwd_table() {
+    use freedkii_core::{creature_record_has_job, creature_record_job_entries};
+
+    let Some(bytes) = creature_bytes() else {
+        eprintln!("skipped: set DK2_DATA to the game's Data directory");
+        return;
+    };
+    let table = Table::parse(&bytes).unwrap();
+    assert_eq!(table.count(), 44, "the table ships 44 creature records");
+    for index in 0..table.count() as usize {
+        let record = table.record(index).unwrap();
+        let id = index as u8 + 1;
+        let entries = creature_record_job_entries(id).unwrap();
+        for (slot, entry) in entries.iter().enumerate() {
+            let at = 0x0E14 + slot * 0xC;
+            let job = u32::from_le_bytes([
+                record[at],
+                record[at + 1],
+                record[at + 2],
+                record[at + 3],
+            ]);
+            let first = u16::from_le_bytes([record[at + 4], record[at + 5]]);
+            let second = u16::from_le_bytes([record[at + 6], record[at + 7]]);
+            let weight = record[at + 8];
+            assert_eq!(
+                (u32::from(entry.job), entry.first, entry.second, entry.weight),
+                (job, first, second, weight),
+                "record {id} slot {slot} +0xE14"
+            );
+        }
+        let mut expected = [false; 32];
+        for entry in entries {
+            if entry.job != 0 && (entry.job as usize) < expected.len() {
+                expected[entry.job as usize] = true;
+            }
+        }
+        for job in 0u8..32 {
+            assert_eq!(
+                creature_record_has_job(id, job),
+                expected[job as usize],
+                "record {id} job {job}"
+            );
+        }
+    }
+    assert!(creature_record_has_job(29, 9));
+    let job9_rows: Vec<u8> = (1..=table.count() as u8)
+        .filter(|id| creature_record_has_job(*id, 9))
+        .collect();
+    assert_eq!(job9_rows, vec![29], "only Lord Of The Land lists job 9");
+}

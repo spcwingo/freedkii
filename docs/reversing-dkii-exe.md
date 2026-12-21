@@ -2091,9 +2091,16 @@ lives in
 `motion::MotionRoute` adds the BFS waypoint route, 12.12 position, 16.16
 remaining length, progress and per-tick `advance`, and
 `velocity_for_move_cooldown` spreads a tile over the cooldown. Kind-2
-world movement syncs route endpoints and counters into `MessageBrain` and
-still steps tile by tile between synced sub-tile updates; the message-6
-body keeps the recovered threshold, stop bit and outer post on arrival.
+world movement caches one `MotionRoute` per actor in `World::kind2_motion`
+and advances the 12.12 sub-tile position every tick, syncing route
+endpoints, facing and counters into `MessageBrain`; arrival still posts
+the outer id and clears the route, while the message-6 body keeps the
+recovered threshold, stop bit and outer post on arrival. Hero target
+selection uses `hero_pick_target`: hostile-side creatures and rival or
+human hearts are scored with `target_score`, creatures need a free ring
+slot and either LOS under range or a reachable path (hearts always pass),
+the lowest score wins with earlier candidates on ties, and a live linked
+creature within Manhattan 6 is preferred before dig/door fallback.
 
 **The source flee (`0x481FB2`..`0x482331`).** In the creature update, after
 `0x45DF40` has raised panic, a branch tests whether the sampled `+0x519`
@@ -7888,6 +7895,13 @@ Shared bodies:
   otherwise it tries the definition's `0x78b` job entries from `0x48c240`
   (shuffled by `0x627a90`, throttled by `brain+0xfd`), falls back to
   queuing action (3,3, word `+0x6c7`) through `0x473800`, and returns 0.
+  Filler `0x55F170` copies three 12-byte slots from `Creatures.kwd`
+  record `+0xE14` into settings `+0x1204`; the definition copier
+  `0x48A150` packs them into `+0x628` behind count `+0x78b` as 6-byte
+  entries: dword low byte (job id) at `+5`, word `+0` at `+0`, word `+2`
+  at `+2`, and byte `+8` at `+4`. `creature_record_job_entries` and
+  `creature_record_has_job` model the shipped slots in 1-based id order;
+  only row 29 (Lord Of The Land) lists job 9.
   `0x473340` tries owner query `0x4b1610` 7/0x10/0xf -> jobs 4/`0x1a`/9;
   with no accepted job it posts point message 1 flag `0x80` near the
   centre found by `0x4bc4b0(owner,5,&room)` using two random ±2 tile
@@ -8101,9 +8115,9 @@ Shared bodies:
   payment, attempt counter, capped half-credit, bill subtraction, timer
   slot 4 helper, cue stand-in and `0x44e840` purse gate (`owner_f26`,
   settings 273 shipped zero) plus nearest owned Casino point move to
-  `0x8e`. Runtime creature-template job entries are not modelled; the
-  `job_9` input supplies the `+5 == 9` match and the world pass passes
-  false. `0x4da4f0`/`room+0x53` Casino eligibility is omitted.
+  `0x8e`. The `+5 == 9` match comes from the actor record's
+  `creature_record_has_job(record, 9)` template slots, so no caller flag
+  exists. `0x4da4f0`/`room+0x53` Casino eligibility is omitted.
 
 **Kind 21 (`d8`).**
 
