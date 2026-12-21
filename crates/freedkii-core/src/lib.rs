@@ -6676,7 +6676,13 @@ impl Creature {
     /// clears bit 17 of `+0x3e9` and posts `0xe9` on think 1 and from
     /// think 12; `e9` toggles `+0xf2` bit 0 and ramps `+0x8f`; `ea`
     /// starts job `0x2e` on think 1 or sets `+0x462` bits 0 and 3 and
-    /// posts `0xeb`. The shared `0x6172d0` rows `37`, `3a`, `81`,
+    /// posts `0xeb`; `e1` sets `brain+0xa7`, cancels a job on think 1
+    /// and posts `0xe2` after two periods; `e2` posts `0xe3` at think
+    /// four unless the in-level screen is active; `e3` starts job `0x3b`
+    /// on think 1 or ramps `+0x8f` and posts `0xe4` when idle; `ef`
+    /// starts job `0x2e` unless job `0x2f` runs, sets `+0x9f` bit 0 and
+    /// decays `+0x8f` from six periods to map removal. The shared
+    /// `0x6172d0` rows `37`, `3a`, `81`,
     /// `af`, `c6`, `da` and `fa` return 0 without side effects.
     /// Returns `None` for any other message.
     pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
@@ -6841,6 +6847,103 @@ impl Creature {
                     self.brain.set_flags_462_bit(0, true);
                     self.brain.set_flags_462_bit(3, true);
                     let _ = self.post_message(0xeb, tick);
+                }
+                Some(true)
+            }
+            0xe1 => {
+                self.brain.disarm_deadline = 1;
+                let period = u32::from(LEVEL_CADENCE_TURNS);
+                let count = self.brain.think_count;
+                if self.brain.owner_flags_76 & 0x800 == 0 {
+                    if count == 1 {
+                        if wind_job_active(self.action_id) {
+                            clear_work_action(self);
+                        }
+                        self.brain.thing_8f = 0xff;
+                        self.brain.thing_9f |= 1;
+                    } else if count > period
+                        && self.brain.thing_8f > 0
+                    {
+                        self.brain.thing_8f = self
+                            .brain
+                            .thing_8f
+                            .saturating_sub(0x40);
+                    }
+                }
+                if count >= period.saturating_mul(2) {
+                    self.brain.thing_f2 &= !1;
+                    let _ = self.post_message(0xe2, tick);
+                }
+                Some(true)
+            }
+            0xe2 => {
+                if self.brain.level_screen_in_play {
+                    self.brain.think_count =
+                        self.brain.think_count.wrapping_sub(1);
+                } else if self.brain.think_count >= 4 {
+                    let _ = self.post_message(0xe3, tick);
+                }
+                Some(true)
+            }
+            0xe3 => {
+                if self.brain.level_overlay_dfa {
+                    self.brain.think_count =
+                        self.brain.think_count.wrapping_sub(1);
+                    return Some(true);
+                }
+                if self.brain.think_count == 1 {
+                    self.brain.set_flags_3e9_bit(17, false);
+                    let _ = start_action_block(
+                        self, 0x3b, (0, 0), Some(1),
+                    );
+                    self.brain.thing_f2 ^= 1;
+                    self.brain.thing_9f |= 1;
+                    self.brain.thing_8f = 0;
+                } else {
+                    if self.brain.thing_8f < 0xff {
+                        let next =
+                            u16::from(self.brain.thing_8f) + 0x10;
+                        self.brain.thing_8f = next.min(0xff) as u8;
+                    }
+                    if !wind_job_active(self.action_id) {
+                        self.brain.thing_8f = 0xff;
+                        self.brain.thing_9f &= !1;
+                        let _ = self.post_message(0xe4, tick);
+                    }
+                }
+                Some(true)
+            }
+            0xef => {
+                if self.brain.think_count == 1 {
+                    let mut start = true;
+                    if wind_job_active(self.action_id) {
+                        if self.action_id == 0x2f {
+                            start = false;
+                        } else {
+                            clear_work_action(self);
+                        }
+                    }
+                    if start {
+                        let _ = start_action_block(
+                            self, 0x2e, (0, 0), Some(1),
+                        );
+                        self.brain.sound_handle = 0x12c;
+                    }
+                }
+                self.brain.thing_9f |= 1;
+                let threshold =
+                    u32::from(LEVEL_CADENCE_TURNS) * 6;
+                if self.brain.think_count >= threshold
+                    && self.brain.thing_8f > 0
+                {
+                    self.brain.thing_8f = self
+                        .brain
+                        .thing_8f
+                        .saturating_sub(0x20);
+                    if self.brain.thing_8f == 0 {
+                        self.brain.portal_remove_now = true;
+                        self.brain.dead_body_on_destroy = false;
+                    }
                 }
                 Some(true)
             }
@@ -10175,8 +10278,9 @@ impl Hero {
     /// Same simple bodies as [`Creature::run_simple_message_handler`];
     /// heroes have no action target block, so `cc` and `4e` write only
     /// the action id. `c7` and the 31st `fb` clear the hero's movement
-    /// mode. The kind-23/28 handlers `d7`, `ee`, `e4`, `e8`, `e9` and
-    /// `ea` share the creature bodies. This entry point uses the shipped
+    /// mode. The kind-23/28 handlers `d7`, `ee`, `e4`, `e8`, `e9`,
+    /// `ea`, `e1`, `e2`, `e3` and `ef` share the creature bodies. This
+    /// entry point uses the shipped
     /// 100 percent scale row; the world calls
     /// [`Hero::run_simple_message_handler_with_scale`] with the level's
     /// row 29 instead.
@@ -10352,6 +10456,103 @@ impl Hero {
                     self.brain.set_flags_462_bit(0, true);
                     self.brain.set_flags_462_bit(3, true);
                     let _ = self.brain.post(0xeb, tick);
+                }
+                Some(true)
+            }
+            0xe1 => {
+                self.brain.disarm_deadline = 1;
+                let period = u32::from(LEVEL_CADENCE_TURNS);
+                let count = self.brain.think_count;
+                if self.brain.owner_flags_76 & 0x800 == 0 {
+                    if count == 1 {
+                        if wind_job_active(self.action_id) {
+                            clear_hero_action(self);
+                        }
+                        self.brain.thing_8f = 0xff;
+                        self.brain.thing_9f |= 1;
+                    } else if count > period
+                        && self.brain.thing_8f > 0
+                    {
+                        self.brain.thing_8f = self
+                            .brain
+                            .thing_8f
+                            .saturating_sub(0x40);
+                    }
+                }
+                if count >= period.saturating_mul(2) {
+                    self.brain.thing_f2 &= !1;
+                    let _ = self.brain.post(0xe2, tick);
+                }
+                Some(true)
+            }
+            0xe2 => {
+                if self.brain.level_screen_in_play {
+                    self.brain.think_count =
+                        self.brain.think_count.wrapping_sub(1);
+                } else if self.brain.think_count >= 4 {
+                    let _ = self.brain.post(0xe3, tick);
+                }
+                Some(true)
+            }
+            0xe3 => {
+                if self.brain.level_overlay_dfa {
+                    self.brain.think_count =
+                        self.brain.think_count.wrapping_sub(1);
+                    return Some(true);
+                }
+                if self.brain.think_count == 1 {
+                    self.brain.set_flags_3e9_bit(17, false);
+                    let _ = start_hero_action_block(
+                        self, 0x3b, (0, 0), Some(1),
+                    );
+                    self.brain.thing_f2 ^= 1;
+                    self.brain.thing_9f |= 1;
+                    self.brain.thing_8f = 0;
+                } else {
+                    if self.brain.thing_8f < 0xff {
+                        let next =
+                            u16::from(self.brain.thing_8f) + 0x10;
+                        self.brain.thing_8f = next.min(0xff) as u8;
+                    }
+                    if !wind_job_active(self.action_id) {
+                        self.brain.thing_8f = 0xff;
+                        self.brain.thing_9f &= !1;
+                        let _ = self.brain.post(0xe4, tick);
+                    }
+                }
+                Some(true)
+            }
+            0xef => {
+                if self.brain.think_count == 1 {
+                    let mut start = true;
+                    if wind_job_active(self.action_id) {
+                        if self.action_id == 0x2f {
+                            start = false;
+                        } else {
+                            clear_hero_action(self);
+                        }
+                    }
+                    if start {
+                        let _ = start_hero_action_block(
+                            self, 0x2e, (0, 0), Some(1),
+                        );
+                        self.brain.sound_handle = 0x12c;
+                    }
+                }
+                self.brain.thing_9f |= 1;
+                let threshold =
+                    u32::from(LEVEL_CADENCE_TURNS) * 6;
+                if self.brain.think_count >= threshold
+                    && self.brain.thing_8f > 0
+                {
+                    self.brain.thing_8f = self
+                        .brain
+                        .thing_8f
+                        .saturating_sub(0x20);
+                    if self.brain.thing_8f == 0 {
+                        self.brain.portal_remove_now = true;
+                        self.brain.dead_body_on_destroy = false;
+                    }
                 }
                 Some(true)
             }
@@ -31875,7 +32076,23 @@ impl World {
         let mut dying_heroes = Vec::new();
         let mut captured_heroes = Vec::new();
         let mut leaving_heroes = Vec::new();
+        let mut removed_heroes = Vec::new();
         for hero in std::mem::take(&mut self.heroes) {
+            if hero.brain.portal_remove_now && !hero.brain.leaving {
+                self.clear_hero_occupancy_at(hero.at);
+                if self
+                    .gem_carriers
+                    .remove(&script::Subject::Hero(hero.id))
+                {
+                    self.gem_claimed = true;
+                    self.log(format!(
+                        "A {} leaves the map with the Portal Gem.",
+                        hero.kind.name()
+                    ));
+                }
+                removed_heroes.push((hero.id, hero.kind.name()));
+                continue;
+            }
             if hero.brain.leaving {
                 self.clear_hero_occupancy_at(hero.at);
                 let raises = if hero.brain.portal_condition_raises == 0 {
@@ -31964,6 +32181,10 @@ impl World {
             }
         }
         self.heroes = survivors;
+        for (id, name) in &removed_heroes {
+            self.unlink_combat_target(CombatTarget::Hero(*id));
+            self.log(format!("A {name} leaves the map."));
+        }
         for (id, owner, raises, messages) in &leaving_heroes {
             self.unlink_combat_target(CombatTarget::Hero(*id));
             for _ in 0..*raises {
@@ -32001,6 +32222,40 @@ impl World {
                 if creature.owner == rival.id {
                     creature.hp = 0;
                 }
+            }
+        }
+        let mut removed_creatures = Vec::new();
+        for creature in &self.creatures {
+            if creature.brain.portal_remove_now && !creature.brain.leaving {
+                removed_creatures.push((
+                    creature.id,
+                    creature.kind.name(),
+                    creature.at,
+                ));
+            }
+        }
+        if !removed_creatures.is_empty() {
+            for (id, name, at) in &removed_creatures {
+                self.clear_creature_occupancy_at(*at);
+                self.unlink_combat_target(CombatTarget::Creature(*id));
+                if self
+                    .gem_carriers
+                    .remove(&script::Subject::Creature(*id))
+                {
+                    self.gem_claimed = true;
+                    self.log(format!(
+                        "A {name} leaves the map with the Portal Gem."
+                    ));
+                }
+                self.log(format!("A {name} leaves the map."));
+            }
+            self.creatures.retain(|creature| {
+                !removed_creatures
+                    .iter()
+                    .any(|(id, _, _)| *id == creature.id)
+            });
+            for (id, _, _) in &removed_creatures {
+                self.restore_hypnotise(*id);
             }
         }
         let keeper = self.keeper_id();
@@ -50705,6 +50960,158 @@ mod tests {
         assert_eq!(hero.brain.thing_f2, 1);
         assert_eq!(hero.brain.thing_8f, 0x20);
         assert_eq!(hero.brain.thing_9f & 1, 1);
+    }
+
+    #[test]
+    fn kind_28_chain_handlers_match_recovered_bodies() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.brain.current = 0xe1;
+        creature.brain.think_count = 1;
+        creature.action_id = 0x14;
+        creature.brain.disarm_deadline = 0;
+        creature.brain.thing_8f = 0;
+        creature.brain.thing_9f = 0;
+        assert_eq!(creature.run_simple_message_handler(10), Some(true));
+        assert_eq!(creature.brain.disarm_deadline, 1);
+        assert_eq!(creature.action_id, 0);
+        assert_eq!(creature.brain.thing_8f, 0xff);
+        assert_eq!(creature.brain.thing_9f & 1, 1);
+        assert_eq!(creature.brain.current, 0xe1);
+        creature.brain.think_count = 5;
+        creature.brain.thing_8f = 0xff;
+        creature.brain.thing_f2 = 1;
+        assert_eq!(creature.run_simple_message_handler(11), Some(true));
+        assert_eq!(creature.brain.thing_8f, 0xbf);
+        assert_eq!(creature.brain.current, 0xe1);
+        creature.brain.think_count = 8;
+        creature.brain.thing_f2 = 1;
+        assert_eq!(creature.run_simple_message_handler(12), Some(true));
+        assert_eq!(creature.brain.thing_f2, 0);
+        assert_eq!(creature.brain.current, 0xe2);
+        creature.brain.current = 0xe1;
+        creature.brain.think_count = 1;
+        creature.brain.owner_flags_76 = 0x800;
+        creature.action_id = 0x14;
+        creature.brain.thing_8f = 0;
+        creature.brain.thing_9f = 0;
+        assert_eq!(creature.run_simple_message_handler(13), Some(true));
+        assert_eq!(creature.action_id, 0x14);
+        assert_eq!(creature.brain.thing_8f, 0);
+        assert_eq!(creature.brain.thing_9f & 1, 0);
+        creature.brain.owner_flags_76 = 0;
+
+        creature.brain.current = 0xe2;
+        creature.brain.think_count = 4;
+        creature.brain.level_screen_in_play = true;
+        assert_eq!(creature.run_simple_message_handler(14), Some(true));
+        assert_eq!(creature.brain.think_count, 3);
+        assert_eq!(creature.brain.current, 0xe2);
+        creature.brain.level_screen_in_play = false;
+        creature.brain.think_count = 3;
+        assert_eq!(creature.run_simple_message_handler(15), Some(true));
+        assert_eq!(creature.brain.current, 0xe2);
+        creature.brain.think_count = 4;
+        assert_eq!(creature.run_simple_message_handler(16), Some(true));
+        assert_eq!(creature.brain.current, 0xe3);
+
+        creature.brain.current = 0xe3;
+        creature.brain.think_count = 7;
+        creature.brain.level_overlay_dfa = true;
+        assert_eq!(creature.run_simple_message_handler(17), Some(true));
+        assert_eq!(creature.brain.think_count, 6);
+        creature.brain.level_overlay_dfa = false;
+        creature.brain.think_count = 1;
+        creature.brain.flags_3e9 = 1 << 17;
+        creature.brain.thing_f2 = 0;
+        creature.brain.thing_8f = 0x40;
+        creature.brain.thing_9f = 0;
+        creature.action_id = 0;
+        creature.action_timer = 0;
+        assert_eq!(creature.run_simple_message_handler(18), Some(true));
+        assert_eq!(creature.brain.flags_3e9 & (1 << 17), 0);
+        assert_eq!(creature.action_id, 0x3b);
+        assert_eq!(creature.action_timer, 2);
+        assert_eq!(creature.brain.thing_f2, 1);
+        assert_eq!(creature.brain.thing_8f, 0);
+        assert_eq!(creature.brain.thing_9f & 1, 1);
+        creature.brain.think_count = 2;
+        assert_eq!(creature.run_simple_message_handler(19), Some(true));
+        assert_eq!(creature.brain.thing_8f, 0x10);
+        creature.action_id = 0;
+        creature.brain.think_count = 5;
+        creature.brain.thing_8f = 0xf0;
+        creature.brain.thing_9f = 1;
+        assert_eq!(creature.run_simple_message_handler(20), Some(true));
+        assert_eq!(creature.brain.thing_8f, 0xff);
+        assert_eq!(creature.brain.thing_9f & 1, 0);
+        assert_eq!(creature.brain.current, 0xe4);
+
+        creature.brain.current = 0xef;
+        creature.brain.think_count = 1;
+        creature.action_id = 0x2f;
+        creature.action_timer = 5;
+        creature.brain.thing_9f = 0;
+        assert_eq!(creature.run_simple_message_handler(21), Some(true));
+        assert_eq!(creature.action_id, 0x2f);
+        assert_eq!(creature.action_timer, 5);
+        assert_eq!(creature.brain.thing_9f & 1, 1);
+        creature.action_id = 0x14;
+        creature.brain.sound_handle = 0;
+        assert_eq!(creature.run_simple_message_handler(22), Some(true));
+        assert_eq!(creature.action_id, 0x2e);
+        assert_eq!(creature.action_timer, 2);
+        assert_eq!(creature.brain.sound_handle, 0x12c);
+        creature.action_id = 0;
+        creature.brain.think_count = 23;
+        creature.brain.thing_8f = 0x40;
+        creature.brain.portal_remove_now = false;
+        assert_eq!(creature.run_simple_message_handler(23), Some(true));
+        assert_eq!(creature.brain.thing_8f, 0x40);
+        creature.brain.think_count = 24;
+        assert_eq!(creature.run_simple_message_handler(24), Some(true));
+        assert_eq!(creature.brain.thing_8f, 0x20);
+        assert!(!creature.brain.portal_remove_now);
+        assert_eq!(creature.run_simple_message_handler(25), Some(true));
+        assert_eq!(creature.brain.thing_8f, 0);
+        assert!(creature.brain.portal_remove_now);
+        assert!(!creature.brain.dead_body_on_destroy);
+
+        let mut hero = test_hero(906, (5, 5), 100);
+        hero.brain.current = 0xe1;
+        hero.brain.think_count = 8;
+        hero.brain.thing_f2 = 1;
+        assert_eq!(hero.run_simple_message_handler(30), Some(true));
+        assert_eq!(hero.brain.thing_f2, 0);
+        assert_eq!(hero.brain.current, 0xe2);
+        hero.brain.current = 0xe2;
+        hero.brain.think_count = 4;
+        assert_eq!(hero.run_simple_message_handler(31), Some(true));
+        assert_eq!(hero.brain.current, 0xe3);
+        hero.brain.current = 0xe3;
+        hero.brain.think_count = 1;
+        hero.action_id = 0;
+        hero.action_timer = 0;
+        hero.brain.thing_9f = 0;
+        assert_eq!(hero.run_simple_message_handler(32), Some(true));
+        assert_eq!(hero.action_id, 0x3b);
+        assert_eq!(hero.action_timer, 2);
+        assert_eq!(hero.brain.thing_9f & 1, 1);
+        hero.brain.current = 0xef;
+        hero.brain.think_count = 1;
+        hero.action_id = 0;
+        hero.action_timer = 0;
+        hero.brain.sound_handle = 0;
+        assert_eq!(hero.run_simple_message_handler(33), Some(true));
+        assert_eq!(hero.action_id, 0x2e);
+        assert_eq!(hero.action_timer, 2);
+        assert_eq!(hero.brain.sound_handle, 0x12c);
+        hero.brain.think_count = 24;
+        hero.brain.thing_8f = 0x20;
+        hero.brain.portal_remove_now = false;
+        assert_eq!(hero.run_simple_message_handler(34), Some(true));
+        assert_eq!(hero.brain.thing_8f, 0);
+        assert!(hero.brain.portal_remove_now);
+        assert!(!hero.brain.dead_body_on_destroy);
     }
 
     #[test]

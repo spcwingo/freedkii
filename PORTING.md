@@ -4464,9 +4464,23 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   `e4` (think 1 starts job `0x2e` and plays event `0x12c`; idle posts
   `0xe5`), `e8` (clear `+0x3e9` bit 17; post `0xe9` on think 1 and from
   think 12 with event `0x32d`), `e9` (toggle `+0xf2` bit 0, ramp `+0x8f`
-  by `0x20` and post `0xea` at `0xff`, clearing `+0x9f` bit 0) and `ea`
-  (think 1 starts job `0x2e`; idle sets `+0x462` bits 0 and 3 and posts
-  `0xeb`) run from both passes.
+  by `0x20` and post `0xea` at `0xff`, clearing `+0x9f` bit 0) and
+  `ea` (think 1 starts job `0x2e`; idle sets `+0x462` bits 0 and 3 and
+  posts `0xeb`), `e1` (sets `brain+0xa7 = 1`, cancels an active job on
+  think 1,
+  sets `+0x8f = 0xff` and `+0x9f` bit 0, decays `+0x8f` by `0x40` after one
+  period and clears `+0xf2` bit 0 and posts `0xe2` after two), `e2` (posts
+  `0xe3` at think four unless the in-level screen is active), `e3` (starts
+  job `0x3b` and toggles `+0xf2` bit 0 on think 1; later ramps `+0x8f` by
+  `0x10` and, idle, sets it to `0xff`, clears `+0x9f` bit 0 and posts
+  `0xe4`) and `ef` (starts job `0x2e` on think 1 unless job `0x2f` runs,
+  sets `+0x9f` bit 0 every call, and from six periods decays `+0x8f` by
+  `0x20` to map removal and clears `DeadBodyOnDestroy`) run from both
+  passes. `MessageBrain::owner_flags_76`, `level_overlay_dfa` and
+  `level_screen_in_play` are headless stand-ins for the owner record
+  `+0x76` bit 11 and the `[level+4]+0x10` record `+0xdfa`/`+0xda8` reads;
+  the port starts them clear. `portal_remove_now` without `leaving` now
+  removes a creature or hero from the map in `World::cleanup`.
   The other seven owned-thing indices and the
   remaining per-message handler bodies remain open. Full job priorities are now decoded
 

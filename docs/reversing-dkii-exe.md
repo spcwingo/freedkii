@@ -8352,10 +8352,11 @@ The LCG is the per-level generator at `level+0x15a0`: it stores
 
 **Kind 28 (`e1`..`ef`).**
 
-- `e1` (`0x46f680`): owner record `[creature+0x2a]` dword `+0x76` bit 11
-  skips the early think/motion branch below (the later two-period effect
-  still runs). On think 1 it cancels an active job other than
-  `0x15`, sends level event `0x7a`, sets `byte [creature+0x8f] = 0xff`, and
+- `e1` (`0x46f680`): first writes `brain+0xa7 = 1`. Owner record
+  `[creature+0x2a]` dword `+0x76` bit 11 skips the early think/motion
+  branch below (the later two-period effect still runs). On think 1 it
+  cancels an active job other than `0x15`, sends level event `0x7a`, sets
+  `byte [creature+0x8f] = 0xff`, and
   sets bit 0 of dword `+0x9f`. At one period it sends event `0x1e` with facing
   `+0xf3`; later it decays `+0x8f` by `0x40` toward 0. At two periods it
   emits effect type `0x66`/secondary `0x73` at the owner point `+0xb35` with
@@ -8371,8 +8372,8 @@ The LCG is the per-level generator at `level+0x15a0`: it stores
   `0x7e`, plays event `0x32d`, emits effects `0x64`/`0x73` and `0x11`,
   starts job `0x3b`, toggles bit 0 of `+0xf2`, sets bit 0 of `+0x9f`, and
   clears `byte [creature+0x8f]`. On later thinks it ramps `+0x8f` by `0x10`
-  to `0xff`; at saturation, with no active job, it clears `creature+0x9f`
-  bit 0 and posts `0xe4`. Returns 1.
+  to `0xff`; on any later think with no active job it sets `creature+0x8f`
+  to `0xff`, clears `creature+0x9f` bit 0 and posts `0xe4`. Returns 1.
 - `e4` (`0x46fae0`): on think 1 starts job `0x2e` and plays event `0x12c`;
   otherwise, if no active job runs, posts `0xe5` flag 0. Always returns 1.
 - `e5` (`0x46fb60`): requires owner word `+0xb3d` to resolve to a class-2
@@ -8436,9 +8437,10 @@ The LCG is the per-level generator at `level+0x15a0`: it stores
 - `ee` (`0x475660`): trivial think returning 1. `ef` (`0x470480`): on think
   1 it cancels an active job unless it is `0x2f`; unless an active job `0x2f`
   is already present it starts job `0x2e` and plays event `0x12c`. It sends
-  level event `0x7a` and sets bit 0 of `+0x9f`. From `6 * period` onward it
-  decays `byte [creature+0x8f]` by `0x20`; reaching 0 calls the creature
-  vtable `+0x20` and clears bit 5 (`0x20`) of `+0x3e5`. Returns 1.
+  level event `0x7a` and sets bit 0 of `+0x9f` on every call. From
+  `6 * period` onward it decays `byte [creature+0x8f]` by `0x20`; reaching
+  0 calls the creature vtable `+0x20` (remove from map) and clears bit 5
+  (`0x20`) of `+0x3e5`. Returns 1.
 
 **Kind 31 (`8b`..`8d`).**
 

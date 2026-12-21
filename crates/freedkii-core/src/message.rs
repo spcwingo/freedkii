@@ -227,6 +227,21 @@ pub struct MessageBrain {
     /// Dword at `creature+0x9f`. Only bit 0 is modelled; kind-28
     /// handlers `e1`, `e3`, `e9` and `ef` set or clear it. Transient.
     pub thing_9f: u32,
+    /// Stand-in for the owner player-record flags at `+0x76`
+    /// (`[creature+0x2a]+0x76`). Only bit 11 (`0x800`) is read, by
+    /// kind-28 handler `e1` to skip its early think branch; no writer
+    /// is modelled yet. Transient and not saved.
+    pub owner_flags_76: u32,
+    /// Stand-in for the front-end overlay word `+0xdfa` of the
+    /// `[level+4]+0x10` record read by kind-28 handler `e3`. When set,
+    /// `e3` decrements its think count and returns. The headless port
+    /// has no overlay, so it starts clear. Transient and not saved.
+    pub level_overlay_dfa: bool,
+    /// Stand-in for screen id `+0xda8 == 0x12` of the
+    /// `[level+4]+0x10` record read by kind-28 handler `e2`. While set,
+    /// `e2` decrements its think count; with no front end the port
+    /// starts clear so `e2` advances. Transient and not saved.
+    pub level_screen_in_play: bool,
     /// Scratch word at `creature+0x64`, set to `0x600` by the indoor
     /// obstacle branch of the Torture Chamber handler `80` and cleared
     /// by `82` and `84`. Transient and not saved, like the rest of the
@@ -464,6 +479,9 @@ impl Default for MessageBrain {
             thing_f2: 0,
             thing_8f: 0,
             thing_9f: 0,
+            owner_flags_76: 0,
+            level_overlay_dfa: false,
+            level_screen_in_play: false,
             torture_word_64: 0,
             torture_word_66: 0,
             torture_word_68: 0,
