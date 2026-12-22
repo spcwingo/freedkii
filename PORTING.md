@@ -4618,6 +4618,33 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   185 KB segment. Editor compatibility is still open, as is reading the
   original's saves.
 
+## Remaining handler audit (2026-12-21)
+
+The following decoded handler groups are still open. Priority is by
+direct effect on play:
+
+1. **Combat and target state.** Kind-22 `c4`, `c5`, `c8`, `f8`, `f9`,
+   `100`, `101` (`spFighting`, fear/panic, target cleanup), kind-31
+   `8b`..`8d`, kind-23 `d5`, `d6`, kind-25 `bb`..`bd`, and kind-28
+   `e5`..`e7`, `ec`, `ed`. These change acquisition, engagement and
+   damage timing, so they matter most for moment-to-moment parity.
+2. **Job and room actions.** Kind-7 `f0`/`f1` (default-terrain spiral),
+   kind-27 `106`, kind-24 `c9`..`cb` Rogue trap work, kind-29 `f3`/`102`
+   follow checks, kind-30 `f4`/`f5` thrown and wall-hit state, and any
+   decoded rows in kinds 4..6 still not backed by `creature_actions`.
+3. **Owner, party and manager side effects.** Kind-18 `b5` party loop,
+   `10c` palette/vtable/notifications, kind-7 `47` sound/event details,
+   and other manager calls that currently have log-only stand-ins.
+4. **Non-handler systems.** Original art, setup screens, original save
+   compatibility, the shot layer, and full room-effect parity. These
+   are larger subsystems rather than single handler bodies.
+
+The latest handler batch adds kind-7 `10c` on both actors
+(`run_kind7_10c_creature`/`_hero`) and kind-27 `d9` on both actors
+(`run_random_point_d9_handler_at`). `10c` tracks its `+0xb7` deadline
+and selected enemy in transient `MessageBrain` fields; `d9` reuses the
+ten-attempt LCG search with grid bounds and line-of-sight checks.
+
 A full behaviour-identical clone is a multi-year project of the scale of
 KeeperFX. M0, M0.5 and part of M3 give a verified data foundation and a playable
 game to grow the real rules into; the remaining tuning constants, original

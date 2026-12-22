@@ -7833,7 +7833,15 @@ four ids the trap-damage predicate answers for" above.
   1 with `0x483240(creature, 1)`, calls
   `0x484360(creature, 0x13, owner, 0)`, calls
   `0x4ba8e0(context+0x2de4, 0x12, owner, word [creature+4], 0, 1)`,
-  and returns 1.
+  and returns 1. The port runs this body on both actors from
+  `run_kind7_10c_creature`/`_hero`: an active job returns 1, otherwise
+  it waits through `MessageBrain::kind7_deadline` (`+0xb7`), picks the
+  enemy side with the highest reconciled Treasury gold (ties keep the
+  lower id), records it in `kind7_enemy_side`, arms the deadline for
+  `0xf0` ticks, and posts `0x2c` to the actor's first owned Treasury
+  through the message-7 room stand-in. With no enemy Treasury it posts
+  1. The palette-colour write, vtable call and manager notifications
+  remain log-only omissions.
 - `10d` (`0x47c730`): with a job other than `0x15` active it returns
   1. Otherwise it rolls the LCG at `context+0x15a0` modulo 100 and
   scans the 12-byte `{low, high, job}` bands at `0x68a488` when
@@ -8169,7 +8177,11 @@ Shared bodies:
   `(roll % 5 - 2) << 12`. It accepts the candidate when level vtable
   `+0x200` and `0x449e70(map, &creaturePos, &candidate, 0, 1)` are both
   non-zero, then posts point message `0xda` flag `0x80`; the return is 1
-  only when that post is accepted, 0 after ten failures.
+  only when that post is accepted, 0 after ten failures. The port runs
+  this on both actors through `run_random_point_d9_handler_at`: tile
+  bounds stand in for vtable `+0x200`, `line_is_clear` for
+  `0x449e70`, and the accepted point posts message 6 with outer `0xda`
+  and flag `0x80`.
 - `da` (`0x6172d0`): `xor eax,eax; ret`, the no-op false thunk.
 - `106` (`0x471880`): rebuilds the creature position through
   `0x4cbc20`, `0x4cbad0`, `0x4cbb70` and `0x4cbbf0`, then resolves the

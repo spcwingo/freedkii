@@ -8120,6 +8120,47 @@ impl Creature {
         Some(true)
     }
 
+    /// Run kind-27 handler `d9` (`0x4711c0`) on a creature.
+    ///
+    /// Makes up to ten attempts, each stepping the map LCG twice and
+    /// offsetting x and y by `(roll % 5 - 2)` tiles. A candidate must be
+    /// on the grid and have a clear line to the actor; the first accepted
+    /// one posts message 6 with outer `0xda`, flag `0x80` and the chosen
+    /// tile, cancelling an active job. Returns whether a point was posted.
+    /// Returns `None` for other messages.
+    pub fn run_random_point_d9_handler_at(
+        &mut self,
+        grid: &Grid,
+        map_rng: &mut u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0xd9 {
+            return None;
+        }
+        for _ in 0..10 {
+            *map_rng = map_rng_step(*map_rng);
+            let dx = (map_rng_draw(*map_rng) % 5) as i32 - 2;
+            *map_rng = map_rng_step(*map_rng);
+            let dy = (map_rng_draw(*map_rng) % 5) as i32 - 2;
+            let candidate = (self.at.0 + dx, self.at.1 + dy);
+            if grid.get(candidate.0, candidate.1).is_none() {
+                continue;
+            }
+            if !line_is_clear(grid, self.at, candidate) {
+                continue;
+            }
+            let _ = self.post_message_at(6, tick, None);
+            self.brain.outer = 0xda;
+            self.brain.point = Some(candidate);
+            self.brain.point_flag = 0x80;
+            if wind_job_active(self.action_id) {
+                clear_work_action(self);
+            }
+            return Some(true);
+        }
+        Some(false)
+    }
+
     /// Run the decoded Torture Chamber handler `0x7d` (`0x455b60`).
     ///
     /// Uses [`MessageBrain::room_point`]: an out-of-bounds point fails.
@@ -11856,6 +11897,45 @@ impl Hero {
             clear_hero_action(self);
         }
         Some(true)
+    }
+
+    /// Run kind-27 handler `d9` (`0x4711c0`) on a hero.
+    ///
+    /// Same ten-attempt LCG search, line check and message-6/outer
+    /// `0xda` point post as [`Creature::run_random_point_d9_handler_at`],
+    /// using the hero brain and action helpers. Returns `None` for other
+    /// messages.
+    pub fn run_random_point_d9_handler_at(
+        &mut self,
+        grid: &Grid,
+        map_rng: &mut u32,
+        tick: u64,
+    ) -> Option<bool> {
+        if self.brain.current != 0xd9 {
+            return None;
+        }
+        for _ in 0..10 {
+            *map_rng = map_rng_step(*map_rng);
+            let dx = (map_rng_draw(*map_rng) % 5) as i32 - 2;
+            *map_rng = map_rng_step(*map_rng);
+            let dy = (map_rng_draw(*map_rng) % 5) as i32 - 2;
+            let candidate = (self.at.0 + dx, self.at.1 + dy);
+            if grid.get(candidate.0, candidate.1).is_none() {
+                continue;
+            }
+            if !line_is_clear(grid, self.at, candidate) {
+                continue;
+            }
+            let _ = self.brain.post(6, tick);
+            self.brain.outer = 0xda;
+            self.brain.point = Some(candidate);
+            self.brain.point_flag = 0x80;
+            if wind_job_active(self.action_id) {
+                clear_hero_action(self);
+            }
+            return Some(true);
+        }
+        Some(false)
     }
 
     /// Run the hero heart-point handlers `0x48`, `0x49` and `0x4a`.
@@ -22229,6 +22309,135 @@ impl World {
         false
     }
 
+    /// Pick the enemy side with the highest reconciled Treasury gold
+    /// and return its first Treasury anchor.
+    fn kind7_enemy_treasury(
+        &mut self,
+        side: u8,
+        grid: &Grid,
+    ) -> Option<(u8, (i32, i32))> {
+        let mut best: Option<(u8, (i32, i32), u32)> = None;
+        for candidate in self.steal_enemy_sides(side) {
+            let rooms = self.reconcile_steal_gold_rooms(grid, candidate);
+            let mut has_treasury = false;
+            let mut total = 0u32;
+            let mut anchor = None;
+            for room in rooms.iter().filter(|room| room.kind == 1) {
+                has_treasury = true;
+                total = total.saturating_add(room.tally);
+                if anchor.is_none() {
+                    anchor = Some(room.anchor);
+                }
+            }
+            let Some(anchor) = anchor else {
+                continue;
+            };
+            if !has_treasury {
+                continue;
+            }
+            if best.map_or(true, |(_, _, gold)| total > gold) {
+                best = Some((candidate, anchor, total));
+            }
+        }
+        best.map(|(candidate, anchor, _)| (candidate, anchor))
+    }
+
+    /// Return the first anchor of `side`'s owned Treasury rooms.
+    fn own_treasury_anchor(
+        &mut self,
+        side: u8,
+        grid: &Grid,
+    ) -> Option<(i32, i32)> {
+        self.reconcile_steal_gold_rooms(grid, side)
+            .into_iter()
+            .find(|room| {
+                room.kind == 1
+                    && grid.get(room.anchor.0, room.anchor.1).is_some()
+            })
+            .map(|room| room.anchor)
+    }
+
+    /// Run kind-7 handler `10c` (`0x4708c0`) for one creature.
+    ///
+    /// An active job returns 1. Otherwise the port waits while `tick` is
+    /// at or before [`MessageBrain::kind7_deadline`]. Once free it picks
+    /// the enemy side with the most reconciled Treasury gold (ties keep
+    /// the lower side id), records it in
+    /// [`MessageBrain::kind7_enemy_side`], arms the deadline for `0xf0`
+    /// ticks and posts `0x2c` to the actor's own Treasury anchor through
+    /// the message-7 room stand-in. Without an enemy Treasury it posts
+    /// message 1. The palette-colour write, creature vtable `+0x24` and
+    /// the `0x484360`/`0x4ba8e0` notifications are log-only omissions.
+    pub fn run_kind7_10c_creature(
+        &mut self,
+        creature: &mut Creature,
+        side: u8,
+        grid: &Grid,
+        tick: u64,
+    ) -> Option<bool> {
+        if creature.brain.current != 0x10c {
+            return None;
+        }
+        if wind_job_active(creature.action_id) {
+            return Some(true);
+        }
+        if tick <= creature.brain.kind7_deadline {
+            return Some(false);
+        }
+        let enemy = self.kind7_enemy_treasury(side, grid);
+        creature.brain.kind7_deadline = tick.saturating_add(0xf0);
+        let Some((enemy_side, _enemy_anchor)) = enemy else {
+            let _ = creature.post_message(1, tick);
+            creature.brain.kind7_enemy_side = None;
+            return Some(true);
+        };
+        creature.brain.kind7_enemy_side = Some(enemy_side);
+        let Some(own_anchor) = self.own_treasury_anchor(side, grid) else {
+            let _ = creature.post_message(1, tick);
+            return Some(true);
+        };
+        Some(Self::post_creature_point_move(
+            creature, own_anchor, 7, 0x2c, grid, tick,
+        ))
+    }
+
+    /// Run kind-7 handler `10c` (`0x4708c0`) for one hero.
+    ///
+    /// Same enemy-Treasury selection, deadline and `0x2c` room post as
+    /// [`Self::run_kind7_10c_creature`], using the hero brain.
+    pub fn run_kind7_10c_hero(
+        &mut self,
+        hero: &mut Hero,
+        side: u8,
+        grid: &Grid,
+        tick: u64,
+    ) -> Option<bool> {
+        if hero.brain.current != 0x10c {
+            return None;
+        }
+        if wind_job_active(hero.action_id) {
+            return Some(true);
+        }
+        if tick <= hero.brain.kind7_deadline {
+            return Some(false);
+        }
+        let enemy = self.kind7_enemy_treasury(side, grid);
+        hero.brain.kind7_deadline = tick.saturating_add(0xf0);
+        let Some((enemy_side, _enemy_anchor)) = enemy else {
+            let _ = hero.brain.post(1, tick);
+            hero.brain.kind7_enemy_side = None;
+            return Some(true);
+        };
+        hero.brain.kind7_enemy_side = Some(enemy_side);
+        let Some(own_anchor) = self.own_treasury_anchor(side, grid) else {
+            let _ = hero.brain.post(1, tick);
+            return Some(true);
+        };
+        Some(Self::post_hero_point_move(
+            hero, own_anchor, 7, 0x2c, grid, tick,
+        ))
+    }
+
     /// Run handler `0xa7` (`0x47ca70`) for one creature.
     ///
     /// The original gets the current tile, walks every enemy side at war
@@ -29775,6 +29984,18 @@ impl World {
                     {
                         let _ = creature.post_message(1, tick);
                     }
+                    if let Some(false) = self.run_kind7_10c_creature(
+                        creature, side, &grid, tick,
+                    ) {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    if let Some(false) = creature.run_random_point_d9_handler_at(
+                        &grid,
+                        &mut self.map_rng,
+                        tick,
+                    ) {
+                        let _ = creature.post_message(1, tick);
+                    }
                     let kind3_ctx = kind3_context_for(
                         &grid,
                         creature.at,
@@ -33144,6 +33365,21 @@ impl World {
                             scale_percent,
                         )
                     {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = self.run_kind7_10c_hero(
+                        hero,
+                        hero.effective_side(),
+                        &grid,
+                        self.tick,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero.run_random_point_d9_handler_at(
+                        &grid,
+                        &mut self.map_rng,
+                        self.tick,
+                    ) {
                         let _ = hero.brain.post(1, self.tick);
                     }
                     let kind3_ctx = kind3_context_for(
@@ -54513,6 +54749,125 @@ mod tests {
         hero.brain.current = 0xb5;
         assert_eq!(hero.run_simple_message_handler(23), Some(true));
         assert_eq!(hero.brain.current, 0xb6);
+    }
+
+    #[test]
+    fn kind27_d9_posts_a_random_clear_point_for_both_actors() {
+        let grid = Grid::new(40, 24, vec![Tile::Floor; 40 * 24]).unwrap();
+        let mut rng = 0u32;
+        let mut expected_rng = map_rng_step(rng);
+        let dx = (map_rng_draw(expected_rng) % 5) as i32 - 2;
+        expected_rng = map_rng_step(expected_rng);
+        let dy = (map_rng_draw(expected_rng) % 5) as i32 - 2;
+        let expected = (20 + dx, 12 + dy);
+
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (20, 12));
+        creature.brain.current = 0xd9;
+        creature.action_id = 0x23;
+        assert_eq!(
+            creature.run_random_point_d9_handler_at(&grid, &mut rng, 60),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 6);
+        assert_eq!(creature.brain.outer, 0xda);
+        assert_eq!(creature.brain.point, Some(expected));
+        assert_eq!(creature.brain.point_flag, 0x80);
+        assert_eq!(creature.action_id, 0);
+        assert_eq!(rng, expected_rng);
+
+        let mut hero_rng = 0u32;
+        let mut hero = test_hero(901, (20, 12), 100);
+        hero.brain.current = 0xd9;
+        hero.action_id = 0x23;
+        assert_eq!(
+            hero.run_random_point_d9_handler_at(&grid, &mut hero_rng, 61),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 6);
+        assert_eq!(hero.brain.outer, 0xda);
+        assert_eq!(hero.brain.point, Some(expected));
+        assert_eq!(hero.brain.point_flag, 0x80);
+        assert_eq!(hero.action_id, 0);
+    }
+
+    #[test]
+    fn kind7_10c_selects_enemy_treasury_and_posts_own_treasury() {
+        let mut world = open_world_with_rival();
+        let keeper = world.keeper_id();
+        let rival = world.rivals[0].id;
+        for y in 0..world.grid.height() {
+            for x in 0..world.grid.width() {
+                world.grid.set(x, y, Tile::Floor);
+            }
+        }
+        for x in 18..22 {
+            world.grid.set(x, 8, Tile::Treasury);
+            world.grid.set_owner(x, 8, rival);
+        }
+        for x in 28..32 {
+            world.grid.set(x, 8, Tile::Treasury);
+            world.grid.set_owner(x, 8, keeper);
+        }
+        world.gold = 100;
+        if let Some(enemy) =
+            world.rivals.iter_mut().find(|entry| entry.id == rival)
+        {
+            enemy.gold = 1000;
+        }
+        let grid = world.grid.clone();
+
+        let mut busy = Creature::new(0, CreatureKind::Goblin, (19, 8));
+        busy.brain.current = 0x10c;
+        busy.action_id = 0x23;
+        assert_eq!(
+            world.run_kind7_10c_creature(&mut busy, keeper, &grid, 59),
+            Some(true)
+        );
+        assert_eq!(busy.brain.current, 0x10c);
+
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (19, 8));
+        actor.owner = keeper;
+        actor.brain.current = 0x10c;
+        assert_eq!(
+            world.run_kind7_10c_creature(&mut actor, keeper, &grid, 60),
+            Some(true)
+        );
+        assert_eq!(actor.brain.kind7_enemy_side, Some(rival));
+        assert_eq!(actor.brain.kind7_deadline, 60 + 0xf0);
+        assert_eq!(actor.brain.current, 7);
+        assert_eq!(actor.brain.outer, 0x2c);
+        assert_eq!(actor.brain.point, Some((28, 8)));
+        assert_eq!(actor.action_id, 0);
+
+        let mut gated = Creature::new(2, CreatureKind::Goblin, (19, 8));
+        gated.brain.current = 0x10c;
+        gated.brain.kind7_deadline = 100;
+        assert_eq!(
+            world.run_kind7_10c_creature(&mut gated, keeper, &grid, 60),
+            Some(false)
+        );
+        assert_eq!(gated.brain.current, 0x10c);
+
+        let mut hero = test_hero(902, (19, 8), 100);
+        hero.brain.current = 0x10c;
+        assert_eq!(
+            world.run_kind7_10c_hero(&mut hero, keeper, &grid, 61),
+            Some(true)
+        );
+        assert_eq!(hero.brain.kind7_enemy_side, Some(rival));
+        assert_eq!(hero.brain.current, 7);
+        assert_eq!(hero.brain.outer, 0x2c);
+        assert_eq!(hero.brain.point, Some((28, 8)));
+
+        world.script_state.alliances.push((keeper, rival));
+        let mut alone = Creature::new(3, CreatureKind::Goblin, (19, 8));
+        alone.brain.current = 0x10c;
+        assert_eq!(
+            world.run_kind7_10c_creature(&mut alone, keeper, &grid, 62),
+            Some(true)
+        );
+        assert_eq!(alone.brain.kind7_enemy_side, None);
+        assert_eq!(alone.brain.current, 1);
     }
 
     #[test]

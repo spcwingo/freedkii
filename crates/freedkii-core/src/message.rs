@@ -463,6 +463,11 @@ pub struct MessageBrain {
     /// Stored lair id at `+0x3b6`, read by the `0x4604b0` selector.
     /// The `+0x4f5` word is the combat scratch target, not this id.
     pub lair_id: u16,
+    /// Tick at `brain+0xb7` before which kind-7 handler `10c` waits.
+    /// The enemy-Treasury branch arms it for `0xf0` ticks; transient.
+    pub kind7_deadline: u64,
+    /// Enemy side picked by kind-7 handler `10c` (`0x4708c0`); transient.
+    pub kind7_enemy_side: Option<u8>,
     /// Stored lair point at `+0x4f7`/`+0x4f9`, in tiles.
     pub lair_point: Option<(i32, i32)>,
     /// Point post flag at `+0x4fb`, used by the `0x46e650` tail.
@@ -664,6 +669,8 @@ impl Default for MessageBrain {
             map_other_player: 0,
             flags_462: 0x09,
             lair_id: 0,
+            kind7_deadline: 0,
+            kind7_enemy_side: None,
             lair_point: None,
             point_flag: 0,
             mapped_hidden: false,
