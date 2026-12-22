@@ -616,6 +616,13 @@ pub struct MessageBrain {
     pub kind31_cache: (i32, i32),
     /// Kind-31 target thing word (`creature+0x3b8`).
     pub kind31_target: u32,
+    /// Kind-28 handler `e6` byte at `brain+0xab`. Transient.
+    pub kind28_ab: u8,
+    /// Kind-28 handler `e6` word at `brain+0x72`, set once. Transient.
+    pub kind28_word_72: u8,
+    /// Kind-28 handler `ed` level-event word at definition `+0x115`.
+    /// Transient.
+    pub kind28_level_event: u16,
 }
 
 impl Default for MessageBrain {
@@ -774,6 +781,9 @@ impl Default for MessageBrain {
             kind25_bit20: false,
             kind31_cache: (0, 0),
             kind31_target: 0,
+            kind28_ab: 0,
+            kind28_word_72: 0,
+            kind28_level_event: 0,
         }
     }
 }

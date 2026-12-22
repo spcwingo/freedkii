@@ -8558,6 +8558,19 @@ The LCG is the per-level generator at `level+0x15a0`: it stores
   0 calls the creature vtable `+0x20` (remove from map) and clears bit 5
   (`0x20`) of `+0x3e5`. Returns 1.
 
+**Port status for kind 28.** The port now runs `e5`, `e6`, `e7`, `ec`
+and `ed` on both actors through `run_kind28_handler_at`. Context is
+supplied by `Kind28Context`: owner object point `+0xb3d` (the headless
+port has no writer, so passes pass `None`), the species-9 tile object
+from room objects of kind 9, the class-3 trap/door tiles and the class-4
+actor snapshot. `Kind28Effects` carries owner-object destruction,
+class-3 removals, class-4 speech clears, the `+0x151`/`+0x14d` object
+flags and `0x495fd0` use. The passes apply removals and speech clears
+after the loop. `e7`'s `0x49dc70()` callee is unknown and only counted;
+`0x44d680` marks the actor tile through `mark_map_update`. `ec`'s
+`0x689480` offset table uses the same three-by-three `0x2aa` grid as
+kind-25 `bd`; `e6` waits `13 * 4 * TICKS_PER_ENGINE_TURN` ticks.
+
 **Kind 31 (`8b`..`8d`).**
 
 - `8b` (`0x4506a0`): resolves the current tile and reads radius 4 or 8

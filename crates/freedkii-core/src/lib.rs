@@ -16457,6 +16457,8 @@ struct Kind2ActorSnapshot {
     hp: i32,
     max_hp: i32,
     state_32c: u16,
+    speech_state: u32,
+    mapped_hidden: bool,
 }
 
 /// One owned thing scanned by kind-22 handler `f8` (`0x470E50`).
@@ -16948,6 +16950,11 @@ struct KindActor<'a> {
     at: (i32, i32),
     facing: &'a mut (i32, i32),
     action_id: &'a mut u8,
+    action_bits: &'a mut u8,
+    action_timer: &'a mut u8,
+    action_target: &'a mut (i32, i32),
+    action_flags: &'a mut u8,
+    target: Option<CombatTarget>,
 }
 
 fn kind_actor_creature(creature: &mut Creature) -> KindActor<'_> {
@@ -16957,6 +16964,11 @@ fn kind_actor_creature(creature: &mut Creature) -> KindActor<'_> {
         at,
         facing: &mut creature.facing,
         action_id: &mut creature.action_id,
+        action_bits: &mut creature.action_bits,
+        action_timer: &mut creature.action_timer,
+        action_target: &mut creature.action_target,
+        action_flags: &mut creature.action_flags,
+        target: Some(CombatTarget::Creature(creature.id)),
     }
 }
 
@@ -16967,6 +16979,11 @@ fn kind_actor_hero(hero: &mut Hero) -> KindActor<'_> {
         at,
         facing: &mut hero.facing,
         action_id: &mut hero.action_id,
+        action_bits: &mut hero.action_bits,
+        action_timer: &mut hero.action_timer,
+        action_target: &mut hero.action_target,
+        action_flags: &mut hero.action_flags,
+        target: Some(CombatTarget::Hero(hero.id)),
     }
 }
 
@@ -17247,6 +17264,440 @@ fn kind31_8d_body(
     actor.brain.post(0x8b, tick).accepted
 }
 
+/// Species-9 class-2 object on a tile, for kind-28 `ec`/`ed`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kind28TileObject {
+    /// Thing id used by `ed`'s job start, if known.
+    pub id: u16,
+    /// Fixed-point position (`thing+0x1a`), 12.12.
+    pub point: (i32, i32),
+    /// Species byte at `thing+0x12b`.
+    pub kind: u8,
+    /// Definition word at `+0x115`, sent by `ed`'s later think.
+    pub event_115: u16,
+    /// Facing word sent with the level event.
+    pub facing: u16,
+}
+
+/// One class-4 actor in kind-28 `e7`'s 3x3 scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind28Class4 {
+    /// Actor target for speech clearing.
+    pub target: CombatTarget,
+    /// Tile position.
+    pub at: (i32, i32),
+    /// Owner word `+0x28`.
+    pub owner: u8,
+    /// Hidden pointer `+0x108` stand-in.
+    pub hidden: bool,
+    /// Speech state `+0x110`.
+    pub speech_state: u32,
+}
+
+/// Inputs for kind-28 handlers `e5`, `e6`, `e7`, `ec` and `ed`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kind28Context<'a> {
+    /// Class-2 point from owner word `+0xb3d`, 12.12.
+    pub owner_object: Option<(i32, i32)>,
+    /// Species-9 object on the current tile.
+    pub species9: Option<Kind28TileObject>,
+    /// Class-3 tiles in the 3x3 square whose `+0x10b` bit `0x20` is
+    /// clear, as `e7`'s `0x44c1c0(tile, 3)` stand-in.
+    pub class3: &'a [(i32, i32)],
+    /// Class-4 actors around the actor.
+    pub class4: &'a [Kind28Class4],
+}
+
+/// Side effects produced by kind-28 handlers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kind28Effects {
+    /// `e6` called vtable `+0x20` on the owner object.
+    pub owner_object_destroyed: bool,
+    /// `e7` vtable `+0x20` removals for class-3 things.
+    pub destroyed_class3: Vec<(i32, i32)>,
+    /// `e7` class-4 actors whose speech state `0x49d6a0(0)` clears.
+    pub clear_speech: Vec<CombatTarget>,
+    /// `ec` set `[thing+0x151] = 1` for species 9.
+    pub tile_151: bool,
+    /// `ec` set `[thing+0x14d] = 1` for other species.
+    pub tile_14d: bool,
+    /// `ec` called `0x495fd0(thing, 8)`.
+    pub used_tile_object: bool,
+    /// `ed` played event `0x323` at the thing point.
+    pub played_323: bool,
+    /// Count of `e7` `0x49dc70()` calls; the callee is unknown.
+    pub called_49dc70: u8,
+}
+
+/// Consume one map RNG draw for the `0x689480` offset table and
+/// return the tile-centre point with the low 12 bits replaced.
+///
+/// The port stand-in uses the same three-by-three `0x2aa` grid as
+/// kind-25 `bd`; the table's literal words are not in the port.
+fn kind28_offset_point(tile: (i32, i32), n: u32) -> (i32, i32) {
+    let ox = (n % 3) as i32 - 1;
+    let oy = (n / 3) as i32 - 1;
+    let cx = (tile.0 << 12) + 0x800;
+    let cy = (tile.1 << 12) + 0x800;
+    (
+        (cx & !0xfff) | ((cx | (ox * 0x2aa)) & 0xfff),
+        (cy & !0xfff) | ((cy | (oy * 0x2aa)) & 0xfff),
+    )
+}
+
+fn kind28_clear_action(actor: &mut KindActor<'_>) {
+    *actor.action_id = 0;
+    *actor.action_bits = 0;
+    *actor.action_timer = 0;
+    *actor.action_target = (0, 0);
+}
+
+fn kind28_start_action(
+    actor: &mut KindActor<'_>,
+    id: u8,
+    target: (i32, i32),
+    arg: Option<u8>,
+) -> bool {
+    if id == 0 || creature_actions::descriptor(id).is_none() {
+        return false;
+    }
+    *actor.action_id = id;
+    *actor.action_bits = 0;
+    *actor.action_timer = 0;
+    *actor.action_target = target;
+    if let Some(arg) = arg {
+        *actor.action_timer = arg.wrapping_add(1);
+        if arg <= 1 {
+            *actor.action_flags &= !0x01;
+        }
+    }
+    actor.brain.set_flags_3e9_bit(10, true);
+    true
+}
+
+/// Commit a point through the port's `0x46e650` stand-in.
+fn kind28_post_point(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    tick: u64,
+    point: (i32, i32),
+    outer: u16,
+    flag: u8,
+) -> bool {
+    let tile = (point.0 >> 12, point.1 >> 12);
+    if grid.get(tile.0, tile.1).is_none() {
+        return false;
+    }
+    let outcome = actor.brain.post(6, tick);
+    if !outcome.accepted {
+        return false;
+    }
+    actor.brain.outer = outer;
+    actor.brain.point = Some(tile);
+    actor.brain.point_flag = flag;
+    if wind_job_active(*actor.action_id) {
+        kind28_clear_action(actor);
+    }
+    true
+}
+
+fn kind28_e5_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    tick: u64,
+    ctx: &Kind28Context<'_>,
+) -> bool {
+    let Some(point) = ctx.owner_object else {
+        return false;
+    };
+    let target = motion::SubTilePoint {
+        x: point.0,
+        y: point.1,
+        z: 0,
+    };
+    if chase_point_is_walkable(grid, target) {
+        let flags = motion::apply_motion_flags_4c70c0(0, 0x26);
+        actor.brain.reach_flags = ((flags >> 17) & 0x7) as u8;
+        actor.brain.kind2_point = Some(point);
+        actor.brain.point_flag = 0;
+        let _ = actor.brain.post(0xe7, tick);
+        actor.brain.outer = 0xe6;
+        actor.brain.kind2_point = Some(point);
+    }
+    true
+}
+
+fn kind28_e6_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &Kind28Context<'_>,
+    effects: &mut Kind28Effects,
+) -> bool {
+    if actor.brain.think_count == 1 {
+        *actor.facing = rotate_facing((0, -1), 0x400);
+        *actor.action_flags |= 0x08;
+        actor.brain.sound_handle = 0x32e;
+        let _ = kind28_start_action(actor, 0x2f, (0, 0), Some(1));
+        actor.brain.kind28_ab = 0;
+        if ctx.owner_object.is_some() {
+            effects.owner_object_destroyed = true;
+        }
+    }
+    if actor.brain.kind28_ab == 0 {
+        let delay = u64::from(LEVEL_CADENCE_TURNS)
+            * 13
+            * u64::from(TICKS_PER_ENGINE_TURN);
+        let elapsed =
+            tick.saturating_sub(actor.brain.enter_tick);
+        if elapsed >= delay {
+            actor.brain.set_flags_3e9_bit(17, true);
+            actor.brain.sound_handle = 0x102;
+            actor.brain.kind28_ab = 1;
+        }
+    }
+    if actor.brain.kind28_word_72 == 0 {
+        actor.brain.kind28_word_72 = 1;
+    }
+    true
+}
+
+fn kind28_e7_scan(
+    actor: &mut KindActor<'_>,
+    side: u8,
+    ctx: &Kind28Context<'_>,
+    effects: &mut Kind28Effects,
+) {
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let tile = (actor.at.0 + dx, actor.at.1 + dy);
+            if ctx.class3.contains(&tile)
+                && !effects.destroyed_class3.contains(&tile)
+            {
+                effects.destroyed_class3.push(tile);
+            }
+            for other in ctx.class4.iter().filter(|other| {
+                other.at == tile && Some(other.target) != actor.target
+            }) {
+                if !other.hidden
+                    && other.owner == side
+                    && other.speech_state != 0
+                {
+                    if !effects.clear_speech.contains(&other.target) {
+                        effects.clear_speech.push(other.target);
+                    }
+                } else {
+                    effects.called_49dc70 =
+                        effects.called_49dc70.saturating_add(1);
+                }
+            }
+        }
+    }
+}
+
+fn kind28_ec_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    blocked: &BTreeSet<(i32, i32)>,
+    side: u8,
+    rng: &mut u32,
+    tick: u64,
+    ctx: &Kind28Context<'_>,
+    effects: &mut Kind28Effects,
+) -> bool {
+    let _ = actor.at;
+    let draw = kind_rng_draw(rng);
+    if draw & 1 != 0 {
+        if let Some(thing) = ctx.species9 {
+            if kind28_post_point(actor, grid, tick, thing.point, 0xed, 0)
+            {
+                if thing.kind == 9 {
+                    effects.tile_151 = true;
+                } else {
+                    effects.tile_14d = true;
+                }
+                effects.used_tile_object = true;
+                return true;
+            }
+        }
+    }
+    let count = (kind_rng_draw(rng) & 3) + 4;
+    let mut target = actor.at;
+    for _ in 0..count {
+        if let Some(point) = roamer_scan_candidate(
+            grid,
+            blocked,
+            actor.at,
+            side,
+            rng,
+            count as u8,
+        ) {
+            target = point;
+            break;
+        }
+    }
+    let n = kind_rng_draw(rng) % 9;
+    let point = kind28_offset_point(target, n);
+    if !kind28_post_point(actor, grid, tick, point, 0xeb, 0) {
+        let _ = actor.brain.post(0xeb, tick);
+    }
+    true
+}
+
+fn kind28_ed_body(
+    actor: &mut KindActor<'_>,
+    rng: &mut u32,
+    tick: u64,
+    ctx: &Kind28Context<'_>,
+    effects: &mut Kind28Effects,
+) -> bool {
+    let thing = ctx.species9;
+    if actor.brain.think_count == 1 {
+        let Some(thing) = thing else {
+            let _ = actor.brain.post(0xeb, tick);
+            return true;
+        };
+        effects.played_323 = true;
+        let _ = thing;
+        actor.brain.sound_handle = 0x111;
+        return true;
+    }
+    if wind_job_active(*actor.action_id) {
+        return true;
+    }
+    if let Some(thing) = thing {
+        if thing.event_115 != 0 {
+            actor.brain.kind28_level_event = thing.event_115;
+            actor.brain.sound_handle = u32::from(thing.event_115);
+        }
+        let roll = kind_rng_draw(rng) % 3;
+        if roll == 0 {
+            let tile = (thing.point.0 >> 12, thing.point.1 >> 12);
+            let _ = thing.id;
+            let _ = kind28_start_action(actor, 0x2d, tile, None);
+        }
+    } else {
+        let roll = kind_rng_draw(rng) % 3;
+        if roll == 0 {
+            let _ = actor.brain.post(0xeb, tick);
+        } else {
+            let _ = actor.brain.post(0xec, tick);
+        }
+    }
+    true
+}
+
+/// Run the shared body of kind-28 `e5`..`e7`, `ec` and `ed`.
+///
+/// `e7` needs the caller to run `0x46da70` (`kind2_six_body`) and the
+/// map mark after this scan, so its result is returned separately.
+fn kind28_context_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    blocked: &BTreeSet<(i32, i32)>,
+    side: u8,
+    rng: &mut u32,
+    tick: u64,
+    ctx: &Kind28Context<'_>,
+    effects: &mut Kind28Effects,
+) -> Option<bool> {
+    match actor.brain.current {
+        0xe5 => Some(kind28_e5_body(actor, grid, tick, ctx)),
+        0xe6 => Some(kind28_e6_body(actor, tick, ctx, effects)),
+        0xe7 => {
+            kind28_e7_scan(actor, side, ctx, effects);
+            None
+        }
+        0xec => Some(kind28_ec_body(
+            actor,
+            grid,
+            blocked,
+            side,
+            rng,
+            tick,
+            ctx,
+            effects,
+        )),
+        0xed => Some(kind28_ed_body(actor, rng, tick, ctx, effects)),
+        _ => None,
+    }
+}
+
+fn kind28_room_object(
+    objects: &[RoomObject],
+    at: (i32, i32),
+) -> Option<Kind28TileObject> {
+    objects
+        .iter()
+        .find(|object| object.kind == 9 && object.at == at)
+        .map(|object| Kind28TileObject {
+            id: 0,
+            point: (
+                (object.at.0 << 12) + 0x800 + object.offset.0,
+                (object.at.1 << 12) + 0x800 + object.offset.1,
+            ),
+            kind: object.kind,
+            event_115: 0,
+            facing: object.facing,
+        })
+}
+
+fn apply_kind28_speech(
+    grid: &mut Grid,
+    targets: &[CombatTarget],
+    creatures: &mut [Creature],
+    heroes: &mut [Hero],
+) {
+    for target in targets {
+        match target {
+            CombatTarget::Creature(id) => {
+                if let Some(actor) = creatures
+                    .iter_mut()
+                    .find(|actor| actor.id == *id)
+                {
+                    actor.set_speech_state(grid, 0);
+                }
+            }
+            CombatTarget::Hero(id) => {
+                if let Some(actor) = heroes
+                    .iter_mut()
+                    .find(|actor| actor.id == *id)
+                {
+                    actor.set_speech_state(grid, 0);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn apply_kind28_removals(
+    destroyed: &[(i32, i32)],
+    doors: &mut Vec<Door>,
+    traps: &mut Vec<Trap>,
+) {
+    if destroyed.is_empty() {
+        return;
+    }
+    doors.retain(|door| !destroyed.contains(&door.at));
+    traps.retain(|trap| !destroyed.contains(&trap.at));
+}
+
+fn mark_kind28_map_tile(grid: &mut Grid, at: (i32, i32)) {
+    if grid.get(at.0, at.1).is_none() || grid.owner(at.0, at.1) == 0 {
+        return;
+    }
+    let marks = grid.map_update_marks(at.0, at.1).unwrap_or(0);
+    if marks & 0x1 != 0 {
+        return;
+    }
+    grid.mark_map_update(at.0, at.1, 0x1);
+    grid.write_map_word(at.0, at.1, MAP_WORD_MARKED);
+    grid.push_map_event(MapUpdateEffect::Square {
+        x: at.0,
+        y: at.1,
+    });
+}
+
 macro_rules! impl_kind_handlers {
     ($ty:ty, $actor:ident) => {
         impl $ty {
@@ -17385,6 +17836,57 @@ macro_rules! impl_kind_handlers {
                     tile_occupied,
                     ctx,
                 ))
+            }
+
+            /// Run kind-28 handlers `e5`..`e7`, `ec` and `ed`.
+            ///
+            /// `grid` is only mutated by `e7`'s `0x44d680` tile mark;
+            /// point posts validate against it. `rng` feeds `ec` and `ed`.
+            pub fn run_kind28_handler_at(
+                &mut self,
+                grid: &mut Grid,
+                blocked: &BTreeSet<(i32, i32)>,
+                side: u8,
+                rng: &mut u32,
+                tick: u64,
+                ctx: &Kind28Context<'_>,
+                effects: &mut Kind28Effects,
+            ) -> Option<bool> {
+                let current = self.brain.current;
+                if !matches!(
+                    current,
+                    0xe5 | 0xe6 | 0xe7 | 0xec | 0xed
+                ) {
+                    return None;
+                }
+                let mut is_e7 = false;
+                let result = {
+                    let mut actor = $actor(self);
+                    match kind28_context_body(
+                        &mut actor,
+                        grid,
+                        blocked,
+                        side,
+                        rng,
+                        tick,
+                        ctx,
+                        effects,
+                    ) {
+                        Some(result) => result,
+                        None => {
+                            is_e7 = true;
+                            false
+                        }
+                    }
+                };
+                let result = if is_e7 {
+                    let result = self.kind2_six_body(tick);
+                    mark_kind28_map_tile(grid, self.at);
+                    result
+                } else {
+                    result
+                };
+                Some(result)
             }
         }
     };
@@ -17578,6 +18080,8 @@ fn kind2_actor_snapshots(
             hp: creature.hp,
             max_hp: creature.max_hp(),
             state_32c: creature.brain.combat_state_32c,
+            speech_state: creature.brain.speech_state,
+            mapped_hidden: creature.brain.mapped_hidden,
         });
     }
     for hero in heroes {
@@ -17594,6 +18098,8 @@ fn kind2_actor_snapshots(
             hp: hero.hp,
             max_hp: hero.max_hp,
             state_32c: hero.brain.combat_state_32c,
+            speech_state: hero.brain.speech_state,
+            mapped_hidden: hero.brain.mapped_hidden,
         });
     }
     actors
@@ -30891,6 +31397,7 @@ impl World {
     ) {
         let snapshot = self.trap_combat_snapshot();
         let torture_objects = self.torture_room_objects();
+        let kind28_objects = self.room_objects();
         let torture_contexts: BTreeMap<(u8, i32, i32, u8), TortureStationContext> =
             torture_objects
                 .iter()
@@ -30915,6 +31422,8 @@ impl World {
         );
         let mut kind22_candidates =
             kind22_candidates_from_actors(&chase_actors);
+        let mut kind28_speech: Vec<CombatTarget> = Vec::new();
+        let mut kind28_destroyed: Vec<(i32, i32)> = Vec::new();
 
         // Research is the researcher's own skill, so only the kinds with a
         // research rate staff a library. A library tile seats one researcher,
@@ -31311,6 +31820,62 @@ impl World {
                         creature.run_simple_message_handler(tick)
                     {
                         let _ = creature.post_message(1, tick);
+                    }
+                    if matches!(
+                        creature.brain.current,
+                        0xe5 | 0xe6 | 0xe7 | 0xec | 0xed
+                    ) {
+                        let species9 =
+                            kind28_room_object(&kind28_objects, creature.at);
+                        let class4: Vec<Kind28Class4> = chase_actors
+                            .iter()
+                            .filter(|actor| {
+                                actor.live
+                                    && (actor.at.0 - creature.at.0).abs()
+                                        <= 1
+                                    && (actor.at.1 - creature.at.1).abs()
+                                        <= 1
+                            })
+                            .map(|actor| Kind28Class4 {
+                                target: actor.target,
+                                at: actor.at,
+                                owner: actor.side,
+                                hidden: actor.mapped_hidden,
+                                speech_state: actor.speech_state,
+                            })
+                            .collect();
+                        let class3: Vec<(i32, i32)> = self
+                            .traps
+                            .iter()
+                            .map(|trap| trap.at)
+                            .chain(doors.iter().map(|door| door.at))
+                            .filter(|at| {
+                                (at.0 - creature.at.0).abs() <= 1
+                                    && (at.1 - creature.at.1).abs() <= 1
+                            })
+                            .collect();
+                        let mut effects = Kind28Effects::default();
+                        let ctx = Kind28Context {
+                            owner_object: None,
+                            species9,
+                            class3: &class3,
+                            class4: &class4,
+                        };
+                        let result = creature.run_kind28_handler_at(
+                            &mut grid,
+                            blocked,
+                            side,
+                            &mut self.map_rng,
+                            tick,
+                            &ctx,
+                            &mut effects,
+                        );
+                        kind28_speech.extend(effects.clear_speech);
+                        kind28_destroyed
+                            .extend(effects.destroyed_class3);
+                        if let Some(false) = result {
+                            let _ = creature.post_message(1, tick);
+                        }
                     }
                     if let Some(false) = self.run_kind22_creature(
                         creature,
@@ -33066,6 +33631,17 @@ impl World {
             &mut creatures,
             &mut self.heroes,
         );
+        apply_kind28_speech(
+            &mut grid,
+            &kind28_speech,
+            &mut creatures,
+            &mut self.heroes,
+        );
+        apply_kind28_removals(
+            &kind28_destroyed,
+            &mut doors,
+            &mut self.traps,
+        );
         self.grid = grid;
         self.doors = doors;
         self.creatures = creatures;
@@ -34452,6 +35028,7 @@ impl World {
     ) {
         let snapshot = self.trap_combat_snapshot();
         let torture_objects = self.torture_room_objects();
+        let kind28_objects = self.room_objects();
         let torture_contexts: BTreeMap<(u8, i32, i32, u8), TortureStationContext> =
             torture_objects
                 .iter()
@@ -34477,6 +35054,8 @@ impl World {
         );
         let mut kind22_candidates =
             kind22_candidates_from_actors(&chase_actors);
+        let mut kind28_speech: Vec<CombatTarget> = Vec::new();
+        let mut kind28_destroyed: Vec<(i32, i32)> = Vec::new();
         let hero_sides: Vec<(u32, (i32, i32), u8)> = heroes
             .iter()
             .filter(|hero| hero.hp > 0 && hero.chicken_timer == 0)
@@ -34789,6 +35368,60 @@ impl World {
                         )
                     {
                         let _ = hero.brain.post(1, self.tick);
+                    }
+                    if matches!(
+                        hero.brain.current,
+                        0xe5 | 0xe6 | 0xe7 | 0xec | 0xed
+                    ) {
+                        let hero_side = hero.effective_side();
+                        let species9 =
+                            kind28_room_object(&kind28_objects, hero.at);
+                        let class4: Vec<Kind28Class4> = chase_actors
+                            .iter()
+                            .filter(|actor| {
+                                actor.live
+                                    && (actor.at.0 - hero.at.0).abs() <= 1
+                                    && (actor.at.1 - hero.at.1).abs() <= 1
+                            })
+                            .map(|actor| Kind28Class4 {
+                                target: actor.target,
+                                at: actor.at,
+                                owner: actor.side,
+                                hidden: actor.mapped_hidden,
+                                speech_state: actor.speech_state,
+                            })
+                            .collect();
+                        let class3: Vec<(i32, i32)> = traps
+                            .iter()
+                            .map(|trap| trap.at)
+                            .chain(doors.iter().map(|door| door.at))
+                            .filter(|at| {
+                                (at.0 - hero.at.0).abs() <= 1
+                                    && (at.1 - hero.at.1).abs() <= 1
+                            })
+                            .collect();
+                        let mut effects = Kind28Effects::default();
+                        let ctx = Kind28Context {
+                            owner_object: None,
+                            species9,
+                            class3: &class3,
+                            class4: &class4,
+                        };
+                        let result = hero.run_kind28_handler_at(
+                            &mut grid,
+                            blocked,
+                            hero_side,
+                            &mut self.map_rng,
+                            self.tick,
+                            &ctx,
+                            &mut effects,
+                        );
+                        kind28_speech.extend(effects.clear_speech);
+                        kind28_destroyed
+                            .extend(effects.destroyed_class3);
+                        if let Some(false) = result {
+                            let _ = hero.brain.post(1, self.tick);
+                        }
                     }
                     if let Some(false) = self.run_kind22_hero(
                         hero,
@@ -36256,6 +36889,17 @@ impl World {
             &kind22_candidates,
             &mut creatures,
             &mut heroes,
+        );
+        apply_kind28_speech(
+            &mut grid,
+            &kind28_speech,
+            &mut creatures,
+            &mut heroes,
+        );
+        apply_kind28_removals(
+            &kind28_destroyed,
+            &mut doors,
+            &mut traps,
         );
         doors.retain(|door| door.hp > 0);
         self.grid = grid;
@@ -56693,6 +57337,8 @@ mod tests {
             hp: 100,
             max_hp: 200,
             state_32c: 2,
+            speech_state: 0,
+            mapped_hidden: false,
         };
         let mut candidates = kind22_candidates_from_actors(&[snap]);
         candidates[0].mode = 1;
@@ -57236,6 +57882,286 @@ mod tests {
         assert_eq!(hero.brain.thing_8f, 0);
         assert!(hero.brain.portal_remove_now);
         assert!(!hero.brain.dead_body_on_destroy);
+    }
+
+    #[test]
+    fn kind28_e5_e6_e7_ec_ed_handlers_run_on_both_actors() {
+        let mut grid =
+            Grid::new(8, 8, vec![Tile::Floor; 64]).unwrap();
+        grid.set_owner(4, 4, 1);
+        let blocked = BTreeSet::new();
+        let point = ((3 << 12) + 0x800, (4 << 12) + 0x800);
+        let thing = Kind28TileObject {
+            id: 7,
+            point,
+            kind: 9,
+            event_115: 0x55,
+            facing: 3,
+        };
+        let ctx = Kind28Context {
+            owner_object: Some(point),
+            species9: Some(thing),
+            class3: &[(4, 5)],
+            class4: &[],
+        };
+        let miss = Kind28Context {
+            species9: None,
+            ..ctx
+        };
+        let mut effects = Kind28Effects::default();
+        let mut rng = 0u32;
+        let mut c = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        c.brain.current = 0xe5;
+        c.action_id = 0x14;
+        c.brain.enter_tick = 10;
+        assert_eq!(
+            c.run_kind28_handler_at(
+                &mut grid, &blocked, 1, &mut rng, 20, &ctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 0xe7);
+        assert_eq!(c.brain.outer, 0xe6);
+        assert_eq!(c.brain.point_flag, 0);
+        assert_eq!(c.brain.kind2_point, Some(point));
+        assert_eq!(c.brain.reach_flags, 3);
+
+        c.brain.current = 0xe6;
+        c.brain.think_count = 1;
+        c.action_id = 0;
+        c.action_flags = 0;
+        c.brain.enter_tick = 100;
+        effects = Kind28Effects::default();
+        assert_eq!(
+            c.run_kind28_handler_at(
+                &mut grid, &blocked, 1, &mut rng, 100, &ctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.action_id, 0x2f);
+        assert_eq!(c.action_timer, 2);
+        assert_eq!(c.action_flags & 0x08, 0x08);
+        assert_eq!(c.brain.sound_handle, 0x32e);
+        assert_eq!(c.brain.kind28_word_72, 1);
+        assert!(effects.owner_object_destroyed);
+        let delay = u64::from(LEVEL_CADENCE_TURNS)
+            * 13
+            * u64::from(TICKS_PER_ENGINE_TURN);
+        c.brain.think_count = 2;
+        effects = Kind28Effects::default();
+        let _ = c.run_kind28_handler_at(
+            &mut grid,
+            &blocked,
+            1,
+            &mut rng,
+            100 + delay - 1,
+            &ctx,
+            &mut effects,
+        );
+        assert_eq!(c.brain.flags_3e9 & (1 << 17), 0);
+        let _ = c.run_kind28_handler_at(
+            &mut grid,
+            &blocked,
+            1,
+            &mut rng,
+            100 + delay,
+            &ctx,
+            &mut effects,
+        );
+        assert_eq!(c.brain.flags_3e9 & (1 << 17), 1 << 17);
+        assert_eq!(c.brain.sound_handle, 0x102);
+        assert_eq!(c.brain.kind28_ab, 1);
+
+        let others = [
+            Kind28Class4 {
+                target: CombatTarget::Creature(2),
+                at: (4, 4),
+                owner: 1,
+                hidden: false,
+                speech_state: 5,
+            },
+            Kind28Class4 {
+                target: CombatTarget::Creature(3),
+                at: (5, 4),
+                owner: 1,
+                hidden: true,
+                speech_state: 0,
+            },
+        ];
+        let ctx7 = Kind28Context {
+            owner_object: None,
+            species9: None,
+            class3: &[(4, 4), (4, 5)],
+            class4: &others,
+        };
+        c.brain.current = 0xe7;
+        c.brain.think_count = 1;
+        c.action_id = 0;
+        c.brain.outer = 1;
+        c.brain.point = None;
+        c.brain.kind2_point = None;
+        effects = Kind28Effects::default();
+        assert!(c
+            .run_kind28_handler_at(
+                &mut grid, &blocked, 1, &mut rng, 200, &ctx7,
+                &mut effects,
+            )
+            .is_some());
+        assert_eq!(effects.destroyed_class3, vec![(4, 4), (4, 5)]);
+        assert_eq!(effects.clear_speech, vec![CombatTarget::Creature(2)]);
+        assert_eq!(effects.called_49dc70, 1);
+        assert_eq!(grid.map_update_marks(4, 4).unwrap() & 1, 1);
+
+        let mut odd_seed = 1u32;
+        while map_rng_draw(map_rng_step(odd_seed)) & 1 == 0 {
+            odd_seed += 1;
+        }
+        let mut rng_ec = odd_seed;
+        c.brain.current = 0xec;
+        c.action_id = 0x14;
+        effects = Kind28Effects::default();
+        assert_eq!(
+            c.run_kind28_handler_at(
+                &mut grid, &blocked, 1, &mut rng_ec, 210, &ctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 6);
+        assert_eq!(c.brain.outer, 0xed);
+        assert_eq!(c.brain.point, Some((3, 4)));
+        assert!(effects.tile_151);
+        assert!(!effects.tile_14d);
+        assert!(effects.used_tile_object);
+        assert_eq!(c.action_id, 0);
+        c.brain.current = 0xec;
+        c.action_id = 0;
+        rng_ec = odd_seed;
+        assert_eq!(
+            c.run_kind28_handler_at(
+                &mut grid, &blocked, 1, &mut rng_ec, 211, &miss,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.outer, 0xeb);
+        assert_eq!(c.brain.point_flag, 0);
+
+        c.brain.current = 0xed;
+        c.brain.think_count = 1;
+        c.action_id = 0;
+        effects = Kind28Effects::default();
+        let mut rng_ed = 0u32;
+        assert_eq!(
+            c.run_kind28_handler_at(
+                &mut grid, &blocked, 1, &mut rng_ed, 220, &ctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.sound_handle, 0x111);
+        assert!(effects.played_323);
+        let mut seed = 1u32;
+        while map_rng_draw(map_rng_step(seed)) % 3 != 0 {
+            seed += 1;
+        }
+        c.brain.think_count = 2;
+        c.action_id = 0;
+        let mut rng_ed = seed;
+        assert_eq!(
+            c.run_kind28_handler_at(
+                &mut grid, &blocked, 1, &mut rng_ed, 221, &ctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.action_id, 0x2d);
+        assert_eq!(c.brain.kind28_level_event, 0x55);
+        assert_eq!(c.brain.sound_handle, 0x55);
+        c.brain.current = 0xed;
+        c.brain.think_count = 2;
+        c.action_id = 0;
+        let mut rng_ed = seed;
+        assert_eq!(
+            c.run_kind28_handler_at(
+                &mut grid, &blocked, 1, &mut rng_ed, 222, &miss,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 0xeb);
+
+        let mut hero = test_hero(906, (4, 4), 100);
+        hero.brain.current = 0xe5;
+        hero.brain.enter_tick = 300;
+        assert_eq!(
+            hero.run_kind28_handler_at(
+                &mut grid, &blocked, 1, &mut rng, 310, &ctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 0xe7);
+        assert_eq!(hero.brain.outer, 0xe6);
+        hero.brain.current = 0xe6;
+        hero.brain.think_count = 1;
+        hero.action_id = 0;
+        hero.brain.sound_handle = 0;
+        effects = Kind28Effects::default();
+        assert_eq!(
+            hero.run_kind28_handler_at(
+                &mut grid, &blocked, 1, &mut rng, 310, &ctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.action_id, 0x2f);
+        assert_eq!(hero.brain.sound_handle, 0x32e);
+        assert!(effects.owner_object_destroyed);
+        hero.brain.current = 0xe7;
+        hero.brain.think_count = 1;
+        hero.action_id = 0;
+        hero.brain.outer = 1;
+        hero.brain.point = None;
+        hero.brain.kind2_point = None;
+        effects = Kind28Effects::default();
+        assert!(hero
+            .run_kind28_handler_at(
+                &mut grid, &blocked, 1, &mut rng, 320, &ctx7,
+                &mut effects,
+            )
+            .is_some());
+        assert_eq!(effects.destroyed_class3, vec![(4, 4), (4, 5)]);
+        assert_eq!(effects.clear_speech, vec![CombatTarget::Creature(2)]);
+        assert_eq!(effects.called_49dc70, 1);
+        hero.brain.current = 0xec;
+        hero.action_id = 0;
+        let mut rng_ec = odd_seed;
+        assert_eq!(
+            hero.run_kind28_handler_at(
+                &mut grid, &blocked, 1, &mut rng_ec, 321, &ctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.outer, 0xed);
+        assert!(effects.tile_151);
+        hero.brain.current = 0xed;
+        hero.brain.think_count = 1;
+        hero.action_id = 0;
+        hero.brain.sound_handle = 0;
+        effects = Kind28Effects::default();
+        assert_eq!(
+            hero.run_kind28_handler_at(
+                &mut grid, &blocked, 1, &mut rng, 322, &ctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.sound_handle, 0x111);
+        assert!(effects.played_323);
     }
 
     #[test]

@@ -4623,10 +4623,10 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
 The following decoded handler groups are still open. Priority is by
 direct effect on play:
 
-1. **Combat and target state.** Kind-28 `e5`..`e7`, `ec` and `ed` are
-   the remaining decoded combat/state rows (the kind-22 `c4`, `c5`,
-   `c8`, `f8`, `f9`, `100`, `101`, kind-23 `d5`/`d6`, kind-25 `bb`..`bd`
-   and kind-31 `8b`..`8d` rows are now implemented on both actors).
+1. **Combat and target state.** The kind-28 `e5`..`e7`, `ec` and `ed`
+   rows, plus the kind-22 `c4`, `c5`, `c8`, `f8`, `f9`, `100`, `101`,
+   kind-23 `d5`/`d6`, kind-25 `bb`..`bd` and kind-31 `8b`..`8d` rows,
+   are now implemented on both actors.
 2. **Job and room actions.** Kind-7 `f0`/`f1` (default-terrain spiral),
    kind-27 `106`, kind-24 `c9`..`cb` Rogue trap work, kind-29 `f3`/`102`
    follow checks, kind-30 `f4`/`f5` thrown and wall-hit state, and any
@@ -4638,11 +4638,13 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest handler batch adds kind-23 `d5`/`d6`, kind-25 `bb`..`bd`
-and kind-31 `8b`..`8d` on both actors, and persists kind-22 `f8`
-candidate mode/state updates through each pass's candidate list and
-end-of-pass apply. The earlier batch added kind-22 `c4`, `c5`, `c8`,
-`f8`, `f9`, `100`, `101`, kind-7 `10c` and kind-27 `d9`.
+The latest handler batch adds kind-28 `e5`..`e7`, `ec` and `ed` on both
+actors with a `Kind28Context`/`Kind28Effects` pair, pass-wide class-3
+removal and class-4 speech clearing, and `e7`'s `kind2_six_body` tail.
+The earlier batch added kind-23 `d5`/`d6`, kind-25 `bb`..`bd`,
+kind-31 `8b`..`8d` and persisted `f8` candidate updates; before those
+came kind-22 `c4`, `c5`, `c8`, `f8`, `f9`, `100`, `101`, kind-7 `10c`
+and kind-27 `d9`.
 
 A full behaviour-identical clone is a multi-year project of the scale of
 KeeperFX. M0, M0.5 and part of M3 give a verified data foundation and a playable
