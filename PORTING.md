@@ -4627,10 +4627,10 @@ direct effect on play:
    rows, plus the kind-22 `c4`, `c5`, `c8`, `f8`, `f9`, `100`, `101`,
    kind-23 `d5`/`d6`, kind-25 `bb`..`bd` and kind-31 `8b`..`8d` rows,
    are now implemented on both actors.
-2. **Job and room actions.** Kind-27 `106`, kind-29 `f3`/`102`
-   follow checks, kind-30 `f4`/`f5` thrown and wall-hit state, and any
-   decoded rows in kinds 4..6 still not backed by `creature_actions`.
-   Kind-7 `f0`/`f1` and kind-24 `c9`..`cb` are now implemented.
+2. **Job and room actions.** Kind-30 `f4`/`f5` thrown and wall-hit
+   state, and any decoded rows in kinds 4..6 still not backed by
+   `creature_actions`. Kind-27 `106`, kind-29 `f3`/`102`, kind-7
+   `f0`/`f1` and kind-24 `c9`..`cb` are now implemented.
 3. **Owner, party and manager side effects.** Kind-18 `b5` party loop,
    `10c` palette/vtable/notifications, kind-7 `47` sound/event details,
    and other manager calls that currently have log-only stand-ins.
@@ -4638,11 +4638,18 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest handler batch adds kind-7 `f0`/`f1` default-terrain spiral
-and bit-29 handling plus kind-24 `c9`..`cb` Rogue trap bodies on both
-actors with `Kind7TerrainContext` and `Kind24Context`/
-`Kind24Effects`; the hero pass routes Rogue tag work through the new
-`c9` point post. The previous batch added kind-28 `e5`..`e7`, `ec` and
+The latest handler batch adds kind-27 `106` attack selection and route
+completion plus kind-29 `f3`/`102` possessed-follow bodies on both
+actors, with `Kind27AttackContext`, `Kind29Context` and
+`Kind29Effects` wired into both passes. It also fixes the busy Rogue
+regression by skipping trap solicitation for the rest of a tick in
+which the hero kind-22 handler ran, and adds pass-wiring tests for
+kind-7 `f0`/`f1` and kind-24 `c9`..`cb`. The previous batch added
+kind-7 `f0`/`f1` default-terrain spiral and bit-29 handling plus
+kind-24 `c9`..`cb` Rogue trap bodies with `Kind7TerrainContext` and
+`Kind24Context`/`Kind24Effects`; the hero pass routes Rogue tag work
+through the new `c9` point post. Earlier batches added kind-28
+`e5`..`e7`, `ec` and
 `ed` on both actors with a `Kind28Context`/`Kind28Effects` pair,
 pass-wide class-3 removal and class-4 speech clearing, and `e7`'s
 `kind2_six_body` tail. Earlier batches added kind-23 `d5`/`d6`, kind-25

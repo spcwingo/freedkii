@@ -8218,7 +8218,12 @@ Shared bodies:
   non-zero, it calls `0x4873a0(creature, word [thing+4])`. Afterwards it
   calls `0x4ac0d0(creature, &point)` with the rebuilt point and then
   `0x4cbc50(creature+0x123)`: `0x10000` calls `0x486cf0` and returns 0,
-  any other result returns 1.
+  any other result returns 1. The port runs this as
+  `run_kind27_106_handler_at` on both actors with
+  `Kind27AttackContext`: the position rebuild and `0x4ac0d0` are
+  no-ops over the tile position, the pass supplies the first live
+  hostile non-hidden actor on the tile, and `kind2_progress_done`
+  models the `0x4cbc50` completion test.
 
 **Kind 29 (`f3`, `102`).**
 
@@ -8239,7 +8244,12 @@ Shared bodies:
   Otherwise it calls `0x4aa140(creature, &targetPos)`, returning 1 when
   that fails; on success it calls
   `0x4c70c0(creature+0x123, &targetPos, 0)` and returns 1 when non-zero,
-  else 0.
+  else 0. Both bodies run as `run_kind29_handler_at` on both actors
+  with `Kind29Context`/`Kind29Effects`; the pass resolves the target
+  from its actor snapshot (tile centre for `thing+0x1a`, and
+  `flags_462` bit 7 for `Possessed`), `chase_point_is_walkable`
+  models `0x4aa140`, the `0x4c70c0` commit updates `reach_flags` and
+  `kind2_point`, and the `102` deadline tail runs `kind2_six_body`.
 
 **Kind 30 (`f4`..`f6`).**
 

@@ -448,6 +448,9 @@ pub struct MessageBrain {
     pub follow_target: u32,
     /// Possessed-follow timestamp word at `+0x471`.
     pub follow_tick: u32,
+    /// Tick on which the hero pass ran a kind-22 message. Transient and
+    /// not saved; trap solicitation skips the rest of that tick.
+    pub kind22_seen_tick: Option<u64>,
     /// Dword `+0x289`, read by `0x489a40`; the port has no writer.
     pub selector_289: u32,
     /// Other-owner map reveal count at `+0x468`.
@@ -712,6 +715,7 @@ impl Default for MessageBrain {
             rebel_active: false,
             follow_target: 0,
             follow_tick: 0,
+            kind22_seen_tick: None,
             selector_289: 0,
             map_other_count: 0,
             map_other_player: 0,

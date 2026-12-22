@@ -16459,6 +16459,7 @@ struct Kind2ActorSnapshot {
     state_32c: u16,
     speech_state: u32,
     mapped_hidden: bool,
+    possessed: bool,
 }
 
 /// One owned thing scanned by kind-22 handler `f8` (`0x470E50`).
@@ -16954,6 +16955,7 @@ struct KindActor<'a> {
     action_timer: &'a mut u8,
     action_target: &'a mut (i32, i32),
     action_flags: &'a mut u8,
+    movement_mode: &'a mut u8,
     target: Option<CombatTarget>,
 }
 
@@ -16968,6 +16970,7 @@ fn kind_actor_creature(creature: &mut Creature) -> KindActor<'_> {
         action_timer: &mut creature.action_timer,
         action_target: &mut creature.action_target,
         action_flags: &mut creature.action_flags,
+        movement_mode: &mut creature.movement_mode,
         target: Some(CombatTarget::Creature(creature.id)),
     }
 }
@@ -16983,6 +16986,7 @@ fn kind_actor_hero(hero: &mut Hero) -> KindActor<'_> {
         action_timer: &mut hero.action_timer,
         action_target: &mut hero.action_target,
         action_flags: &mut hero.action_flags,
+        movement_mode: &mut hero.movement_mode,
         target: Some(CombatTarget::Hero(hero.id)),
     }
 }
@@ -17876,6 +17880,254 @@ fn kind24_cb_body(
     true
 }
 
+/// One target candidate for kind-29 handlers `f3` and `102`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind29Target {
+    /// Thing id resolved from `brain+0x475`.
+    pub id: u32,
+    /// Port actor handle for that thing.
+    pub target: CombatTarget,
+    /// Target tile position.
+    pub at: (i32, i32),
+    /// Target 12.12 position from thing `+0x1a`.
+    pub point: (i32, i32),
+    /// Whether the target is alive.
+    pub live: bool,
+    /// Thing class byte `+0x12`; class 0 is an actor.
+    pub class: u8,
+    /// Whether the target owner word `+0x28` matches the actor.
+    pub owner_matches: bool,
+    /// Possessed flag bit 7 of the target `+0x3e5` stand-in.
+    pub possessed: bool,
+}
+
+/// Inputs for kind-29 handlers `f3` and `102`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kind29Context {
+    /// Target resolved from `brain+0x475`, or `None` when absent.
+    pub target: Option<Kind29Target>,
+    /// Actor 12.12 position override; defaults to the tile centre.
+    pub actor_point: Option<(i32, i32)>,
+}
+
+/// Side effects produced by kind-29 handlers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kind29Effects {
+    /// `102` tail-called the kind-2 `0x46da70` body.
+    pub tail_kind2_six: bool,
+}
+
+/// One class-4 attack candidate for kind-27 handler `106`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind27AttackTarget {
+    /// Resolved target thing from the class-4 wrapper `+0x4`.
+    pub target: CombatTarget,
+    /// Target hidden pointer `+0x108` stand-in.
+    pub hidden: bool,
+    /// Whether `0x4b58c0(owner, candidate side)` reports war.
+    pub at_war: bool,
+}
+
+/// Inputs for kind-27 handler `106`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kind27AttackContext {
+    /// First class-4 thing on the actor tile, or `None`.
+    pub target: Option<Kind27AttackTarget>,
+}
+
+fn kind29_target_for(
+    follow_target: u32,
+    ctx: &Kind29Context,
+    require_possessed: bool,
+) -> Option<Kind29Target> {
+    if follow_target == 0 {
+        return None;
+    }
+    let target = ctx.target?;
+    if target.id != follow_target
+        || !target.live
+        || target.class != 0
+        || !target.owner_matches
+    {
+        return None;
+    }
+    if require_possessed && !target.possessed {
+        return None;
+    }
+    Some(target)
+}
+
+fn kind29_f3_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &Kind29Context,
+) -> bool {
+    let Some(target) =
+        kind29_target_for(actor.brain.follow_target, ctx, true)
+    else {
+        actor.brain.follow_target = 0;
+        return false;
+    };
+    let now = tick as u32;
+    if actor.brain.follow_tick > now {
+        return true;
+    }
+    let tile = (target.point.0 >> 12, target.point.1 >> 12);
+    actor.brain.point = Some(tile);
+    actor.brain.point_flag = 0x80;
+    if !actor.brain.post(0xf3, tick).accepted {
+        actor.brain.follow_tick = now
+            .wrapping_add(ROOM_CADENCE_TICKS as u32);
+        return true;
+    }
+    let from = ctx.actor_point.unwrap_or((
+        actor.at.0.wrapping_shl(12),
+        actor.at.1.wrapping_shl(12),
+    ));
+    let from = motion::SubTilePoint {
+        x: from.0,
+        y: from.1,
+        z: 0,
+    };
+    let to = motion::SubTilePoint {
+        x: target.point.0,
+        y: target.point.1,
+        z: 0,
+    };
+    let distance = motion::arrival_distance(from, to);
+    *actor.movement_mode = if distance < 0x5000 { 0 } else { 1 };
+    true
+}
+
+fn kind29_102_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    tick: u64,
+    ctx: &Kind29Context,
+    effects: &mut Kind29Effects,
+) -> bool {
+    let Some(target) =
+        kind29_target_for(actor.brain.follow_target, ctx, false)
+    else {
+        actor.brain.follow_target = 0;
+        return false;
+    };
+    let now = tick as u32;
+    if actor.brain.follow_tick > now {
+        effects.tail_kind2_six = true;
+        return true;
+    }
+    actor.brain.outer = 0x102;
+    actor.brain.follow_tick =
+        now.wrapping_add(ROOM_CADENCE_TICKS as u32);
+    let point = motion::SubTilePoint {
+        x: target.point.0,
+        y: target.point.1,
+        z: 0,
+    };
+    let tile = point.tile();
+    if actor.at == tile {
+        return true;
+    }
+    if !chase_point_is_walkable(grid, point) {
+        return true;
+    }
+    let flags = motion::apply_motion_flags_4c70c0(0, 0);
+    actor.brain.reach_flags = ((flags >> 17) & 0x7) as u8;
+    actor.brain.kind2_point = Some(target.point);
+    actor.brain.point = Some(tile);
+    actor.brain.point_flag = 0;
+    actor.brain.motion_route_done = false;
+    true
+}
+
+fn kind27_106_body(
+    actor: &mut KindActor<'_>,
+    ctx: &Kind27AttackContext,
+) -> bool {
+    if let Some(candidate) = ctx.target {
+        if !candidate.hidden && candidate.at_war {
+            if actor.brain.attacking_id.is_some() {
+                actor.brain.attacking = false;
+                actor.brain.attacking_id = None;
+            }
+            actor.brain.attacking = true;
+            actor.brain.attacking_id = Some(candidate.target);
+        }
+    }
+    if kind2_progress_done(&actor.brain, actor.at) {
+        actor.brain.reach_flags &= !0x3;
+        return false;
+    }
+    true
+}
+
+/// Build the kind-29 context from the pass actor snapshot.
+fn kind29_context_for(
+    follow_target: u32,
+    side: u8,
+    actors: &[Kind2ActorSnapshot],
+) -> Kind29Context {
+    let target = if follow_target == 0 {
+        None
+    } else {
+        actors
+            .iter()
+            .find(|entry| {
+                combat_target_thing_id(entry.target) == follow_target
+            })
+            .map(|entry| Kind29Target {
+                id: follow_target,
+                target: entry.target,
+                at: entry.at,
+                point: (
+                    entry.at.0.wrapping_shl(12).wrapping_add(0x800),
+                    entry.at.1.wrapping_shl(12).wrapping_add(0x800),
+                ),
+                live: entry.live,
+                class: 0,
+                owner_matches: entry.side == side,
+                possessed: entry.possessed,
+            })
+    };
+    Kind29Context {
+        target,
+        actor_point: None,
+    }
+}
+
+fn combat_target_thing_id(target: CombatTarget) -> u32 {
+    match target {
+        CombatTarget::Creature(id) => id,
+        CombatTarget::Hero(id) => id,
+        CombatTarget::Object(id) => id,
+    }
+}
+
+/// Build the kind-27 `106` context from the pass actor snapshot.
+fn kind27_attack_context_for(
+    side: u8,
+    at: (i32, i32),
+    actors: &[Kind2ActorSnapshot],
+    allied: &impl Fn(u8, u8) -> bool,
+) -> Kind27AttackContext {
+    let target = actors
+        .iter()
+        .find(|entry| {
+            entry.live
+                && entry.at == at
+                && entry.side != side
+                && !allied(side, entry.side)
+                && !entry.mapped_hidden
+        })
+        .map(|entry| Kind27AttackTarget {
+            target: entry.target,
+            hidden: entry.mapped_hidden,
+            at_war: true,
+        });
+    Kind27AttackContext { target }
+}
+
 fn mark_kind28_map_tile(grid: &mut Grid, at: (i32, i32)) {
     if grid.get(at.0, at.1).is_none() || grid.owner(at.0, at.1) == 0 {
         return;
@@ -18147,6 +18399,62 @@ macro_rules! impl_kind_handlers {
                     ),
                 })
             }
+
+            /// Run kind-27 handler `106`.
+            ///
+            /// The decoded body stores a qualifying class-4 target on
+            /// the actor tile and reports whether the motion route is
+            /// still in progress. Rebuilding the tile position through
+            /// `0x4cbc20`/`0x4cbad0`/`0x4cbb70`/`0x4cbbf0` and the
+            /// `0x4ac0d0` re-registration are no-ops over the port's
+            /// tile position.
+            pub fn run_kind27_106_handler_at(
+                &mut self,
+                ctx: &Kind27AttackContext,
+            ) -> Option<bool> {
+                if self.brain.current != 0x106 {
+                    return None;
+                }
+                let mut actor = $actor(self);
+                Some(kind27_106_body(&mut actor, ctx))
+            }
+
+            /// Run kind-29 handlers `f3` and `102`.
+            ///
+            /// `f3` follows a possessed target with a point `0xf3`
+            /// post and sets movement mode by squared distance. `102`
+            /// arms the kind-2 tail and commits a walkable target point.
+            pub fn run_kind29_handler_at(
+                &mut self,
+                grid: &Grid,
+                tick: u64,
+                ctx: &Kind29Context,
+                effects: &mut Kind29Effects,
+            ) -> Option<bool> {
+                let current = self.brain.current;
+                if !matches!(current, 0xf3 | 0x102) {
+                    return None;
+                }
+                effects.tail_kind2_six = false;
+                let mut actor = $actor(self);
+                let result = if current == 0xf3 {
+                    kind29_f3_body(&mut actor, tick, ctx)
+                } else {
+                    kind29_102_body(
+                        &mut actor,
+                        grid,
+                        tick,
+                        ctx,
+                        effects,
+                    )
+                };
+                let tail = effects.tail_kind2_six;
+                drop(actor);
+                if tail {
+                    let _ = self.kind2_six_body(tick);
+                }
+                Some(result)
+            }
         }
     };
 }
@@ -18341,6 +18649,7 @@ fn kind2_actor_snapshots(
             state_32c: creature.brain.combat_state_32c,
             speech_state: creature.brain.speech_state,
             mapped_hidden: creature.brain.mapped_hidden,
+            possessed: creature.brain.flags_462 & 0x80 != 0,
         });
     }
     for hero in heroes {
@@ -18359,6 +18668,7 @@ fn kind2_actor_snapshots(
             state_32c: hero.brain.combat_state_32c,
             speech_state: hero.brain.speech_state,
             mapped_hidden: hero.brain.mapped_hidden,
+            possessed: hero.brain.flags_462 & 0x80 != 0,
         });
     }
     actors
@@ -24399,6 +24709,7 @@ impl World {
         ) {
             return None;
         }
+        hero.brain.kind22_seen_tick = Some(tick);
         let actor = CombatTarget::Hero(hero.id);
         let flags = hero.kind.scoring_flags();
         let mut ctx = self.kind22_context(
@@ -32237,6 +32548,31 @@ impl World {
                     {
                         let _ = creature.post_message(1, tick);
                     }
+                    let kind29_ctx = kind29_context_for(
+                        creature.brain.follow_target,
+                        side,
+                        &chase_actors,
+                    );
+                    let mut kind29_effects = Kind29Effects::default();
+                    if let Some(false) = creature.run_kind29_handler_at(
+                        &grid,
+                        tick,
+                        &kind29_ctx,
+                        &mut kind29_effects,
+                    ) {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    let kind27_ctx = kind27_attack_context_for(
+                        side,
+                        creature.at,
+                        &chase_actors,
+                        &|a, b| self.script_state.allied(a, b),
+                    );
+                    if let Some(false) = creature
+                        .run_kind27_106_handler_at(&kind27_ctx)
+                    {
+                        let _ = creature.post_message(1, tick);
+                    }
                     if let Some(false) = self.run_kind7_10c_creature(
                         creature, side, &grid, tick,
                     ) {
@@ -35799,6 +36135,31 @@ impl World {
                         self.tick,
                         &kind7_ctx,
                     ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let kind29_ctx = kind29_context_for(
+                        hero.brain.follow_target,
+                        hero.effective_side(),
+                        &chase_actors,
+                    );
+                    let mut kind29_effects = Kind29Effects::default();
+                    if let Some(false) = hero.run_kind29_handler_at(
+                        &grid,
+                        self.tick,
+                        &kind29_ctx,
+                        &mut kind29_effects,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let kind27_ctx = kind27_attack_context_for(
+                        hero.effective_side(),
+                        hero.at,
+                        &chase_actors,
+                        &|a, b| self.script_state.allied(a, b),
+                    );
+                    if let Some(false) = hero
+                        .run_kind27_106_handler_at(&kind27_ctx)
+                    {
                         let _ = hero.brain.post(1, self.tick);
                     }
                     if let Some(false) = self.run_kind7_10c_hero(
@@ -41728,6 +42089,7 @@ fn solicit_trap_disarm(
         || hero.hp <= 0
         || hero.kind != HeroKind::Rogue
         || hero.brain.active_kind() == Some(0x16)
+        || hero.brain.kind22_seen_tick == Some(now)
         || hero.brain.trap_tag.is_some()
         || matches!(hero.brain.current, 0xc9 | 0xca | 0xcb)
         || now <= hero.brain.disarm_cooldown
@@ -57591,6 +57953,7 @@ mod tests {
             state_32c: 2,
             speech_state: 0,
             mapped_hidden: false,
+            possessed: false,
         };
         let mut candidates = kind22_candidates_from_actors(&[snap]);
         candidates[0].mode = 1;
@@ -58595,6 +58958,286 @@ mod tests {
         assert!(effects.destroy_trap);
         assert!(effects.clear_disarmer);
         assert_eq!(hero.brain.current, 0xd0);
+    }
+
+    #[test]
+    fn kind29_f3_and_102_run_on_both_actors() {
+        let grid = Grid::new(12, 12, vec![Tile::Floor; 144]).unwrap();
+        let target_point = ((4 << 12) + 0x800, (4 << 12) + 0x800);
+        let target = Kind29Target {
+            id: 7,
+            target: CombatTarget::Hero(7),
+            at: (4, 4),
+            point: target_point,
+            live: true,
+            class: 0,
+            owner_matches: true,
+            possessed: true,
+        };
+        let ctx = Kind29Context {
+            target: Some(target),
+            actor_point: None,
+        };
+        let mut effects = Kind29Effects::default();
+        let mut c = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        c.brain.current = 0xf3;
+        c.brain.follow_target = 7;
+        c.movement_mode = 1;
+        assert_eq!(
+            c.run_kind29_handler_at(&grid, 10, &ctx, &mut effects),
+            Some(true)
+        );
+        assert_eq!(c.movement_mode, 0);
+        assert_eq!(c.brain.point, Some((4, 4)));
+        assert_eq!(c.brain.point_flag, 0x80);
+        assert_eq!(c.brain.follow_target, 7);
+
+        c.brain.follow_tick = 20;
+        c.movement_mode = 0;
+        assert_eq!(
+            c.run_kind29_handler_at(&grid, 19, &ctx, &mut effects),
+            Some(true)
+        );
+        assert_eq!(c.movement_mode, 0);
+
+        let mut unpossessed = ctx;
+        unpossessed.target = Some(Kind29Target {
+            possessed: false,
+            ..target
+        });
+        c.brain.current = 0xf3;
+        c.brain.follow_tick = 0;
+        c.brain.follow_target = 7;
+        assert_eq!(
+            c.run_kind29_handler_at(
+                &grid, 21, &unpossessed, &mut effects,
+            ),
+            Some(false)
+        );
+        assert_eq!(c.brain.follow_target, 0);
+
+        let mut hero = test_hero(920, (10, 10), 100);
+        hero.brain.current = 0xf3;
+        hero.brain.follow_target = 7;
+        hero.movement_mode = 0;
+        assert_eq!(
+            hero.run_kind29_handler_at(&grid, 30, &ctx, &mut effects),
+            Some(true)
+        );
+        assert_eq!(hero.movement_mode, 1);
+        assert_eq!(hero.brain.follow_target, 7);
+
+        c.brain.current = 0x102;
+        c.at = (2, 2);
+        c.brain.follow_target = 7;
+        c.brain.follow_tick = 0;
+        c.brain.reach_flags = 7;
+        c.brain.kind2_point = None;
+        c.brain.point = None;
+        effects = Kind29Effects::default();
+        assert_eq!(
+            c.run_kind29_handler_at(&grid, 40, &ctx, &mut effects),
+            Some(true)
+        );
+        assert_eq!(c.brain.outer, 0x102);
+        assert_eq!(
+            c.brain.follow_tick,
+            40 + ROOM_CADENCE_TICKS as u32
+        );
+        assert_eq!(c.brain.kind2_point, Some(target_point));
+        assert_eq!(c.brain.point, Some((4, 4)));
+        assert_eq!(c.brain.reach_flags, 0);
+        assert!(!effects.tail_kind2_six);
+
+        c.at = (4, 4);
+        c.brain.kind2_point = None;
+        c.brain.follow_tick = 0;
+        assert_eq!(
+            c.run_kind29_handler_at(&grid, 41, &ctx, &mut effects),
+            Some(true)
+        );
+        assert_eq!(c.brain.kind2_point, None);
+        assert_eq!(
+            c.brain.follow_tick,
+            41 + ROOM_CADENCE_TICKS as u32
+        );
+
+        let blocked_ctx = Kind29Context {
+            target: Some(Kind29Target {
+                at: (20, 20),
+                point: ((20 << 12) + 0x800, (20 << 12) + 0x800),
+                ..target
+            }),
+            actor_point: None,
+        };
+        c.at = (2, 2);
+        c.brain.kind2_point = None;
+        assert_eq!(
+            c.run_kind29_handler_at(
+                &grid, 42, &blocked_ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.kind2_point, None);
+
+        hero.brain.current = 0x102;
+        hero.brain.follow_target = 7;
+        hero.brain.follow_tick = 100;
+        hero.brain.outer = 1;
+        effects = Kind29Effects::default();
+        assert_eq!(
+            hero.run_kind29_handler_at(&grid, 50, &ctx, &mut effects),
+            Some(true)
+        );
+        assert!(effects.tail_kind2_six);
+        assert_eq!(hero.brain.outer, 1);
+
+        hero.brain.current = 0x102;
+        hero.brain.follow_target = 7;
+        hero.brain.follow_tick = 0;
+        hero.at = (2, 2);
+        effects = Kind29Effects::default();
+        assert_eq!(
+            hero.run_kind29_handler_at(&grid, 51, &ctx, &mut effects),
+            Some(true)
+        );
+        assert_eq!(hero.brain.outer, 0x102);
+        assert_eq!(hero.brain.kind2_point, Some(target_point));
+
+        let mismatch = Kind29Context {
+            target: Some(Kind29Target { id: 8, ..target }),
+            ..ctx
+        };
+        assert_eq!(
+            hero.run_kind29_handler_at(
+                &grid, 52, &mismatch, &mut effects,
+            ),
+            Some(false)
+        );
+        assert_eq!(hero.brain.follow_target, 0);
+    }
+
+    #[test]
+    fn kind27_106_attacks_and_reports_motion_on_both_actors() {
+        let target = Kind27AttackTarget {
+            target: CombatTarget::Hero(9),
+            hidden: false,
+            at_war: true,
+        };
+        let ctx = Kind27AttackContext {
+            target: Some(target),
+        };
+        let mut c = Creature::new(1, CreatureKind::Goblin, (2, 2));
+        c.brain.current = 0x106;
+        c.brain.reach_flags = 3;
+        c.brain.kind2_point = Some((5 << 12, 5 << 12));
+        c.brain.motion_route_done = false;
+        assert_eq!(c.run_kind27_106_handler_at(&ctx), Some(true));
+        assert!(c.brain.attacking);
+        assert_eq!(c.brain.attacking_id, Some(target.target));
+        assert_eq!(c.brain.reach_flags, 3);
+
+        let hidden = Kind27AttackContext {
+            target: Some(Kind27AttackTarget {
+                hidden: true,
+                ..target
+            }),
+        };
+        c.brain.attacking = false;
+        c.brain.attacking_id = None;
+        assert_eq!(c.run_kind27_106_handler_at(&hidden), Some(true));
+        assert!(!c.brain.attacking);
+        assert_eq!(c.brain.attacking_id, None);
+
+        c.brain.current = 0x106;
+        c.brain.reach_flags = 3;
+        c.brain.kind2_point = None;
+        c.brain.motion_route_done = true;
+        assert_eq!(c.run_kind27_106_handler_at(&ctx), Some(false));
+        assert_eq!(c.brain.reach_flags, 0);
+
+        let mut hero = test_hero(921, (2, 2), 100);
+        hero.brain.current = 0x106;
+        hero.brain.kind2_point = Some((6 << 12, 6 << 12));
+        hero.brain.motion_route_done = false;
+        let hero_ctx = Kind27AttackContext {
+            target: Some(Kind27AttackTarget {
+                target: CombatTarget::Creature(11),
+                hidden: false,
+                at_war: true,
+            }),
+        };
+        assert_eq!(
+            hero.run_kind27_106_handler_at(&hero_ctx),
+            Some(true)
+        );
+        assert!(hero.brain.attacking);
+        assert_eq!(
+            hero.brain.attacking_id,
+            Some(CombatTarget::Creature(11))
+        );
+    }
+
+    #[test]
+    fn kind7_pass_wires_f0_and_f1_handlers() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (20, 10));
+        actor.owner = GOOD_PLAYER;
+        actor.brain.current = 0xf0;
+        world.creatures.push(actor);
+        world.step();
+        let actor = &world.creatures[0];
+        assert_eq!(actor.brain.current, 0xf1);
+        assert!(actor.brain.kind7_bit29);
+
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        world.grid.set_terrain_code(
+            20,
+            10,
+            Tile::Rock.terrain_code(),
+        );
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (20, 10));
+        actor.owner = GOOD_PLAYER;
+        actor.brain.current = 0xf1;
+        actor.brain.kind7_bit29 = true;
+        world.creatures.push(actor);
+        world.step();
+        let actor = &world.creatures[0];
+        assert_eq!(actor.brain.current, 0xf0);
+        assert!(actor.brain.kind7_bit29);
+    }
+
+    #[test]
+    fn kind24_pass_wires_rogue_handlers_through_world() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let keeper = world.keeper_id();
+        world.heroes.push(rogue_at(64, (20, 10)));
+        world.traps.push(Trap::new((20, 10), TrapKind::Spike, 0, keeper));
+        world.step();
+        assert_eq!(world.heroes[0].brain.current, 0xc9);
+        assert_eq!(world.traps[0].disarmer, Some(64));
+        world.step();
+        assert_eq!(world.heroes[0].brain.current, 0xca);
+        assert_eq!(world.heroes[0].brain.outer, 1);
+        world.step();
+        assert_eq!(world.heroes[0].brain.current, 0xcb);
+        assert!(world.heroes[0].brain.disarm_deadline > world.tick);
+        let deadline = world.heroes[0].brain.disarm_deadline;
+        world.tick = deadline;
+        world.step();
+        assert_eq!(world.heroes[0].brain.current, 0xd9);
+        assert_eq!(world.heroes[0].brain.trap_tag, None);
+        assert_eq!(world.traps[0].disarmer, None);
+        assert_eq!(
+            world.traps[0].cooldown,
+            TrapKind::Spike.recharge_ticks()
+        );
     }
 
     #[test]
