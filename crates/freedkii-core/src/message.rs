@@ -468,6 +468,9 @@ pub struct MessageBrain {
     pub kind7_deadline: u64,
     /// Enemy side picked by kind-7 handler `10c` (`0x4708c0`); transient.
     pub kind7_enemy_side: Option<u8>,
+    /// Bit 29 of `+0x3e5`, set by kind-7 `f0` and cleared by `f1`.
+    /// Transient and not saved.
+    pub kind7_bit29: bool,
     /// Stored lair point at `+0x4f7`/`+0x4f9`, in tiles.
     pub lair_point: Option<(i32, i32)>,
     /// Point post flag at `+0x4fb`, used by the `0x46e650` tail.
@@ -716,6 +719,7 @@ impl Default for MessageBrain {
             lair_id: 0,
             kind7_deadline: 0,
             kind7_enemy_side: None,
+            kind7_bit29: false,
             lair_point: None,
             point_flag: 0,
             mapped_hidden: false,

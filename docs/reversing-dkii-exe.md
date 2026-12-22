@@ -7830,7 +7830,9 @@ four ids the trap-damage predicate answers for" above.
   `0x46e650(brain, &point, 0xf1, 0)`, sets bit 29 (`0x20000000`) of
   `creature+0x3e5` and returns 1; no tile or a failed post returns 0.
   Before posting, both chosen coordinates are tested non-zero, so a hit
-  on x=0 or y=0 also falls through to the 0 return.
+  on x=0 or y=0 also falls through to the 0 return. The port runs this
+  on both actors with `Kind7TerrainContext`; the pass uses Rock (2) as
+  the default terrain and twice the larger map side as the ring cap.
 - `f1` (`0x47c660`): reads terrain byte `tile+0xa` at the creature
   and compares it with the default terrain (`+0x2c0`). On equality it
   posts `0xf0` with `0x471c10` and returns 1; otherwise it clears bit
@@ -8188,9 +8190,11 @@ Shared bodies:
   `0x49eba0(trapThing, word [creature+4])`, clears `+0x43c` and
   `thing+0x114`, sets `DurationUntilAttemptingAnotherTrapDisarm` `+0x43e`
   to `now + 0x32`, posts `0xd9` with `0x483240(creature, 0xd9)` and
-  returns 1. Otherwise it clears `thing+0x114`, calls its vtable `+0x20`,
+  returns 1.   Otherwise it clears `thing+0x114`, calls its vtable `+0x20`,
   clears `+0x43c` and calls `0x47bfc0(brain)`; if that returns 0 it
-  posts 1 with `0x483240(creature, 1)`. Always returns 1.
+  posts 1 with `0x483240(creature, 1)`. Always returns 1. The port
+  implements all three bodies on both actors with `Kind24Context` and
+  `Kind24Effects`; the hero pass routes Rogue trap work through them.
 
 **Kind 27 (`d9`, `da`, `106`).**
 

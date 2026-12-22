@@ -17682,6 +17682,200 @@ fn apply_kind28_removals(
     traps.retain(|trap| !destroyed.contains(&trap.at));
 }
 
+/// Inputs for kind-7 handlers `f0` and `f1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind7TerrainContext {
+    /// Default map terrain (`+0x2c0`), as a `Terrain.kwd` code.
+    pub default_terrain: u8,
+    /// Spiral ring cap (`2 * max(+0x1d0, +0x1cc)`).
+    pub ring_limit: i32,
+}
+
+fn kind7_tile_usable(
+    grid: &Grid,
+    tile: (i32, i32),
+    default_terrain: u8,
+) -> bool {
+    let Some(_) = grid.get(tile.0, tile.1) else {
+        return false;
+    };
+    let code = grid.terrain_code(tile.0, tile.1);
+    if code == default_terrain {
+        return false;
+    }
+    !(terrain_is_solid(code) || code == 1)
+}
+
+fn kind7_spiral_tile(
+    grid: &Grid,
+    at: (i32, i32),
+    ctx: &Kind7TerrainContext,
+) -> Option<(i32, i32)> {
+    if kind7_tile_usable(grid, at, ctx.default_terrain) {
+        return Some(at);
+    }
+    for ring in 1..=ctx.ring_limit.max(0) {
+        let x0 = at.0 - ring;
+        let x1 = at.0 + ring;
+        let y0 = at.1 - ring;
+        let y1 = at.1 + ring;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if x != x0 && x != x1 && y != y0 && y != y1 {
+                    continue;
+                }
+                if kind7_tile_usable(
+                    grid,
+                    (x, y),
+                    ctx.default_terrain,
+                ) {
+                    return Some((x, y));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn kind7_f0_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    tick: u64,
+    ctx: &Kind7TerrainContext,
+) -> bool {
+    let Some(tile) = kind7_spiral_tile(grid, actor.at, ctx) else {
+        return false;
+    };
+    if tile.0 == 0 || tile.1 == 0 {
+        return false;
+    }
+    let point = ((tile.0 << 12) + 0x800, (tile.1 << 12) + 0x800);
+    if !kind28_post_point(actor, grid, tick, point, 0xf1, 0) {
+        return false;
+    }
+    actor.brain.kind7_bit29 = true;
+    true
+}
+
+fn kind7_f1_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    tick: u64,
+    ctx: &Kind7TerrainContext,
+) -> bool {
+    let code = grid.terrain_code(actor.at.0, actor.at.1);
+    if code == ctx.default_terrain {
+        let _ = actor.brain.post(0xf0, tick);
+        true
+    } else {
+        actor.brain.kind7_bit29 = false;
+        false
+    }
+}
+
+/// Inputs for kind-24 handlers `c9`..`cb`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kind24Context {
+    /// Valid trap tile linked to the actor, or `None` for a bad tag.
+    pub trap: Option<(i32, i32)>,
+    /// Non-zero `0x4a96b0` event word seen by `ca`.
+    pub turn_event: bool,
+    /// Disarm percent from [`trap_disarm_chance`] for `cb`.
+    pub disarm_chance: u32,
+}
+
+/// Side effects produced by kind-24 handlers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kind24Effects {
+    /// The trap tag `+0x43c` was cleared.
+    pub clear_tag: bool,
+    /// The trap disarmer word `thing+0x114` was cleared.
+    pub clear_disarmer: bool,
+    /// `cb` succeeded: disarm the trap and recharge it.
+    pub disarm: bool,
+    /// `cb` failed: destroy the trap.
+    pub destroy_trap: bool,
+    /// `cb` served its post-disarm cooldown.
+    pub cooldown: bool,
+}
+
+fn kind24_c9_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    tick: u64,
+    ctx: &Kind24Context,
+    effects: &mut Kind24Effects,
+) -> bool {
+    let Some(at) = ctx.trap else {
+        actor.brain.trap_tag = None;
+        effects.clear_tag = true;
+        return false;
+    };
+    let point = ((at.0 << 12) + 0x7ff, (at.1 << 12) + 0x2aa);
+    if kind28_post_point(actor, grid, tick, point, 0xca, 0) {
+        return true;
+    }
+    actor.brain.trap_tag = None;
+    effects.clear_tag = true;
+    effects.clear_disarmer = true;
+    false
+}
+
+fn kind24_ca_body(
+    actor: &mut KindActor<'_>,
+    rng: &mut u32,
+    tick: u64,
+    ctx: &Kind24Context,
+) -> bool {
+    if ctx.turn_event {
+        return true;
+    }
+    let roll = kind_rng_draw(rng);
+    let wait = u64::from(roll % 200 + 50)
+        * u64::from(TICKS_PER_ENGINE_TURN);
+    actor.brain.disarm_deadline = tick.saturating_add(wait);
+    let _ = actor.brain.post(0xcb, tick);
+    true
+}
+
+fn kind24_cb_body(
+    actor: &mut KindActor<'_>,
+    rng: &mut u32,
+    tick: u64,
+    ctx: &Kind24Context,
+    effects: &mut Kind24Effects,
+) -> bool {
+    if ctx.trap.is_none() {
+        actor.brain.trap_tag = None;
+        effects.clear_tag = true;
+        return false;
+    }
+    if tick <= actor.brain.disarm_deadline {
+        return true;
+    }
+    let roll = kind_rng_draw(rng) % 100;
+    if roll < ctx.disarm_chance {
+        effects.disarm = true;
+        effects.clear_tag = true;
+        effects.cooldown = true;
+        actor.brain.trap_tag = None;
+        actor.brain.disarm_deadline = 0;
+        actor.brain.disarm_cooldown =
+            tick.saturating_add(0x32 * u64::from(TICKS_PER_ENGINE_TURN));
+        let _ = actor.brain.post(0xd9, tick);
+    } else {
+        effects.destroy_trap = true;
+        effects.clear_tag = true;
+        effects.clear_disarmer = true;
+        actor.brain.trap_tag = None;
+        actor.brain.disarm_deadline = 0;
+        if !actor.brain.post(0xd0, tick).accepted {
+            let _ = actor.brain.post(1, tick);
+        }
+    }
+    true
+}
+
 fn mark_kind28_map_tile(grid: &mut Grid, at: (i32, i32)) {
     if grid.get(at.0, at.1).is_none() || grid.owner(at.0, at.1) == 0 {
         return;
@@ -17887,6 +18081,71 @@ macro_rules! impl_kind_handlers {
                     result
                 };
                 Some(result)
+            }
+
+            /// Run kind-7 handlers `f0` and `f1`.
+            ///
+            /// `f0` scans from the actor tile outward for a non-default,
+            /// non-solid tile and posts point message `0xf1`; `f1` reposts
+            /// `0xf0` on default terrain or clears bit 29.
+            pub fn run_kind7_f0_f1_handler_at(
+                &mut self,
+                grid: &Grid,
+                tick: u64,
+                ctx: &Kind7TerrainContext,
+            ) -> Option<bool> {
+                let current = self.brain.current;
+                if !matches!(current, 0xf0 | 0xf1) {
+                    return None;
+                }
+                let mut actor = $actor(self);
+                Some(if current == 0xf0 {
+                    kind7_f0_body(&mut actor, grid, tick, ctx)
+                } else {
+                    kind7_f1_body(&mut actor, grid, tick, ctx)
+                })
+            }
+
+            /// Run kind-24 handlers `c9`..`cb`.
+            ///
+            /// The decoded bodies share the hero Rogue tag flow and are
+            /// available on both actors. `cb` reports trap side effects
+            /// through [`Kind24Effects`].
+            pub fn run_kind24_handler_at(
+                &mut self,
+                grid: &Grid,
+                rng: &mut u32,
+                tick: u64,
+                ctx: &Kind24Context,
+                effects: &mut Kind24Effects,
+            ) -> Option<bool> {
+                let current = self.brain.current;
+                if !matches!(current, 0xc9 | 0xca | 0xcb) {
+                    return None;
+                }
+                let mut actor = $actor(self);
+                Some(match current {
+                    0xc9 => kind24_c9_body(
+                        &mut actor,
+                        grid,
+                        tick,
+                        ctx,
+                        effects,
+                    ),
+                    0xca => kind24_ca_body(
+                        &mut actor,
+                        rng,
+                        tick,
+                        ctx,
+                    ),
+                    _ => kind24_cb_body(
+                        &mut actor,
+                        rng,
+                        tick,
+                        ctx,
+                        effects,
+                    ),
+                })
             }
         }
     };
@@ -31965,6 +32224,19 @@ impl World {
                     ) {
                         let _ = creature.post_message(1, tick);
                     }
+                    let kind7_ctx = Kind7TerrainContext {
+                        default_terrain: Tile::Rock.terrain_code(),
+                        ring_limit: 2 * grid.width().max(grid.height()),
+                    };
+                    if let Some(false) = creature
+                        .run_kind7_f0_f1_handler_at(
+                            &grid,
+                            tick,
+                            &kind7_ctx,
+                        )
+                    {
+                        let _ = creature.post_message(1, tick);
+                    }
                     if let Some(false) = self.run_kind7_10c_creature(
                         creature, side, &grid, tick,
                     ) {
@@ -35234,10 +35506,15 @@ impl World {
             if hero.lightning_timer > 0 {
                 hero.lightning_timer -= 1;
             }
+            let rogue_moving = hero.brain.current == 6
+                && hero.brain.outer == 0xca;
             if hero.brain.trap_tag.is_some()
                 && (hero.hp <= 0
                     || hero.kind != HeroKind::Rogue
-                    || !matches!(hero.brain.current, 0xc9 | 0xca | 0xcb))
+                    || !(matches!(
+                        hero.brain.current,
+                        0xc9 | 0xca | 0xcb
+                    ) || rogue_moving))
             {
                 clear_hero_trap_link(hero, &mut traps);
             }
@@ -35510,6 +35787,17 @@ impl World {
                         self.tick,
                         kind_occupied,
                         &kind31_ctx,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let kind7_ctx = Kind7TerrainContext {
+                        default_terrain: Tile::Rock.terrain_code(),
+                        ring_limit: 2 * grid.width().max(grid.height()),
+                    };
+                    if let Some(false) = hero.run_kind7_f0_f1_handler_at(
+                        &grid,
+                        self.tick,
+                        &kind7_ctx,
                     ) {
                         let _ = hero.brain.post(1, self.tick);
                     }
@@ -36303,115 +36591,75 @@ impl World {
                     let _ = hero.brain.post(1, self.tick);
                     continue;
                 };
-                match hero.brain.current {
-                    0xc9 => {
-                        if hero.at == tag_at {
-                            if !hero.brain.post(0xca, self.tick).accepted {
-                                clear_hero_trap_link(hero, &mut traps);
-                                let _ = hero.brain.post(1, self.tick);
-                            }
-                        } else if hero.move_cooldown == 0 {
-                            if let Some(step) = path_step_for(
-                                &grid,
-                                &doors,
-                                GOOD_PLAYER,
-                                hero.at,
-                                tag_at,
-                            ) {
-                                hero.relocate_map_cell(&mut grid, step);
-                                hero.move_cooldown =
-                                    hero.kind.move_cooldown();
-                            }
-                        }
-                        continue;
-                    }
-                    0xca => {
-                        if hero.at != tag_at {
-                            if hero.move_cooldown == 0 {
-                                if let Some(step) = path_step_for(
-                                    &grid,
-                                    &doors,
-                                    GOOD_PLAYER,
-                                    hero.at,
-                                    tag_at,
-                                ) {
-                                    hero.relocate_map_cell(&mut grid, step);
-                                    hero.move_cooldown =
-                                        hero.kind.move_cooldown();
-                                }
-                            }
-                            continue;
-                        }
-                        self.map_rng = map_rng_step(self.map_rng);
-                        let roll = map_rng_draw(self.map_rng);
-                        let wait = u64::from(roll % 200 + 50)
-                            * u64::from(TICKS_PER_ENGINE_TURN);
-                        hero.brain.disarm_deadline = self.tick + wait;
-                        let _ = hero.brain.post(0xcb, self.tick);
-                        continue;
-                    }
-                    0xcb => {
-                        if hero.at != tag_at {
-                            if hero.move_cooldown == 0 {
-                                if let Some(step) = path_step_for(
-                                    &grid,
-                                    &doors,
-                                    GOOD_PLAYER,
-                                    hero.at,
-                                    tag_at,
-                                ) {
-                                    hero.relocate_map_cell(&mut grid, step);
-                                    hero.move_cooldown =
-                                        hero.kind.move_cooldown();
-                                }
-                            }
-                            continue;
-                        }
-                        if self.tick <= hero.brain.disarm_deadline {
-                            continue;
-                        }
-                        self.map_rng = map_rng_step(self.map_rng);
-                        let roll = map_rng_draw(self.map_rng) % 100;
-                        let chance = trap_disarm_chance(
-                            hero.kind,
-                            hero.level,
-                            &self.curves,
-                        );
-                        if roll < chance {
-                            let kind = traps[trap_index].kind;
-                            traps[trap_index].disarmer = None;
-                            traps[trap_index].cooldown =
-                                kind.recharge_ticks();
-                            hero.brain.trap_tag = None;
-                            hero.brain.disarm_deadline = 0;
-                            hero.brain.disarm_cooldown = self.tick
-                                + 0x32 * u64::from(TICKS_PER_ENGINE_TURN);
-                            let _ = hero.brain.post(0xd9, self.tick);
-                            self.log(format!(
-                                "A rogue disarms a {}.",
-                                kind.name()
-                            ));
-                        } else {
-                            let kind = traps[trap_index].kind;
-                            traps.remove(trap_index);
-                            hero.brain.trap_tag = None;
-                            hero.brain.disarm_deadline = 0;
-                            if !hero.brain.post(0xd0, self.tick).accepted {
-                                let _ = hero.brain.post(1, self.tick);
-                            }
-                            self.log(format!(
-                                "A rogue botches the {} and destroys it.",
-                                kind.name()
-                            ));
-                        }
-                        continue;
-                    }
-                    _ => {
-                        clear_hero_trap_link(hero, &mut traps);
-                        let _ = hero.brain.post(1, self.tick);
-                        continue;
-                    }
+                if !matches!(hero.brain.current, 0xc9 | 0xca | 0xcb) {
+                    continue;
                 }
+                if hero.at != tag_at {
+                    if hero.move_cooldown == 0 {
+                        if let Some(step) = path_step_for(
+                            &grid,
+                            &doors,
+                            GOOD_PLAYER,
+                            hero.at,
+                            tag_at,
+                        ) {
+                            hero.relocate_map_cell(&mut grid, step);
+                            hero.move_cooldown =
+                                hero.kind.move_cooldown();
+                        }
+                    }
+                    continue;
+                }
+                let chance = trap_disarm_chance(
+                    hero.kind,
+                    hero.level,
+                    &self.curves,
+                );
+                let ctx = Kind24Context {
+                    trap: Some(tag_at),
+                    turn_event: false,
+                    disarm_chance: chance,
+                };
+                let mut effects = Kind24Effects::default();
+                let result = hero.run_kind24_handler_at(
+                    &grid,
+                    &mut self.map_rng,
+                    self.tick,
+                    &ctx,
+                    &mut effects,
+                );
+                if effects.clear_disarmer {
+                    traps[trap_index].disarmer = None;
+                }
+                if hero.brain.current == 6
+                    && hero.brain.outer == 0xca
+                {
+                    let outer = hero.brain.outer;
+                    hero.brain.outer = 1;
+                    hero.brain.point = None;
+                    hero.brain.kind2_point = None;
+                    let _ = hero.brain.post(outer, self.tick);
+                }
+                if effects.disarm {
+                    let kind = traps[trap_index].kind;
+                    traps[trap_index].disarmer = None;
+                    traps[trap_index].cooldown =
+                        kind.recharge_ticks();
+                    self.log(format!(
+                        "A rogue disarms a {}.",
+                        kind.name()
+                    ));
+                } else if effects.destroy_trap {
+                    let kind = traps[trap_index].kind;
+                    traps.remove(trap_index);
+                    self.log(format!(
+                        "A rogue botches the {} and destroys it.",
+                        kind.name()
+                    ));
+                } else if result == Some(false) {
+                    let _ = hero.brain.post(1, self.tick);
+                }
+                continue;
             }
 
             // A spell-casting hero spends its next attack on the shipped slot
@@ -41411,8 +41659,12 @@ fn cleanup_trap_disarmers(traps: &mut [Trap], heroes: &mut [Hero]) {
             hero.id == hero_id
                 && hero.hp > 0
                 && hero.kind == HeroKind::Rogue
-                && hero.brain.trap_tag == Some(at)
-                && matches!(hero.brain.current, 0xc9 | 0xca | 0xcb)
+                                        && hero.brain.trap_tag == Some(at)
+                        && (matches!(
+                            hero.brain.current,
+                            0xc9 | 0xca | 0xcb
+                        ) || (hero.brain.current == 6
+                            && hero.brain.outer == 0xca))
         });
         if !valid {
             traps[index].disarmer = None;
@@ -58162,6 +58414,224 @@ mod tests {
         );
         assert_eq!(hero.brain.sound_handle, 0x111);
         assert!(effects.played_323);
+    }
+
+    #[test]
+    fn kind7_f0_and_f1_scan_default_terrain_on_both_actors() {
+        let mut grid =
+            Grid::new(8, 8, vec![Tile::Rock; 64]).unwrap();
+        grid.set(3, 2, Tile::Floor);
+        grid.set(3, 1, Tile::Gold);
+        let ctx = Kind7TerrainContext {
+            default_terrain: Tile::Rock.terrain_code(),
+            ring_limit: 8,
+        };
+        let mut c = Creature::new(1, CreatureKind::Goblin, (2, 2));
+        c.brain.current = 0xf0;
+        c.action_id = 0x14;
+        assert_eq!(
+            c.run_kind7_f0_f1_handler_at(&grid, 40, &ctx),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 6);
+        assert_eq!(c.brain.outer, 0xf1);
+        assert_eq!(c.brain.point, Some((3, 2)));
+        assert_eq!(c.brain.point_flag, 0);
+        assert!(c.brain.kind7_bit29);
+        assert_eq!(c.action_id, 0);
+
+        c.brain.current = 0xf1;
+        c.brain.point = None;
+        assert_eq!(
+            c.run_kind7_f0_f1_handler_at(&grid, 41, &ctx),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 0xf0);
+        assert!(c.brain.kind7_bit29);
+
+        c.at = (3, 2);
+        c.brain.current = 0xf1;
+        assert_eq!(
+            c.run_kind7_f0_f1_handler_at(&grid, 42, &ctx),
+            Some(false)
+        );
+        assert!(!c.brain.kind7_bit29);
+
+        let solid = Grid::new(4, 4, vec![Tile::Rock; 16]).unwrap();
+        let mut blocked = Creature::new(2, CreatureKind::Goblin, (2, 2));
+        blocked.brain.current = 0xf0;
+        assert_eq!(
+            blocked.run_kind7_f0_f1_handler_at(&solid, 43, &ctx),
+            Some(false)
+        );
+        let mut edge =
+            Grid::new(4, 4, vec![Tile::Rock; 16]).unwrap();
+        edge.set(0, 2, Tile::Floor);
+        let mut on_edge =
+            Creature::new(3, CreatureKind::Goblin, (0, 1));
+        on_edge.brain.current = 0xf0;
+        assert_eq!(
+            on_edge.run_kind7_f0_f1_handler_at(&edge, 44, &ctx),
+            Some(false)
+        );
+
+        let mut hero = test_hero(920, (2, 2), 100);
+        hero.brain.current = 0xf0;
+        assert_eq!(
+            hero.run_kind7_f0_f1_handler_at(&grid, 45, &ctx),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 6);
+        assert_eq!(hero.brain.outer, 0xf1);
+        assert!(hero.brain.kind7_bit29);
+        hero.brain.current = 0xf1;
+        assert_eq!(
+            hero.run_kind7_f0_f1_handler_at(&grid, 46, &ctx),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 0xf0);
+        hero.at = (3, 2);
+        hero.brain.current = 0xf1;
+        assert_eq!(
+            hero.run_kind7_f0_f1_handler_at(&grid, 47, &ctx),
+            Some(false)
+        );
+        assert!(!hero.brain.kind7_bit29);
+    }
+
+    #[test]
+    fn kind24_c9_ca_cb_run_on_both_actors() {
+        let grid = Grid::new(8, 8, vec![Tile::Floor; 64]).unwrap();
+        let mut rng = 0u32;
+        let mut effects = Kind24Effects::default();
+        let mut c = Creature::new(4, CreatureKind::Goblin, (4, 4));
+        c.brain.current = 0xc9;
+        c.brain.trap_tag = Some((4, 4));
+        c.action_id = 0x14;
+        let ctx = Kind24Context {
+            trap: Some((4, 4)),
+            turn_event: false,
+            disarm_chance: 100,
+        };
+        assert_eq!(
+            c.run_kind24_handler_at(
+                &grid, &mut rng, 60, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 6);
+        assert_eq!(c.brain.outer, 0xca);
+        assert_eq!(c.brain.point, Some((4, 4)));
+        assert_eq!(c.brain.point_flag, 0);
+        assert_eq!(c.action_id, 0);
+
+        c.brain.current = 0xca;
+        let mut hero_rng = rng;
+        let expected_roll = kind_rng_draw(&mut hero_rng);
+        let wait = u64::from(expected_roll % 200 + 50)
+            * u64::from(TICKS_PER_ENGINE_TURN);
+        assert_eq!(
+            c.run_kind24_handler_at(
+                &grid, &mut rng, 61, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 0xcb);
+        assert_eq!(c.brain.disarm_deadline, 61 + wait);
+
+        let deadline = c.brain.disarm_deadline;
+        effects = Kind24Effects::default();
+        assert_eq!(
+            c.run_kind24_handler_at(
+                &grid, &mut rng, deadline + 1, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert!(effects.disarm);
+        assert!(effects.cooldown);
+        assert_eq!(c.brain.current, 0xd9);
+        assert_eq!(c.brain.trap_tag, None);
+        assert_eq!(
+            c.brain.disarm_cooldown,
+            deadline + 1 + 0x32 * u64::from(TICKS_PER_ENGINE_TURN)
+        );
+
+        let mut hero = test_hero(921, (4, 4), 100);
+        hero.brain.current = 0xc9;
+        hero.brain.trap_tag = Some((4, 4));
+        let mut bad = Kind24Context::default();
+        effects = Kind24Effects::default();
+        assert_eq!(
+            hero.run_kind24_handler_at(
+                &grid, &mut rng, 70, &bad, &mut effects,
+            ),
+            Some(false)
+        );
+        assert!(effects.clear_tag);
+        assert_eq!(hero.brain.trap_tag, None);
+        hero.brain.current = 0xc9;
+        hero.brain.trap_tag = Some((4, 4));
+        assert_eq!(
+            hero.run_kind24_handler_at(
+                &grid, &mut rng, 71, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.outer, 0xca);
+        hero.brain.current = 0xcb;
+        hero.brain.disarm_deadline = 72;
+        bad = Kind24Context {
+            trap: Some((4, 4)),
+            turn_event: false,
+            disarm_chance: 0,
+        };
+        effects = Kind24Effects::default();
+        assert_eq!(
+            hero.run_kind24_handler_at(
+                &grid, &mut rng, 73, &bad, &mut effects,
+            ),
+            Some(true)
+        );
+        assert!(effects.destroy_trap);
+        assert!(effects.clear_disarmer);
+        assert_eq!(hero.brain.current, 0xd0);
+    }
+
+    #[test]
+    fn kind28_pass_removes_class3_and_clears_speech() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let keeper = world.keeper_id();
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (20, 10));
+        actor.owner = GOOD_PLAYER;
+        actor.brain.current = 0xe7;
+        actor.brain.think_count = 1;
+        let mut other = Creature::new(2, CreatureKind::Goblin, (21, 10));
+        other.owner = GOOD_PLAYER;
+        other.brain.speech_state = 9;
+        other.brain.mapped_hidden = false;
+        world.creatures.push(actor);
+        world.creatures.push(other);
+        world.traps.push(Trap::new((20, 11), TrapKind::Spike, 0, keeper));
+        world.traps.push(Trap::new((20, 12), TrapKind::Spike, 0, keeper));
+        world.doors.push(Door {
+            at: (19, 10),
+            kind: DoorKind::Steel,
+            hp: 100,
+            owner: keeper,
+            retaliate: 0,
+        });
+        world.step();
+        assert_eq!(world.traps.len(), 1);
+        assert_eq!(world.traps[0].at, (20, 12));
+        assert!(world.doors.is_empty());
+        let cleared = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == 2)
+            .unwrap();
+        assert_eq!(cleared.brain.speech_state, 0);
     }
 
     #[test]
