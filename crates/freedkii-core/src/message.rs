@@ -578,6 +578,30 @@ pub struct MessageBrain {
     pub kind3_placed: bool,
     /// Kind-3 `creature+0x3c4` thing currently used by the job.
     pub kind3_thing: Option<crate::CombatTarget>,
+    /// Kind-22 scratch combat target at `creature+0x4f5`.
+    pub combat_target: Option<crate::CombatTarget>,
+    /// High nibble of block word `creature+0x51c`.
+    pub combat_block_high: u8,
+    /// Bit 7 of `creature+0x231`.
+    pub combat_flag_231: bool,
+    /// Bit 0 of `creature+0x232`.
+    pub combat_flag_232: bool,
+    /// Stamp slot `creature+0x41a + 4 * combat_block_high`.
+    pub combat_stamp_slot: u32,
+    /// Stamp `creature+0x426` for the `0x11` attack job.
+    pub combat_stamp_11: u32,
+    /// Kind-22 handler `f8` scratch point (`brain+0xa7`).
+    pub combat_scratch_point: Option<(i32, i32)>,
+    /// Kind-22 handler `f8` countdown word.
+    pub combat_scratch_count: i32,
+    /// Kind-22 handler `f8` target tag (`brain+0xb1`).
+    pub combat_target_tag: u32,
+    /// Kind-22 handler `100` class-6 thing (`creature+0xa7`).
+    pub combat_class6_target: Option<(crate::CombatTarget, (i32, i32))>,
+    /// Kind-22 fear delay word `block+0x28`.
+    pub combat_block_28: u16,
+    /// Kind-22 extra word `creature+0x525`.
+    pub combat_count_525: u8,
 }
 
 impl Default for MessageBrain {
@@ -717,6 +741,18 @@ impl Default for MessageBrain {
             kind3_collected: false,
             kind3_placed: false,
             kind3_thing: None,
+            combat_target: None,
+            combat_block_high: 0,
+            combat_flag_231: false,
+            combat_flag_232: false,
+            combat_stamp_slot: 0,
+            combat_stamp_11: 0,
+            combat_scratch_point: None,
+            combat_scratch_count: 0,
+            combat_target_tag: 0,
+            combat_class6_target: None,
+            combat_block_28: 0,
+            combat_count_525: 0,
         }
     }
 }

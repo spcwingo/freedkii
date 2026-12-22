@@ -16453,6 +16453,599 @@ struct Kind2ActorSnapshot {
     facing: Option<u16>,
     scratch: Option<CombatTarget>,
     flags: u32,
+    message: u16,
+    hp: i32,
+    max_hp: i32,
+}
+
+/// One owned thing scanned by kind-22 handler `f8` (`0x470E50`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind22Candidate {
+    /// Thing identity.
+    pub target: CombatTarget,
+    /// Tile position.
+    pub at: (i32, i32),
+    /// Message state `[thing+0x25D]`.
+    pub state_message: u16,
+    /// Room/thing tag `[thing+0x3B8]`.
+    pub room_tag: u32,
+    /// Definition match `+0x2B5 == 6` and `+0x2B9 == tag`.
+    pub definition_match: bool,
+    /// Current health.
+    pub hp: i32,
+    /// Maximum health.
+    pub max_hp: i32,
+    /// Selector word `[thing+0x289]`.
+    pub selector_289: u32,
+    /// State word `[thing+0x32C]`.
+    pub state_32c: u16,
+    /// Current message kind.
+    pub message_kind: u16,
+    /// Movement mode written by the scan (1 on success).
+    pub mode: u8,
+}
+
+/// Resolved kind-22 combat target snapshot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind22TargetInfo {
+    /// Thing identity.
+    pub target: CombatTarget,
+    /// Tile position.
+    pub at: (i32, i32),
+    /// Whether the target is live.
+    pub live: bool,
+    /// Thing class byte `+0x12`.
+    pub class: u16,
+    /// Whether the target passes the combat validation test.
+    pub valid: bool,
+}
+
+/// Inputs resolved by the caller for one kind-22 handler pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Kind22Context {
+    /// Engine time from `0x50B3C0`.
+    pub now: u64,
+    /// Result of `0x45DF40`, the fear check.
+    pub fear: bool,
+    /// Result of `0x45FF30`.
+    pub shortcut: bool,
+    /// Result of `0x45DBB0`, whether attack selection succeeded.
+    pub select_ok: bool,
+    /// Result of `0x460080` used by `c8` inside range.
+    pub push_ok: bool,
+    /// Live scratch target `+0x4F5`.
+    pub target: Option<Kind22TargetInfo>,
+    /// Reacquisition result `0x45BEA0`.
+    pub reacquire: Option<Kind22TargetInfo>,
+    /// Whether the target is inside `c8`'s distance limit.
+    pub within_range: bool,
+    /// Result of `0x449E70` line of sight.
+    pub line_of_sight: bool,
+    /// Extra word `creature+0x525`.
+    pub block_count_525: u8,
+    /// Whether `creature+0x289 == 2`.
+    pub selector_289_is_two: bool,
+    /// Result of `0x45FE30` in `c8`'s claim branch.
+    pub claim_ok: bool,
+    /// Whether the claim ground test already exceeds the other side.
+    pub claim_beats: bool,
+    /// Whether the actor passes the fighter test.
+    pub fighter: bool,
+    /// Whether the actor is possessed.
+    pub possessed: bool,
+    /// Whether definition `+0x67E` equals 4.
+    pub category_four: bool,
+    /// Target speed word `target+0x5B8`.
+    pub target_speed: i32,
+    /// Target tile used by the `c5` point post.
+    pub target_point: Option<(i32, i32)>,
+    /// Target tag for `f8` (`brain+0xB1`).
+    pub target_tag: u32,
+}
+
+impl Default for Kind22Context {
+    fn default() -> Self {
+        Kind22Context {
+            now: 0,
+            fear: false,
+            shortcut: false,
+            select_ok: false,
+            push_ok: false,
+            target: None,
+            reacquire: None,
+            within_range: false,
+            line_of_sight: false,
+            block_count_525: 0,
+            selector_289_is_two: false,
+            claim_ok: false,
+            claim_beats: false,
+            fighter: true,
+            possessed: false,
+            category_four: false,
+            target_speed: 0,
+            target_point: None,
+            target_tag: 0,
+        }
+    }
+}
+
+/// World side effects requested by one kind-22 handler call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kind22Effects {
+    /// Target to unlink from the actor ring (`0x45D850`).
+    pub unlink: Option<CombatTarget>,
+    /// Clear the actor's attack target (`0x487400`).
+    pub clear_attack: bool,
+    /// Append the actor to the target's ring with this selector.
+    pub link: Option<(CombatTarget, u8)>,
+}
+
+struct Kind22Actor<'a> {
+    target: CombatTarget,
+    brain: &'a mut MessageBrain,
+    at: (i32, i32),
+    facing: &'a mut (i32, i32),
+    action_id: &'a mut u8,
+    movement_mode: &'a mut u8,
+    is_imp: bool,
+    fear: i32,
+    threat: i32,
+    base_hp: i32,
+    category: u8,
+    push_speed: i32,
+    definition_flags: u32,
+    turn_rate: u32,
+}
+
+fn kind22_cleanup(
+    actor: &mut Kind22Actor<'_>,
+    effects: &mut Kind22Effects,
+) {
+    let nibble = actor.brain.kind2_block_nibble;
+    if let Some(target) = actor.brain.combat_target {
+        if nibble < 2 || nibble == 3 {
+            effects.unlink = Some(target);
+        }
+    }
+    actor.brain.combat_target = None;
+    if actor.brain.flags_3e9 & 0x04 != 0
+        && actor.brain.attacking_id.is_some()
+    {
+        effects.clear_attack = true;
+    }
+}
+
+fn kind22_special_attack(
+    actor: &mut Kind22Actor<'_>,
+    ctx: &Kind22Context,
+) -> bool {
+    let accepted = actor.brain.post(0x101, ctx.now).accepted;
+    if accepted {
+        *actor.action_id = 0x37;
+        true
+    } else {
+        false
+    }
+}
+
+fn kind22_c4_body(
+    actor: &mut Kind22Actor<'_>,
+    ctx: &Kind22Context,
+    effects: &mut Kind22Effects,
+) -> bool {
+    kind22_cleanup(actor, effects);
+    if actor.brain.enter_tick == ctx.now {
+        *actor.movement_mode = 1;
+        if actor.brain.kind2_block_nibble != 3 {
+            // Manager event 6 is a log-only omission in the port.
+        }
+    }
+    kind22_c5_body(actor, ctx, effects)
+}
+
+fn kind22_c5_body(
+    actor: &mut Kind22Actor<'_>,
+    ctx: &Kind22Context,
+    effects: &mut Kind22Effects,
+) -> bool {
+    kind22_cleanup(actor, effects);
+    actor.brain.combat_flag_231 = false;
+    actor.brain.combat_flag_232 = false;
+    if ctx.possessed || !ctx.fighter {
+        return false;
+    }
+    let mut target = ctx.target.filter(|t| t.live);
+    if target.is_none() {
+        if ctx.reacquire.is_some() {
+            return true;
+        }
+        if actor.brain.kind2_block_nibble == 0xf {
+            return kind22_special_attack(actor, ctx);
+        }
+        return false;
+    }
+    let mut info = target.take().expect("target checked above");
+    if !info.valid {
+        effects.unlink = Some(info.target);
+        actor.brain.combat_target = None;
+        return false;
+    }
+    if ctx.fear && !ctx.shortcut {
+        let zero_delay = actor.fear <= 0
+            || actor.category == 0
+            || ctx.target_speed > actor.push_speed;
+        actor.brain.kind2_block_34 = if zero_delay {
+            0
+        } else {
+            let delay = actor.fear.max(1);
+            let cap = (i32::from(actor.brain.combat_block_28) / delay)
+                .clamp(0, 4) as u8;
+            4u8.saturating_sub(cap)
+        };
+        if actor.definition_flags & 0x08 != 0 {
+            actor.brain.kind2_block_34 = 0;
+        }
+        let _ = actor.brain.post(0xc8, ctx.now);
+        return true;
+    }
+    if wind_job_active(*actor.action_id) {
+        return true;
+    }
+    actor.brain.combat_flag_231 = true;
+    actor.brain.combat_flag_232 = false;
+    if actor.category == 4 && actor.brain.flags_3e9 & 0x04 == 0 {
+        effects.unlink = Some(info.target);
+        actor.brain.combat_target = None;
+        let Some(next) = ctx.reacquire else {
+            return false;
+        };
+        actor.brain.combat_target = Some(next.target);
+        info = next;
+    }
+    let nibble = actor.brain.kind2_block_nibble;
+    if ctx.select_ok {
+        match nibble {
+            0 | 2 => {
+                *actor.action_id = 0x10;
+                actor.brain.combat_stamp_slot = ctx.now as u32;
+                if info.class == 0 {
+                    effects.link = Some((info.target, 0));
+                }
+                true
+            }
+            3 => {
+                *actor.action_id = 0x10;
+                actor.brain.combat_stamp_slot = ctx.now as u32;
+                actor.brain.combat_target = None;
+                actor.brain.kind2_block_nibble = 0;
+                actor.brain.combat_block_high = 0;
+                true
+            }
+            1 | 4 => {
+                *actor.action_id = 0x11;
+                actor.brain.combat_stamp_11 = ctx.now as u32;
+                if info.class == 0 {
+                    effects.link = Some((info.target, 1));
+                }
+                true
+            }
+            _ => false,
+        }
+    } else {
+        actor.brain.combat_flag_231 = false;
+        actor.brain.combat_flag_232 = false;
+        if info.class == 0 {
+            effects.unlink = Some(info.target);
+            actor.brain.combat_target = None;
+            if let Some(next) = ctx.reacquire.filter(|n| n.class == 0) {
+                actor.brain.combat_target = Some(next.target);
+                info = next;
+            }
+        }
+        if matches!(nibble, 0 | 2) && ctx.line_of_sight {
+            let point = ctx.target_point.unwrap_or(info.at);
+            let outer = actor.brain.current;
+            actor.brain.point = Some(point);
+            let accepted = actor.brain.post(outer, ctx.now).accepted;
+            return accepted;
+        }
+        false
+    }
+}
+
+fn kind22_c8_body(
+    actor: &mut Kind22Actor<'_>,
+    ctx: &Kind22Context,
+    effects: &mut Kind22Effects,
+) -> bool {
+    kind22_cleanup(actor, effects);
+    actor.brain.combat_flag_231 = false;
+    actor.brain.combat_flag_232 = false;
+    if ctx.block_count_525 > 0 {
+        actor.brain.kind2_block_34 = ctx.block_count_525 - 1;
+        let target = ctx.target.filter(|t| t.live);
+        if let Some(_info) = target {
+            if ctx.fear || actor.brain.combat_block_28 != 0 {
+                if let Some(next) = ctx.reacquire {
+                    actor.brain.combat_target = Some(next.target);
+                    if next.class == 0 {
+                        let selector = actor.brain.kind2_block_nibble;
+                        effects.link = Some((next.target, selector));
+                    }
+                }
+                if ctx.within_range {
+                    if ctx.push_ok {
+                        *actor.movement_mode = 2;
+                    } else if ctx.shortcut {
+                        let _ = actor.brain.post(0xc4, ctx.now);
+                    } else {
+                        actor.brain.kind2_block_34 = 0;
+                    }
+                    return true;
+                }
+                *actor.movement_mode = 1;
+                return true;
+            }
+        }
+        let _ = actor.brain.post(0xc4, ctx.now);
+        return true;
+    }
+    if ctx.claim_ok {
+        if ctx.claim_beats {
+            return false;
+        }
+        if let Some(info) = ctx.target {
+            effects.unlink = Some(info.target);
+            actor.brain.combat_target = None;
+        }
+        actor.brain.combat_flag_231 = false;
+        actor.brain.combat_flag_232 = true;
+        return true;
+    }
+    kind22_cleanup(actor, effects);
+    // `0x4604B0(brain) != 0` is the caller's selection stand-in.
+    false
+}
+
+fn kind22_f8_body(
+    actor: &mut Kind22Actor<'_>,
+    ctx: &Kind22Context,
+    candidates: &mut [Kind22Candidate],
+) -> bool {
+    let point = actor
+        .brain
+        .combat_scratch_point
+        .unwrap_or(actor.at);
+    let flag = if actor.is_imp { 0x80 } else { 0 };
+    let mut countdown = actor.brain.combat_scratch_count;
+    let mut matched = false;
+    for candidate in candidates.iter_mut() {
+        if candidate.target == actor.target {
+            continue;
+        }
+        let dx = (candidate.at.0 - actor.at.0).abs();
+        let dy = (candidate.at.1 - actor.at.1).abs();
+        if candidate.state_message == 0xf9 && dx.max(dy) > 8 {
+            return false;
+        }
+        let room_match = candidate.room_tag == ctx.target_tag
+            || candidate.definition_match;
+        if !room_match {
+            continue;
+        }
+        if candidate.hp <= actor.base_hp / 4 {
+            continue;
+        }
+        if candidate.selector_289 == 2 {
+            continue;
+        }
+        if matches!(candidate.message_kind, 3 | 7) {
+            continue;
+        }
+        if candidate.message_kind == 0xfb
+            && candidate.state_32c == 6
+        {
+            continue;
+        }
+        candidate.mode = 1;
+        candidate.state_32c = 0;
+        actor.brain.combat_scratch_point = Some(point);
+        actor.brain.point = Some(point);
+        actor.brain.point_flag = flag;
+        let _ = actor.brain.post(0xfb, ctx.now);
+        countdown = countdown.saturating_sub(actor.threat);
+        matched = true;
+        if countdown < 0 {
+            break;
+        }
+    }
+    let _ = matched;
+    actor.brain.combat_scratch_count = countdown;
+    let _ = actor.brain.post(1, ctx.now);
+    let _ = actor.brain.post(0xf9, ctx.now);
+    if actor.definition_flags & 0x01 != 0 {
+        *actor.action_id = 0x4f;
+    }
+    true
+}
+
+fn kind22_100_body(
+    actor: &mut Kind22Actor<'_>,
+    ctx: &Kind22Context,
+) -> bool {
+    let Some((_thing, point)) = actor.brain.combat_class6_target
+    else {
+        return false;
+    };
+    let remaining = turn_toward_facing(
+        actor.facing,
+        actor.at,
+        point,
+        actor.turn_rate,
+    );
+    if remaining != 0 {
+        return true;
+    }
+    let accepted = actor.brain.post(0x101, ctx.now).accepted;
+    if !accepted {
+        return false;
+    }
+    *actor.action_id = 0x37;
+    true
+}
+
+fn kind22_run_handler(
+    actor: &mut Kind22Actor<'_>,
+    ctx: &Kind22Context,
+    effects: &mut Kind22Effects,
+    candidates: &mut [Kind22Candidate],
+) -> bool {
+    match actor.brain.current {
+        0xc4 => kind22_c4_body(actor, ctx, effects),
+        0xc5 => kind22_c5_body(actor, ctx, effects),
+        0xc8 => kind22_c8_body(actor, ctx, effects),
+        0xf8 => kind22_f8_body(actor, ctx, candidates),
+        0xf9 | 0x101 => wind_job_active(*actor.action_id),
+        0x100 => kind22_100_body(actor, ctx),
+        _ => false,
+    }
+}
+
+fn kind22_target_from_chase(
+    chase: Kind2ChaseTarget,
+) -> Kind22TargetInfo {
+    Kind22TargetInfo {
+        target: chase.target,
+        at: chase.tile,
+        live: chase.live,
+        class: u16::from(chase.class),
+        valid: chase.live && chase.class == 0,
+    }
+}
+
+fn kind22_target_info(
+    target: CombatTarget,
+    actors: &[Kind2ActorSnapshot],
+    grid: &Grid,
+) -> Option<Kind22TargetInfo> {
+    let chase = kind2_chase_target(target, actors, grid)?;
+    Some(kind22_target_from_chase(chase))
+}
+
+fn kind22_within_range(a: (i32, i32), b: (i32, i32)) -> bool {
+    let dx = i64::from((b.0 - a.0) << 12);
+    let dy = i64::from((b.1 - a.1) << 12);
+    let squared = ((dx * dx) >> 12) + ((dy * dy) >> 12);
+    squared <= 0x5000
+}
+
+impl Creature {
+    /// Run one decoded kind-22 combat handler for a creature (`c4`, `c5`,
+    /// `c8`, `f8`, `f9`, `100`, `101`).
+    ///
+    /// `ctx` is the caller's snapshot of target, fear and selection
+    /// results; `effects` receives combat-ring side effects for the world
+    /// to apply. Returns `None` when the current message is not kind 22.
+    pub fn run_kind22_combat_handler_at(
+        &mut self,
+        ctx: &Kind22Context,
+        effects: &mut Kind22Effects,
+        candidates: &mut [Kind22Candidate],
+    ) -> Option<bool> {
+        if !matches!(
+            self.brain.current,
+            0xc4 | 0xc5 | 0xc8 | 0xf8 | 0xf9 | 0x100 | 0x101
+        ) {
+            return None;
+        }
+        let record = self.kind.kwd_index();
+        let flags = creature_record_flags(record)
+            .unwrap_or_else(|| self.kind.scoring_flags());
+        let fear = self.fear_threshold();
+        let threat = self.threat();
+        let base_hp = self.kind.base_hp();
+        let category = self.kind.group_fear();
+        let is_imp = self.kind == CreatureKind::Imp;
+        let turn_rate = creature_record_turn_rate(record)
+            .unwrap_or(0x200);
+        let target = CombatTarget::Creature(self.id);
+        let at = self.at;
+        let mut actor = Kind22Actor {
+            target,
+            brain: &mut self.brain,
+            at,
+            facing: &mut self.facing,
+            action_id: &mut self.action_id,
+            movement_mode: &mut self.movement_mode,
+            is_imp,
+            fear,
+            threat,
+            base_hp,
+            category,
+            push_speed: 0x1000,
+            definition_flags: flags,
+            turn_rate,
+        };
+        Some(kind22_run_handler(
+            &mut actor,
+            ctx,
+            effects,
+            candidates,
+        ))
+    }
+}
+
+impl Hero {
+    /// Run one decoded kind-22 combat handler for a hero (`c4`, `c5`,
+    /// `c8`, `f8`, `f9`, `100`, `101`).
+    ///
+    /// Mirrors [`Creature::run_kind22_combat_handler_at`] on the hero
+    /// action and movement fields.
+    pub fn run_kind22_combat_handler_at(
+        &mut self,
+        ctx: &Kind22Context,
+        effects: &mut Kind22Effects,
+        candidates: &mut [Kind22Candidate],
+    ) -> Option<bool> {
+        if !matches!(
+            self.brain.current,
+            0xc4 | 0xc5 | 0xc8 | 0xf8 | 0xf9 | 0x100 | 0x101
+        ) {
+            return None;
+        }
+        let record = self.kind.kwd_index();
+        let flags = self.kind.scoring_flags();
+        let fear = self.kind.fear();
+        let threat = self.kind.threat();
+        let base_hp = self.kind.base_hp();
+        let category = self.kind.group_fear();
+        let turn_rate = creature_record_turn_rate(record)
+            .unwrap_or(0x200);
+        let target = CombatTarget::Hero(self.id);
+        let at = self.at;
+        let mut actor = Kind22Actor {
+            target,
+            brain: &mut self.brain,
+            at,
+            facing: &mut self.facing,
+            action_id: &mut self.action_id,
+            movement_mode: &mut self.movement_mode,
+            is_imp: false,
+            fear,
+            threat,
+            base_hp,
+            category,
+            push_speed: 0x1000,
+            definition_flags: flags,
+            turn_rate,
+        };
+        Some(kind22_run_handler(
+            &mut actor,
+            ctx,
+            effects,
+            candidates,
+        ))
+    }
 }
 
 fn kind2_actor_snapshots(
@@ -16473,6 +17066,9 @@ fn kind2_actor_snapshots(
             facing: facing_yaw(creature.facing),
             scratch: links.get(&target).and_then(|ring| ring.scratch),
             flags: creature.kind.scoring_flags(),
+            message: creature.brain.current,
+            hp: creature.hp,
+            max_hp: creature.max_hp(),
         });
     }
     for hero in heroes {
@@ -16485,6 +17081,9 @@ fn kind2_actor_snapshots(
             facing: facing_yaw(hero.facing),
             scratch: links.get(&target).and_then(|ring| ring.scratch),
             flags: hero.kind.scoring_flags(),
+            message: hero.brain.current,
+            hp: hero.hp,
+            max_hp: hero.max_hp,
         });
     }
     actors
@@ -22355,6 +22954,227 @@ impl World {
                     && grid.get(room.anchor.0, room.anchor.1).is_some()
             })
             .map(|room| room.anchor)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn kind22_context(
+        &self,
+        actor: CombatTarget,
+        side: u8,
+        at: (i32, i32),
+        is_imp: bool,
+        category: u8,
+        panic: bool,
+        flags: u32,
+        now: u64,
+        grid: &Grid,
+        actors: &[Kind2ActorSnapshot],
+    ) -> Kind22Context {
+        let scratch = self
+            .combat_links
+            .get(&actor)
+            .and_then(|ring| ring.scratch);
+        let target = scratch.and_then(|scratch| {
+            kind22_target_info(scratch, actors, grid)
+        });
+        let reacquire = kind2_find_target(
+            actor,
+            side,
+            at,
+            is_imp,
+            category,
+            flags,
+            actors,
+            grid,
+            &self.combat_links,
+            &|a, b| self.script_state.allied(a, b),
+        )
+        .map(kind22_target_from_chase);
+        let live = target.filter(|info| info.live);
+        let line_of_sight = live
+            .is_some_and(|info| line_is_clear(grid, at, info.at));
+        let within_range = live
+            .is_some_and(|info| kind22_within_range(at, info.at));
+        Kind22Context {
+            now,
+            fear: panic,
+            shortcut: false,
+            select_ok: live.is_some_and(|info| {
+                info.class == 0
+                    && line_is_clear(grid, at, info.at)
+            }),
+            push_ok: live.is_some_and(|info| {
+                info.class == 0
+                    && line_is_clear(grid, at, info.at)
+            }),
+            target: live,
+            reacquire,
+            within_range,
+            line_of_sight,
+            target_point: live.map(|info| info.at),
+            ..Kind22Context::default()
+        }
+    }
+
+    fn apply_kind22_effects(
+        &mut self,
+        actor: CombatTarget,
+        effects: Kind22Effects,
+    ) {
+        if let Some(target) = effects.unlink {
+            self.unlink_combat(actor, target);
+        }
+        if effects.clear_attack {
+            self.clear_combat_scratch(actor);
+        }
+        if let Some((target, selector)) = effects.link {
+            self.link_combat_between(target, actor, selector);
+        }
+    }
+
+    /// Run one decoded kind-22 handler for a creature.
+    ///
+    /// The target, reacquisition, fear result and selection gates are
+    /// resolved from the shared snapshot and combat rings, then the
+    /// handler's ring side effects are applied. Handler `f8`'s
+    /// candidate mode/state writes stay in the local snapshot; the
+    /// actor's point post, message tail and job start are kept.
+    pub(crate) fn run_kind22_creature(
+        &mut self,
+        creature: &mut Creature,
+        side: u8,
+        grid: &Grid,
+        tick: u64,
+        actors: &[Kind2ActorSnapshot],
+    ) -> Option<bool> {
+        if !matches!(
+            creature.brain.current,
+            0xc4 | 0xc5 | 0xc8 | 0xf8 | 0xf9 | 0x100 | 0x101
+        ) {
+            return None;
+        }
+        let actor = CombatTarget::Creature(creature.id);
+        let record = creature.kind.kwd_index();
+        let flags = creature_record_flags(record)
+            .unwrap_or_else(|| creature.kind.scoring_flags());
+        let mut ctx = self.kind22_context(
+            actor,
+            side,
+            creature.at,
+            creature.kind == CreatureKind::Imp,
+            creature.kind.group_fear(),
+            creature.panic >= 3,
+            flags,
+            tick,
+            grid,
+            actors,
+        );
+        ctx.fighter = creature.brain.flags_462 & 0x01 != 0
+            || creature.brain.flags_3e9 & 0x04 != 0;
+        ctx.possessed = creature.brain.flags_462 & 0x80 != 0;
+        ctx.category_four = creature.kind.group_fear() == 4;
+        ctx.block_count_525 = creature.brain.combat_count_525;
+        ctx.selector_289_is_two = creature.brain.selector_289 == 2;
+        ctx.target_tag = creature.brain.combat_target_tag;
+        let mut candidates: Vec<Kind22Candidate> = actors
+            .iter()
+            .filter(|entry| {
+                entry.target != actor
+                    && entry.live
+                    && entry.side == side
+            })
+            .map(|entry| Kind22Candidate {
+                target: entry.target,
+                at: entry.at,
+                state_message: entry.message,
+                room_tag: 0,
+                definition_match: false,
+                hp: entry.hp,
+                max_hp: entry.max_hp,
+                selector_289: 0,
+                state_32c: 0,
+                message_kind: entry.message,
+                mode: 0,
+            })
+            .collect();
+        let mut effects = Kind22Effects::default();
+        let result = creature.run_kind22_combat_handler_at(
+            &ctx,
+            &mut effects,
+            &mut candidates,
+        )?;
+        self.apply_kind22_effects(actor, effects);
+        Some(result)
+    }
+
+    /// Run one decoded kind-22 handler for a hero.
+    ///
+    /// Same context resolution and ring effects as
+    /// [`Self::run_kind22_creature`].
+    pub(crate) fn run_kind22_hero(
+        &mut self,
+        hero: &mut Hero,
+        side: u8,
+        grid: &Grid,
+        tick: u64,
+        actors: &[Kind2ActorSnapshot],
+    ) -> Option<bool> {
+        if !matches!(
+            hero.brain.current,
+            0xc4 | 0xc5 | 0xc8 | 0xf8 | 0xf9 | 0x100 | 0x101
+        ) {
+            return None;
+        }
+        let actor = CombatTarget::Hero(hero.id);
+        let flags = hero.kind.scoring_flags();
+        let mut ctx = self.kind22_context(
+            actor,
+            side,
+            hero.at,
+            false,
+            hero.kind.group_fear(),
+            hero.panic >= 3,
+            flags,
+            tick,
+            grid,
+            actors,
+        );
+        ctx.fighter = hero.brain.flags_462 & 0x01 != 0
+            || hero.brain.flags_3e9 & 0x04 != 0;
+        ctx.possessed = hero.brain.flags_462 & 0x80 != 0;
+        ctx.category_four = hero.kind.group_fear() == 4;
+        ctx.block_count_525 = hero.brain.combat_count_525;
+        ctx.selector_289_is_two = hero.brain.selector_289 == 2;
+        ctx.target_tag = hero.brain.combat_target_tag;
+        let mut candidates: Vec<Kind22Candidate> = actors
+            .iter()
+            .filter(|entry| {
+                entry.target != actor
+                    && entry.live
+                    && entry.side == side
+            })
+            .map(|entry| Kind22Candidate {
+                target: entry.target,
+                at: entry.at,
+                state_message: entry.message,
+                room_tag: 0,
+                definition_match: false,
+                hp: entry.hp,
+                max_hp: entry.max_hp,
+                selector_289: 0,
+                state_32c: 0,
+                message_kind: entry.message,
+                mode: 0,
+            })
+            .collect();
+        let mut effects = Kind22Effects::default();
+        let result = hero.run_kind22_combat_handler_at(
+            &ctx,
+            &mut effects,
+            &mut candidates,
+        )?;
+        self.apply_kind22_effects(actor, effects);
+        Some(result)
     }
 
     /// Run kind-7 handler `10c` (`0x4708c0`) for one creature.
@@ -29984,6 +30804,15 @@ impl World {
                     {
                         let _ = creature.post_message(1, tick);
                     }
+                    if let Some(false) = self.run_kind22_creature(
+                        creature,
+                        side,
+                        &grid,
+                        tick,
+                        &chase_actors,
+                    ) {
+                        let _ = creature.post_message(1, tick);
+                    }
                     if let Some(false) = self.run_kind7_10c_creature(
                         creature, side, &grid, tick,
                     ) {
@@ -33365,6 +34194,15 @@ impl World {
                             scale_percent,
                         )
                     {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = self.run_kind22_hero(
+                        hero,
+                        hero.effective_side(),
+                        &grid,
+                        self.tick,
+                        &chase_actors,
+                    ) {
                         let _ = hero.brain.post(1, self.tick);
                     }
                     if let Some(false) = self.run_kind7_10c_hero(
@@ -54868,6 +55706,193 @@ mod tests {
         );
         assert_eq!(alone.brain.kind7_enemy_side, None);
         assert_eq!(alone.brain.current, 1);
+    }
+
+    #[test]
+    fn kind22_combat_handlers_clean_post_and_select_on_both_actors() {
+        let target = CombatTarget::Hero(2);
+        let target_info = Kind22TargetInfo {
+            target,
+            at: (5, 4),
+            live: true,
+            class: 0,
+            valid: true,
+        };
+        let mut creature =
+            Creature::new(1, CreatureKind::Horny, (4, 4));
+        creature.brain.current = 0xc5;
+        creature.brain.combat_target = Some(target);
+        let ctx = Kind22Context {
+            now: 70,
+            select_ok: true,
+            target: Some(target_info),
+            target_point: Some((5, 4)),
+            ..Kind22Context::default()
+        };
+        let mut effects = Kind22Effects::default();
+        assert_eq!(
+            creature.run_kind22_combat_handler_at(
+                &ctx,
+                &mut effects,
+                &mut [],
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.action_id, 0x10);
+        assert_eq!(creature.brain.combat_stamp_slot, 70);
+        assert_eq!(effects.link, Some((target, 0)));
+        assert!(creature.brain.combat_flag_231);
+        assert!(!creature.brain.combat_flag_232);
+
+        let mut cleanup =
+            Creature::new(2, CreatureKind::Goblin, (4, 4));
+        cleanup.brain.current = 0xc4;
+        cleanup.brain.enter_tick = 70;
+        cleanup.brain.combat_target = Some(target);
+        cleanup.brain.kind2_block_nibble = 0;
+        let cleanup_ctx = Kind22Context {
+            now: 70,
+            ..Kind22Context::default()
+        };
+        let mut effects = Kind22Effects::default();
+        assert_eq!(
+            cleanup.run_kind22_combat_handler_at(
+                &cleanup_ctx,
+                &mut effects,
+                &mut [],
+            ),
+            Some(false)
+        );
+        assert_eq!(cleanup.movement_mode, 1);
+        assert_eq!(effects.unlink, Some(target));
+        assert_eq!(cleanup.brain.combat_target, None);
+
+        let mut f8 = Creature::new(3, CreatureKind::Goblin, (4, 4));
+        f8.brain.current = 0xf8;
+        f8.brain.combat_scratch_point = Some((10, 10));
+        f8.brain.combat_scratch_count = 0;
+        f8.brain.combat_target_tag = 7;
+        let mut candidates = vec![Kind22Candidate {
+            target: CombatTarget::Hero(3),
+            at: (6, 5),
+            state_message: 1,
+            room_tag: 7,
+            definition_match: false,
+            hp: 100,
+            max_hp: 200,
+            selector_289: 0,
+            state_32c: 2,
+            message_kind: 1,
+            mode: 0,
+        }];
+        let ctx = Kind22Context {
+            now: 80,
+            target_tag: 7,
+            ..Kind22Context::default()
+        };
+        let mut effects = Kind22Effects::default();
+        assert_eq!(
+            f8.run_kind22_combat_handler_at(
+                &ctx,
+                &mut effects,
+                &mut candidates,
+            ),
+            Some(true)
+        );
+        assert_eq!(candidates[0].mode, 1);
+        assert_eq!(candidates[0].state_32c, 0);
+        assert_eq!(f8.brain.point, Some((10, 10)));
+        assert_eq!(f8.brain.current, 0xf9);
+
+        let mut far = vec![Kind22Candidate {
+            target: CombatTarget::Hero(4),
+            at: (20, 4),
+            state_message: 0xf9,
+            ..candidates[0]
+        }];
+        f8.brain.current = 0xf8;
+        assert_eq!(
+            f8.run_kind22_combat_handler_at(
+                &ctx,
+                &mut effects,
+                &mut far,
+            ),
+            Some(false)
+        );
+
+        let mut stick = Creature::new(4, CreatureKind::Goblin, (4, 4));
+        stick.brain.current = 0x100;
+        assert_eq!(
+            stick.run_kind22_combat_handler_at(
+                &ctx,
+                &mut effects,
+                &mut [],
+            ),
+            Some(false)
+        );
+        stick.brain.combat_class6_target = Some((
+            CombatTarget::Object(1),
+            (5, 4),
+        ));
+        stick.facing = (-0x1000, 0);
+        for _ in 0..8 {
+            assert_eq!(
+                stick.run_kind22_combat_handler_at(
+                    &ctx,
+                    &mut effects,
+                    &mut [],
+                ),
+                Some(true)
+            );
+            if stick.action_id == 0x37 {
+                break;
+            }
+        }
+        assert_eq!(stick.action_id, 0x37);
+
+        let mut busy = Creature::new(5, CreatureKind::Goblin, (4, 4));
+        for id in [0xf9, 0x101] {
+            busy.brain.current = id;
+            busy.action_id = 0x23;
+            assert_eq!(
+                busy.run_kind22_combat_handler_at(
+                    &ctx,
+                    &mut effects,
+                    &mut [],
+                ),
+                Some(true)
+            );
+            busy.action_id = 0;
+            assert_eq!(
+                busy.run_kind22_combat_handler_at(
+                    &ctx,
+                    &mut effects,
+                    &mut [],
+                ),
+                Some(false)
+            );
+        }
+
+        let mut hero = test_hero(903, (4, 4), 100);
+        hero.brain.current = 0xc5;
+        hero.brain.combat_target = Some(target);
+        let hero_ctx = Kind22Context {
+            now: 71,
+            select_ok: true,
+            target: Some(target_info),
+            ..Kind22Context::default()
+        };
+        let mut effects = Kind22Effects::default();
+        assert_eq!(
+            hero.run_kind22_combat_handler_at(
+                &hero_ctx,
+                &mut effects,
+                &mut [],
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.action_id, 0x10);
+        assert_eq!(effects.link, Some((target, 0)));
     }
 
     #[test]

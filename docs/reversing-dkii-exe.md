@@ -7565,8 +7565,21 @@ kind-8/`0x3d` room object on the creature's Torture Chamber tile, posts
 `0x80` and raises creature event 8; its action/coordinate tail remains
 unported. The Torture Chamber cleanup handlers `82` and `84` clear the
 creature scratch words at `+0x64`/`+0x66`/`+0x68`, and `82` also
-cancels an active job other than `0x15`. Other per-message handler
-bodies remain unported.
+cancels an active job other than `0x15`. The kind-22 combat family
+`c4`, `c5`, `c8`, `f8`, `f9`, `100` and `101` runs from both passes
+through `run_kind22_creature`/`run_kind22_hero`. `c4`/`c5`/`c8` share
+the block cleanup and flag clears, model the fighter/possessed gates,
+fear delay (`kind2_block_34`), attack jobs `0x10`/`0x11` with their
+`combat_stamp_slot`/`combat_stamp_11` stamps, selector-1 ring links,
+`c8` movement modes and claim fallback, and the `c5` line-of-sight point
+post. `f8` scans the same-side snapshot for a target-tag match, rejects a
+far `0xf9` candidate, posts the `0xfb` scratch point with flag `0x80` for
+an Imp, posts 1 then `0xf9`, and starts job `0x4f` from definition bit 0.
+Candidate mode/state writes stay in the local snapshot in the world
+wrapper. `f9`/`101` follow the active-job predicate, and `100` turns on
+the class-6 target then posts `0x101` and starts job `0x37`. The
+`0x45FF30` shortcut, push vectors, manager events and log strings remain
+stand-ins. Other per-message handler bodies remain unported.
 
 ### Kind 7: the 25 per-message handlers
 
