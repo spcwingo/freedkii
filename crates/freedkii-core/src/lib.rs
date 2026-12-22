@@ -16456,6 +16456,7 @@ struct Kind2ActorSnapshot {
     message: u16,
     hp: i32,
     max_hp: i32,
+    state_32c: u16,
 }
 
 /// One owned thing scanned by kind-22 handler `f8` (`0x470E50`).
@@ -16463,6 +16464,8 @@ struct Kind2ActorSnapshot {
 pub struct Kind22Candidate {
     /// Thing identity.
     pub target: CombatTarget,
+    /// Owning side id.
+    pub side: u8,
     /// Tile position.
     pub at: (i32, i32),
     /// Message state `[thing+0x25D]`.
@@ -16939,6 +16942,511 @@ fn kind22_within_range(a: (i32, i32), b: (i32, i32)) -> bool {
     squared <= 0x5000
 }
 
+/// One actor view shared by the kind-23, kind-25 and kind-31 bodies.
+struct KindActor<'a> {
+    brain: &'a mut MessageBrain,
+    at: (i32, i32),
+    facing: &'a mut (i32, i32),
+    action_id: &'a mut u8,
+}
+
+fn kind_actor_creature(creature: &mut Creature) -> KindActor<'_> {
+    let at = creature.at;
+    KindActor {
+        brain: &mut creature.brain,
+        at,
+        facing: &mut creature.facing,
+        action_id: &mut creature.action_id,
+    }
+}
+
+fn kind_actor_hero(hero: &mut Hero) -> KindActor<'_> {
+    let at = hero.at;
+    KindActor {
+        brain: &mut hero.brain,
+        at,
+        facing: &mut hero.facing,
+        action_id: &mut hero.action_id,
+    }
+}
+
+fn kind_rng_draw(rng: &mut u32) -> u32 {
+    *rng = map_rng_step(*rng);
+    map_rng_draw(*rng)
+}
+
+/// Inputs for kind-31 handlers `8b`, `8c` and `8d`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kind31Context {
+    /// Radius from `0x44CC60` (4 or 8).
+    pub radius: i32,
+    /// Whether another class-0 thing shares the tile.
+    pub other_class0: bool,
+    /// Target thing tile centre.
+    pub target_point: Option<(i32, i32)>,
+    /// Whether `0x4A96B0` reports the target centre empty.
+    pub target_center_empty: bool,
+    /// Whether definition job 8/`0x14` allows the job choice.
+    pub job_ok: bool,
+    /// Whether the tile has a room action from `0x4CDC60`.
+    pub room_has_action: bool,
+    /// `now - [room+0x53]`.
+    pub room_age: u64,
+    /// `4 * [0x6DD618]`.
+    pub room_limit: u64,
+}
+
+fn kind23_d5_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    tick: u64,
+) -> bool {
+    if wind_job_active(*actor.action_id) {
+        return true;
+    }
+    if !actor.brain.post(0xd6, tick).accepted {
+        return false;
+    }
+    let yaw = facing_yaw(*actor.facing).unwrap_or(0);
+    let step = 0x1000i64;
+    let ox = ((step * i64::from(motion::sin_angle_6b59e8(yaw)))
+        >> 16) as i32;
+    let oy = ((step * i64::from(motion::cos_angle_6b61e8(yaw)))
+        >> 16) as i32;
+    let dest = (
+        ((actor.at.0 << 12) + ox) >> 12,
+        ((actor.at.1 << 12) + oy) >> 12,
+    );
+    if dest != actor.at
+        && grid.get(dest.0, dest.1).is_some()
+        && line_is_clear(grid, actor.at, dest)
+    {
+        actor.brain.combat_scratch_point = Some(dest);
+    }
+    actor.brain.kind23_deadline = tick.saturating_add(10);
+    true
+}
+
+fn kind23_d6_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    pit_ok: bool,
+    tile_occupied: bool,
+) -> bool {
+    actor.brain.kind23_bit15 = false;
+    if actor.brain.kind23_deadline >= tick {
+        return true;
+    }
+    match actor.brain.kind23_state {
+        1 => {
+            actor.brain.kind23_state = 2;
+            if tile_occupied && pit_ok {
+                actor.brain.combat_scratch_point = Some(actor.at);
+                *actor.facing = rotate_facing((0, -1), 0x300);
+            }
+            true
+        }
+        2 => {
+            actor.brain.kind23_state = 0;
+            true
+        }
+        _ => {
+            if !wind_job_active(*actor.action_id)
+                && tile_occupied
+                && pit_ok
+            {
+                actor.brain.kind23_state = 1;
+            }
+            true
+        }
+    }
+}
+
+fn kind25_check(actor: &mut KindActor<'_>) -> bool {
+    if actor.brain.owner_flags_76 & 4 == 0 {
+        actor.brain.kind25_bit20 = false;
+        return false;
+    }
+    true
+}
+
+fn kind25_bb_body(
+    actor: &mut KindActor<'_>,
+    owner_tile: Option<(i32, i32)>,
+    tick: u64,
+) -> bool {
+    if !kind25_check(actor) {
+        return false;
+    }
+    let target = owner_tile.unwrap_or(actor.at);
+    actor.brain.point = Some(target);
+    actor.brain.point_flag = 0;
+    if actor.brain.post(0xbc, tick).accepted {
+        return true;
+    }
+    actor.brain.kind25_bit20 = false;
+    false
+}
+
+fn kind25_bc_body(
+    actor: &mut KindActor<'_>,
+    owner_tile: Option<(i32, i32)>,
+    tick: u64,
+) -> bool {
+    if !kind25_check(actor) {
+        return false;
+    }
+    let owner = owner_tile.unwrap_or(actor.at);
+    actor.brain.point = Some(owner);
+    if actor.at != owner {
+        let _ = actor.brain.post(0xbb, tick);
+    }
+    actor.brain.point_flag = 0;
+    let _ = actor.brain.post(0xbd, tick);
+    true
+}
+
+fn kind25_blocked(grid: &Grid, at: (i32, i32)) -> bool {
+    matches!(
+        grid.get(at.0, at.1),
+        None | Some(Tile::Rock)
+            | Some(Tile::Gold)
+            | Some(Tile::Gems)
+            | Some(Tile::Water)
+            | Some(Tile::Lava)
+    )
+}
+
+fn kind25_bd_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    rng: &mut u32,
+    owner_tile: Option<(i32, i32)>,
+    tick: u64,
+) -> bool {
+    if !kind25_check(actor) {
+        return false;
+    }
+    let owner = owner_tile.unwrap_or(actor.at);
+    let cx = (owner.0 << 12) + 0x800;
+    let cy = (owner.1 << 12) + 0x800;
+    let start = (kind_rng_draw(rng) & 3) as usize;
+    for step in 0..4 {
+        let (dx, dy) = TORTURE_WHEEL_STRIDE[(start + step) & 3];
+        if dx.abs().max(dy.abs()) > 2 {
+            continue;
+        }
+        let tile = (owner.0 + dx, owner.1 + dy);
+        if kind25_blocked(grid, tile) {
+            continue;
+        }
+        let n = kind_rng_draw(rng) % 9;
+        let ox = (n % 3) as i32 - 1;
+        let oy = (n / 3) as i32 - 1;
+        let x12 = (cx & !0xfff) | ((cx | (ox * 0x2aa)) & 0xfff);
+        let y12 = (cy & !0xfff) | ((cy | (oy * 0x2aa)) & 0xfff);
+        actor.brain.kind2_point = Some((x12, y12));
+        actor.brain.point = Some((x12 >> 12, y12 >> 12));
+        actor.brain.point_flag = 0;
+        if actor.brain.post(0xbd, tick).accepted {
+            return true;
+        }
+    }
+    actor.brain.kind25_bit20 = false;
+    false
+}
+
+fn kind31_8b_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    rng: &mut u32,
+    tick: u64,
+    ctx: &Kind31Context,
+) -> bool {
+    let _ = ctx.radius;
+    let base = if ctx.other_class0 {
+        ctx.target_point.unwrap_or(actor.at)
+    } else {
+        let roll = kind_rng_draw(rng) % 100;
+        if roll <= 0x23 {
+            ctx.target_point.unwrap_or(actor.at)
+        } else {
+            actor.at
+        }
+    };
+    let jx = (kind_rng_draw(rng) % 0x555 + 0x555) as i32;
+    let jy = (kind_rng_draw(rng) % 0x555 + 0x555) as i32;
+    let x12 = (base.0 << 12) + jx;
+    let y12 = (base.1 << 12) + jy;
+    let tile = (x12 >> 12, y12 >> 12);
+    if grid.get(tile.0, tile.1).is_none() {
+        return false;
+    }
+    actor.brain.kind2_point = Some((x12, y12));
+    actor.brain.point = Some(tile);
+    actor.brain.point_flag = 0x80;
+    if actor.brain.post(0x8c, tick).accepted {
+        return true;
+    }
+    let _ = actor.brain.post(1, tick);
+    false
+}
+
+fn kind31_8c_body(
+    actor: &mut KindActor<'_>,
+    rng: &mut u32,
+    tick: u64,
+    ctx: &Kind31Context,
+) -> bool {
+    if ctx.other_class0 && actor.brain.post(0x8b, tick).accepted {
+        return true;
+    }
+    if !ctx.target_center_empty || !ctx.job_ok {
+        return false;
+    }
+    let roll = kind_rng_draw(rng) % 100;
+    let job = if roll > 30 {
+        0x45
+    } else {
+        let _arg = kind_rng_draw(rng) % 2 + 1;
+        0x46
+    };
+    *actor.action_id = job;
+    actor.brain.point_flag = 0;
+    let _ = actor.brain.post(0x8d, tick);
+    true
+}
+
+fn kind31_8d_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    tile_occupied: bool,
+    ctx: &Kind31Context,
+) -> bool {
+    let cache = actor.brain.kind31_cache;
+    if actor.brain.think_count == 1 || actor.at == cache {
+        let changed = cache != (0, 0) && cache != actor.at;
+        actor.brain.kind31_cache = actor.at;
+        if changed && actor.brain.post(0x8b, tick).accepted {
+            *actor.action_id = 0;
+            return true;
+        }
+        if wind_job_active(*actor.action_id) {
+            return true;
+        }
+    }
+    if tile_occupied && ctx.room_has_action {
+        return actor.brain.post(0x8b, tick).accepted;
+    }
+    if !tile_occupied {
+        return actor.brain.post(0x8b, tick).accepted;
+    }
+    if ctx.room_age > ctx.room_limit {
+        return false;
+    }
+    actor.brain.post(0x8b, tick).accepted
+}
+
+macro_rules! impl_kind_handlers {
+    ($ty:ty, $actor:ident) => {
+        impl $ty {
+            /// Run kind-23 handler `d5`.
+            pub fn run_kind23_d5_handler_at(
+                &mut self,
+                grid: &Grid,
+                tick: u64,
+            ) -> Option<bool> {
+                if self.brain.current != 0xd5 {
+                    return None;
+                }
+                let mut actor = $actor(self);
+                Some(kind23_d5_body(&mut actor, grid, tick))
+            }
+
+            /// Run kind-23 handler `d6`.
+            pub fn run_kind23_d6_handler_at(
+                &mut self,
+                tick: u64,
+                pit_ok: bool,
+                tile_occupied: bool,
+            ) -> Option<bool> {
+                if self.brain.current != 0xd6 {
+                    return None;
+                }
+                let mut actor = $actor(self);
+                Some(kind23_d6_body(
+                    &mut actor,
+                    tick,
+                    pit_ok,
+                    tile_occupied,
+                ))
+            }
+
+            /// Run kind-25 handler `bb`.
+            pub fn run_kind25_bb_handler_at(
+                &mut self,
+                grid: &Grid,
+                owner_tile: Option<(i32, i32)>,
+                tick: u64,
+            ) -> Option<bool> {
+                if self.brain.current != 0xbb {
+                    return None;
+                }
+                let _ = grid;
+                let mut actor = $actor(self);
+                Some(kind25_bb_body(&mut actor, owner_tile, tick))
+            }
+
+            /// Run kind-25 handler `bc`.
+            pub fn run_kind25_bc_handler_at(
+                &mut self,
+                owner_tile: Option<(i32, i32)>,
+                tick: u64,
+            ) -> Option<bool> {
+                if self.brain.current != 0xbc {
+                    return None;
+                }
+                let mut actor = $actor(self);
+                Some(kind25_bc_body(&mut actor, owner_tile, tick))
+            }
+
+            /// Run kind-25 handler `bd`.
+            pub fn run_kind25_bd_handler_at(
+                &mut self,
+                grid: &Grid,
+                rng: &mut u32,
+                owner_tile: Option<(i32, i32)>,
+                tick: u64,
+            ) -> Option<bool> {
+                if self.brain.current != 0xbd {
+                    return None;
+                }
+                let mut actor = $actor(self);
+                Some(kind25_bd_body(
+                    &mut actor,
+                    grid,
+                    rng,
+                    owner_tile,
+                    tick,
+                ))
+            }
+
+            /// Run kind-31 handler `8b`.
+            pub fn run_kind31_8b_handler_at(
+                &mut self,
+                grid: &Grid,
+                rng: &mut u32,
+                tick: u64,
+                ctx: &Kind31Context,
+            ) -> Option<bool> {
+                if self.brain.current != 0x8b {
+                    return None;
+                }
+                let mut actor = $actor(self);
+                Some(kind31_8b_body(
+                    &mut actor,
+                    grid,
+                    rng,
+                    tick,
+                    ctx,
+                ))
+            }
+
+            /// Run kind-31 handler `8c`.
+            pub fn run_kind31_8c_handler_at(
+                &mut self,
+                rng: &mut u32,
+                tick: u64,
+                ctx: &Kind31Context,
+            ) -> Option<bool> {
+                if self.brain.current != 0x8c {
+                    return None;
+                }
+                let mut actor = $actor(self);
+                Some(kind31_8c_body(&mut actor, rng, tick, ctx))
+            }
+
+            /// Run kind-31 handler `8d`.
+            pub fn run_kind31_8d_handler_at(
+                &mut self,
+                grid: &Grid,
+                tick: u64,
+                tile_occupied: bool,
+                ctx: &Kind31Context,
+            ) -> Option<bool> {
+                if self.brain.current != 0x8d {
+                    return None;
+                }
+                let _ = grid;
+                let mut actor = $actor(self);
+                Some(kind31_8d_body(
+                    &mut actor,
+                    tick,
+                    tile_occupied,
+                    ctx,
+                ))
+            }
+        }
+    };
+}
+
+impl_kind_handlers!(Creature, kind_actor_creature);
+impl_kind_handlers!(Hero, kind_actor_hero);
+
+fn kind22_candidates_from_actors(
+    actors: &[Kind2ActorSnapshot],
+) -> Vec<Kind22Candidate> {
+    actors
+        .iter()
+        .map(|entry| Kind22Candidate {
+            target: entry.target,
+            side: entry.side,
+            at: entry.at,
+            state_message: entry.message,
+            room_tag: 0,
+            definition_match: false,
+            hp: entry.hp,
+            max_hp: entry.max_hp,
+            selector_289: 0,
+            state_32c: entry.state_32c,
+            message_kind: entry.message,
+            mode: 0,
+        })
+        .collect()
+}
+
+fn apply_kind22_candidate_updates(
+    candidates: &[Kind22Candidate],
+    creatures: &mut [Creature],
+    heroes: &mut [Hero],
+) {
+    for candidate in candidates {
+        match candidate.target {
+            CombatTarget::Creature(id) => {
+                if let Some(entry) =
+                    creatures.iter_mut().find(|entry| entry.id == id)
+                {
+                    if candidate.mode != 0 {
+                        entry.movement_mode = candidate.mode;
+                    }
+                    entry.brain.combat_state_32c = candidate.state_32c;
+                }
+            }
+            CombatTarget::Hero(id) => {
+                if let Some(entry) =
+                    heroes.iter_mut().find(|entry| entry.id == id)
+                {
+                    if candidate.mode != 0 {
+                        entry.movement_mode = candidate.mode;
+                    }
+                    entry.brain.combat_state_32c = candidate.state_32c;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Creature {
     /// Run one decoded kind-22 combat handler for a creature (`c4`, `c5`,
     /// `c8`, `f8`, `f9`, `100`, `101`).
@@ -17069,6 +17577,7 @@ fn kind2_actor_snapshots(
             message: creature.brain.current,
             hp: creature.hp,
             max_hp: creature.max_hp(),
+            state_32c: creature.brain.combat_state_32c,
         });
     }
     for hero in heroes {
@@ -17084,6 +17593,7 @@ fn kind2_actor_snapshots(
             message: hero.brain.current,
             hp: hero.hp,
             max_hp: hero.max_hp,
+            state_32c: hero.brain.combat_state_32c,
         });
     }
     actors
@@ -23046,6 +23556,7 @@ impl World {
         grid: &Grid,
         tick: u64,
         actors: &[Kind2ActorSnapshot],
+        candidates: &mut [Kind22Candidate],
     ) -> Option<bool> {
         if !matches!(
             creature.brain.current,
@@ -23076,33 +23587,30 @@ impl World {
         ctx.block_count_525 = creature.brain.combat_count_525;
         ctx.selector_289_is_two = creature.brain.selector_289 == 2;
         ctx.target_tag = creature.brain.combat_target_tag;
-        let mut candidates: Vec<Kind22Candidate> = actors
+        let mut local: Vec<Kind22Candidate> = candidates
             .iter()
+            .copied()
             .filter(|entry| {
                 entry.target != actor
-                    && entry.live
                     && entry.side == side
-            })
-            .map(|entry| Kind22Candidate {
-                target: entry.target,
-                at: entry.at,
-                state_message: entry.message,
-                room_tag: 0,
-                definition_match: false,
-                hp: entry.hp,
-                max_hp: entry.max_hp,
-                selector_289: 0,
-                state_32c: 0,
-                message_kind: entry.message,
-                mode: 0,
+                    && entry.hp > 0
             })
             .collect();
         let mut effects = Kind22Effects::default();
         let result = creature.run_kind22_combat_handler_at(
             &ctx,
             &mut effects,
-            &mut candidates,
+            &mut local,
         )?;
+        for updated in &local {
+            if let Some(entry) = candidates
+                .iter_mut()
+                .find(|entry| entry.target == updated.target)
+            {
+                entry.mode = updated.mode;
+                entry.state_32c = updated.state_32c;
+            }
+        }
         self.apply_kind22_effects(actor, effects);
         Some(result)
     }
@@ -23118,6 +23626,7 @@ impl World {
         grid: &Grid,
         tick: u64,
         actors: &[Kind2ActorSnapshot],
+        candidates: &mut [Kind22Candidate],
     ) -> Option<bool> {
         if !matches!(
             hero.brain.current,
@@ -23146,33 +23655,30 @@ impl World {
         ctx.block_count_525 = hero.brain.combat_count_525;
         ctx.selector_289_is_two = hero.brain.selector_289 == 2;
         ctx.target_tag = hero.brain.combat_target_tag;
-        let mut candidates: Vec<Kind22Candidate> = actors
+        let mut local: Vec<Kind22Candidate> = candidates
             .iter()
+            .copied()
             .filter(|entry| {
                 entry.target != actor
-                    && entry.live
                     && entry.side == side
-            })
-            .map(|entry| Kind22Candidate {
-                target: entry.target,
-                at: entry.at,
-                state_message: entry.message,
-                room_tag: 0,
-                definition_match: false,
-                hp: entry.hp,
-                max_hp: entry.max_hp,
-                selector_289: 0,
-                state_32c: 0,
-                message_kind: entry.message,
-                mode: 0,
+                    && entry.hp > 0
             })
             .collect();
         let mut effects = Kind22Effects::default();
         let result = hero.run_kind22_combat_handler_at(
             &ctx,
             &mut effects,
-            &mut candidates,
+            &mut local,
         )?;
+        for updated in &local {
+            if let Some(entry) = candidates
+                .iter_mut()
+                .find(|entry| entry.target == updated.target)
+            {
+                entry.mode = updated.mode;
+                entry.state_32c = updated.state_32c;
+            }
+        }
         self.apply_kind22_effects(actor, effects);
         Some(result)
     }
@@ -30407,6 +30913,8 @@ impl World {
             keeper,
             &self.combat_links,
         );
+        let mut kind22_candidates =
+            kind22_candidates_from_actors(&chase_actors);
 
         // Research is the researcher's own skill, so only the kinds with a
         // research rate staff a library. A library tile seats one researcher,
@@ -30810,6 +31318,85 @@ impl World {
                         &grid,
                         tick,
                         &chase_actors,
+                        &mut kind22_candidates,
+                    ) {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    if let Some(false) = creature.run_kind23_d5_handler_at(
+                        &grid, tick,
+                    ) {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    let kind_occupied = !matches!(
+                        grid.get(creature.at.0, creature.at.1),
+                        None | Some(Tile::Rock)
+                            | Some(Tile::Gold)
+                            | Some(Tile::Gems)
+                    );
+                    let kind_pit = grid.get(creature.at.0, creature.at.1)
+                        == Some(Tile::CombatPit);
+                    if let Some(false) = creature.run_kind23_d6_handler_at(
+                        tick, kind_pit, kind_occupied,
+                    ) {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    let kind25_owner = self.owner_position(side, keeper);
+                    if let Some(false) = creature.run_kind25_bb_handler_at(
+                        &grid,
+                        Some(kind25_owner),
+                        tick,
+                    ) {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    if let Some(false) = creature.run_kind25_bc_handler_at(
+                        Some(kind25_owner),
+                        tick,
+                    ) {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    if let Some(false) = creature.run_kind25_bd_handler_at(
+                        &grid,
+                        &mut self.map_rng,
+                        Some(kind25_owner),
+                        tick,
+                    ) {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    let kind31_ctx = Kind31Context {
+                        other_class0: chase_actors.iter().any(|entry| {
+                            entry.live
+                                && entry.at == creature.at
+                                && entry.target
+                                    != CombatTarget::Creature(creature.id)
+                        }),
+                        radius: 4,
+                        target_point: None,
+                        target_center_empty: true,
+                        job_ok: true,
+                        room_has_action: false,
+                        room_age: 0,
+                        room_limit: 1,
+                    };
+                    if let Some(false) = creature.run_kind31_8b_handler_at(
+                        &grid,
+                        &mut self.map_rng,
+                        tick,
+                        &kind31_ctx,
+                    ) {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    if let Some(false) = creature.run_kind31_8c_handler_at(
+                        &mut self.map_rng,
+                        tick,
+                        &kind31_ctx,
+                    ) {
+                        let _ = creature.post_message(1, tick);
+                    }
+                    if let Some(false) = creature.run_kind31_8d_handler_at(
+                        &grid,
+                        tick,
+                        kind_occupied,
+                        &kind31_ctx,
                     ) {
                         let _ = creature.post_message(1, tick);
                     }
@@ -32474,6 +33061,11 @@ impl World {
                 target.action_flags |= 0x08;
             }
         }
+        apply_kind22_candidate_updates(
+            &kind22_candidates,
+            &mut creatures,
+            &mut self.heroes,
+        );
         self.grid = grid;
         self.doors = doors;
         self.creatures = creatures;
@@ -33883,6 +34475,8 @@ impl World {
             keeper,
             &self.combat_links,
         );
+        let mut kind22_candidates =
+            kind22_candidates_from_actors(&chase_actors);
         let hero_sides: Vec<(u32, (i32, i32), u8)> = heroes
             .iter()
             .filter(|hero| hero.hp > 0 && hero.chicken_timer == 0)
@@ -34202,6 +34796,87 @@ impl World {
                         &grid,
                         self.tick,
                         &chase_actors,
+                        &mut kind22_candidates,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero.run_kind23_d5_handler_at(
+                        &grid, self.tick,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let kind_occupied = !matches!(
+                        grid.get(hero.at.0, hero.at.1),
+                        None | Some(Tile::Rock)
+                            | Some(Tile::Gold)
+                            | Some(Tile::Gems)
+                    );
+                    let kind_pit = grid.get(hero.at.0, hero.at.1)
+                        == Some(Tile::CombatPit);
+                    if let Some(false) = hero.run_kind23_d6_handler_at(
+                        self.tick, kind_pit, kind_occupied,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let hero_side = hero.effective_side();
+                    let kind25_owner =
+                        self.owner_position(hero_side, keeper);
+                    if let Some(false) = hero.run_kind25_bb_handler_at(
+                        &grid,
+                        Some(kind25_owner),
+                        self.tick,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero.run_kind25_bc_handler_at(
+                        Some(kind25_owner),
+                        self.tick,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero.run_kind25_bd_handler_at(
+                        &grid,
+                        &mut self.map_rng,
+                        Some(kind25_owner),
+                        self.tick,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let kind31_ctx = Kind31Context {
+                        other_class0: chase_actors.iter().any(|entry| {
+                            entry.live
+                                && entry.at == hero.at
+                                && entry.target
+                                    != CombatTarget::Hero(hero.id)
+                        }),
+                        radius: 4,
+                        target_point: None,
+                        target_center_empty: true,
+                        job_ok: true,
+                        room_has_action: false,
+                        room_age: 0,
+                        room_limit: 1,
+                    };
+                    if let Some(false) = hero.run_kind31_8b_handler_at(
+                        &grid,
+                        &mut self.map_rng,
+                        self.tick,
+                        &kind31_ctx,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero.run_kind31_8c_handler_at(
+                        &mut self.map_rng,
+                        self.tick,
+                        &kind31_ctx,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    if let Some(false) = hero.run_kind31_8d_handler_at(
+                        &grid,
+                        self.tick,
+                        kind_occupied,
+                        &kind31_ctx,
                     ) {
                         let _ = hero.brain.post(1, self.tick);
                     }
@@ -35577,6 +36252,11 @@ impl World {
                 target.action_flags |= 0x08;
             }
         }
+        apply_kind22_candidate_updates(
+            &kind22_candidates,
+            &mut creatures,
+            &mut heroes,
+        );
         doors.retain(|door| door.hp > 0);
         self.grid = grid;
         self.doors = doors;
@@ -55774,6 +56454,7 @@ mod tests {
         f8.brain.combat_target_tag = 7;
         let mut candidates = vec![Kind22Candidate {
             target: CombatTarget::Hero(3),
+            side: 0,
             at: (6, 5),
             state_message: 1,
             room_tag: 7,
@@ -55893,6 +56574,138 @@ mod tests {
         );
         assert_eq!(hero.action_id, 0x10);
         assert_eq!(effects.link, Some((target, 0)));
+    }
+
+    #[test]
+    fn kind23_kind25_and_kind31_handlers_run_on_both_actors() {
+        let grid =
+            Grid::new(20, 20, vec![Tile::Floor; 20 * 20]).unwrap();
+        let mut d5 = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        d5.brain.current = 0xd5;
+        d5.facing = (1, 0);
+        assert_eq!(d5.run_kind23_d5_handler_at(&grid, 100), Some(true));
+        assert_eq!(d5.brain.current, 0xd6);
+        assert_eq!(d5.brain.kind23_deadline, 110);
+        assert_eq!(d5.brain.combat_scratch_point, Some((5, 4)));
+        d5.brain.current = 0xd6;
+        d5.brain.kind23_deadline = 0;
+        d5.action_id = 0;
+        assert_eq!(
+            d5.run_kind23_d6_handler_at(100, true, true),
+            Some(true)
+        );
+        assert_eq!(d5.brain.kind23_state, 1);
+        assert_eq!(
+            d5.run_kind23_d6_handler_at(100, false, true),
+            Some(true)
+        );
+        assert_eq!(d5.brain.kind23_state, 2);
+        assert_eq!(
+            d5.run_kind23_d6_handler_at(100, false, false),
+            Some(true)
+        );
+        assert_eq!(d5.brain.kind23_state, 0);
+
+        let owner = Some((8, 8));
+        let mut bb = Creature::new(2, CreatureKind::Goblin, (4, 4));
+        bb.brain.current = 0xbb;
+        bb.brain.owner_flags_76 = 4;
+        assert_eq!(
+            bb.run_kind25_bb_handler_at(&grid, owner, 110),
+            Some(true)
+        );
+        assert_eq!(bb.brain.current, 0xbc);
+        assert_eq!(bb.brain.point, owner);
+        let mut bc = Creature::new(3, CreatureKind::Goblin, (4, 4));
+        bc.brain.current = 0xbc;
+        bc.brain.owner_flags_76 = 4;
+        assert_eq!(bc.run_kind25_bc_handler_at(owner, 111), Some(true));
+        assert_eq!(bc.brain.current, 0xbd);
+        let mut bd = Creature::new(4, CreatureKind::Goblin, (4, 4));
+        bd.brain.current = 0xbd;
+        bd.brain.owner_flags_76 = 4;
+        let mut rng = 1u32;
+        assert_eq!(
+            bd.run_kind25_bd_handler_at(&grid, &mut rng, owner, 112),
+            Some(true)
+        );
+        let (tx, ty) = bd.brain.point.unwrap();
+        assert!((tx - 8).abs() <= 1 && (ty - 8).abs() <= 1);
+
+        let ctx = Kind31Context {
+            other_class0: true,
+            target_point: Some((6, 6)),
+            target_center_empty: true,
+            job_ok: true,
+            ..Kind31Context::default()
+        };
+        let mut b8 = Creature::new(5, CreatureKind::Goblin, (4, 4));
+        b8.brain.current = 0x8b;
+        let mut rng = 3u32;
+        assert_eq!(
+            b8.run_kind31_8b_handler_at(&grid, &mut rng, 120, &ctx),
+            Some(true)
+        );
+        assert_eq!(b8.brain.current, 0x8c);
+        assert_eq!(b8.brain.point_flag, 0x80);
+        assert_eq!(b8.brain.point, Some((6, 6)));
+        let ctx_8c = Kind31Context {
+            other_class0: false,
+            ..ctx
+        };
+        let mut c8 = Creature::new(6, CreatureKind::Goblin, (4, 4));
+        c8.brain.current = 0x8c;
+        c8.action_id = 0;
+        let mut rng = 4u32;
+        assert_eq!(
+            c8.run_kind31_8c_handler_at(&mut rng, 121, &ctx_8c),
+            Some(true)
+        );
+        assert!(matches!(c8.action_id, 0x45 | 0x46));
+        assert_eq!(c8.brain.current, 0x8d);
+        let mut d8 = Creature::new(7, CreatureKind::Goblin, (4, 4));
+        d8.brain.current = 0x8d;
+        d8.brain.kind31_cache = (3, 3);
+        d8.brain.think_count = 1;
+        d8.action_id = 0x45;
+        assert_eq!(
+            d8.run_kind31_8d_handler_at(&grid, 122, false, &ctx),
+            Some(true)
+        );
+        assert_eq!(d8.brain.current, 0x8b);
+        assert_eq!(d8.action_id, 0);
+
+        let mut hero = test_hero(904, (4, 4), 100);
+        hero.brain.current = 0xbc;
+        hero.brain.owner_flags_76 = 4;
+        assert_eq!(hero.run_kind25_bc_handler_at(owner, 130), Some(true));
+        assert_eq!(hero.brain.current, 0xbd);
+
+        let snap = Kind2ActorSnapshot {
+            target: CombatTarget::Hero(55),
+            side: 0,
+            live: true,
+            at: (6, 5),
+            facing: None,
+            scratch: None,
+            flags: 0,
+            message: 1,
+            hp: 100,
+            max_hp: 200,
+            state_32c: 2,
+        };
+        let mut candidates = kind22_candidates_from_actors(&[snap]);
+        candidates[0].mode = 1;
+        candidates[0].state_32c = 0;
+        let mut heroes = vec![test_hero(55, (6, 5), 100)];
+        let mut creatures = Vec::new();
+        apply_kind22_candidate_updates(
+            &candidates,
+            &mut creatures,
+            &mut heroes,
+        );
+        assert_eq!(heroes[0].movement_mode, 1);
+        assert_eq!(heroes[0].brain.combat_state_32c, 0);
     }
 
     #[test]

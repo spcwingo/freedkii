@@ -602,6 +602,20 @@ pub struct MessageBrain {
     pub combat_block_28: u16,
     /// Kind-22 extra word `creature+0x525`.
     pub combat_count_525: u8,
+    /// Kind-22 candidate state word `thing+0x32c`.
+    pub combat_state_32c: u16,
+    /// Kind-23 handler `d5`/`d6` deadline (`brain+0xab`).
+    pub kind23_deadline: u64,
+    /// Kind-23 handler `d6` state (`brain+0xa7`).
+    pub kind23_state: u16,
+    /// Bit 15 of `creature+0x3e5` cleared by `d6`.
+    pub kind23_bit15: bool,
+    /// Bit 20 of `creature+0x3e5` cleared by kind 25.
+    pub kind25_bit20: bool,
+    /// Kind-31 handler `8d` position cache (`brain+0xac`/`+0xb0`).
+    pub kind31_cache: (i32, i32),
+    /// Kind-31 target thing word (`creature+0x3b8`).
+    pub kind31_target: u32,
 }
 
 impl Default for MessageBrain {
@@ -753,6 +767,13 @@ impl Default for MessageBrain {
             combat_class6_target: None,
             combat_block_28: 0,
             combat_count_525: 0,
+            combat_state_32c: 0,
+            kind23_deadline: 0,
+            kind23_state: 0,
+            kind23_bit15: false,
+            kind25_bit20: false,
+            kind31_cache: (0, 0),
+            kind31_target: 0,
         }
     }
 }

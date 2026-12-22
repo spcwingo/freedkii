@@ -7575,11 +7575,20 @@ fear delay (`kind2_block_34`), attack jobs `0x10`/`0x11` with their
 post. `f8` scans the same-side snapshot for a target-tag match, rejects a
 far `0xf9` candidate, posts the `0xfb` scratch point with flag `0x80` for
 an Imp, posts 1 then `0xf9`, and starts job `0x4f` from definition bit 0.
-Candidate mode/state writes stay in the local snapshot in the world
-wrapper. `f9`/`101` follow the active-job predicate, and `100` turns on
-the class-6 target then posts `0x101` and starts job `0x37`. The
+Candidate mode/state writes are copied back from the wrapper's local
+scan into the pass-wide candidate list and applied to the actors at the
+end of each pass. `f9`/`101` follow the active-job predicate, and `100`
+turns on the class-6 target then posts `0x101` and starts job `0x37`. The
 `0x45FF30` shortcut, push vectors, manager events and log strings remain
-stand-ins. Other per-message handler bodies remain unported.
+stand-ins. Kind 23 `d5`/`d6`, kind 25 `bb`..`bd` and kind 31 `8b`..`8d`
+run from both passes as well: `d5` posts `0xd6`, steps along the facing
+table offset and arms the `+0xab` deadline; `d6` clears `+0x3e5` bit 15
+and walks the pit state machine; kind 25 gates on owner `+0x76` bit 2,
+posts the `0xbc`/`0xbb`/`0xbd` points and clears `+0x3e5` bit 20 on
+failure; `8b`/`8c`/`8d` pick the point/job tail, the `0x45`/`0x46` job
+choice and the cached-position `0x8b` repost. Target-thing resolution,
+room-action and path stand-ins follow the port's existing policy. Other
+per-message handler bodies remain unported.
 
 ### Kind 7: the 25 per-message handlers
 

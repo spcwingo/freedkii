@@ -4623,11 +4623,10 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
 The following decoded handler groups are still open. Priority is by
 direct effect on play:
 
-1. **Combat and target state.** Kind-31 `8b`..`8d`, kind-23 `d5`,
-   `d6`, kind-25 `bb`..`bd`, and kind-28 `e5`..`e7`, `ec`, `ed` (the
-   kind-22 `c4`, `c5`, `c8`, `f8`, `f9`, `100`, `101` rows are now
-   implemented on both actors). These change acquisition, engagement
-   and damage timing, so they matter most for moment-to-moment parity.
+1. **Combat and target state.** Kind-28 `e5`..`e7`, `ec` and `ed` are
+   the remaining decoded combat/state rows (the kind-22 `c4`, `c5`,
+   `c8`, `f8`, `f9`, `100`, `101`, kind-23 `d5`/`d6`, kind-25 `bb`..`bd`
+   and kind-31 `8b`..`8d` rows are now implemented on both actors).
 2. **Job and room actions.** Kind-7 `f0`/`f1` (default-terrain spiral),
    kind-27 `106`, kind-24 `c9`..`cb` Rogue trap work, kind-29 `f3`/`102`
    follow checks, kind-30 `f4`/`f5` thrown and wall-hit state, and any
@@ -4639,13 +4638,11 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest handler batch adds kind-22 `c4`, `c5`, `c8`, `f8`, `f9`,
-`100` and `101` on both actors (`run_kind22_combat_handler_at` and the
-world wrappers `run_kind22_creature`/`run_kind22_hero`). The shared
-cleanup, attack job/ring effects, fear delay, `c8` modes, `f8` scratch
-point scan and `100` class-6 target are kept in transient `MessageBrain`
-fields; `f8` candidate mode/state updates remain snapshot-local in the
-world wrapper. The previous batch added kind-7 `10c` and kind-27 `d9`.
+The latest handler batch adds kind-23 `d5`/`d6`, kind-25 `bb`..`bd`
+and kind-31 `8b`..`8d` on both actors, and persists kind-22 `f8`
+candidate mode/state updates through each pass's candidate list and
+end-of-pass apply. The earlier batch added kind-22 `c4`, `c5`, `c8`,
+`f8`, `f9`, `100`, `101`, kind-7 `10c` and kind-27 `d9`.
 
 A full behaviour-identical clone is a multi-year project of the scale of
 KeeperFX. M0, M0.5 and part of M3 give a verified data foundation and a playable
