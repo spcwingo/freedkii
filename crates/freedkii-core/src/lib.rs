@@ -16576,7 +16576,7 @@ impl Default for Kind22Context {
 }
 
 /// World side effects requested by one kind-22 handler call.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Kind22Effects {
     /// Target to unlink from the actor ring (`0x45D850`).
     pub unlink: Option<CombatTarget>,
@@ -16584,6 +16584,8 @@ pub struct Kind22Effects {
     pub clear_attack: bool,
     /// Append the actor to the target's ring with this selector.
     pub link: Option<(CombatTarget, u8)>,
+    /// Optional log message for manager-event stand-ins.
+    pub log_message: Option<String>,
 }
 
 struct Kind22Actor<'a> {
@@ -16643,8 +16645,13 @@ fn kind22_c4_body(
     if actor.brain.enter_tick == ctx.now {
         *actor.movement_mode = 1;
         if actor.brain.kind2_block_nibble != 3 {
-            // Manager event 6 is a log-only omission in the port.
+            effects.log_message = Some(format!(
+                "Manager event 6: tile ({}, {}).",
+                actor.at.0, actor.at.1,
+            ));
         }
+        // Movement mode 1 is set above; the 0x4ba8e0 Play Speech call
+        // remains a log-only stand-in (audio system not in core).
     }
     kind22_c5_body(actor, ctx, effects)
 }
@@ -24615,6 +24622,9 @@ impl World {
         if let Some((target, selector)) = effects.link {
             self.link_combat_between(target, actor, selector);
         }
+        if let Some(message) = effects.log_message {
+            self.log(message);
+        }
     }
 
     /// Run one decoded kind-22 handler for a creature.
@@ -24776,7 +24786,7 @@ impl World {
     ///   loop (0x484360 + 0x483240) remains a stub.
     /// - Kind-10c: palette write and vtable call remain log-only omissions.
     /// - Kind-7 47: sound/event details remain log-only.
-    /// - Manager event 6 is a log-only stand-in.
+    /// - Manager event 6 is now logged through the kind-22 effect path.
     pub fn run_kind7_10c_creature(
         &mut self,
         creature: &mut Creature,
