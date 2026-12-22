@@ -6987,6 +6987,8 @@ point-and-wait loop:
   additionally filters by definition `+0xf4` bit 4 and uses `0x4ea480`.
 - `0xb5` (`0x458570`): calls `0x484360(id, 0xc)` + `0x483240(0xdf)` per
   party member when `creature+0x462` bit 2 is set, and always posts `0xb6`.
+  The port runs the `0xb6` post from both simple-handler passes; the
+  party-member notification loop remains unmodelled.
 - `0xb6` (`0x458610`): active-job guard; reads the `+0xd7`/`+0xdb` position
   and tests it with `0x44c890`, posting `0xb3` when invalid; when the tile
   event from `0x4a96b0` is non-zero it returns 1, otherwise calls
@@ -7580,7 +7582,9 @@ four ids the trap-damage predicate answers for" above.
 
 - `4b` (`0x46d110`): copies the creature position to a point, overwrites
   its third dword with `0x2000`, calls `0x4ac0d0(creature, &point)`,
-  clears `creature+0x3cc` and returns 1.
+  clears `creature+0x3cc` and returns 1. The port runs this from both
+  simple-handler passes: it stores the tile-centre point with z `0x2000`
+  in `MessageBrain::torture_point` and clears `skip_scale_setting`.
 - `4e` (`0x46da30`): calls the clock `0x50b3c0` and discards the result.
   When no job other than `0x15` is active it starts action 18 (job `0x12`)
   through `0x48e430(creature, 0x12, 0, 0, 0)`. Always returns 1.
@@ -7754,7 +7758,9 @@ four ids the trap-damage predicate answers for" above.
   `0x48ead0(creature, job)` and reads word `[jobObject+0x19]`; it then
   plays a manager sound with `definition+0x6e3` and that word at the
   creature and stores the returned handle at `creature+0x2e`. It
-  returns 1 when a job other than `0x15` is active, else 0.
+  returns 1 when a job other than `0x15` is active, else 0. The port
+  runs the job start and active-job result from both simple-handler
+  passes and omits the periodic sound call.
 
 **`ce`, `cf`, `d3` and the `fc`..`fe` chain.**
 

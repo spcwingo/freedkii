@@ -4402,9 +4402,13 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   bit `0x8000`, while `47` success clears `DeadBodyOnDestroy`. The
   `0x4c71d0` calls and exact original room-exit order remain open. The
   `0x487db0` scale write also clears `+0x58`/`+0x5c`; the port keeps both
-  words in `MessageBrain`. With the shared
-  no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`, plus the simple
-  `4e` job start, `c7` movement-mode clear, the `fb` counter at
+  words in `MessageBrain`. Kind-7 point handler `4b` now stores the
+  tile-centre point with z `0x2000` in `MessageBrain::torture_point`
+  and clears the scale-skip flag; kind-7 `c3` starts action `0x2b` on
+  think 1 and reports whether another job is active; kind-18 `b5`
+  posts `0xb6` (its party-notification loop is unmodelled). With the
+  shared no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`, plus
+  the simple `4e` job start, `c7` movement-mode clear, the `fb` counter at
   `brain+0x7e` (1 for 30 calls, then movement mode 0 on the 31st), and
   heroes now carry both movement mode and `PrisonOwner`. The
   kind-14 Prison handler `72` now checks the tile, posts `0x73` and

@@ -7024,8 +7024,11 @@ impl Creature {
     }
 
     /// scale; `f7` starts job `0x2b` while the `brain+0x7e` deadline is
-    /// open; `f6` answers whether both horizontal force components are
-    /// nonzero; `58` delays its outer post by `kind2_delay`, starting
+    /// open; `4b` re-registers the tile-centre point and clears the
+    /// scale skip; `c3` starts job `0x2b` on think 1 and reports the
+    /// active job; kind-18 `b5` posts `0xb6`; `f6` answers whether both
+    /// horizontal force components are nonzero; `58` delays its outer
+    /// post by `kind2_delay`, starting
     /// action `0x2b` while early and forcing outer id 1 after the post;
     /// `10a` toggles bit 0 of `+0xf2`, posts `0xcf` and writes
     /// the position point on think count 8; `10b` and `ee` return 1;
@@ -7050,11 +7053,27 @@ impl Creature {
             0x37 | 0x3a | 0x81 | 0xaf | 0xc6 | 0xda | 0xfa => {
                 Some(false)
             }
+            0x4b => {
+                let px = self.at.0 * TILE_UNITS + 0x800;
+                let py = self.at.1 * TILE_UNITS + 0x800;
+                self.brain.torture_point = (px, py, 0x2000);
+                self.brain.skip_scale_setting = false;
+                Some(true)
+            }
             0x4e => {
                 if !wind_job_active(self.action_id) {
                     start_work_action(self, 0x12, (0, 0));
                 }
                 Some(true)
+            }
+            0xb5 => Some(self.post_message(0xb6, tick).accepted),
+            0xc3 => {
+                if self.brain.think_count == 1 {
+                    let _ = start_action_block(
+                        self, 0x2b, self.at, Some(1),
+                    );
+                }
+                Some(wind_job_active(self.action_id))
             }
             0x58 => {
                 if wind_job_active(self.action_id) {
@@ -10928,11 +10947,27 @@ impl Hero {
             0x37 | 0x3a | 0x81 | 0xaf | 0xc6 | 0xda | 0xfa => {
                 Some(false)
             }
+            0x4b => {
+                let px = self.at.0 * TILE_UNITS + 0x800;
+                let py = self.at.1 * TILE_UNITS + 0x800;
+                self.brain.torture_point = (px, py, 0x2000);
+                self.brain.skip_scale_setting = false;
+                Some(true)
+            }
             0x4e => {
                 if !wind_job_active(self.action_id) {
                     start_hero_work_action(self, 0x12, (0, 0));
                 }
                 Some(true)
+            }
+            0xb5 => Some(self.brain.post(0xb6, tick).accepted),
+            0xc3 => {
+                if self.brain.think_count == 1 {
+                    let _ = start_hero_action_block(
+                        self, 0x2b, self.at, Some(1),
+                    );
+                }
+                Some(wind_job_active(self.action_id))
             }
             0x58 => {
                 if wind_job_active(self.action_id) {
@@ -54426,6 +54461,58 @@ mod tests {
         assert_eq!(hero.run_simple_message_handler(86), Some(false));
         assert_eq!(hero.brain.fb_count, 0x1f);
         assert_eq!(hero.movement_mode, 0);
+    }
+
+    #[test]
+    fn simple_kind_7_and_kind_18_handlers_follow_jobs_and_points() {
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 5));
+        creature.brain.current = 0x4b;
+        creature.brain.skip_scale_setting = true;
+        creature.brain.torture_point = (0, 0, 0);
+        assert_eq!(creature.run_simple_message_handler(10), Some(true));
+        assert_eq!(
+            creature.brain.torture_point,
+            (4 * 0x1000 + 0x800, 5 * 0x1000 + 0x800, 0x2000)
+        );
+        assert!(!creature.brain.skip_scale_setting);
+
+        creature.brain.current = 0xc3;
+        creature.brain.think_count = 1;
+        creature.action_id = 0;
+        assert_eq!(creature.run_simple_message_handler(11), Some(true));
+        assert_eq!(creature.action_id, 0x2b);
+        assert_eq!(creature.action_timer, 2);
+        creature.brain.think_count = 2;
+        creature.action_id = 0;
+        assert_eq!(creature.run_simple_message_handler(12), Some(false));
+        creature.action_id = 0x14;
+        assert_eq!(creature.run_simple_message_handler(13), Some(true));
+
+        creature.brain.current = 0xb5;
+        creature.brain.outer = 1;
+        assert_eq!(creature.run_simple_message_handler(14), Some(true));
+        assert_eq!(creature.brain.current, 0xb6);
+
+        let mut hero = test_hero(907, (6, 7), 100);
+        hero.brain.current = 0x4b;
+        hero.brain.skip_scale_setting = true;
+        assert_eq!(hero.run_simple_message_handler(20), Some(true));
+        assert_eq!(
+            hero.brain.torture_point,
+            (6 * 0x1000 + 0x800, 7 * 0x1000 + 0x800, 0x2000)
+        );
+        assert!(!hero.brain.skip_scale_setting);
+        hero.brain.current = 0xc3;
+        hero.brain.think_count = 1;
+        hero.action_id = 0;
+        assert_eq!(hero.run_simple_message_handler(21), Some(true));
+        assert_eq!(hero.action_id, 0x2b);
+        hero.brain.think_count = 2;
+        hero.action_id = 0;
+        assert_eq!(hero.run_simple_message_handler(22), Some(false));
+        hero.brain.current = 0xb5;
+        assert_eq!(hero.run_simple_message_handler(23), Some(true));
+        assert_eq!(hero.brain.current, 0xb6);
     }
 
     #[test]
