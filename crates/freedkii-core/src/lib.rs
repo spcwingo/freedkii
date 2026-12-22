@@ -24770,6 +24770,13 @@ impl World {
     /// the message-7 room stand-in. Without an enemy Treasury it posts
     /// message 1. The palette-colour write, creature vtable `+0x24` and
     /// the `0x484360`/`0x4ba8e0` notifications are log-only omissions.
+    ///
+    /// Port progress:
+    /// - Kind-18 b5: basic 0xb6 post is wired; party-member notification
+    ///   loop (0x484360 + 0x483240) remains a stub.
+    /// - Kind-10c: palette write and vtable call remain log-only omissions.
+    /// - Kind-7 47: sound/event details remain log-only.
+    /// - Manager event 6 is a log-only stand-in.
     pub fn run_kind7_10c_creature(
         &mut self,
         creature: &mut Creature,
