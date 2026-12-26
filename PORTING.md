@@ -4634,10 +4634,12 @@ direct effect on play:
    `creature_actions`. Kind-27 `106`, kind-29 `f3`/`102`, kind-7
    `f0`/`f1` and kind-24 `c9`..`cb` are now implemented.
 3. **Owner, party and manager side effects.** Kind-18 `b5` party loop
-   (GoodJob = 0xc stand-in; full per-member loop needs world access),
-   `10c` palette/vtable/notifications now modelled as `Kind10cEffects`
-   (stand-ins for audio/render), kind-7 `47` sound/event details,
-   and other manager calls that currently have log-only stand-ins.
+   (GoodJob = 0xc stand-in gated on `+0x462` bit 2, which the port never
+   sets; full per-member loop needs `script_state.party_members` and a
+   `PartyId` on Creature/Hero), `10c` palette/vtable/notifications now
+   modelled as `Kind10cEffects` (stand-ins for audio/render), kind-7 `47`
+   sound/event details, and other manager calls that currently have
+   log-only stand-ins.
 4. **Non-handler systems.** Original art, setup screens, original save
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.

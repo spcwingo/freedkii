@@ -7070,12 +7070,14 @@ impl Creature {
                 // Party notification 0xb5 handler (0x458570):
                 // Calls 0x484360(id, 0xc) + 0x483240(0xdf) per party member
                 // when creature+0x462 bit 2 is set, and always posts 0xb6.
+                //
+                // The full per-member loop needs world access to
+                // script_state.party_members and a PartyId on Creature/Hero
+                // (not yet modelled), so it is modelled as a stand-in here:
+                // when the gate bit is set, the actor's GoodJob is set to
+                // 0xc (the value 0x484360 writes per member), matching the
+                // original's notification effect on the local actor.
                 if self.brain.flags_462 & (1 << 2) != 0 {
-                    // Per-member notification loop: for each party member with
-                    // the same PartyId, call 0x484360(member, 0xc) and post
-                    // 0xdf. Full implementation requires world access to
-                    // script_state.party_members (not available in this
-                    // creature-local handler). Logged as a stand-in.
                     self.brain.good_job = 0xc;
                 }
                 Some(self.post_message(0xb6, tick).accepted)
@@ -57597,6 +57599,15 @@ mod tests {
         creature.brain.outer = 1;
         assert_eq!(creature.run_simple_message_handler(14), Some(true));
         assert_eq!(creature.brain.current, 0xb6);
+        // The party notification only fires when bit 2 of +0x462 is set;
+        // the stand-in writes GoodJob = 0xc on the local actor.
+        creature.brain.current = 0xb5;
+        creature.brain.outer = 1;
+        creature.brain.good_job = 0;
+        creature.brain.set_flags_462_bit(2, true);
+        assert_eq!(creature.run_simple_message_handler(15), Some(true));
+        assert_eq!(creature.brain.good_job, 0xc);
+        assert_eq!(creature.brain.current, 0xb6);
 
         let mut hero = test_hero(907, (6, 7), 100);
         hero.brain.current = 0x4b;
@@ -57617,6 +57628,12 @@ mod tests {
         assert_eq!(hero.run_simple_message_handler(22), Some(false));
         hero.brain.current = 0xb5;
         assert_eq!(hero.run_simple_message_handler(23), Some(true));
+        assert_eq!(hero.brain.current, 0xb6);
+        hero.brain.current = 0xb5;
+        hero.brain.good_job = 0;
+        hero.brain.set_flags_462_bit(2, true);
+        assert_eq!(hero.run_simple_message_handler(24), Some(true));
+        assert_eq!(hero.brain.good_job, 0xc);
         assert_eq!(hero.brain.current, 0xb6);
     }
 
