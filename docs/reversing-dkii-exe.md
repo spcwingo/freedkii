@@ -7864,8 +7864,9 @@ four ids the trap-damage predicate answers for" above.
   lower id), records it in `kind7_enemy_side`, arms the deadline for
   `0xf0` ticks, and posts `0x2c` to the actor's first owned Treasury
   through the message-7 room stand-in. With no enemy Treasury it posts
-  1. The palette-colour write, vtable call and manager notifications
-  remain log-only omissions.
+  1. The palette-colour write, vtable `+0x24` call and
+  `0x484360`/`0x4ba8e0` notifications are now modelled as
+  `Kind10cEffects` (log-only stand-ins for audio/render).
 - `10d` (`0x47c730`): with a job other than `0x15` active it returns
   1. Otherwise it rolls the LCG at `context+0x15a0` modulo 100 and
   scans the 12-byte `{low, high, job}` bands at `0x68a488` when

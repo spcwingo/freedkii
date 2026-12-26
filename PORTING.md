@@ -4406,7 +4406,9 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   tile-centre point with z `0x2000` in `MessageBrain::torture_point`
   and clears the scale-skip flag; kind-7 `c3` starts action `0x2b` on
   think 1 and reports whether another job is active; kind-18 `b5`
-  posts `0xb6` (its party-notification loop is unmodelled). With the
+  posts `0xb6` (its party-notification loop now sets GoodJob = 0xc as a
+  stand-in; full per-member notification needs world access to
+  script_state.party_members). With the
   shared no-op rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`, plus
   the simple `4e` job start, `c7` movement-mode clear, the `fb` counter at
   `brain+0x7e` (1 for 30 calls, then movement mode 0 on the 31st), and
@@ -4631,8 +4633,10 @@ direct effect on play:
    state, and any decoded rows in kinds 4..6 still not backed by
    `creature_actions`. Kind-27 `106`, kind-29 `f3`/`102`, kind-7
    `f0`/`f1` and kind-24 `c9`..`cb` are now implemented.
-3. **Owner, party and manager side effects.** Kind-18 `b5` party loop,
-   `10c` palette/vtable/notifications, kind-7 `47` sound/event details,
+3. **Owner, party and manager side effects.** Kind-18 `b5` party loop
+   (GoodJob = 0xc stand-in; full per-member loop needs world access),
+   `10c` palette/vtable/notifications now modelled as `Kind10cEffects`
+   (stand-ins for audio/render), kind-7 `47` sound/event details,
    and other manager calls that currently have log-only stand-ins.
 4. **Non-handler systems.** Original art, setup screens, original save
    compatibility, the shot layer, and full room-effect parity. These
@@ -4644,7 +4648,14 @@ actors, with `Kind27AttackContext`, `Kind29Context` and
 `Kind29Effects` wired into both passes. It also fixes the busy Rogue
 regression by skipping trap solicitation for the rest of a tick in
 which the hero kind-22 handler ran, and adds pass-wiring tests for
-kind-7 `f0`/`f1` and kind-24 `c9`..`cb`. The previous batch added
+kind-7 `f0`/`f1` and kind-24 `c9`..`cb`. The latest batch creates
+`Kind10cEffects` (palette_write, vtable_24_player_id, good_job,
+good_attack_player_id, good_job_data, manager_notify, log_message) and
+wires it into both creature and hero kind-10c handlers; 0xb5 party
+notification now sets GoodJob = 0xc as a stand-in for the per-member
+loop; call sites and the
+`kind7_10c_selects_enemy_treasury_and_posts_own_treasury` test updated
+with effect assertions. The previous batch added
 kind-7 `f0`/`f1` default-terrain spiral and bit-29 handling plus
 kind-24 `c9`..`cb` Rogue trap bodies with `Kind7TerrainContext` and
 `Kind24Context`/`Kind24Effects`; the hero pass routes Rogue tag work

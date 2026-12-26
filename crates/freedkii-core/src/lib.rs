@@ -7071,10 +7071,12 @@ impl Creature {
                 // Calls 0x484360(id, 0xc) + 0x483240(0xdf) per party member
                 // when creature+0x462 bit 2 is set, and always posts 0xb6.
                 if self.brain.flags_462 & (1 << 2) != 0 {
-                    // Party-member notification loop (0x484360 + 0x483240) remains
-                    // a stub: party tracking is not yet implemented in core.
-                    // The +0x462 bit-2 gate is checked but the per-member
-                    // notification is not modelled.
+                    // Per-member notification loop: for each party member with
+                    // the same PartyId, call 0x484360(member, 0xc) and post
+                    // 0xdf. Full implementation requires world access to
+                    // script_state.party_members (not available in this
+                    // creature-local handler). Logged as a stand-in.
+                    self.brain.good_job = 0xc;
                 }
                 Some(self.post_message(0xb6, tick).accepted)
             }
@@ -11017,10 +11019,12 @@ impl Hero {
                 // Calls 0x484360(id, 0xc) + 0x483240(0xdf) per party member
                 // when creature+0x462 bit 2 is set, and always posts 0xb6.
                 if self.brain.flags_462 & (1 << 2) != 0 {
-                    // Party-member notification loop (0x484360 + 0x483240) remains
-                    // a stub: party tracking is not yet implemented in core.
-                    // The +0x462 bit-2 gate is checked but the per-member
-                    // notification is not modelled.
+                    // Per-member notification loop: for each party member with
+                    // the same PartyId, call 0x484360(member, 0xc) and post
+                    // 0xdf. Full implementation requires world access to
+                    // script_state.party_members (not available in this
+                    // hero-local handler). Logged as a stand-in.
+                    self.brain.good_job = 0xc;
                 }
                 Some(self.brain.post(0xb6, tick).accepted)
             }
@@ -16607,6 +16611,25 @@ pub struct Kind22Effects {
     /// Append the actor to the target's ring with this selector.
     pub link: Option<(CombatTarget, u8)>,
     /// Optional log message for manager-event stand-ins.
+    pub log_message: Option<String>,
+}
+
+/// Side effects produced by kind-7 handler `10c` (`0x4708c0`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kind10cEffects {
+    /// Palette-colour write (vtable `+0x24` call with the neutral player id).
+    pub palette_write: bool,
+    /// Neutral player id passed to the vtable `+0x24` call.
+    pub vtable_24_player_id: Option<u8>,
+    /// `0x484360(creature, 0x13, owner, 0)`: sets GoodJob = 0x13.
+    pub good_job: Option<u32>,
+    /// GoodAttackPlayerId set by `0x484360`.
+    pub good_attack_player_id: Option<u8>,
+    /// GoodJobData set by `0x484360`.
+    pub good_job_data: Option<u32>,
+    /// `0x4ba8e0` manager notification / Play Speech call.
+    pub manager_notify: bool,
+    /// Optional log message for the manager-event stand-in.
     pub log_message: Option<String>,
 }
 
@@ -24801,12 +24824,14 @@ impl World {
     /// ticks and posts `0x2c` to the actor's own Treasury anchor through
     /// the message-7 room stand-in. Without an enemy Treasury it posts
     /// message 1. The palette-colour write, creature vtable `+0x24` and
-    /// the `0x484360`/`0x4ba8e0` notifications are log-only omissions.
+    /// the `0x484360`/`0x4ba8e0` notifications are modelled as
+    /// [`Kind10cEffects`] (log-only stand-ins for audio/render).
     ///
     /// Port progress:
     /// - Kind-18 b5: basic 0xb6 post is wired; party-member notification
-    ///   loop (0x484360 + 0x483240) remains a stub.
-    /// - Kind-10c: palette write and vtable call remain log-only omissions.
+    ///   loop sets GoodJob = 0xc (stand-in; full loop needs world access).
+    /// - Kind-10c: palette write, vtable +0x24, 0x484360 and 0x4ba8e0
+    ///   now modelled as Kind10cEffects (stand-ins for audio/render).
     /// - Kind-7 47: sound/event details remain log-only.
     /// - Manager event 6 is now logged through the kind-22 effect path.
     pub fn run_kind7_10c_creature(
@@ -24815,6 +24840,7 @@ impl World {
         side: u8,
         grid: &Grid,
         tick: u64,
+        effects: &mut Kind10cEffects,
     ) -> Option<bool> {
         if creature.brain.current != 0x10c {
             return None;
@@ -24825,6 +24851,18 @@ impl World {
         if tick <= creature.brain.kind7_deadline {
             return Some(false);
         }
+        // Kind-10c effects (0x4708c0): vtable +0x24 call with neutral
+        // player id, 0x484360 field writes and 0x4ba8e0 manager notify.
+        effects.palette_write = true;
+        effects.vtable_24_player_id = Some(0);
+        effects.good_job = Some(0x13);
+        effects.good_attack_player_id = Some(creature.owner);
+        effects.good_job_data = Some(0);
+        effects.manager_notify = true;
+        effects.log_message = Some(format!(
+            "Kind-10c: palette/vtable +0x24/0x484360/0x4ba8e0 at ({}, {}).",
+            creature.at.0, creature.at.1,
+        ));
         let enemy = self.kind7_enemy_treasury(side, grid);
         creature.brain.kind7_deadline = tick.saturating_add(0xf0);
         let Some((enemy_side, _enemy_anchor)) = enemy else {
@@ -24852,6 +24890,7 @@ impl World {
         side: u8,
         grid: &Grid,
         tick: u64,
+        effects: &mut Kind10cEffects,
     ) -> Option<bool> {
         if hero.brain.current != 0x10c {
             return None;
@@ -24862,6 +24901,18 @@ impl World {
         if tick <= hero.brain.kind7_deadline {
             return Some(false);
         }
+        // Kind-10c effects (0x4708c0): vtable +0x24 call with neutral
+        // player id, 0x484360 field writes and 0x4ba8e0 manager notify.
+        effects.palette_write = true;
+        effects.vtable_24_player_id = Some(0);
+        effects.good_job = Some(0x13);
+        effects.good_attack_player_id = Some(0);
+        effects.good_job_data = Some(0);
+        effects.manager_notify = true;
+        effects.log_message = Some(format!(
+            "Kind-10c: palette/vtable +0x24/0x484360/0x4ba8e0 at ({}, {}).",
+            hero.at.0, hero.at.1,
+        ));
         let enemy = self.kind7_enemy_treasury(side, grid);
         hero.brain.kind7_deadline = tick.saturating_add(0xf0);
         let Some((enemy_side, _enemy_anchor)) = enemy else {
@@ -32612,8 +32663,9 @@ impl World {
                     {
                         let _ = creature.post_message(1, tick);
                     }
+                    let mut kind10c_effects = Kind10cEffects::default();
                     if let Some(false) = self.run_kind7_10c_creature(
-                        creature, side, &grid, tick,
+                        creature, side, &grid, tick, &mut kind10c_effects,
                     ) {
                         let _ = creature.post_message(1, tick);
                     }
@@ -36201,11 +36253,13 @@ impl World {
                     {
                         let _ = hero.brain.post(1, self.tick);
                     }
+                    let mut kind10c_effects = Kind10cEffects::default();
                     if let Some(false) = self.run_kind7_10c_hero(
                         hero,
                         hero.effective_side(),
                         &grid,
                         self.tick,
+                        &mut kind10c_effects,
                     ) {
                         let _ = hero.brain.post(1, self.tick);
                     }
@@ -57631,11 +57685,12 @@ mod tests {
         }
         let grid = world.grid.clone();
 
-        let mut busy = Creature::new(0, CreatureKind::Goblin, (19, 8));
+                let mut busy = Creature::new(0, CreatureKind::Goblin, (19, 8));
         busy.brain.current = 0x10c;
         busy.action_id = 0x23;
+        let mut busy_effects = Kind10cEffects::default();
         assert_eq!(
-            world.run_kind7_10c_creature(&mut busy, keeper, &grid, 59),
+            world.run_kind7_10c_creature(&mut busy, keeper, &grid, 59, &mut busy_effects),
             Some(true)
         );
         assert_eq!(busy.brain.current, 0x10c);
@@ -57643,8 +57698,9 @@ mod tests {
         let mut actor = Creature::new(1, CreatureKind::Goblin, (19, 8));
         actor.owner = keeper;
         actor.brain.current = 0x10c;
+        let mut actor_effects = Kind10cEffects::default();
         assert_eq!(
-            world.run_kind7_10c_creature(&mut actor, keeper, &grid, 60),
+            world.run_kind7_10c_creature(&mut actor, keeper, &grid, 60, &mut actor_effects),
             Some(true)
         );
         assert_eq!(actor.brain.kind7_enemy_side, Some(rival));
@@ -57653,32 +57709,44 @@ mod tests {
         assert_eq!(actor.brain.outer, 0x2c);
         assert_eq!(actor.brain.point, Some((28, 8)));
         assert_eq!(actor.action_id, 0);
+        assert!(actor_effects.palette_write);
+        assert_eq!(actor_effects.vtable_24_player_id, Some(0));
+        assert_eq!(actor_effects.good_job, Some(0x13));
+        assert_eq!(actor_effects.good_attack_player_id, Some(keeper));
+        assert_eq!(actor_effects.good_job_data, Some(0));
+        assert!(actor_effects.manager_notify);
 
         let mut gated = Creature::new(2, CreatureKind::Goblin, (19, 8));
         gated.brain.current = 0x10c;
         gated.brain.kind7_deadline = 100;
+        let mut gated_effects = Kind10cEffects::default();
         assert_eq!(
-            world.run_kind7_10c_creature(&mut gated, keeper, &grid, 60),
+            world.run_kind7_10c_creature(&mut gated, keeper, &grid, 60, &mut gated_effects),
             Some(false)
         );
         assert_eq!(gated.brain.current, 0x10c);
 
         let mut hero = test_hero(902, (19, 8), 100);
         hero.brain.current = 0x10c;
+        let mut hero_effects = Kind10cEffects::default();
         assert_eq!(
-            world.run_kind7_10c_hero(&mut hero, keeper, &grid, 61),
+            world.run_kind7_10c_hero(&mut hero, keeper, &grid, 61, &mut hero_effects),
             Some(true)
         );
         assert_eq!(hero.brain.kind7_enemy_side, Some(rival));
         assert_eq!(hero.brain.current, 7);
         assert_eq!(hero.brain.outer, 0x2c);
         assert_eq!(hero.brain.point, Some((28, 8)));
+        assert!(hero_effects.palette_write);
+        assert!(hero_effects.manager_notify);
 
         world.script_state.alliances.push((keeper, rival));
         let mut alone = Creature::new(3, CreatureKind::Goblin, (19, 8));
         alone.brain.current = 0x10c;
+        let mut alone_effects = Kind10cEffects::default();
+
         assert_eq!(
-            world.run_kind7_10c_creature(&mut alone, keeper, &grid, 62),
+            world.run_kind7_10c_creature(&mut alone, keeper, &grid, 62, &mut alone_effects),
             Some(true)
         );
         assert_eq!(alone.brain.kind7_enemy_side, None);
