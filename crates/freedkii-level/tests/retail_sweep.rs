@@ -103,7 +103,6 @@ fn block_builder_accepts_dirt_and_floor() {
 }
 
 #[test]
-#[ignore = "long: plays all twenty retail realms for up to 20000 ticks"]
 fn every_retail_realm_reaches_a_decisive_outcome() {
     let Some(dir) = maps_dir() else {
         eprintln!("skipping: set DK2_DATA to the Data directory");
