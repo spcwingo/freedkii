@@ -7066,7 +7066,18 @@ impl Creature {
                 }
                 Some(true)
             }
-            0xb5 => Some(self.post_message(0xb6, tick).accepted),
+            0xb5 => {
+                // Party notification 0xb5 handler (0x458570):
+                // Calls 0x484360(id, 0xc) + 0x483240(0xdf) per party member
+                // when creature+0x462 bit 2 is set, and always posts 0xb6.
+                if self.brain.flags_462 & (1 << 2) != 0 {
+                    // Party-member notification loop (0x484360 + 0x483240) remains
+                    // a stub: party tracking is not yet implemented in core.
+                    // The +0x462 bit-2 gate is checked but the per-member
+                    // notification is not modelled.
+                }
+                Some(self.post_message(0xb6, tick).accepted)
+            }
             0xc3 => {
                 if self.brain.think_count == 1 {
                     let _ = start_action_block(
@@ -11001,7 +11012,18 @@ impl Hero {
                 }
                 Some(true)
             }
-            0xb5 => Some(self.brain.post(0xb6, tick).accepted),
+            0xb5 => {
+                // Party notification 0xb5 handler (0x458570):
+                // Calls 0x484360(id, 0xc) + 0x483240(0xdf) per party member
+                // when creature+0x462 bit 2 is set, and always posts 0xb6.
+                if self.brain.flags_462 & (1 << 2) != 0 {
+                    // Party-member notification loop (0x484360 + 0x483240) remains
+                    // a stub: party tracking is not yet implemented in core.
+                    // The +0x462 bit-2 gate is checked but the per-member
+                    // notification is not modelled.
+                }
+                Some(self.brain.post(0xb6, tick).accepted)
+            }
             0xc3 => {
                 if self.brain.think_count == 1 {
                     let _ = start_hero_action_block(
