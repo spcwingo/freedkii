@@ -21718,6 +21718,8 @@ pub struct PlacedKeeper {
     pub mana: u32,
     /// The centre of its dungeon heart, from the map's owned heart tiles.
     pub heart_at: (i32, i32),
+    /// The four AI policy bytes from `Players.kld` block `0x9a..0x9d`.
+    pub ai_policy: [u8; 4],
     /// The creatures the file places for it.
     pub creatures: Vec<PlacedCreature>,
     /// Its own `Variables.kld` `CREATURE_POOL` counts and per-type portal
@@ -21750,6 +21752,10 @@ pub struct RivalKeeper {
     pub name: String,
     /// AI personality byte from `Players.kld`.
     pub personality: u8,
+    /// The four AI policy bytes from `Players.kld` block `0x9a..0x9d`, in
+    /// record order. Byte 0 low bits are the research-move chance and byte
+    /// 3 low bits the imprisoned-creature action.
+    pub ai_policy: [u8; 4],
     /// Its purse: the gold `Players.kld` gave it, then what its Casino tiles
     /// yield through [`World::run_rival_economy`], less what its builders,
     /// doors, traps and paydays spend. The rooms it builds are instant, so it
@@ -22352,6 +22358,7 @@ impl World {
                 id: placed.id,
                 name: placed.name.clone(),
                 personality: placed.personality,
+                ai_policy: placed.ai_policy,
                 gold: placed.gold,
                 mana: placed.mana,
                 heart_at: placed.heart_at,
@@ -32786,6 +32793,11 @@ impl World {
                 *seats.entry(seat_owner).or_insert(0) += 1;
                 seats
             });
+        let rival_ai_policy: BTreeMap<u8, [u8; 4]> = self
+            .rivals
+            .iter()
+            .map(|rival| (rival.id, rival.ai_policy))
+            .collect();
         let mut researchers: BTreeMap<u8, usize> = creatures
             .iter()
             .filter(|creature| creature.job == Job::Research)
@@ -34233,21 +34245,44 @@ impl World {
                         let at_seat = grid.get(creature.at.0, creature.at.1) == Some(Tile::Library)
                             && seat_owner == owner;
                         if at_seat || was_researching || *employed < seats {
-                            if !was_researching {
-                                *employed += 1;
-                            }
-                            creature.job = Job::Research;
-                            if !at_seat {
-                                if let Some(target) = grid.find_nearest_usable(
-                                    creature.at,
-                                    Tile::Library,
-                                    owner,
-                                    keeper,
-                                ) {
-                                    step_creature(creature, &mut grid, &mut doors, owner, target);
+                            // `0x4f59af`: the planner rolls `random % 3`
+                            // and skips taking a new researcher when the
+                            // roll is below the policy byte's low two bits.
+                            let move_chance = rival_ai_policy
+                                .get(&owner)
+                                .map_or(0, |policy| policy[0] & 3);
+                            let skip_research = if !was_researching && move_chance > 0 {
+                                self.map_rng = map_rng_step(self.map_rng);
+                                map_rng_draw(self.map_rng) % 3
+                                    < u32::from(move_chance)
+                            } else {
+                                false
+                            };
+                            if skip_research {
+                                // Fall through to the training branch.
+                            } else {
+                                if !was_researching {
+                                    *employed += 1;
                                 }
+                                creature.job = Job::Research;
+                                if !at_seat {
+                                    if let Some(target) = grid.find_nearest_usable(
+                                        creature.at,
+                                        Tile::Library,
+                                        owner,
+                                        keeper,
+                                    ) {
+                                        step_creature(
+                                            creature,
+                                            &mut grid,
+                                            &mut doors,
+                                            owner,
+                                            target,
+                                        );
+                                    }
+                                }
+                                continue;
                             }
-                            continue;
                         }
                     } else if creature.job == Job::Research {
                         creature.job = Job::Idle;
@@ -39977,7 +40012,7 @@ impl World {
     /// Serialise the whole game to a portable text format.
     pub fn save_text(&self) -> String {
         let mut out = String::new();
-        out.push_str("freedkii-save 73\n");
+        out.push_str("freedkii-save 74\n");
         out.push_str(&format!("curves{}\n", self.curves.save_words()));
         out.push_str(&format!("level {}\n", self.level));
         out.push_str(&format!("map_part {}\n", self.map_part));
@@ -40355,6 +40390,14 @@ impl World {
                 rival.heart_max,
                 rival.name
             ));
+            out.push_str(&format!(
+                "rival_ai_policy {} {} {} {} {}\n",
+                rival.id,
+                rival.ai_policy[0],
+                rival.ai_policy[1],
+                rival.ai_policy[2],
+                rival.ai_policy[3]
+            ));
         }
         // Format 58 keeps the word a fallen rival's heart was struck with, so
         // a reloaded game still knows who killed that Keeper.
@@ -40682,6 +40725,7 @@ impl World {
                 | "freedkii-save 71"
                 | "freedkii-save 72"
                 | "freedkii-save 73"
+                | "freedkii-save 74"
         ) {
             return Err(format!("unsupported save header '{header}'"));
         }
@@ -40838,6 +40882,8 @@ impl World {
         let mut rival_doors: std::collections::BTreeMap<u8, Vec<DoorKind>> = Default::default();
         let mut rival_research: std::collections::BTreeMap<u8, (usize, u32)> = Default::default();
         let mut rival_orders: std::collections::BTreeMap<u8, Vec<ResearchStep>> =
+            Default::default();
+        let mut rival_ai_policy: std::collections::BTreeMap<u8, [u8; 4]> =
             Default::default();
         let mut traps = Vec::new();
         let mut doors = Vec::new();
@@ -41165,6 +41211,14 @@ impl World {
                     let id = take_num(&mut parts, key)? as u8;
                     let killer = take_num(&mut parts, key)? as u8;
                     rival_killed_by.insert(id, killer);
+                }
+                "rival_ai_policy" => {
+                    let id = take_num(&mut parts, key)? as u8;
+                    let mut policy = [0u8; 4];
+                    for byte in &mut policy {
+                        *byte = take_num(&mut parts, key)? as u8;
+                    }
+                    rival_ai_policy.insert(id, policy);
                 }
                 "decompose" => {
                     let owner = take_num(&mut parts, key)? as u8;
@@ -41673,6 +41727,7 @@ impl World {
                         id,
                         name,
                         personality,
+                        ai_policy: [0; 4],
                         gold,
                         mana,
                         heart_at,
@@ -42540,6 +42595,9 @@ impl World {
                 rival.portal_walks.extend(walks);
             }
             rival.killed_by = rival_killed_by.remove(&rival.id);
+            if let Some(policy) = rival_ai_policy.remove(&rival.id) {
+                rival.ai_policy = policy;
+            }
         }
         // Rival availability arrived in format 49. Older saves had one shared
         // list per realm, so their rivals take the Keeper's lists back.
@@ -44635,6 +44693,7 @@ mod tests {
                 id: 4,
                 name: "Rival".to_string(),
                 personality: 4,
+                ai_policy: [0; 4],
                 gold: 1000,
                 mana: 0,
                 heart_at: (25, 25),
@@ -47478,7 +47537,7 @@ mod tests {
             combat_pit_fighter: false,
         });
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 73\n"));
+        assert!(saved.starts_with("freedkii-save 74\n"));
         let loaded = World::load_text(&saved).unwrap();
         assert_eq!(loaded.creatures[0].armour_timer, 7);
         assert_eq!(loaded.creatures[0].invulnerable_timer, 8);
@@ -48155,7 +48214,7 @@ mod tests {
         rogue.brain.disarm_cooldown = 67_890;
         world.heroes.push(rogue);
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 73\n"));
+        assert!(saved.starts_with("freedkii-save 74\n"));
         let loaded = World::load_text(&saved).unwrap();
         let trap = &loaded.traps[0];
         assert_eq!(trap.hp, 17);
@@ -48179,7 +48238,7 @@ mod tests {
         world.traps.push(Trap::new((20, 6), TrapKind::Gas, 0, keeper));
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 73", "freedkii-save 70", 1);
+            .replacen("freedkii-save 74", "freedkii-save 70", 1);
         let line_start = text.find("trap 20 6 gas ").unwrap();
         let line_end = text[line_start..].find('\n').unwrap() + line_start;
         let replacement = "trap 20 6 gas 0 3 0\n";
@@ -48263,7 +48322,7 @@ mod tests {
         let world = open_world();
         let mut text = world
             .save_text()
-            .replacen("freedkii-save 73", "freedkii-save 17", 1);
+            .replacen("freedkii-save 74", "freedkii-save 17", 1);
         let end = text.rfind("end\n").expect("a save ends");
         text.insert_str(end, "door 19 8 wooden 120\ntrap 20 6 spike 4\n");
         let loaded = World::load_text(&text).unwrap();
@@ -48313,7 +48372,7 @@ mod tests {
             legacy.push('\n');
         }
         let legacy = legacy
-            .replacen("freedkii-save 73", "freedkii-save 63", 1);
+            .replacen("freedkii-save 74", "freedkii-save 63", 1);
         let old = World::load_text(&legacy).unwrap();
         let old_imp = old
             .creatures
@@ -52260,7 +52319,7 @@ mod tests {
         }
         assert!(!world.chickens.is_empty(), "the clock lays");
         let saved = world.save_text();
-        assert!(saved.starts_with("freedkii-save 73\n"));
+        assert!(saved.starts_with("freedkii-save 74\n"));
         let loaded = World::load_text(&saved).expect("a readable save");
         assert_eq!(loaded.chickens, world.chickens);
         assert_eq!(loaded.hatchery_last, world.hatchery_last);
@@ -53142,6 +53201,7 @@ mod tests {
                     id: 4,
                     name: "Morgana".to_string(),
                     personality: 4,
+                    ai_policy: [0; 4],
                     gold: 0,
                     mana: 0,
                     heart_at: (5, 3),
@@ -53152,6 +53212,7 @@ mod tests {
                     id: 5,
                     name: "Gormagon".to_string(),
                     personality: 5,
+                    ai_policy: [0; 4],
                     gold: 0,
                     mana: 0,
                     heart_at: (5, 9),
@@ -53251,6 +53312,7 @@ mod tests {
                 id: 4,
                 name: "Morgana".to_string(),
                 personality: 4,
+                ai_policy: [0; 4],
                 gold: 0,
                 mana: 0,
                 heart_at: (5, 3),
@@ -53482,6 +53544,7 @@ mod tests {
                 id: 4,
                 name: "Gormagon".to_string(),
                 personality: 5,
+                ai_policy: [0; 4],
                 gold: 2_000,
                 mana: 100,
                 heart_at: (5, 4),
@@ -53543,6 +53606,7 @@ mod tests {
                 id: 4,
                 name: "Gormagon".to_string(),
                 personality: 5,
+                ai_policy: [0; 4],
                 gold: 100_000,
                 mana: 0,
                 heart_at: (15, 12),
@@ -53593,6 +53657,7 @@ mod tests {
                 id: 4,
                 name: "Gormagon".to_string(),
                 personality: 5,
+                ai_policy: [0; 4],
                 gold: 100_000,
                 mana: 0,
                 heart_at: (14, 8),
@@ -53664,6 +53729,7 @@ mod tests {
                 id: 4,
                 name: "Gormagon".to_string(),
                 personality: 5,
+                ai_policy: [0; 4],
                 gold: 100_000,
                 mana: 0,
                 heart_at: (14, 8),
@@ -53747,6 +53813,7 @@ mod tests {
                 id: 4,
                 name: "Gormagon".to_string(),
                 personality: 5,
+                ai_policy: [0; 4],
                 gold: 5_000,
                 mana: Spell::Thunderbolt.cost(),
                 heart_at: (10, 5),
@@ -53799,6 +53866,7 @@ mod tests {
                 id: 4,
                 name: "Gormagon".to_string(),
                 personality: 5,
+                ai_policy: [0; 4],
                 gold: 5_000,
                 mana: Spell::Heal.cost(),
                 heart_at: (8, 4),
@@ -53852,6 +53920,7 @@ mod tests {
                 id: 4,
                 name: "Gormagon".to_string(),
                 personality: 5,
+                ai_policy: [0; 4],
                 gold: 10,
                 mana: 100,
                 heart_at: (5, 4),
@@ -53910,6 +53979,7 @@ mod tests {
                 id: 4,
                 name: "Gormagon".to_string(),
                 personality: 5,
+                ai_policy: [0; 4],
                 gold: 0,
                 mana: 100,
                 heart_at: (5, 4),
@@ -54039,6 +54109,7 @@ mod tests {
                 id: 4,
                 name: "Gormagon".to_string(),
                 personality: 5,
+                ai_policy: [0; 4],
                 gold: 0,
                 mana: 100,
                 heart_at: (5, 4),
@@ -54111,7 +54182,7 @@ mod tests {
         // graveyard room on load and leaves the state identical.
         let legacy = world
             .save_text()
-            .replace("freedkii-save 73", "freedkii-save 60")
+            .replace("freedkii-save 74", "freedkii-save 60")
             .replace("decompose 3 4 3 440", "decompose 3 440");
         let legacy = World::load_text(&legacy).unwrap();
         assert_eq!(legacy.graveyard_decompose, world.graveyard_decompose);
@@ -54837,6 +54908,7 @@ mod tests {
                 id: 4,
                 name: "Gormagon".to_string(),
                 personality: 5,
+                ai_policy: [0; 4],
                 gold: 100,
                 mana: 100,
                 heart_at: (6, 3),
@@ -54876,6 +54948,7 @@ mod tests {
                 id: 4,
                 name: "Gormagon".to_string(),
                 personality: 5,
+                ai_policy: [0; 4],
                 gold: 0,
                 mana: 100,
                 heart_at: (2, 3),
@@ -55037,6 +55110,7 @@ mod tests {
                 id: 4,
                 name: "Gormagon".to_string(),
                 personality: 5,
+                ai_policy: [0; 4],
                 gold: 2_000,
                 mana: 100,
                 heart_at: (9, 3),
@@ -55106,6 +55180,7 @@ mod tests {
             id,
             name: name.to_string(),
             personality: 4,
+            ai_policy: [0; 4],
             gold: 0,
             mana: 0,
             heart_at,
@@ -55230,6 +55305,7 @@ mod tests {
                 id: 4,
                 name: "Belial".to_string(),
                 personality: 4,
+                ai_policy: [0; 4],
                 gold: 0,
                 mana: 0,
                 heart_at: (11, 2),
@@ -55289,6 +55365,7 @@ mod tests {
             id,
             name: name.to_string(),
             personality: 4,
+            ai_policy: [0; 4],
             gold: 0,
             mana: 0,
             heart_at,
@@ -55351,6 +55428,7 @@ mod tests {
                 id: 4,
                 name: "Belial".to_string(),
                 personality: 4,
+                ai_policy: [0; 4],
                 gold: 0,
                 mana: 0,
                 heart_at: (7, 3),
@@ -55420,6 +55498,7 @@ mod tests {
                 id: 4,
                 name: "Gormagon".to_string(),
                 personality: 5,
+                ai_policy: [0; 4],
                 gold: 2_000,
                 mana: 100,
                 heart_at: (9, 3),
@@ -55489,6 +55568,7 @@ mod tests {
                 id: 4,
                 name: "Gormagon".to_string(),
                 personality: 5,
+                ai_policy: [0; 4],
                 gold: 0,
                 mana: 0,
                 heart_at: (9, 3),
@@ -55542,6 +55622,7 @@ mod tests {
             id,
             name: name.to_string(),
             personality: 4,
+            ai_policy: [0; 4],
             gold: 0,
             mana: 0,
             heart_at,
@@ -55555,7 +55636,7 @@ mod tests {
             }],
             portal_pool: PortalPool::new(),
         };
-        let scenario = Scenario {
+        let mut scenario = Scenario {
             starting_gold: Some(0),
             starting_mana: Some(0),
             rivals: vec![
@@ -55565,9 +55646,11 @@ mod tests {
             ],
             ..Scenario::default()
         };
+        scenario.rivals[1].ai_policy = [2, 1, 20, 1];
         let mut world =
             World::from_scenario(6, 1, Difficulty::Normal, grid, (1, 3), (0, 0), scenario);
         world.configure_imps(0, 100_000);
+        assert_eq!(world.rivals[1].ai_policy, [2, 1, 20, 1]);
 
         // Player 3's chain asks "was I killed?", player 4's asks the same of
         // level 18's shape: killed by player 3, the Keeper here.
@@ -55652,6 +55735,7 @@ mod tests {
             id: 5,
             name: "Morgana".to_string(),
             personality: 4,
+            ai_policy: [0; 4],
             gold: 5_000,
             mana: 0,
             heart_at: (20, 12),
@@ -55709,6 +55793,7 @@ mod tests {
             id: 5,
             name: "Morgana".to_string(),
             personality: 4,
+            ai_policy: [0; 4],
             gold: 0,
             mana: 100_000,
             heart_at: (20, 12),
@@ -55758,6 +55843,7 @@ mod tests {
             id: 5,
             name: "Morgana".to_string(),
             personality: 4,
+            ai_policy: [0; 4],
             gold: 0,
             mana: 0,
             heart_at: (20, 12),
@@ -55805,6 +55891,67 @@ mod tests {
     }
 
     #[test]
+    fn rival_ai_policy_gates_research_and_survives_saving() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.set_available_spells(&[]);
+        world.rivals.push(RivalKeeper {
+            id: 5,
+            name: "Morgana".to_string(),
+            personality: 4,
+            ai_policy: [2, 1, 20, 1],
+            gold: 0,
+            mana: 0,
+            heart_at: (20, 12),
+            heart_hp: 400,
+            heart_max: 900,
+            killed_by: None,
+            portal_pool: PortalPool::new(),
+            portal_walks: BTreeMap::new(),
+            available_rooms: vec![RoomKind::Library],
+            available_spells: Vec::new(),
+            available_traps: Vec::new(),
+            available_doors: Vec::new(),
+            research_order: Vec::new(),
+            research_step: 0,
+            research_progress: 0,
+        });
+        world.grid.set(20, 10, Tile::Library);
+        world.grid.set_owner(20, 10, 5);
+        let id = world.spawn_owned_creature(CreatureKind::Warlock, (20, 10), 5);
+        // Find a map RNG state whose next draw is 0 modulo 3, which the
+        // policy's chance of 2 skips.
+        let mut seed = 1;
+        while map_rng_draw(map_rng_step(seed)) % 3 != 0 {
+            seed += 1;
+        }
+        world.map_rng = seed;
+        world.run_creatures();
+        let warlock = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == id)
+            .expect("the warlock stays");
+        assert_ne!(warlock.job, Job::Research, "the gate skips the step");
+        // The same draw with chance zero assigns the researcher.
+        world.rivals[0].ai_policy[0] = 0;
+        world.map_rng = seed;
+        world.run_creatures();
+        let warlock = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == id)
+            .expect("the warlock stays");
+        assert_eq!(warlock.job, Job::Research);
+        // Save and load carries all four bytes.
+        world.rivals[0].ai_policy = [2, 1, 20, 1];
+        let saved = world.save_text();
+        assert!(saved.contains("rival_ai_policy 5 2 1 20 1\n"));
+        let loaded = World::load_text(&saved).expect("a readable save");
+        assert_eq!(loaded.rivals[0].ai_policy, [2, 1, 20, 1]);
+    }
+
+    #[test]
     fn a_rival_researcher_walks_to_its_own_library_seat() {
         let mut world = open_world();
         world.creatures.clear();
@@ -55813,6 +55960,7 @@ mod tests {
             id: 5,
             name: "Morgana".to_string(),
             personality: 4,
+            ai_policy: [0; 4],
             gold: 0,
             mana: 0,
             heart_at: (20, 12),
@@ -55853,6 +56001,7 @@ mod tests {
             id: 5,
             name: "Morgana".to_string(),
             personality: 4,
+            ai_policy: [0; 4],
             gold: 0,
             mana: 0,
             heart_at: (20, 12),
@@ -55901,6 +56050,7 @@ mod tests {
             id: 5,
             name: "Morgana".to_string(),
             personality: 4,
+            ai_policy: [0; 4],
             gold: 0,
             mana: 0,
             heart_at: (20, 12),
@@ -55946,6 +56096,7 @@ mod tests {
             id: 5,
             name: "Morgana".to_string(),
             personality: 4,
+            ai_policy: [0; 4],
             gold: 0,
             mana: 0,
             heart_at: (20, 12),
@@ -55988,6 +56139,7 @@ mod tests {
             id: 5,
             name: "Morgana".to_string(),
             personality: 4,
+            ai_policy: [0; 4],
             gold: 0,
             mana: 0,
             heart_at: (20, 12),
@@ -57082,6 +57234,7 @@ mod tests {
             id,
             name: name.to_string(),
             personality: 4,
+            ai_policy: [0; 4],
             gold: 0,
             mana: 0,
             heart_at,
@@ -57156,6 +57309,7 @@ mod tests {
                 id: 4,
                 name: "Fabian".to_string(),
                 personality: 4,
+                ai_policy: [0; 4],
                 gold: 0,
                 mana: 0,
                 heart_at: (12, 4),
@@ -57228,6 +57382,7 @@ mod tests {
                 id: 4,
                 name: "Fabian".to_string(),
                 personality: 4,
+                ai_policy: [0; 4],
                 gold: 0,
                 mana: 0,
                 heart_at: (19, 4),
@@ -62253,6 +62408,7 @@ mod tests {
             id: 5,
             name: "Morgana".to_string(),
             personality: 4,
+            ai_policy: [0; 4],
             gold: 15_000,
             mana: 100,
             heart_at: (20, 12),
@@ -64978,7 +65134,7 @@ mod tests {
             combat_pit_fighter: false,
         });
         let text = world.save_text();
-        assert!(text.starts_with("freedkii-save 73\n"));
+        assert!(text.starts_with("freedkii-save 74\n"));
         let loaded = World::load_text(&text).expect("reload");
         assert_eq!(loaded.creatures[0].panic, 2);
         assert_eq!(loaded.heroes[0].panic, 2);
@@ -65117,6 +65273,7 @@ mod tests {
             id: 5,
             name: "Rival".to_string(),
             personality: 0,
+            ai_policy: [0; 4],
             gold: 0,
             mana: 0,
             heart_at: (18, 8),

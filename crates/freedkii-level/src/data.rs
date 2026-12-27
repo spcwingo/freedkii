@@ -666,7 +666,9 @@ pub const AI_SETTINGS_LEN: usize = 158;
 /// handled but ship nowhere). The other two bytes, `+0x4c1` and `+0x4d1`,
 /// are written, folded into the settings checksum at `0x4f85ba` and printed
 /// by the dump, but no shipped instruction branches on either value, so the
-/// port carries them and does not act on them.
+/// port carries them without acting on them. The rival research assignment
+/// now rolls the first setting's gate; the fourth is carried but not acted
+/// on yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AiPolicy {
     /// The four shipped bytes, in record order.

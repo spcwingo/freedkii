@@ -1890,11 +1890,11 @@ impl World {
                 // behaviour setters `FUN_00486040`/`4860d0`/`486100`/`486130`/
                 // `486160`/`486190`, which drive bits of the thing's byte at
                 // `+0x462`, and into `FUN_004861c0`/`486200`, which drive bits
-                // 7 and 9 of the word at `+0x3e9`; bit 1 is not read. What
-                // each bit means is not established, so the core spawns the
-                // creature without them. Records
-                // for other players are an enemy keeper's creatures, and
-                // FreeDKII has no keeper AI to give them to.
+                // 7 and 9 of the word at `+0x3e9`; bit 1 is not read. The
+                // setters store each bit's value, clearing the default bits
+                // when the parameter leaves them zero. Records for other
+                // players are an enemy keeper's creatures, and FreeDKII has
+                // no keeper AI to give them to.
                 let creature = node.param_u8(0);
                 let player = node.param_u8(1);
                 let level = node.param_u8(2);
@@ -1909,7 +1909,19 @@ impl World {
                 else {
                     return;
                 };
-                self.spawn_creature_at(kind, at, level);
+                let id = self.spawn_creature_at(kind, at, level);
+                let flags = node.param_u8(3);
+                if let Some(spawned) = self.creatures.iter_mut().find(|c| c.id == id) {
+                    let bit = |n: u8| flags & (1 << n) != 0;
+                    spawned.brain.set_flags_462_bit(0, bit(0));
+                    spawned.brain.set_flags_3e9_bit(7, bit(0));
+                    spawned.brain.set_flags_3e9_bit(9, bit(2));
+                    spawned.brain.set_flags_462_bit(3, bit(3));
+                    spawned.brain.set_flags_462_bit(4, bit(4));
+                    spawned.brain.set_flags_462_bit(5, bit(5));
+                    spawned.brain.set_flags_462_bit(6, bit(6));
+                    spawned.brain.set_flags_462_bit(7, bit(7));
+                }
                 self.log(format!(
                     "The script sends a {} to ({}, {}).",
                     kind.name(),
@@ -2399,6 +2411,41 @@ impl World {
             30 => {
                 self.script_state.health_flower = u32::from(node.param_u8(0))
                     .saturating_mul(crate::TICKS_PER_SECOND);
+            }
+            // Display Text String: the middle performer's case calls the
+            // current-player getter and returns without reading a parameter,
+            // so the original performs this action as a no-op.
+            25 => {}
+            // Set Fight Flag: `FUN_00491e30` case 0x24 (`0x49217d`). Only
+            // `params[0] == 1` sets bit 0 of the subject's `+0x462`; every
+            // other value clears it. The subject is the thing whose tree fired.
+            36 => {
+                let Some(subject) = subject else {
+                    self.note_ignored(36);
+                    return;
+                };
+                let set = node.param_u8(0) == 1;
+                match subject {
+                    Subject::Creature(id) => {
+                        if let Some(creature) =
+                            self.creatures.iter_mut().find(|c| c.id == id)
+                        {
+                            creature.brain.set_flags_462_bit(0, set);
+                        } else {
+                            self.note_ignored(36);
+                        }
+                    }
+                    Subject::Hero(id) => {
+                        if let Some(hero) = self.heroes.iter_mut().find(|h| h.id == id) {
+                            hero.brain.set_flags_462_bit(0, set);
+                        } else {
+                            self.note_ignored(36);
+                        }
+                    }
+                    Subject::ActionPoint(_) | Subject::Player(_) => {
+                        self.note_ignored(36);
+                    }
+                }
             }
             // Remove From Map: `FUN_00491e30` case 0x23. The case clears bit
             // 0x20 and sets bit 0x40 of `Level+0x3e5` and calls the level's
@@ -3838,6 +3885,23 @@ mod tests {
             .expect("the Keeper's creature is created");
         assert_eq!(salamander.at, (6, 20), "the authored tile, not the heart");
         assert_eq!(salamander.level(), 2, "the authored experience level");
+        assert_eq!(
+            salamander.brain.flags_462, 0x29,
+            "flags 43 sets +0x462 bits 0, 3 and 5 and clears 4, 6, 7"
+        );
+        assert_ne!(salamander.brain.flags_3e9 & (1 << 7), 0);
+        assert_eq!(salamander.brain.flags_3e9 & (1 << 9), 0);
+        // Flags 4 sets only +0x3e9 bit 9; the setters clear the constructor's
+        // default bits 0 and 3 of +0x462. Bit 1 is not read.
+        world.script_perform(node(4, ACTION, 1, 0, [11, 3, 1, 4, 6, 0, 23, 0]));
+        let second = world
+            .creatures
+            .iter()
+            .find(|creature| creature.at == (6, 23))
+            .expect("the second creature is created");
+        assert_eq!(second.brain.flags_462, 0);
+        assert_eq!(second.brain.flags_3e9 & (1 << 7), 0);
+        assert_ne!(second.brain.flags_3e9 & (1 << 9), 0);
         // The second parameter is the player, not the creature: a record for
         // another keeper is not the human's to receive.
         let count = world.creatures.len();
@@ -3850,6 +3914,51 @@ mod tests {
         assert!(
             !world.script_state.ignored.contains(&1),
             "the action is performed, not recorded as ignored"
+        );
+    }
+
+    #[test]
+    fn set_fight_flag_writes_the_subjects_bit_zero() {
+        let mut world = world();
+        let id = world.spawn_creature_at(CreatureKind::Goblin, (9, 4), 1);
+        let flag = |world: &World| {
+            world
+                .creatures
+                .iter()
+                .find(|c| c.id == id)
+                .map(|c| c.brain.flags_462 & 1)
+                .unwrap_or(1)
+        };
+        assert_ne!(flag(&world), 0);
+        // Only params[0] == 1 sets; any other value clears.
+        world.script_perform_for(
+            node(1, ACTION, 36, 0, [0; 8]),
+            Some(Subject::Creature(id)),
+            None,
+        );
+        assert_eq!(flag(&world), 0);
+        world.script_perform_for(
+            node(2, ACTION, 36, 0, [2, 0, 0, 0, 0, 0, 0, 0]),
+            Some(Subject::Creature(id)),
+            None,
+        );
+        assert_eq!(flag(&world), 0);
+        world.script_perform_for(
+            node(3, ACTION, 36, 0, [1, 0, 0, 0, 0, 0, 0, 0]),
+            Some(Subject::Creature(id)),
+            None,
+        );
+        assert_ne!(flag(&world), 0);
+        assert!(!world.script_state.ignored.contains(&36));
+    }
+
+    #[test]
+    fn display_text_string_is_a_performed_no_op() {
+        let mut world = world();
+        world.script_perform(node(1, ACTION, 25, 0, [7, 0, 0, 0, 0, 0, 0, 0]));
+        assert!(
+            !world.script_state.ignored.contains(&25),
+            "the original performer returns without touching state"
         );
     }
 

@@ -4354,8 +4354,9 @@ clear. The only readers found are in the fear/panic routine `FUN_0045df40`:
 in the dread-versus-fear sample that `World::run_dread` stands in for, so the
 bit gates that check rather than naming a movement or combat rule of its own;
 the values the check then compares are described under the panic notes above.
-The port therefore keeps the action in `ScriptState::ignored` instead of
-writing a bit no ported code reads.
+The port performs the action on a creature or hero subject, writing bit 0 of
+its `brain.flags_462` (which the kind-22 handlers read as their fighter flag);
+its `run_dread` stand-in still carries its own gate.
 
 ## Verified: the definition-attribute setter
 

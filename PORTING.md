@@ -1758,12 +1758,15 @@ personality byte, and `docs/reversing-dkii-exe.md` lists the shipped families.
 
 The first setting's reader is recovered: `0x4f59af` rolls `random % 3` and
 skips the step when the roll is below the value, so the shipped 0/1/2 means
-0, 1/3 or 2/3. The fourth is the switch at `0x4f5221`: 0 and 2 select
-different responses to an imprisoned creature, 3 is handled, and 1 does
-nothing. The second and third are inert in this build — written, checksummed
+0, 1/3 or 2/3. Every rival now carries its four bytes in `ai_policy`, the
+level loader copies them from `Player::ai_policy().raw`, saves keep them in
+`rival_ai_policy`, and the rival research assignment rolls that gate before
+taking a new library seat. The fourth is the switch at `0x4f5221`: 0 and 2
+select different responses to an imprisoned creature, 3 is handled, and 1
+does nothing; its branch bodies are not decoded, so the port does not act on
+it yet. The second and third are inert in this build — written, checksummed
 at `0x4f85ba` and printed by the dump, but never branched on. The port
-therefore still decodes and carries all four without acting on them, and the
-comment on `AiPolicy` records which are live.
+carries all four and the comment on `AiPolicy` records which are live.
 
 The block's middle bytes `0x1b..0x29` are also shipped data: a 15-entry AI
 **job order**, copied to the player's `+0x4c2..+0x4d0` by `0x4ed497` and
@@ -2299,15 +2302,14 @@ describes the original's meaning. The same top layer also has 29 `Make Hungry` (
 `definition+0x66d` — the creature's hunger step, shipped as `Creatures.kwd`
 `+0xF4E` and printed by the Prima guide as `Chickens to Fill` — by level
 row 9, 100 at every shipped level, and adds it to the subject's `HungerNeed`
-through `FUN_00472a10`) and 36 `Set Fight Flag` (`FUN_00486040`), which the
-core does not perform. That action writes one bit: `params[0] == 1` sets or
-clears bit 0 of the subject thing's flags at `+0x462`, a byte the thing
-constructor starts at `0x09` (`0x47faf6`). The only readers found are inside
-the fear/panic routine `FUN_0045df40` (`0x45e416`, `0x45e5b1`), which gate the
-dread check along with a bit that routine already carries; the port's
-`run_dread` stands in for that routine and has no use for the gate, so writing
-the bit here would change state nothing ported reads. The action stays in
-`ScriptState::ignored` and `reversing-dkii-exe.md` records the field.
+through `FUN_00472a10`) and 36 `Set Fight Flag` (`FUN_00486040`). That action
+writes one bit: `params[0] == 1` sets or clears bit 0 of the subject thing's
+flags at `+0x462`, a byte the thing constructor starts at `0x09`
+(`0x47faf6`). The port performs it on a creature or hero subject, writing
+the subject's `brain.flags_462` bit 0; the kind-22 handlers already read that
+bit as their fighter flag. The fear/panic routine `FUN_0045df40` also gates
+its dread check on it, and the port's `run_dread` stand-in still carries its
+own gate. `reversing-dkii-exe.md` records the field.
 
 The level's own walk now starts from the two places the original does.
 `Level+0x12b4` is a `Triggers.kld` condition id copied from the level file's
@@ -2397,10 +2399,12 @@ Mistresses and Goblins inside the enemy keepers' rooms, and level 15's records
 name heroes (13, 14, 19 and 20) for the Good Player, ids the Keeper creature
 table does not map. The core now creates the human's records on their tile and
 at their authored level and leaves the other players' records to the keeper AI
-it does not have yet. `params[3]` is not an attribute list: case 1 copies its
-bits into the creature's behaviour state (`thing+0x462` bits 0, 3, 4, 5, 6 and
-7, `thing+0x3e9` bits 7 and 9), bit 1 unread. What those bits mean is not
-established, so the core spawns the creature defaulted.
+it does not have yet. `params[3]` is not an attribute list: case 1 copies
+its bits into the creature's behaviour state (`thing+0x462` bits 0, 3, 4, 5,
+6 and 7, `thing+0x3e9` bits 7 and 9), bit 1 unread. The core now applies
+the eight setters: each named bit stores the parameter bit's value, clearing
+the constructor defaults when the parameter leaves them zero (bit 2 clears
+bit 9 of `+0x3e9` and drives no `+0x462` bit).
 It used to read `params[1]` — the player — as the creature, which turned every
 authored army into the same creature, at the heart.
 
@@ -2821,8 +2825,9 @@ pair is the schema and the upper pairs are the extra cases.
 
 The middle action layer is what gives the table its remaining entries: 10
 `Win Game` (`FUN_004b5020(2)`), 11 `Lose Game` (`FUN_004b5020(3)`), 24
-`Play Speech` (`FUN_004ba8e0(0x14, player, params[0], 0, params[1] == 0)`), 25,
-26 `Zoom To Action Point`, 37 `Set Portal Status`, 38 `Set Widescreen Mode`
+`Play Speech` (`FUN_004ba8e0(0x14, player, params[0], 0, params[1] == 0)`), 25
+`Display Text String` (a recovered no-op, now recorded as performed), 26
+`Zoom To Action Point`, 37 `Set Portal Status`, 38 `Set Widescreen Mode`
 and 50 `Set Slaps Limit` (both performed, described above), 42 `Make
 Objective`. The base performer it wraps covers
 22 `Alter Terrain Type` and the rest of the visible-state actions, and logs
@@ -2830,11 +2835,12 @@ Objective`. The base performer it wraps covers
 `FUN_00491e30` adds ten: 15 `Set Objective`, 20 `Attach Portal Gem`, 21 `Force
 First Person`, 29 `Make Hungry`, 30 `Show Health Flower`, 33 `Alter Speed`, 35
 `Remove From Map`, 36 `Set Fight Flag`, 42 `Make Objective` and 43 `Zoom To`.
-Of these the port performs 29, 35, 20, 21, 30, 42 and 43: a creature's or
-hero's own tree makes that creature hungry at once, takes it off the map,
-gives it the realm's Portal Gem, possesses it, marks it as an objective (or
-clears that mark), or looks at it, and 30 raises the health flower over the
-Keeper's creatures for its authored seconds. The six-slot objective table is
+Of these the port performs 29, 35, 36, 20, 21, 30, 42 and 43: a creature's
+or hero's own tree makes that creature hungry at once, takes it off the map,
+sets or clears its fight flag, gives it the realm's Portal Gem, possesses it,
+marks it as an objective (or clears that mark), or looks at it, and 30 raises
+the health flower over the Keeper's creatures for its authored seconds. The
+six-slot objective table is
 `ScriptState::objective_marks`, saved with the game and drawn as a gold marker
 over the thing, the action point or the Keeper's heart; the player walk's own
 form fills a slot with the player's id at `+4` and type zero, which the port

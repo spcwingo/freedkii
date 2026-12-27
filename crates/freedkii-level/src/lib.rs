@@ -858,6 +858,7 @@ impl LoadedLevel {
                     id,
                     name: player.name.clone(),
                     personality: player.ai_type,
+                    ai_policy: player.ai_policy().raw,
                     gold: player.starting_gold,
                     mana: player.starting_mana,
                     heart_at,
