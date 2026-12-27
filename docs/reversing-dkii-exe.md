@@ -5280,7 +5280,21 @@ the roll is below the setting. The shipped 0/1/2 therefore means 0, 1/3 or
 `0x4f5221` (`shr eax,0x1c; and eax,3`) and drive a three-way switch on what
 happens to an imprisoned creature: 0 jumps to `0x4f5421`, 2 to `0x4f5334`,
 3 falls through to `0x4f5247`, and 1 returns without acting. Shipped rows
-carry only 0 and 1.
+carry only 0 and 1. The port implements the decoded policy in
+`run_rival_imprisoned_policy`, including the Prison selection gate and
+the destination-room move/ownership effects. The four bodies have been
+decoded from `0x4f5160`: the routine selects one creature held in a
+rival-owned Prison
+room (`0x4bc4b0` room kind `0xb`), requires `LastDroppedCounter` `+0x460
+> 0x12c`, no existing player-list entry (`0x4b3590`), current state not
+`0x4c` or the `0xce`/`0xfc`/`0xfd`/`0xfe` states (`0x487360`), and the
+eligibility gate `0x4866c0`. It then checks `0x4b58c0` against the
+creature's owner. A friendly creature chooses Lair (room kind `2`); a
+hostile one uses the policy: `0` picks the Torture Chamber (`0xc`), `2`
+the Combat Pit (`0x10`), `3` the Temple (`0xd`), and `1` does nothing.
+The creature is queued and moved through `0x4b2fb0`/`0x4b60f0` and
+`0x4b31c0`, which assigns the rival as owner and places it at the target
+room centre plus `0x100`, clearing its old state.
 
 The other two bytes, `+0x4c1` `SpecialSearchChance` and `+0x4d1`
 `SpecialFindChance`, are **inert in this build**. They are written by the
@@ -8331,10 +8345,12 @@ state, wall-flip rolls and the `f6` post. `MessageBrain` carries the
 thrown direction, wall flip, old force velocity, wall-hit damage
 accumulator, held target id and scratch word; `f6` was already backed by
 the shared handler. The world derives the context from the grid and
-actor snapshots in both passes. The port's turn helpers stand in for the
-sin/cos tables, the wall-hit probe uses the matching same-tile opposite
-actor snapshot, and the saved velocity scale is a fixed stand-in in the
-world-derived context.
+actor snapshots in both passes. The world context now derives saved
+speed from the force-vector magnitude and probes the tile ahead along
+the velocity direction before the current tile; the wall damage bonus
+comes from the new `MessageBrain::wall_damage_bonus` (`brain+0x40`).
+The port's turn helpers still stand in for the sin/cos tables, while
+`def+0x65c` and the terrain ground height remain explicit stand-ins.
 
 ### Kinds 22, 23, 25, 26, 28 and 31: remaining handlers
 

@@ -700,6 +700,10 @@ pub struct MessageBrain {
     pub held_target: u32,
     /// Player-held scratch word at `[playerRecord+0x136]`.
     pub held_word_136: u16,
+    /// Port stand-in for the `+0x460` prison age gate.
+    pub prison_ticks: u16,
+    /// Wall-hit damage bonus at `brain+0x40`.
+    pub wall_damage_bonus: i32,
 }
 
 impl Default for MessageBrain {
@@ -889,6 +893,8 @@ impl Default for MessageBrain {
             damage_from_wall_hit: 0,
             held_target: 0,
             held_word_136: 0,
+            prison_ticks: 0,
+            wall_damage_bonus: 0,
         }
     }
 }

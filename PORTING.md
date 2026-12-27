@@ -1761,12 +1761,16 @@ skips the step when the roll is below the value, so the shipped 0/1/2 means
 0, 1/3 or 2/3. Every rival now carries its four bytes in `ai_policy`, the
 level loader copies them from `Player::ai_policy().raw`, saves keep them in
 `rival_ai_policy`, and the rival research assignment rolls that gate before
-taking a new library seat. The fourth is the switch at `0x4f5221`: 0 and 2
-select different responses to an imprisoned creature, 3 is handled, and 1
-does nothing; its branch bodies are not decoded, so the port does not act on
-it yet. The second and third are inert in this build — written, checksummed
-at `0x4f85ba` and printed by the dump, but never branched on. The port
-carries all four and the comment on `AiPolicy` records which are live.
+taking a new library seat. The fourth is the switch at `0x4f5221`: 0
+selects the Torture Chamber, 2 the Combat Pit, 3 the Temple, and 1 does
+nothing; friendly creatures go to the Lair. The four bodies were decoded
+from `0x4f5160` and now run in `run_rival_imprisoned_policy`, which picks
+a creature from a rival-owned
+Prison after the age, state and eligibility gates, assigns the rival as
+owner and moves it to the selected room centre. The second and third are
+inert in this build — written, checksummed at `0x4f85ba` and printed by the
+dump, but never branched on. The port carries all four and the comment on
+`AiPolicy` records which are live.
 
 The block's middle bytes `0x1b..0x29` are also shipped data: a 15-entry AI
 **job order**, copied to the player's `+0x4c2..+0x4d0` by `0x4ed497` and
@@ -4667,11 +4671,16 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest batch adds kind-30 thrown/wall-hit handlers `f4`/`f5` on both
-actors through `KindThrownContext`/`KindThrownEffects`, wired in both
-world passes from the grid and actor snapshots, with `MessageBrain`
-carrying the thrown direction, wall flip, old force velocity, wall-hit
-damage accumulator, held target id and scratch word. The previous batch
+The latest batch adds the decoded `ImprisonedCreatureAction` policy
+(`0x4f5221`) in `run_rival_imprisoned_policy`, plus audits of the kind-30
+world context: saved speed now derives from the force-vector magnitude,
+the wall-hit probe checks the tile ahead along the velocity, and the wall
+damage bonus comes from `MessageBrain::wall_damage_bonus`. The prior batch
+added kind-30 thrown/wall-hit handlers `f4`/`f5` on both actors through
+`KindThrownContext`/`KindThrownEffects`, wired in both world passes from
+the grid and actor snapshots, with `MessageBrain` carrying the thrown
+direction, wall flip, old force velocity, wall-hit damage accumulator,
+held target id and scratch word. The previous batch
 added the room-state handlers for kind 14's tail
 `73`..`79` and kind 17's `8e`..`94`/`96` on both actors through
 `KindRoomStateContext`/`KindRoomStateEffects`, wired in both world

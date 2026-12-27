@@ -20991,30 +20991,41 @@ fn kind_thrown_context_for(
     } else {
         None
     };
-    let wall_hit_target = chase_actors
-        .iter()
-        .find(|entry| {
-            entry.live
-                && entry.at == at
-                && Some(entry.target) != own_target
-                && entry.side != side
-        })
-        .map(|entry| KindThrownTarget {
-            id: combat_target_thing_id(entry.target),
-            point: kind_room_job_self_point(entry.at),
-            z: 0,
+    let step = (
+        kind_thrown_sign(brain.force_vector[0] as i32),
+        kind_thrown_sign(brain.force_vector[1] as i32),
+    );
+    let ahead = (at.0 + step.0, at.1 + step.1);
+    let wall_hit_target = [ahead, at]
+        .into_iter()
+        .find_map(|tile| {
+            chase_actors.iter().find_map(|entry| {
+                (entry.live
+                    && entry.at == tile
+                    && Some(entry.target) != own_target
+                    && entry.side != side)
+                    .then(|| KindThrownTarget {
+                        id: combat_target_thing_id(entry.target),
+                        point: kind_room_job_self_point(entry.at),
+                        z: 0,
+                    })
+            })
         });
     let walkable = grid.get(at.0, at.1).is_some_and(|tile| {
         !matches!(tile, Tile::Rock | Tile::Water | Tile::Lava)
     });
+    let vx = i64::from(brain.force_vector[0] as i32);
+    let vy = i64::from(brain.force_vector[1] as i32);
+    let saved_speed = integer_sqrt((vx * vx + vy * vy) as u64)
+        .min(i64::from(i32::MAX) as u64) as i32;
     KindThrownContext {
         held_target,
         def_z_word: 0,
         ground_height: if walkable { 0 } else { 1 },
         creature_z: 0,
         wall_hit_target,
-        saved_speed: 0x400,
-        wall_damage_bonus: 1,
+        saved_speed,
+        wall_damage_bonus: brain.wall_damage_bonus,
         owner_side: u16::from(side),
     }
 }
@@ -21736,6 +21747,198 @@ impl Hero {
             candidates,
         ))
     }
+}
+
+/// One rival prison-policy move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RivalImprisonedMove {
+    /// Rival player that acted.
+    pub player: u8,
+    /// Creature moved.
+    pub creature: u32,
+    /// Destination room kind.
+    pub room: RoomKind,
+    /// Destination tile centre.
+    pub at: (i32, i32),
+    /// Whether the creature was on a war side.
+    pub hostile: bool,
+}
+
+fn imprisoned_room_regions(
+    grid: &Grid,
+    owner: u8,
+    tile: Tile,
+) -> Vec<Vec<(i32, i32)>> {
+    let mut seen = BTreeSet::new();
+    let mut regions = Vec::new();
+    for y in 0..grid.height() {
+        for x in 0..grid.width() {
+            let start = (x, y);
+            if seen.contains(&start)
+                || grid.get(x, y) != Some(tile)
+                || grid.owner(x, y) != owner
+            {
+                continue;
+            }
+            let mut region = Vec::new();
+            let mut stack = vec![start];
+            seen.insert(start);
+            while let Some(at) = stack.pop() {
+                region.push(at);
+                for next in [
+                    (at.0 + 1, at.1),
+                    (at.0 - 1, at.1),
+                    (at.0, at.1 + 1),
+                    (at.0, at.1 - 1),
+                ] {
+                    if !seen.contains(&next)
+                        && grid.get(next.0, next.1) == Some(tile)
+                        && grid.owner(next.0, next.1) == owner
+                    {
+                        seen.insert(next);
+                        stack.push(next);
+                    }
+                }
+            }
+            regions.push(region);
+        }
+    }
+    regions
+}
+
+fn imprisoned_can_move(
+    creature: &Creature,
+    owner: u8,
+    keeper: u8,
+    flags: u32,
+) -> bool {
+    if creature.brain.flags_3e9 & 0x200000 != 0 || flags & 2 == 0 {
+        return false;
+    }
+    if matches!(creature.brain.current, 0x4c | 0xce | 0xfc | 0xfd | 0xfe) {
+        return false;
+    }
+    if creature_side(creature, keeper) != owner {
+        creature.brain.flags_3e9 & 0x100 != 0
+            || creature.prison_owner == u16::from(owner) + 1
+    } else if matches!(creature.brain.current, 0x33 | 0x34)
+        || creature.turncoat_timer != 0
+    {
+        false
+    } else if flags & 1 != 0 && creature.brain.flags_462 & 9 == 0 {
+        false
+    } else {
+        true
+    }
+}
+
+/// Decode and run the four `ImprisonedCreatureAction` policy bodies at
+/// `0x4f5221` for each rival.
+///
+/// Finds a creature held in an owned Prison older than 300 ticks, picks
+/// the room from the policy, and moves the creature there with ownership
+/// assigned to the rival. Returns one record per creature moved.
+pub fn run_rival_imprisoned_policy(
+    creatures: &mut [Creature],
+    grid: &Grid,
+    policies: &BTreeMap<u8, [u8; 4]>,
+    keeper: u8,
+    rng: &mut u32,
+) -> Vec<RivalImprisonedMove> {
+    let mut moves = Vec::new();
+    for (&owner, raw) in policies {
+        let action = raw[3] & 3;
+        for creature in creatures.iter_mut() {
+            let in_prison = grid.get(creature.at.0, creature.at.1)
+                == Some(Tile::Prison)
+                && grid.owner(creature.at.0, creature.at.1) == owner
+                && creature.prison_owner == u16::from(owner) + 1;
+            if in_prison {
+                creature.brain.prison_ticks =
+                    creature.brain.prison_ticks.saturating_add(1);
+            } else if creature_side(creature, keeper) == owner {
+                creature.brain.prison_ticks = 0;
+            }
+        }
+        if action == 1 {
+            continue;
+        }
+        let candidates: Vec<usize> = creatures
+            .iter()
+            .enumerate()
+            .filter(|(_, creature)| {
+                grid.get(creature.at.0, creature.at.1)
+                    == Some(Tile::Prison)
+                    && grid.owner(creature.at.0, creature.at.1)
+                        == owner
+                    && creature.prison_owner == u16::from(owner) + 1
+                    && creature.brain.prison_ticks > 300
+                    && imprisoned_can_move(
+                        creature,
+                        owner,
+                        keeper,
+                        creature_record_flags(
+                            creature.kind.kwd_index(),
+                        )
+                        .unwrap_or(0),
+                    )
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if candidates.is_empty() {
+            continue;
+        }
+        let pick = (kind_rng_draw(rng) as usize) % candidates.len();
+        let index = candidates[pick];
+        let creature = &mut creatures[index];
+        let hostile = creature_side(creature, keeper) != owner;
+        let (tile, room) = if hostile {
+            match action {
+                0 => (Tile::TortureChamber, RoomKind::TortureChamber),
+                2 => (Tile::CombatPit, RoomKind::CombatPit),
+                3 => (Tile::Temple, RoomKind::Temple),
+                _ => continue,
+            }
+        } else {
+            (Tile::Lair, RoomKind::Lair)
+        };
+        let regions = imprisoned_room_regions(grid, owner, tile);
+        if regions.is_empty() {
+            continue;
+        }
+        let region_pick =
+            (kind_rng_draw(rng) as usize) % regions.len();
+        let room_tiles = &regions[region_pick];
+        let at = (
+            room_tiles.iter().map(|t| t.0).sum::<i32>()
+                / room_tiles.len() as i32,
+            room_tiles.iter().map(|t| t.1).sum::<i32>()
+                / room_tiles.len() as i32,
+        );
+        creature.owner = owner;
+        creature.turncoat_player = 0;
+        creature.turncoat_timer = 0;
+        creature.prison_owner = 0;
+        creature.at = at;
+        creature.job = Job::Idle;
+        creature.action_id = 0;
+        creature.action_bits = 0;
+        creature.action_timer = 0;
+        creature.brain.current = 1;
+        creature.brain.outer = 1;
+        creature.brain.point = None;
+        creature.brain.kind2_point = None;
+        creature.brain.prison_ticks = 0;
+        creature.room_member = Some(room);
+        moves.push(RivalImprisonedMove {
+            player: owner,
+            creature: creature.id,
+            room,
+            at,
+            hostile,
+        });
+    }
+    moves
 }
 
 fn kind2_actor_snapshots(
@@ -35415,6 +35618,14 @@ impl World {
             .map(|trap| trap.at)
             .collect();
 
+        // Rival AI `ImprisonedCreatureAction` bodies at `0x4f5221`.
+        let _ = run_rival_imprisoned_policy(
+            &mut creatures,
+            &grid,
+            &rival_ai_policy,
+            keeper,
+            &mut self.map_rng,
+        );
         // Rival creatures are fought by id so this pass can keep its single
         // mutable borrow; the damage is applied once the loop is done.
         let rival_units: Vec<(u32, (i32, i32), u8, CreatureKind)> = creatures
@@ -64420,6 +64631,82 @@ mod tests {
             Some(true)
         );
         assert_eq!(effects.level_events, vec![(0x75, 1)]);
+    }
+
+    #[test]
+    fn rival_imprisoned_policy_moves_prisoners_by_switch() {
+        let mut grid = Grid::new(8, 8, vec![Tile::Floor; 64]).unwrap();
+        grid.set(1, 1, Tile::Prison);
+        grid.set_owner(1, 1, 2);
+        grid.set(5, 5, Tile::TortureChamber);
+        grid.set_owner(5, 5, 2);
+        grid.set(4, 4, Tile::CombatPit);
+        grid.set_owner(4, 4, 2);
+        grid.set(3, 3, Tile::Temple);
+        grid.set_owner(3, 3, 2);
+        grid.set(6, 6, Tile::Lair);
+        grid.set_owner(6, 6, 2);
+
+        let make = || {
+            let mut c = Creature::new(1, CreatureKind::Goblin, (1, 1));
+            c.owner = 1;
+            c.prison_owner = 3;
+            c.brain.prison_ticks = 301;
+            c.brain.current = 1;
+            c
+        };
+        let mut rng = 3u32;
+        let mut policies = BTreeMap::new();
+        policies.insert(2u8, [0, 0, 0, 0]);
+        let mut creatures = vec![make()];
+        let moves = run_rival_imprisoned_policy(
+            &mut creatures, &grid, &policies, 0, &mut rng,
+        );
+        assert_eq!(moves.len(), 1);
+        assert_eq!(moves[0].room, RoomKind::TortureChamber);
+        assert_eq!(moves[0].at, (5, 5));
+        assert!(moves[0].hostile);
+        assert_eq!(creatures[0].owner, 2);
+        assert_eq!(creatures[0].prison_owner, 0);
+        assert_eq!(creatures[0].at, (5, 5));
+
+        for (action, room) in [
+            (1, None),
+            (2, Some(RoomKind::CombatPit)),
+            (3, Some(RoomKind::Temple)),
+        ] {
+            let mut creature = make();
+            policies.insert(2u8, [0, 0, 0, action]);
+            let moves = run_rival_imprisoned_policy(
+                std::slice::from_mut(&mut creature),
+                &grid,
+                &policies,
+                0,
+                &mut rng,
+            );
+            match room {
+                Some(room) => {
+                    assert_eq!(moves.len(), 1);
+                    assert_eq!(moves[0].room, room);
+                }
+                None => assert!(moves.is_empty()),
+            }
+        }
+
+        let mut friend = make();
+        friend.owner = 2;
+        policies.insert(2u8, [0, 0, 0, 0]);
+        let moves = run_rival_imprisoned_policy(
+            std::slice::from_mut(&mut friend),
+            &grid,
+            &policies,
+            0,
+            &mut rng,
+        );
+        assert_eq!(moves.len(), 1);
+        assert!(!moves[0].hostile);
+        assert_eq!(moves[0].room, RoomKind::Lair);
+        assert_eq!(moves[0].at, (6, 6));
     }
 
     #[test]
