@@ -4671,7 +4671,12 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest batch adds persistent `0x495ff0` object state on
+The latest batch adds `OwnerPermissions` (`World::owner_permissions`)
+modelling the 42 `0x48c5d0` entry bits and five special owner flags
+from the decoded `0x48c5f0`/`0x48c6bc` mapping, and resolves room-job
+and room-state permission gates through it with tests for the map and
+special records. The previous batch added persistent `0x495ff0`
+object state on
 `World::room_object_use` (keyed by species and tile) so Library and
 Workshop handlers `38`/`39`/`41`/`42` mark and call `0x495fd0` only when
 the object's `+0x139` word is zero, and adds the `0x44e4a0`/`0x4b5900`

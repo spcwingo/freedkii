@@ -18730,6 +18730,110 @@ pub struct KindRoomTarget {
     pub point: (i32, i32),
 }
 
+/// Decoded owner permission records used by `0x48c5d0` and `0x48c770`.
+///
+/// Each of the 42 24-byte entries carries its grant bit at `+0xb` bit 0;
+/// the port stores only that bit. The five special records select between
+/// two entries from owner flags at `+0x3f2`, `+0x40d`, `+0x443`, `+0x428`
+/// and `+0x45e`. The port default grants the permissions the room-job and
+/// room-state builders previously supplied as fixed context gates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwnerPermissions {
+    /// Grant bits for the 42 permission entries.
+    pub entry_bits: u64,
+    /// Owner `+0x3f2` bit 0 used by permission `0x25`.
+    pub flag_3f2: bool,
+    /// Owner `+0x40d` bit 0 used by permission `0x26`.
+    pub flag_40d: bool,
+    /// Owner `+0x443` bit 0 used by permission `0x28`.
+    pub flag_443: bool,
+    /// Owner `+0x428` bit 0 used by permission `0x27`.
+    pub flag_428: bool,
+    /// Owner `+0x45e` bit 0 used by permission `0x29`.
+    pub flag_45e: bool,
+}
+
+/// Default permission entry index from the `0x48c6bc` jump table.
+const OWNER_PERMISSION_MAP: [u8; 0x2a] = [
+    0, 0, 1, 10, 1, 0, 5, 0, 0, 5, 1, 0, 0, 8, 5, 5, 9, 9, 9, 9,
+    1, 1, 5, 8, 4, 9, 9, 1, 8, 1, 9, 1, 1, 1, 1, 8, 1, 0, 0, 1, 1, 0,
+];
+
+impl Default for OwnerPermissions {
+    fn default() -> Self {
+        let mut bits = 0u64;
+        for id in [5u8, 6, 19, 23, 28] {
+            bits |= 1u64 << id;
+        }
+        OwnerPermissions {
+            entry_bits: bits,
+            flag_3f2: false,
+            flag_40d: false,
+            flag_443: false,
+            flag_428: false,
+            flag_45e: false,
+        }
+    }
+}
+
+impl OwnerPermissions {
+    /// Map a permission id through `0x48c5f0`.
+    pub fn mapped_index(self, id: u8) -> u8 {
+        match id {
+            0x25 => if self.flag_3f2 { 0x24 } else { 1 },
+            0x26 => if self.flag_40d { 0x25 } else { 1 },
+            0x28 => if self.flag_443 { 0x27 } else { 1 },
+            0x27 => if self.flag_428 { 0x26 } else { 1 },
+            0x29 => if self.flag_45e { 0x28 } else { 1 },
+            _ => {
+                let id = usize::from(id);
+                if id < OWNER_PERMISSION_MAP.len()
+                    && self.entry_granted(id as u8)
+                {
+                    id as u8
+                } else if id < OWNER_PERMISSION_MAP.len() {
+                    OWNER_PERMISSION_MAP[id]
+                } else {
+                    0
+                }
+            }
+        }
+    }
+
+    fn entry_granted(self, id: u8) -> bool {
+        id < 64 && self.entry_bits & (1u64 << id) != 0
+    }
+
+    /// Test the mapped entry's `+0xb` bit 0 as `0x48c5d0` callers do.
+    pub fn granted(self, id: u8) -> bool {
+        self.entry_granted(self.mapped_index(id))
+    }
+
+    /// Direct bit test used by `0x48c770`, including special flags.
+    pub fn raw_granted(self, id: u8) -> bool {
+        match id {
+            0x25 => self.flag_3f2,
+            0x26 => self.flag_40d,
+            0x28 => self.flag_443,
+            0x27 => self.flag_428,
+            0x29 => self.flag_45e,
+            _ => self.entry_granted(id),
+        }
+    }
+
+    /// Set one entry's grant bit.
+    pub fn set_granted(&mut self, id: u8, granted: bool) {
+        if id < 64 {
+            let bit = 1u64 << id;
+            if granted {
+                self.entry_bits |= bit;
+            } else {
+                self.entry_bits &= !bit;
+            }
+        }
+    }
+}
+
 /// Inputs for the Library and Workshop handlers `35`..`42`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KindRoomContext {
@@ -20039,8 +20143,12 @@ pub struct KindRoomJobContext {
     pub sound_id: u16,
     /// Facing-offset radius for handler `69`.
     pub route_radius: i32,
-    /// Owner permission `0x48c5d0` granted the request.
-    pub permission_ok: bool,
+    /// Permission `0x17` granted for handler `68`.
+    pub permission_17: bool,
+    /// Permission `6` granted for handler `6f`.
+    pub permission_6: bool,
+    /// Permission `5` granted for handler `6f`.
+    pub permission_5: bool,
     /// Room grid object count used by handler `6c`.
     pub room_object_count: u32,
 }
@@ -20183,7 +20291,7 @@ fn kind_room_job_68_body(
     }
     let _ = actor.brain.post(0x67, tick);
     effects.permissions.push(0x17);
-    if !ctx.permission_ok {
+    if !ctx.permission_17 {
         return false;
     }
     let arg = (kind_rng_draw(rng) % 2 + 2) as u8;
@@ -20298,7 +20406,12 @@ fn kind_room_job_6f_body(
         (5, 0x1e)
     };
     effects.permissions.push(permission);
-    if !ctx.permission_ok {
+    let allowed = if permission == 6 {
+        ctx.permission_6
+    } else {
+        ctx.permission_5
+    };
+    if !allowed {
         return false;
     }
     let _ = kind_room_start(actor, job, actor.at, None);
@@ -20326,6 +20439,7 @@ fn kind_room_job_context_for(
     keeper: u8,
     at: (i32, i32),
     current: u16,
+    permissions: OwnerPermissions,
 ) -> KindRoomJobContext {
     let ctx = kind_recovery_context_for(
         grid, objects, side, keeper, at, current,
@@ -20344,7 +20458,9 @@ fn kind_room_job_context_for(
         list_count: ctx.owner_room_count,
         sound_id: 0,
         route_radius: 0x800,
-        permission_ok: true,
+        permission_17: permissions.granted(0x17),
+        permission_6: permissions.granted(6),
+        permission_5: permissions.granted(5),
         room_object_count: ctx.owner_room_count,
     }
 }
@@ -20784,6 +20900,7 @@ fn kind_room_state_context_for(
     keeper: u8,
     at: (i32, i32),
     current: u16,
+    permissions: OwnerPermissions,
 ) -> KindRoomStateContext {
     let rec = kind_recovery_context_for(
         grid, objects, side, keeper, at, current,
@@ -20813,11 +20930,11 @@ fn kind_room_state_context_for(
         species_57: false,
         chain_1e: false,
         alt_thing: false,
-        permission_22: false,
-        permission_13: true,
-        permission_25: false,
-        permission_1c: true,
-        permission_8: false,
+        permission_22: permissions.granted(0x22),
+        permission_13: permissions.granted(0x13),
+        permission_25: permissions.granted(0x25),
+        permission_1c: permissions.granted(0x1c),
+        permission_8: permissions.granted(8),
         owner_byte_6c3: 0,
     }
 }
@@ -24049,6 +24166,9 @@ pub struct World {
     /// Workshop objects, keyed by `(species, x, y)`. Transient like the
     /// original per-object state and rebuilt from zero on level start.
     pub room_object_use: BTreeMap<(u8, i32, i32), u32>,
+    /// Owner permission records behind `0x48c5d0`/`0x48c770`, keyed by
+    /// side. Entries default to the port's prior room-gate values.
+    pub owner_permissions: BTreeMap<u8, OwnerPermissions>,
     /// Per-room `GoldTally` reconciliation for the steal-gold handlers,
     /// keyed by `(side, room kind, anchor_x, anchor_y)` and derived from
     /// the pooled gold. Transient and unsaved.
@@ -25059,6 +25179,7 @@ impl World {
             torture_wheel_table_offsets: false,
             steal_gold_enabled: false,
             room_object_use: BTreeMap::new(),
+            owner_permissions: BTreeMap::new(),
             steal_gold_room_gold: BTreeMap::new(),
             graveyard_crypts: BTreeMap::new(),
             imp_minimum: MINIMUM_IMPS,
@@ -36390,6 +36511,11 @@ impl World {
                 {
                     let _ = creature.post_message(1, tick);
                 }
+                let owner_permissions = self
+                    .owner_permissions
+                    .get(&side)
+                    .copied()
+                    .unwrap_or_default();
                 let room_job_ctx = kind_room_job_context_for(
                     &grid,
                     &all_room_objects,
@@ -36397,6 +36523,7 @@ impl World {
                     keeper,
                     creature.at,
                     creature.brain.current,
+                    owner_permissions,
                 );
                 let mut room_job_effects =
                     KindRoomJobEffects::default();
@@ -36417,6 +36544,7 @@ impl World {
                     keeper,
                     creature.at,
                     creature.brain.current,
+                    owner_permissions,
                 );
                 let mut room_state_effects =
                     KindRoomStateEffects::default();
@@ -40219,6 +40347,11 @@ impl World {
                     ) {
                         let _ = hero.brain.post(1, self.tick);
                     }
+                    let owner_permissions = self
+                        .owner_permissions
+                        .get(&side)
+                        .copied()
+                        .unwrap_or_default();
                     let kind_room_ctx = kind_room_context_for(
                         &grid,
                         &all_room_objects,
@@ -40305,6 +40438,7 @@ impl World {
                         keeper,
                         hero.at,
                         hero.brain.current,
+                        owner_permissions,
                     );
                     let mut room_job_effects =
                         KindRoomJobEffects::default();
@@ -40325,6 +40459,7 @@ impl World {
                         keeper,
                         hero.at,
                         hero.brain.current,
+                        owner_permissions,
                     );
                     let mut room_state_effects =
                         KindRoomStateEffects::default();
@@ -45671,6 +45806,7 @@ impl World {
             torture_wheel_table_offsets: false,
             steal_gold_enabled: false,
             room_object_use: BTreeMap::new(),
+            owner_permissions: BTreeMap::new(),
             steal_gold_room_gold: BTreeMap::new(),
             graveyard_crypts,
             heroes_slain,
@@ -64143,7 +64279,9 @@ mod tests {
             list_count: 2,
             sound_id: 0x123,
             route_radius: 0x800,
-            permission_ok: true,
+            permission_17: true,
+            permission_6: true,
+            permission_5: true,
             room_object_count: 2,
         };
         let mut effects = KindRoomJobEffects::default();
@@ -66603,6 +66741,31 @@ mod tests {
             world.creatures[0].work_enhancement, 0,
             "the enhancement clears when the timer does"
         );
+    }
+
+    #[test]
+    fn owner_permission_map_and_special_records() {
+        let mut table = OwnerPermissions::default();
+        assert!(table.granted(0x17));
+        assert!(table.granted(6));
+        assert!(table.granted(5));
+        assert!(table.granted(0x13));
+        assert!(table.granted(0x1c));
+        assert!(!table.granted(0x22));
+        assert!(!table.granted(0x25));
+        assert!(!table.granted(8));
+        assert_eq!(table.mapped_index(3), 10);
+        assert!(!table.granted(3));
+        table.set_granted(10, true);
+        assert!(table.granted(3));
+        assert_eq!(table.mapped_index(0x25), 1);
+        assert!(!table.raw_granted(0x25));
+        table.flag_3f2 = true;
+        assert_eq!(table.mapped_index(0x25), 0x24);
+        assert!(table.raw_granted(0x25));
+        assert!(!table.granted(0x25));
+        table.set_granted(0x24, true);
+        assert!(table.granted(0x25));
     }
 
     #[test]

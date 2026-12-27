@@ -9147,14 +9147,20 @@ and `0x48c5d0` permissions are a context gate with recorded requests.
 `0x28` to `0x27`/1 from `+0x443`, `0x27` to `0x26`/1 from `+0x428`,
 and `0x29` to `0x28`/1 from `+0x45e`; other ids use the 24-byte entry
 at `owner + id*24`, returning the id when byte `+0xb` bit 0 is set and
-otherwise a default from the `0x48c6bc` jump table (id 0->10, 1->9,
-2->5, 3->4, 4->8, 5->1). `0x48c5d0` then returns
-`owner + mapped_id*24`; callers test byte `+0xb` bit 0. The port does
-not yet model the 24-byte owner entries, so handler contexts keep the
-resolved bool gate. The casino managers `0x4cd320`/`0x4cd4b0` scan
-rooms and tile chains for casino targets, and `0x44ec60`/`0x44ee70`
-walk room chains and set `brain+0xb1`; they remain recorded calls plus
-the context target rather than full searches.
+otherwise a default from the `0x48c6bc` jump table. That table maps ids
+2->1, 3->10, 4->1, 6->5, 9->5, 10->1, 13->8, 14/15->5, 16..19->9,
+20/21->1, 22->5, 23->8, 24->4, 25/26->9, 27->1, 28->8, 29->1, 30->9,
+31..34->1, 35->8, 36->1, 39/40->1 and 0 for ids 0, 1, 5, 7, 8, 11,
+12, 37, 38 and 41. `0x48c5d0` then returns `owner + mapped_id*24`;
+callers test byte `+0xb` bit 0 (`0x48c770` tests the special flags or
+entry bit directly). The port models this with `OwnerPermissions`,
+stored per side in `World::owner_permissions`: 42 entry bits plus the
+five special flags, with the room-job and room-state context builders
+resolving their permission gates through `granted`/`raw_granted`. The
+casino managers `0x4cd320`/`0x4cd4b0` scan rooms and tile chains for
+casino targets, and `0x44ec60`/`0x44ee70` walk room chains and set
+`brain+0xb1`; they remain recorded calls plus the context target rather
+than full searches.
 
 ### Kind 3: the 43 job handlers
 
