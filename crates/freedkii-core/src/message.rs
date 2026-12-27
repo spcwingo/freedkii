@@ -16,7 +16,9 @@
 //! Combat Pit and embedded target block), the kind-20 Treasury/Heart
 //! handler `b9`, the kind-20 payment handler `ba` (run at world level),
 //! kind-21 alarm reaction `d8`, the kind-2 delayed
-//! outer-message handler `58`, and the simple per-message
+//! outer-message handler `58`, the recovery handlers `4f`..`55` and
+//! `5b`..`5f` (run through `run_kind_recovery_handler_at`), and the
+//! simple per-message
 //! bodies `47`, `4e`, `9c`, `c7`, `cc`, `cd`, `d0`,
 //! `d1`, `de`, `107`, `108`, `109`, `e0` and `fb` plus the shared no-op
 //! rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`; both creatures and
@@ -658,6 +660,18 @@ pub struct MessageBrain {
     /// Manufacturing branch at `brain+0xb9`, written by handler `3f`
     /// (`1` for `0x4ea820`, `2` for the fallback). Transient.
     pub room_branch: u8,
+    /// Recovery-kind scratch byte at `brain+0xab`. Transient.
+    pub recovery_ab: u8,
+    /// Recovery-kind countdown word at `brain+0xa7`. Transient.
+    pub recovery_timer: u16,
+    /// Recovery-kind angle word at `brain+0xa9`, in 10-bit turns.
+    /// Transient.
+    pub recovery_angle: u16,
+    /// Recovery-kind target thing id at `brain+0xaf`. Transient.
+    pub recovery_thing: u32,
+    /// Recovery-kind cached point at `brain+0xf5`, in 12.12 units.
+    /// Transient.
+    pub recovery_point: Option<(i32, i32)>,
 }
 
 impl Default for MessageBrain {
@@ -830,6 +844,11 @@ impl Default for MessageBrain {
             kind28_level_event: 0,
             room_target_point: None,
             room_branch: 0,
+            recovery_ab: 0,
+            recovery_timer: 0,
+            recovery_angle: 0,
+            recovery_thing: 0,
+            recovery_point: None,
         }
     }
 }

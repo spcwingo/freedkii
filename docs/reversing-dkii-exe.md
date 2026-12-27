@@ -8865,6 +8865,19 @@ plus the sin/cos tables `0x6b59e8`/`0x6b61e8` supply the offset points.
     sin/cos offset point as `55` flag `0xe0` via `0x46e650`, otherwise it
     decrements the countdown.
 
+**Port status for kinds 6, 8, 9 and 10.** `run_kind_recovery_handler_at`
+now runs `4f`..`55` and `5b`..`5f` on both actors. `KindRecoveryContext`
+carries the tile/room gates, owner word `+0x5d6`, repair tests
+(`0x4d50c0`/`0x4d5340`/`0x4d5570`/`0x4d55f0`), the class-2 target and
+species-9 scan result, distance and angle tests, heal scale/cap, timer
+values and thing flags; `KindRecoveryEffects` records owner messages,
+sounds, heals, manager/service calls, `0x495fd0` uses, target velocities,
+cleared thing bits and room counts. The world builds the context from the
+grid and owned room objects in both passes. `0x486cf0` stays a no-op
+stand-in, `0x4729d0` is represented by `decision_positive`, the species-17
+room count uses the same owned-room object set, and sin/cos offsets use
+the port's turn helpers rather than the binary tables.
+
 ### Kinds 11 to 17: room-job and effect handlers
 
 These are the remaining room-member states: room member (`0x61`, `0x62`,

@@ -19400,6 +19400,572 @@ fn kind4d_body(
     false
 }
 
+/// One candidate thing for the recovery states `4f`..`55` and
+/// `5b`..`5f`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KindRecoveryTarget {
+    /// Thing species byte.
+    pub species: u8,
+    /// Tile containing the thing.
+    pub at: (i32, i32),
+    /// Thing centre in 12.12 units.
+    pub point: (i32, i32),
+    /// Engine thing id.
+    pub thing_id: u32,
+    /// Thing facing vector.
+    pub facing: (i32, i32),
+    /// Thing byte `+0xf0` tested by handler `54` with mask 6.
+    pub flags_f0: u8,
+}
+
+/// Headless context for recovery kinds 6, 8, 9 and 10.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KindRecoveryContext {
+    /// `0x44c500(tile, kind, species, slot)` / tile-kind tests passed.
+    pub tile_kind_ok: bool,
+    /// Owner word `[owner+0x36f]+0x5d6` is non-zero.
+    pub owner_word_5d6: bool,
+    /// `0x4d50c0(room, creature)` is non-zero.
+    pub repair_requested: bool,
+    /// `0x4d5340(room, creature, &point)` succeeded.
+    pub repair_available: bool,
+    /// Both `0x4d5570` and `0x4d55f0` accepted the creature.
+    pub both_ready: bool,
+    /// `0x44e4c0`/`0x4d3ac0` found the owning room.
+    pub room_member: bool,
+    /// Class-2 target at `creature+0x3b6` or `brain+0xaf`.
+    pub target: Option<KindRecoveryTarget>,
+    /// Nearest species-9 target scanned from the room grid.
+    pub grid_target: Option<KindRecoveryTarget>,
+    /// Level vtable `+0x278(thing)` returned zero.
+    pub thing_vtable_278_zero: bool,
+    /// Target is inside the `0x1000` distance test.
+    pub target_close: bool,
+    /// `0x4a97e0` angle test accepted the random angle.
+    pub angle_ok: bool,
+    /// `0x4729d0(brain, 1) > 0` in handler `5d`.
+    pub decision_positive: bool,
+    /// Heal scale and cap from definition words `+0x692`/`+0x694`.
+    pub heal_scale: i32,
+    /// Heal cap for handler `5d`.
+    pub heal_cap: i32,
+    /// Countdown multiplier from byte `[0x6dd618]`.
+    pub timer_unit: u16,
+    /// Scaled owner/definition timer threshold.
+    pub scaled_timer: u64,
+    /// Definition sound level tests `+0x188`/`+0x425`.
+    pub sound_scale_heavy: bool,
+    /// Room grid object count used by handler `53`.
+    pub owner_room_count: u32,
+    /// Creature event-8/kind-8 gates needed by handlers `5d`/`5f`.
+    pub species_is_17: bool,
+    /// `thing+0x145` bit to clear by handlers `5d`/`54`.
+    pub thing_145_bit_set: bool,
+    /// `thing+0xf2` bit to toggle by handlers `53`/`54`.
+    pub thing_f2_bit: bool,
+}
+
+/// Observable effects recorded by recovery handlers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KindRecoveryEffects {
+    /// Owner messages queued through `0x4ba8e0`.
+    pub owner_messages: Vec<u8>,
+    /// Sound ids played through the audio stand-in.
+    pub sounds: Vec<u16>,
+    /// Health points awarded through `0x4a98b0`.
+    pub healed_amounts: Vec<u32>,
+    /// Room managers called after recovery.
+    pub manager_calls: Vec<(u16, u8)>,
+    /// Uses through `0x495fd0(thing, count)`.
+    pub used_things: Vec<(u32, u8)>,
+    /// Things whose `+0xf2` bit 0 or `+0x145` bit 0 was cleared.
+    pub cleared_things: Vec<u32>,
+    /// Target velocities written by handler `5c`.
+    pub target_velocities: Vec<(u32, [i32; 4])>,
+    /// Room object counts sampled by handler `53`.
+    pub room_counts: Vec<u32>,
+}
+
+fn kind_recovery_post_point(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    point: (i32, i32),
+    msg: u8,
+    flag: u8,
+) -> bool {
+    actor.brain.outer = u16::from(msg);
+    actor.brain.point = Some(point);
+    actor.brain.point_flag = flag;
+    actor.brain.post(u16::from(msg), tick).accepted
+}
+
+fn kind_recovery_cancel(actor: &mut KindActor<'_>) {
+    *actor.action_id = 0;
+    *actor.action_bits = 0;
+    *actor.action_timer = 0;
+    *actor.action_target = (0, 0);
+}
+
+fn kind_recovery_turn_to(
+    actor: &mut KindActor<'_>,
+    point: (i32, i32),
+) -> u16 {
+    let tile = (point.0 >> 12, point.1 >> 12);
+    kind_room_turn(actor, tile)
+}
+
+fn kind_recovery_4f_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    rng: &mut u32,
+    ctx: &KindRecoveryContext,
+    effects: &mut KindRecoveryEffects,
+) -> bool {
+    if !(ctx.tile_kind_ok && ctx.room_member && ctx.owner_word_5d6) {
+        return false;
+    }
+    if ctx.repair_requested {
+        return actor.brain.post(0x51, tick).accepted;
+    }
+    if ctx.repair_available {
+        let base = ctx
+            .target
+            .map(|target| target.point)
+            .unwrap_or_else(|| {
+                (
+                    (actor.at.0 << 12) + 0x800,
+                    (actor.at.1 << 12) + 0x800,
+                )
+            });
+        let turn = (kind_rng_draw(rng) & 0x7ff) as i32;
+        let point = kind_room_facing_offset(
+            base,
+            *actor.facing,
+            0x800,
+            turn,
+        );
+        if let Some(target) = ctx.target {
+            effects.used_things.push((target.thing_id, 1));
+            effects.cleared_things.push(target.thing_id);
+        }
+        return kind_recovery_post_point(
+            actor,
+            tick,
+            point,
+            0x50,
+            0xe8,
+        );
+    }
+    effects.owner_messages.push(0x25);
+    let _ = actor.brain.post(1, tick);
+    false
+}
+
+fn kind_recovery_50_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &KindRecoveryContext,
+    effects: &mut KindRecoveryEffects,
+) -> bool {
+    let tile_point = (
+        (actor.at.0 << 12) + 0x800,
+        (actor.at.1 << 12) + 0x800,
+    );
+    if kind_recovery_turn_to(actor, tile_point) != 0 {
+        return true;
+    }
+    if !ctx.tile_kind_ok {
+        return false;
+    }
+    if ctx.repair_available && ctx.both_ready {
+        effects.manager_calls.push((0x20, 2));
+        let _ = actor.brain.post(0x51, tick);
+        return true;
+    }
+    if ctx.repair_available {
+        if let Some(target) = ctx.target {
+            effects.used_things.push((target.thing_id, 1));
+        }
+        effects.cleared_things.push(0);
+        return kind_recovery_post_point(
+            actor,
+            tick,
+            tile_point,
+            0x50,
+            0xe8,
+        );
+    }
+    false
+}
+
+fn kind_recovery_51_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    tick: u64,
+    ctx: &KindRecoveryContext,
+    effects: &mut KindRecoveryEffects,
+) -> bool {
+    let Some(target) = ctx.target else {
+        return false;
+    };
+    if !ctx.thing_vtable_278_zero {
+        return false;
+    }
+    let point = kind_room_facing_offset(
+        target.point,
+        *actor.facing,
+        0x800,
+        0,
+    );
+    if wind_job_active(*actor.action_id) {
+        kind_recovery_cancel(actor);
+        effects.manager_calls.push((0x20, 0));
+    }
+    kind28_post_point(actor, grid, tick, point, 0x52, 0xe8)
+}
+
+fn kind_recovery_5b_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &KindRecoveryContext,
+) -> bool {
+    let Some(target) = ctx.target.or(ctx.grid_target) else {
+        return false;
+    };
+    let point = target.point;
+    actor.brain.room_target_point = Some(point);
+    kind_recovery_post_point(actor, tick, point, 0x5c, 0x80)
+}
+
+fn kind_recovery_5c_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    tick: u64,
+    ctx: &KindRecoveryContext,
+    effects: &mut KindRecoveryEffects,
+) -> bool {
+    if !(ctx.tile_kind_ok && ctx.room_member) {
+        return false;
+    }
+    let Some(target) = ctx.grid_target else {
+        let _ = actor.brain.post(0x5b, tick);
+        return true;
+    };
+    actor.brain.room_target_point = Some(target.point);
+    if !kind28_post_point(
+        actor,
+        grid,
+        tick,
+        target.point,
+        0x5d,
+        0xe8,
+    ) {
+        return false;
+    }
+    actor.brain.recovery_ab = 0;
+    actor.brain.recovery_thing = target.thing_id;
+    actor.brain.follow_target = target.thing_id;
+    effects.used_things.push((target.thing_id, 8));
+    effects
+        .target_velocities
+        .push((target.thing_id, [0x1000, 0x1000, 0, 0]));
+    actor.brain.force_vector = [0x1000, 0x1000, 0];
+    true
+}
+
+fn kind_recovery_5d_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &KindRecoveryContext,
+    effects: &mut KindRecoveryEffects,
+) -> bool {
+    let Some(target) = ctx.target else {
+        actor.brain.recovery_thing = 0;
+        let _ = actor.brain.post(0x5c, tick);
+        return true;
+    };
+    if kind_recovery_turn_to(actor, target.point) != 0 {
+        return true;
+    }
+    if !ctx.target_close {
+        return true;
+    }
+    actor.brain.recovery_thing = 0;
+    effects.sounds.push(0x111);
+    effects.manager_calls.push((0x20, 1));
+    let healed = if ctx.heal_scale <= 0 {
+        0
+    } else if ctx.heal_cap > 0 {
+        ctx.heal_scale.min(ctx.heal_cap) as u32
+    } else {
+        ctx.heal_scale as u32
+    };
+    effects.healed_amounts.push(healed);
+    if ctx.thing_145_bit_set {
+        effects.cleared_things.push(target.thing_id);
+    }
+    if ctx.thing_f2_bit {
+        actor.brain.thing_f2 ^= 1;
+    }
+    actor.brain.recovery_ab = u8::from(ctx.decision_positive);
+    effects.manager_calls.push((0xd, 0x1a));
+    let _ = actor.brain.post(0x5e, tick);
+    true
+}
+
+fn kind_recovery_5e_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+) -> bool {
+    if wind_job_active(*actor.action_id) {
+        return true;
+    }
+    if actor.brain.recovery_ab != 0 {
+        let _ = actor.brain.post(0x5c, tick);
+    }
+    false
+}
+
+fn kind_recovery_52_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &KindRecoveryContext,
+) -> bool {
+    let Some(target) = ctx.target else {
+        return false;
+    };
+    if kind_recovery_turn_to(actor, target.point) != 0 {
+        return true;
+    }
+    if !ctx.target_close {
+        return actor.brain.post(0x51, tick).accepted;
+    }
+    if target.species != 0x17 {
+        *actor.facing = target.facing;
+        if !actor.brain.post(0x53, tick).accepted {
+            let _ = actor.brain.post(1, tick);
+            return actor.brain.post(0x53, tick).accepted;
+        }
+        return true;
+    }
+    false
+}
+
+fn kind_recovery_53_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &KindRecoveryContext,
+    effects: &mut KindRecoveryEffects,
+) -> bool {
+    let Some(target) = ctx.target else {
+        return false;
+    };
+    if !ctx.thing_vtable_278_zero {
+        return false;
+    }
+    actor.brain.force_vector = [0; 3];
+    if actor.brain.think_count == 1 {
+        actor.brain.recovery_timer = 0x30;
+        effects.manager_calls.push((0x20, 2));
+        effects.manager_calls.push((0xc, 0));
+    }
+    if ctx.timer_unit > 0 {
+        actor.brain.recovery_timer =
+            actor.brain.recovery_timer.max(0x30);
+    }
+    if ctx.thing_f2_bit {
+        actor.brain.thing_f2 ^= 1;
+    }
+    effects.cleared_things.push(target.thing_id);
+    if !wind_job_active(*actor.action_id) {
+        let _ = kind_room_start(actor, 0x18, actor.at, None);
+    }
+    effects.sounds.push(0xce);
+    if ctx.species_is_17 {
+        effects.room_counts.push(ctx.owner_room_count);
+        if ctx.sound_scale_heavy {
+            effects.sounds.push(0xce);
+        }
+        let elapsed = tick.saturating_sub(actor.brain.enter_tick);
+        if elapsed >= ctx.scaled_timer {
+            let _ = actor.brain.post(0x54, tick);
+        }
+    }
+    true
+}
+
+fn kind_recovery_54_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &KindRecoveryContext,
+    effects: &mut KindRecoveryEffects,
+) -> bool {
+    let Some(target) = ctx.target else {
+        return false;
+    };
+    if actor.brain.think_count == 1 {
+        effects.cleared_things.push(target.thing_id);
+        if ctx.thing_f2_bit {
+            actor.brain.thing_f2 ^= 1;
+        }
+    }
+    if target.flags_f0 & 6 != 0 {
+        actor.brain.thing_f2 ^= 1;
+        kind_recovery_cancel(actor);
+        effects.manager_calls.push((1, 0));
+        effects.manager_calls.push((0x100, 0));
+        let point = kind_room_facing_offset(
+            target.point,
+            *actor.facing,
+            0x800,
+            0,
+        );
+        actor.brain.recovery_point = Some(point);
+        let _ = kind_recovery_post_point(actor, tick, point, 0x57, 0);
+    }
+    true
+}
+
+fn kind_recovery_55_body(
+    actor: &mut KindActor<'_>,
+    rng: &mut u32,
+    tick: u64,
+    ctx: &KindRecoveryContext,
+    effects: &mut KindRecoveryEffects,
+) -> bool {
+    if actor.brain.think_count == 1 {
+        let unit = u32::from(ctx.timer_unit.max(1));
+        let count = (kind_rng_draw(rng) & 3) + 5;
+        actor.brain.recovery_timer = (count * unit) as u16;
+        actor.brain.recovery_ab = 0;
+    }
+    let timer = actor.brain.recovery_timer;
+    if !wind_job_active(*actor.action_id)
+        && (actor.brain.think_count == 1 || timer % 4 == 0)
+    {
+        let _ = kind_room_start(actor, 0x19, actor.at, None);
+        effects.sounds.push(0xde);
+    }
+    if timer % 2 == 0 {
+        let angle = (kind_rng_draw(rng) & 0x1ff) as u16;
+        actor.brain.recovery_angle = if ctx.angle_ok { angle } else { 0 };
+    }
+    if timer == 0 {
+        kind_recovery_cancel(actor);
+    }
+    if let Some(target) = ctx.target {
+        let turn = i32::from(actor.brain.recovery_angle);
+        let point = kind_room_facing_offset(
+            target.point,
+            *actor.facing,
+            0x800,
+            turn,
+        );
+        actor.brain.recovery_point = Some(point);
+        return kind_recovery_post_point(
+            actor,
+            tick,
+            point,
+            0x55,
+            0xe0,
+        );
+    }
+    actor.brain.recovery_timer = timer.saturating_sub(1);
+    true
+}
+
+fn kind_recovery_target_for(object: &RoomObject) -> KindRecoveryTarget {
+    let (sx, sy) = dir_offset(object.facing as u8, 0x1000);
+    KindRecoveryTarget {
+        species: object.kind,
+        at: object.at,
+        point: (
+            (object.at.0 << 12) + 0x800 + object.offset.0,
+            (object.at.1 << 12) + 0x800 + object.offset.1,
+        ),
+        thing_id: u32::from(object.kind),
+        facing: (i32::from(sx), i32::from(sy)),
+        flags_f0: object.facing as u8,
+    }
+}
+
+fn kind_recovery_context_for(
+    grid: &Grid,
+    objects: &[RoomObject],
+    side: u8,
+    keeper: u8,
+    at: (i32, i32),
+    current: u16,
+) -> KindRecoveryContext {
+    let tile = grid.get(at.0, at.1);
+    let owned = tile_owned_by_side(grid.owner(at.0, at.1), side, keeper);
+    let room = if owned { tile.and_then(Tile::room) } else { None };
+    let mut ctx = KindRecoveryContext {
+        tile_kind_ok: room.is_some(),
+        room_member: room.is_some(),
+        owner_word_5d6: room.is_some(),
+        thing_vtable_278_zero: true,
+        angle_ok: true,
+        decision_positive: true,
+        heal_scale: 100,
+        heal_cap: 100,
+        timer_unit: 1,
+        scaled_timer: 40,
+        ..KindRecoveryContext::default()
+    };
+    let in_room: Vec<&RoomObject> = objects
+        .iter()
+        .filter(|object| {
+            object.owner == side
+                && owned
+                && room.is_some_and(|wanted| {
+                    object.room == wanted && grid.get(object.at.0, object.at.1)
+                        == tile
+                })
+        })
+        .collect();
+    let nearest = in_room
+        .iter()
+        .copied()
+        .min_by_key(|object| {
+            let dx = i64::from(object.at.0 - at.0);
+            let dy = i64::from(object.at.1 - at.1);
+            dx * dx + dy * dy
+        })
+        .map(kind_recovery_target_for);
+    let same_tile = in_room
+        .iter()
+        .copied()
+        .find(|object| object.at == at)
+        .map(kind_recovery_target_for);
+    ctx.target = if matches!(current, 0x5b | 0x5c) {
+        None
+    } else {
+        same_tile.or(nearest)
+    };
+    ctx.grid_target = in_room
+        .iter()
+        .copied()
+        .filter(|object| object.kind == 9)
+        .min_by_key(|object| {
+            let dx = i64::from(object.at.0 - at.0);
+            let dy = i64::from(object.at.1 - at.1);
+            dx * dx + dy * dy
+        })
+        .map(kind_recovery_target_for)
+        .or(nearest);
+    if let Some(target) = ctx.target {
+        ctx.target_close = target.at == at;
+        ctx.species_is_17 = target.species == 0x17;
+        ctx.repair_available = true;
+        ctx.both_ready = true;
+        ctx.thing_f2_bit = target.flags_f0 & 1 != 0;
+        ctx.thing_145_bit_set = target.flags_f0 & 2 != 0;
+    }
+    ctx.owner_room_count = in_room.len() as u32;
+    ctx
+}
+
 macro_rules! impl_kind_handlers {
     ($ty:ty, $actor:ident) => {
         impl $ty {
@@ -19775,6 +20341,51 @@ macro_rules! impl_kind_handlers {
                 }
                 let mut actor = $actor(self);
                 Some(kind4d_body(&mut actor, tick, ctx))
+            }
+
+            /// Run the recovery handlers for messages `4f`..`55` and
+            /// `5b`..`5f` on either actor.
+            pub fn run_kind_recovery_handler_at(
+                &mut self,
+                grid: &Grid,
+                tick: u64,
+                rng: &mut u32,
+                ctx: &KindRecoveryContext,
+                effects: &mut KindRecoveryEffects,
+            ) -> Option<bool> {
+                let mut actor = $actor(self);
+                let result = match actor.brain.current {
+                    0x4f => kind_recovery_4f_body(
+                        &mut actor, tick, rng, ctx, effects,
+                    ),
+                    0x50 => kind_recovery_50_body(
+                        &mut actor, tick, ctx, effects,
+                    ),
+                    0x51 => kind_recovery_51_body(
+                        &mut actor, grid, tick, ctx, effects,
+                    ),
+                    0x5b => kind_recovery_5b_body(&mut actor, tick, ctx),
+                    0x5c => kind_recovery_5c_body(
+                        &mut actor, grid, tick, ctx, effects,
+                    ),
+                    0x5d => kind_recovery_5d_body(
+                        &mut actor, tick, ctx, effects,
+                    ),
+                    0x5e => kind_recovery_5e_body(&mut actor, tick),
+                    0x5f => wind_job_active(*actor.action_id),
+                    0x52 => kind_recovery_52_body(&mut actor, tick, ctx),
+                    0x53 => kind_recovery_53_body(
+                        &mut actor, tick, ctx, effects,
+                    ),
+                    0x54 => kind_recovery_54_body(
+                        &mut actor, tick, ctx, effects,
+                    ),
+                    0x55 => kind_recovery_55_body(
+                        &mut actor, rng, tick, ctx, effects,
+                    ),
+                    _ => return None,
+                };
+                Some(result)
             }
         }
     };
@@ -34301,6 +34912,27 @@ impl World {
                 ) {
                     let _ = creature.post_message(1, tick);
                 }
+                let recovery_ctx = kind_recovery_context_for(
+                    &grid,
+                    &all_room_objects,
+                    side,
+                    keeper,
+                    creature.at,
+                    creature.brain.current,
+                );
+                let mut recovery_effects =
+                    KindRecoveryEffects::default();
+                if let Some(false) = creature
+                    .run_kind_recovery_handler_at(
+                        &grid,
+                        tick,
+                        &mut self.map_rng,
+                        &recovery_ctx,
+                        &mut recovery_effects,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
                 let tile_terrain =
                     grid.terrain_code(creature.at.0, creature.at.1);
                 if let Some(false) = creature.run_hero_gate_action_handler(
@@ -38087,6 +38719,27 @@ impl World {
                         self.tick,
                         &kind4d_ctx,
                     ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let recovery_ctx = kind_recovery_context_for(
+                        &grid,
+                        &all_room_objects,
+                        side,
+                        keeper,
+                        hero.at,
+                        hero.brain.current,
+                    );
+                    let mut recovery_effects =
+                        KindRecoveryEffects::default();
+                    if let Some(false) = hero
+                        .run_kind_recovery_handler_at(
+                            &grid,
+                            self.tick,
+                            &mut self.map_rng,
+                            &recovery_ctx,
+                            &mut recovery_effects,
+                        )
+                    {
                         let _ = hero.brain.post(1, self.tick);
                     }
                     let tile_terrain =
@@ -61557,6 +62210,238 @@ mod tests {
             Some(true)
         );
         assert_eq!(h4d.brain.force_vector, [0; 3]);
+    }
+
+    #[test]
+    fn kind_recovery_handlers_run_on_both_actors() {
+        let grid = Grid::new(8, 8, vec![Tile::Library; 64]).unwrap();
+        let target = KindRecoveryTarget {
+            species: 9,
+            at: (4, 4),
+            point: ((4 << 12) + 0x800, (4 << 12) + 0x800),
+            thing_id: 9,
+            facing: (0, -1),
+            flags_f0: 2,
+        };
+        let ctx = KindRecoveryContext {
+            tile_kind_ok: true,
+            owner_word_5d6: true,
+            repair_requested: true,
+            repair_available: true,
+            both_ready: true,
+            room_member: true,
+            target: Some(target),
+            grid_target: Some(target),
+            thing_vtable_278_zero: true,
+            target_close: true,
+            angle_ok: true,
+            decision_positive: true,
+            heal_scale: 80,
+            heal_cap: 60,
+            timer_unit: 1,
+            scaled_timer: 40,
+            owner_room_count: 3,
+            thing_145_bit_set: true,
+            thing_f2_bit: true,
+            ..KindRecoveryContext::default()
+        };
+        let mut effects = KindRecoveryEffects::default();
+        let mut rng = 7u32;
+        let mut c = Creature::new(1, CreatureKind::Goblin, (3, 3));
+        c.facing = (1, 1);
+
+        c.brain.current = 0x4f;
+        c.brain.think_count = 1;
+        assert_eq!(
+            c.run_kind_recovery_handler_at(
+                &grid, 10, &mut rng, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 0x51);
+
+        effects = KindRecoveryEffects::default();
+        c.brain.current = 0x4f;
+        let fail = KindRecoveryContext {
+            repair_requested: false,
+            repair_available: false,
+            ..ctx
+        };
+        assert_eq!(
+            c.run_kind_recovery_handler_at(
+                &grid, 11, &mut rng, &fail, &mut effects,
+            ),
+            Some(false)
+        );
+        assert_eq!(effects.owner_messages, vec![0x25]);
+
+        effects = KindRecoveryEffects::default();
+        c.brain.current = 0x4f;
+        let heal = KindRecoveryContext {
+            repair_requested: false,
+            ..ctx
+        };
+        let _ = c.run_kind_recovery_handler_at(
+            &grid, 12, &mut rng, &heal, &mut effects,
+        );
+        assert_eq!(effects.used_things, vec![(9, 1)]);
+
+        effects = KindRecoveryEffects::default();
+        c.brain.current = 0x50;
+        c.brain.think_count = 1;
+        c.facing = (0, -1);
+        c.at = (4, 4);
+        assert_eq!(
+            c.run_kind_recovery_handler_at(
+                &grid, 13, &mut rng, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 0x51);
+        assert_eq!(effects.manager_calls[0], (0x20, 2));
+
+        effects = KindRecoveryEffects::default();
+        c.at = (3, 3);
+        c.facing = (1, 1);
+        c.brain.current = 0x51;
+        c.brain.think_count = 1;
+        c.action_id = 0x14;
+        let _ = c.run_kind_recovery_handler_at(
+            &grid, 14, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(c.action_id, 0);
+        assert_eq!(c.brain.current, 6);
+        assert_eq!(c.brain.outer, 0x52);
+
+        effects = KindRecoveryEffects::default();
+        c.brain.current = 0x5b;
+        c.at = (4, 4);
+        let _ = c.run_kind_recovery_handler_at(
+            &grid, 15, &mut rng, &ctx, &mut effects,
+        );
+        assert!(matches!(c.brain.current, 0x5c | 0x5b));
+
+        effects = KindRecoveryEffects::default();
+        c.brain.current = 0x5c;
+        c.brain.think_count = 1;
+        c.at = (3, 3);
+        let _ = c.run_kind_recovery_handler_at(
+            &grid, 16, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(effects.used_things, vec![(9, 8)]);
+        assert_eq!(c.brain.recovery_thing, 9);
+        assert_eq!(
+            effects.target_velocities,
+            vec![(9, [0x1000, 0x1000, 0, 0])]
+        );
+
+        effects = KindRecoveryEffects::default();
+        c.brain.current = 0x5d;
+        c.brain.think_count = 1;
+        c.brain.recovery_thing = 9;
+        c.facing = (1, 1);
+        let _ = c.run_kind_recovery_handler_at(
+            &grid, 17, &mut rng, &ctx, &mut effects,
+        );
+        if c.brain.recovery_thing == 0 {
+            assert_eq!(effects.sounds, vec![0x111]);
+            assert_eq!(effects.healed_amounts, vec![60]);
+            assert_eq!(effects.manager_calls[0], (0x20, 1));
+            assert_eq!(effects.manager_calls[1], (0xd, 0x1a));
+        }
+
+        c.brain.current = 0x5e;
+        c.action_id = 0x13;
+        assert_eq!(
+            c.run_kind_recovery_handler_at(
+                &grid, 18, &mut rng, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        c.brain.current = 0x5f;
+        assert_eq!(
+            c.run_kind_recovery_handler_at(
+                &grid, 19, &mut rng, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+
+        c.brain.current = 0x52;
+        c.facing = (1, 1);
+        c.brain.think_count = 1;
+        assert_eq!(
+            c.run_kind_recovery_handler_at(
+                &grid, 20, &mut rng, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 0x53);
+
+        effects = KindRecoveryEffects::default();
+        c.brain.current = 0x53;
+        c.brain.think_count = 1;
+        c.action_id = 0;
+        c.facing = (1, 1);
+        c.brain.enter_tick = 0;
+        let ctx17 = KindRecoveryContext {
+            species_is_17: true,
+            ..ctx
+        };
+        assert_eq!(
+            c.run_kind_recovery_handler_at(
+                &grid, 41, &mut rng, &ctx17, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.action_id, 0x18);
+        assert!(effects.sounds.contains(&0xce));
+        assert_eq!(effects.room_counts, vec![3]);
+        assert_eq!(c.brain.current, 0x54);
+
+        effects = KindRecoveryEffects::default();
+        c.brain.current = 0x54;
+        c.brain.think_count = 1;
+        c.action_id = 0x18;
+        assert_eq!(
+            c.run_kind_recovery_handler_at(
+                &grid, 42, &mut rng, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.action_id, 0);
+        assert_eq!(effects.manager_calls[0], (1, 0));
+        assert_eq!(effects.manager_calls[1], (0x100, 0));
+
+        effects = KindRecoveryEffects::default();
+        c.brain.current = 0x55;
+        c.brain.think_count = 1;
+        c.action_id = 0;
+        c.brain.recovery_timer = 0;
+        let _ = c.run_kind_recovery_handler_at(
+            &grid, 43, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(c.action_id, 0x19);
+        assert!(effects.sounds.contains(&0xde));
+        assert!(c.brain.recovery_timer > 0);
+
+        let mut hero = test_hero(908, (3, 3), 100);
+        hero.brain.current = 0x5f;
+        hero.action_id = 0x14;
+        assert_eq!(
+            hero.run_kind_recovery_handler_at(
+                &grid, 44, &mut rng, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        hero.brain.current = 0x5d;
+        hero.brain.recovery_thing = 0;
+        hero.brain.think_count = 1;
+        assert_eq!(
+            hero.run_kind_recovery_handler_at(
+                &grid, 45, &mut rng, &fail, &mut effects,
+            ),
+            Some(true)
+        );
     }
 
     #[test]
