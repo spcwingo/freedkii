@@ -6970,7 +6970,11 @@ point-and-wait loop:
   `GoodAttackPlayerId` is 0, else the id's thing), takes the nearest point
   through `0x4bc160(pos, thing, &out)`, posts `0xb1` with `0x46e840`,
   using argument `0x61` when the found thing's class byte `+0x18` is 2 and
-  1 otherwise, and plays the `0x100` manager call.
+  1 otherwise, and plays the `0x100` manager call. The port runs `b0` on
+  both actors with `PartyHandlerContext`: the target is the resolved
+  leader/side tile, the post uses the message-7 `0x46e840` stand-in with
+  outer `b1` and the class flag, and cue `0x100` is queued on
+  `ScriptState::sound_effects`.
 - `0xb1` (`0x457d10`): active-job guard, starts job `0xb` with
   `0x48e6b0(creature, 0xb, pos, 0, 0)` and posts `0xb2`; if `creature+0x462`
   bit 2 is set it calls `0x484360(id, 0xb)` + `0x483240(0xdf)` per party
@@ -6979,12 +6983,18 @@ point-and-wait loop:
   it starts job `0xb` with `0x48e6b0`, otherwise finds the target through
   `0x4bc160`, computes a point with `0x4d9e80`, and posts `0xb1` through
   `0x46e650`.
+  The port starts job `0xb` at the stored point on an occupied tile and
+  otherwise posts message 6 with outer `b1`.
 - `0xb3` (`0x4582c0`) and `0xb4` (`0x457fb0`): party formation placement
   around the target returned by `0x4bc410`. Both build a free-tile grid
   from `0x4d9e80(pos, 1, 0, &out)`, scan four diagonal directions/dimensions
   with tile test `0x44c890`, store the chosen coordinate at `brain+0xd7` /
   `brain+0xdb`, and post `0xb5` through `0x46e650` with flag 1. `0xb4`
   additionally filters by definition `+0xf4` bit 4 and uses `0x4ea480`.
+  The port scans free tiles first and then `0x44c890` wall tiles around
+  `formation_center` (diagonals first for `b3`, cardinals first for `b4`),
+  stores `MessageBrain::formation_point`, and posts `b5` with flag 1;
+  `b4` rejects definitions without bit 4.
 - `0xb5` (`0x458570`): calls `0x484360(id, 0xc)` + `0x483240(0xdf)` per
   party member when `creature+0x462` bit 2 is set, and always posts `0xb6`.
   The port runs this from both simple-handler passes. `MessageBrain::party_id`
@@ -7001,12 +7011,18 @@ point-and-wait loop:
   and tests it with `0x44c890`, posting `0xb3` when invalid; when the tile
   event from `0x4a96b0` is non-zero it returns 1, otherwise calls
   `0x48e6b0(creature, 9, pos, 0, 0)` and posts `0xb3` when that succeeds.
+  The port tests the stored point for a clearable wall, turns through
+  `turn_toward_facing`, starts job 9 and posts `b3`; a valid free tile
+  returns 0 and an invalid point reposts `b3`.
 - `0xb7` (`0x47ee40`): active-job guard; compares the creature's position
   `creature+0x1a` with the target fields `brain+0xaf`/`+0xb3` (16.16) through
   the level's `+0x208` tile slot; if not there it requests movement with
   message `0x4` (`0x471c10`) or posts `0xb7` through `0x46e650`. The helper
   pair `0x47e440`/`0x47ebf0` and the `+0xa7`/`+0xab` countdown words drive
-  the retries.
+  the retries. The port keeps the same fields on `MessageBrain`
+  (`party_target_point`, `party_retry_a7`, `party_retry_ab`), posts the
+  point-move stand-in with outer `b7`, re-requests every `0x20` ticks and
+  clears both retry words on arrival.
 
 **Party leader positions and misc `0xdb`..`0xe0`, `0x107`..`0x109`.**
 
@@ -7363,7 +7379,8 @@ class-2 species-3 Gold Pile on the tile chain or falls back to the
 tile/slab centre, adds an 8-entry random offset from
 `0x6893f0`/`+4`, and posts `0x99` with radius `0xe8`. If that post fails
 it calls `0x4ba8e0(level+0x2de4, 0x47, ownerId, 0, 0, 1)`, posts message
-1 and `0x57`. Returns 1 either way.
+1 and `0x57`. Returns 1 either way. The port queues that `0x47` manager
+call on `ScriptState::manager_events`.
 
 `99` (`0x44fdc0`) requires the creature's tile to be owner-owned
 Treasury (kind 1) or Dungeon Heart (kind 5). It builds a point from the
@@ -7396,10 +7413,11 @@ requires a room tally above the winnings on the first scan, tests target
 existence in place of `0x46e3f0`, picks the first room tile in place of
 `0x4d9e80`, and uses tile centres for the point and offset. `0x9a`
 removes from the current room's tally, adds to the purse capped by the
-creature capacity table or hero curve, and logs the `0x47` owner
-shortfall/stranded event and `0xca` sound cue as surrogate log lines in
-place of the player-message and sound managers. `0x9b` gates on the
-transient `World.steal_gold_enabled` field, default false.
+creature capacity table or hero curve, and queues the `0x47` owner
+shortfall/stranded manager call on `ScriptState::manager_events` plus the
+`0xca` cue on `ScriptState::sound_effects` in place of surrogate log
+lines. `0x9b` gates on the transient `World.steal_gold_enabled` field,
+default false.
 
 **`a7`..`a9`.** These three handlers are kind 0 (the table's kind byte
 is 0 even though their ids sort between kind-18 messages):
@@ -7873,8 +7891,10 @@ four ids the trap-damage predicate answers for" above.
   `0xf0` ticks, and posts `0x2c` to the actor's first owned Treasury
   through the message-7 room stand-in. With no enemy Treasury it posts
   1. The palette-colour write, vtable `+0x24` call and
-  `0x484360`/`0x4ba8e0` notifications are now modelled as
-  `Kind10cEffects` (log-only stand-ins for audio/render).
+  `0x484360`/`0x4ba8e0` notifications are modelled as `Kind10cEffects`;
+  the `0x12` manager event is queued on `ScriptState::manager_events`
+  and the GoodJob fields are stored on `MessageBrain`. The palette and
+  vtable writes remain render/engine stand-ins.
 - `10d` (`0x47c730`): with a job other than `0x15` active it returns
   1. Otherwise it rolls the LCG at `context+0x15a0` modulo 100 and
   scans the 12-byte `{low, high, job}` bands at `0x68a488` when
@@ -8326,7 +8346,8 @@ The LCG is the per-level generator at `level+0x15a0`: it stores
   block low nibble is 3, sends manager event 6 through
   `0x4ba8e0(level+0x2de4, 6, word [creature+0x28], x, y, 1)` with the tile
   coordinates of `creature+0x1a`. It then calls `0x45e2f0(c4)` and returns
-  its result.
+  its result. The port queues the event on `ScriptState::manager_events`
+  through `Kind22Effects`.
 - `c5` (`0x45e2f0`): the main `spFighting` body. It runs the cleanup, clears
   bit 7 (`0x80`) of `creature+0x231` and bit 0 of `creature+0x232`, saves
   `def`, and rejects with 0 a possessed creature (bit 7 of `+0x3e5`, logging

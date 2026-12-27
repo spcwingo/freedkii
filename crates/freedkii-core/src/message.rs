@@ -399,6 +399,23 @@ pub struct MessageBrain {
     /// GoodJob stored at `brain+0x64` by `0x4734c0` and cleared by the
     /// kind-1 handler `01`. Transient and not saved.
     pub good_job: u32,
+    /// GoodAttackPlayerId written by `0x484360` alongside GoodJob.
+    /// Transient and not saved.
+    pub good_attack_player_id: u8,
+    /// GoodJobData written by `0x484360` alongside GoodJob. Transient.
+    pub good_job_data: u32,
+    /// Party formation coordinate at `brain+0xd7`/`+0xdb` picked by
+    /// handlers `b3`/`b4` and tested by `b6`. Transient and not saved.
+    pub formation_point: (i32, i32),
+    /// Follow target at `brain+0xaf`/`+0xb3`, in tile coordinates, read
+    /// by handler `b7`. Transient and not saved.
+    pub party_target_point: Option<(i32, i32)>,
+    /// Retry countdown at `brain+0xa7` used by handler `b7`.
+    /// Transient and not saved.
+    pub party_retry_a7: u16,
+    /// Retry counter at `brain+0xab` used by handler `b7`.
+    /// Transient and not saved.
+    pub party_retry_ab: u16,
     /// Embedded target block at `creature+0x4f1`: its `+0x2c` and
     /// `+0x2e` tile words. Read by the kind-1 handler `01`; the writer
     /// remains unported. Transient and not saved.
@@ -702,6 +719,12 @@ impl Default for MessageBrain {
             room_saved: (0, 0),
             torture_station_flag: false,
             good_job: 0,
+            good_attack_player_id: 0,
+            good_job_data: 0,
+            formation_point: (0, 0),
+            party_target_point: None,
+            party_retry_a7: 0,
+            party_retry_ab: 0,
             target_block_x: 0,
             target_block_y: 0,
             target_block_deadline: 0,
@@ -804,6 +827,18 @@ impl Default for MessageBrain {
 }
 
 impl MessageBrain {
+    /// Store the three fields written by `0x484360`.
+    pub fn set_good_job(
+        &mut self,
+        job: u32,
+        attack_player_id: u8,
+        data: u32,
+    ) {
+        self.good_job = job;
+        self.good_attack_player_id = attack_player_id;
+        self.good_job_data = data;
+    }
+
     /// Set one bit of the `+0x462` action flag byte.
     ///
     /// Mirrors the `0x486040` (bit 0), `0x486070` (1), `0x4860a0` (2),

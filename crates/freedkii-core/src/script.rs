@@ -366,6 +366,35 @@ impl Script {
     }
 }
 
+/// One `0x4ba8e0(manager, event, owner, arg1, arg2, flag)` call.
+///
+/// The original hands manager/audio events to the level's manager; the
+/// headless core queues them for a front end to take and clear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ManagerEvent {
+    /// Manager event id.
+    pub event: u16,
+    /// Owning player/side id.
+    pub owner: u8,
+    /// First manager argument.
+    pub arg1: u32,
+    /// Second manager argument.
+    pub arg2: u32,
+    /// Final flag word.
+    pub flag: u32,
+}
+
+/// One manager sound cue queued for the audio front end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoundEffect {
+    /// Owning player/side id.
+    pub owner: u8,
+    /// Manager sound cue id.
+    pub cue: u16,
+    /// Tile where the cue was raised.
+    pub at: (i32, i32),
+}
+
 /// Mutable script state, saved with the game.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptState {
@@ -441,6 +470,12 @@ pub struct ScriptState {
     /// Manager sound ids queued by portal departures `(owner, id)`.
     /// Transient and not saved; a front end takes and clears them.
     pub portal_sounds: Vec<(u8, u16)>,
+    /// Manager event calls queued by `0x4ba8e0` stand-ins.
+    /// Transient and not saved; a front end takes and clears them.
+    pub manager_events: Vec<ManagerEvent>,
+    /// Manager sound cues queued by handlers and effects.
+    /// Transient and not saved; a front end takes and clears them.
+    pub sound_effects: Vec<SoundEffect>,
     /// Action points revealed so far.
     pub revealed: Vec<u8>,
     /// Where the script last asked the viewport to look, in tiles. A front
@@ -577,6 +612,8 @@ impl Default for ScriptState {
             player_messages: Vec::new(),
             player_records: Vec::new(),
             portal_sounds: Vec::new(),
+            manager_events: Vec::new(),
+            sound_effects: Vec::new(),
             revealed: Vec::new(),
             camera_target: None,
             camera_rotation: None,

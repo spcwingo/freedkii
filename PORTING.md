@@ -1041,8 +1041,8 @@ intact Heart using a per-room GoldTally reconciled from the pooled gold
 (deficits filled in scan order, excess trimmed in reverse) and
 tile-granular points, `99` turns and posts `9a`, `9a` moves the current
 room's tally into the purse (capped by the capacity table or hero curve),
-logs the `47` owner shortfall/stranded event and `ca` sound cue as
-surrogate lines, and clears the countdown on a full removal, and `9b`
+queues the `47` owner shortfall/stranded manager event and `ca` sound
+cue on `ScriptState`, and clears the countdown on a full removal, and `9b`
 gates on `World.steal_gold_enabled` (default false) before starting
 `0x39`/`0x23`. `4d9e80` free-tile selection remains approximated by the
 first room tile. The creature and hero loops post message 1 whenever any
@@ -4636,29 +4636,40 @@ direct effect on play:
    `creature_actions`. Kind-27 `106`, kind-29 `f3`/`102`, kind-7
    `f0`/`f1` and kind-24 `c9`..`cb` are now implemented.
 3. **Owner, party and manager side effects.** Kind-18 `b5` party loop
-   now runs the full per-member notification (PartyId modelled on
+   runs the full per-member notification (PartyId modelled on
    `MessageBrain`, `spawn_party` wires the bit-2 gate and
    `PartyNotificationEffects` applies GoodJob = 0xc and message `0xdf`
-   to peers), and `10c` palette/vtable/notifications are modelled as
-   `Kind10cEffects` (stand-ins for audio/render). Kind-7 `47` sound/event
-   details and other manager calls that currently have log-only
-   stand-ins remain open.
+   to peers), and handlers `b0`..`b4`, `b6`, `b7` now run their
+   formation, wall-carve and retry bodies on both actors. `10c`
+   palette/vtable writes remain engine stand-ins, but its manager
+   notification queues event `0x12`; kind-7/kind-0/room sound and event
+   calls queue on `ScriptState::manager_events` and
+   `ScriptState::sound_effects` rather than logging surrogate lines.
 4. **Non-handler systems.** Original art, setup screens, original save
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest handler batch adds kind-27 `106` attack selection and route
-completion plus kind-29 `f3`/`102` possessed-follow bodies on both
-actors, with `Kind27AttackContext`, `Kind29Context` and
-`Kind29Effects` wired into both passes. It also fixes the busy Rogue
+The latest batch finishes the remaining kind-18 party handlers:
+`b0`..`b4`, `b6` and `b7` share `PartyActor`/`party_run_handler` and
+`PartyHandlerContext` on both creature and hero passes, with
+`MessageBrain` carrying `good_attack_player_id`, `good_job_data`,
+`formation_point`, `party_target_point`, `party_retry_a7` and
+`party_retry_ab`. Manager and sound effects are no longer log-only
+stand-ins: `ScriptState` carries transient `manager_events` and
+`sound_effects` queues, and kind-10c `0x12`, kind-22 `c4` event 6,
+steal-gold `0x47`/`0xca`, payment `ba` cues and heart-room cues queue
+on them. The previous batch added kind-27 `106` attack selection and
+route completion plus kind-29 `f3`/`102` possessed-follow bodies on
+both actors, with `Kind27AttackContext`, `Kind29Context` and
+`Kind29Effects` wired into both passes. It also fixed the busy Rogue
 regression by skipping trap solicitation for the rest of a tick in
-which the hero kind-22 handler ran, and adds pass-wiring tests for
-kind-7 `f0`/`f1` and kind-24 `c9`..`cb`. The latest batch implements
+which the hero kind-22 handler ran, and added pass-wiring tests for
+kind-7 `f0`/`f1` and kind-24 `c9`..`cb`. Earlier batches implemented
 kind-18 `b5`'s full party-notification loop: `MessageBrain::party_id`
 models `thing+0x416`, `spawn_party` sets the party id and the `+0x462`
 bit-2 gate, both passes build the member list from
 `script_state.party_members` and `PartyNotificationEffects` applies
-GoodJob = 0xc and message `0xdf` to each member; earlier it created
+GoodJob = 0xc and message `0xdf` to each member; one earlier batch created
 `Kind10cEffects` (palette_write, vtable_24_player_id, good_job,
 good_attack_player_id, good_job_data, manager_notify, log_message) and
 wired it into both creature and hero kind-10c handlers, with call sites
@@ -4676,9 +4687,12 @@ pass-wide class-3 removal and class-4 speech clearing, and `e7`'s
 `f9`, `100`, `101`, kind-7 `10c` and kind-27 `d9`.
 
 A full behaviour-identical clone is a multi-year project of the scale of
-KeeperFX. M0, M0.5 and part of M3 give a verified data foundation and a playable
-game to grow the real rules into; the remaining tuning constants, original
-art/sound decoding and creature AI are still ahead.
+KeeperFX. M0, M0.5 and part of M3 give a verified data foundation and a
+playable game to grow the real rules into; the remaining tuning constants,
+original art/sound decoding and creature AI are still ahead. Some exact
+manager call variants (`0x503460`, `0x4bc410`, `0x4ea480`, `0x44c890`, `0x47e440`,
+`0x47ebf0`) remain approximated by port abstractions and documented
+stand-ins while the original binary is unavailable.
 
 ## Legal
 

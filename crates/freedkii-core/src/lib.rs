@@ -26,6 +26,7 @@ pub mod script;
 
 use std::cmp::Reverse;
 use message::{DispatchOutcome, MessageBrain};
+use script::{ManagerEvent, SoundEffect};
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 
 /// Map width in tiles.
@@ -7051,6 +7052,42 @@ impl Creature {
         self.run_simple_message_handler_at(tick, None, &mut effects)
     }
 
+    /// Run the kind-18 party handlers `0xb0`..`0xb4`, `0xb6` and `0xb7`.
+    ///
+    /// The world supplies the resolved target, formation centre, roster
+    /// and tile occupancy through [`PartyHandlerContext`]. `b0` posts
+    /// `b1` through `0x46e840`; `b1` starts job `0xb`, posts `b2` and
+    /// notifies party members; `b2` re-posts `b1` or starts job `0xb` on
+    /// an occupied tile; `b3`/`b4` place the formation and post `b5`;
+    /// `b6` tests the standing tile and starts job 9 to carve it; `b7`
+    /// retries movement to its follow target.
+    pub fn run_party_message_handler_at(
+        &mut self,
+        grid: &Grid,
+        tick: u64,
+        ctx: &PartyHandlerContext,
+        effects: &mut PartyNotificationEffects,
+    ) -> Option<bool> {
+        if !matches!(
+            self.brain.current,
+            0xb0 | 0xb1 | 0xb2 | 0xb3 | 0xb4 | 0xb6 | 0xb7
+        ) {
+            return None;
+        }
+        let mut actor = PartyActor {
+            target: CombatTarget::Creature(self.id),
+            brain: &mut self.brain,
+            at: &mut self.at,
+            facing: &mut self.facing,
+            action_id: &mut self.action_id,
+            action_bits: &mut self.action_bits,
+            action_timer: &mut self.action_timer,
+            action_target: &mut self.action_target,
+            turn_rate: self.kind.turn_rate(),
+        };
+        party_run_handler(&mut actor, grid, tick, ctx, effects)
+    }
+
     /// Same bodies as [`Self::run_simple_message_handler`], with the
     /// world's party roster for handler `0xb5`'s per-member loop.
     pub fn run_simple_message_handler_at(
@@ -7085,9 +7122,14 @@ impl Creature {
                 if self.brain.flags_462 & (1 << 2) != 0 {
                     if let Some(members) = party {
                         let own = CombatTarget::Creature(self.id);
+                        effects.good_job = 0xc;
                         for member in members {
                             if *member == own {
-                                self.brain.good_job = 0xc;
+                                self.brain.set_good_job(
+                                    0xc,
+                                    self.brain.good_attack_player_id,
+                                    0,
+                                );
                                 let _ = self.post_message(0xdf, tick);
                             } else {
                                 effects.notified.push(*member);
@@ -11005,6 +11047,36 @@ impl Hero {
         self.run_simple_message_handler_with_scale(tick, 100)
     }
 
+    /// Run the kind-18 party handlers `0xb0`..`0xb4`, `0xb6` and `0xb7`
+    /// on a hero. Same shared body as
+    /// [`Creature::run_party_message_handler_at`].
+    pub fn run_party_message_handler_at(
+        &mut self,
+        grid: &Grid,
+        tick: u64,
+        ctx: &PartyHandlerContext,
+        effects: &mut PartyNotificationEffects,
+    ) -> Option<bool> {
+        if !matches!(
+            self.brain.current,
+            0xb0 | 0xb1 | 0xb2 | 0xb3 | 0xb4 | 0xb6 | 0xb7
+        ) {
+            return None;
+        }
+        let mut actor = PartyActor {
+            target: CombatTarget::Hero(self.id),
+            brain: &mut self.brain,
+            at: &mut self.at,
+            facing: &mut self.facing,
+            action_id: &mut self.action_id,
+            action_bits: &mut self.action_bits,
+            action_timer: &mut self.action_timer,
+            action_target: &mut self.action_target,
+            turn_rate: self.kind.turn_rate(),
+        };
+        party_run_handler(&mut actor, grid, tick, ctx, effects)
+    }
+
     /// Run the hero simple handlers with an explicit row-29 scale
     /// percentage for `f2`.
     pub fn run_simple_message_handler_with_scale(
@@ -11053,9 +11125,14 @@ impl Hero {
                 if self.brain.flags_462 & (1 << 2) != 0 {
                     if let Some(members) = party {
                         let own = CombatTarget::Hero(self.id);
+                        effects.good_job = 0xc;
                         for member in members {
                             if *member == own {
-                                self.brain.good_job = 0xc;
+                                self.brain.set_good_job(
+                                    0xc,
+                                    self.brain.good_attack_player_id,
+                                    0,
+                                );
                                 let _ = self.brain.post(0xdf, tick);
                             } else {
                                 effects.notified.push(*member);
@@ -16610,6 +16687,8 @@ pub struct Kind22Context {
     pub target_point: Option<(i32, i32)>,
     /// Target tag for `f8` (`brain+0xB1`).
     pub target_tag: u32,
+    /// Owning side id used by manager events.
+    pub owner: u8,
 }
 
 impl Default for Kind22Context {
@@ -16634,6 +16713,7 @@ impl Default for Kind22Context {
             target_speed: 0,
             target_point: None,
             target_tag: 0,
+            owner: 0,
         }
     }
 }
@@ -16649,25 +16729,32 @@ pub struct Kind22Effects {
     pub link: Option<(CombatTarget, u8)>,
     /// Optional log message for manager-event stand-ins.
     pub log_message: Option<String>,
+    /// Manager event queued through the `0x4ba8e0` path.
+    pub manager_event: Option<ManagerEvent>,
 }
 
-/// Side effects requested by kind-18 handler `0xb5` (`0x458570`).
+/// Side effects requested by kind-18 handlers `0xb1` and `0xb5`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PartyNotificationEffects {
-    /// Party members that receive `GoodJob = 0xc` (`0x484360`) and a post
+    /// Party members that receive `GoodJob` (`0x484360`) and a post
     /// of message `0xdf` (`0x483240`); applied after the actor pass.
     pub notified: Vec<CombatTarget>,
+    /// GoodJob stored on each notified member (0xc for b5, 0xb for b1).
+    pub good_job: u32,
+    /// Sound cues `(owner, cue, tile)` queued by the party pass.
+    pub sound_effects: Vec<(u8, u16, (i32, i32))>,
 }
 
-/// Apply handler `0xb5` party notifications after a creature or hero
-/// pass: each member gets GoodJob = 0xc (`0x484360`) and message 0xdf
-/// (`0x483240`).
+/// Apply party notifications after a creature or hero pass: each member
+/// gets the stored GoodJob (`0x484360`) and message 0xdf (`0x483240`).
 fn apply_party_notifications(
     notified: &[CombatTarget],
+    good_job: u32,
     creatures: &mut [Creature],
     heroes: &mut [Hero],
     tick: u64,
 ) {
+    let job = if good_job == 0 { 0xc } else { good_job };
     for target in notified {
         match target {
             CombatTarget::Creature(id) => {
@@ -16675,7 +16762,7 @@ fn apply_party_notifications(
                     .iter_mut()
                     .find(|actor| actor.id == *id && actor.hp > 0)
                 {
-                    actor.brain.good_job = 0xc;
+                    actor.brain.good_job = job;
                     let _ = actor.post_message(0xdf, tick);
                 }
             }
@@ -16684,12 +16771,352 @@ fn apply_party_notifications(
                     .iter_mut()
                     .find(|actor| actor.id == *id && actor.hp > 0)
                 {
-                    actor.brain.good_job = 0xc;
+                    actor.brain.good_job = job;
                     let _ = actor.brain.post(0xdf, tick);
                 }
             }
             CombatTarget::Object(_) => {}
         }
+    }
+}
+
+/// World inputs for the kind-18 party handlers `0xb0`..`0xb7`.
+///
+/// The world resolves the target, formation centre, roster and tile
+/// occupancy before calling the shared handler body.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PartyHandlerContext {
+    /// Owning side/player id.
+    pub side: u8,
+    /// Definition flags word (`definition+0xf4`, bit 4 for `b4`).
+    pub definition_flags: u32,
+    /// Resolved target tile for `b0`/`b2`/`b3`/`b4`/`b7`.
+    pub target_point: Option<(i32, i32)>,
+    /// Target thing class byte `+0x18` for `b0`'s flag choice.
+    pub target_class: u8,
+    /// Centre tile for the `b3`/`b4` formation scan.
+    pub formation_center: Option<(i32, i32)>,
+    /// Party roster, including the actor when it belongs to one.
+    pub party: Vec<CombatTarget>,
+    /// Whether the actor's current tile is occupied (`tile+2`).
+    pub tile_occupied: bool,
+}
+
+struct PartyActor<'a> {
+    target: CombatTarget,
+    brain: &'a mut MessageBrain,
+    at: &'a mut (i32, i32),
+    facing: &'a mut (i32, i32),
+    action_id: &'a mut u8,
+    action_bits: &'a mut u8,
+    action_timer: &'a mut u8,
+    action_target: &'a mut (i32, i32),
+    turn_rate: u32,
+}
+
+fn party_actor_start_job(
+    actor: &mut PartyActor<'_>,
+    id: u8,
+    target: (i32, i32),
+) -> bool {
+    if id == 0 || creature_actions::descriptor(id).is_none() {
+        return false;
+    }
+    *actor.action_id = id;
+    *actor.action_bits = 0;
+    *actor.action_timer = 0;
+    *actor.action_target = target;
+    actor.brain.set_flags_3e9_bit(10, true);
+    true
+}
+
+fn party_actor_clear_job(actor: &mut PartyActor<'_>) {
+    *actor.action_id = 0;
+    *actor.action_bits = 0;
+    *actor.action_timer = 0;
+    *actor.action_target = (0, 0);
+}
+
+fn party_actor_post_point(
+    actor: &mut PartyActor<'_>,
+    target: (i32, i32),
+    msg: u16,
+    outer: u16,
+    flag: u8,
+    grid: &Grid,
+    tick: u64,
+) -> bool {
+    if grid.get(target.0, target.1).is_none() {
+        return false;
+    }
+    let _ = actor.brain.post(msg, tick);
+    actor.brain.outer = outer;
+    actor.brain.point = Some(target);
+    actor.brain.point_flag = flag;
+    let from = motion::SubTilePoint::from_tile(*actor.at);
+    let to = motion::SubTilePoint::from_tile(target);
+    let distance = (target.0 - actor.at.0).abs()
+        + (target.1 - actor.at.1).abs();
+    actor.brain.kind2_point = Some((to.x, to.y));
+    actor.brain.kind2_thing = if msg == 7 {
+        grid_room_key_at(grid, target.0, target.1)
+    } else {
+        None
+    };
+    actor.brain.motion_first = (from.x, from.y);
+    actor.brain.motion_second = (to.x, to.y);
+    actor.brain.motion_route_total = distance.max(1);
+    actor.brain.motion_route_remaining = distance;
+    actor.brain.motion_route_done = false;
+    actor.brain.motion_reached_3da = false;
+    if wind_job_active(*actor.action_id) {
+        party_actor_clear_job(actor);
+    }
+    true
+}
+
+/// `0x44c890`: owned, yieldless diggable wall accepted by `b6`.
+fn party_tile_clearable(grid: &Grid, at: (i32, i32)) -> bool {
+    let Some(tile) = grid.get(at.0, at.1) else {
+        return false;
+    };
+    let owner = grid.owner(at.0, at.1);
+    let code = grid.terrain_code(at.0, at.1);
+    owner != 0
+        && owner != NEUTRAL_PLAYER
+        && matches!(code, 2 | 9)
+        && matches!(tile, Tile::Rock)
+}
+
+fn party_tile_free(grid: &Grid, at: (i32, i32)) -> bool {
+    let Some(tile) = grid.get(at.0, at.1) else {
+        return false;
+    };
+    tile.is_walkable()
+        && grid.occupant_owner(at.0, at.1).is_none()
+        && !terrain_is_solid(grid.terrain_code(at.0, at.1))
+}
+
+/// Pick a standing tile around `center`: free tiles first, then a wall
+/// `b6` can carve. The four diagonals are scanned before the cardinals
+/// unless `cardinals_first` is set by `b4`'s alternate `0x4ea480` path.
+fn party_find_formation_tile(
+    grid: &Grid,
+    center: (i32, i32),
+    cardinals_first: bool,
+) -> Option<(i32, i32)> {
+    for want_free in [true, false] {
+        let mut candidates = Vec::new();
+        if want_free {
+            candidates.push((0, 0));
+        }
+        for radius in 1..=4 {
+            let diagonals = [
+                (radius, radius),
+                (radius, -radius),
+                (-radius, radius),
+                (-radius, -radius),
+            ];
+            let cardinals = [
+                (radius, 0),
+                (-radius, 0),
+                (0, radius),
+                (0, -radius),
+            ];
+            if cardinals_first {
+                candidates.extend(cardinals);
+                candidates.extend(diagonals);
+            } else {
+                candidates.extend(diagonals);
+                candidates.extend(cardinals);
+            }
+        }
+        for (dx, dy) in candidates {
+            let at = (center.0 + dx, center.1 + dy);
+            let ok = if want_free {
+                party_tile_free(grid, at)
+            } else {
+                party_tile_clearable(grid, at)
+            };
+            if ok {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
+fn party_formation_place(
+    actor: &mut PartyActor<'_>,
+    grid: &Grid,
+    tick: u64,
+    center: (i32, i32),
+    cardinals_first: bool,
+) -> Option<bool> {
+    let point = party_find_formation_tile(grid, center, cardinals_first)?;
+    actor.brain.formation_point = point;
+    let posted = party_actor_post_point(
+        actor, point, 6, 0xb5, 1, grid, tick,
+    );
+    Some(posted)
+}
+
+fn party_notify_members(
+    actor: &mut PartyActor<'_>,
+    ctx: &PartyHandlerContext,
+    job: u32,
+    tick: u64,
+    effects: &mut PartyNotificationEffects,
+) {
+    if actor.brain.flags_462 & (1 << 2) == 0 {
+        return;
+    }
+    effects.good_job = job;
+    actor.brain.set_good_job(
+        job,
+        actor.brain.good_attack_player_id,
+        0,
+    );
+    let _ = actor.brain.post(0xdf, tick);
+    for member in &ctx.party {
+        if *member != actor.target {
+            effects.notified.push(*member);
+        }
+    }
+}
+
+fn party_run_handler(
+    actor: &mut PartyActor<'_>,
+    grid: &Grid,
+    tick: u64,
+    ctx: &PartyHandlerContext,
+    effects: &mut PartyNotificationEffects,
+) -> Option<bool> {
+    match actor.brain.current {
+        0xb0 => {
+            let point = ctx.target_point?;
+            let flag = if ctx.target_class == 2 { 0x61 } else { 1 };
+            let posted = party_actor_post_point(
+                actor, point, 7, 0xb1, flag, grid, tick,
+            );
+            effects.sound_effects.push((
+                ctx.side,
+                0x100,
+                *actor.at,
+            ));
+            Some(posted)
+        }
+        0xb1 => {
+            if wind_job_active(*actor.action_id) {
+                return Some(true);
+            }
+            let pos = actor
+                .brain
+                .point
+                .or(ctx.target_point)
+                .unwrap_or(*actor.at);
+            if !party_actor_start_job(actor, 0xb, pos) {
+                return Some(false);
+            }
+            let posted = actor.brain.post(0xb2, tick).accepted;
+            party_notify_members(actor, ctx, 0xb, tick, effects);
+            Some(posted)
+        }
+        0xb2 => {
+            if wind_job_active(*actor.action_id) {
+                return Some(true);
+            }
+            if ctx.tile_occupied {
+                let pos = actor
+                    .brain
+                    .point
+                    .or(ctx.target_point)
+                    .unwrap_or(*actor.at);
+                return Some(party_actor_start_job(actor, 0xb, pos));
+            }
+            let point = ctx.target_point?;
+            Some(party_actor_post_point(
+                actor, point, 6, 0xb1, 1, grid, tick,
+            ))
+        }
+        0xb3 | 0xb4 => {
+            if actor.brain.current == 0xb4
+                && ctx.definition_flags & (1 << 4) == 0
+            {
+                return Some(false);
+            }
+            let center = ctx
+                .formation_center
+                .or(ctx.target_point)
+                .unwrap_or(*actor.at);
+            let cardinals_first = actor.brain.current == 0xb4;
+            party_formation_place(
+                actor,
+                grid,
+                tick,
+                center,
+                cardinals_first,
+            )
+        }
+        0xb6 => {
+            if wind_job_active(*actor.action_id) {
+                return Some(true);
+            }
+            let point = actor.brain.formation_point;
+            if party_tile_clearable(grid, point) {
+                let px = point.0.wrapping_shl(12).wrapping_add(0x800);
+                let py = point.1.wrapping_shl(12).wrapping_add(0x800);
+                let ax = actor.at.0.wrapping_shl(12).wrapping_add(0x800);
+                let ay = actor.at.1.wrapping_shl(12).wrapping_add(0x800);
+                let remaining = turn_toward_facing(
+                    actor.facing,
+                    (ax, ay),
+                    (px, py),
+                    actor.turn_rate,
+                );
+                if remaining != 0 {
+                    return Some(true);
+                }
+                if !party_actor_start_job(actor, 9, point) {
+                    return Some(false);
+                }
+                let posted = actor.brain.post(0xb3, tick).accepted;
+                return Some(posted);
+            }
+            if party_tile_free(grid, point) {
+                return Some(false);
+            }
+            let posted = actor.brain.post(0xb3, tick).accepted;
+            Some(posted)
+        }
+        0xb7 => {
+            if wind_job_active(*actor.action_id) {
+                return Some(true);
+            }
+            let target = actor
+                .brain
+                .party_target_point
+                .or(ctx.target_point)?;
+            if *actor.at == target {
+                actor.brain.party_retry_a7 = 0;
+                actor.brain.party_retry_ab = 0;
+                return Some(false);
+            }
+            if actor.brain.party_retry_a7 > 0 {
+                actor.brain.party_retry_a7 -= 1;
+                return Some(true);
+            }
+            let posted = party_actor_post_point(
+                actor, target, 6, 0xb7, 0, grid, tick,
+            );
+            if posted {
+                actor.brain.party_retry_a7 = 0x20;
+                actor.brain.party_retry_ab =
+                    actor.brain.party_retry_ab.saturating_add(1);
+            }
+            Some(posted)
+        }
+        _ => None,
     }
 }
 
@@ -16708,6 +17135,8 @@ pub struct Kind10cEffects {
     pub good_job_data: Option<u32>,
     /// `0x4ba8e0` manager notification / Play Speech call.
     pub manager_notify: bool,
+    /// Manager event queued by the `0x4ba8e0` call.
+    pub manager_event: Option<ManagerEvent>,
     /// Optional log message for the manager-event stand-in.
     pub log_message: Option<String>,
 }
@@ -16769,13 +17198,14 @@ fn kind22_c4_body(
     if actor.brain.enter_tick == ctx.now {
         *actor.movement_mode = 1;
         if actor.brain.kind2_block_nibble != 3 {
-            effects.log_message = Some(format!(
-                "Manager event 6: tile ({}, {}).",
-                actor.at.0, actor.at.1,
-            ));
+            effects.manager_event = Some(ManagerEvent {
+                event: 6,
+                owner: ctx.owner,
+                arg1: actor.at.0 as u32,
+                arg2: actor.at.1 as u32,
+                flag: 1,
+            });
         }
-        // Movement mode 1 is set above; the 0x4ba8e0 Play Speech call
-        // remains a log-only stand-in (audio system not in core).
     }
     kind22_c5_body(actor, ctx, effects)
 }
@@ -22375,6 +22805,29 @@ impl World {
         }
     }
 
+    /// Queue one `0x4ba8e0` manager event for the front end.
+    fn queue_manager_event(
+        &mut self,
+        event: u16,
+        owner: u8,
+        arg1: u32,
+        arg2: u32,
+        flag: u32,
+    ) {
+        self.script_state.manager_events.push(ManagerEvent {
+            event,
+            owner,
+            arg1,
+            arg2,
+            flag,
+        });
+    }
+
+    /// Queue one manager sound cue for the audio front end.
+    fn queue_sound_effect(&mut self, owner: u8, cue: u16, at: (i32, i32)) {
+        self.script_state.sound_effects.push(SoundEffect { owner, cue, at });
+    }
+
     fn spawn_creature(&mut self, kind: CreatureKind, near: (i32, i32)) -> u32 {
         self.spawn_creature_at(kind, near, 1)
     }
@@ -23396,6 +23849,113 @@ impl World {
             .find_map(|(party, members)| members.contains(&hero_id).then_some(*party))
     }
 
+    /// Live actor tile for one combat target, if it exists.
+    fn combat_target_position(&self, target: CombatTarget) -> Option<(i32, i32)> {
+        match target {
+            CombatTarget::Creature(id) => self
+                .creatures
+                .iter()
+                .find(|actor| actor.id == id && actor.hp > 0)
+                .map(|actor| actor.at),
+            CombatTarget::Hero(id) => self
+                .heroes
+                .iter()
+                .find(|actor| actor.id == id && actor.hp > 0)
+                .map(|actor| actor.at),
+            CombatTarget::Object(_) => None,
+        }
+    }
+
+    /// First live actor on `side`, excluding `exclude`, falling back to
+    /// the side's heart tile. Stand-in for the `0x503460` leader lookup.
+    fn side_leader_position(
+        &self,
+        side: u8,
+        keeper: u8,
+        grid: &Grid,
+        exclude: Option<CombatTarget>,
+    ) -> Option<(i32, i32)> {
+        for hero in &self.heroes {
+            let target = CombatTarget::Hero(hero.id);
+            if hero.hp > 0
+                && hero.effective_side() == side
+                && exclude != Some(target)
+            {
+                return Some(hero.at);
+            }
+        }
+        for creature in &self.creatures {
+            let target = CombatTarget::Creature(creature.id);
+            if creature.hp > 0
+                && creature_side(creature, keeper) == side
+                && exclude != Some(target)
+            {
+                return Some(creature.at);
+            }
+        }
+        let at = self.owner_position(side, keeper);
+        (grid.get(at.0, at.1).is_some()).then_some(at)
+    }
+
+    /// Build the world inputs for one kind-18 party handler pass.
+    fn party_handler_context(
+        &self,
+        actor: CombatTarget,
+        side: u8,
+        good_attack_player_id: u8,
+        party_id: u8,
+        keeper: u8,
+        grid: &Grid,
+        at: (i32, i32),
+        definition_flags: u32,
+    ) -> PartyHandlerContext {
+        let target_point = if good_attack_player_id != 0 {
+            self.side_leader_position(
+                good_attack_player_id,
+                keeper,
+                grid,
+                Some(actor),
+            )
+        } else {
+            let mut leader = None;
+            if let Some(members) =
+                self.party_notification_targets(party_id)
+            {
+                for member in members {
+                    if member != actor {
+                        if let Some(point) =
+                            self.combat_target_position(member)
+                        {
+                            leader = Some(point);
+                            break;
+                        }
+                    }
+                }
+            }
+            leader.or_else(|| {
+                self.side_leader_position(
+                    side,
+                    keeper,
+                    grid,
+                    Some(actor),
+                )
+            })
+        };
+        let party = self
+            .party_notification_targets(party_id)
+            .unwrap_or_default();
+        let target_class = if good_attack_player_id != 0 { 2 } else { 0 };
+        PartyHandlerContext {
+            side,
+            definition_flags,
+            target_point,
+            target_class,
+            formation_center: target_point,
+            party,
+            tile_occupied: grid.occupant_owner(at.0, at.1).is_some(),
+        }
+    }
+
     /// Party members that handler `0xb5` (`0x458570`) notifies for an
     /// actor with this party id. The saved `party_members` roster is the
     /// source; `0xff` is the standalone sentinel and has no peers.
@@ -23937,9 +24497,7 @@ impl World {
         tick: u64,
     ) -> bool {
         if grid.get(target.0, target.1).is_none() {
-            self.log(format!(
-                "Casino winner stranded: event 0x47, side {side}."
-            ));
+            self.queue_manager_event(0x47, side, 0, 0, 1);
             let _ = creature.post_message(1, tick);
             let _ = creature.post_message(0x57, tick);
             return false;
@@ -23964,9 +24522,7 @@ impl World {
         tick: u64,
     ) -> bool {
         if grid.get(target.0, target.1).is_none() {
-            self.log(format!(
-                "Casino winner stranded: event 0x47, side {side}."
-            ));
+            self.queue_manager_event(0x47, side, 0, 0, 1);
             let _ = hero.brain.post(1, tick);
             let _ = hero.brain.post(0x57, tick);
             return false;
@@ -24116,9 +24672,7 @@ impl World {
         let winnings = u32::from(creature.casino_big_winner_winnings);
         let pool = self.stored_gold(side);
         if pool < winnings {
-            self.log(format!(
-                "Casino winner's owner is short: event 0x47, side {side}."
-            ));
+            self.queue_manager_event(0x47, side, 0, 0, 1);
         }
         if !tile_owned_by_side(tile_owner, side, keeper) {
             return Some(false);
@@ -24144,9 +24698,8 @@ impl World {
         let room = &rooms[index];
         self.debit_gold_from_room(side, room, removed);
         Self::add_creature_gold_purse(creature, removed);
-        self.log(format!(
-            "Casino winner collects {removed} gold: cue 0xca."
-        ));
+        creature.brain.sound_handle = 0xca;
+        self.queue_sound_effect(side, 0xca, creature.at);
         if removed == winnings {
             creature.casino_big_winner_game_tick_remaining = 0;
             return Some(false);
@@ -24176,9 +24729,7 @@ impl World {
         let winnings = u32::from(hero.casino_big_winner_winnings);
         let pool = self.stored_gold(side);
         if pool < winnings {
-            self.log(format!(
-                "Casino winner's owner is short: event 0x47, side {side}."
-            ));
+            self.queue_manager_event(0x47, side, 0, 0, 1);
         }
         if !tile_owned_by_side(tile_owner, side, keeper) {
             return Some(false);
@@ -24203,9 +24754,8 @@ impl World {
         let room = &rooms[index];
         self.debit_gold_from_room(side, room, removed);
         self.add_hero_gold_purse(hero, record, removed);
-        self.log(format!(
-            "Casino winner collects {removed} gold: cue 0xca."
-        ));
+        hero.brain.sound_handle = 0xca;
+        self.queue_sound_effect(side, 0xca, hero.at);
         if removed == winnings {
             hero.casino_big_winner_game_tick_remaining = 0;
             return Some(false);
@@ -24278,6 +24828,7 @@ impl World {
         let room = &rooms[index];
         self.debit_gold_from_room(room_side, room, removed);
         creature.brain.sound_handle = 0xc3;
+        self.queue_sound_effect(side, 0xc3, creature.at);
         Self::add_creature_gold_purse(creature, removed / 2);
         creature.brain.payment_needed = needed - removed;
         if creature.brain.payment_needed == 0 {
@@ -24285,9 +24836,7 @@ impl World {
             creature.brain.reset_event_timer_slot(4, enabled);
         }
         creature.brain.sound_handle = 0xca;
-        self.log(format!(
-            "Room payment removes {removed} gold: cues 0xc3 and 0xca."
-        ));
+        self.queue_sound_effect(side, 0xca, creature.at);
         if !job_9 {
             return Some(false);
         }
@@ -24350,6 +24899,7 @@ impl World {
         let room = &rooms[index];
         self.debit_gold_from_room(room_side, room, removed);
         hero.brain.sound_handle = 0xc3;
+        self.queue_sound_effect(side, 0xc3, hero.at);
         self.add_hero_gold_purse(hero, record, removed / 2);
         hero.brain.payment_needed = needed - removed;
         if hero.brain.payment_needed == 0 {
@@ -24357,9 +24907,7 @@ impl World {
             hero.brain.reset_event_timer_slot(4, enabled);
         }
         hero.brain.sound_handle = 0xca;
-        self.log(format!(
-            "Room payment removes {removed} gold: cues 0xc3 and 0xca."
-        ));
+        self.queue_sound_effect(side, 0xca, hero.at);
         if !job_9 {
             return Some(false);
         }
@@ -24772,6 +25320,15 @@ impl World {
         if let Some(message) = effects.log_message {
             self.log(message);
         }
+        if let Some(event) = effects.manager_event {
+            self.queue_manager_event(
+                event.event,
+                event.owner,
+                event.arg1,
+                event.arg2,
+                event.flag,
+            );
+        }
     }
 
     /// Run one decoded kind-22 handler for a creature.
@@ -24819,6 +25376,7 @@ impl World {
         ctx.block_count_525 = creature.brain.combat_count_525;
         ctx.selector_289_is_two = creature.brain.selector_289 == 2;
         ctx.target_tag = creature.brain.combat_target_tag;
+        ctx.owner = side;
         let mut local: Vec<Kind22Candidate> = candidates
             .iter()
             .copied()
@@ -24888,6 +25446,7 @@ impl World {
         ctx.block_count_525 = hero.brain.combat_count_525;
         ctx.selector_289_is_two = hero.brain.selector_289 == 2;
         ctx.target_tag = hero.brain.combat_target_tag;
+        ctx.owner = side;
         let mut local: Vec<Kind22Candidate> = candidates
             .iter()
             .copied()
@@ -24960,11 +25519,23 @@ impl World {
         effects.good_job = Some(0x13);
         effects.good_attack_player_id = Some(creature.owner);
         effects.good_job_data = Some(0);
+        creature.brain.set_good_job(0x13, creature.owner, 0);
+        let event = ManagerEvent {
+            event: 0x12,
+            owner: side,
+            arg1: creature.id,
+            arg2: 0,
+            flag: 1,
+        };
+        effects.manager_event = Some(event);
         effects.manager_notify = true;
-        effects.log_message = Some(format!(
-            "Kind-10c: palette/vtable +0x24/0x484360/0x4ba8e0 at ({}, {}).",
-            creature.at.0, creature.at.1,
-        ));
+        self.queue_manager_event(
+            event.event,
+            event.owner,
+            event.arg1,
+            event.arg2,
+            event.flag,
+        );
         let enemy = self.kind7_enemy_treasury(side, grid);
         creature.brain.kind7_deadline = tick.saturating_add(0xf0);
         let Some((enemy_side, _enemy_anchor)) = enemy else {
@@ -25010,11 +25581,23 @@ impl World {
         effects.good_job = Some(0x13);
         effects.good_attack_player_id = Some(0);
         effects.good_job_data = Some(0);
+        hero.brain.set_good_job(0x13, 0, 0);
+        let event = ManagerEvent {
+            event: 0x12,
+            owner: side,
+            arg1: hero.id,
+            arg2: 0,
+            flag: 1,
+        };
+        effects.manager_event = Some(event);
         effects.manager_notify = true;
-        effects.log_message = Some(format!(
-            "Kind-10c: palette/vtable +0x24/0x484360/0x4ba8e0 at ({}, {}).",
-            hero.at.0, hero.at.1,
-        ));
+        self.queue_manager_event(
+            event.event,
+            event.owner,
+            event.arg1,
+            event.arg2,
+            event.flag,
+        );
         let enemy = self.kind7_enemy_treasury(side, grid);
         hero.brain.kind7_deadline = tick.saturating_add(0xf0);
         let Some((enemy_side, _enemy_anchor)) = enemy else {
@@ -32587,6 +33170,7 @@ impl World {
                         } else {
                             None
                         };
+                    let party_dispatch = creature.brain.current;
                     if let Some(false) = creature
                         .run_simple_message_handler_at(
                             tick,
@@ -32595,6 +33179,37 @@ impl World {
                         )
                     {
                         let _ = creature.post_message(1, tick);
+                    }
+                    if matches!(
+                        party_dispatch,
+                        0xb0 | 0xb1 | 0xb2 | 0xb3 | 0xb4 | 0xb6 | 0xb7
+                    ) {
+                        let actor = CombatTarget::Creature(creature.id);
+                        let creature_flags =
+                            creature_record_flags(creature.kind.kwd_index())
+                                .unwrap_or_else(|| {
+                                    creature.kind.scoring_flags()
+                                });
+                        let pctx = self.party_handler_context(
+                            actor,
+                            side,
+                            creature.brain.good_attack_player_id,
+                            creature.brain.party_id,
+                            keeper,
+                            &grid,
+                            creature.at,
+                            creature_flags,
+                        );
+                        if let Some(false) = creature
+                            .run_party_message_handler_at(
+                                &grid,
+                                tick,
+                                &pctx,
+                                &mut party_effects,
+                            )
+                        {
+                            let _ = creature.post_message(1, tick);
+                        }
                     }
                     if matches!(
                         creature.brain.current,
@@ -33007,9 +33622,7 @@ impl World {
                     let _ = creature.post_message(1, tick);
                 }
                 if let Some(cue) = creature.brain.heart_event.take() {
-                    self.log(format!(
-                        "Dungeon Heart room cue {cue}, side {side}."
-                    ));
+                    self.queue_sound_effect(side, cue, creature.at);
                 }
                 if let Some(false) = creature
                     .run_random_owned_point_handler_at(
@@ -34451,8 +35064,14 @@ impl World {
             &mut creatures,
             &mut self.heroes,
         );
+        for (owner, cue, at) in
+            std::mem::take(&mut party_effects.sound_effects)
+        {
+            self.queue_sound_effect(owner, cue, at);
+        }
         apply_party_notifications(
             &party_effects.notified,
+            party_effects.good_job,
             &mut creatures,
             &mut self.heroes,
             tick,
@@ -36198,6 +36817,7 @@ impl World {
                         } else {
                             None
                         };
+                    let party_dispatch = hero.brain.current;
                     if let Some(false) = hero
                         .run_simple_message_handler_with_scale_at(
                             self.tick,
@@ -36207,6 +36827,33 @@ impl World {
                         )
                     {
                         let _ = hero.brain.post(1, self.tick);
+                    }
+                    if matches!(
+                        party_dispatch,
+                        0xb0 | 0xb1 | 0xb2 | 0xb3 | 0xb4 | 0xb6 | 0xb7
+                    ) {
+                        let actor = CombatTarget::Hero(hero.id);
+                        let hero_side = hero.effective_side();
+                        let pctx = self.party_handler_context(
+                            actor,
+                            hero_side,
+                            hero.brain.good_attack_player_id,
+                            party_id,
+                            keeper,
+                            &grid,
+                            hero.at,
+                            hero_scoring_flags,
+                        );
+                        if let Some(false) = hero
+                            .run_party_message_handler_at(
+                                &grid,
+                                self.tick,
+                                &pctx,
+                                &mut party_effects,
+                            )
+                        {
+                            let _ = hero.brain.post(1, self.tick);
+                        }
                     }
                     if matches!(
                         hero.brain.current,
@@ -36567,9 +37214,7 @@ impl World {
                         let _ = hero.brain.post(1, self.tick);
                     }
                     if let Some(cue) = hero.brain.heart_event.take() {
-                        self.log(format!(
-                            "Dungeon Heart room cue {cue}, side {side}."
-                        ));
+                        self.queue_sound_effect(side, cue, hero.at);
                     }
                     if let Some(false) = hero
                         .run_random_owned_point_handler_at(
@@ -37733,8 +38378,14 @@ impl World {
             &mut creatures,
             &mut heroes,
         );
+        for (owner, cue, at) in
+            std::mem::take(&mut party_effects.sound_effects)
+        {
+            self.queue_sound_effect(owner, cue, at);
+        }
         apply_party_notifications(
             &party_effects.notified,
+            party_effects.good_job,
             &mut creatures,
             &mut heroes,
             self.tick,
@@ -48754,9 +49405,11 @@ mod tests {
         creature.curves = world.curves;
         world.creatures.push(creature);
         world.step();
-        assert!(world.log.iter().any(|line| {
-            line.contains("Dungeon Heart room cue 14")
-        }));
+        assert!(world
+            .script_state
+            .sound_effects
+            .iter()
+            .any(|effect| effect.cue == 14));
     }
 
     #[test]
@@ -49867,7 +50520,16 @@ mod tests {
         assert_eq!(paid.brain.sound_handle, 0xca);
         assert_eq!(paid.brain.timer_counters[4], -3);
         assert_eq!(paid.brain.timer_state, 0);
-        assert!(world.log.last().unwrap().contains("cues 0xc3 and 0xca"));
+        assert!(world.script_state.sound_effects.contains(&SoundEffect {
+            owner: keeper,
+            cue: 0xc3,
+            at: (18, 8),
+        }));
+        assert!(world.script_state.sound_effects.contains(&SoundEffect {
+            owner: keeper,
+            cue: 0xca,
+            at: (18, 8),
+        }));
 
         world.gold = 100;
         // Goblin's template lists job 4, not job 9, so the payment does not
@@ -49998,7 +50660,9 @@ mod tests {
             world.steal_gold_room_gold.get(&(keeper, 1, 18, 8)),
             Some(&600)
         );
-        assert!(world.log.iter().any(|line| line.contains("cue 0xca")));
+        assert!(world.script_state.sound_effects.iter().any(|effect| {
+            effect.cue == 0xca && effect.owner == keeper
+        }));
 
         world.grid.set(18, 8, Tile::Heart);
         world.gold = 250;
@@ -50026,7 +50690,9 @@ mod tests {
         assert_eq!(partial.casino_big_winner_winnings, 150);
         assert_eq!(partial.casino_big_winner_game_tick_remaining, 9);
         assert_eq!(partial.brain.current, 0x98);
-        assert!(world.log.iter().any(|line| line.contains("event 0x47")));
+        assert!(world.script_state.manager_events.iter().any(|event| {
+            event.event == 0x47 && event.owner == keeper
+        }));
         assert!(world.steal_gold_room_gold.is_empty());
 
         world.grid.set(18, 8, Tile::Treasury);
@@ -50181,7 +50847,11 @@ mod tests {
             .grid
             .get(actor.at.0, actor.at.1)
             == Some(Tile::Treasury));
-        assert!(world.log.iter().any(|line| line.contains("cue 0xca")));
+        assert!(world
+            .script_state
+            .sound_effects
+            .iter()
+            .any(|effect| effect.cue == 0xca));
     }
 
     #[test]
@@ -50224,7 +50894,11 @@ mod tests {
             .grid
             .get(hero.at.0, hero.at.1)
             == Some(Tile::Treasury));
-        assert!(world.log.iter().any(|line| line.contains("cue 0xca")));
+        assert!(world
+            .script_state
+            .sound_effects
+            .iter()
+            .any(|effect| effect.cue == 0xca));
     }
 
     #[test]
@@ -57838,6 +58512,7 @@ mod tests {
         let mut heroes = vec![alice, bob, ron];
         apply_party_notifications(
             &effects.notified,
+            effects.good_job,
             &mut [],
             &mut heroes,
             30,
@@ -57849,6 +58524,247 @@ mod tests {
         assert_eq!(heroes[2].brain.good_job, 0);
         assert_eq!(heroes[2].brain.current, 0xb5);
         assert!(world.party_notification_targets(0xff).is_none());
+    }
+
+    #[test]
+    fn party_handlers_b0_through_b7_run_on_both_actors() {
+        let grid = Grid::filled(20, 20, Tile::Floor);
+        let party = vec![
+            CombatTarget::Creature(1),
+            CombatTarget::Creature(2),
+        ];
+        let ctx = PartyHandlerContext {
+            side: GOOD_PLAYER,
+            definition_flags: 0x10,
+            target_point: Some((8, 5)),
+            target_class: 2,
+            formation_center: Some((8, 5)),
+            party,
+            tile_occupied: false,
+        };
+        let mut effects = PartyNotificationEffects::default();
+        let mut b0 = Creature::new(1, CreatureKind::Goblin, (5, 5));
+        b0.brain.current = 0xb0;
+        b0.brain.set_flags_462_bit(2, true);
+        assert_eq!(
+            b0.run_party_message_handler_at(
+                &grid, 10, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(b0.brain.current, 7);
+        assert_eq!(b0.brain.outer, 0xb1);
+        assert_eq!(b0.brain.point, Some((8, 5)));
+        assert_eq!(b0.brain.point_flag, 0x61);
+        assert_eq!(
+            effects.sound_effects,
+            vec![(GOOD_PLAYER, 0x100, (5, 5))]
+        );
+
+        let mut effects = PartyNotificationEffects::default();
+        let mut b1 = Creature::new(1, CreatureKind::Goblin, (5, 5));
+        b1.brain.current = 0xb1;
+        b1.brain.point = Some((8, 5));
+        b1.brain.set_flags_462_bit(2, true);
+        assert_eq!(
+            b1.run_party_message_handler_at(
+                &grid, 11, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(b1.action_id, 0xb);
+        assert_eq!(b1.action_target, (8, 5));
+        assert_eq!(b1.brain.current, 0xdf);
+        assert_eq!(b1.brain.good_job, 0xb);
+        assert_eq!(effects.good_job, 0xb);
+        assert_eq!(
+            effects.notified,
+            vec![CombatTarget::Creature(2)]
+        );
+
+        let mut occupied = ctx.clone();
+        occupied.tile_occupied = true;
+        let mut b2 = Creature::new(1, CreatureKind::Goblin, (5, 5));
+        b2.brain.current = 0xb2;
+        b2.brain.point = Some((8, 5));
+        let mut effects = PartyNotificationEffects::default();
+        assert_eq!(
+            b2.run_party_message_handler_at(
+                &grid, 12, &occupied, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(b2.action_id, 0xb);
+        assert_eq!(b2.action_target, (8, 5));
+
+        let mut b2 = Creature::new(1, CreatureKind::Goblin, (5, 5));
+        b2.brain.current = 0xb2;
+        let mut effects = PartyNotificationEffects::default();
+        assert_eq!(
+            b2.run_party_message_handler_at(
+                &grid, 12, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(b2.brain.current, 6);
+        assert_eq!(b2.brain.outer, 0xb1);
+        assert_eq!(b2.brain.point, Some((8, 5)));
+        assert_eq!(b2.brain.point_flag, 1);
+
+        let mut effects = PartyNotificationEffects::default();
+        let mut b3 = Creature::new(1, CreatureKind::Goblin, (5, 5));
+        b3.brain.current = 0xb3;
+        assert_eq!(
+            b3.run_party_message_handler_at(
+                &grid, 13, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(b3.brain.formation_point, (8, 5));
+        assert_eq!(b3.brain.current, 6);
+        assert_eq!(b3.brain.outer, 0xb5);
+        assert_eq!(b3.brain.point_flag, 1);
+
+        let mut b4 = Creature::new(1, CreatureKind::Goblin, (5, 5));
+        b4.brain.current = 0xb4;
+        let mut filtered = ctx.clone();
+        filtered.definition_flags = 0;
+        let mut effects = PartyNotificationEffects::default();
+        assert_eq!(
+            b4.run_party_message_handler_at(
+                &grid, 14, &filtered, &mut effects,
+            ),
+            Some(false)
+        );
+        assert_eq!(b4.brain.current, 0xb4);
+        assert_eq!(b4.brain.formation_point, (0, 0));
+        let mut effects = PartyNotificationEffects::default();
+        assert_eq!(
+            b4.run_party_message_handler_at(
+                &grid, 14, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(b4.brain.formation_point, (8, 5));
+        assert_eq!(b4.brain.current, 6);
+
+        let mut wall_grid = grid.clone();
+        assert!(wall_grid.set(7, 5, Tile::Rock));
+        assert!(wall_grid.set_terrain_code(7, 5, 2));
+        assert!(wall_grid.set_owner(7, 5, GOOD_PLAYER));
+        let mut b6 = Creature::new(1, CreatureKind::Goblin, (6, 5));
+        b6.brain.current = 0xb6;
+        b6.brain.formation_point = (7, 5);
+        b6.facing = (1, 0);
+        let mut effects = PartyNotificationEffects::default();
+        assert_eq!(
+            b6.run_party_message_handler_at(
+                &wall_grid, 15, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(b6.action_id, 9);
+        assert_eq!(b6.action_target, (7, 5));
+        assert_eq!(b6.brain.current, 0xb3);
+
+        let mut b6 = Creature::new(1, CreatureKind::Goblin, (6, 5));
+        b6.brain.current = 0xb6;
+        b6.brain.formation_point = (7, 5);
+        let mut effects = PartyNotificationEffects::default();
+        assert_eq!(
+            b6.run_party_message_handler_at(
+                &grid, 15, &ctx, &mut effects,
+            ),
+            Some(false)
+        );
+        assert_eq!(b6.brain.current, 0xb6);
+
+        let mut b6 = Creature::new(1, CreatureKind::Goblin, (6, 5));
+        b6.brain.current = 0xb6;
+        b6.brain.formation_point = (50, 50);
+        let mut effects = PartyNotificationEffects::default();
+        assert_eq!(
+            b6.run_party_message_handler_at(
+                &grid, 15, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(b6.brain.current, 0xb3);
+
+        let mut b7 = Creature::new(1, CreatureKind::Goblin, (5, 5));
+        b7.brain.current = 0xb7;
+        b7.brain.party_target_point = Some((8, 5));
+        let mut effects = PartyNotificationEffects::default();
+        assert_eq!(
+            b7.run_party_message_handler_at(
+                &grid, 16, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(b7.brain.current, 6);
+        assert_eq!(b7.brain.outer, 0xb7);
+        assert_eq!(b7.brain.point, Some((8, 5)));
+        assert_eq!(b7.brain.party_retry_a7, 0x20);
+        assert_eq!(b7.brain.party_retry_ab, 1);
+
+        let mut b7 = Creature::new(1, CreatureKind::Goblin, (5, 5));
+        b7.brain.current = 0xb7;
+        b7.brain.party_target_point = Some((8, 5));
+        b7.brain.party_retry_a7 = 5;
+        let mut effects = PartyNotificationEffects::default();
+        assert_eq!(
+            b7.run_party_message_handler_at(
+                &grid, 16, &ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(b7.brain.current, 0xb7);
+        assert_eq!(b7.brain.party_retry_a7, 4);
+
+        let mut b7 = Creature::new(1, CreatureKind::Goblin, (8, 5));
+        b7.brain.current = 0xb7;
+        b7.brain.party_target_point = Some((8, 5));
+        b7.brain.party_retry_a7 = 5;
+        let mut effects = PartyNotificationEffects::default();
+        assert_eq!(
+            b7.run_party_message_handler_at(
+                &grid, 16, &ctx, &mut effects,
+            ),
+            Some(false)
+        );
+        assert_eq!(b7.brain.party_retry_a7, 0);
+
+        let mut hero_effects = PartyNotificationEffects::default();
+        let mut hero = test_hero(901, (5, 5), 100);
+        hero.brain.current = 0xb3;
+        assert_eq!(
+            hero.run_party_message_handler_at(
+                &grid, 17, &ctx, &mut hero_effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.formation_point, (8, 5));
+        assert_eq!(hero.brain.current, 6);
+        assert_eq!(hero.brain.outer, 0xb5);
+
+        let mut hero_effects = PartyNotificationEffects::default();
+        let mut hero = test_hero(902, (5, 5), 100);
+        hero.brain.current = 0xb0;
+        let mut hero_ctx = ctx.clone();
+        hero_ctx.target_class = 0;
+        assert_eq!(
+            hero.run_party_message_handler_at(
+                &grid, 18, &hero_ctx, &mut hero_effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 7);
+        assert_eq!(hero.brain.outer, 0xb1);
+        assert_eq!(hero.brain.point_flag, 1);
+        assert_eq!(
+            hero_effects.sound_effects,
+            vec![(GOOD_PLAYER, 0x100, (5, 5))]
+        );
     }
 
     #[test]
@@ -57946,6 +58862,26 @@ mod tests {
         assert_eq!(actor_effects.good_attack_player_id, Some(keeper));
         assert_eq!(actor_effects.good_job_data, Some(0));
         assert!(actor_effects.manager_notify);
+        assert_eq!(
+            actor_effects.manager_event,
+            Some(ManagerEvent {
+                event: 0x12,
+                owner: keeper,
+                arg1: actor.id,
+                arg2: 0,
+                flag: 1,
+            })
+        );
+        assert_eq!(
+            actor.brain.good_attack_player_id,
+            keeper
+        );
+        assert_eq!(actor.brain.good_job, 0x13);
+        assert!(world
+            .script_state
+            .manager_events
+            .iter()
+            .any(|event| event.event == 0x12));
 
         let mut gated = Creature::new(2, CreatureKind::Goblin, (19, 8));
         gated.brain.current = 0x10c;
@@ -58042,6 +58978,26 @@ mod tests {
         assert_eq!(cleanup.movement_mode, 1);
         assert_eq!(effects.unlink, Some(target));
         assert_eq!(cleanup.brain.combat_target, None);
+        assert_eq!(
+            effects.manager_event,
+            Some(ManagerEvent {
+                event: 6,
+                owner: 0,
+                arg1: 4,
+                arg2: 4,
+                flag: 1,
+            })
+        );
+        let mut world = open_world();
+        world.apply_kind22_effects(
+            CombatTarget::Creature(2),
+            effects.clone(),
+        );
+        assert!(world
+            .script_state
+            .manager_events
+            .iter()
+            .any(|event| event.event == 6 && event.arg1 == 4));
 
         let mut f8 = Creature::new(3, CreatureKind::Goblin, (4, 4));
         f8.brain.current = 0xf8;
