@@ -4674,18 +4674,18 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest batch closes the remaining Torture handler gaps: Torture
-room objects follow the engine head-inserted chain order (reverse spawn
-order) so `4e6d60` station ties use chain head order; `7b` maps a
-neutral actor to the tile owner via `set_owner_mapped`; `7c` compares
-owner-list `0x7e` fixed target points against object cell centres; and
-`7d`/`7e` scan the class-0 tile chain and turn toward fixed target
-points. Focused tests cover chain order, actor snapshot fixed points,
-`7c` target matching, class-0 chain filtering, fixed-point turning and
-neutral `7b` ownership. Residual gaps: non-Torture room objects stay
-spawn order; actor fixed points track `kind2_motion` or tile centre;
-the tile chain uses a reversed actor snapshot; and state-15
-enter/think still stand in for reveal and relationship-matrix work.
+The latest batch closes the remaining Torture handler gaps: room
+objects for all rooms follow the engine head-inserted chain order
+(reverse spawn order), so `4e6d60` station ties use chain head order;
+`7b` maps a neutral actor to the tile owner via `set_owner_mapped`;
+`7c` compares owner-list `0x7e` fixed target points against object cell
+centres; and `7d`/`7e` scan the class-0 tile chain and turn toward
+fixed target points. Focused tests cover chain order, actor snapshot
+fixed points, `7c` target matching, class-0 chain filtering,
+fixed-point turning and neutral `7b` ownership. Residual gaps: actor
+fixed points track `kind2_motion` or tile centre; the tile chain uses
+a reversed actor snapshot; and state-15 enter/think still stand in for
+reveal and relationship-matrix work.
 The previous batch ported handler `7c`'s exact aiming and fallback:
 the 2048-entry cosine/sine tables with the map-LCG indoor angle
 (`0x999` radius), outdoor `44cd80` quarter-tile stride, the `4da4f0`

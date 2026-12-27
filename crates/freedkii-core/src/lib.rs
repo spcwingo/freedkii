@@ -27726,20 +27726,24 @@ impl World {
             || self.doors.iter().any(|door| door.at == at)
     }
 
-    /// Every auto-placed object in the player's rooms.
+    /// Every auto-placed object in the player's rooms, in the engine's
+    /// object-chain order.
     ///
     /// The original destroys every room's list each tick (`FUN_004dbd60`)
     /// and `FUN_004e2fd0` rebuilds it: the per-kind structural handler first,
     /// then the first auto-list block, then the second block gated on
-    /// `FUN_0044cd80`. FreeDKII derives the same objects from the room's
-    /// tiles and the saved current crypt list; `refresh_room_objects` keeps
-    /// the map RNG and crypt placement in step with the original tick order.
+    /// `FUN_0044cd80`. Each spawned object is inserted at the chain head
+    /// (`0x4db390`/`0x4daf10`), so the chain is reverse spawn order.
+    /// `refresh_room_objects` keeps the map RNG and crypt placement in step
+    /// with the original tick order.
     pub fn room_objects(&self) -> Vec<RoomObject> {
         let owner = self.keeper_id();
         let mut objects = Vec::new();
         for (record, tiles) in self.room_list() {
             if let Some(room) = RoomKind::from_kwd_index(u32::from(record)) {
-                objects.extend(self.room_objects_for(room, &tiles, owner));
+                objects.extend(self.room_object_chain_for(
+                    room, &tiles, owner,
+                ));
             }
         }
         objects
@@ -29597,7 +29601,8 @@ impl World {
     }
 
     /// Every room object of every owner, for the Library and Workshop
-    /// handlers `35`..`42`. The map RNG and crypt state are read-only.
+    /// handlers `35`..`42`, in each room's engine object-chain order.
+    /// The map RNG and crypt state are read-only.
     fn all_room_objects(&self) -> Vec<RoomObject> {
         let mut objects = Vec::new();
         for (owner, record, mut tiles) in self.all_room_groups() {
@@ -29607,13 +29612,25 @@ impl World {
                 continue;
             };
             tiles.sort_unstable();
-            objects.extend(self.room_objects_for(
+            objects.extend(self.room_object_chain_for(
                 room,
                 &tiles,
                 owner,
             ));
         }
         objects
+    }
+
+    /// One room's objects in object-chain order: spawn order reversed.
+    fn room_object_chain_for(
+        &self,
+        room: RoomKind,
+        tiles: &[(i32, i32)],
+        owner: u8,
+    ) -> Vec<RoomObject> {
+        let mut spawned = self.room_objects_for(room, tiles, owner);
+        spawned.reverse();
+        spawned
     }
 
     /// Every Torture Chamber object of every owner, for the kind-15
@@ -29635,13 +29652,11 @@ impl World {
                 continue;
             }
             tiles.sort_unstable();
-            let mut spawned = self.room_objects_for(
+            objects.extend(self.room_object_chain_for(
                 RoomKind::TortureChamber,
                 &tiles,
                 owner,
-            );
-            spawned.reverse();
-            objects.extend(spawned);
+            ));
         }
         objects
     }
@@ -64362,6 +64377,55 @@ mod tests {
     }
 
     #[test]
+    fn all_room_objects_follow_each_rooms_chain_order() {
+        let mut grid = Grid::filled(26, 18, Tile::Rock);
+        for y in 0..18 {
+            for x in 0..26 {
+                grid.set_terrain_code(x, y, 1);
+            }
+        }
+        grid.set(1, 1, Tile::Heart);
+        grid.set_owner(1, 1, 3);
+        let mut tiles = Vec::new();
+        for y in 3..6 {
+            for x in 4..7 {
+                grid.set(x, y, Tile::Library);
+                grid.set_owner(x, y, 3);
+                tiles.push((x, y));
+            }
+        }
+        let scenario = Scenario {
+            starting_gold: Some(0),
+            starting_mana: Some(0),
+            ..Scenario::default()
+        };
+        let world = World::from_scenario(
+            6,
+            1,
+            Difficulty::Normal,
+            grid,
+            (1, 1),
+            (0, 0),
+            scenario,
+        );
+        let keeper = world.keeper_id();
+        let mut expected =
+            world.room_objects_for(RoomKind::Library, &tiles, keeper);
+        expected.reverse();
+        let chain: Vec<RoomObject> = world
+            .all_room_objects()
+            .into_iter()
+            .filter(|object| {
+                object.room == RoomKind::Library
+                    && object.owner == keeper
+                    && tiles.contains(&object.at)
+            })
+            .collect();
+        assert_eq!(chain.len(), 5);
+        assert_eq!(chain, expected);
+    }
+
+    #[test]
     fn heart_room_objects_place_three_arch_pillars() {
         let mut world = open_world_with_rival();
         let keeper = world.keeper_id();
@@ -64377,15 +64441,16 @@ mod tests {
             .filter(|object| object.room == RoomKind::DungeonHeart)
             .collect();
         assert_eq!(pillars.len(), 3);
+        // Head insertion reverses the spawn order of the three pillars.
         assert_eq!(pillars[0].kind, 0x5e);
-        assert_eq!(pillars[0].at, (4, 3));
-        assert_eq!(pillars[0].offset, (0, -0x333));
+        assert_eq!(pillars[0].at, (5, 5));
+        assert_eq!(pillars[0].offset, (0x199, -0x666));
         assert_eq!(pillars[1].kind, 0x5e);
         assert_eq!(pillars[1].at, (3, 5));
         assert_eq!(pillars[1].offset, (-0x199, -0x666));
         assert_eq!(pillars[2].kind, 0x5e);
-        assert_eq!(pillars[2].at, (5, 5));
-        assert_eq!(pillars[2].offset, (0x199, -0x666));
+        assert_eq!(pillars[2].at, (4, 3));
+        assert_eq!(pillars[2].offset, (0, -0x333));
     }
 
     #[test]

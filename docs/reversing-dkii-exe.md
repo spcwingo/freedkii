@@ -7386,17 +7386,17 @@ indoor aim, the `44cd80` quarter-tile stride outdoors, the `4da4f0`
 capacity gate, and the exact `4e6d60` fallback; `7c`, `80` and `85`
 scope stations to the tile's connected room.
 
-The Torture object chain now follows the engine's head insertion
-(`0x4db390`/`0x4daf10`), so `torture_room_objects` reverses the spawn
-order and equal-distance station ties use chain head order. `7b`
-models the neutral-player owner change, `7c` compares owner-list
-`0x7e` target fixed points with object cell centres, and `7d`/`7e` scan
-the class-0 tile chain and turn toward fixed points. Residual Torture
-gaps: non-Torture `room_objects_for` remains spawn order; actor fixed
-points track only `kind2_motion`, falling back to tile centres; the
-class-0 tile chain is a reversed actor snapshot rather than persistent
-link history; and state-15 enter/think still stand in for reveal and
-relationship-matrix work.
+The room object chain now follows the engine's head insertion
+(`0x4db390`/`0x4daf10`), so `room_objects`, `all_room_objects` and
+`torture_room_objects` reverse each room's spawn order and
+equal-distance station ties use chain head order. `7b` models the
+neutral-player owner change, `7c` compares owner-list `0x7e` target
+fixed points with object cell centres, and `7d`/`7e` scan the class-0
+tile chain and turn toward fixed points. Residual Torture gaps: actor
+fixed points track only `kind2_motion`, falling back to tile centres;
+the class-0 tile chain is a reversed actor snapshot rather than
+persistent link history; and state-15 enter/think still stand in for
+reveal and relationship-matrix work.
 
 **`95`, `97`..`9b`.** `97` is the Casino check above. `95` (`0x44f750`)
 cancels an active job on think count 1 and then tests
