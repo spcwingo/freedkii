@@ -2701,6 +2701,9 @@ impl World {
             let damage =
                 (member.kind.damage() * self.difficulty.hero_damage_percent() / 100).max(1);
             let hp = (max_hp * member.health_percent.min(100) as i32 / 100).clamp(1, max_hp);
+            let mut brain = crate::MessageBrain::default();
+            brain.party_id = party_id;
+            brain.set_flags_462_bit(2, true);
             self.heroes.push(Hero {
                 id,
                 kind: member.kind,
@@ -2739,7 +2742,7 @@ impl World {
                 purse: 0,
                 casino_big_winner_game_tick_remaining: 0,
                 casino_big_winner_winnings: 0,
-                brain: crate::MessageBrain::default(),
+                brain,
                 movement_mode: 0,
                 prison_owner: 0,
                 combat_pit_fighter: false,
@@ -4052,12 +4055,15 @@ mod tests {
         world.install_script(script);
         world.step();
         assert_eq!(world.heroes.len(), before + 1);
-        assert_eq!(world.heroes.last().unwrap().kind, HeroKind::Guard);
+        let spawned = world.heroes.last().unwrap();
+        assert_eq!(spawned.kind, HeroKind::Guard);
         assert_eq!(
-            world.heroes.last().unwrap().bounty,
+            spawned.bounty,
             HeroKind::Guard.bounty() + 250,
             "the member's authored purse joins the bounty"
         );
+        assert_eq!(spawned.brain.party_id, 1);
+        assert_ne!(spawned.brain.flags_462 & (1 << 2), 0);
         assert_eq!(world.script_state.parties_spawned, vec![1]);
     }
 

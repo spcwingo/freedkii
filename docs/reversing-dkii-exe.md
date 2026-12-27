@@ -6987,11 +6987,16 @@ point-and-wait loop:
   additionally filters by definition `+0xf4` bit 4 and uses `0x4ea480`.
 - `0xb5` (`0x458570`): calls `0x484360(id, 0xc)` + `0x483240(0xdf)` per
   party member when `creature+0x462` bit 2 is set, and always posts `0xb6`.
-  The port runs the `0xb6` post from both simple-handler passes. It models
-  the notification as a stand-in: when bit 2 is set it writes GoodJob = 0xc
-  on the local actor. Bit 2 is never set by the port (setter `0x4860a0` is
-  not wired; only bits 0 and 3 are), and the full per-member loop still
-  needs script_state.party_members and a PartyId on Creature/Hero.
+  The port runs this from both simple-handler passes. `MessageBrain::party_id`
+  models the `PartyId` byte at `thing+0x416`, and `spawn_party` writes the
+  authored party id and sets bit 2 of `+0x462` (wiring the `0x4860a0`
+  setter for the party spawn path). Both passes build the roster from
+  `ScriptState::party_members` (falling back to `hero_party` after a load)
+  and hand it to `run_simple_message_handler_at`/
+  `run_simple_message_handler_with_scale_at`; each member, including the
+  actor, receives GoodJob = 0xc and a post of message `0xdf`.
+  `PartyNotificationEffects` carries peer notifications for
+  `apply_party_notifications` after the actor pass.
 - `0xb6` (`0x458610`): active-job guard; reads the `+0xd7`/`+0xdb` position
   and tests it with `0x44c890`, posting `0xb3` when invalid; when the tile
   event from `0x4a96b0` is non-zero it returns 1, otherwise calls

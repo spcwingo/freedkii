@@ -463,6 +463,12 @@ pub struct MessageBrain {
     /// bit 6 `0x486130`, bit 7 `0x486160`, and the `0x486200` writer sets
     /// bit 9 of the surrounding word. It starts `0x09`.
     pub flags_462: u8,
+    /// Party id byte at `thing+0x416` (`PartyId`). `spawn_party` writes the
+    /// authored party id and sets bit 2 of `+0x462`; `0xff` is the
+    /// standalone sentinel the `Things.kld` parser uses. Transient and
+    /// not saved; the saved `party_members` roster restores it for the
+    /// per-member notification loop.
+    pub party_id: u8,
     /// Stored lair id at `+0x3b6`, read by the `0x4604b0` selector.
     /// The `+0x4f5` word is the combat scratch target, not this id.
     pub lair_id: u16,
@@ -720,6 +726,7 @@ impl Default for MessageBrain {
             map_other_count: 0,
             map_other_player: 0,
             flags_462: 0x09,
+            party_id: 0xff,
             lair_id: 0,
             kind7_deadline: 0,
             kind7_enemy_side: None,

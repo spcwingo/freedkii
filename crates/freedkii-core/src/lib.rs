@@ -7047,6 +7047,18 @@ impl Creature {
     /// `af`, `c6`, `da` and `fa` return 0 without side effects.
     /// Returns `None` for any other message.
     pub fn run_simple_message_handler(&mut self, tick: u64) -> Option<bool> {
+        let mut effects = PartyNotificationEffects::default();
+        self.run_simple_message_handler_at(tick, None, &mut effects)
+    }
+
+    /// Same bodies as [`Self::run_simple_message_handler`], with the
+    /// world's party roster for handler `0xb5`'s per-member loop.
+    pub fn run_simple_message_handler_at(
+        &mut self,
+        tick: u64,
+        party: Option<&[CombatTarget]>,
+        effects: &mut PartyNotificationEffects,
+    ) -> Option<bool> {
         let elapsed =
             (tick as u32).wrapping_sub(self.brain.enter_tick as u32);
         match self.brain.current {
@@ -7067,18 +7079,21 @@ impl Creature {
                 Some(true)
             }
             0xb5 => {
-                // Party notification 0xb5 handler (0x458570):
-                // Calls 0x484360(id, 0xc) + 0x483240(0xdf) per party member
-                // when creature+0x462 bit 2 is set, and always posts 0xb6.
-                //
-                // The full per-member loop needs world access to
-                // script_state.party_members and a PartyId on Creature/Hero
-                // (not yet modelled), so it is modelled as a stand-in here:
-                // when the gate bit is set, the actor's GoodJob is set to
-                // 0xc (the value 0x484360 writes per member), matching the
-                // original's notification effect on the local actor.
+                // Party notification 0xb5 handler (0x458570): when bit 2
+                // of +0x462 is set, every party member gets GoodJob = 0xc
+                // (0x484360) and message 0xdf (0x483240); posts 0xb6.
                 if self.brain.flags_462 & (1 << 2) != 0 {
-                    self.brain.good_job = 0xc;
+                    if let Some(members) = party {
+                        let own = CombatTarget::Creature(self.id);
+                        for member in members {
+                            if *member == own {
+                                self.brain.good_job = 0xc;
+                                let _ = self.post_message(0xdf, tick);
+                            } else {
+                                effects.notified.push(*member);
+                            }
+                        }
+                    }
                 }
                 Some(self.post_message(0xb6, tick).accepted)
             }
@@ -10997,6 +11012,21 @@ impl Hero {
         tick: u64,
         scale_percent: u32,
     ) -> Option<bool> {
+        let mut effects = PartyNotificationEffects::default();
+        self.run_simple_message_handler_with_scale_at(
+            tick, scale_percent, None, &mut effects,
+        )
+    }
+
+    /// Same bodies as [`Self::run_simple_message_handler_with_scale`],
+    /// with the world's party roster for handler `0xb5`'s per-member loop.
+    pub fn run_simple_message_handler_with_scale_at(
+        &mut self,
+        tick: u64,
+        scale_percent: u32,
+        party: Option<&[CombatTarget]>,
+        effects: &mut PartyNotificationEffects,
+    ) -> Option<bool> {
         let elapsed =
             (tick as u32).wrapping_sub(self.brain.enter_tick as u32);
         match self.brain.current {
@@ -11017,16 +11047,21 @@ impl Hero {
                 Some(true)
             }
             0xb5 => {
-                // Party notification 0xb5 handler (0x458570):
-                // Calls 0x484360(id, 0xc) + 0x483240(0xdf) per party member
-                // when creature+0x462 bit 2 is set, and always posts 0xb6.
+                // Party notification 0xb5 handler (0x458570): when bit 2
+                // of +0x462 is set, every party member gets GoodJob = 0xc
+                // (0x484360) and message 0xdf (0x483240); posts 0xb6.
                 if self.brain.flags_462 & (1 << 2) != 0 {
-                    // Per-member notification loop: for each party member with
-                    // the same PartyId, call 0x484360(member, 0xc) and post
-                    // 0xdf. Full implementation requires world access to
-                    // script_state.party_members (not available in this
-                    // hero-local handler). Logged as a stand-in.
-                    self.brain.good_job = 0xc;
+                    if let Some(members) = party {
+                        let own = CombatTarget::Hero(self.id);
+                        for member in members {
+                            if *member == own {
+                                self.brain.good_job = 0xc;
+                                let _ = self.brain.post(0xdf, tick);
+                            } else {
+                                effects.notified.push(*member);
+                            }
+                        }
+                    }
                 }
                 Some(self.brain.post(0xb6, tick).accepted)
             }
@@ -16614,6 +16649,48 @@ pub struct Kind22Effects {
     pub link: Option<(CombatTarget, u8)>,
     /// Optional log message for manager-event stand-ins.
     pub log_message: Option<String>,
+}
+
+/// Side effects requested by kind-18 handler `0xb5` (`0x458570`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PartyNotificationEffects {
+    /// Party members that receive `GoodJob = 0xc` (`0x484360`) and a post
+    /// of message `0xdf` (`0x483240`); applied after the actor pass.
+    pub notified: Vec<CombatTarget>,
+}
+
+/// Apply handler `0xb5` party notifications after a creature or hero
+/// pass: each member gets GoodJob = 0xc (`0x484360`) and message 0xdf
+/// (`0x483240`).
+fn apply_party_notifications(
+    notified: &[CombatTarget],
+    creatures: &mut [Creature],
+    heroes: &mut [Hero],
+    tick: u64,
+) {
+    for target in notified {
+        match target {
+            CombatTarget::Creature(id) => {
+                if let Some(actor) = creatures
+                    .iter_mut()
+                    .find(|actor| actor.id == *id && actor.hp > 0)
+                {
+                    actor.brain.good_job = 0xc;
+                    let _ = actor.post_message(0xdf, tick);
+                }
+            }
+            CombatTarget::Hero(id) => {
+                if let Some(actor) = heroes
+                    .iter_mut()
+                    .find(|actor| actor.id == *id && actor.hp > 0)
+                {
+                    actor.brain.good_job = 0xc;
+                    let _ = actor.brain.post(0xdf, tick);
+                }
+            }
+            CombatTarget::Object(_) => {}
+        }
+    }
 }
 
 /// Side effects produced by kind-7 handler `10c` (`0x4708c0`).
@@ -23317,6 +23394,29 @@ impl World {
             .party_members
             .iter()
             .find_map(|(party, members)| members.contains(&hero_id).then_some(*party))
+    }
+
+    /// Party members that handler `0xb5` (`0x458570`) notifies for an
+    /// actor with this party id. The saved `party_members` roster is the
+    /// source; `0xff` is the standalone sentinel and has no peers.
+    fn party_notification_targets(
+        &self,
+        party_id: u8,
+    ) -> Option<Vec<CombatTarget>> {
+        if party_id == 0xff {
+            return None;
+        }
+        let mut targets = Vec::new();
+        if let Some(members) = self
+            .script_state
+            .party_members
+            .get(&party_id)
+        {
+            for id in members {
+                targets.push(CombatTarget::Hero(*id));
+            }
+        }
+        Some(targets)
     }
 
     /// Put one dead body in play until its rot health drains away.
@@ -32086,6 +32186,7 @@ impl World {
             kind22_candidates_from_actors(&chase_actors);
         let mut kind28_speech: Vec<CombatTarget> = Vec::new();
         let mut kind28_destroyed: Vec<(i32, i32)> = Vec::new();
+        let mut party_effects = PartyNotificationEffects::default();
 
         // Research is the researcher's own skill, so only the kinds with a
         // research rate staff a library. A library tile seats one researcher,
@@ -32478,8 +32579,20 @@ impl World {
                 ) {
                     let _ = creature.post_message(1, tick);
                 }
-                    if let Some(false) =
-                        creature.run_simple_message_handler(tick)
+                    let party_targets =
+                        if creature.brain.current == 0xb5 {
+                            self.party_notification_targets(
+                                creature.brain.party_id,
+                            )
+                        } else {
+                            None
+                        };
+                    if let Some(false) = creature
+                        .run_simple_message_handler_at(
+                            tick,
+                            party_targets.as_deref(),
+                            &mut party_effects,
+                        )
                     {
                         let _ = creature.post_message(1, tick);
                     }
@@ -34338,6 +34451,12 @@ impl World {
             &mut creatures,
             &mut self.heroes,
         );
+        apply_party_notifications(
+            &party_effects.notified,
+            &mut creatures,
+            &mut self.heroes,
+            tick,
+        );
         apply_kind28_removals(
             &kind28_destroyed,
             &mut doors,
@@ -35757,6 +35876,7 @@ impl World {
             kind22_candidates_from_actors(&chase_actors);
         let mut kind28_speech: Vec<CombatTarget> = Vec::new();
         let mut kind28_destroyed: Vec<(i32, i32)> = Vec::new();
+        let mut party_effects = PartyNotificationEffects::default();
         let hero_sides: Vec<(u32, (i32, i32), u8)> = heroes
             .iter()
             .filter(|hero| hero.hp > 0 && hero.chicken_timer == 0)
@@ -36067,10 +36187,23 @@ impl World {
                     ) {
                         let _ = hero.brain.post(1, self.tick);
                     }
+                    let party_id = if hero.brain.party_id != 0xff {
+                        hero.brain.party_id
+                    } else {
+                        self.hero_party(hero.id).unwrap_or(0xff)
+                    };
+                    let party_targets =
+                        if hero.brain.current == 0xb5 {
+                            self.party_notification_targets(party_id)
+                        } else {
+                            None
+                        };
                     if let Some(false) = hero
-                        .run_simple_message_handler_with_scale(
+                        .run_simple_message_handler_with_scale_at(
                             self.tick,
                             scale_percent,
+                            party_targets.as_deref(),
+                            &mut party_effects,
                         )
                     {
                         let _ = hero.brain.post(1, self.tick);
@@ -37599,6 +37732,12 @@ impl World {
             &kind28_speech,
             &mut creatures,
             &mut heroes,
+        );
+        apply_party_notifications(
+            &party_effects.notified,
+            &mut creatures,
+            &mut heroes,
+            self.tick,
         );
         apply_kind28_removals(
             &kind28_destroyed,
@@ -57600,14 +57739,26 @@ mod tests {
         assert_eq!(creature.run_simple_message_handler(14), Some(true));
         assert_eq!(creature.brain.current, 0xb6);
         // The party notification only fires when bit 2 of +0x462 is set;
-        // the stand-in writes GoodJob = 0xc on the local actor.
+        // each party member gets GoodJob = 0xc and message 0xdf.
         creature.brain.current = 0xb5;
         creature.brain.outer = 1;
         creature.brain.good_job = 0;
         creature.brain.set_flags_462_bit(2, true);
-        assert_eq!(creature.run_simple_message_handler(15), Some(true));
+        let mut effects = PartyNotificationEffects::default();
+        let own = CombatTarget::Creature(creature.id);
+        let peer = CombatTarget::Creature(creature.id + 1);
+        let members = [own, peer];
+        assert_eq!(
+            creature.run_simple_message_handler_at(
+                15,
+                Some(&members),
+                &mut effects,
+            ),
+            Some(true)
+        );
         assert_eq!(creature.brain.good_job, 0xc);
         assert_eq!(creature.brain.current, 0xb6);
+        assert_eq!(effects.notified, vec![peer]);
 
         let mut hero = test_hero(907, (6, 7), 100);
         hero.brain.current = 0x4b;
@@ -57632,9 +57783,72 @@ mod tests {
         hero.brain.current = 0xb5;
         hero.brain.good_job = 0;
         hero.brain.set_flags_462_bit(2, true);
-        assert_eq!(hero.run_simple_message_handler(24), Some(true));
+        let mut effects = PartyNotificationEffects::default();
+        let own = CombatTarget::Hero(hero.id);
+        let peer = CombatTarget::Hero(hero.id + 1);
+        let members = [own, peer];
+        assert_eq!(
+            hero.run_simple_message_handler_with_scale_at(
+                24,
+                100,
+                Some(&members),
+                &mut effects,
+            ),
+            Some(true)
+        );
         assert_eq!(hero.brain.good_job, 0xc);
         assert_eq!(hero.brain.current, 0xb6);
+        assert_eq!(effects.notified, vec![peer]);
+    }
+
+    #[test]
+    fn party_notifications_reach_every_party_member() {
+        let mut alice = test_hero(21, (4, 4), 100);
+        let mut bob = test_hero(22, (5, 4), 100);
+        let mut ron = test_hero(23, (6, 4), 100);
+        alice.brain.party_id = 1;
+        bob.brain.party_id = 1;
+        bob.brain.current = 0xb5;
+        bob.brain.good_job = 0;
+        bob.brain.set_flags_462_bit(2, true);
+        ron.brain.current = 0xb5;
+        ron.brain.good_job = 0;
+        ron.brain.set_flags_462_bit(2, true);
+
+        let mut world = World::start_with(1, 0, Difficulty::Normal);
+        world.script_state.party_members.insert(1, vec![21, 22]);
+        let targets = world
+            .party_notification_targets(1)
+            .expect("party 1 has a roster");
+        assert_eq!(
+            targets,
+            vec![CombatTarget::Hero(21), CombatTarget::Hero(22)]
+        );
+        let mut effects = PartyNotificationEffects::default();
+        assert_eq!(
+            bob.run_simple_message_handler_with_scale_at(
+                30,
+                100,
+                Some(&targets),
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(effects.notified, vec![CombatTarget::Hero(21)]);
+        let mut heroes = vec![alice, bob, ron];
+        apply_party_notifications(
+            &effects.notified,
+            &mut [],
+            &mut heroes,
+            30,
+        );
+        assert_eq!(heroes[0].brain.good_job, 0xc);
+        assert_eq!(heroes[0].brain.current, 0xdf);
+        assert_eq!(heroes[1].brain.good_job, 0xc);
+        assert_eq!(heroes[1].brain.current, 0xb6);
+        assert_eq!(heroes[2].brain.good_job, 0);
+        assert_eq!(heroes[2].brain.current, 0xb5);
+        assert!(world.party_notification_targets(0xff).is_none());
     }
 
     #[test]
