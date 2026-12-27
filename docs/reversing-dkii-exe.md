@@ -7370,6 +7370,17 @@ creature's side and the Combat Pit test ignoring ownership.
   room context, and the `[0x749804]` wheel-table flag defaulting false;
   the chair `0x80000` flag is checked.
 
+**Torture Chamber audit.** Every state-15 enter/think/leave body and
+message handler `7f`..`85` (including shared no-op `81` and kind-0 `84`)
+has a ported body. The next gap is `7c`: its `0x7d` aiming angles still
+collapse to the object cell, and its `0x7f` fallback uses
+`torture_free_station` (row-major first station without a `0x85` or kind
+`0xf` occupant) instead of the exact `0x4e6d60` selector and station
+position. Handlers `80` and `85` call the exact selector helper but still
+scope stations to every room object owned by the actor side rather than
+the tile's connected room; their tie order remains row-major. Those
+scoping and `7c` fallback/aim details are the next Torture work.
+
 **`95`, `97`..`9b`.** `97` is the Casino check above. `95` (`0x44f750`)
 cancels an active job on think count 1 and then tests
 `0x48c5d0(def, 0x1c)` bit 0: set starts job `0x39` at the current
@@ -7601,10 +7612,11 @@ radius constants and `Grid` marks, and the local map-query skip is an
 unowned actor tile; the original room-object flag writes and sound/event
 calls are not modelled. `accept_target_block` models the accepted
 `0x4604b0` tail, while its selection logic remains open. The
-`7f` torture handler records the room owner from an occupied
-kind-8/`0x3d` room object on the creature's Torture Chamber tile, posts
-`0x80` and raises creature event 8; its action/coordinate tail remains
-unported. The Torture Chamber cleanup handlers `82` and `84` clear the
+`7f` torture handler selects the room's station through the decoded
+`0x4e6d60` busy/nearest rules, records the room owner, posts `0x80`,
+raises creature event 8, applies the wall-facing or station point and
+both `0x44cc60` tails, and clears health through the chair vtable `+0x20`
+kill branch. The Torture Chamber cleanup handlers `82` and `84` clear the
 creature scratch words at `+0x64`/`+0x66`/`+0x68`, and `82` also
 cancels an active job other than `0x15`. The kind-22 combat family
 `c4`, `c5`, `c8`, `f8`, `f9`, `100` and `101` runs from both passes
@@ -9047,23 +9059,30 @@ calls.
   raises creature event 8 at `0x455ffe`):
   - `7f` (`0x455e50`): room kind `0xc`, room `0x44e4c0`,
     `0x4e6d60(room, creature, &thing) == 1` and the same tile slot;
-    distance² below `0x1000`; `0x44cd80(tile, &dir)`; sets the facing and
-    `brain+0x101`; copies the thing point to `brain+0xf5`; calls
-    `0x471c10(brain, 0x80, 0)`, raises creature event 8 with
-    `0x491be0(creature, 8, 0, 0)` and sets `brain+0x3ca = room+0x1d`.
-    The port models the tile/side/kind-8/`0x3d` station gate, the owner
-    write, the `0x80` post and event 8, and both `0x44cc60` tails. On a
-    `0x44cd80` hit it sets the facing, `brain+0x101` and `brain+0xab`;
-    otherwise it keeps the station point. The coordinate helpers
-    `0x4e7510`/`0x4e74f0`/`0x4e74d0` supply the parity product: indoor
-    species 8 clears `brain+0x95`/`+0x97` and sets `+0x99` to `0x200` or
-    zero from `[0x749804]`; indoor species `0x3d` with level
-    `+0x686 & 0x80000` clears the words and facing, otherwise returns 0;
-    outdoor species 8 updates `creature+0x68`, clears `+0x66`, sets the
-    stride words at `+0x44+0x51..55` from table `0x6b0dd0` and starts job
-    `0x24` when idle or on job `0x15`. `0x4e6d60` remains a same-tile
-    station object stand-in, and the unset chair vtable `+0x20` call is a
-    false-return stand-in.
+    distance `(dx²>>12)+(dy²>>12)` below `0x1000`; `0x44cd80(tile, &dir)`;
+    sets the facing and `brain+0x101`; copies the thing point to
+    `brain+0xf5`; calls `0x471c10(brain, 0x80, 0)`, raises creature event 8
+    with `0x491be0(creature, 8, 0, 0)` and sets `brain+0x3ca = room+0x1d`.
+    `0x4e6d60` walks the room object chain at `room+0xe` (next `+0x129`),
+    accepts species `+0x12b` 8 or `0x3d`, resolves each fixed position
+    `+0x1a/+0x1e` to its tile and skips a station whose tile class-0 chain
+    (thing `+0x12 == 0`) holds another actor in message `0x80`/`0x85`.
+    The first unblocked station on the actor tile returns at once; else the
+    nearest strict shifted squared distance wins, keeping the first on a
+    tie. The port narrows stations to the connected room, scans them in
+    row-major order and applies this selector before the same-tile and
+    distance gates. The owner write, `0x80` post, event 8 and both `0x44cc60`
+    tails run on creatures and heroes. On a `0x44cd80` hit it sets the
+    facing, `brain+0x101` and `brain+0xab`; otherwise it keeps the station
+    point. The coordinate helpers `0x4e7510`/`0x4e74f0`/`0x4e74d0` supply
+    the parity product: indoor species 8 clears `brain+0x95`/`+0x97` and
+    sets `+0x99` to `0x200` or zero from `[0x749804]`; indoor species
+    `0x3d` with level `+0x686 & 0x80000` clears the words and facing,
+    otherwise vtable `+0x20` (`0x4a96a0`) clears actor health at
+    `creature+0x40` and returns 0, modelled by zeroing `hp`; outdoor
+    species 8 updates `creature+0x68`, clears `+0x66`, sets the stride
+    words at `+0x44+0x51..55` from table `0x6b0dd0` and starts job `0x24`
+    when idle or on job `0x15`.
   - `80` (`0x4562e0`): restores the facing from `brain+0xab` direction
     unless `0xff`, takes permission `0x48c5d0(owner, 0x11)`, requires room
     kind `0xc` and `0x4e6d60`, uses the coordinate helpers and starts job

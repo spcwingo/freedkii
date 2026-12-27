@@ -8516,9 +8516,7 @@ impl Creature {
         {
             return Some(false);
         }
-        let dx = station.offset.0 as i64;
-        let dy = station.offset.1 as i64;
-        if dx * dx + dy * dy >= 0x1000 * 0x1000 {
+        if torture_station_distance(self.at, &station) >= 0x1000 {
             return Some(false);
         }
         self.prison_owner = u16::from(station.owner) + 1;
@@ -8539,6 +8537,9 @@ impl Creature {
             record_flags,
             self.action_id,
         );
+        if tail.clear_health {
+            self.hp = 0;
+        }
         if tail.start_job_24 {
             let _ = start_action_block(self, 0x24, station.at, None);
         }
@@ -12846,9 +12847,7 @@ impl Hero {
         {
             return Some(false);
         }
-        let dx = station.offset.0 as i64;
-        let dy = station.offset.1 as i64;
-        if dx * dx + dy * dy >= 0x1000 * 0x1000 {
+        if torture_station_distance(self.at, &station) >= 0x1000 {
             return Some(false);
         }
         self.prison_owner = u16::from(station.owner) + 1;
@@ -12869,6 +12868,9 @@ impl Hero {
             record_flags,
             self.action_id,
         );
+        if tail.clear_health {
+            self.hp = 0;
+        }
         if tail.start_job_24 {
             let _ = start_hero_action_block(
                 self,
@@ -24202,6 +24204,8 @@ struct TortureMessageTail {
     result: bool,
     /// Whether the caller starts job `0x24` on the station tile.
     start_job_24: bool,
+    /// Whether vtable `+0x20` (`0x4a96a0`) clears actor health.
+    clear_health: bool,
 }
 
 /// Apply `0x44cd80`'s wall direction or the station point at `0x7f`.
@@ -24255,6 +24259,7 @@ fn apply_torture_message_tail(
                 TortureMessageTail {
                     result: true,
                     start_job_24: false,
+                    clear_health: false,
                 }
             }
             0x3d => {
@@ -24270,11 +24275,13 @@ fn apply_torture_message_tail(
                 TortureMessageTail {
                     result,
                     start_job_24: false,
+                    clear_health: !result,
                 }
             }
             _ => TortureMessageTail {
                 result: true,
                 start_job_24: false,
+                clear_health: false,
             },
         }
     } else {
@@ -24282,6 +24289,7 @@ fn apply_torture_message_tail(
             return TortureMessageTail {
                 result: true,
                 start_job_24: false,
+                clear_health: false,
             };
         }
         let sum = station.at.0 + station.at.1;
@@ -24309,6 +24317,7 @@ fn apply_torture_message_tail(
         TortureMessageTail {
             result: true,
             start_job_24: action_id == 0 || action_id == 0x15,
+            clear_health: false,
         }
     }
 }
@@ -37311,11 +37320,35 @@ impl World {
                 ) {
                     let _ = creature.post_message(1, tick);
                 }
-                let station = torture_objects.iter().copied().find(|object| {
-                    object.at == creature.at
-                        && object.owner == side
-                        && matches!(object.kind, 8 | 0x3d)
-                });
+                let room_owner =
+                    if tile_owner == 0 { keeper } else { tile_owner };
+                let station = if creature.brain.current == 0x7f {
+                    let room_stations: Vec<RoomObject> =
+                        torture_room_tiles(
+                            &grid,
+                            keeper,
+                            creature.at,
+                        )
+                        .map(|tiles| {
+                            torture_objects
+                                .iter()
+                                .copied()
+                                .filter(|object| {
+                                    tiles.contains(&object.at)
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    select_torture_station(
+                        creature.at,
+                        room_owner,
+                        &room_stations,
+                        &torture_allies,
+                        AllyMessageTarget::Creature(creature.id),
+                    )
+                } else {
+                    None
+                };
                 let station_context = station
                     .map(|station| {
                         torture_contexts
@@ -37327,7 +37360,7 @@ impl World {
                 let station_flags = creature.kind.scoring_flags();
                 match creature.run_torture_message_handler_full_at(
                     room_tile,
-                    side,
+                    room_owner,
                     station,
                     station_context,
                     station_flags,
@@ -41171,14 +41204,35 @@ impl World {
                     }
                     let flags = creature_record_flags(record)
                         .unwrap_or_else(|| hero.kind.scoring_flags());
-                    let station = torture_objects
-                        .iter()
-                        .copied()
-                        .find(|object| {
-                            object.at == hero.at
-                                && object.owner == side
-                                && matches!(object.kind, 8 | 0x3d)
-                        });
+                    let room_owner =
+                        if tile_owner == 0 { keeper } else { tile_owner };
+                    let station = if hero.brain.current == 0x7f {
+                        let room_stations: Vec<RoomObject> =
+                            torture_room_tiles(
+                                &grid,
+                                keeper,
+                                hero.at,
+                            )
+                            .map(|tiles| {
+                                torture_objects
+                                    .iter()
+                                    .copied()
+                                    .filter(|object| {
+                                        tiles.contains(&object.at)
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        select_torture_station(
+                            hero.at,
+                            room_owner,
+                            &room_stations,
+                            &torture_allies,
+                            AllyMessageTarget::Hero(hero.id),
+                        )
+                    } else {
+                        None
+                    };
                     let station_context = station
                         .map(|station| {
                             torture_contexts
@@ -41190,7 +41244,7 @@ impl World {
                     if let Some(false) =
                         hero.run_torture_message_handler_full_at(
                             room_tile,
-                            side,
+                            room_owner,
                             station,
                             station_context,
                             flags,
@@ -47731,13 +47785,30 @@ fn same_ally_target(a: AllyMessageTarget, b: AllyMessageTarget) -> bool {
     }
 }
 
+/// Shifted squared fixed-point distance used by `0x4e6d60` and `0x7f`.
+fn torture_station_distance(
+    at: (i32, i32),
+    station: &RoomObject,
+) -> u64 {
+    let actor_x = i64::from(at.0) * 0x1000 + 0x800;
+    let actor_y = i64::from(at.1) * 0x1000 + 0x800;
+    let ox = i64::from(station.at.0) * 0x1000 + 0x800
+        + i64::from(station.offset.0);
+    let oy = i64::from(station.at.1) * 0x1000 + 0x800
+        + i64::from(station.offset.1);
+    let dx = (actor_x - ox).abs();
+    let dy = (actor_y - oy).abs();
+    ((dx * dx) >> 12) as u64 + ((dy * dy) >> 12) as u64
+}
+
 /// Pick a Torture Chamber station the way `0x4e6d60` does.
 ///
-/// Kind 8 wheels and kind `0x3d` chairs qualify; a station tile is skipped
-/// when another occupant on it currently carries message `0x80` or `0x85`.
-/// The actor's own tile wins at once, otherwise the nearest station by the
-/// original shifted squared fixed-point distance is chosen. Tie order is the
-/// port's row-major station list rather than the engine's object chain.
+/// The room chain is walked in station order. Species 8 wheels and kind
+/// `0x3d` chairs qualify; a station tile is skipped when another class-0
+/// actor on it carries message `0x80` or `0x85`. The first unblocked same
+/// tile station returns at once, otherwise the nearest shifted squared
+/// fixed-point distance wins, keeping the first station on a tie. Port
+/// room objects are row-major rather than the engine's object chain.
 fn select_torture_station(
     at: (i32, i32),
     side: u8,
@@ -47745,10 +47816,7 @@ fn select_torture_station(
     allies: &[TortureAlly],
     self_target: AllyMessageTarget,
 ) -> Option<RoomObject> {
-    let creature_x = i64::from(at.0) * 0x1000 + 0x800;
-    let creature_y = i64::from(at.1) * 0x1000 + 0x800;
     let mut best: Option<(RoomObject, u64)> = None;
-    let mut same_tile: Option<RoomObject> = None;
     for station in stations.iter().copied() {
         if station.room != RoomKind::TortureChamber
             || station.owner != side
@@ -47756,6 +47824,8 @@ fn select_torture_station(
         {
             continue;
         }
+        // Only thing class 0 occupies the tile chain here; every ally is
+        // a live actor and the self test excludes the caller.
         let busy = allies.iter().any(|ally| {
             ally.at == station.at
                 && !same_ally_target(ally.target, self_target)
@@ -47765,24 +47835,14 @@ fn select_torture_station(
             continue;
         }
         if station.at == at {
-            if same_tile.is_none() {
-                same_tile = Some(station);
-            }
-            continue;
+            return Some(station);
         }
-        let ox = i64::from(station.at.0) * 0x1000 + 0x800
-            + i64::from(station.offset.0);
-        let oy = i64::from(station.at.1) * 0x1000 + 0x800
-            + i64::from(station.offset.1);
-        let dx = (creature_x - ox).abs();
-        let dy = (creature_y - oy).abs();
-        let dist = ((dx * dx) >> 12) as u64
-            + ((dy * dy) >> 12) as u64;
+        let dist = torture_station_distance(at, &station);
         if best.map_or(true, |(_, known)| dist < known) {
             best = Some((station, dist));
         }
     }
-    same_tile.or_else(|| best.map(|(station, _)| station))
+    best.map(|(station, _)| station)
 }
 
 fn clear_torture_words(brain: &mut MessageBrain) {
@@ -52724,6 +52784,11 @@ mod tests {
             call(&mut creature, Some(Tile::TortureChamber), Some(child)),
             Some(false)
         );
+        let far = RoomObject { at: (5, 4), ..station };
+        assert_eq!(
+            call(&mut creature, Some(Tile::TortureChamber), Some(far)),
+            Some(false)
+        );
         assert_eq!(creature.prison_owner, 0);
         assert_eq!(creature.brain.current, 0x7f);
         let chair = RoomObject { kind: 0x3d, ..station };
@@ -52874,6 +52939,7 @@ mod tests {
         let chair = RoomObject { kind: 0x3d, ..station };
         creature.brain.current = 0x7f;
         creature.facing = (1, 0);
+        creature.hp = 123;
         creature.brain.torture_word_95 = 5;
         assert_eq!(
             creature.run_torture_message_handler_full_at(
@@ -52886,6 +52952,7 @@ mod tests {
             ),
             Some(false)
         );
+        assert_eq!(creature.hp, 0);
         assert_eq!(
             creature.facing,
             rotate_facing((0, -1), 0x600)
@@ -52949,6 +53016,111 @@ mod tests {
         assert_eq!(hero.brain.torture_word_99, 0x800);
         assert_eq!(hero.action_id, 0x24);
         assert_eq!(hero.action_timer, 0);
+    }
+
+    #[test]
+    fn torture_station_selection_matches_4e6d60() {
+        let wheel = RoomObject {
+            kind: 8,
+            at: (4, 4),
+            owner: 3,
+            room: RoomKind::TortureChamber,
+            facing: 0,
+            offset: (0, 0),
+        };
+        let chair = RoomObject { at: (5, 4), ..wheel };
+        let far = RoomObject { at: (4, 6), ..wheel };
+        let self_target = AllyMessageTarget::Creature(1);
+        let busy = [TortureAlly {
+            target: AllyMessageTarget::Creature(2),
+            at: (4, 4),
+            side: 3,
+            active_kind: Some(0x0f),
+            current: 0x85,
+        }];
+        assert_eq!(
+            select_torture_station(
+                (4, 4),
+                3,
+                &[wheel, chair, far],
+                &busy,
+                self_target,
+            )
+            .map(|station| station.at),
+            Some((5, 4))
+        );
+        let own_busy = [TortureAlly {
+            target: self_target,
+            at: (4, 5),
+            side: 3,
+            active_kind: Some(0x0f),
+            current: 0x80,
+        }];
+        assert_eq!(
+            select_torture_station(
+                (4, 5),
+                3,
+                &[far, wheel, chair],
+                &own_busy,
+                self_target,
+            )
+            .map(|station| station.at),
+            Some((4, 6))
+        );
+        assert_eq!(
+            select_torture_station(
+                (4, 5),
+                3,
+                &[chair, wheel],
+                &[],
+                self_target,
+            )
+            .map(|station| station.at),
+            Some((4, 4))
+        );
+    }
+
+    #[test]
+    fn torture_message_7f_skips_a_station_with_a_busy_occupant() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let keeper = world.keeper_id();
+        for y in 8..11 {
+            for x in 16..19 {
+                world.grid.set(x, y, Tile::TortureChamber);
+                world.grid.set_owner(x, y, keeper);
+            }
+        }
+        let station = world
+            .torture_room_objects()
+            .into_iter()
+            .find(|object| {
+                object.owner == keeper
+                    && matches!(object.kind, 8 | 0x3d)
+            })
+            .expect("the torture chamber places a station");
+        let actor_id = world.spawn_creature(CreatureKind::Goblin, station.at);
+        let actor = world
+            .creatures
+            .iter_mut()
+            .find(|creature| creature.id == actor_id)
+            .unwrap();
+        actor.owner = keeper;
+        actor.move_cooldown = 999;
+        actor.cooldown = 999;
+        actor.brain.current = 0x7f;
+        let mut busy = test_hero(9, station.at, 100);
+        busy.brain.current = 0x85;
+        world.heroes.push(busy);
+        world.step();
+        let actor = world
+            .creatures
+            .iter()
+            .find(|creature| creature.id == actor_id)
+            .unwrap();
+        assert_eq!(actor.brain.current, 1);
+        assert_eq!(actor.prison_owner, 0);
     }
 
     #[test]
