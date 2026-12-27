@@ -8797,10 +8797,12 @@ The shared `0x46d8a0` handler for `43` also backs kind 7's `4d` and kind
 14's `78`: `run_kind4d_handler_at` uses `Kind4dContext` for the definition
 bits, room kind and class-4 conflict flag. `37`/`3a` remain the recovered
 no-op. `0x486cf0` now clears reach bits 17/18 and the path target
-through `kind_cancel_path_motion`, while the `0x495ff0` already-used
-test is not persistent across derived room objects (each call records the
-effect), and the `+0x117` object cue table is not in the port, so sound
-effects record the species and tile instead of a cue id.
+through `kind_cancel_path_motion`. The `0x495ff0` state word is
+persisted on `World::room_object_use` keyed by species and tile, so
+handlers `38`, `39`, `41` and `42` mark and call `0x495fd0` only while
+the object's `+0x139` word is zero; the `+0x117` object cue table is not
+in the port, so sound effects record the species and tile instead of a
+cue id.
 
 ### Kinds 6, 8, 9 and 10: recovery tick handlers
 
@@ -8988,12 +8990,14 @@ searches for `61`/`6c` use the same owned-room object set, and
   - `72` (`0x453fd0`): calls `0x486cf0`; requires room kind `0xb` via
     `0x44c570` and `0x44cc60`; posts `0x73`; sets
     `brain+0x3ca = room+0x1d`; calls `0x44e4a0` and `0x4b5900`; queues
-    `0x36` via `0x4ba8e0`. The port models the tile check, `0x73` post and
-    `PrisonOwner` write; `0x486cf0` clears reach bits 17/18 and the path
-target through `kind_cancel_path_motion`, while `0x44e4a0`,
-    `0x4b5900` and the `0x36` queue remain unported. The `PrisonOwner`
-    clear from `01` is applied when message 1 is active and
-    CombatPitFighter is clear.
+    `0x36` via `0x4ba8e0`. The port models the tile check, accepted
+    `0x73` post, `PrisonOwner` write, the `0x44e4a0`/`0x4b5900` owner
+    comparison (the same-side/ally test is supplied by the world from
+    the tile owner and script alliances) and the `0x36` queue when the
+    room owner is hostile and the clock is past 4. `0x486cf0` clears
+    reach bits 17/18 and the path target through `kind_cancel_path_motion`.
+    The `PrisonOwner` clear from `01` is applied when message 1 is active
+    and CombatPitFighter is clear.
   - `73` (`0x454090`): scales `[owner+0x66d]` with level table
     `+0x171`/`+0x692` and timer `[0x6dd620]`; posts `0x75` or point `0x74`
     via `0x4da230`/`0x46e650`.
@@ -9136,6 +9140,21 @@ timer writes and owner messages. `0x486cf0` clears reach bits 17/18 and
 the path target through `kind_cancel_path_motion`,
 `0x4cd320`/`0x4cd4b0`/`0x44ec60`/`0x44ee70` are recorded manager calls,
 and `0x48c5d0` permissions are a context gate with recorded requests.
+
+**Room manager and permission audit.** The permission helper
+`0x48c5d0(owner, id)` is two functions: `0x48c5f0` maps id `0x25` to
+`0x24`/1 from owner `+0x3f2` bit 0, `0x26` to `0x25`/1 from `+0x40d`,
+`0x28` to `0x27`/1 from `+0x443`, `0x27` to `0x26`/1 from `+0x428`,
+and `0x29` to `0x28`/1 from `+0x45e`; other ids use the 24-byte entry
+at `owner + id*24`, returning the id when byte `+0xb` bit 0 is set and
+otherwise a default from the `0x48c6bc` jump table (id 0->10, 1->9,
+2->5, 3->4, 4->8, 5->1). `0x48c5d0` then returns
+`owner + mapped_id*24`; callers test byte `+0xb` bit 0. The port does
+not yet model the 24-byte owner entries, so handler contexts keep the
+resolved bool gate. The casino managers `0x4cd320`/`0x4cd4b0` scan
+rooms and tile chains for casino targets, and `0x44ec60`/`0x44ee70`
+walk room chains and set `brain+0xb1`; they remain recorded calls plus
+the context target rather than full searches.
 
 ### Kind 3: the 43 job handlers
 

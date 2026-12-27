@@ -8030,14 +8030,16 @@ impl Creature {
 
     /// Run the decoded kind-14 Prison handler `0x72`.
     ///
-    /// Requires a Prison tile, posts `0x73` and records the room owner in
-    /// [`Creature::prison_owner`]. The original also calls `0x44e4a0` and
-    /// `0x4b5900` and queues message `0x36`; those managers are not
-    /// ported. Returns `None` for every other message.
+    /// Requires a Prison tile and an accepted `0x73` post. On acceptance
+    /// it records the room owner in [`Creature::prison_owner`] and, when
+    /// the room owner is not the actor's side or an ally and the clock is
+    /// past 4, flags the `0x36` owner manager event (`0x44e4a0` +
+    /// `0x4b5900`). Returns `None` for every other message.
     pub fn run_prison_message_handler_at(
         &mut self,
         tile: Option<Tile>,
         tile_owner: u8,
+        owner_allied: bool,
         tick: u64,
     ) -> Option<bool> {
         if self.brain.current != 0x72 {
@@ -8047,8 +8049,12 @@ impl Creature {
         if tile != Some(Tile::Prison) {
             return Some(false);
         }
-        self.prison_owner = u16::from(tile_owner) + 1;
-        let _ = self.post_message_at(0x73, tick, tile);
+        if self.post_message_at(0x73, tick, tile).accepted {
+            self.prison_owner = u16::from(tile_owner) + 1;
+            if tick > 4 && !owner_allied {
+                self.brain.prison_owner_notify = true;
+            }
+        }
         Some(true)
     }
 
@@ -12501,12 +12507,14 @@ impl Hero {
 
     /// Run the kind-14 Prison handler `0x72` on a hero.
     ///
-    /// Same Prison check, `prison_owner` write and `0x73` post as
+    /// Same Prison check, `prison_owner` write, `0x73` post and
+    /// `0x36` owner notification as
     /// [`Creature::run_prison_message_handler_at`], using the hero brain.
     pub fn run_prison_message_handler_at(
         &mut self,
         tile: Option<Tile>,
         tile_owner: u8,
+        owner_allied: bool,
         tick: u64,
     ) -> Option<bool> {
         if self.brain.current != 0x72 {
@@ -12516,8 +12524,12 @@ impl Hero {
         if tile != Some(Tile::Prison) {
             return Some(false);
         }
-        self.prison_owner = u16::from(tile_owner) + 1;
-        let _ = self.brain.post(0x73, tick);
+        if self.brain.post(0x73, tick).accepted {
+            self.prison_owner = u16::from(tile_owner) + 1;
+            if tick > 4 && !owner_allied {
+                self.brain.prison_owner_notify = true;
+            }
+        }
         Some(true)
     }
 
@@ -18719,7 +18731,7 @@ pub struct KindRoomTarget {
 }
 
 /// Inputs for the Library and Workshop handlers `35`..`42`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KindRoomContext {
     /// True while the owner's research order at `+0x213` is zero.
     pub owner_research_idle: bool,
@@ -18749,6 +18761,8 @@ pub struct KindRoomContext {
     pub half_turn: bool,
     /// Free tile returned by `0x4d9e80`, in 12.12 units.
     pub free_room_point: Option<(i32, i32)>,
+    /// Objects whose `thing+0x139` state word from `0x495ff0` is nonzero.
+    pub used_objects: BTreeSet<(u8, (i32, i32))>,
 }
 
 impl Default for KindRoomContext {
@@ -18768,6 +18782,7 @@ impl Default for KindRoomContext {
             brain_busy: false,
             half_turn: false,
             free_room_point: None,
+            used_objects: BTreeSet::new(),
         }
     }
 }
@@ -18849,10 +18864,16 @@ fn kind_room_context_for(
     at: (i32, i32),
     research_active: bool,
     workshop_active: bool,
+    room_object_use: &BTreeMap<(u8, i32, i32), u32>,
 ) -> KindRoomContext {
     let mut ctx = KindRoomContext {
         owner_research_idle: !research_active,
         owner_workshop_idle: !workshop_active,
+        used_objects: room_object_use
+            .iter()
+            .filter(|(_, &state)| state != 0)
+            .map(|(&(species, x, y), _)| (species, (x, y)))
+            .collect(),
         ..KindRoomContext::default()
     };
     let tile = grid.get(at.0, at.1);
@@ -19105,14 +19126,17 @@ fn kind_room_36_body(
 fn kind_room_mark_38(
     actor: &mut KindActor<'_>,
     objects: &[RoomObject],
+    ctx: &KindRoomContext,
     effects: &mut KindRoomEffects,
 ) {
     let tile = kind_room_tile(&actor.brain, actor.at);
     let _ = kind_room_turn(actor, tile);
     if let Some(hit) = kind_room_object_on(objects, tile, &[0x3a, 0x40])
     {
-        effects.marked_bit20.push((hit.species, hit.at));
-        effects.used.push((hit.species, hit.at, 0x1a));
+        if !ctx.used_objects.contains(&(hit.species, hit.at)) {
+            effects.marked_bit20.push((hit.species, hit.at));
+            effects.used.push((hit.species, hit.at, 0x1a));
+        }
     }
 }
 
@@ -19137,7 +19161,7 @@ fn kind_room_38_body(
     ctx: &KindRoomContext,
     effects: &mut KindRoomEffects,
 ) -> bool {
-    kind_room_mark_38(actor, objects, effects);
+    kind_room_mark_38(actor, objects, ctx, effects);
     if actor.brain.think_count > 1
         && wind_job_active(*actor.action_id)
         && actor.at != actor.brain.room_saved
@@ -19161,7 +19185,7 @@ fn kind_room_39_body(
     ctx: &KindRoomContext,
     effects: &mut KindRoomEffects,
 ) -> bool {
-    kind_room_mark_38(actor, objects, effects);
+    kind_room_mark_38(actor, objects, ctx, effects);
     if actor.brain.think_count > 1
         && wind_job_active(*actor.action_id)
         && actor.at != actor.brain.room_saved
@@ -19295,8 +19319,10 @@ fn kind_room_41_42_body(
     {
         match hit.species {
             0x2e => {
-                effects.marked_bit20.push((0x2e, hit.at));
-                effects.used.push((0x2e, hit.at, 0x1a));
+                if !ctx.used_objects.contains(&(0x2e, hit.at)) {
+                    effects.marked_bit20.push((0x2e, hit.at));
+                    effects.used.push((0x2e, hit.at, 0x1a));
+                }
             }
             0xf => {
                 if period != 0 && count % period == 0 {
@@ -24019,6 +24045,10 @@ pub struct World {
     /// Stand-in for the level byte `+0x62ba` bit 0 tested by handler
     /// `0x9b`. Transient and unsaved; defaults false, tests may set it.
     pub steal_gold_enabled: bool,
+    /// Persistent object use state (`thing+0x139`) for Library and
+    /// Workshop objects, keyed by `(species, x, y)`. Transient like the
+    /// original per-object state and rebuilt from zero on level start.
+    pub room_object_use: BTreeMap<(u8, i32, i32), u32>,
     /// Per-room `GoldTally` reconciliation for the steal-gold handlers,
     /// keyed by `(side, room kind, anchor_x, anchor_y)` and derived from
     /// the pooled gold. Transient and unsaved.
@@ -25028,6 +25058,7 @@ impl World {
             map_rng: MAP_RNG_INITIAL,
             torture_wheel_table_offsets: false,
             steal_gold_enabled: false,
+            room_object_use: BTreeMap::new(),
             steal_gold_room_gold: BTreeMap::new(),
             graveyard_crypts: BTreeMap::new(),
             imp_minimum: MINIMUM_IMPS,
@@ -36291,6 +36322,7 @@ impl World {
                     creature.at,
                     research_active,
                     workshop_active,
+                    &self.room_object_use,
                 );
                 let mut kind_room_effects = KindRoomEffects::default();
                 if let Some(false) = creature.run_kind_room_handler_at(
@@ -36302,6 +36334,15 @@ impl World {
                     &mut kind_room_effects,
                 ) {
                     let _ = creature.post_message(1, tick);
+                }
+                for &(species, at, value) in &kind_room_effects.used {
+                    let key = (species, at.0, at.1);
+                    if value == 0 {
+                        self.room_object_use.remove(&key);
+                    } else {
+                        self.room_object_use
+                            .insert(key, u32::from(value));
+                    }
                 }
                 let creature_def_flags =
                     creature_record_flags(creature.kind.kwd_index())
@@ -36486,14 +36527,28 @@ impl World {
                         let _ = creature.post_message(1, tick);
                     }
                 }
+                let prison_owner_allied = tile_owner == creature.owner
+                    || self
+                        .script_state
+                        .allied(tile_owner, creature.owner);
                 if let Some(false) = creature
                     .run_prison_message_handler_at(
                         room_tile,
                         tile_owner,
+                        prison_owner_allied,
                         tick,
                     )
                 {
                     let _ = creature.post_message(1, tick);
+                }
+                if std::mem::take(&mut creature.brain.prison_owner_notify) {
+                    self.queue_manager_event(
+                        0x36,
+                        creature.owner,
+                        creature.id,
+                        0,
+                        1,
+                    );
                 }
                 if let Some(false) = self
                     .run_prison_target_handler_creature(
@@ -40120,14 +40175,30 @@ impl World {
                             let _ = hero.brain.post(1, self.tick);
                         }
                     }
+                    let hero_owner = hero.effective_side();
+                    let prison_owner_allied = tile_owner == hero_owner
+                        || self
+                            .script_state
+                            .allied(tile_owner, hero_owner);
                     if let Some(false) = hero
                         .run_prison_message_handler_at(
                             room_tile,
                             tile_owner,
+                            prison_owner_allied,
                             self.tick,
                         )
                     {
                         let _ = hero.brain.post(1, self.tick);
+                    }
+                    if std::mem::take(&mut hero.brain.prison_owner_notify)
+                    {
+                        self.queue_manager_event(
+                            0x36,
+                            hero_owner,
+                            hero.id,
+                            0,
+                            1,
+                        );
                     }
                     if let Some(false) = hero.run_idle_choice_handler(
                         &mut self.map_rng,
@@ -40156,6 +40227,7 @@ impl World {
                         hero.at,
                         research_active,
                         workshop_active,
+                        &self.room_object_use,
                     );
                     let mut kind_room_effects =
                         KindRoomEffects::default();
@@ -40168,6 +40240,15 @@ impl World {
                         &mut kind_room_effects,
                     ) {
                         let _ = hero.brain.post(1, self.tick);
+                    }
+                    for &(species, at, value) in &kind_room_effects.used {
+                        let key = (species, at.0, at.1);
+                        if value == 0 {
+                            self.room_object_use.remove(&key);
+                        } else {
+                            self.room_object_use
+                                .insert(key, u32::from(value));
+                        }
                     }
                     let hero_def_flags =
                         creature_record_flags(hero.kind.kwd_index())
@@ -45589,6 +45670,7 @@ impl World {
             map_rng,
             torture_wheel_table_offsets: false,
             steal_gold_enabled: false,
+            room_object_use: BTreeMap::new(),
             steal_gold_room_gold: BTreeMap::new(),
             graveyard_crypts,
             heroes_slain,
@@ -51713,6 +51795,7 @@ mod tests {
             creature.run_prison_message_handler_at(
                 Some(Tile::Library),
                 4,
+                false,
                 11
             ),
             Some(false)
@@ -51723,24 +51806,34 @@ mod tests {
             creature.run_prison_message_handler_at(
                 Some(Tile::Prison),
                 4,
+                false,
                 12
             ),
             Some(true)
         );
         assert_eq!(creature.prison_owner, 5);
         assert_eq!(creature.brain.current, 0x73);
+        assert!(creature.brain.prison_owner_notify);
         assert_eq!(
-            creature.run_prison_message_handler_at(None, 0, 13),
+            creature.run_prison_message_handler_at(
+                None, 0, false, 13
+            ),
             None
         );
 
         let mut keeper = Creature::new(2, CreatureKind::Goblin, (4, 4));
         keeper.brain.current = 0x72;
         assert_eq!(
-            keeper.run_prison_message_handler_at(Some(Tile::Prison), 0, 14),
+            keeper.run_prison_message_handler_at(
+                Some(Tile::Prison),
+                0,
+                true,
+                14
+            ),
             Some(true)
         );
         assert_eq!(keeper.prison_owner, 1);
+        assert!(!keeper.brain.prison_owner_notify);
 
         creature.prison_owner = 5;
         creature.brain.current = 0x73;
@@ -51909,12 +52002,14 @@ mod tests {
             hero.run_prison_message_handler_at(
                 Some(Tile::Prison),
                 4,
+                false,
                 1200
             ),
             Some(true)
         );
         assert_eq!(hero.prison_owner, 5);
         assert_eq!(hero.brain.current, 0x73);
+        assert!(hero.brain.prison_owner_notify);
 
         let side = 3;
         hero.brain.current = 0x63;
@@ -63524,6 +63619,26 @@ mod tests {
         assert_eq!(effects.used, vec![(0x40, (4, 4), 0x1a)]);
         assert_eq!(c.brain.current, 0x35);
 
+        c.brain.current = 0x38;
+        effects = KindRoomEffects::default();
+        let used_member = KindRoomContext {
+            used_objects: [(0x40u8, (4, 4))].into_iter().collect(),
+            ..member.clone()
+        };
+        assert_eq!(
+            c.run_kind_room_handler_at(
+                &grid,
+                &library_objects,
+                &mut rng,
+                14,
+                &used_member,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert!(effects.marked_bit20.is_empty());
+        assert!(effects.used.is_empty());
+
         c.brain.current = 0x39;
         c.brain.think_count = 2;
         c.action_id = 0x1d;
@@ -63634,6 +63749,25 @@ mod tests {
             .contains(&(0x2e, target.at)));
         assert!(effects.used.contains(&(0x2e, target.at, 0x1a)));
         assert_eq!(effects.manager_calls, 0);
+        effects = KindRoomEffects::default();
+        let used_workshop = KindRoomContext {
+            used_objects: [(0x2e, target.at)].into_iter().collect(),
+            ..wctx.clone()
+        };
+        c.action_id = 0;
+        assert_eq!(
+            c.run_kind_room_handler_at(
+                &workshop_grid,
+                &workshop_objects,
+                &mut rng,
+                180,
+                &used_workshop,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert!(effects.marked_bit20.is_empty());
+        assert!(effects.used.is_empty());
         c.brain.current = 0x41;
         c.brain.think_count = 16;
         c.action_id = 0;

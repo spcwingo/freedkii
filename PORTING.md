@@ -4671,11 +4671,19 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest batch ports the `0x486cf0`/`0x4c71d0` motion-cancel helper
-`kind_cancel_path_motion` (clearing reach bits 17/18, reach flags and the
-path target) into the Library/Workshop, recovery, training, casino,
-Combat Pit and Prison entry handlers, with a focused reach/path assertion.
-The previous batch added the decoded `ImprisonedCreatureAction` policy
+The latest batch adds persistent `0x495ff0` object state on
+`World::room_object_use` (keyed by species and tile) so Library and
+Workshop handlers `38`/`39`/`41`/`42` mark and call `0x495fd0` only when
+the object's `+0x139` word is zero, and adds the `0x44e4a0`/`0x4b5900`
+owner check plus delayed `0x36` manager event to prison handler `72`
+on both actor passes. It also records the decoded `0x48c5d0`
+permission-entry mapping and the remaining casino manager searches in
+the reversing notes. The previous batch ported the
+`0x486cf0`/`0x4c71d0` motion-cancel helper `kind_cancel_path_motion`
+(clearing reach bits 17/18, reach flags and the path target) into the
+Library/Workshop, recovery, training, casino, Combat Pit and Prison
+entry handlers, with a focused reach/path assertion. The prior batch
+added the decoded `ImprisonedCreatureAction` policy
 (`0x4f5221`) in `run_rival_imprisoned_policy`, plus audits of the kind-30
 world context: saved speed now derives from the force-vector magnitude,
 the wall-hit probe checks the tile ahead along the velocity, and the wall

@@ -704,6 +704,9 @@ pub struct MessageBrain {
     pub prison_ticks: u16,
     /// Wall-hit damage bonus at `brain+0x40`.
     pub wall_damage_bonus: i32,
+    /// Set when prison handler `72` should queue the owner
+    /// `0x36` manager event. Transient and not saved.
+    pub prison_owner_notify: bool,
 }
 
 impl Default for MessageBrain {
@@ -895,6 +898,7 @@ impl Default for MessageBrain {
             held_word_136: 0,
             prison_ticks: 0,
             wall_damage_bonus: 0,
+            prison_owner_notify: false,
         }
     }
 }
