@@ -4465,9 +4465,11 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   except `0x14`/`0x0d`. Action 11 reveals the first hidden owned room via
   the `0x44d680` mark behavior and falls back to setting `map_other_count`
   `0x10` and `map_other_player` on the first actor-side thing on a hidden
-  tile. Port room reveal uses connected BFS tile order and scans creatures
-  before heroes; those orders and the unmodelled `0x50b3b0` broadcast are
-  the remaining approximations.
+  tile. Action-11 emits the per-tile type-6 broadcast even when the tile
+  was already marked, and all `0x44d680`/`0x44d790`/type-6 events are
+  logged on `Grid::map_broadcasts` with the exact 16-byte payload. Port
+  room reveal still uses connected BFS tile order and scans actors by
+  descending id without tracking re-ownership moves.
   The Torture Chamber cleanup rows `82`
   and `84` clear the creature scratch words at `+0x64`/`+0x66`/`+0x68`,
   with `82` also cancelling an active job other than `0x15`. The kind-0
@@ -4509,8 +4511,9 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   reaction gates test `PrisonOwner` instead of player possession. The
   decoded kind-1 handler `01` runs from both passes through
   `run_kind_one_handler_at_with_map`: it applies the `0x485190`
-  map-mark stand-in (fixed radius constants and `Grid` marks, an
-  unowned actor tile for the local map-query skip), clears the
+  map-mark pass (shipped radii 4 and `0x6000`, `Grid` marks, logged
+  `0x50b3b0` broadcasts, an unowned actor tile for the local map-query
+  skip, and the constant map-word stand-in), clears the
   `+0x103` force vector and Fleeing, runs the possessed-follow helper
   `0x460ca0` with its gate and `0xf3` post, then posts the Combat Pit
   sequence while not dying and clears `CombatPitFighter` if `0x87` is
@@ -4712,9 +4715,11 @@ action matrix records used slots keyed `(room owner, actor side)`
 owner-change manager events (`0x58`, `0x57` or `0x35`), action-11
 room reveal with its hidden-tile fallback, `0x473800` timer room events
 and condition 11, and leave's chair `+0x91` / station `+0xf2` effects
-are now modelled. Residual approximations: action-11 tile/thing scan
-order uses connected BFS and row-major actor lists, and the `0x50b3b0`
-broadcast is not emitted.
+are now modelled. Action-11 emits its per-tile type-6 broadcast even on
+already-marked tiles and logs it with the mark broadcasts on
+`Grid::map_broadcasts`. Residual approximations: action-11 tile order
+uses connected BFS and the actor fallback scan uses descending id
+without tracked re-ownership moves.
 The previous batch ported handler `7c`'s exact aiming and fallback:
 the 2048-entry cosine/sine tables with the map-LCG indoor angle
 (`0x999` radius), outdoor `44cd80` quarter-tile stride, the `4da4f0`

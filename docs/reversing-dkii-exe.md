@@ -6732,9 +6732,11 @@ retail binary carries no state-name strings):
   `0x473800` queues only for a changed state, positive delta and nonzero
   room event, keeping the 8/9 argument; the world emits `0x10`/`0x11`
   and raises creature event 11 in state 2. Room reveal's connected-BFS
-  tile order and row-major actor fallback scan are approximations, and
-  the `0x50b3b0` broadcast is not emitted. Handlers `0x7f`..`0x82` are
-  decoded below.
+  tile order and descending-id actor fallback scan (without tracked
+  re-ownership moves) are approximations. Action-11 emits the per-tile
+  type-6 broadcast even when `0x44d680` skipped a marked tile, and all
+  mark broadcasts are logged on `Grid::map_broadcasts`. Handlers
+  `0x7f`..`0x82` are decoded below.
 - **16 / 31**: combat-pit flag. 16's enter `0x475820` sets bit 15 (`0x8000`,
   `CombatPitFighter`) of `+0x3e5` after the room test; 31's enter `0x475720`
   clears it, and its think `0x4757b0` queues action triple (5,0,3) per
@@ -7414,9 +7416,11 @@ action matrix now records used slots keyed `(room owner, actor side)`
 (`0x4b8e20` / `0x4b8e80`) with the Good-player skip. Owner-change events
 (`0x58`, `0x57` or `0x35`), action-11 reveal with the hidden-tile
 fallback, `0x473800` timer room events and condition 11, and leave's
-chair `+0x91` / station `+0xf2` state effects are now ported. Residual
-approximations: reveal tile order uses connected BFS, the actor fallback
-scan uses creatures-before-heroes order, and `0x50b3b0` is not emitted.
+chair `+0x91` / station `+0xf2` state effects are now ported, and
+`0x50b3b0` broadcasts are logged on `Grid::map_broadcasts`. Residual
+approximations: reveal tile order uses connected BFS and the actor
+fallback scan uses descending id rather than a tracked re-ownership
+move order.
 
 **`95`, `97`..`9b`.** `97` is the Casino check above. `95` (`0x44f750`)
 cancels an active job on think count 1 and then tests
@@ -7898,7 +7902,9 @@ four ids the trap-damage predicate answers for" above.
   `creature+0x2e`. If a job other than `0x15` is active it cancels it
   with `0x48ea30`, then starts job `0x40` through
   `0x48e700(creature, 0x40, 1, 0, 0, 0)` and posts `0x104` with
-  `0x471c10`; it returns 1 only when both succeed, else 0.
+  `0x471c10`; it returns 1 only when both succeed, else 0. Both port
+  wind handlers set the fixed `0xc7` sound-handle stand-in and gate the
+  cancel on a job other than `0x15`.
 - `d3` (`0x47c120`): returns 1 when dword `creature+0x22` is greater
   than sign-extended word `creature+0x26`. Otherwise it calls
   `0x487db0(creature, &{0x1000})` and clears `creature+0x3cc`. If
@@ -7994,22 +8000,27 @@ Shared bodies:
   `creature+0x468` when `+0x469` names that player and uses radius 1. It
   then marks clamped square tiles around the creature through `0x44d680`
   where the map byte at `+0xb3f` offset is non-zero, and, for the local
-  owner again, marks tiles within the squared `def+0x783` radius through
-  `0x44d790` unless `tile+9` bit `0x20` is set. Both helpers set a tile
-  flag (`tile+8` bit `0x2000` or `tile+0xb` bit `0x40`), call `0x50b3b0`
-  on `[0x6cd19c]` with the tile-centre point, and write a map word with
-  `0x44a770`; `0x44d680` can instead call `0x4ddd10` when occupied and
-  `[thing+0x19]+0x452` is 3, 4 or 8. The routine skips marking when the
-  `[0x6cfee0]` map query succeeds and returns a record with
-  `[record+0x10c] == 0`. The port stand-in is
-  `update_map_around_actor`: it keeps the early return, local/other
-  radius and `+0x468` count rules (decrementing only when the old count
-  is nonzero and `+0x469` is the local player), marks `Grid` bit 0 for
+  owner again, marks every tile within the squared `def+0x783` radius
+  through `0x44d790` (`tile+9` bit `0x20` is tested at `0x485485`, but
+  every branch reaches the `0x44d790` call, which keeps its own flag
+  guard). Both helpers set a tile flag (`tile+8` bit `0x2000` or
+  `tile+0xb` bit `0x40`), call `0x50b3b0` on `[0x6cd19c]` with the
+  tile-centre point, and write a map word with `0x44a770`; `0x44d680`
+  can instead call `0x4ddd10` when occupied and `[thing+0x19]+0x452`
+  is 3, 4 or 8. The routine skips marking when the `[0x6cfee0]` map
+  query succeeds and returns a record with `[record+0x10c] == 0`. Every
+  shipped `Creatures.kwd` row carries `0x4000` at `+0xec8` and `0x6000`
+  at `+0xd01`, so `+0x77b` is `(0x4000 + 0x800) >> 12 = 4` and `+0x783`
+  is `0x6000` (a 6-tile round light). The port's
+  `update_map_around_actor` keeps the early return, local/other radius
+  and `+0x468` count rules (decrementing only when the old count is
+  nonzero and `+0x469` is the local player), marks `Grid` bit 0 for
   owned tiles in the square and bit 1 for the local owner inside the
-  strict fixed-point radius, and uses constants 2 and `0x2000` for the
-  undecoded definition radii. It treats an unowned actor tile as the
-  `record+0x10c` skip and omits the tile flag writes, sound, event and
-  map-word side effects.
+  strict fixed-point radius, logs each `0x50b3b0` broadcast through
+  `mark_map_square`/`mark_map_light`, and writes the `0x44a770` map
+  word. It treats an unowned actor tile as the `record+0x10c` skip and
+  uses ownership for `+0xb3f`; map words are still the constant `0xd`
+  stand-in rather than `0x44a7a0`'s computed value.
 - `0x460ca0(brain, id)` clears `creature+0x475` when it equals `id`, then
   requires `0x489a40(creature)` and an accepted `0xf3` post. Success stores
   `id` at `+0x475`, sets `+0x471 = now`, calls `0x486cf0` and returns 1;

@@ -1774,12 +1774,13 @@ pub fn tile_name(tile: Tile) -> &'static str {
     }
 }
 
-/// One map-update side effect recorded by the `0x485190` stand-in.
+/// One map-update side effect recorded by the `0x485190` helpers.
 ///
 /// The original writes tile flags through `0x44d680`/`0x44d790`, calls the
 /// sound system `0x50b3b0` at each tile centre and stores a map word
-/// through `0x44a770`. The port records the per-tile effect in this log
-/// and writes [`MAP_WORD_MARKED`] into the cell's map word.
+/// through `0x44a770`. The port records the per-tile effect here, logs
+/// the exact `0x50b3b0` payload in [`Grid::map_broadcasts`], and writes
+/// [`MAP_WORD_MARKED`] into the cell's map word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MapUpdateEffect {
     /// The square mark `0x44d680` set bit `0x2000` on the tile record.
@@ -1790,10 +1791,28 @@ pub enum MapUpdateEffect {
     Turncoat { x: i32, y: i32, timer: u8 },
 }
 
+/// The 16-byte map event passed to `0x50b3b0`.
+///
+/// Engine fields in order: packed tile coordinates, `+4` argument,
+/// `+8` value and `+12` event kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MapBroadcast {
+    /// Packed `(x & 0xffff) | ((y & 0xffff) << 16)` tile coordinate.
+    pub coords: u32,
+    /// Event argument at `+4`.
+    pub arg: u32,
+    /// Event value at `+8`.
+    pub value: u32,
+    /// Event kind at `+12`.
+    pub kind: u32,
+}
+
 /// Stand-in map word written by the `0x44a770` side effect.
 const MAP_WORD_MARKED: u16 = 0x000d;
 /// Cap on retained map-update effects so long simulations stay bounded.
 const MAP_EVENT_LOG_CAP: usize = 256;
+/// Cap on retained `0x50b3b0` map broadcasts.
+const MAP_BROADCAST_LOG_CAP: usize = 256;
 
 /// A rectangular tile map.
 #[derive(Clone, Debug)]
@@ -1821,6 +1840,8 @@ pub struct Grid {
     map_words: Vec<u16>,
     /// Recent map-update effects recorded by the `0x485190` stand-in.
     map_events: Vec<MapUpdateEffect>,
+    /// Recent `0x50b3b0` map broadcasts in emission order.
+    map_broadcasts: Vec<MapBroadcast>,
     /// The authored `Terrain.kwd` code on each tile, row-major. It is usually
     /// the tile type's canonical code ([`Tile::terrain_code`]), but a `.kld`
     /// map distinguishes variants — Reinforced Wall 9, the bridges 17/26 —
@@ -1855,6 +1876,7 @@ impl Default for Grid {
             occupant_timers: Vec::new(),
             map_words: Vec::new(),
             map_events: Vec::new(),
+            map_broadcasts: Vec::new(),
             codes: Vec::new(),
             walls: Vec::new(),
             dynamic: Vec::new(),
@@ -1877,6 +1899,7 @@ impl Grid {
             occupant_timers: vec![0; (width * height) as usize],
             map_words: vec![0; (width * height) as usize],
             map_events: Vec::new(),
+            map_broadcasts: Vec::new(),
             codes: vec![fill.terrain_code(); (width * height) as usize],
             walls: vec![wall_max_for_code(fill.terrain_code()); (width * height) as usize],
             dynamic: vec![0; (width * height) as usize],
@@ -1903,6 +1926,7 @@ impl Grid {
             occupant_timers: vec![0; owned],
             map_words: vec![0; owned],
             map_events: Vec::new(),
+            map_broadcasts: Vec::new(),
             codes,
             walls,
             dynamic: vec![0; owned],
@@ -2281,6 +2305,39 @@ impl Grid {
             self.map_events.remove(0);
         }
         self.map_events.push(effect);
+    }
+
+    /// `0x50b3b0` map broadcasts in emission order.
+    pub fn map_broadcasts(&self) -> &[MapBroadcast] {
+        &self.map_broadcasts
+    }
+
+    /// Drop the retained `0x50b3b0` map broadcasts.
+    pub fn clear_map_broadcasts(&mut self) {
+        self.map_broadcasts.clear();
+    }
+
+    fn push_map_broadcast(&mut self, event: MapBroadcast) {
+        if self.map_broadcasts.len() >= MAP_BROADCAST_LOG_CAP {
+            self.map_broadcasts.remove(0);
+        }
+        self.map_broadcasts.push(event);
+    }
+
+    /// Push one `0x50b3b0` event from its exact 16-byte payload fields.
+    fn broadcast_map_event(
+        &mut self,
+        coords: u32,
+        arg: u32,
+        value: u32,
+        kind: u32,
+    ) {
+        self.push_map_broadcast(MapBroadcast {
+            coords,
+            arg,
+            value,
+            kind,
+        });
     }
 
     /// Number of tiles equal to `tile`.
@@ -5509,20 +5566,69 @@ fn path_is_reachable(
     false
 }
 
-/// Stand-in definition radius for `0x485190`'s square map mark.
-const MAP_UPDATE_SQUARE_RADIUS: i32 = 2;
-/// Stand-in `def+0x783` light radius in 12.12 tiles for `0x485190`.
-const MAP_UPDATE_LIGHT_RADIUS: i32 = 0x2000;
+/// Shipped definition square radius for `0x485190`.
+///
+/// Every `Creatures.kwd` row carries `0x4000` at `+0xec8`;
+/// `0x48a3e8` rounds it to `+0x77b` via `(raw + 0x800) >> 12`, giving 4,
+/// which is inside `0x4851e0`'s clamp of 2..7.
+const MAP_UPDATE_SQUARE_RADIUS: i32 = 4;
+/// Shipped `def+0x783` light radius in 12.12 tiles for `0x485190`.
+///
+/// Every `Creatures.kwd` row carries `0x6000` at `+0xd01`, copied to
+/// `+0x783` by `0x48a411`.
+const MAP_UPDATE_LIGHT_RADIUS: i32 = 0x6000;
+
+/// Apply `0x44d680`'s square mark and its `0x50b3b0` broadcast.
+///
+/// The helper assumes the caller selected an in-bounds tile. It skips a
+/// tile whose square mark is already set, takes the occupant turncoat
+/// branch for timers 3, 4 and 8, and otherwise sets the mark, broadcasts
+/// event kind 3 at `(x, y)`, and writes the `0x44a770` map word.
+fn mark_map_square(grid: &mut Grid, x: i32, y: i32) -> bool {
+    if grid.get(x, y).is_none() {
+        return false;
+    }
+    let marks = grid.map_update_marks(x, y).unwrap_or(0);
+    if marks & 0x1 != 0 {
+        return false;
+    }
+    let timer = grid.occupant_turncoat(x, y).unwrap_or(0);
+    if grid.occupant_owner(x, y).is_some() && matches!(timer, 3 | 4 | 8) {
+        grid.push_map_event(MapUpdateEffect::Turncoat { x, y, timer });
+        return false;
+    }
+    grid.mark_map_update(x, y, 0x1);
+    grid.push_map_event(MapUpdateEffect::Square { x, y });
+    let coords = (x as u32 & 0xffff) | ((y as u32 & 0xffff) << 16);
+    grid.broadcast_map_event(coords, 1, 0, 3);
+    grid.write_map_word(x, y, MAP_WORD_MARKED);
+    true
+}
+
+/// Apply `0x44d790`'s light mark and its `0x50b3b0` broadcast.
+fn mark_map_light(grid: &mut Grid, x: i32, y: i32) -> bool {
+    if grid.get(x, y).is_none() {
+        return false;
+    }
+    let marks = grid.map_update_marks(x, y).unwrap_or(0);
+    if marks & 0x2 != 0 {
+        return false;
+    }
+    grid.mark_map_update(x, y, 0x2);
+    grid.push_map_event(MapUpdateEffect::Light { x, y });
+    let coords = (x as u32 & 0xffff) | ((y as u32 & 0xffff) << 16);
+    grid.broadcast_map_event(coords, 1, 0, 3);
+    grid.write_map_word(x, y, MAP_WORD_MARKED);
+    true
+}
 
 /// Prepare the tile marks around an actor for `0x485190`.
 ///
-/// This is a documented stand-in for the original's per-tile flag writes
-/// through `0x44d680`/`0x44d790`: the definition radii `+0x77b`/`+0x783`
-/// and the map byte at `+0xb3f` are not decoded in the port tables, so
-/// the caller supplies the radii and the square mark covers owned tiles.
-/// The local current-player map query `+0x21c` and its `record+0x10c`
-/// skip are represented by an unowned actor tile; no map word is written
-/// through `0x44a770` and no sound or tile-centre event is emitted.
+/// Uses the shipped definition radii and the `0x44d680`/`0x44d790` mark
+/// helpers, including their `0x50b3b0` broadcasts and `0x44a770` map
+/// words. The local current-player map query `+0x21c` and its
+/// `record+0x10c` skip are represented by an unowned actor tile; the
+/// per-tile map byte at `+0xb3f` is approximated by tile ownership.
 fn update_map_around_actor(
     grid: &mut Grid,
     at: (i32, i32),
@@ -5561,24 +5667,7 @@ fn update_map_around_actor(
                 if grid.owner(x, y) == 0 {
                     continue;
                 }
-                let marks = grid.map_update_marks(x, y).unwrap_or(0);
-                if marks & 0x1 != 0 {
-                    continue;
-                }
-                let timer = grid.occupant_turncoat(x, y).unwrap_or(0);
-                if grid.occupant_owner(x, y).is_some()
-                    && matches!(timer, 3 | 4 | 8)
-                {
-                    grid.push_map_event(MapUpdateEffect::Turncoat {
-                        x,
-                        y,
-                        timer,
-                    });
-                    continue;
-                }
-                grid.mark_map_update(x, y, 0x1);
-                grid.write_map_word(x, y, MAP_WORD_MARKED);
-                grid.push_map_event(MapUpdateEffect::Square { x, y });
+                let _ = mark_map_square(grid, x, y);
             }
         }
     }
@@ -5606,13 +5695,7 @@ fn update_map_around_actor(
             let dy = i64::from(ty - cy);
             let sum = ((dx * dx) >> 12) + ((dy * dy) >> 12);
             if sum < r2 {
-                let marks = grid.map_update_marks(x, y).unwrap_or(0);
-                if marks & 0x2 != 0 {
-                    continue;
-                }
-                grid.mark_map_update(x, y, 0x2);
-                grid.write_map_word(x, y, MAP_WORD_MARKED);
-                grid.push_map_event(MapUpdateEffect::Light { x, y });
+                let _ = mark_map_light(grid, x, y);
             }
         }
     }
@@ -6826,15 +6909,19 @@ impl Creature {
 
     /// Run the Cyclone per-message handlers `0xcf`, `0x104` and `0x105`.
     ///
-    /// `0x47beb0` cancels the active action through `0x48ea30`, starts action
-    /// `0x40` through `0x48e700` and posts `0x104`. `0x47bf40` returns while
-    /// another job is active, clears bit 27 when it is set, or starts action
-    /// `0x35` and posts `0x105`. `0x451bc0` answers whether another job is
-    /// active. Returns `None` for any other message.
+    /// `0x47beb0` stores sound handle `0xc7`, cancels an active job other
+    /// than `0x15` through `0x48ea30`, starts action `0x40` through
+    /// `0x48e700` and posts `0x104`. `0x47bf40` returns while another job
+    /// is active, clears bit 27 when it is set, or starts action `0x35`
+    /// and posts `0x105`. `0x451bc0` answers whether another job is active.
+    /// Returns `None` for any other message.
     pub fn run_wind_message_handler(&mut self, tick: u64) -> Option<bool> {
         match self.brain.current {
             0xcf => {
-                clear_work_action(self);
+                self.brain.sound_handle = 0xc7;
+                if wind_job_active(self.action_id) {
+                    clear_work_action(self);
+                }
                 self.start_reaction_action(0x40);
                 Some(self.post_message(0x104, tick).accepted)
             }
@@ -10950,15 +11037,19 @@ impl Hero {
 
     /// Run the Cyclone per-message handlers `0xcf`, `0x104` and `0x105`.
     ///
-    /// `0x47beb0` cancels the active action, starts action `0x40` and posts
-    /// `0x104`. `0x47bf40` returns while another job is active, clears the
-    /// bit-27 spin flag when it is set, otherwise starts action `0x35` and
-    /// posts `0x105`. `0x451bc0` answers whether another job is active.
-    /// Returns `None` for any other message.
+    /// `0x47beb0` stores sound handle `0xc7`, cancels an active job other
+    /// than `0x15`, starts action `0x40` and posts `0x104`. `0x47bf40`
+    /// returns while another job is active, clears the bit-27 spin flag
+    /// when it is set, otherwise starts action `0x35` and posts `0x105`.
+    /// `0x451bc0` answers whether another job is active. Returns `None` for
+    /// any other message.
     pub fn run_wind_message_handler(&mut self, tick: u64) -> Option<bool> {
         match self.brain.current {
             0xcf => {
-                clear_hero_action(self);
+                self.brain.sound_handle = 0xc7;
+                if wind_job_active(self.action_id) {
+                    clear_hero_action(self);
+                }
                 self.start_reaction_action(0x40);
                 Some(self.brain.post(0x104, tick).accepted)
             }
@@ -18910,16 +19001,7 @@ fn mark_kind28_map_tile(grid: &mut Grid, at: (i32, i32)) {
     if grid.get(at.0, at.1).is_none() || grid.owner(at.0, at.1) == 0 {
         return;
     }
-    let marks = grid.map_update_marks(at.0, at.1).unwrap_or(0);
-    if marks & 0x1 != 0 {
-        return;
-    }
-    grid.mark_map_update(at.0, at.1, 0x1);
-    grid.write_map_word(at.0, at.1, MAP_WORD_MARKED);
-    grid.push_map_event(MapUpdateEffect::Square {
-        x: at.0,
-        y: at.1,
-    });
+    let _ = mark_map_square(grid, at.0, at.1);
 }
 
 /// One Library or Workshop object target for handlers `35`..`42`.
@@ -29684,87 +29766,6 @@ impl World {
         }
     }
 
-    /// Apply the action-11 reveal fallback scan (`0x4e7172`).
-    ///
-    /// The engine scans the actor side's class-0 thing list for the first
-    /// thing on a hidden tile and gives it `map_other_count = 0x10` and
-    /// `map_other_player = room_owner`. Port creatures are scanned before
-    /// heroes because the engine keeps one player thing list.
-    fn apply_torture_reveal_fallbacks_creature_pass(
-        &mut self,
-        fallbacks: &[(u8, u8)],
-        creatures: &mut [Creature],
-        grid: &Grid,
-        keeper: u8,
-    ) {
-        for &(side, room_owner) in fallbacks {
-            if creatures.iter_mut().any(|creature| {
-                creature.hp > 0
-                    && creature_side(creature, keeper) == side
-                    && set_torture_reveal_fallback(
-                        &mut creature.brain,
-                        creature.at,
-                        room_owner,
-                        grid,
-                    )
-            }) {
-                continue;
-            }
-            for hero in self.heroes.iter_mut() {
-                if hero.hp > 0
-                    && hero.effective_side() == side
-                    && set_torture_reveal_fallback(
-                        &mut hero.brain,
-                        hero.at,
-                        room_owner,
-                        grid,
-                    )
-                {
-                    break;
-                }
-            }
-        }
-    }
-
-    /// Hero-pass variant of
-    /// [`Self::apply_torture_reveal_fallbacks_creature_pass`].
-    fn apply_torture_reveal_fallbacks_hero_pass(
-        &mut self,
-        fallbacks: &[(u8, u8)],
-        creatures: &mut [Creature],
-        heroes: &mut [Hero],
-        grid: &Grid,
-        keeper: u8,
-    ) {
-        for &(side, room_owner) in fallbacks {
-            if creatures.iter_mut().any(|creature| {
-                creature.hp > 0
-                    && creature_side(creature, keeper) == side
-                    && set_torture_reveal_fallback(
-                        &mut creature.brain,
-                        creature.at,
-                        room_owner,
-                        grid,
-                    )
-            }) {
-                continue;
-            }
-            for hero in heroes.iter_mut() {
-                if hero.hp > 0
-                    && hero.effective_side() == side
-                    && set_torture_reveal_fallback(
-                        &mut hero.brain,
-                        hero.at,
-                        room_owner,
-                        grid,
-                    )
-                {
-                    break;
-                }
-            }
-        }
-    }
-
     /// Apply pending state-15 leave effects for creatures.
     fn apply_creature_torture_leaves(
         &mut self,
@@ -39349,9 +39350,10 @@ impl World {
             &mut doors,
             &mut self.traps,
         );
-        self.apply_torture_reveal_fallbacks_creature_pass(
+        apply_torture_reveal_fallbacks(
             &torture_reveal_fallbacks,
             &mut creatures,
+            &mut self.heroes,
             &grid,
             keeper,
         );
@@ -42941,7 +42943,7 @@ impl World {
             &mut traps,
         );
         doors.retain(|door| door.hp > 0);
-        self.apply_torture_reveal_fallbacks_hero_pass(
+        apply_torture_reveal_fallbacks(
             &torture_reveal_fallbacks,
             &mut creatures,
             &mut heroes,
@@ -48925,27 +48927,69 @@ fn reveal_torture_room_chain(
             continue;
         }
         for (x, y) in tiles {
-            if grid.map_update_marks(x, y).unwrap_or(0) & 0x1 != 0 {
-                continue;
-            }
-            let timer = grid.occupant_turncoat(x, y).unwrap_or(0);
-            if grid.occupant_owner(x, y).is_some()
-                && matches!(timer, 3 | 4 | 8)
-            {
-                grid.push_map_event(MapUpdateEffect::Turncoat {
-                    x,
-                    y,
-                    timer,
-                });
-                continue;
-            }
-            grid.mark_map_update(x, y, 0x1);
-            grid.write_map_word(x, y, MAP_WORD_MARKED);
-            grid.push_map_event(MapUpdateEffect::Square { x, y });
+            let _ = mark_map_square(grid, x, y);
+            let coords = ((x as u32).wrapping_sub(1) & 0xffff)
+                | ((((y as u32).wrapping_sub(1)) & 0xffff) << 16);
+            grid.broadcast_map_event(coords, 0x0003_0003, 0, 6);
         }
         return true;
     }
     false
+}
+
+/// Apply the action-11 reveal fallback scan (`0x4e7172`).
+///
+/// The engine scans the actor side's class-0 thing list for the first
+/// thing on a hidden tile and gives it `map_other_count = 0x10` and
+/// `map_other_player = room_owner`. Port actors share `World::next_id`, so
+/// descending id matches the head-inserted order for spawned and
+/// re-owned things only until a re-ownership move is tracked.
+fn apply_torture_reveal_fallbacks(
+    fallbacks: &[(u8, u8)],
+    creatures: &mut [Creature],
+    heroes: &mut [Hero],
+    grid: &Grid,
+    keeper: u8,
+) {
+    let mut order: Vec<(u32, bool, usize)> =
+        Vec::with_capacity(creatures.len() + heroes.len());
+    for (index, creature) in creatures.iter().enumerate() {
+        if creature.hp > 0 {
+            order.push((creature.id, false, index));
+        }
+    }
+    for (index, hero) in heroes.iter().enumerate() {
+        if hero.hp > 0 {
+            order.push((hero.id, true, index));
+        }
+    }
+    order.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    for &(side, room_owner) in fallbacks {
+        for &(_, is_hero, index) in &order {
+            let applied = if is_hero {
+                let hero = &mut heroes[index];
+                hero.effective_side() == side
+                    && set_torture_reveal_fallback(
+                        &mut hero.brain,
+                        hero.at,
+                        room_owner,
+                        grid,
+                    )
+            } else {
+                let creature = &mut creatures[index];
+                creature_side(creature, keeper) == side
+                    && set_torture_reveal_fallback(
+                        &mut creature.brain,
+                        creature.at,
+                        room_owner,
+                        grid,
+                    )
+            };
+            if applied {
+                break;
+            }
+        }
+    }
 }
 
 /// Action-11 reveal fallback for one actor on a hidden fixed tile.
@@ -63992,7 +64036,9 @@ mod tests {
             .unwrap();
         creature.brain.current = 0xcf;
         creature.brain.wind_spun = true;
+        creature.brain.sound_handle = 0x77;
         assert_eq!(creature.run_wind_message_handler(10), Some(true));
+        assert_eq!(creature.brain.sound_handle, 0xc7);
         assert_eq!(creature.brain.current, 0x104);
         assert_eq!(creature.action_id, 0x40);
         dispatch_handlerless_action(creature);
@@ -64012,7 +64058,9 @@ mod tests {
         let mut hero = test_hero(78, (5, 5), 100);
         hero.brain.current = 0xcf;
         hero.brain.wind_spun = true;
+        hero.brain.sound_handle = 0x77;
         assert_eq!(hero.run_wind_message_handler(20), Some(true));
+        assert_eq!(hero.brain.sound_handle, 0xc7);
         assert_eq!(hero.brain.current, 0x104);
         assert_eq!(hero.action_id, 0x40);
         dispatch_hero_action(&mut hero);
@@ -73951,13 +73999,13 @@ mod tests {
     #[test]
     fn kind_one_handler_01_map_update_marks_owned_tiles() {
         let blocked = BTreeSet::new();
-        let mut grid = Grid::filled(9, 9, Tile::Floor);
-        for y in 0..9 {
-            for x in 0..9 {
+        let mut grid = Grid::filled(15, 15, Tile::Floor);
+        for y in 0..15 {
+            for x in 0..15 {
                 grid.set_owner(x, y, GOOD_PLAYER);
             }
         }
-        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (7, 7));
         creature.owner = GOOD_PLAYER;
         creature.brain.current = 1;
         assert_eq!(
@@ -73970,11 +74018,23 @@ mod tests {
             ),
             Some(true)
         );
-        assert_eq!(grid.map_update_marks(4, 4), Some(0x3));
-        assert_eq!(grid.map_update_marks(4, 3), Some(0x3));
-        assert_eq!(grid.map_update_marks(4, 2), Some(0x1));
-        assert_eq!(grid.map_update_marks(6, 4), Some(0x1));
-        assert_eq!(grid.map_update_marks(7, 4), Some(0));
+        assert_eq!(grid.map_update_marks(7, 7), Some(0x3));
+        assert_eq!(grid.map_update_marks(7, 3), Some(0x3));
+        assert_eq!(grid.map_update_marks(11, 7), Some(0x3));
+        assert_eq!(grid.map_update_marks(7, 2), Some(0x2));
+        assert_eq!(grid.map_update_marks(12, 7), Some(0x2));
+        assert_eq!(grid.map_update_marks(7, 1), Some(0));
+        assert_eq!(grid.map_update_marks(13, 7), Some(0));
+        assert_eq!(
+            grid.map_broadcasts().first(),
+            Some(&MapBroadcast {
+                coords: 0x0003_0003,
+                arg: 1,
+                value: 0,
+                kind: 3,
+            })
+        );
+        assert_eq!(grid.map_broadcasts().len(), 190);
 
         let mut cleared = Grid::filled(9, 9, Tile::Floor);
         for y in 0..9 {
@@ -75284,7 +75344,54 @@ mod tests {
         assert!(reveal_torture_room_chain(&mut grid, 0, 2));
         assert_eq!(grid.map_update_marks(1, 1), Some(1));
         assert_eq!(grid.map_update_marks(2, 1), Some(1));
+        assert_eq!(
+            grid.map_broadcasts(),
+            &[
+                MapBroadcast {
+                    coords: 0x0001_0001,
+                    arg: 1,
+                    value: 0,
+                    kind: 3,
+                },
+                MapBroadcast {
+                    coords: 0,
+                    arg: 0x0003_0003,
+                    value: 0,
+                    kind: 6,
+                },
+                MapBroadcast {
+                    coords: 0x0001_0002,
+                    arg: 1,
+                    value: 0,
+                    kind: 3,
+                },
+                MapBroadcast {
+                    coords: 1,
+                    arg: 0x0003_0003,
+                    value: 0,
+                    kind: 6,
+                },
+            ]
+        );
         assert!(!reveal_torture_room_chain(&mut grid, 0, 2));
+        assert_eq!(grid.map_broadcasts().len(), 4);
+
+        let mut marked = Grid::new(4, 4, vec![Tile::Floor; 16]).unwrap();
+        assert!(marked.set(1, 1, Tile::TortureChamber));
+        assert!(marked.set_owner(1, 1, 2));
+        assert!(marked.set(2, 1, Tile::TortureChamber));
+        assert!(marked.set_owner(2, 1, 2));
+        assert!(marked.set_map_update_marks(2, 1, 1));
+        assert!(reveal_torture_room_chain(&mut marked, 0, 2));
+        assert_eq!(marked.map_update_marks(1, 1), Some(1));
+        assert_eq!(marked.map_update_marks(2, 1), Some(1));
+        let kinds: Vec<u32> = marked
+            .map_broadcasts()
+            .iter()
+            .map(|event| event.kind)
+            .collect();
+        assert_eq!(kinds, vec![3, 6, 6]);
+
         let mut brain = MessageBrain::default();
         let mut hidden = Grid::new(3, 3, vec![Tile::Floor; 9]).unwrap();
         hidden.set(1, 1, Tile::TortureChamber);
@@ -75296,6 +75403,42 @@ mod tests {
         ));
         assert_eq!(brain.map_other_count, 0x10);
         assert_eq!(brain.map_other_player, 2);
+    }
+
+    #[test]
+    fn torture_reveal_fallback_uses_combined_newest_first_order() {
+        let grid = Grid::filled(3, 3, Tile::Floor);
+        let mut creature = Creature::new(5, CreatureKind::Goblin, (1, 1));
+        creature.owner = GOOD_PLAYER;
+        let hero = test_hero(10, (2, 2), 100);
+        let mut creatures = [creature];
+        let mut heroes = [hero];
+        apply_torture_reveal_fallbacks(
+            &[(GOOD_PLAYER, 3)],
+            &mut creatures,
+            &mut heroes,
+            &grid,
+            0,
+        );
+        assert_eq!(heroes[0].brain.map_other_count, 0x10);
+        assert_eq!(heroes[0].brain.map_other_player, 3);
+        assert_eq!(creatures[0].brain.map_other_count, 0);
+
+        let mut creature = Creature::new(10, CreatureKind::Goblin, (1, 1));
+        creature.owner = GOOD_PLAYER;
+        let hero = test_hero(5, (2, 2), 100);
+        let mut creatures = [creature];
+        let mut heroes = [hero];
+        apply_torture_reveal_fallbacks(
+            &[(GOOD_PLAYER, 4)],
+            &mut creatures,
+            &mut heroes,
+            &grid,
+            0,
+        );
+        assert_eq!(creatures[0].brain.map_other_count, 0x10);
+        assert_eq!(creatures[0].brain.map_other_player, 4);
+        assert_eq!(heroes[0].brain.map_other_count, 0);
     }
 
     #[test]
