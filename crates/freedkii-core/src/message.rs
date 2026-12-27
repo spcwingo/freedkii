@@ -530,6 +530,8 @@ pub struct MessageBrain {
     pub timer_state: i32,
     /// Room event postponed by `0x473800` (`0x10` or `0x11`).
     pub timer_room_event: Option<u16>,
+    /// Room event argument passed to `0x473800` (the `arg1` word, 8 or 9).
+    pub timer_room_event_arg: u16,
     /// Condition raised by `0x473800` when state 2 is entered (`0xb`).
     pub timer_condition: Option<u8>,
     /// `Attacking` bit 2 of `+0x3e5`, set by `0x4873a0`.
@@ -557,6 +559,10 @@ pub struct MessageBrain {
     /// Port stand-in for the saved room slot at `creature+0x3b8` owner:
     /// the room owner captured when state-15 enter succeeds.
     pub torture_room_owner: u8,
+    /// Scan-order first tile of the connected Torture Chamber saved on a
+    /// successful state-15 enter. The world uses it to scope leave's
+    /// `0x4e6d60` station search after the state has been left.
+    pub torture_room_anchor: Option<(i32, i32)>,
     /// Whether state-15 enter has run for the current stay. The port
     /// calls the enter check lazily from the world loop because posts
     /// normally carry no room tile.
@@ -565,6 +571,14 @@ pub struct MessageBrain {
     /// runs the room-dependent enter validation on its next tick. Same-kind
     /// messages such as `0x82` do not set it.
     pub torture_enter_pending: bool,
+    /// Set when state-15 leave runs so the world loop applies `0x476160`'s
+    /// station `+0x91`/`+0xf2` effects while it holds the grid and room
+    /// objects.
+    pub torture_leave_pending: bool,
+    /// Room owner captured when leave became pending.
+    pub torture_leave_room_owner: u8,
+    /// Room anchor captured when leave became pending.
+    pub torture_leave_room_anchor: Option<(i32, i32)>,
     /// Dword at `brain+0x6e`; handler 01 tries its pending job through
     /// `0x4734c0`, and state-15 leave zeroes it when the voluntary bit
     /// (`+0x3e9` bit 12) is clear. Transient and not saved.
@@ -823,6 +837,7 @@ impl Default for MessageBrain {
             timer_threshold: 1,
             timer_state: 0,
             timer_room_event: None,
+            timer_room_event_arg: 0,
             timer_condition: None,
             attacking: false,
             attacking_id: None,
@@ -834,8 +849,12 @@ impl Default for MessageBrain {
             torture_duration: 0,
             torture_countdown: 0,
             torture_room_owner: 0,
+            torture_room_anchor: None,
             torture_entered: false,
             torture_enter_pending: false,
+            torture_leave_pending: false,
+            torture_leave_room_owner: 0,
+            torture_leave_room_anchor: None,
             brain_word_6e: 0,
             payment_needed: 0,
             payment_attempts: 0,
@@ -961,6 +980,7 @@ impl MessageBrain {
         self.timer_threshold = 1;
         self.timer_state = 0;
         self.timer_room_event = None;
+        self.timer_room_event_arg = 0;
         self.timer_condition = None;
     }
 
@@ -984,19 +1004,26 @@ impl MessageBrain {
         };
     }
 
-    /// State-15 leave cleanup (`0x476160`): clear the voluntary bit,
-    /// zero the pending-job word at `brain+0x6e` when it was clear, and
-    /// toggle bit 0 of `creature+0xf2` on the returned thing.
+    /// State-15 leave cleanup (`0x476160`): clear the voluntary bit and
+    /// zero the pending-job word at `brain+0x6e` when it was clear. The
+    /// station and chair effects on the actor's fixed tile are queued for
+    /// the world loop, which owns the room objects and the `+0x91`/`+0xf2`
+    /// persistent state. The actor's own `+0xf2` byte is not touched.
     pub fn leave_torture_state(&mut self) {
         if self.flags_3e9 & (1 << 12) == 0 {
             self.brain_word_6e = 0;
         }
         self.set_flags_3e9_bit(12, false);
-        self.thing_f2 ^= 1;
+        if self.torture_entered && !self.torture_leave_pending {
+            self.torture_leave_pending = true;
+            self.torture_leave_room_owner = self.torture_room_owner;
+            self.torture_leave_room_anchor = self.torture_room_anchor;
+        }
         self.torture_entered = false;
         self.torture_enter_pending = false;
         self.torture_countdown = 0;
         self.torture_room_owner = 0;
+        self.torture_room_anchor = None;
     }
 
     /// Subtract a timer's own value and rescore (`0x47f410`).
@@ -1074,8 +1101,11 @@ impl MessageBrain {
 
     /// Advance a timer and queue its room event (`0x473800`).
     ///
-    /// `room_event` zero suppresses the event. A transition into state 1
-    /// queues event `0x10`; state 2 queues `0x11` and condition `0xb`.
+    /// `room_event` zero suppresses the event, and a non-positive delta
+    /// suppresses it even when the state changed, matching the `jle` after
+    /// the state comparison. A transition into state 1 queues event `0x10`
+    /// with `room_event` as its first argument; state 2 queues `0x11` and
+    /// condition `0xb`.
     pub fn advance_timer_with_room_event(
         &mut self,
         index: usize,
@@ -1084,7 +1114,8 @@ impl MessageBrain {
         enabled: bool,
     ) -> bool {
         let changed = self.advance_event_timer(index, delta, enabled);
-        if changed && room_event != 0 {
+        if changed && delta > 0 && room_event != 0 {
+            self.timer_room_event_arg = room_event;
             match self.timer_state {
                 1 => self.timer_room_event = Some(0x10),
                 2 => {
@@ -1095,6 +1126,15 @@ impl MessageBrain {
             }
         }
         changed
+    }
+
+    /// Take the pending `0x473800` room event and its argument word.
+    pub fn take_timer_room_event(&mut self) -> Option<(u16, u16)> {
+        let event = self.timer_room_event.take()?;
+        let arg = self.timer_room_event_arg;
+        self.timer_room_event_arg = 0;
+        self.timer_condition = None;
+        Some((event, arg))
     }
 
     /// Resolve the active state kind (`0x472F30`).

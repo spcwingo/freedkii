@@ -6713,16 +6713,27 @@ retail binary carries no state-name strings):
 - **15**: tortured. Message `0x7f`'s handler `0x455e50` raises creature event
   8 (tortured) at `0x455ffe`; enter `0x4760f0` and leave `0x476160` test the
   room, and leave clears bit 12 (`TortureVoluntary`, mask `0x1000`) of
-  `+0x3e9` (the earlier note's `0x4000` was a byte-test misread) and toggles
-  bit 0 of `+0xf2` on the returned thing; think `0x476230` counts `+0x4e9`
+  `+0x3e9` (the earlier note's `0x4000` was a byte-test misread), clears
+  bit 7 of `+0x91` on the species-`0x3d` chair at the actor's fixed tile,
+  and sets bit 0 of `+0xf2` on the station chosen by `0x4e6d60` in the
+  saved room (`(old & 0xfe) ^ 1`, an unconditional set; the actor's own
+  `+0xf2` is untouched); think `0x476230` counts `+0x4e9`
   `TorturedDuration` against `+0x76c`, scaled for levels above 1 by level
   row 24 (shipped 105, 110, 115, 120, 130, 140, 150, 200, 300), and rolls
   variable 234 (`0x6dda75`, shipped 0) for the kill branch. The port runs
   enter/think/leave for creatures and heroes with the connected-room tile
   count as capacity, uses the actor's fixed-point tile for the room test,
-  and records owner-change matrix slots per ordered side pair (`7c` sets
-  the same `+0x3e9` bit 12 that leave clears). Reveal/events and queued
-  owner-change actions remain stand-ins. Handlers `0x7f`..`0x82` are
+  and records owner-change matrix slots keyed `(room owner, actor side)`
+  (`7c` sets the same `+0x3e9` bit 12 that leave clears). It queues the
+  `0x4e6f50` manager events (`0x58` plus `0x57`, none, or `0x35` by
+  action), gates manager events on `messages_enabled()` except
+  `0x14`/`0x0d`, and models action 11's first-hidden-room reveal through
+  `0x44d680` with the hidden-tile `+0x468`/`+0x469` fallback. Timer
+  `0x473800` queues only for a changed state, positive delta and nonzero
+  room event, keeping the 8/9 argument; the world emits `0x10`/`0x11`
+  and raises creature event 11 in state 2. Room reveal's connected-BFS
+  tile order and row-major actor fallback scan are approximations, and
+  the `0x50b3b0` broadcast is not emitted. Handlers `0x7f`..`0x82` are
   decoded below.
 - **16 / 31**: combat-pit flag. 16's enter `0x475820` sets bit 15 (`0x8000`,
   `CombatPitFighter`) of `+0x3e5` after the room test; 31's enter `0x475720`
@@ -7399,9 +7410,13 @@ fixed points with object cell centres, and `7d`/`7e` scan the class-0
 tile chain and turn toward fixed points. Actor fixed points persist
 across same-tile syncs, tile chains persist head insertion and removal,
 state-15 enter/think use the fixed-point tile, and the owner-change
-action matrix now records used slots per ordered side pair (`0x4b8e20` /
-`0x4b8e80`) with the Good-player skip. Residual Torture gaps: queued
-owner-change actions and level reveal/events still have stand-ins.
+action matrix now records used slots keyed `(room owner, actor side)`
+(`0x4b8e20` / `0x4b8e80`) with the Good-player skip. Owner-change events
+(`0x58`, `0x57` or `0x35`), action-11 reveal with the hidden-tile
+fallback, `0x473800` timer room events and condition 11, and leave's
+chair `+0x91` / station `+0xf2` state effects are now ported. Residual
+approximations: reveal tile order uses connected BFS, the actor fallback
+scan uses creatures-before-heroes order, and `0x50b3b0` is not emitted.
 
 **`95`, `97`..`9b`.** `97` is the Casino check above. `95` (`0x44f750`)
 cancels an active job on think count 1 and then tests

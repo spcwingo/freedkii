@@ -4443,14 +4443,31 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   `TorturedDuration`, applies the record health delta at `+0x107f`, advances
   timer index 5 by the `+0x1081` delta when the saved owner matches, scales
   the `+0xef4` threshold by level row 24, and either converts the owner or
-  rolls variable 234 for a kill. Leave clears `TortureVoluntary` (bit 12),
-  when it was clear zeroes `brain+0x6e`, and toggles bit 0 of `creature+0xf2`
-  (`MessageBrain::thing_f2`). State-15 enter/think use the actor's persisted
+  rolls variable 234 for a kill. Timer `0x473800` queues its room event
+  only when the state changed, the delta is positive and the passed room
+  event is nonzero, keeping the argument (8 or 9); the world drains that
+  into manager event `0x10`/`0x11` (owner side, arg1 8/9, arg2 actor id,
+  flag 1) and raises creature event 11 in state 2. Leave clears
+  `TortureVoluntary` (bit 12), when it was clear zeroes `brain+0x6e`,
+  clears bit 7 of `+0x91` on a species-`0x3d` chair at the actor's fixed
+  tile, picks the `0x4e6d60` station in the saved room and sets bit 0 of
+  its `+0xf2` (the engine's `(old & 0xfe) ^ 1` is an unconditional set);
+  the actor's own `+0xf2` is not touched. `World` keeps those object
+  bytes keyed `(species, x, y)` and applies the queued leave effects
+  after the pass. State-15 enter/think use the actor's persisted
   fixed-point tile, `7c` sets the same `+0x3e9` bit 12 that leave clears,
-  and owner-change choices read and update per-side-pair used-action slots
-  in `World.owner_change_relations` (`0x4b8e20`/`0x4b8e80`) with the Good
-  player skip. Room reveal/events and queued owner-change actions remain
-  stand-ins.
+  and owner-change choices read and update used-action slots keyed
+  `(room owner, actor side)` in `World.owner_change_relations`
+  (`0x4b8e20`/`0x4b8e80`) with the Good player skip. After a choice the
+  world queues `0x4e6f50` manager event `0x58` for the room owner, plus
+  `0x57` for actions 3, 4, 5, 7, 8, 9 and 10, nothing for 6 and `0x35`
+  for 11; manager events are gated by `ScriptState::messages_enabled()`
+  except `0x14`/`0x0d`. Action 11 reveals the first hidden owned room via
+  the `0x44d680` mark behavior and falls back to setting `map_other_count`
+  `0x10` and `map_other_player` on the first actor-side thing on a hidden
+  tile. Port room reveal uses connected BFS tile order and scans creatures
+  before heroes; those orders and the unmodelled `0x50b3b0` broadcast are
+  the remaining approximations.
   The Torture Chamber cleanup rows `82`
   and `84` clear the creature scratch words at `+0x64`/`+0x66`/`+0x68`,
   with `82` also cancelling an active job other than `0x15`. The kind-0
@@ -4690,9 +4707,14 @@ fixed-point turning and neutral `7b` ownership. Actor fixed points now
 persist across same-tile syncs and follow `kind2_motion` routes while
 moving; tile chains persist head insertion and dead/departed unlinking;
 state-15 enter/think use the fixed-point tile; and the owner-change
-action matrix records used slots per ordered side pair (`0x4b8e20` /
-`0x4b8e80`) with the Good-player skip. Residual gaps: level reveal/events
-and queued owner-change actions.
+action matrix records used slots keyed `(room owner, actor side)`
+(`0x4b8e20` / `0x4b8e80`) with the Good-player skip. The `0x4e6f50`
+owner-change manager events (`0x58`, `0x57` or `0x35`), action-11
+room reveal with its hidden-tile fallback, `0x473800` timer room events
+and condition 11, and leave's chair `+0x91` / station `+0xf2` effects
+are now modelled. Residual approximations: action-11 tile/thing scan
+order uses connected BFS and row-major actor lists, and the `0x50b3b0`
+broadcast is not emitted.
 The previous batch ported handler `7c`'s exact aiming and fallback:
 the 2048-entry cosine/sine tables with the map-LCG indoor angle
 (`0x999` radius), outdoor `44cd80` quarter-tile stride, the `4da4f0`

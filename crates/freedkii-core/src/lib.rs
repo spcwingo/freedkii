@@ -24236,7 +24236,7 @@ pub struct TortureStateContext {
     /// Record flags for the health change `0x4a98b0`.
     pub record_flags: u32,
     /// Relationship-matrix actions already used for the ordered
-    /// `(actor side, room owner)` pair. Bit n is action n's `0x4b8e80`
+    /// `(room owner, actor side)` pair. Bit n is action n's `0x4b8e80`
     /// slot; `0x4b8e20` marks selected non-11 actions.
     pub used_owner_actions: u16,
     /// Whether `[0x6321]` bit 0 enables timer updates.
@@ -24755,6 +24755,14 @@ pub struct World {
     /// Workshop objects, keyed by `(species, x, y)`. Transient like the
     /// original per-object state and rebuilt from zero on level start.
     pub room_object_use: BTreeMap<(u8, i32, i32), u32>,
+    /// Persistent object state byte `thing+0x91` for room objects, keyed
+    /// by `(species, x, y)`. State-15 leave clears bit 7 on a chair
+    /// (species `0x3d`) under the actor's fixed tile. Transient.
+    pub room_object_state_91: BTreeMap<(u8, i32, i32), u8>,
+    /// Persistent object state byte `thing+0xf2` for room objects, keyed
+    /// by `(species, x, y)`. State-15 leave sets bit 0 on the station
+    /// selected by `0x4e6d60`. Transient.
+    pub room_object_state_f2: BTreeMap<(u8, i32, i32), u8>,
     /// Owner permission records behind `0x48c5d0`/`0x48c770`, keyed by
     /// side. Entries default to the port's prior room-gate values.
     pub owner_permissions: BTreeMap<u8, OwnerPermissions>,
@@ -25788,6 +25796,8 @@ impl World {
             torture_wheel_table_offsets: false,
             steal_gold_enabled: false,
             room_object_use: BTreeMap::new(),
+            room_object_state_91: BTreeMap::new(),
+            room_object_state_f2: BTreeMap::new(),
             owner_permissions: BTreeMap::new(),
             steal_gold_room_gold: BTreeMap::new(),
             graveyard_crypts: BTreeMap::new(),
@@ -26353,6 +26363,10 @@ impl World {
     }
 
     /// Queue one `0x4ba8e0` manager event for the front end.
+    ///
+    /// With `[level+0x6321] & 2` clear, `0x4ba8e0` drops every event
+    /// except `0x14` and `0x0d`. The port's toggle byte is
+    /// [`ScriptState::messages_enabled`].
     fn queue_manager_event(
         &mut self,
         event: u16,
@@ -26361,6 +26375,12 @@ impl World {
         arg2: u32,
         flag: u32,
     ) {
+        if !self.script_state.messages_enabled()
+            && event != 0x14
+            && event != 0x0d
+        {
+            return;
+        }
         self.script_state.manager_events.push(ManagerEvent {
             event,
             owner,
@@ -29611,11 +29631,191 @@ impl World {
             record_flags,
             used_owner_actions: self
                 .owner_change_relations
-                .get(&(actor_side, room_owner))
+                .get(&(room_owner, actor_side))
                 .copied()
                 .unwrap_or(0),
             timers_enabled: self.script_state.creature_moods(),
             kill_percent: self.torture_death_percent,
+        }
+    }
+
+    /// Queue the two `0x4e6f50` owner-change manager events for `action`.
+    ///
+    /// Event `0x58` is always queued with the room owner. The mapping
+    /// table at `0x4e73b4` turns actions 3, 4, 5, 7, 8, 9 and 10 into
+    /// event `0x57`, action 6 into nothing and action 11 into `0x35`.
+    fn queue_torture_owner_change_events(
+        &mut self,
+        room_owner: u8,
+        action: u8,
+    ) {
+        self.queue_manager_event(0x58, room_owner, 0, 0, 1);
+        match action {
+            3 | 4 | 5 | 7 | 8 | 9 | 10 => {
+                self.queue_manager_event(0x57, room_owner, 0, 0, 1);
+            }
+            11 => {
+                self.queue_manager_event(0x35, room_owner, 0, 0, 1);
+            }
+            _ => {}
+        }
+    }
+
+    /// Turn a pending `0x473800` timer event into a manager event and,
+    /// in state 2, a creature event 11 (`0x491be0`).
+    fn drain_actor_timer_event(
+        &mut self,
+        id: u32,
+        side: u8,
+        brain: &mut MessageBrain,
+        hero: bool,
+    ) {
+        let Some((event, arg)) = brain.take_timer_room_event() else {
+            return;
+        };
+        self.queue_manager_event(event, side, u32::from(arg), id, 1);
+        if event == 0x11 {
+            let subject = if hero {
+                script::Subject::Hero(id)
+            } else {
+                script::Subject::Creature(id)
+            };
+            self.script_raise(subject, 11);
+        }
+    }
+
+    /// Apply the action-11 reveal fallback scan (`0x4e7172`).
+    ///
+    /// The engine scans the actor side's class-0 thing list for the first
+    /// thing on a hidden tile and gives it `map_other_count = 0x10` and
+    /// `map_other_player = room_owner`. Port creatures are scanned before
+    /// heroes because the engine keeps one player thing list.
+    fn apply_torture_reveal_fallbacks_creature_pass(
+        &mut self,
+        fallbacks: &[(u8, u8)],
+        creatures: &mut [Creature],
+        grid: &Grid,
+        keeper: u8,
+    ) {
+        for &(side, room_owner) in fallbacks {
+            if creatures.iter_mut().any(|creature| {
+                creature.hp > 0
+                    && creature_side(creature, keeper) == side
+                    && set_torture_reveal_fallback(
+                        &mut creature.brain,
+                        creature.at,
+                        room_owner,
+                        grid,
+                    )
+            }) {
+                continue;
+            }
+            for hero in self.heroes.iter_mut() {
+                if hero.hp > 0
+                    && hero.effective_side() == side
+                    && set_torture_reveal_fallback(
+                        &mut hero.brain,
+                        hero.at,
+                        room_owner,
+                        grid,
+                    )
+                {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Hero-pass variant of
+    /// [`Self::apply_torture_reveal_fallbacks_creature_pass`].
+    fn apply_torture_reveal_fallbacks_hero_pass(
+        &mut self,
+        fallbacks: &[(u8, u8)],
+        creatures: &mut [Creature],
+        heroes: &mut [Hero],
+        grid: &Grid,
+        keeper: u8,
+    ) {
+        for &(side, room_owner) in fallbacks {
+            if creatures.iter_mut().any(|creature| {
+                creature.hp > 0
+                    && creature_side(creature, keeper) == side
+                    && set_torture_reveal_fallback(
+                        &mut creature.brain,
+                        creature.at,
+                        room_owner,
+                        grid,
+                    )
+            }) {
+                continue;
+            }
+            for hero in heroes.iter_mut() {
+                if hero.hp > 0
+                    && hero.effective_side() == side
+                    && set_torture_reveal_fallback(
+                        &mut hero.brain,
+                        hero.at,
+                        room_owner,
+                        grid,
+                    )
+                {
+                    break;
+                }
+            }
+        }
+    }
+
+    /// Apply pending state-15 leave effects for creatures.
+    fn apply_creature_torture_leaves(
+        &mut self,
+        creatures: &mut [Creature],
+        grid: &Grid,
+        stations: &[RoomObject],
+        allies: &[TortureAlly],
+        keeper: u8,
+    ) {
+        for creature in creatures.iter_mut() {
+            if !creature.brain.torture_leave_pending {
+                continue;
+            }
+            apply_torture_leave_effects(
+                &mut creature.brain,
+                creature.at,
+                AllyMessageTarget::Creature(creature.id),
+                grid,
+                keeper,
+                stations,
+                allies,
+                &mut self.room_object_state_f2,
+                &mut self.room_object_state_91,
+            );
+        }
+    }
+
+    /// Apply pending state-15 leave effects for heroes.
+    fn apply_hero_torture_leaves(
+        &mut self,
+        heroes: &mut [Hero],
+        grid: &Grid,
+        stations: &[RoomObject],
+        allies: &[TortureAlly],
+        keeper: u8,
+    ) {
+        for hero in heroes.iter_mut() {
+            if !hero.brain.torture_leave_pending {
+                continue;
+            }
+            apply_torture_leave_effects(
+                &mut hero.brain,
+                hero.at,
+                AllyMessageTarget::Hero(hero.id),
+                grid,
+                keeper,
+                stations,
+                allies,
+                &mut self.room_object_state_f2,
+                &mut self.room_object_state_91,
+            );
         }
     }
 
@@ -36792,6 +36992,7 @@ impl World {
         let mut pending_ally_messages: Vec<(AllyMessageTarget, u16)> =
             Vec::new();
         let mut reaction_target_flags: Vec<u32> = Vec::new();
+        let mut torture_reveal_fallbacks: Vec<(u8, u8)> = Vec::new();
         let mut occupied: BTreeSet<(i32, i32)> = BTreeSet::new();
         let mut reaction_positions: BTreeMap<u32, (i32, i32)> =
             BTreeMap::new();
@@ -36888,12 +37089,18 @@ impl World {
                         &torture_occupants,
                     );
                     match creature.run_torture_state_enter_at(context) {
-                        Some(true) => torture_newly_entered = true,
+                        Some(true) => {
+                            torture_newly_entered = true;
+                            creature.brain.torture_room_anchor =
+                                torture_room_tiles(&grid, keeper, torture_at)
+                                    .and_then(|tiles| tiles.first().copied());
+                        }
                         Some(false) => {
                             creature.brain.current = 1;
                             creature.brain.torture_entered = false;
                             creature.brain.torture_countdown = 0;
                             creature.brain.torture_room_owner = 0;
+                            creature.brain.torture_room_anchor = None;
                             creature.room_member = None;
                             continue;
                         }
@@ -36926,14 +37133,27 @@ impl World {
                             let _ = creature.post_message(1, tick);
                         }
                         Some(TortureThinkOutcome::OwnerChanged(action)) => {
-                            if action != 11 {
-                                let key = (side, context.room_owner);
+                            if action == 11 {
+                                if !reveal_torture_room_chain(
+                                    &mut grid,
+                                    keeper,
+                                    side,
+                                ) {
+                                    torture_reveal_fallbacks
+                                        .push((side, context.room_owner));
+                                }
+                            } else {
+                                let key = (context.room_owner, side);
                                 let mask = self
                                     .owner_change_relations
                                     .entry(key)
                                     .or_default();
                                 *mask |= 1u16 << action;
                             }
+                            self.queue_torture_owner_change_events(
+                                context.room_owner,
+                                action,
+                            );
                         }
                         Some(TortureThinkOutcome::Converted {
                             from,
@@ -36958,6 +37178,12 @@ impl World {
                         _ => {}
                     }
                 }
+                self.drain_actor_timer_event(
+                    creature.id,
+                    side,
+                    &mut creature.brain,
+                    false,
+                );
                 let dispatch_message = creature.brain.current;
                 if let Some(false) =
                     creature.run_wind_message_handler(tick)
@@ -37970,6 +38196,12 @@ impl World {
                 {
                     let _ = creature.post_message(1, tick);
                 }
+                self.drain_actor_timer_event(
+                    creature.id,
+                    side,
+                    &mut creature.brain,
+                    false,
+                );
             }
             if self.tick_creature_clock(
                 creature,
@@ -39116,6 +39348,19 @@ impl World {
             &kind28_destroyed,
             &mut doors,
             &mut self.traps,
+        );
+        self.apply_torture_reveal_fallbacks_creature_pass(
+            &torture_reveal_fallbacks,
+            &mut creatures,
+            &grid,
+            keeper,
+        );
+        self.apply_creature_torture_leaves(
+            &mut creatures,
+            &grid,
+            &torture_objects,
+            &torture_allies,
+            keeper,
         );
         self.grid = grid;
         self.doors = doors;
@@ -40610,6 +40855,7 @@ impl World {
         let mut pending_wind_casts: Vec<(u32, (i32, i32), i32)> =
             Vec::new();
         let mut reaction_target_flags: Vec<u32> = Vec::new();
+        let mut torture_reveal_fallbacks: Vec<(u8, u8)> = Vec::new();
         let mut occupied: BTreeSet<(i32, i32)> = BTreeSet::new();
         let mut reaction_positions: BTreeMap<u32, (i32, i32)> =
             BTreeMap::new();
@@ -40771,12 +41017,24 @@ impl World {
                             &torture_occupants,
                         );
                         match hero.run_torture_state_enter_at(context) {
-                            Some(true) => torture_newly_entered = true,
+                            Some(true) => {
+                                torture_newly_entered = true;
+                                hero.brain.torture_room_anchor =
+                                    torture_room_tiles(
+                                        &grid,
+                                        keeper,
+                                        hero_at,
+                                    )
+                                    .and_then(|tiles| {
+                                        tiles.first().copied()
+                                    });
+                            }
                             Some(false) => {
                                 hero.brain.current = 1;
                                 hero.brain.torture_entered = false;
                                 hero.brain.torture_countdown = 0;
                                 hero.brain.torture_room_owner = 0;
+                                hero.brain.torture_room_anchor = None;
                                 continue;
                             }
                             None => {}
@@ -40813,15 +41071,32 @@ impl World {
                             Some(TortureThinkOutcome::OwnerChanged(
                                 action,
                             )) => {
-                                if action != 11 {
-                                    let key =
-                                        (hero_side, context.room_owner);
+                                if action == 11 {
+                                    if !reveal_torture_room_chain(
+                                        &mut grid,
+                                        keeper,
+                                        hero_side,
+                                    ) {
+                                        torture_reveal_fallbacks.push((
+                                            hero_side,
+                                            context.room_owner,
+                                        ));
+                                    }
+                                } else {
+                                    let key = (
+                                        context.room_owner,
+                                        hero_side,
+                                    );
                                     let mask = self
                                         .owner_change_relations
                                         .entry(key)
                                         .or_default();
                                     *mask |= 1u16 << action;
                                 }
+                                self.queue_torture_owner_change_events(
+                                    context.room_owner,
+                                    action,
+                                );
                             }
                             Some(TortureThinkOutcome::Converted {
                                 from,
@@ -40846,6 +41121,12 @@ impl World {
                             _ => {}
                         }
                     }
+                    self.drain_actor_timer_event(
+                        hero.id,
+                        hero_side,
+                        &mut hero.brain,
+                        true,
+                    );
                     let dispatch_message = hero.brain.current;
                     dispatch_hero_action(hero);
                     if let Some(false) =
@@ -41884,6 +42165,12 @@ impl World {
                     {
                         let _ = hero.brain.post(1, self.tick);
                     }
+                    self.drain_actor_timer_event(
+                        hero.id,
+                        hero.effective_side(),
+                        &mut hero.brain,
+                        true,
+                    );
                 }
             }
             if hero.sleep > 0 {
@@ -42654,6 +42941,20 @@ impl World {
             &mut traps,
         );
         doors.retain(|door| door.hp > 0);
+        self.apply_torture_reveal_fallbacks_hero_pass(
+            &torture_reveal_fallbacks,
+            &mut creatures,
+            &mut heroes,
+            &grid,
+            keeper,
+        );
+        self.apply_hero_torture_leaves(
+            &mut heroes,
+            &grid,
+            &torture_objects,
+            &torture_allies,
+            keeper,
+        );
         self.grid = grid;
         self.doors = doors;
         self.heroes = heroes;
@@ -46753,6 +47054,8 @@ impl World {
             torture_wheel_table_offsets: false,
             steal_gold_enabled: false,
             room_object_use: BTreeMap::new(),
+            room_object_state_91: BTreeMap::new(),
+            room_object_state_f2: BTreeMap::new(),
             owner_permissions: BTreeMap::new(),
             steal_gold_room_gold: BTreeMap::new(),
             graveyard_crypts,
@@ -48598,6 +48901,156 @@ fn torture_connected_room_objects(
         .copied()
         .filter(|object| tiles.contains(&object.at))
         .collect()
+}
+
+/// Action-11 room reveal (`0x4e7172`).
+///
+/// Finds the first connected room of `actor_side` whose anchor tile is
+/// hidden and applies `0x44d680` to its tiles. Port rooms are in map
+/// scan order and the tiles come from a connected BFS rather than the
+/// engine's room creation chain and map-cell `+4` next pointer; the set
+/// of revealed tiles and the turncoat branch match.
+fn reveal_torture_room_chain(
+    grid: &mut Grid,
+    keeper: u8,
+    actor_side: u8,
+) -> bool {
+    for (_, tiles) in
+        grid_room_list_for(grid, actor_side, actor_side == keeper)
+    {
+        let Some(&anchor) = tiles.first() else {
+            continue;
+        };
+        if grid.map_update_marks(anchor.0, anchor.1).unwrap_or(0) & 0x1 != 0 {
+            continue;
+        }
+        for (x, y) in tiles {
+            if grid.map_update_marks(x, y).unwrap_or(0) & 0x1 != 0 {
+                continue;
+            }
+            let timer = grid.occupant_turncoat(x, y).unwrap_or(0);
+            if grid.occupant_owner(x, y).is_some()
+                && matches!(timer, 3 | 4 | 8)
+            {
+                grid.push_map_event(MapUpdateEffect::Turncoat {
+                    x,
+                    y,
+                    timer,
+                });
+                continue;
+            }
+            grid.mark_map_update(x, y, 0x1);
+            grid.write_map_word(x, y, MAP_WORD_MARKED);
+            grid.push_map_event(MapUpdateEffect::Square { x, y });
+        }
+        return true;
+    }
+    false
+}
+
+/// Action-11 reveal fallback for one actor on a hidden fixed tile.
+fn set_torture_reveal_fallback(
+    brain: &mut MessageBrain,
+    at: (i32, i32),
+    room_owner: u8,
+    grid: &Grid,
+) -> bool {
+    let fixed = fixed_tile(torture_actor_fixed_point(at, brain));
+    if grid.map_update_marks(fixed.0, fixed.1).unwrap_or(0) & 0x1 != 0 {
+        return false;
+    }
+    brain.map_other_count = 0x10;
+    brain.map_other_player = u16::from(room_owner);
+    true
+}
+
+/// Apply `0x476160`'s chair `+0x91` and station `+0xf2` effects.
+///
+/// The chair comes from `0x44c330` on the actor's fixed tile and loses
+/// bit 7 of `+0x91`. The station comes from `0x4e6d60`, scoped to the
+/// connected room saved at enter, and has bit 0 set in `+0xf2` (the
+/// engine computes `(old & 0xfe) ^ 1`, which is always 1). The table uses
+/// the port's `(species, x, y)` key instead of per-object memory.
+#[allow(clippy::too_many_arguments)]
+fn apply_torture_leave_effects(
+    brain: &mut MessageBrain,
+    actor_at: (i32, i32),
+    self_target: AllyMessageTarget,
+    grid: &Grid,
+    keeper: u8,
+    stations: &[RoomObject],
+    allies: &[TortureAlly],
+    state_f2: &mut BTreeMap<(u8, i32, i32), u8>,
+    state_91: &mut BTreeMap<(u8, i32, i32), u8>,
+) {
+    let actor_fixed = torture_actor_fixed_point(actor_at, brain);
+    let fixed = fixed_tile(actor_fixed);
+    let room_owner = brain.torture_leave_room_owner;
+    let anchor = brain.torture_leave_room_anchor;
+    let scoped: Vec<RoomObject> = if let Some(anchor) = anchor {
+        let record = RoomKind::TortureChamber.kwd_index();
+        let tiles = grid_room_list_for(grid, room_owner, room_owner == keeper)
+            .into_iter()
+            .find(|(group, tiles)| {
+                *group == record && tiles.contains(&anchor)
+            })
+            .map(|(_, tiles)| tiles);
+        match tiles {
+            Some(tiles) => stations
+                .iter()
+                .copied()
+                .filter(|station| {
+                    station.owner == room_owner
+                        && tiles.contains(&station.at)
+                })
+                .collect(),
+            None => stations
+                .iter()
+                .copied()
+                .filter(|station| station.owner == room_owner)
+                .collect(),
+        }
+    } else {
+        match torture_room_tiles(grid, keeper, fixed) {
+            Some(tiles) => stations
+                .iter()
+                .copied()
+                .filter(|station| {
+                    station.owner == room_owner
+                        && tiles.contains(&station.at)
+                })
+                .collect(),
+            None => stations
+                .iter()
+                .copied()
+                .filter(|station| station.owner == room_owner)
+                .collect(),
+        }
+    };
+    if stations
+        .iter()
+        .any(|station| station.kind == 0x3d && station.at == fixed)
+    {
+        let state = state_91
+            .entry((0x3d, fixed.0, fixed.1))
+            .or_insert(0);
+        *state &= !0x80;
+    }
+    if let Some(station) = select_torture_station(
+        actor_fixed,
+        room_owner,
+        &scoped,
+        allies,
+        self_target,
+    ) {
+        let state = state_f2
+            .entry((station.kind, station.at.0, station.at.1))
+            .or_insert(0);
+        *state = (*state & 0xfe) | 1;
+    }
+    brain.torture_leave_pending = false;
+    brain.torture_leave_room_owner = 0;
+    brain.torture_leave_room_anchor = None;
 }
 
 #[derive(Clone, Copy)]
@@ -67566,12 +68019,25 @@ mod tests {
     }
 
     #[test]
-    fn leave_torture_state_toggles_the_thing_f2_byte() {
+    fn leave_torture_state_queues_station_effects_without_actor_toggle() {
         let mut brain = MessageBrain::default();
-        brain.leave_torture_state();
-        assert_eq!(brain.thing_f2, 1);
+        brain.torture_entered = true;
+        brain.torture_room_owner = 2;
+        brain.torture_room_anchor = Some((1, 1));
+        brain.thing_f2 = 0;
         brain.leave_torture_state();
         assert_eq!(brain.thing_f2, 0);
+        assert!(brain.torture_leave_pending);
+        assert_eq!(brain.torture_leave_room_owner, 2);
+        assert_eq!(brain.torture_leave_room_anchor, Some((1, 1)));
+        assert_eq!(brain.torture_room_owner, 0);
+        assert_eq!(brain.torture_room_anchor, None);
+        // A repeated leave keeps the first queued room snapshot.
+        brain.torture_entered = true;
+        brain.torture_room_owner = 3;
+        brain.leave_torture_state();
+        assert!(brain.torture_leave_pending);
+        assert_eq!(brain.torture_leave_room_owner, 2);
     }
 
     #[test]
@@ -74723,5 +75189,160 @@ mod tests {
         hero.brain.leave_torture_state();
         assert!(!hero.brain.torture_entered);
         assert_eq!(hero.brain.flags_3e9 & (1 << 12), 0);
+    }
+
+    #[test]
+    fn torture_timer_room_event_requires_positive_delta() {
+        let mut brain = MessageBrain::default();
+        brain.timer_threshold = 0;
+        assert!(brain.advance_timer_with_room_event(0, 0, 8, true));
+        assert_eq!(brain.timer_state, 1);
+        assert_eq!(brain.timer_room_event, None);
+        brain.timer_state = 0;
+        assert!(brain.advance_timer_with_room_event(0, 1, 8, true));
+        assert_eq!(brain.timer_room_event, Some(0x10));
+        assert_eq!(brain.timer_room_event_arg, 8);
+        brain.timer_state = 0;
+        brain.timer_counters[0] = 0x7fff;
+        assert!(brain.advance_timer_with_room_event(0, 1, 9, true));
+        assert_eq!(brain.timer_room_event, Some(0x11));
+        assert_eq!(brain.timer_room_event_arg, 9);
+        assert_eq!(brain.timer_condition, Some(0xb));
+    }
+
+    #[test]
+    fn torture_world_drains_timer_events_and_condition_b() {
+        let mut world = open_world();
+        world.script_state.manager_events.clear();
+        let mut brain = MessageBrain::default();
+        brain.timer_room_event = Some(0x11);
+        brain.timer_room_event_arg = 8;
+        brain.timer_condition = Some(0xb);
+        world.drain_actor_timer_event(7, 3, &mut brain, false);
+        let event = world.script_state.manager_events.last().unwrap();
+        assert_eq!(event.event, 0x11);
+        assert_eq!(event.owner, 3);
+        assert_eq!(event.arg1, 8);
+        assert_eq!(event.arg2, 7);
+        assert_eq!(event.flag, 1);
+        assert_eq!(brain.timer_room_event, None);
+        assert_eq!(brain.timer_condition, None);
+    }
+
+    #[test]
+    fn torture_owner_change_events_follow_mapping_and_gate() {
+        let mut world = open_world();
+        world.script_state.manager_events.clear();
+        world.queue_torture_owner_change_events(2, 5);
+        let events = &world.script_state.manager_events;
+        assert_eq!(events.len(), 2);
+        assert_eq!((events[0].event, events[0].owner), (0x58, 2));
+        assert_eq!((events[1].event, events[1].owner), (0x57, 2));
+        world.script_state.manager_events.clear();
+        world.queue_torture_owner_change_events(2, 6);
+        assert_eq!(world.script_state.manager_events.len(), 1);
+        assert_eq!(world.script_state.manager_events[0].event, 0x58);
+        world.script_state.manager_events.clear();
+        world.queue_torture_owner_change_events(2, 11);
+        assert_eq!(world.script_state.manager_events.len(), 2);
+        assert_eq!(world.script_state.manager_events[1].event, 0x35);
+        world.script_state.toggles &= !0b10;
+        world.script_state.manager_events.clear();
+        world.queue_torture_owner_change_events(2, 5);
+        assert!(world.script_state.manager_events.is_empty());
+        world.queue_manager_event(0x14, 2, 0, 0, 1);
+        assert_eq!(world.script_state.manager_events.len(), 1);
+    }
+
+    #[test]
+    fn torture_owner_change_matrix_is_keyed_room_then_actor() {
+        let mut world = open_world();
+        let mut grid = Grid::new(3, 3, vec![Tile::Floor; 9]).unwrap();
+        assert!(grid.set(1, 1, Tile::TortureChamber));
+        assert!(grid.set_owner(1, 1, 3));
+        world.owner_change_relations.insert((3, 2), 1 << 8);
+        world.owner_change_relations.insert((2, 3), 1 << 5);
+        let context = world.torture_state_context(
+            2,
+            (1, 1),
+            7,
+            0,
+            &grid,
+            &[],
+        );
+        assert_eq!(context.room_owner, 3);
+        assert_eq!(context.used_owner_actions, 1 << 8);
+    }
+
+    #[test]
+    fn torture_action_11_reveals_hidden_room_and_fallback() {
+        let mut grid = Grid::new(4, 4, vec![Tile::Floor; 16]).unwrap();
+        assert!(grid.set(1, 1, Tile::TortureChamber));
+        assert!(grid.set_owner(1, 1, 2));
+        assert!(grid.set(2, 1, Tile::TortureChamber));
+        assert!(grid.set_owner(2, 1, 2));
+        assert!(reveal_torture_room_chain(&mut grid, 0, 2));
+        assert_eq!(grid.map_update_marks(1, 1), Some(1));
+        assert_eq!(grid.map_update_marks(2, 1), Some(1));
+        assert!(!reveal_torture_room_chain(&mut grid, 0, 2));
+        let mut brain = MessageBrain::default();
+        let mut hidden = Grid::new(3, 3, vec![Tile::Floor; 9]).unwrap();
+        hidden.set(1, 1, Tile::TortureChamber);
+        assert!(set_torture_reveal_fallback(
+            &mut brain,
+            (1, 1),
+            2,
+            &hidden,
+        ));
+        assert_eq!(brain.map_other_count, 0x10);
+        assert_eq!(brain.map_other_player, 2);
+    }
+
+    #[test]
+    fn torture_leave_sets_station_bits_and_clears_chair_bit() {
+        let mut grid = Grid::new(4, 4, vec![Tile::Floor; 16]).unwrap();
+        assert!(grid.set(2, 2, Tile::TortureChamber));
+        assert!(grid.set_owner(2, 2, 3));
+        assert!(grid.set(3, 2, Tile::TortureChamber));
+        assert!(grid.set_owner(3, 2, 3));
+        let mut world = open_world();
+        world.room_object_state_91.insert((0x3d, 2, 2), 0xff);
+        world.room_object_state_f2.insert((0x3d, 2, 2), 0xfe);
+        world.room_object_state_f2.insert((8, 3, 2), 0xfe);
+        let chair = RoomObject {
+            owner: 3,
+            kind: 0x3d,
+            at: (2, 2),
+            room: RoomKind::TortureChamber,
+            facing: 0,
+            offset: (0, 0),
+        };
+        let wheel = RoomObject {
+            kind: 8,
+            at: (3, 2),
+            ..chair
+        };
+        let mut c = Creature::new(9, CreatureKind::Goblin, (2, 2));
+        c.brain.torture_entered = true;
+        c.brain.torture_room_owner = 3;
+        c.brain.torture_room_anchor = Some((2, 2));
+        c.brain.leave_torture_state();
+        let allies = vec![TortureAlly {
+            target: AllyMessageTarget::Creature(9),
+            at: (2, 2),
+            side: 1,
+            active_kind: None,
+            current: 0x80,
+        }];
+        world.apply_creature_torture_leaves(
+            &mut [c],
+            &grid,
+            &[wheel, chair],
+            &allies,
+            0,
+        );
+        assert_eq!(world.room_object_state_91[&(0x3d, 2, 2)], 0x7f);
+        assert_eq!(world.room_object_state_f2[&(0x3d, 2, 2)], 0xff);
+        assert_eq!(world.room_object_state_f2[&(8, 3, 2)], 0xfe);
     }
 }
