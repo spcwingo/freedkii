@@ -4671,7 +4671,11 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest batch adds the decoded `ImprisonedCreatureAction` policy
+The latest batch ports the `0x486cf0`/`0x4c71d0` motion-cancel helper
+`kind_cancel_path_motion` (clearing reach bits 17/18, reach flags and the
+path target) into the Library/Workshop, recovery, training, casino,
+Combat Pit and Prison entry handlers, with a focused reach/path assertion.
+The previous batch added the decoded `ImprisonedCreatureAction` policy
 (`0x4f5221`) in `run_rival_imprisoned_policy`, plus audits of the kind-30
 world context: saved speed now derives from the force-vector magnitude,
 the wall-hit probe checks the tile ahead along the velocity, and the wall

@@ -8043,6 +8043,7 @@ impl Creature {
         if self.brain.current != 0x72 {
             return None;
         }
+        kind_cancel_path_motion(&mut self.brain);
         if tile != Some(Tile::Prison) {
             return Some(false);
         }
@@ -9735,7 +9736,7 @@ impl Creature {
             }
             0xc2 => {
                 if self.brain.think_count == 1 {
-                    self.brain.reach_flags &= !0x03;
+                    kind_cancel_path_motion(&mut self.brain);
                 }
                 if !portal_here || !context.portal_open {
                     return Some(false);
@@ -9804,7 +9805,7 @@ impl Creature {
             return None;
         }
         if self.brain.think_count == 1 {
-            self.brain.reach_flags &= !0x03;
+            kind_cancel_path_motion(&mut self.brain);
         }
         if tile != Some(Tile::CombatPit) {
             return Some(false);
@@ -12511,6 +12512,7 @@ impl Hero {
         if self.brain.current != 0x72 {
             return None;
         }
+        kind_cancel_path_motion(&mut self.brain);
         if tile != Some(Tile::Prison) {
             return Some(false);
         }
@@ -13523,7 +13525,7 @@ impl Hero {
             }
             0xc2 => {
                 if self.brain.think_count == 1 {
-                    self.brain.reach_flags &= !0x03;
+                    kind_cancel_path_motion(&mut self.brain);
                 }
                 if !portal_here || !context.portal_open {
                     return Some(false);
@@ -13591,7 +13593,7 @@ impl Hero {
             return None;
         }
         if self.brain.think_count == 1 {
-            self.brain.reach_flags &= !0x03;
+            kind_cancel_path_motion(&mut self.brain);
         }
         if tile != Some(Tile::CombatPit) {
             return Some(false);
@@ -19025,6 +19027,7 @@ fn kind_room_35_body(
 ) -> bool {
     if ctx.owner_research_idle {
         if actor.brain.think_count == 1 {
+            kind_cancel_path_motion(actor.brain);
             let _ = kind_room_start(actor, 0x2b, actor.at, None);
         }
         return wind_job_active(*actor.action_id);
@@ -19208,6 +19211,7 @@ fn kind_room_3f_body(
 ) -> bool {
     if ctx.owner_workshop_idle {
         if actor.brain.think_count == 1 {
+            kind_cancel_path_motion(actor.brain);
             let _ = kind_room_start(actor, 0x2b, actor.at, None);
         }
         return wind_job_active(*actor.action_id);
@@ -19506,6 +19510,14 @@ fn kind_recovery_cancel(actor: &mut KindActor<'_>) {
     *actor.action_target = (0, 0);
 }
 
+/// Recovered `0x486cf0` motion cancel: clear reach state bits 17/18 and
+/// the path target through the `0x4c71d0` stand-in.
+fn kind_cancel_path_motion(brain: &mut MessageBrain) {
+    brain.flags_3e9 &= !0x0006_0000;
+    brain.reach_flags &= !0x03;
+    brain.kind2_point = None;
+}
+
 fn kind_recovery_turn_to(
     actor: &mut KindActor<'_>,
     point: (i32, i32),
@@ -19567,6 +19579,9 @@ fn kind_recovery_50_body(
     ctx: &KindRecoveryContext,
     effects: &mut KindRecoveryEffects,
 ) -> bool {
+    if actor.brain.think_count == 1 {
+        kind_cancel_path_motion(actor.brain);
+    }
     let tile_point = (
         (actor.at.0 << 12) + 0x800,
         (actor.at.1 << 12) + 0x800,
@@ -19644,6 +19659,9 @@ fn kind_recovery_5c_body(
     ctx: &KindRecoveryContext,
     effects: &mut KindRecoveryEffects,
 ) -> bool {
+    if actor.brain.think_count == 1 {
+        kind_cancel_path_motion(actor.brain);
+    }
     if !(ctx.tile_kind_ok && ctx.room_member) {
         return false;
     }
@@ -20198,6 +20216,9 @@ fn kind_room_job_6c_body(
     ctx: &KindRoomJobContext,
     effects: &mut KindRoomJobEffects,
 ) -> bool {
+    if actor.brain.think_count == 1 {
+        kind_cancel_path_motion(actor.brain);
+    }
     if !(ctx.training_limit_ok && ctx.tile_kind_ok) {
         return false;
     }
@@ -20542,6 +20563,9 @@ fn kind_room_state_8e_body(
     ctx: &KindRoomStateContext,
     effects: &mut KindRoomStateEffects,
 ) -> bool {
+    if actor.brain.think_count == 1 {
+        kind_cancel_path_motion(actor.brain);
+    }
     if !(ctx.tile_kind_ok && ctx.room_member) {
         return false;
     }
@@ -63403,6 +63427,9 @@ mod tests {
         let mut c = Creature::new(1, CreatureKind::Goblin, (3, 3));
         c.brain.current = 0x35;
         c.brain.think_count = 1;
+        c.brain.flags_3e9 |= 0x0006_0000;
+        c.brain.reach_flags = 3;
+        c.brain.kind2_point = Some((1, 1));
         let idle = KindRoomContext {
             library_tile: true,
             ..KindRoomContext::default()
@@ -63419,6 +63446,9 @@ mod tests {
             Some(true)
         );
         assert_eq!(c.action_id, 0x2b);
+        assert_eq!(c.brain.flags_3e9 & 0x0006_0000, 0);
+        assert_eq!(c.brain.reach_flags, 0);
+        assert_eq!(c.brain.kind2_point, None);
 
         c.action_id = 0;
         c.brain.current = 0x35;

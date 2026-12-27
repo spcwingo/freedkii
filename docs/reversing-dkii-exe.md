@@ -8796,7 +8796,8 @@ the nearest Library species `0x40`/`0x3a` or Workshop species
 The shared `0x46d8a0` handler for `43` also backs kind 7's `4d` and kind
 14's `78`: `run_kind4d_handler_at` uses `Kind4dContext` for the definition
 bits, room kind and class-4 conflict flag. `37`/`3a` remain the recovered
-no-op. `0x486cf0` is a no-op stand-in here, the `0x495ff0` already-used
+no-op. `0x486cf0` now clears reach bits 17/18 and the path target
+through `kind_cancel_path_motion`, while the `0x495ff0` already-used
 test is not persistent across derived room objects (each call records the
 effect), and the `+0x117` object cue table is not in the port, so sound
 effects record the species and tile instead of a cue id.
@@ -8903,8 +8904,9 @@ species-9 scan result, distance and angle tests, heal scale/cap, timer
 values and thing flags; `KindRecoveryEffects` records owner messages,
 sounds, heals, manager/service calls, `0x495fd0` uses, target velocities,
 cleared thing bits and room counts. The world builds the context from the
-grid and owned room objects in both passes. `0x486cf0` stays a no-op
-stand-in, `0x4729d0` is represented by `decision_positive`, the species-17
+grid and owned room objects in both passes. `0x486cf0` clears reach bits
+17/18 and the path target through `kind_cancel_path_motion`,
+`0x4729d0` is represented by `decision_positive`, the species-17
 room count uses the same owned-room object set, and sin/cos offsets use
 the port's turn helpers rather than the binary tables.
 
@@ -8975,7 +8977,8 @@ array count, sound id, radius, permission and room object count;
 `KindRoomJobEffects` records owner messages, sounds, manager calls,
 permission ids, used things, scanned entries, training timer stamps and
 cleared flag bits. The world builds the context from the grid and owned
-room objects in both passes. `0x486cf0` is a no-op stand-in, the level
+room objects in both passes. `0x486cf0` clears reach bits 17/18 and the
+path target through `kind_cancel_path_motion`, the level
 vtable sound lookup for `6a` is represented by `sound_id`, the grid
 searches for `61`/`6c` use the same owned-room object set, and
 `0x48c5d0` permissions are a context gate with recorded requests.
@@ -8986,9 +8989,11 @@ searches for `61`/`6c` use the same owned-room object set, and
     `0x44c570` and `0x44cc60`; posts `0x73`; sets
     `brain+0x3ca = room+0x1d`; calls `0x44e4a0` and `0x4b5900`; queues
     `0x36` via `0x4ba8e0`. The port models the tile check, `0x73` post and
-    `PrisonOwner` write; `0x486cf0`, `0x44e4a0`, `0x4b5900` and the `0x36`
-    queue remain unported. The `PrisonOwner` clear from `01` is applied
-    when message 1 is active and CombatPitFighter is clear.
+    `PrisonOwner` write; `0x486cf0` clears reach bits 17/18 and the path
+target through `kind_cancel_path_motion`, while `0x44e4a0`,
+    `0x4b5900` and the `0x36` queue remain unported. The `PrisonOwner`
+    clear from `01` is applied when message 1 is active and
+    CombatPitFighter is clear.
   - `73` (`0x454090`): scales `[owner+0x66d]` with level table
     `+0x171`/`+0x692` and timer `[0x6dd620]`; posts `0x75` or point `0x74`
     via `0x4da230`/`0x46e650`.
@@ -9127,7 +9132,8 @@ calls.
 handler). The context carries room flags `+0x41`/`+0x53`, rolls, chain
 count, period, target species/chain flags, permission gates and owner
 word; effects record sounds, manager calls, permissions, used things,
-timer writes and owner messages. `0x486cf0` stays a no-op stand-in,
+timer writes and owner messages. `0x486cf0` clears reach bits 17/18 and
+the path target through `kind_cancel_path_motion`,
 `0x4cd320`/`0x4cd4b0`/`0x44ec60`/`0x44ee70` are recorded manager calls,
 and `0x48c5d0` permissions are a context gate with recorded requests.
 
