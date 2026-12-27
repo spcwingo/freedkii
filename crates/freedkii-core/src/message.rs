@@ -652,6 +652,12 @@ pub struct MessageBrain {
     /// Kind-28 handler `ed` level-event word at definition `+0x115`.
     /// Transient.
     pub kind28_level_event: u16,
+    /// Cached target point at `brain+0xa9`/`+0xad` for the Library and
+    /// Workshop handlers `35`..`42`, in 12.12 units. Transient.
+    pub room_target_point: Option<(i32, i32)>,
+    /// Manufacturing branch at `brain+0xb9`, written by handler `3f`
+    /// (`1` for `0x4ea820`, `2` for the fallback). Transient.
+    pub room_branch: u8,
 }
 
 impl Default for MessageBrain {
@@ -822,6 +828,8 @@ impl Default for MessageBrain {
             kind28_ab: 0,
             kind28_word_72: 0,
             kind28_level_event: 0,
+            room_target_point: None,
+            room_branch: 0,
         }
     }
 }

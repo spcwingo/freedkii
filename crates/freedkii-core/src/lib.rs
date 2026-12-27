@@ -18705,6 +18705,701 @@ fn mark_kind28_map_tile(grid: &mut Grid, at: (i32, i32)) {
     });
 }
 
+/// One Library or Workshop object target for handlers `35`..`42`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KindRoomTarget {
+    /// Object species byte (`thing+0x12b`).
+    pub species: u8,
+    /// Tile the object stands on.
+    pub at: (i32, i32),
+    /// Fixed-point point (`thing+0x1a`), in 12.12 units.
+    pub point: (i32, i32),
+}
+
+/// Inputs for the Library and Workshop handlers `35`..`42`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KindRoomContext {
+    /// True while the owner's research order at `+0x213` is zero.
+    pub owner_research_idle: bool,
+    /// True while the owner's workshop byte at `+0xa1c` is zero.
+    pub owner_workshop_idle: bool,
+    /// Whether the current tile is an owned Library cell.
+    pub library_tile: bool,
+    /// Whether the current tile is an owned Workshop cell.
+    pub workshop_tile: bool,
+    /// Result of the `0x4dd780` room-member check.
+    pub room_member: bool,
+    /// Another room returned by `0x4bcb60`, when it names one.
+    pub other_room: Option<(i32, i32)>,
+    /// Target returned by `0x4d7030`/`0x4ea820`.
+    pub target: Option<KindRoomTarget>,
+    /// Fallback point and object returned by the same helpers.
+    pub fallback: Option<KindRoomTarget>,
+    /// Definition offset radius in 12.12 units; zero uses one tile.
+    pub target_radius: i32,
+    /// Cardinal direction returned by `0x44cd80`.
+    pub free_dir: Option<u8>,
+    /// Whether `0x44cc60` reports an indoor cell.
+    pub gate_open: bool,
+    /// Whether `0x473b80` reports work in progress.
+    pub brain_busy: bool,
+    /// Whether `thing+0x149 == 2` for the half-turn roll.
+    pub half_turn: bool,
+    /// Free tile returned by `0x4d9e80`, in 12.12 units.
+    pub free_room_point: Option<(i32, i32)>,
+}
+
+impl Default for KindRoomContext {
+    fn default() -> Self {
+        KindRoomContext {
+            owner_research_idle: true,
+            owner_workshop_idle: true,
+            library_tile: false,
+            workshop_tile: false,
+            room_member: false,
+            other_room: None,
+            target: None,
+            fallback: None,
+            target_radius: 0x800,
+            free_dir: None,
+            gate_open: false,
+            brain_busy: false,
+            half_turn: false,
+            free_room_point: None,
+        }
+    }
+}
+
+/// Side effects produced by the Library and Workshop handlers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KindRoomEffects {
+    /// Objects whose `thing+0x145` bit `0x20` was set.
+    pub marked_bit20: Vec<(u8, (i32, i32))>,
+    /// `0x495fd0` uses, with the species, tile and argument.
+    pub used: Vec<(u8, (i32, i32), u8)>,
+    /// Sound cues played at an object; the port has no object cue table
+    /// and records the species and tile.
+    pub sounds_played: Vec<(u8, (i32, i32))>,
+    /// Manager vtable `+0xfc` calls made by handler `41`/`42`.
+    pub manager_calls: u32,
+}
+
+fn kind_room_wall(grid: &Grid, x: i32, y: i32) -> bool {
+    matches!(grid.get(x, y), Some(Tile::Rock))
+        && matches!(grid.terrain_code(x, y), 1 | 9 | 30)
+}
+
+fn kind_room_free_dir(
+    grid: &Grid,
+    tiles: &BTreeSet<(i32, i32)>,
+    at: (i32, i32),
+) -> Option<u8> {
+    let mut align_x = -1i32;
+    let mut align_y = -1i32;
+    for dir in 0u8..4 {
+        let ci = dir as usize * 2;
+        let (dx, dy) = RING[ci];
+        if !kind_room_wall(grid, at.0 + dx, at.1 + dy) {
+            continue;
+        }
+        let (pdx, pdy) = RING[(ci + 6) & 7];
+        if !tiles.contains(&(at.0 + pdx, at.1 + pdy)) {
+            continue;
+        }
+        let (ddx, ddy) = RING[(ci + 7) & 7];
+        if !kind_room_wall(grid, at.0 + ddx, at.1 + ddy) {
+            continue;
+        }
+        let (ndx, ndy) = RING[(ci + 2) & 7];
+        if !tiles.contains(&(at.0 + ndx, at.1 + ndy)) {
+            continue;
+        }
+        let (ddx, ddy) = RING[(ci + 1) & 7];
+        if !kind_room_wall(grid, at.0 + ddx, at.1 + ddy) {
+            continue;
+        }
+        if dir & 1 == 0 {
+            if align_x < 0 {
+                align_x = at.0 & 1;
+            }
+        } else if align_y < 0 {
+            align_y = 1 - (at.1 & 1);
+        }
+        let accepted = if dir & 1 == 0 {
+            align_x >= 0 && (align_x + at.0) & 1 == 0
+        } else {
+            align_y >= 0 && (align_y + at.1) & 1 == 1
+        };
+        if accepted {
+            return Some(dir);
+        }
+    }
+    None
+}
+
+/// Build the Library or Workshop handler context for one actor from the
+/// grid and every owner's room objects.
+fn kind_room_context_for(
+    grid: &Grid,
+    objects: &[RoomObject],
+    side: u8,
+    keeper: u8,
+    at: (i32, i32),
+    research_active: bool,
+    workshop_active: bool,
+) -> KindRoomContext {
+    let mut ctx = KindRoomContext {
+        owner_research_idle: !research_active,
+        owner_workshop_idle: !workshop_active,
+        ..KindRoomContext::default()
+    };
+    let tile = grid.get(at.0, at.1);
+    let owned = tile_owned_by_side(grid.owner(at.0, at.1), side, keeper);
+    let room = if owned { tile.and_then(Tile::room) } else { None };
+    let expected = match room {
+        Some(RoomKind::Library) => RoomKind::Library,
+        Some(RoomKind::Workshop) => RoomKind::Workshop,
+        _ => return ctx,
+    };
+    ctx.library_tile = room == Some(RoomKind::Library);
+    ctx.workshop_tile = room == Some(RoomKind::Workshop);
+    let accept_unowned = side == keeper;
+    let groups = grid_room_list_for(grid, side, accept_unowned);
+    let current = groups
+        .iter()
+        .find(|(record, tiles)| {
+            *record == expected.kwd_index() && tiles.contains(&at)
+        });
+    let Some((_, current_tiles)) = current else {
+        return ctx;
+    };
+    ctx.room_member = true;
+    let set: BTreeSet<(i32, i32)> =
+        current_tiles.iter().copied().collect();
+    let mut sorted = current_tiles.clone();
+    sorted.sort_unstable();
+    let parity = if matches!(expected, RoomKind::Workshop) {
+        room_interior_parity(&sorted, &set)
+    } else {
+        0
+    };
+    let empty = BTreeSet::new();
+    ctx.gate_open =
+        room_gate(expected, &set, at, &empty, parity);
+    ctx.free_dir = kind_room_free_dir(grid, &set, at);
+    ctx.other_room = groups
+        .iter()
+        .filter(|(record, tiles)| {
+            *record == expected.kwd_index() && !tiles.contains(&at)
+        })
+        .filter_map(|(_, tiles)| tiles.first().copied())
+        .next();
+    let species: &[u8] = if expected == RoomKind::Library {
+        &[0x40, 0x3a]
+    } else {
+        &[0x2e, 0xf, 0x10]
+    };
+    let mut best: Option<(i64, KindRoomTarget)> = None;
+    for &wanted in species {
+        for object in objects.iter().filter(|object| {
+            object.kind == wanted
+                && object.room == expected
+                && object.owner == side
+                && set.contains(&object.at)
+        }) {
+            let dx = i64::from(object.at.0 - at.0);
+            let dy = i64::from(object.at.1 - at.1);
+            let score = dx * dx + dy * dy;
+            if best.as_ref().is_none_or(|(old, _)| score < *old) {
+                best = Some((
+                    score,
+                    KindRoomTarget {
+                        species: object.kind,
+                        at: object.at,
+                        point: (
+                            (object.at.0 << 12) + 0x800 + object.offset.0,
+                            (object.at.1 << 12) + 0x800 + object.offset.1,
+                        ),
+                    },
+                ));
+            }
+        }
+        if best.is_some() {
+            break;
+        }
+    }
+    ctx.target = best.map(|(_, target)| target);
+    let fallback_tile = sorted
+        .iter()
+        .copied()
+        .find(|&tile| tile != at && room_gate(expected, &set, tile, &empty, parity))
+        .or_else(|| sorted.iter().copied().find(|&tile| tile != at));
+    if let Some(tile) = fallback_tile {
+        ctx.fallback = Some(KindRoomTarget {
+            species: 0,
+            at: tile,
+            point: ((tile.0 << 12) + 0x800, (tile.1 << 12) + 0x800),
+        });
+    }
+    ctx.free_room_point = fallback_tile.map(|tile| {
+        ((tile.0 << 12) + 0x800, (tile.1 << 12) + 0x800)
+    });
+    ctx
+}
+
+fn kind_room_object_on(
+    objects: &[RoomObject],
+    tile: (i32, i32),
+    species: &[u8],
+) -> Option<KindRoomTarget> {
+    species.iter().find_map(|&wanted| {
+        objects
+            .iter()
+            .find(|object| object.kind == wanted && object.at == tile)
+            .map(|object| KindRoomTarget {
+                species: object.kind,
+                at: object.at,
+                point: (
+                    (object.at.0 << 12) + 0x800 + object.offset.0,
+                    (object.at.1 << 12) + 0x800 + object.offset.1,
+                ),
+            })
+    })
+}
+
+fn kind_room_tile(brain: &MessageBrain, at: (i32, i32)) -> (i32, i32) {
+    brain
+        .room_target_point
+        .map(|point| (point.0 >> 12, point.1 >> 12))
+        .unwrap_or(at)
+}
+
+fn kind_room_turn(actor: &mut KindActor<'_>, tile: (i32, i32)) -> u16 {
+    turn_toward_facing(actor.facing, actor.at, tile, 0x200)
+}
+
+fn kind_room_start(
+    actor: &mut KindActor<'_>,
+    id: u8,
+    target: (i32, i32),
+    arg: Option<u8>,
+) -> bool {
+    if id == 0 || creature_actions::descriptor(id).is_none() {
+        return false;
+    }
+    *actor.action_id = id;
+    *actor.action_bits = 0;
+    *actor.action_timer = 0;
+    *actor.action_target = target;
+    if let Some(arg) = arg {
+        *actor.action_timer = arg.wrapping_add(1);
+        if arg <= 1 {
+            *actor.action_flags &= !0x01;
+        }
+    }
+    actor.brain.set_flags_3e9_bit(10, true);
+    true
+}
+
+fn kind_room_facing_offset(
+    base: (i32, i32),
+    facing: (i32, i32),
+    radius: i32,
+    turn: i32,
+) -> (i32, i32) {
+    let radius = if radius == 0 { 0x800 } else { radius };
+    let vector = rotate_facing(facing, turn);
+    let (x, y) = unit_12(vector).unwrap_or((0, 4096));
+    (
+        base.0 + ((x * i64::from(radius)) >> 12) as i32,
+        base.1 + ((y * i64::from(radius)) >> 12) as i32,
+    )
+}
+
+fn kind_room_35_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    rng: &mut u32,
+    tick: u64,
+    ctx: &KindRoomContext,
+) -> bool {
+    if ctx.owner_research_idle {
+        if actor.brain.think_count == 1 {
+            let _ = kind_room_start(actor, 0x2b, actor.at, None);
+        }
+        return wind_job_active(*actor.action_id);
+    }
+    if !ctx.library_tile {
+        return true;
+    }
+    if let Some(target) = ctx.target {
+        let point = if let Some(dir) = ctx.free_dir {
+            let cx = (target.at.0 << 12) + 0x800;
+            let cy = (target.at.1 << 12) + 0x800;
+            let (ox, oy) = dir_offset(dir, 0x400);
+            (cx + ox, cy + oy)
+        } else {
+            let mut turn = 0;
+            if ctx.half_turn && kind_rng_draw(rng) & 1 != 0 {
+                turn = 0x400;
+            }
+            kind_room_facing_offset(
+                target.point,
+                *actor.facing,
+                ctx.target_radius,
+                turn,
+            )
+        };
+        if kind28_post_point(actor, grid, tick, point, 0x36, 0x80) {
+            actor.brain.room_target_point = Some(target.point);
+        }
+    } else if let Some(fallback) = ctx.fallback {
+        if kind28_post_point(
+            actor,
+            grid,
+            tick,
+            fallback.point,
+            0x36,
+            0x80,
+        ) {
+            actor.brain.room_target_point = Some(fallback.point);
+        }
+    }
+    true
+}
+
+fn kind_room_36_body(
+    actor: &mut KindActor<'_>,
+    objects: &[RoomObject],
+    rng: &mut u32,
+    tick: u64,
+    ctx: &KindRoomContext,
+) -> bool {
+    let tile = kind_room_tile(&actor.brain, actor.at);
+    let hit = kind_room_object_on(objects, tile, &[0x40, 0x3a]);
+    let mut fallthrough = false;
+    if hit.is_none() {
+        if !actor.brain.post(0x35, tick).accepted {
+            return false;
+        }
+        fallthrough = true;
+    }
+    if !fallthrough && kind_room_turn(actor, tile) != 0 {
+        return true;
+    }
+    let (id, lo, span) = if ctx.gate_open || ctx.free_dir.is_some() {
+        (0x38, 7, 7)
+    } else {
+        (0x39, 3, 3)
+    };
+    let arg = (kind_rng_draw(rng) % span + lo) as u8;
+    if kind_room_start(actor, 0x1d, tile, Some(arg)) {
+        let _ = actor.brain.post(id, tick);
+    }
+    true
+}
+
+fn kind_room_mark_38(
+    actor: &mut KindActor<'_>,
+    objects: &[RoomObject],
+    effects: &mut KindRoomEffects,
+) {
+    let tile = kind_room_tile(&actor.brain, actor.at);
+    let _ = kind_room_turn(actor, tile);
+    if let Some(hit) = kind_room_object_on(objects, tile, &[0x3a, 0x40])
+    {
+        effects.marked_bit20.push((hit.species, hit.at));
+        effects.used.push((hit.species, hit.at, 0x1a));
+    }
+}
+
+fn kind_room_tail_35(
+    brain: &mut MessageBrain,
+    tick: u64,
+    ctx: &KindRoomContext,
+) -> bool {
+    if !ctx.room_member {
+        return brain.post(0x35, tick).accepted;
+    }
+    if ctx.other_room.is_some() {
+        return false;
+    }
+    brain.post(0x35, tick).accepted
+}
+
+fn kind_room_38_body(
+    actor: &mut KindActor<'_>,
+    objects: &[RoomObject],
+    tick: u64,
+    ctx: &KindRoomContext,
+    effects: &mut KindRoomEffects,
+) -> bool {
+    kind_room_mark_38(actor, objects, effects);
+    if actor.brain.think_count > 1
+        && wind_job_active(*actor.action_id)
+        && actor.at != actor.brain.room_saved
+    {
+        *actor.action_id = 0;
+        *actor.action_bits = 0;
+        *actor.action_timer = 0;
+        *actor.action_target = (0, 0);
+    }
+    actor.brain.room_saved = actor.at;
+    if wind_job_active(*actor.action_id) {
+        return true;
+    }
+    kind_room_tail_35(actor.brain, tick, ctx)
+}
+
+fn kind_room_39_body(
+    actor: &mut KindActor<'_>,
+    objects: &[RoomObject],
+    tick: u64,
+    ctx: &KindRoomContext,
+    effects: &mut KindRoomEffects,
+) -> bool {
+    kind_room_mark_38(actor, objects, effects);
+    if actor.brain.think_count > 1
+        && wind_job_active(*actor.action_id)
+        && actor.at != actor.brain.room_saved
+    {
+        *actor.action_id = 0;
+        *actor.action_bits = 0;
+        *actor.action_timer = 0;
+        *actor.action_target = (0, 0);
+    }
+    actor.brain.room_saved = actor.at;
+    if wind_job_active(*actor.action_id) {
+        if ctx.target.is_some() {
+            if actor.brain.post(0x35, tick).accepted {
+                *actor.action_id = 0;
+                *actor.action_bits = 0;
+                *actor.action_timer = 0;
+                *actor.action_target = (0, 0);
+            }
+            return true;
+        }
+        return true;
+    }
+    kind_room_tail_35(actor.brain, tick, ctx)
+}
+
+fn kind_room_3b_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    tick: u64,
+    ctx: &KindRoomContext,
+) -> bool {
+    if ctx.brain_busy {
+        return true;
+    }
+    if let Some(point) = ctx.free_room_point {
+        let _ = kind28_post_point(actor, grid, tick, point, 0x35, 0x80);
+    }
+    true
+}
+
+fn kind_room_3f_body(
+    actor: &mut KindActor<'_>,
+    grid: &Grid,
+    rng: &mut u32,
+    tick: u64,
+    ctx: &KindRoomContext,
+) -> bool {
+    if ctx.owner_workshop_idle {
+        if actor.brain.think_count == 1 {
+            let _ = kind_room_start(actor, 0x2b, actor.at, None);
+        }
+        return wind_job_active(*actor.action_id);
+    }
+    if !ctx.workshop_tile {
+        return true;
+    }
+    if let Some(target) = ctx.target {
+        actor.brain.room_branch = 1;
+        let turn = if let Some(dir) = ctx.free_dir {
+            i32::from(dir) * 0x200
+        } else {
+            let angle = (kind_rng_draw(rng) & 0x7ff) as i32;
+            if ctx.half_turn && kind_rng_draw(rng) & 1 != 0 {
+                angle.wrapping_add(0x400)
+            } else {
+                angle
+            }
+        };
+        let point = kind_room_facing_offset(
+            target.point,
+            *actor.facing,
+            ctx.target_radius,
+            turn,
+        );
+        if kind28_post_point(actor, grid, tick, point, 0x40, 0x80) {
+            actor.brain.room_target_point = Some(target.point);
+        }
+        return true;
+    }
+    if let Some(fallback) = ctx.fallback {
+        actor.brain.room_branch = 2;
+        if kind28_post_point(
+            actor,
+            grid,
+            tick,
+            fallback.point,
+            0x40,
+            0x80,
+        ) {
+            actor.brain.room_target_point = Some(fallback.point);
+        }
+    }
+    true
+}
+
+fn kind_room_40_body(
+    actor: &mut KindActor<'_>,
+    objects: &[RoomObject],
+    rng: &mut u32,
+    tick: u64,
+) -> bool {
+    let tile = kind_room_tile(&actor.brain, actor.at);
+    if kind_room_object_on(objects, tile, &[0x2e, 0xf, 0x10]).is_none()
+    {
+        return actor.brain.post(0x3f, tick).accepted;
+    }
+    if kind_room_turn(actor, tile) != 0 {
+        return true;
+    }
+    let arg = (kind_rng_draw(rng) % 7 + 6) as u8;
+    if kind_room_start(actor, 0x20, tile, Some(arg)) {
+        let _ = actor.brain.post(0x41, tick);
+    }
+    true
+}
+
+fn kind_room_41_42_body(
+    actor: &mut KindActor<'_>,
+    objects: &[RoomObject],
+    tick: u64,
+    ctx: &KindRoomContext,
+    effects: &mut KindRoomEffects,
+    every_think: bool,
+) -> bool {
+    let tile = kind_room_tile(&actor.brain, actor.at);
+    let count = actor.brain.think_count;
+    let cadence = u32::from(LEVEL_CADENCE_TURNS);
+    let period = if every_think { cadence } else { cadence * 4 };
+    if let Some(hit) = kind_room_object_on(objects, tile, &[0x2e, 0xf, 0x10])
+    {
+        match hit.species {
+            0x2e => {
+                effects.marked_bit20.push((0x2e, hit.at));
+                effects.used.push((0x2e, hit.at, 0x1a));
+            }
+            0xf => {
+                if period != 0 && count % period == 0 {
+                    if let Some(here) = kind_room_object_on(
+                        objects,
+                        actor.at,
+                        &[0xf],
+                    ) {
+                        effects.sounds_played.push((0xf, here.at));
+                    }
+                }
+            }
+            _ => {
+                if period != 0 && count % period == 0 {
+                    effects.manager_calls =
+                        effects.manager_calls.saturating_add(1);
+                    effects.sounds_played.push((0x10, hit.at));
+                }
+            }
+        }
+    }
+    if count > 1
+        && wind_job_active(*actor.action_id)
+        && actor.at != actor.brain.room_saved
+    {
+        *actor.action_id = 0;
+        *actor.action_bits = 0;
+        *actor.action_timer = 0;
+        *actor.action_target = (0, 0);
+    }
+    actor.brain.room_saved = actor.at;
+    if wind_job_active(*actor.action_id) {
+        if !every_think {
+            effects.marked_bit20.push((0x2e, tile));
+            return true;
+        }
+        if ctx.target.is_some() {
+            if actor.brain.post(0x3f, tick).accepted {
+                *actor.action_id = 0;
+                *actor.action_bits = 0;
+                *actor.action_timer = 0;
+                *actor.action_target = (0, 0);
+            }
+            return true;
+        }
+        return true;
+    }
+    actor.brain.post(0x3f, tick).accepted
+}
+
+/// Inputs for the shared `0x46d8a0` handler used by messages `43`, `4d`
+/// and `78`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kind4dContext {
+    /// Definition bit 0 of `+0x686`.
+    pub def_bit0: bool,
+    /// Definition bit 14 of `+0x686`.
+    pub def_bit14: bool,
+    /// Current room record byte `room+0x18`, if any.
+    pub room_kind: Option<u8>,
+    /// Whether a class-4 thing on the actor tile has a different owner or
+    /// a nonzero `+0x110` speech state.
+    pub class4_conflict: bool,
+}
+
+fn kind4d_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &Kind4dContext,
+) -> bool {
+    if actor.brain.think_count <= 1 {
+        if wind_job_active(*actor.action_id) {
+            *actor.action_id = 0;
+            *actor.action_bits = 0;
+            *actor.action_timer = 0;
+            *actor.action_target = (0, 0);
+        }
+        let _ = kind_room_start(actor, 0x13, actor.at, None);
+    }
+    if wind_job_active(*actor.action_id) {
+        if ctx.class4_conflict {
+            actor.brain.force_vector = [0; 3];
+        }
+        return true;
+    }
+    actor.brain.force_vector = [0; 3];
+    if ctx.def_bit14 {
+        let _ = actor.brain.post(0xeb, tick);
+        return true;
+    }
+    if let Some(kind) = ctx.room_kind {
+        let next = match kind {
+            0xa => Some(0x3f),
+            0xb => Some(0x73),
+            0xc => Some(0x7f),
+            _ => None,
+        };
+        if let Some(id) = next {
+            return actor.brain.post(id, tick).accepted;
+        }
+    }
+    if ctx.def_bit0 {
+        return actor.brain.post(0xa, tick).accepted;
+    }
+    false
+}
+
 macro_rules! impl_kind_handlers {
     ($ty:ty, $actor:ident) => {
         impl $ty {
@@ -19015,6 +19710,71 @@ macro_rules! impl_kind_handlers {
                     let _ = self.kind2_six_body(tick);
                 }
                 Some(result)
+            }
+
+            /// Run the Library and Workshop handlers `35`..`3b` and
+            /// `3f`..`42` on either actor.
+            pub fn run_kind_room_handler_at(
+                &mut self,
+                grid: &Grid,
+                objects: &[RoomObject],
+                rng: &mut u32,
+                tick: u64,
+                ctx: &KindRoomContext,
+                effects: &mut KindRoomEffects,
+            ) -> Option<bool> {
+                let current = self.brain.current;
+                if !matches!(
+                    current,
+                    0x35 | 0x36 | 0x38 | 0x39 | 0x3b | 0x3f | 0x40
+                        | 0x41 | 0x42
+                ) {
+                    return None;
+                }
+                let mut actor = $actor(self);
+                Some(match current {
+                    0x35 => kind_room_35_body(
+                        &mut actor, grid, rng, tick, ctx,
+                    ),
+                    0x36 => kind_room_36_body(
+                        &mut actor, objects, rng, tick, ctx,
+                    ),
+                    0x38 => kind_room_38_body(
+                        &mut actor, objects, tick, ctx, effects,
+                    ),
+                    0x39 => kind_room_39_body(
+                        &mut actor, objects, tick, ctx, effects,
+                    ),
+                    0x3b => kind_room_3b_body(
+                        &mut actor, grid, tick, ctx,
+                    ),
+                    0x3f => kind_room_3f_body(
+                        &mut actor, grid, rng, tick, ctx,
+                    ),
+                    0x40 => kind_room_40_body(
+                        &mut actor, objects, rng, tick,
+                    ),
+                    0x41 => kind_room_41_42_body(
+                        &mut actor, objects, tick, ctx, effects, false,
+                    ),
+                    _ => kind_room_41_42_body(
+                        &mut actor, objects, tick, ctx, effects, true,
+                    ),
+                })
+            }
+
+            /// Run the shared `0x46d8a0` handler for messages `43`, `4d`
+            /// and `78` on either actor.
+            pub fn run_kind4d_handler_at(
+                &mut self,
+                tick: u64,
+                ctx: &Kind4dContext,
+            ) -> Option<bool> {
+                if !matches!(self.brain.current, 0x43 | 0x4d | 0x78) {
+                    return None;
+                }
+                let mut actor = $actor(self);
+                Some(kind4d_body(&mut actor, tick, ctx))
             }
         }
     };
@@ -26112,6 +26872,26 @@ impl World {
         rooms
     }
 
+    /// Every room object of every owner, for the Library and Workshop
+    /// handlers `35`..`42`. The map RNG and crypt state are read-only.
+    fn all_room_objects(&self) -> Vec<RoomObject> {
+        let mut objects = Vec::new();
+        for (owner, record, mut tiles) in self.all_room_groups() {
+            let Some(room) =
+                RoomKind::from_kwd_index(u32::from(record))
+            else {
+                continue;
+            };
+            tiles.sort_unstable();
+            objects.extend(self.room_objects_for(
+                room,
+                &tiles,
+                owner,
+            ));
+        }
+        objects
+    }
+
     /// Every Torture Chamber object of every owner, for the kind-15
     /// handlers. Unlike [`World::room_objects`], this includes rival
     /// rooms; the map RNG and crypt state are read-only here.
@@ -32750,6 +33530,7 @@ impl World {
         let snapshot = self.trap_combat_snapshot();
         let torture_objects = self.torture_room_objects();
         let kind28_objects = self.room_objects();
+        let all_room_objects = self.all_room_objects();
         let torture_contexts: BTreeMap<(u8, i32, i32, u8), TortureStationContext> =
             torture_objects
                 .iter()
@@ -33472,6 +34253,51 @@ impl World {
                     research_active,
                     workshop_active,
                     tick,
+                ) {
+                    let _ = creature.post_message(1, tick);
+                }
+                let kind_room_ctx = kind_room_context_for(
+                    &grid,
+                    &all_room_objects,
+                    side,
+                    keeper,
+                    creature.at,
+                    research_active,
+                    workshop_active,
+                );
+                let mut kind_room_effects = KindRoomEffects::default();
+                if let Some(false) = creature.run_kind_room_handler_at(
+                    &grid,
+                    &all_room_objects,
+                    &mut self.map_rng,
+                    tick,
+                    &kind_room_ctx,
+                    &mut kind_room_effects,
+                ) {
+                    let _ = creature.post_message(1, tick);
+                }
+                let creature_def_flags =
+                    creature_record_flags(creature.kind.kwd_index())
+                        .unwrap_or_else(|| creature.kind.scoring_flags());
+                let kind4d_ctx = Kind4dContext {
+                    def_bit0: creature_def_flags & 1 != 0,
+                    def_bit14: creature_def_flags & 0x4000 != 0,
+                    room_kind: grid
+                        .get(creature.at.0, creature.at.1)
+                        .and_then(Tile::room)
+                        .map(|room| room.kwd_index()),
+                    class4_conflict: chase_actors.iter().any(|entry| {
+                        entry.live
+                            && entry.at == creature.at
+                            && entry.target
+                                != CombatTarget::Creature(creature.id)
+                            && (entry.side != side
+                                || entry.speech_state != 0)
+                    }),
+                };
+                if let Some(false) = creature.run_kind4d_handler_at(
+                    tick,
+                    &kind4d_ctx,
                 ) {
                     let _ = creature.post_message(1, tick);
                 }
@@ -36503,6 +37329,7 @@ impl World {
         let snapshot = self.trap_combat_snapshot();
         let torture_objects = self.torture_room_objects();
         let kind28_objects = self.room_objects();
+        let all_room_objects = self.all_room_objects();
         let torture_contexts: BTreeMap<(u8, i32, i32, u8), TortureStationContext> =
             torture_objects
                 .iter()
@@ -37211,6 +38038,54 @@ impl World {
                         research_active,
                         workshop_active,
                         self.tick,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let kind_room_ctx = kind_room_context_for(
+                        &grid,
+                        &all_room_objects,
+                        side,
+                        keeper,
+                        hero.at,
+                        research_active,
+                        workshop_active,
+                    );
+                    let mut kind_room_effects =
+                        KindRoomEffects::default();
+                    if let Some(false) = hero.run_kind_room_handler_at(
+                        &grid,
+                        &all_room_objects,
+                        &mut self.map_rng,
+                        self.tick,
+                        &kind_room_ctx,
+                        &mut kind_room_effects,
+                    ) {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let hero_def_flags =
+                        creature_record_flags(hero.kind.kwd_index())
+                            .unwrap_or_else(|| hero.kind.scoring_flags());
+                    let kind4d_ctx = Kind4dContext {
+                        def_bit0: hero_def_flags & 1 != 0,
+                        def_bit14: hero_def_flags & 0x4000 != 0,
+                        room_kind: grid
+                            .get(hero.at.0, hero.at.1)
+                            .and_then(Tile::room)
+                            .map(|room| room.kwd_index()),
+                        class4_conflict: chase_actors.iter().any(
+                            |entry| {
+                                entry.live
+                                    && entry.at == hero.at
+                                    && entry.target
+                                        != CombatTarget::Hero(hero.id)
+                                    && (entry.side != side
+                                        || entry.speech_state != 0)
+                            },
+                        ),
+                    };
+                    if let Some(false) = hero.run_kind4d_handler_at(
+                        self.tick,
+                        &kind4d_ctx,
                     ) {
                         let _ = hero.brain.post(1, self.tick);
                     }
@@ -60309,6 +61184,379 @@ mod tests {
             Some(false)
         );
         assert!(!hero.brain.kind7_bit29);
+    }
+
+    #[test]
+    fn kind_room_library_and_workshop_handlers_run_on_both_actors() {
+        let mut grid =
+            Grid::new(8, 8, vec![Tile::Library; 64]).unwrap();
+        for x in 0..8 {
+            for y in 0..8 {
+                grid.set_owner(x, y, 1);
+            }
+        }
+        let library_objects = vec![RoomObject {
+            kind: 0x40,
+            at: (4, 4),
+            owner: 1,
+            room: RoomKind::Library,
+            facing: 0,
+            offset: (0, 0),
+        }];
+        let workshop_objects = vec![
+            RoomObject {
+                kind: 0x2e,
+                at: (4, 4),
+                owner: 1,
+                room: RoomKind::Workshop,
+                facing: 0,
+                offset: (0, 0),
+            },
+            RoomObject {
+                kind: 0x10,
+                at: (4, 4),
+                owner: 1,
+                room: RoomKind::Workshop,
+                facing: 0,
+                offset: (0, 0),
+            },
+        ];
+        let workshop_10 = [RoomObject {
+            kind: 0x10,
+            at: (4, 4),
+            owner: 1,
+            room: RoomKind::Workshop,
+            facing: 0,
+            offset: (0, 0),
+        }];
+        let target = KindRoomTarget {
+            species: 0x40,
+            at: (4, 4),
+            point: ((4 << 12) + 0x800, (4 << 12) + 0x800),
+        };
+        let mut rng = 0u32;
+        let mut effects = KindRoomEffects::default();
+        let mut c = Creature::new(1, CreatureKind::Goblin, (3, 3));
+        c.brain.current = 0x35;
+        c.brain.think_count = 1;
+        let idle = KindRoomContext {
+            library_tile: true,
+            ..KindRoomContext::default()
+        };
+        assert_eq!(
+            c.run_kind_room_handler_at(
+                &grid,
+                &library_objects,
+                &mut rng,
+                10,
+                &idle,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.action_id, 0x2b);
+
+        c.action_id = 0;
+        c.brain.current = 0x35;
+        c.brain.think_count = 1;
+        let ctx = KindRoomContext {
+            owner_research_idle: false,
+            library_tile: true,
+            target: Some(target),
+            fallback: Some(target),
+            gate_open: true,
+            ..KindRoomContext::default()
+        };
+        assert_eq!(
+            c.run_kind_room_handler_at(
+                &grid,
+                &library_objects,
+                &mut rng,
+                11,
+                &ctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.current, 6);
+        assert_eq!(c.brain.outer, 0x36);
+        assert_eq!(c.brain.point_flag, 0x80);
+        assert_eq!(c.brain.room_target_point, Some(target.point));
+
+        c.brain.current = 0x36;
+        c.facing = (1, 1);
+        assert_eq!(
+            c.run_kind_room_handler_at(
+                &grid,
+                &library_objects,
+                &mut rng,
+                12,
+                &ctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.action_id, 0x1d);
+        assert!(
+            (8..=14).contains(&c.action_timer),
+            "timer={}",
+            c.action_timer
+        );
+        assert!(matches!(c.brain.current, 0x38 | 0x39));
+
+        c.brain.current = 0x38;
+        c.brain.think_count = 1;
+        c.action_id = 0;
+        c.brain.room_target_point = Some(target.point);
+        effects = KindRoomEffects::default();
+        let member = KindRoomContext {
+            owner_research_idle: false,
+            library_tile: true,
+            room_member: true,
+            ..KindRoomContext::default()
+        };
+        assert_eq!(
+            c.run_kind_room_handler_at(
+                &grid,
+                &library_objects,
+                &mut rng,
+                13,
+                &member,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(effects.marked_bit20, vec![(0x40, (4, 4))]);
+        assert_eq!(effects.used, vec![(0x40, (4, 4), 0x1a)]);
+        assert_eq!(c.brain.current, 0x35);
+
+        c.brain.current = 0x39;
+        c.brain.think_count = 2;
+        c.action_id = 0x1d;
+        c.brain.room_saved = (3, 3);
+        c.at = (3, 4);
+        assert_eq!(
+            c.run_kind_room_handler_at(
+                &grid,
+                &library_objects,
+                &mut rng,
+                14,
+                &member,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.action_id, 0);
+
+        c.brain.current = 0x3b;
+        c.brain.room_target_point = None;
+        let free = KindRoomContext {
+            free_room_point: Some(((2 << 12) + 0x800, (2 << 12) + 0x800)),
+            ..KindRoomContext::default()
+        };
+        assert_eq!(
+            c.run_kind_room_handler_at(
+                &grid,
+                &library_objects,
+                &mut rng,
+                15,
+                &free,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.outer, 0x35);
+
+        let mut workshop_grid =
+            Grid::new(8, 8, vec![Tile::Workshop; 64]).unwrap();
+        for x in 0..8 {
+            for y in 0..8 {
+                workshop_grid.set_owner(x, y, 1);
+            }
+        }
+        let wctx = KindRoomContext {
+            owner_workshop_idle: false,
+            workshop_tile: true,
+            target: Some(KindRoomTarget {
+                species: 0x2e,
+                ..target
+            }),
+            ..KindRoomContext::default()
+        };
+        c.brain.current = 0x3f;
+        c.brain.room_target_point = None;
+        assert_eq!(
+            c.run_kind_room_handler_at(
+                &workshop_grid,
+                &workshop_objects,
+                &mut rng,
+                16,
+                &wctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.brain.room_branch, 1);
+        assert_eq!(c.brain.outer, 0x40);
+
+        c.brain.current = 0x40;
+        c.brain.think_count = 1;
+        c.brain.room_target_point = Some(target.point);
+        c.at = (3, 3);
+        c.facing = (1, 1);
+        c.action_id = 0;
+        assert_eq!(
+            c.run_kind_room_handler_at(
+                &workshop_grid,
+                &workshop_objects,
+                &mut rng,
+                17,
+                &wctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(c.action_id, 0x20);
+        assert!((7..=13).contains(&c.action_timer));
+        assert_eq!(c.brain.current, 0x41);
+
+        c.brain.current = 0x41;
+        c.brain.think_count = 16;
+        c.action_id = 0;
+        effects = KindRoomEffects::default();
+        assert_eq!(
+            c.run_kind_room_handler_at(
+                &workshop_grid,
+                &workshop_objects,
+                &mut rng,
+                18,
+                &wctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert!(effects
+            .marked_bit20
+            .contains(&(0x2e, target.at)));
+        assert!(effects.used.contains(&(0x2e, target.at, 0x1a)));
+        assert_eq!(effects.manager_calls, 0);
+        c.brain.current = 0x41;
+        c.brain.think_count = 16;
+        c.action_id = 0;
+        effects = KindRoomEffects::default();
+        assert_eq!(
+            c.run_kind_room_handler_at(
+                &workshop_grid,
+                &workshop_10,
+                &mut rng,
+                181,
+                &wctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(effects.manager_calls, 1);
+        assert_eq!(effects.sounds_played, vec![(0x10, target.at)]);
+
+        c.brain.current = 0x42;
+        c.brain.think_count = 4;
+        c.action_id = 0x20;
+        c.brain.room_saved = c.at;
+        effects = KindRoomEffects::default();
+        assert_eq!(
+            c.run_kind_room_handler_at(
+                &workshop_grid,
+                &workshop_10,
+                &mut rng,
+                19,
+                &wctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(effects.manager_calls, 1);
+        assert_eq!(c.action_id, 0);
+
+        let mut hero = test_hero(906, (3, 3), 100);
+        hero.brain.current = 0x3f;
+        hero.brain.think_count = 1;
+        hero.facing = (1, 0);
+        assert_eq!(
+            hero.run_kind_room_handler_at(
+                &workshop_grid,
+                &workshop_objects,
+                &mut rng,
+                20,
+                &wctx,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.outer, 0x40);
+        assert_eq!(hero.brain.room_branch, 1);
+        hero.brain.current = 0x35;
+        hero.brain.think_count = 1;
+        hero.action_id = 0;
+        assert_eq!(
+            hero.run_kind_room_handler_at(
+                &grid,
+                &library_objects,
+                &mut rng,
+                21,
+                &idle,
+                &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.action_id, 0x2b);
+
+        let mut c4d = Creature::new(2, CreatureKind::Goblin, (3, 3));
+        c4d.brain.current = 0x43;
+        c4d.brain.think_count = 1;
+        c4d.action_id = 0x14;
+        let ctx4d = Kind4dContext {
+            def_bit0: true,
+            room_kind: Some(0xb),
+            ..Kind4dContext::default()
+        };
+        assert_eq!(c4d.run_kind4d_handler_at(30, &ctx4d), Some(true));
+        assert_eq!(c4d.action_id, 0x13);
+        c4d.action_id = 0;
+        c4d.brain.think_count = 2;
+        let ctx4d_b14 = Kind4dContext {
+            def_bit14: true,
+            ..ctx4d
+        };
+        assert_eq!(
+            c4d.run_kind4d_handler_at(31, &ctx4d_b14),
+            Some(true)
+        );
+        assert_eq!(c4d.brain.current, 0xeb);
+        c4d.brain.current = 0x78;
+        c4d.brain.think_count = 2;
+        let ctx4d_lib = Kind4dContext {
+            room_kind: Some(0xb),
+            ..Kind4dContext::default()
+        };
+        assert_eq!(
+            c4d.run_kind4d_handler_at(32, &ctx4d_lib),
+            Some(true)
+        );
+        assert_eq!(c4d.brain.current, 0x73);
+        let mut h4d = test_hero(907, (3, 3), 100);
+        h4d.brain.current = 0x4d;
+        h4d.brain.think_count = 2;
+        h4d.action_id = 0x13;
+        h4d.brain.force_vector = [1, 2, 3];
+        let ctx4d_conflict = Kind4dContext {
+            class4_conflict: true,
+            ..Kind4dContext::default()
+        };
+        assert_eq!(
+            h4d.run_kind4d_handler_at(33, &ctx4d_conflict),
+            Some(true)
+        );
+        assert_eq!(h4d.brain.force_vector, [0; 3]);
     }
 
     #[test]

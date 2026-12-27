@@ -4637,10 +4637,15 @@ direct effect on play:
    rows, plus the kind-22 `c4`, `c5`, `c8`, `f8`, `f9`, `100`, `101`,
    kind-23 `d5`/`d6`, kind-25 `bb`..`bd` and kind-31 `8b`..`8d` rows,
    are now implemented on both actors.
-2. **Job and room actions.** Kind-30 `f4`/`f5` thrown and wall-hit
-   state, and any decoded rows in kinds 4..6 still not backed by
-   `creature_actions`. Kind-27 `106`, kind-29 `f3`/`102`, kind-7
-   `f0`/`f1` and kind-24 `c9`..`cb` are now implemented.
+2. **Job and room actions.** Kinds 4 and 5 now run every decoded row
+   (`35`..`43`; `37`/`3a` are the recovered no-op) on both actors,
+   including the shared `0x46d8a0` handler for `43`/`4d`/`78`. Kind-30
+   `f4`/`f5` thrown and wall-hit message bodies remain open as message
+   handlers, although the world's `ThrownCreature` simulation already
+   applies their velocity, wall flip, damage and grounding rules. Kinds
+   6, 8, 9, 10 and the remaining room states 11..17 also remain open for
+   their still-unwired handler rows. Kind-27 `106`, kind-29 `f3`/`102`,
+   kind-7 `f0`/`f1` and kind-24 `c9`..`cb` are now implemented.
 3. **Owner, party and manager side effects.** Kind-18 `b5` party loop
    runs the full per-member notification (PartyId modelled on
    `MessageBrain`, `spawn_party` wires the bit-2 gate and
@@ -4655,7 +4660,12 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest batch finishes the remaining kind-18 party handlers:
+The latest batch adds the Library and Workshop handler family
+`35`..`3b` and `3f`..`42` on both actors through `KindRoomContext` /
+`KindRoomEffects`, derived per actor from the grid and every owner's room
+objects in both world passes, plus the shared `0x46d8a0` handler for
+`43`/`4d`/`78` through `Kind4dContext`. The previous batch finishes the
+remaining kind-18 party handlers:
 `b0`..`b4`, `b6` and `b7` share `PartyActor`/`party_run_handler` and
 `PartyHandlerContext` on both creature and hero passes, with
 `MessageBrain` carrying `good_attack_player_id`, `good_job_data`,

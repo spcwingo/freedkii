@@ -8754,6 +8754,23 @@ another Library room of at least capacity byte `def+0x672`),
 -   `43` (`0x454830`): tail-jumps to `0x46d8a0`, the same handler already
   written out as kind 7's `4d` message.
 
+**Port status for kinds 4 and 5.** `35`, `36`, `38`, `39`, `3b`, `3f`,
+`40`, `41` and `42` now run from both actor passes through
+`run_kind_room_handler_at`, with `KindRoomContext` carrying the owner-idle
+flags, room tile/member tests, target and fallback points, free direction,
+gate and free room point, and `KindRoomEffects` carrying object marking,
+`0x495fd0` uses, sound stand-ins and manager calls. The world derives the
+context from the grid and all owners' room objects; the target search picks
+the nearest Library species `0x40`/`0x3a` or Workshop species
+`0x2e`/`0xf`/`0x10`, and the fallback is the first other free room tile.
+The shared `0x46d8a0` handler for `43` also backs kind 7's `4d` and kind
+14's `78`: `run_kind4d_handler_at` uses `Kind4dContext` for the definition
+bits, room kind and class-4 conflict flag. `37`/`3a` remain the recovered
+no-op. `0x486cf0` is a no-op stand-in here, the `0x495ff0` already-used
+test is not persistent across derived room objects (each call records the
+effect), and the `+0x117` object cue table is not in the port, so sound
+effects record the species and tile instead of a cue id.
+
 ### Kinds 6, 8, 9 and 10: recovery tick handlers
 
 These kinds are the periodic health-repair states. They share the tile and
