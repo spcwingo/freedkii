@@ -8322,6 +8322,20 @@ Shared bodies:
 - `f6` (`0x47e1c0`): returns 1 when both dwords `creature+0x103` and
   `creature+0x107` are non-zero, else 0.
 
+**Port status for kind 30.** `f4` and `f5` now run on both actors via
+`run_kind_thrown_handler_at`, with `KindThrownContext` carrying the held
+and wall-hit targets, definition z word, ground height, saved speed, wall
+damage bonus and owner, and `KindThrownEffects` recording applied
+vectors, damage amounts, level events, held placements, cleared held
+state, wall-flip rolls and the `f6` post. `MessageBrain` carries the
+thrown direction, wall flip, old force velocity, wall-hit damage
+accumulator, held target id and scratch word; `f6` was already backed by
+the shared handler. The world derives the context from the grid and
+actor snapshots in both passes. The port's turn helpers stand in for the
+sin/cos tables, the wall-hit probe uses the matching same-tile opposite
+actor snapshot, and the saved velocity scale is a fixed stand-in in the
+world-derived context.
+
 ### Kinds 22, 23, 25, 26, 28 and 31: remaining handlers
 
 These six kinds cover 35 message rows. "Active job" again means a job id

@@ -20,8 +20,9 @@
 //! `5b`..`5f` (run through `run_kind_recovery_handler_at`), the room-job
 //! handlers `61`..`62`, `64`..`6a` and `6c`..`70` (run through
 //! `run_kind_room_job_handler_at`), the room-state handlers `73`..`79`
-//! and `8e`..`96` (run through `run_kind_room_state_handler_at`), and the
-//! simple per-message
+//! and `8e`..`96` (run through `run_kind_room_state_handler_at`), the
+//! kind-30 thrown handlers `f4`/`f5` (run through
+//! `run_kind_thrown_handler_at`), and the simple per-message
 //! bodies `47`, `4e`, `9c`, `c7`, `cc`, `cd`, `d0`,
 //! `d1`, `de`, `107`, `108`, `109`, `e0` and `fb` plus the shared no-op
 //! rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`; both creatures and
@@ -687,6 +688,18 @@ pub struct MessageBrain {
     pub training_stamp: [u64; 4],
     /// Casino target/channel flag at `brain+0xac`.
     pub casino_ac: u8,
+    /// Thrown direction at `creature+0x480` (11-bit yaw).
+    pub thrown_direction: u16,
+    /// Wall-hit flip roll at `creature+0x486`.
+    pub wall_hit_flip: i16,
+    /// Previous force velocity at `creature+0x48a`.
+    pub old_force_velocity: [u32; 3],
+    /// Wall-hit damage accumulator at `creature+0x482`.
+    pub damage_from_wall_hit: i32,
+    /// Player-held target id at `[playerRecord+0x134]`.
+    pub held_target: u32,
+    /// Player-held scratch word at `[playerRecord+0x136]`.
+    pub held_word_136: u16,
 }
 
 impl Default for MessageBrain {
@@ -870,6 +883,12 @@ impl Default for MessageBrain {
             room_job_point: None,
             training_stamp: [0; 4],
             casino_ac: 0,
+            thrown_direction: 0,
+            wall_hit_flip: 0,
+            old_force_velocity: [0; 3],
+            damage_from_wall_hit: 0,
+            held_target: 0,
+            held_word_136: 0,
         }
     }
 }

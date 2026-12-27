@@ -4640,9 +4640,9 @@ direct effect on play:
 2. **Job and room actions.** Kinds 4 and 5 now run every decoded row
    (`35`..`43`; `37`/`3a` are the recovered no-op) on both actors,
    including the shared `0x46d8a0` handler for `43`/`4d`/`78`. Kind-30
-   `f4`/`f5` thrown and wall-hit message bodies remain open as message
-   handlers, although the world's `ThrownCreature` simulation already
-   applies their velocity, wall flip, damage and grounding rules. Kinds
+   `f4`/`f5` thrown and wall-hit message bodies now run on both actors
+   through `KindThrownContext`/`KindThrownEffects`, alongside the
+   existing `f6` test and world `ThrownCreature` simulation. Kinds
    6, 8, 9 and 10 now run their decoded rows (`4f`..`55`, `5b`..`5f`)
    through `KindRecoveryContext`/`KindRecoveryEffects` on both actors,
    and kinds 11, 12 and 13 run `61`..`62`, `64`..`6a` and `6c`..`70`
@@ -4667,7 +4667,12 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest batch adds the room-state handlers for kind 14's tail
+The latest batch adds kind-30 thrown/wall-hit handlers `f4`/`f5` on both
+actors through `KindThrownContext`/`KindThrownEffects`, wired in both
+world passes from the grid and actor snapshots, with `MessageBrain`
+carrying the thrown direction, wall flip, old force velocity, wall-hit
+damage accumulator, held target id and scratch word. The previous batch
+added the room-state handlers for kind 14's tail
 `73`..`79` and kind 17's `8e`..`94`/`96` on both actors through
 `KindRoomStateContext`/`KindRoomStateEffects`, wired in both world
 passes from the grid and owned room objects, with `MessageBrain`

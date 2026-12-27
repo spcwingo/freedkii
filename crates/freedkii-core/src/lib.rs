@@ -20772,6 +20772,253 @@ fn kind_room_state_context_for(
     }
 }
 
+/// One held or hit thing for kind-30 `f4`/`f5`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KindThrownTarget {
+    /// Engine thing id.
+    pub id: u32,
+    /// Thing position in 12.12 units.
+    pub point: (i32, i32),
+    /// Thing z word before `def+0x65c` is added.
+    pub z: i32,
+}
+
+/// Headless context for kind-30 thrown/wall-hit handlers `f4`/`f5`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KindThrownContext {
+    /// Non-zero target thing from `[playerRecord+0x134]`.
+    pub held_target: Option<KindThrownTarget>,
+    /// Definition word `def+0x65c` added to held target z.
+    pub def_z_word: i32,
+    /// Ground height from `0x44d110`.
+    pub ground_height: i32,
+    /// Creature z used for the grounding test.
+    pub creature_z: i32,
+    /// Thing found by the wall-hit probe, or `None` on a miss.
+    pub wall_hit_target: Option<KindThrownTarget>,
+    /// Saved velocity `0x4a98b0` scale for wall-hit damage.
+    pub saved_speed: i32,
+    /// `brain+0x40` wall-hit damage bonus.
+    pub wall_damage_bonus: i32,
+    /// Owner/side passed to the level event and damage calls.
+    pub owner_side: u16,
+}
+
+/// Observable effects recorded by kind-30 thrown handlers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KindThrownEffects {
+    /// Vectors applied to the creature through `0x4a8ae0`.
+    pub self_vectors: Vec<[i32; 3]>,
+    /// Vectors applied to a hit thing through `0x4a8ae0`.
+    pub thing_vectors: Vec<(u32, [i32; 3])>,
+    /// Damage amounts passed to `0x4a98b0` (negative heals/damages).
+    pub damage_amounts: Vec<i32>,
+    /// Level events `(event, owner)` emitted through vtable `+0x388`.
+    pub level_events: Vec<(u16, u16)>,
+    /// Held target placements `(thing, (x, y, z))` through `0x4ac0d0`.
+    pub held_points: Vec<(u32, (i32, i32, i32))>,
+    /// Bit 8 HeldByPossessed was cleared.
+    pub cleared_held: bool,
+    /// Word `[playerRecord+0x136]` was cleared.
+    pub held_word_136_cleared: bool,
+    /// Wall-hit flip rolls written at `+0x486`.
+    pub wall_flip_rolls: Vec<i16>,
+    /// Wall-hit damage accumulator samples.
+    pub damage_from_wall_hit: i32,
+    /// Handler `f5` posted `0xf6` flag 0.
+    pub posted_f6: bool,
+}
+
+fn kind_thrown_sign(value: i32) -> i32 {
+    value.signum()
+}
+
+fn kind_thrown_direction_vector(direction: u16) -> [i32; 3] {
+    let rotated = rotate_facing((1, 0), -i32::from(direction));
+    let (x, y) = unit_12(rotated).unwrap_or((4096, 0));
+    [
+        ((x * 0x4000) >> 12) as i32,
+        ((y * 0x4000) >> 12) as i32,
+        0x4000,
+    ]
+}
+
+fn kind_thrown_heading_vector(yaw: u16, speed: i32) -> [i32; 3] {
+    let rotated = rotate_facing((0, -1), i32::from(yaw));
+    let (x, y) = unit_12(rotated).unwrap_or((0, 4096));
+    let speed = i64::from(speed);
+    [
+        ((x * speed) >> 12) as i32,
+        ((y * speed) >> 12) as i32,
+        0,
+    ]
+}
+
+fn kind_thrown_f4_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    ctx: &KindThrownContext,
+    effects: &mut KindThrownEffects,
+) -> bool {
+    if actor.brain.flags_3e9 & 0x200 != 0 {
+        actor.brain.thing_f2 ^= 1;
+        if actor.brain.post(0xf5, tick).accepted {
+            let vector =
+                kind_thrown_direction_vector(actor.brain.thrown_direction);
+            effects.self_vectors.push(vector);
+        }
+        return true;
+    }
+    if let Some(target) = ctx.held_target {
+        let out = kind_room_facing_offset(
+            target.point,
+            *actor.facing,
+            0x800,
+            0,
+        );
+        let placed = (
+            target.point.0 + (out.0 - target.point.0),
+            target.point.1 + (out.1 - target.point.1),
+            target.z + ctx.def_z_word,
+        );
+        effects.held_points.push((target.id, placed));
+        actor.brain.room_job_point = Some((placed.0, placed.1));
+        actor.brain.thing_f2 &= !1;
+    } else {
+        effects.cleared_held = actor.brain.flags_3e9 & 0x100 != 0;
+        actor.brain.flags_3e9 &= !0x100;
+        actor.brain.held_word_136 = 0;
+        effects.held_word_136_cleared = true;
+        actor.brain.thing_f2 ^= 1;
+        let _ = actor.brain.post(0xf5, tick);
+    }
+    true
+}
+
+fn kind_thrown_f5_body(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    rng: &mut u32,
+    ctx: &KindThrownContext,
+    effects: &mut KindThrownEffects,
+) -> bool {
+    *actor.facing = rotate_facing(
+        *actor.facing,
+        i32::from(actor.brain.wall_hit_flip),
+    );
+    let velocity = actor.brain.force_vector;
+    let old = actor.brain.old_force_velocity;
+    let changed = kind_thrown_sign(velocity[0] as i32)
+        != kind_thrown_sign(old[0] as i32)
+        || kind_thrown_sign(velocity[1] as i32)
+            != kind_thrown_sign(old[1] as i32);
+    if changed {
+        let roll =
+            (kind_rng_draw(rng) % 2000) as i16 - 1000;
+        actor.brain.wall_hit_flip = roll;
+        effects.wall_flip_rolls.push(roll);
+        actor.brain.damage_from_wall_hit = actor
+            .brain
+            .damage_from_wall_hit
+            .saturating_add(ctx.wall_damage_bonus);
+        effects.damage_from_wall_hit = actor.brain.damage_from_wall_hit;
+    }
+    actor.brain.old_force_velocity = velocity;
+    if ctx.creature_z == ctx.ground_height {
+        effects.level_events.push((0x75, ctx.owner_side));
+        let amount = -(
+            0x32 + actor.brain.damage_from_wall_hit
+        );
+        effects.damage_amounts.push(amount);
+        if ctx.wall_damage_bonus > 0 {
+            effects.posted_f6 = actor.brain.post(0xf6, tick).accepted;
+        }
+        return true;
+    }
+    let Some(hit) = ctx.wall_hit_target else {
+        return true;
+    };
+    if hit.id == actor.brain.held_target {
+        return true;
+    }
+    let amount = -(ctx.saved_speed >> 6);
+    effects.damage_amounts.push(amount);
+    actor.brain.damage_from_wall_hit = actor
+        .brain
+        .damage_from_wall_hit
+        .saturating_add(ctx.wall_damage_bonus);
+    effects.damage_from_wall_hit = actor.brain.damage_from_wall_hit;
+    let self_point = kind_room_job_self_point(actor.at);
+    let yaw = yaw_to_point(
+        hit.point.0 - self_point.0,
+        hit.point.1 - self_point.1,
+    );
+    let vector = kind_thrown_heading_vector(yaw, ctx.saved_speed);
+    effects.self_vectors.push(vector);
+    let roll = (kind_rng_draw(rng) % 2000) as i16 - 1000;
+    actor.brain.wall_hit_flip = roll;
+    effects.wall_flip_rolls.push(roll);
+    let copy = [
+        velocity[0] as i32,
+        velocity[1] as i32,
+        velocity[2] as i32,
+    ];
+    effects.thing_vectors.push((hit.id, copy));
+    true
+}
+
+fn kind_thrown_context_for(
+    brain: &MessageBrain,
+    grid: &Grid,
+    chase_actors: &[Kind2ActorSnapshot],
+    side: u8,
+    at: (i32, i32),
+    own_target: Option<CombatTarget>,
+) -> KindThrownContext {
+    let held_target = if brain.held_target != 0 {
+        chase_actors
+            .iter()
+            .find(|entry| {
+                entry.live
+                    && combat_target_thing_id(entry.target)
+                        == brain.held_target
+            })
+            .map(|entry| KindThrownTarget {
+                id: combat_target_thing_id(entry.target),
+                point: kind_room_job_self_point(entry.at),
+                z: 0,
+            })
+    } else {
+        None
+    };
+    let wall_hit_target = chase_actors
+        .iter()
+        .find(|entry| {
+            entry.live
+                && entry.at == at
+                && Some(entry.target) != own_target
+                && entry.side != side
+        })
+        .map(|entry| KindThrownTarget {
+            id: combat_target_thing_id(entry.target),
+            point: kind_room_job_self_point(entry.at),
+            z: 0,
+        });
+    let walkable = grid.get(at.0, at.1).is_some_and(|tile| {
+        !matches!(tile, Tile::Rock | Tile::Water | Tile::Lava)
+    });
+    KindThrownContext {
+        held_target,
+        def_z_word: 0,
+        ground_height: if walkable { 0 } else { 1 },
+        creature_z: 0,
+        wall_hit_target,
+        saved_speed: 0x400,
+        wall_damage_bonus: 1,
+        owner_side: u16::from(side),
+    }
+}
+
 macro_rules! impl_kind_handlers {
     ($ty:ty, $actor:ident) => {
         impl $ty {
@@ -21294,6 +21541,28 @@ macro_rules! impl_kind_handlers {
                     0x94 => kind_room_state_94_body(&mut actor, tick),
                     0x96 => kind_room_state_96_body(
                         &mut actor, tick, ctx, effects,
+                    ),
+                    _ => return None,
+                };
+                Some(result)
+            }
+
+            /// Run kind-30 thrown/wall-hit handlers `f4`/`f5` on either
+            /// actor.
+            pub fn run_kind_thrown_handler_at(
+                &mut self,
+                tick: u64,
+                rng: &mut u32,
+                ctx: &KindThrownContext,
+                effects: &mut KindThrownEffects,
+            ) -> Option<bool> {
+                let mut actor = $actor(self);
+                let result = match actor.brain.current {
+                    0xf4 => kind_thrown_f4_body(
+                        &mut actor, tick, ctx, effects,
+                    ),
+                    0xf5 => kind_thrown_f5_body(
+                        &mut actor, tick, rng, ctx, effects,
                     ),
                     _ => return None,
                 };
@@ -35885,6 +36154,25 @@ impl World {
                 {
                     let _ = creature.post_message(1, tick);
                 }
+                let thrown_ctx = kind_thrown_context_for(
+                    &creature.brain,
+                    &grid,
+                    &chase_actors,
+                    side,
+                    creature.at,
+                    Some(CombatTarget::Creature(creature.id)),
+                );
+                let mut thrown_effects = KindThrownEffects::default();
+                if let Some(false) = creature
+                    .run_kind_thrown_handler_at(
+                        tick,
+                        &mut self.map_rng,
+                        &thrown_ctx,
+                        &mut thrown_effects,
+                    )
+                {
+                    let _ = creature.post_message(1, tick);
+                }
                 let tile_terrain =
                     grid.terrain_code(creature.at.0, creature.at.1);
                 if let Some(false) = creature.run_hero_gate_action_handler(
@@ -39730,6 +40018,26 @@ impl World {
                             &mut self.map_rng,
                             &room_state_ctx,
                             &mut room_state_effects,
+                        )
+                    {
+                        let _ = hero.brain.post(1, self.tick);
+                    }
+                    let thrown_ctx = kind_thrown_context_for(
+                        &hero.brain,
+                        &grid,
+                        &chase_actors,
+                        side,
+                        hero.at,
+                        Some(CombatTarget::Hero(hero.id)),
+                    );
+                    let mut thrown_effects =
+                        KindThrownEffects::default();
+                    if let Some(false) = hero
+                        .run_kind_thrown_handler_at(
+                            self.tick,
+                            &mut self.map_rng,
+                            &thrown_ctx,
+                            &mut thrown_effects,
                         )
                     {
                         let _ = hero.brain.post(1, self.tick);
@@ -63932,6 +64240,186 @@ mod tests {
             41, &mut rng, &ctx, &mut effects,
         );
         assert_eq!(hero.brain.casino_ac, 1);
+    }
+
+    #[test]
+    fn kind30_thrown_handlers_run_on_both_actors() {
+        let held = KindThrownTarget {
+            id: 5,
+            point: ((4 << 12) + 0x800, (4 << 12) + 0x800),
+            z: 10,
+        };
+        let hit = KindThrownTarget {
+            id: 8,
+            point: ((5 << 12) + 0x800, (5 << 12) + 0x800),
+            z: 0,
+        };
+        let grounded = KindThrownContext {
+            held_target: Some(held),
+            def_z_word: 2,
+            ground_height: 0,
+            creature_z: 0,
+            wall_hit_target: Some(hit),
+            saved_speed: 0x400,
+            wall_damage_bonus: 2,
+            owner_side: 1,
+        };
+        let mut effects = KindThrownEffects::default();
+        let mut rng = 7u32;
+        let mut c = Creature::new(1, CreatureKind::Goblin, (3, 3));
+        c.facing = (1, 1);
+
+        c.brain.current = 0xf4;
+        c.brain.thing_f2 = 1;
+        c.brain.held_target = 5;
+        assert_eq!(
+            c.run_kind_thrown_handler_at(
+                10, &mut rng, &grounded, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(effects.held_points.len(), 1);
+        assert_eq!(effects.held_points[0].0, 5);
+        assert_eq!(effects.held_points[0].1 .2, 12);
+        assert_eq!(c.brain.thing_f2 & 1, 0);
+
+        effects = KindThrownEffects::default();
+        c.brain.current = 0xf4;
+        c.brain.held_target = 0;
+        c.brain.flags_3e9 |= 0x100;
+        c.brain.held_word_136 = 4;
+        c.brain.thing_f2 = 0;
+        c.facing = (0, -1);
+        let release = KindThrownContext {
+            held_target: None,
+            ..grounded
+        };
+        assert_eq!(
+            c.run_kind_thrown_handler_at(
+                11, &mut rng, &release, &mut effects,
+            ),
+            Some(true)
+        );
+        assert!(effects.cleared_held);
+        assert!(effects.held_word_136_cleared);
+        assert_eq!(c.brain.held_word_136, 0);
+        assert_eq!(c.brain.flags_3e9 & 0x100, 0);
+        assert_eq!(c.brain.thing_f2 & 1, 1);
+
+        effects = KindThrownEffects::default();
+        c.brain.current = 0xf4;
+        c.brain.flags_3e9 |= 0x200;
+        c.brain.thrown_direction = 0x200;
+        c.brain.thing_f2 = 0;
+        let thrown = KindThrownContext {
+            held_target: None,
+            ..grounded
+        };
+        let _ = c.run_kind_thrown_handler_at(
+            12, &mut rng, &thrown, &mut effects,
+        );
+        assert_eq!(c.brain.thing_f2 & 1, 1);
+        if c.brain.current == 0xf5 || effects.self_vectors.len() == 1 {
+            assert_eq!(effects.self_vectors.len(), 1);
+            assert_eq!(effects.self_vectors[0][2], 0x4000);
+        }
+
+        effects = KindThrownEffects::default();
+        c.brain.current = 0xf5;
+        c.brain.wall_hit_flip = 0x100;
+        c.brain.force_vector = [0x1000, 0, 0];
+        c.brain.old_force_velocity = [0, 0, 0];
+        c.brain.damage_from_wall_hit = 0;
+        c.facing = (0, -1);
+        assert_eq!(
+            c.run_kind_thrown_handler_at(
+                13, &mut rng, &grounded, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(effects.wall_flip_rolls.len(), 1);
+        assert_eq!(effects.damage_from_wall_hit, 2);
+        assert_eq!(effects.level_events, vec![(0x75, 1)]);
+        assert_eq!(effects.damage_amounts, vec![-52]);
+        assert_eq!(c.brain.old_force_velocity, [0x1000, 0, 0]);
+
+        effects = KindThrownEffects::default();
+        c.brain.current = 0xf5;
+        c.brain.wall_hit_flip = 0;
+        c.brain.force_vector = [0x1000, 0, 0];
+        c.brain.old_force_velocity = [0x2000, 0, 0];
+        c.brain.damage_from_wall_hit = 0;
+        let hit_ctx = KindThrownContext {
+            held_target: None,
+            creature_z: 1,
+            ground_height: 0,
+            ..grounded
+        };
+        assert_eq!(
+            c.run_kind_thrown_handler_at(
+                14, &mut rng, &hit_ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(effects.damage_amounts, vec![-16]);
+        assert_eq!(effects.wall_flip_rolls.len(), 1);
+        assert_eq!(effects.self_vectors.len(), 1);
+        assert_eq!(effects.thing_vectors.len(), 1);
+        assert_eq!(effects.thing_vectors[0].0, 8);
+
+        effects = KindThrownEffects::default();
+        c.brain.held_target = 5;
+        let same_ctx = KindThrownContext {
+            held_target: None,
+            wall_hit_target: Some(KindThrownTarget { id: 5, ..hit }),
+            creature_z: 1,
+            ground_height: 0,
+            ..grounded
+        };
+        assert_eq!(
+            c.run_kind_thrown_handler_at(
+                15, &mut rng, &same_ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert!(effects.damage_amounts.is_empty());
+        let miss_ctx = KindThrownContext {
+            held_target: None,
+            wall_hit_target: None,
+            creature_z: 1,
+            ground_height: 0,
+            ..grounded
+        };
+        assert_eq!(
+            c.run_kind_thrown_handler_at(
+                16, &mut rng, &miss_ctx, &mut effects,
+            ),
+            Some(true)
+        );
+        assert!(effects.damage_amounts.is_empty());
+
+        let mut hero = test_hero(911, (3, 3), 100);
+        hero.brain.current = 0xf4;
+        hero.brain.flags_3e9 |= 0x200;
+        hero.brain.thing_f2 = 0;
+        effects = KindThrownEffects::default();
+        let _ = hero.run_kind_thrown_handler_at(
+            20, &mut rng, &thrown, &mut effects,
+        );
+        assert_eq!(hero.brain.thing_f2 & 1, 1);
+        hero.brain.current = 0xf5;
+        hero.brain.force_vector = [0x1000, 0, 0];
+        hero.brain.old_force_velocity = [0, 0, 0];
+        hero.brain.damage_from_wall_hit = 0;
+        hero.facing = (0, -1);
+        effects = KindThrownEffects::default();
+        assert_eq!(
+            hero.run_kind_thrown_handler_at(
+                21, &mut rng, &grounded, &mut effects,
+            ),
+            Some(true)
+        );
+        assert_eq!(effects.level_events, vec![(0x75, 1)]);
     }
 
     #[test]
