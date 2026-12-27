@@ -9052,13 +9052,18 @@ calls.
     `0x471c10(brain, 0x80, 0)`, raises creature event 8 with
     `0x491be0(creature, 8, 0, 0)` and sets `brain+0x3ca = room+0x1d`.
     The port models the tile/side/kind-8/`0x3d` station gate, the owner
-    write, the `0x80` post and event 8; `0x4e6d60` is approximated by a
-    station object on the same tile and the coordinate tail is open. The
-    coordinate helpers are `0x4e7510`/`0x4e74f0`/`0x4e74d0`; species 8
-    rotates `creature+0x68`, clears `creature+0x66`, sets direction words at
-    `+0x44+0x51..55` from stride table `0x6b0dd0` and starts job `0x24`
-    when idle; species `0x3d` with level `+0x686 & 0x80000` clears
-    `brain+0x95`, room `+0x55` and the facing.
+    write, the `0x80` post and event 8, and both `0x44cc60` tails. On a
+    `0x44cd80` hit it sets the facing, `brain+0x101` and `brain+0xab`;
+    otherwise it keeps the station point. The coordinate helpers
+    `0x4e7510`/`0x4e74f0`/`0x4e74d0` supply the parity product: indoor
+    species 8 clears `brain+0x95`/`+0x97` and sets `+0x99` to `0x200` or
+    zero from `[0x749804]`; indoor species `0x3d` with level
+    `+0x686 & 0x80000` clears the words and facing, otherwise returns 0;
+    outdoor species 8 updates `creature+0x68`, clears `+0x66`, sets the
+    stride words at `+0x44+0x51..55` from table `0x6b0dd0` and starts job
+    `0x24` when idle or on job `0x15`. `0x4e6d60` remains a same-tile
+    station object stand-in, and the unset chair vtable `+0x20` call is a
+    false-return stand-in.
   - `80` (`0x4562e0`): restores the facing from `brain+0xab` direction
     unless `0xff`, takes permission `0x48c5d0(owner, 0x11)`, requires room
     kind `0xc` and `0x4e6d60`, uses the coordinate helpers and starts job

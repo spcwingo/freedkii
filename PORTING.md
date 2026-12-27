@@ -4671,8 +4671,13 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest batch replaces the Casino `4cd320`/`4cd4b0` and
-`44ec60`/`44ee70` manager stand-ins with nearest auto-list slot
+The latest batch ports the kind-15 handler `7f` station tail on both
+actors: wall-facing or station point, indoor wheel/chair words and
+facing, outdoor angle/stride words, and job `0x24` start/skip, with
+focused creature and hero tests. The same-tile `0x4e6d60` station
+selection and the unset chair vtable `+0x20` cleanup remain
+stand-ins. The previous batch replaced the Casino `4cd320`/`4cd4b0`
+and `44ec60`/`44ee70` manager stand-ins with nearest auto-list slot
 selection, slot-priority tile resolution, the species-`0x57`
 deterministic jitter and tile-RNG approach points for handler `8e`, with
 focused selection, point and fallback tests. The definition half-size

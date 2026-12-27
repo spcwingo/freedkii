@@ -8466,13 +8466,38 @@ impl Creature {
     /// the port checks against the station offset from the tile centre.
     /// On success it records the room owner in [`Creature::prison_owner`]
     /// and posts `0x80`. The world raises creature event 8 when this
-    /// returns `Some(true)`. The action/coordinate tail (`creature+0x64`,
-    /// `+0x68`, `+0x66`, `+0xf5`, jobs `0x24`/`0x25`) stays unported.
+    /// returns `Some(true)`. The tail then sets the wall-facing angle or
+    /// station point, applies the indoor or outdoor station branch, and
+    /// starts job `0x24` on a kind-8 wheel when no active job other than
+    /// `0x15` holds the creature. Uses default station context; the world
+    /// calls [`Creature::run_torture_message_handler_full_at`].
     pub fn run_torture_message_handler_at(
         &mut self,
         tile: Option<Tile>,
         side: u8,
         station: Option<RoomObject>,
+        tick: u64,
+    ) -> Option<bool> {
+        let flags = self.kind.scoring_flags();
+        self.run_torture_message_handler_full_at(
+            tile,
+            side,
+            station,
+            TortureStationContext::default(),
+            flags,
+            tick,
+        )
+    }
+
+    /// [`Creature::run_torture_message_handler_at`] with the station
+    /// context and creature definition flags derived by the world.
+    pub(crate) fn run_torture_message_handler_full_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        station: Option<RoomObject>,
+        context: TortureStationContext,
+        record_flags: u32,
         tick: u64,
     ) -> Option<bool> {
         if self.brain.current != 0x7f {
@@ -8497,8 +8522,27 @@ impl Creature {
             return Some(false);
         }
         self.prison_owner = u16::from(station.owner) + 1;
+        let point = apply_torture_message_position(
+            &mut self.brain,
+            &mut self.facing,
+            self.at,
+            &station,
+            context,
+        );
+        self.brain.torture_point = point;
         let _ = self.post_message(0x80, tick);
-        Some(true)
+        let tail = apply_torture_message_tail(
+            &mut self.brain,
+            &mut self.facing,
+            &station,
+            context,
+            record_flags,
+            self.action_id,
+        );
+        if tail.start_job_24 {
+            let _ = start_action_block(self, 0x24, station.at, None);
+        }
+        Some(tail.result)
     }
 
     /// Run the kind-15 Torture Chamber work handler `0x80`.
@@ -12754,7 +12798,7 @@ impl Hero {
     }
 
     ///
-    /// Same station, same-tile and offset gates as
+    /// Same station, same-tile, offset and tail rules as
     /// [`Creature::run_torture_message_handler_at`]; records the owner in
     /// [`Hero::prison_owner`] and posts `0x80`.
     pub fn run_torture_message_handler_at(
@@ -12762,6 +12806,28 @@ impl Hero {
         tile: Option<Tile>,
         side: u8,
         station: Option<RoomObject>,
+        tick: u64,
+    ) -> Option<bool> {
+        let flags = self.kind.scoring_flags();
+        self.run_torture_message_handler_full_at(
+            tile,
+            side,
+            station,
+            TortureStationContext::default(),
+            flags,
+            tick,
+        )
+    }
+
+    /// [`Hero::run_torture_message_handler_at`] with the station context
+    /// and hero definition flags derived by the world.
+    pub(crate) fn run_torture_message_handler_full_at(
+        &mut self,
+        tile: Option<Tile>,
+        side: u8,
+        station: Option<RoomObject>,
+        context: TortureStationContext,
+        record_flags: u32,
         tick: u64,
     ) -> Option<bool> {
         if self.brain.current != 0x7f {
@@ -12786,8 +12852,32 @@ impl Hero {
             return Some(false);
         }
         self.prison_owner = u16::from(station.owner) + 1;
+        let point = apply_torture_message_position(
+            &mut self.brain,
+            &mut self.facing,
+            self.at,
+            &station,
+            context,
+        );
+        self.brain.torture_point = point;
         let _ = self.brain.post(0x80, tick);
-        Some(true)
+        let tail = apply_torture_message_tail(
+            &mut self.brain,
+            &mut self.facing,
+            &station,
+            context,
+            record_flags,
+            self.action_id,
+        );
+        if tail.start_job_24 {
+            let _ = start_hero_action_block(
+                self,
+                0x24,
+                station.at,
+                None,
+            );
+        }
+        Some(tail.result)
     }
 
     /// Hero state-15 enter `0x4760f0`; see
@@ -24104,6 +24194,123 @@ fn torture_kill_roll(map_rng: &mut u32) -> u32 {
 enum TortureTail {
     DirectFalse,
     Continue { setup_complete: bool },
+}
+
+/// Result of kind-15 handler `0x7f`'s station tail.
+struct TortureMessageTail {
+    /// Value returned by the handler.
+    result: bool,
+    /// Whether the caller starts job `0x24` on the station tile.
+    start_job_24: bool,
+}
+
+/// Apply `0x44cd80`'s wall direction or the station point at `0x7f`.
+fn apply_torture_message_position(
+    brain: &mut MessageBrain,
+    facing: &mut (i32, i32),
+    at: (i32, i32),
+    station: &RoomObject,
+    context: TortureStationContext,
+) -> (i32, i32, i32) {
+    brain.torture_dir = context.dir.unwrap_or(0xff);
+    if let Some(dir) = context.dir {
+        let angle = (((i32::from(dir) + 2) & 3) << 9) & 0x7ff;
+        brain.torture_facing = angle as u16;
+        brain.torture_saved_facing = angle as u16;
+        *facing = rotate_facing((0, -1), angle);
+        return (at.0 * 0x1000 + 0x800, at.1 * 0x1000 + 0x800, 0);
+    }
+    (
+        station.at.0 * 0x1000 + 0x800 + station.offset.0,
+        station.at.1 * 0x1000 + 0x800 + station.offset.1,
+        0,
+    )
+}
+
+/// Apply the `0x7f` station tail selected by `0x44cc60(tile)`.
+fn apply_torture_message_tail(
+    brain: &mut MessageBrain,
+    facing: &mut (i32, i32),
+    station: &RoomObject,
+    context: TortureStationContext,
+    record_flags: u32,
+    action_id: u8,
+) -> TortureMessageTail {
+    let center = (
+        station.at.0 * 0x1000 + 0x800,
+        station.at.1 * 0x1000 + 0x800,
+        0,
+    );
+    if context.indoor {
+        match station.kind {
+            8 => {
+                brain.torture_point = center;
+                brain.torture_word_95 = 0;
+                brain.torture_word_97 = 0;
+                brain.torture_word_99 = if context.table_offsets {
+                    0x200
+                } else {
+                    0
+                };
+                TortureMessageTail {
+                    result: true,
+                    start_job_24: false,
+                }
+            }
+            0x3d => {
+                let result = record_flags & 0x80000 != 0;
+                if result {
+                    brain.torture_point = center;
+                    brain.torture_word_95 = 0;
+                    brain.torture_word_97 = 0;
+                    brain.torture_word_99 = 0;
+                    brain.torture_facing = 0;
+                    *facing = (0, -1);
+                }
+                TortureMessageTail {
+                    result,
+                    start_job_24: false,
+                }
+            }
+            _ => TortureMessageTail {
+                result: true,
+                start_job_24: false,
+            },
+        }
+    } else {
+        if station.kind != 8 {
+            return TortureMessageTail {
+                result: true,
+                start_job_24: false,
+            };
+        }
+        let sum = station.at.0 + station.at.1;
+        let product = ((sum & 3) + 4)
+            * if sum & 1 != 0 { 1 } else { -1 };
+        brain.torture_word_68 =
+            (i32::from(brain.torture_word_68) + product)
+                .rem_euclid(0x800) as u16;
+        brain.torture_word_66 = 0;
+        brain.torture_point = (
+            station.at.0 * 0x1000 + 0x800 + station.offset.0,
+            station.at.1 * 0x1000 + 0x800 + station.offset.1,
+            0,
+        );
+        let (ox, oy) = if context.table_offsets {
+            let idx = (usize::from(station.facing) >> 9) & 3;
+            let (dx, dy) = TORTURE_WHEEL_STRIDE[idx];
+            (dx * 450, dy * 450)
+        } else {
+            (0, 0)
+        };
+        brain.torture_word_95 = ox as i16 as u16;
+        brain.torture_word_97 = oy as i16 as u16;
+        brain.torture_word_99 = 0x800;
+        TortureMessageTail {
+            result: true,
+            start_job_24: action_id == 0 || action_id == 0x15,
+        }
+    }
 }
 
 /// Restore the facing saved at `brain+0xab` unless it is `0xff`.
@@ -37109,10 +37316,21 @@ impl World {
                         && object.owner == side
                         && matches!(object.kind, 8 | 0x3d)
                 });
-                match creature.run_torture_message_handler_at(
+                let station_context = station
+                    .map(|station| {
+                        torture_contexts
+                            .get(&Self::torture_station_key(&station))
+                            .copied()
+                            .unwrap_or_default()
+                    })
+                    .unwrap_or_default();
+                let station_flags = creature.kind.scoring_flags();
+                match creature.run_torture_message_handler_full_at(
                     room_tile,
                     side,
                     station,
+                    station_context,
+                    station_flags,
                     tick,
                 ) {
                     Some(true) => tortured_raises.push(creature.id),
@@ -40961,11 +41179,21 @@ impl World {
                                 && object.owner == side
                                 && matches!(object.kind, 8 | 0x3d)
                         });
+                    let station_context = station
+                        .map(|station| {
+                            torture_contexts
+                                .get(&Self::torture_station_key(&station))
+                                .copied()
+                                .unwrap_or_default()
+                        })
+                        .unwrap_or_default();
                     if let Some(false) =
-                        hero.run_torture_message_handler_at(
+                        hero.run_torture_message_handler_full_at(
                             room_tile,
                             side,
                             station,
+                            station_context,
+                            flags,
                             self.tick,
                         )
                     {
@@ -52516,6 +52744,211 @@ mod tests {
             call(&mut creature, Some(Tile::TortureChamber), Some(station)),
             None
         );
+    }
+
+    #[test]
+    fn torture_message_7f_tail_applies_direction_and_outdoor_wheel() {
+        let station = RoomObject {
+            kind: 8,
+            at: (4, 4),
+            owner: 3,
+            room: RoomKind::TortureChamber,
+            facing: 0x200,
+            offset: (0x100, -0x80),
+        };
+        let outdoor = TortureStationContext {
+            dir: None,
+            indoor: false,
+            table_offsets: true,
+        };
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.owner = 3;
+        creature.brain.current = 0x7f;
+        creature.brain.torture_word_68 = 0x7fe;
+        creature.brain.torture_word_66 = 9;
+        assert_eq!(
+            creature.run_torture_message_handler_full_at(
+                Some(Tile::TortureChamber),
+                3,
+                Some(station),
+                outdoor,
+                0x80000,
+                10,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.current, 0x80);
+        assert_eq!(creature.prison_owner, 4);
+        assert_eq!(creature.brain.torture_dir, 0xff);
+        assert_eq!(creature.brain.torture_point, (0x4900, 0x4780, 0));
+        assert_eq!(creature.brain.torture_word_68, 0x7fa);
+        assert_eq!(creature.brain.torture_word_66, 0);
+        assert_eq!(creature.brain.torture_word_95, 450);
+        assert_eq!(creature.brain.torture_word_97, 0);
+        assert_eq!(creature.brain.torture_word_99, 0x800);
+        assert_eq!(creature.action_id, 0x24);
+        assert_eq!(creature.action_target, (4, 4));
+        creature.brain.current = 0x7f;
+        creature.action_id = 0x24;
+        creature.action_timer = 7;
+        assert_eq!(
+            creature.run_torture_message_handler_full_at(
+                Some(Tile::TortureChamber),
+                3,
+                Some(station),
+                outdoor,
+                0x80000,
+                11,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.action_id, 0x24);
+        assert_eq!(creature.action_timer, 7);
+        creature.brain.current = 0x7f;
+        creature.action_id = 0x15;
+        creature.action_timer = 7;
+        assert_eq!(
+            creature.run_torture_message_handler_full_at(
+                Some(Tile::TortureChamber),
+                3,
+                Some(station),
+                outdoor,
+                0x80000,
+                12,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.action_id, 0x24);
+        assert_eq!(creature.action_timer, 0);
+    }
+
+    #[test]
+    fn torture_message_7f_tail_sets_direction_and_indoor_branches() {
+        let station = RoomObject {
+            kind: 8,
+            at: (4, 4),
+            owner: 3,
+            room: RoomKind::TortureChamber,
+            facing: 0,
+            offset: (0, 0),
+        };
+        let indoor = TortureStationContext {
+            dir: Some(1),
+            indoor: true,
+            table_offsets: true,
+        };
+        let mut creature = Creature::new(1, CreatureKind::Goblin, (4, 4));
+        creature.owner = 3;
+        creature.brain.current = 0x7f;
+        creature.action_id = 0x24;
+        creature.action_timer = 7;
+        creature.facing = (1, 0);
+        creature.brain.torture_word_68 = 5;
+        creature.brain.torture_word_66 = 6;
+        assert_eq!(
+            creature.run_torture_message_handler_full_at(
+                Some(Tile::TortureChamber),
+                3,
+                Some(station),
+                indoor,
+                0x80000,
+                20,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.brain.torture_dir, 1);
+        assert_eq!(creature.brain.torture_facing, 0x600);
+        assert_eq!(creature.brain.torture_saved_facing, 0x600);
+        assert_eq!(creature.brain.torture_point, (0x4800, 0x4800, 0));
+        assert_eq!(
+            creature.facing,
+            rotate_facing((0, -1), 0x600)
+        );
+        assert_eq!(creature.brain.torture_word_68, 5);
+        assert_eq!(creature.brain.torture_word_66, 6);
+        assert_eq!(creature.brain.torture_word_95, 0);
+        assert_eq!(creature.brain.torture_word_97, 0);
+        assert_eq!(creature.brain.torture_word_99, 0x200);
+        assert_eq!(creature.action_id, 0x24);
+        assert_eq!(creature.action_timer, 7);
+        let chair = RoomObject { kind: 0x3d, ..station };
+        creature.brain.current = 0x7f;
+        creature.facing = (1, 0);
+        creature.brain.torture_word_95 = 5;
+        assert_eq!(
+            creature.run_torture_message_handler_full_at(
+                Some(Tile::TortureChamber),
+                3,
+                Some(chair),
+                indoor,
+                0,
+                21,
+            ),
+            Some(false)
+        );
+        assert_eq!(
+            creature.facing,
+            rotate_facing((0, -1), 0x600)
+        );
+        assert_eq!(creature.brain.torture_word_95, 5);
+        creature.brain.current = 0x7f;
+        creature.facing = (1, 0);
+        assert_eq!(
+            creature.run_torture_message_handler_full_at(
+                Some(Tile::TortureChamber),
+                3,
+                Some(chair),
+                indoor,
+                0x80000,
+                22,
+            ),
+            Some(true)
+        );
+        assert_eq!(creature.facing, (0, -1));
+        assert_eq!(creature.brain.torture_facing, 0);
+        assert_eq!(creature.brain.torture_word_95, 0);
+        assert_eq!(creature.brain.torture_word_97, 0);
+        assert_eq!(creature.brain.torture_word_99, 0);
+    }
+
+    #[test]
+    fn torture_message_7f_tail_applies_to_hero() {
+        let station = RoomObject {
+            kind: 8,
+            at: (4, 4),
+            owner: 3,
+            room: RoomKind::TortureChamber,
+            facing: 0,
+            offset: (0, 0),
+        };
+        let outdoor = TortureStationContext {
+            dir: None,
+            indoor: false,
+            table_offsets: false,
+        };
+        let mut hero = test_hero(7, (4, 4), 100);
+        hero.brain.current = 0x7f;
+        hero.action_id = 0x15;
+        hero.action_timer = 99;
+        assert_eq!(
+            hero.run_torture_message_handler_full_at(
+                Some(Tile::TortureChamber),
+                3,
+                Some(station),
+                outdoor,
+                0x80000,
+                30,
+            ),
+            Some(true)
+        );
+        assert_eq!(hero.brain.current, 0x80);
+        assert_eq!(hero.prison_owner, 4);
+        assert_eq!(hero.brain.torture_word_68, 0x7fc);
+        assert_eq!(hero.brain.torture_word_95, 0);
+        assert_eq!(hero.brain.torture_word_97, 0);
+        assert_eq!(hero.brain.torture_word_99, 0x800);
+        assert_eq!(hero.action_id, 0x24);
+        assert_eq!(hero.action_timer, 0);
     }
 
     #[test]
