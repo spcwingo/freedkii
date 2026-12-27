@@ -4671,7 +4671,13 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest batch adds `OwnerPermissions` (`World::owner_permissions`)
+The latest batch replaces the Casino `4cd320`/`4cd4b0` and
+`44ec60`/`44ee70` manager stand-ins with nearest auto-list slot
+selection, slot-priority tile resolution, the species-`0x57`
+deterministic jitter and tile-RNG approach points for handler `8e`, with
+focused selection, point and fallback tests. The definition half-size
+radius source remains a `0x800` stand-in. The previous batch added
+`OwnerPermissions` (`World::owner_permissions`)
 modelling the 42 `0x48c5d0` entry bits and five special owner flags
 from the decoded `0x48c5f0`/`0x48c6bc` mapping, and resolves room-job
 and room-state permission gates through it with tests for the map and

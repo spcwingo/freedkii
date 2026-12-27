@@ -9137,9 +9137,17 @@ handler). The context carries room flags `+0x41`/`+0x53`, rolls, chain
 count, period, target species/chain flags, permission gates and owner
 word; effects record sounds, manager calls, permissions, used things,
 timer writes and owner messages. `0x486cf0` clears reach bits 17/18 and
-the path target through `kind_cancel_path_motion`,
-`0x4cd320`/`0x4cd4b0`/`0x44ec60`/`0x44ee70` are recorded manager calls,
-and `0x48c5d0` permissions are a context gate with recorded requests.
+the path target through `kind_cancel_path_motion`, and `0x48c5d0`
+permissions are a context gate with recorded requests.
+`0x4cd320`/`0x4cd4b0` now scan the room auto-list chain for the nearest
+object in species slots 0..2 or 3..5 using the scaled squared distance;
+the caller then resolves the selected tile by slot priority (`0x44ec60`)
+or fixed species `0x44` (`0x44ee70`). Both write the target id to
+`brain+0xb1`, add an interaction radius along a sin/cos table direction,
+and post point `0x91` or `0x8f` with flag `0x80`; species `0x57` uses
+the deterministic coordinate LCG rather than the tile manager RNG.
+The port models the slots, selection order, RNG draws and points, with
+the definition half-size sum behind the radius still a `0x800` stand-in.
 
 **Room manager and permission audit.** The permission helper
 `0x48c5d0(owner, id)` is two functions: `0x48c5f0` maps id `0x25` to
@@ -9157,10 +9165,10 @@ entry bit directly). The port models this with `OwnerPermissions`,
 stored per side in `World::owner_permissions`: 42 entry bits plus the
 five special flags, with the room-job and room-state context builders
 resolving their permission gates through `granted`/`raw_granted`. The
-casino managers `0x4cd320`/`0x4cd4b0` scan rooms and tile chains for
-casino targets, and `0x44ec60`/`0x44ee70` walk room chains and set
-`brain+0xb1`; they remain recorded calls plus the context target rather
-than full searches.
+casino managers `0x4cd320`/`0x4cd4b0` now select the nearest auto-list
+slot object and `0x44ec60`/`0x44ee70` resolve the target tile and
+jittered approach point as described under the kind-17 status above;
+only the definition-size source for the radius stays a stand-in.
 
 ### Kind 3: the 43 job handlers
 

@@ -20465,6 +20465,21 @@ fn kind_room_job_context_for(
     }
 }
 
+/// One Casino room object selected by `0x4cd320` or `0x4cd4b0`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KindCasinoSlot {
+    /// Thing species byte (`thing+0x12b`).
+    pub species: u8,
+    /// Tile holding the object.
+    pub at: (i32, i32),
+    /// Object centre in 12.12 units.
+    pub point: (i32, i32),
+    /// Facing word (`thing+0xf3`), in 1/2048 turns.
+    pub facing: u16,
+    /// Engine thing id (`thing+4`).
+    pub thing_id: u32,
+}
+
 /// Headless context for the Prison tail `73`..`79` and Casino states
 /// `8e`..`96`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20529,6 +20544,12 @@ pub struct KindRoomStateContext {
     pub permission_8: bool,
     /// Prison fallback owner word `[owner+0x6c3]` byte.
     pub owner_byte_6c3: u8,
+    /// Nearest object from Casino auto-list slots 0..2 (`0x4cd320`).
+    pub casino_primary: Option<KindCasinoSlot>,
+    /// Nearest object from Casino auto-list slots 3..5 (`0x4cd4b0`).
+    pub casino_secondary: Option<KindCasinoSlot>,
+    /// Interaction radius from `def+0xf8` and `def+0x63a`.
+    pub casino_radius: i32,
 }
 
 /// Observable effects recorded by room-state handlers.
@@ -20698,6 +20719,158 @@ fn kind_room_state_79_body(
     true
 }
 
+fn kind_casino_slot_for(object: &RoomObject) -> KindCasinoSlot {
+    KindCasinoSlot {
+        species: object.kind,
+        at: object.at,
+        point: (
+            (object.at.0 << 12) + 0x800 + object.offset.0,
+            (object.at.1 << 12) + 0x800 + object.offset.1,
+        ),
+        facing: object.facing,
+        thing_id: u32::from(object.kind),
+    }
+}
+
+fn kind_casino_nearest(
+    objects: &[RoomObject],
+    side: u8,
+    room: RoomKind,
+    from: (i32, i32),
+    slots: &[u8],
+) -> Option<KindCasinoSlot> {
+    let from = motion::SubTilePoint {
+        x: (from.0 << 12) + 0x800,
+        y: (from.1 << 12) + 0x800,
+        z: 0,
+    };
+    let mut best: Option<(i64, KindCasinoSlot)> = None;
+    for object in objects.iter().filter(|object| {
+        object.owner == side
+            && object.room == room
+            && slots.contains(&object.kind)
+    }) {
+        let slot = kind_casino_slot_for(object);
+        let to = motion::SubTilePoint {
+            x: slot.point.0,
+            y: slot.point.1,
+            z: 0,
+        };
+        let distance = motion::arrival_distance(from, to);
+        if best.map_or(true, |(best, _)| distance < best) {
+            best = Some((distance, slot));
+        }
+    }
+    best.map(|(_, slot)| slot)
+}
+
+fn kind_casino_tile_target(
+    objects: &[RoomObject],
+    side: u8,
+    room: RoomKind,
+    at: (i32, i32),
+    slots: &[u8],
+) -> Option<KindCasinoSlot> {
+    for &wanted in slots {
+        if wanted == 0 {
+            continue;
+        }
+        if let Some(object) = objects.iter().find(|object| {
+            object.kind == wanted
+                && object.owner == side
+                && object.room == room
+                && object.at == at
+        }) {
+            return Some(kind_casino_slot_for(object));
+        }
+    }
+    None
+}
+
+fn kind_casino_recovery_target(
+    slot: KindCasinoSlot,
+) -> KindRecoveryTarget {
+    let (sx, sy) = dir_offset(slot.facing as u8, 0x1000);
+    KindRecoveryTarget {
+        species: slot.species,
+        at: slot.at,
+        point: slot.point,
+        thing_id: slot.thing_id,
+        facing: (i32::from(sx), i32::from(sy)),
+        flags_f0: slot.facing as u8,
+    }
+}
+
+fn kind_casino_jitter(
+    base: (i32, i32),
+    index: u16,
+    radius: i32,
+) -> (i32, i32) {
+    let dx = (i64::from(motion::cos_angle_6b61e8(index))
+        * i64::from(radius))
+        >> 16;
+    let dy = (i64::from(motion::sin_angle_6b59e8(index))
+        * i64::from(radius))
+        >> 16;
+    (base.0 + dx as i32, base.1 + dy as i32)
+}
+
+fn kind_casino_post_ec60(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    rng: &mut u32,
+    target: KindCasinoSlot,
+    radius: i32,
+) -> bool {
+    let base = (
+        (target.at.0 << 12) + 0x800,
+        (target.at.1 << 12) + 0x800,
+    );
+    let index = if target.species == 0x57 {
+        let ox = (target.point.0 >> 12) as u32;
+        let oy = (target.point.1 >> 12) as u32;
+        let xs = ox
+            .wrapping_mul(0x19660d)
+            .wrapping_add(0x3c6ef35f)
+            .rotate_right(13);
+        let ys = oy
+            .wrapping_mul(0x19660d)
+            .wrapping_add(0x3c6ef35f)
+            .rotate_right(13);
+        let mixed = (xs % 0x16f2) ^ (ys % 0x2286);
+        let drawn = mixed
+            .wrapping_mul(0x19660d)
+            .wrapping_add(0x3c6ef35f)
+            .rotate_right(13);
+        (((drawn & 1) + 1) << 10) as u16 & 0x7ff
+    } else {
+        (kind_rng_draw(rng) & 0x7ff) as u16
+    };
+    let point = kind_casino_jitter(base, index, radius);
+    actor.brain.room_job_thing = target.thing_id;
+    actor.brain.room_job_point = Some(point);
+    kind_recovery_post_point(actor, tick, point, 0x91, 0x80)
+}
+
+fn kind_casino_post_ee70(
+    actor: &mut KindActor<'_>,
+    tick: u64,
+    rng: &mut u32,
+    target: KindCasinoSlot,
+    radius: i32,
+) -> bool {
+    let draw = kind_rng_draw(rng);
+    let facing = (target.facing >> 2) as u8 as i8;
+    let index = ((i32::from(facing) << 9)
+        + (draw & 0x1ff) as i32
+        + 0x100)
+        & 0x7ff;
+    let point = kind_casino_jitter(target.point, index as u16, radius);
+    actor.brain.room_job_thing = target.thing_id;
+    actor.brain.room_job_point = Some(point);
+    kind_recovery_post_point(actor, tick, point, 0x8f, 0x80)
+}
+
 fn kind_room_state_8e_body(
     actor: &mut KindActor<'_>,
     tick: u64,
@@ -20723,18 +20896,49 @@ fn kind_room_state_8e_body(
     }
     actor.brain.casino_ac = 1;
     actor.brain.room_job_timer = 0;
+    let radius = if ctx.casino_radius == 0 {
+        0x800
+    } else {
+        ctx.casino_radius
+    };
+    let primary = ctx.casino_primary.or_else(|| {
+        ctx.target.map(|target| KindCasinoSlot {
+            species: target.species,
+            at: target.at,
+            point: target.point,
+            facing: 0,
+            thing_id: target.thing_id,
+        })
+    });
+    let secondary = ctx.casino_secondary;
     let bit = kind_rng_draw(rng) & 1;
-    let first = if bit == 0 { 0x4cd3 } else { 0x4cd4 };
-    let second = if bit == 0 { 0x44ec } else { 0x44ee };
-    effects.manager_calls.push((first, 0));
-    effects.manager_calls.push((second, 0));
+    let order = if bit == 0 {
+        [(0x4cd4, 0x44ee, true, secondary),
+         (0x4cd3, 0x44ec, false, primary)]
+    } else {
+        [(0x4cd3, 0x44ec, false, primary),
+         (0x4cd4, 0x44ee, true, secondary)]
+    };
+    for (picker, resolver, is_secondary, target) in order {
+        effects.manager_calls.push((picker, 0));
+        let Some(target) = target else {
+            continue;
+        };
+        effects.manager_calls.push((resolver, 0));
+        return if is_secondary {
+            kind_casino_post_ee70(
+                actor, tick, rng, target, radius,
+            )
+        } else {
+            kind_casino_post_ec60(
+                actor, tick, rng, target, radius,
+            )
+        };
+    }
     effects.manager_calls.push((0x4d9f, 1));
-    let point = ctx
-        .target
-        .map(|target| target.point)
-        .unwrap_or(self_point);
-    actor.brain.room_job_point = Some(point);
-    kind_recovery_post_point(actor, tick, point, 0x93, 0x80)
+    actor.brain.room_job_thing = 0;
+    actor.brain.room_job_point = Some(self_point);
+    kind_recovery_post_point(actor, tick, self_point, 0x93, 0x80)
 }
 
 fn kind_room_state_8f_body(
@@ -20905,10 +21109,47 @@ fn kind_room_state_context_for(
     let rec = kind_recovery_context_for(
         grid, objects, side, keeper, at, current,
     );
+    let tile = grid.get(at.0, at.1);
+    let owned = tile_owned_by_side(
+        grid.owner(at.0, at.1), side, keeper,
+    );
+    let room_kind = if owned {
+        tile.and_then(Tile::room)
+    } else {
+        None
+    };
+    let slots = room_kind.map(room_object_list).unwrap_or([0; 6]);
+    let casino_primary = room_kind.and_then(|room| {
+        let near = kind_casino_nearest(
+            objects, side, room, at, &slots[..3],
+        )?;
+        Some(
+            kind_casino_tile_target(
+                objects, side, room, near.at, &slots[..3],
+            )
+            .unwrap_or(near),
+        )
+    });
+    let casino_secondary = room_kind.and_then(|room| {
+        let near = kind_casino_nearest(
+            objects, side, room, at, &slots[3..6],
+        )?;
+        kind_casino_tile_target(
+            objects, side, room, near.at, &[0x44],
+        )
+    });
+    let target = if matches!(current, 0x8e..=0x96) {
+        casino_primary
+            .or(casino_secondary)
+            .map(kind_casino_recovery_target)
+            .or(rec.target)
+    } else {
+        rec.target
+    };
     KindRoomStateContext {
         tile_kind_ok: rec.tile_kind_ok,
         room_member: rec.room_member,
-        target: rec.target,
+        target,
         roll_ok: true,
         timer_due: false,
         heal_scale: 100,
@@ -20927,7 +21168,7 @@ fn kind_room_state_context_for(
         roll_second: 0,
         chain_count: 0,
         period: 1,
-        species_57: false,
+        species_57: target.is_some_and(|target| target.species == 0x57),
         chain_1e: false,
         alt_thing: false,
         permission_22: permissions.granted(0x22),
@@ -20936,6 +21177,9 @@ fn kind_room_state_context_for(
         permission_1c: permissions.granted(0x1c),
         permission_8: permissions.granted(8),
         owner_byte_6c3: 0,
+        casino_primary,
+        casino_secondary,
+        casino_radius: 0x800,
     }
 }
 
@@ -64557,6 +64801,9 @@ mod tests {
             permission_1c: true,
             permission_8: false,
             owner_byte_6c3: 4,
+            casino_primary: None,
+            casino_secondary: None,
+            casino_radius: 0,
         };
         let mut effects = KindRoomStateEffects::default();
         let mut rng = 7u32;
@@ -64656,7 +64903,12 @@ mod tests {
             19, &mut rng, &ctx, &mut effects,
         );
         assert_eq!(c.brain.casino_ac, 1);
-        assert_eq!(effects.manager_calls.len(), 3);
+        assert_eq!(
+            effects.manager_calls,
+            vec![(0x4cd3, 0), (0x44ec, 0)]
+        );
+        assert_eq!(c.brain.outer, 0x91);
+        assert_eq!(c.brain.room_job_thing, 0x57);
 
         effects = KindRoomStateEffects::default();
         c.brain.current = 0x8f;
@@ -64753,6 +65005,112 @@ mod tests {
             41, &mut rng, &ctx, &mut effects,
         );
         assert_eq!(hero.brain.casino_ac, 1);
+    }
+
+    #[test]
+    fn casino_slots_select_nearest_and_resolve_tile_priority() {
+        let object = |kind, at| RoomObject {
+            kind,
+            at,
+            owner: 1,
+            room: RoomKind::Casino,
+            facing: 0,
+            offset: (0, 0),
+        };
+        let objects = vec![
+            object(0x3b, (5, 5)),
+            object(0x57, (5, 5)),
+            object(0x44, (7, 5)),
+            object(0x44, (6, 5)),
+        ];
+        let slots = room_object_list(RoomKind::Casino);
+        let near = kind_casino_nearest(
+            &objects, 1, RoomKind::Casino, (4, 5), &slots[..3],
+        )
+        .expect("slot 1 is nearest");
+        assert_eq!(near.species, 0x3b);
+        let resolved = kind_casino_tile_target(
+            &objects, 1, RoomKind::Casino, near.at, &slots[..3],
+        )
+        .expect("slot 0 wins on the selected tile");
+        assert_eq!(resolved.species, 0x57);
+        let secondary = kind_casino_nearest(
+            &objects, 1, RoomKind::Casino, (4, 5), &slots[3..6],
+        )
+        .expect("slot 3 exists");
+        assert_eq!(secondary.at, (6, 5));
+    }
+
+    #[test]
+    fn casino_8e_posts_jittered_slot_points_and_falls_back() {
+        let mut ctx = KindRoomStateContext {
+            tile_kind_ok: true,
+            room_member: true,
+            room_53: true,
+            casino_radius: 0x800,
+            ..KindRoomStateContext::default()
+        };
+        let mut c = Creature::new(1, CreatureKind::Goblin, (3, 3));
+        let mut effects = KindRoomStateEffects::default();
+        let mut rng = 7u32;
+        ctx.casino_primary = Some(KindCasinoSlot {
+            species: 0x57,
+            at: (4, 4),
+            point: ((4 << 12) + 0x800, (4 << 12) + 0x800),
+            facing: 0,
+            thing_id: 0x57,
+        });
+        c.brain.current = 0x8e;
+        let _ = c.run_kind_room_state_handler_at(
+            1, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(c.brain.outer, 0x91);
+        assert_eq!(c.brain.point_flag, 0x80);
+        assert_eq!(
+            c.brain.room_job_point,
+            Some(((4 << 12) + 0x1000, (4 << 12) + 0x800))
+        );
+        assert_eq!(
+            effects.manager_calls,
+            vec![(0x4cd3, 0), (0x44ec, 0)]
+        );
+        assert_eq!(rng, 0x3d20bdba, "species 0x57 uses no tile RNG");
+
+        let point = ((4 << 12) + 0x840, (4 << 12) + 0x7c0);
+        ctx.casino_primary = None;
+        ctx.casino_secondary = Some(KindCasinoSlot {
+            species: 0x44,
+            at: (4, 4),
+            point,
+            facing: 0x80,
+            thing_id: 0x44,
+        });
+        c.brain.current = 0x8e;
+        effects = KindRoomStateEffects::default();
+        rng = 1;
+        let _ = c.run_kind_room_state_handler_at(
+            2, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(c.brain.outer, 0x8f);
+        assert_eq!(
+            effects.manager_calls,
+            vec![(0x4cd4, 0), (0x44ee, 0)]
+        );
+        assert_ne!(c.brain.room_job_point, Some(point));
+
+        ctx.casino_secondary = None;
+        c.brain.current = 0x8e;
+        effects = KindRoomStateEffects::default();
+        rng = 1;
+        let _ = c.run_kind_room_state_handler_at(
+            3, &mut rng, &ctx, &mut effects,
+        );
+        assert_eq!(c.brain.outer, 0x93);
+        assert_eq!(c.brain.room_job_thing, 0);
+        assert_eq!(
+            effects.manager_calls,
+            vec![(0x4cd4, 0), (0x4cd3, 0), (0x4d9f, 1)]
+        );
     }
 
     #[test]
