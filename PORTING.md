@@ -4445,8 +4445,12 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   the `+0xef4` threshold by level row 24, and either converts the owner or
   rolls variable 234 for a kill. Leave clears `TortureVoluntary` (bit 12),
   when it was clear zeroes `brain+0x6e`, and toggles bit 0 of `creature+0xf2`
-  (`MessageBrain::thing_f2`). The player relationship
-  matrix, room reveal/events and station bit toggles remain stand-ins.
+  (`MessageBrain::thing_f2`). State-15 enter/think use the actor's persisted
+  fixed-point tile, `7c` sets the same `+0x3e9` bit 12 that leave clears,
+  and owner-change choices read and update per-side-pair used-action slots
+  in `World.owner_change_relations` (`0x4b8e20`/`0x4b8e80`) with the Good
+  player skip. Room reveal/events and queued owner-change actions remain
+  stand-ins.
   The Torture Chamber cleanup rows `82`
   and `84` clear the creature scratch words at `+0x64`/`+0x66`/`+0x68`,
   with `82` also cancelling an active job other than `0x15`. The kind-0
@@ -4480,7 +4484,7 @@ Tremor and deliberately kept, now as a recovered radius, for Inferno.
   `0x47b3b0` room and perimeter stand-in; `7a` uses
   `World.prison_room_flags` for its two setup steps; `7b` posts `0x72`;
   `7c` records `MessageBrain::room_point`, posts `0x7d` or a free-station
-  `0x7f` and sets the `+0x3e9` bit-20 stand-in; `7d`/`7e` turn toward an
+  `0x7f` and sets `+0x3e9` bit 12; `7d`/`7e` turn toward an
   `0x85`/kind-`0xf` victim at `room_point` and post the `1`/`0x7e` and
   `1`/`0x7d` chains, with job `0x3f` started on `0x7e` acceptance. `95`
   runs from both passes. The
@@ -4682,10 +4686,13 @@ objects for all rooms follow the engine head-inserted chain order
 centres; and `7d`/`7e` scan the class-0 tile chain and turn toward
 fixed target points. Focused tests cover chain order, actor snapshot
 fixed points, `7c` target matching, class-0 chain filtering,
-fixed-point turning and neutral `7b` ownership. Residual gaps: actor
-fixed points track `kind2_motion` or tile centre; the tile chain uses
-a reversed actor snapshot; and state-15 enter/think still stand in for
-reveal and relationship-matrix work.
+fixed-point turning and neutral `7b` ownership. Actor fixed points now
+persist across same-tile syncs and follow `kind2_motion` routes while
+moving; tile chains persist head insertion and dead/departed unlinking;
+state-15 enter/think use the fixed-point tile; and the owner-change
+action matrix records used slots per ordered side pair (`0x4b8e20` /
+`0x4b8e80`) with the Good-player skip. Residual gaps: level reveal/events
+and queued owner-change actions.
 The previous batch ported handler `7c`'s exact aiming and fallback:
 the 2048-entry cosine/sine tables with the map-LCG indoor angle
 (`0x999` radius), outdoor `44cd80` quarter-tile stride, the `4da4f0`

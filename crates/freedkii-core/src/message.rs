@@ -257,6 +257,12 @@ pub struct MessageBrain {
     pub motion_route_remaining: i32,
     /// The `creature+0x3da` marker set by handler `06` on arrival.
     pub motion_reached_3da: bool,
+    /// Authoritative actor position `+0x1a`/`+0x1e` in 12.12 units.
+    ///
+    /// The world keeps this current across tile-step moves, kind-2
+    /// routes and teleports; `None` before the first sync falls back to
+    /// the containing tile's centre. Transient and not saved.
+    pub fixed_point: Option<(i32, i32)>,
     /// Trap tile this Rogue is working on (`creature+0x43C`). Saved with
     /// the Rogue's kind-24 state in format 72.
     pub trap_tag: Option<(i32, i32)>,
@@ -399,9 +405,6 @@ pub struct MessageBrain {
     /// Last actor cell at `brain+0xb1`/`+0xb5` (tile coordinates), used by
     /// `7e` to notice movement. Transient and not saved.
     pub room_saved: (i32, i32),
-    /// Bit 20 of `creature+0x3e9`, set by `7c` when a Torture station
-    /// post succeeds. Transient and not saved.
-    pub torture_station_flag: bool,
     /// GoodJob stored at `brain+0x64` by `0x4734c0` and cleared by the
     /// kind-1 handler `01`. Transient and not saved.
     pub good_job: u32,
@@ -735,6 +738,7 @@ impl Default for MessageBrain {
             motion_route_total: 0,
             motion_route_remaining: 0,
             motion_reached_3da: false,
+            fixed_point: None,
             trap_tag: None,
             alarm_position: (0, 0),
             disarm_deadline: 0,
@@ -772,7 +776,6 @@ impl Default for MessageBrain {
             roam_radius: 0,
             room_point: (0, 0),
             room_saved: (0, 0),
-            torture_station_flag: false,
             good_job: 0,
             good_attack_player_id: 0,
             good_job_data: 0,

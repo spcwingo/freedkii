@@ -6131,20 +6131,18 @@ fn tile_owned_by_side(tile_owner: u8, side: u8, keeper: u8) -> bool {
     tile_owner == side || (side == keeper && tile_owner == 0)
 }
 
-/// Turn `facing` toward the tile-centre point `0x99` and `0xb9` build
-/// from the actor's own fixed position, returning whether `0x4a96b0`
-/// leaves zero.
+/// Turn `facing` toward the point `0x99` and `0xb9` build from the
+/// actor's fixed position, returning whether `0x4a96b0` leaves zero.
 ///
-/// The executable shifts each fixed-position dword left 12 and adds
-/// `0x800`, wrapping in 32 bits; the port keeps only the tile, so the
-/// fixed position starts at the tile centre.
+/// The executable shifts each actor fixed-position dword left 12 and
+/// adds `0x800`, wrapping in 32 bits.
 fn tile_centre_turn_aligned(
     facing: &mut (i32, i32),
-    at: (i32, i32),
+    actor_fixed: (i32, i32),
     turn_rate: u32,
 ) -> bool {
-    let px = at.0.wrapping_shl(12).wrapping_add(0x800);
-    let py = at.1.wrapping_shl(12).wrapping_add(0x800);
+    let px = actor_fixed.0;
+    let py = actor_fixed.1;
     let tx = px.wrapping_shl(12).wrapping_add(0x800);
     let ty = py.wrapping_shl(12).wrapping_add(0x800);
     let dx = tx.wrapping_sub(px);
@@ -6155,11 +6153,11 @@ fn tile_centre_turn_aligned(
 /// The `0x44fd60` shifted squared distance from an actor's fixed position
 /// to a room anchor's tile centre.
 fn steal_gold_anchor_distance(
-    actor_at: (i32, i32),
+    actor_fixed: (i32, i32),
     anchor: (i32, i32),
 ) -> i64 {
-    let ax = i64::from(actor_at.0) << 12;
-    let ay = i64::from(actor_at.1) << 12;
+    let ax = i64::from(actor_fixed.0);
+    let ay = i64::from(actor_fixed.1);
     let bx = i64::from(anchor.0) << 12 | 0x800;
     let by = i64::from(anchor.1) << 12 | 0x800;
     let dx = (ax - bx).abs();
@@ -8203,8 +8201,8 @@ impl Creature {
     /// with outer `0x7d` at the aimed point and returns 1. The aim offsets
     /// the cell centre by the indoor map-LCG angle or the outdoor
     /// `44cd80` stride. When no object post succeeds it posts `0x7f` at
-    /// `station`, sets [`MessageBrain::torture_station_flag`] (bit 20 of
-    /// `+0x3e9`), and returns 1; with no station it returns 0.
+    /// `station`, sets bit 12 of `+0x3e9` (`0x1000`), and returns 1;
+    /// with no station it returns 0.
     pub fn run_torture_room_handler_at(
         &mut self,
         tile: Option<Tile>,
@@ -8249,7 +8247,7 @@ impl Creature {
         if wind_job_active(self.action_id) {
             clear_work_action(self);
         }
-        self.brain.torture_station_flag = true;
+        self.brain.set_flags_3e9_bit(12, true);
         Some(true)
     }
 
@@ -8317,9 +8315,10 @@ impl Creature {
         let Some(victim) = victim_fixed else {
             return Some(false);
         };
+        let fixed = torture_actor_fixed_point(self.at, &self.brain);
         let remaining = turn_toward_fixed_facing(
             &mut self.facing,
-            tile_centre_fixed(self.at),
+            fixed,
             victim,
             self.kind.turn_rate(),
         );
@@ -8362,9 +8361,10 @@ impl Creature {
         }
         let mut hit = false;
         if let Some(victim) = victim_fixed {
+            let fixed = torture_actor_fixed_point(self.at, &self.brain);
             let _ = turn_toward_fixed_facing(
                 &mut self.facing,
-                tile_centre_fixed(self.at),
+                fixed,
                 victim,
                 self.kind.turn_rate(),
             );
@@ -8439,7 +8439,11 @@ impl Creature {
             self.brain.torture_countdown -= 1;
             return Some(TortureThinkOutcome::Returned(true));
         }
-        let tile = grid.get(self.at.0, self.at.1);
+        let tile_at = fixed_tile(torture_actor_fixed_point(
+            self.at,
+            &self.brain,
+        ));
+        let tile = grid.get(tile_at.0, tile_at.1);
         let record = context.record;
         self.brain.torture_duration = self
             .brain
@@ -8471,7 +8475,8 @@ impl Creature {
         if context.actor_side != context.room_owner && self.brain.leaving {
             let action = torture_owner_change_action(
                 record,
-                context.owner_allied,
+                context.actor_side,
+                context.used_owner_actions,
                 map_rng,
             );
             return Some(TortureThinkOutcome::OwnerChanged(action));
@@ -8570,7 +8575,8 @@ impl Creature {
         {
             return Some(false);
         }
-        if torture_station_distance(self.at, &station) >= 0x1000 {
+        let fixed = torture_actor_fixed_point(self.at, &self.brain);
+        if torture_station_distance(fixed, &station) >= 0x1000 {
             return Some(false);
         }
         self.prison_owner = u16::from(station.owner) + 1;
@@ -8653,8 +8659,9 @@ impl Creature {
             return Some(false);
         }
         let target = AllyMessageTarget::Creature(self.id);
+        let fixed = torture_actor_fixed_point(self.at, &self.brain);
         let Some(station) =
-            select_torture_station(self.at, side, stations, allies, target)
+            select_torture_station(fixed, side, stations, allies, target)
         else {
             return Some(false);
         };
@@ -8881,7 +8888,7 @@ impl Creature {
             && matches!(tile, Some(Tile::Treasury) | Some(Tile::Heart))
             && tile_centre_turn_aligned(
                 &mut self.facing,
-                self.at,
+                torture_actor_fixed_point(self.at, &self.brain),
                 self.kind.turn_rate(),
             )
         {
@@ -8914,7 +8921,7 @@ impl Creature {
         if owned
             && tile_centre_turn_aligned(
                 &mut self.facing,
-                self.at,
+                torture_actor_fixed_point(self.at, &self.brain),
                 self.kind.turn_rate(),
             )
         {
@@ -9341,14 +9348,15 @@ impl Creature {
             return Some(false);
         }
         let target = AllyMessageTarget::Creature(self.id);
+        let fixed = torture_actor_fixed_point(self.at, &self.brain);
         let Some(station) =
-            select_torture_station(self.at, side, stations, allies, target)
+            select_torture_station(fixed, side, stations, allies, target)
         else {
             clear_torture_all_words(&mut self.brain);
             return Some(false);
         };
-        let cx = i64::from(self.at.0) * 0x1000 + 0x800;
-        let cy = i64::from(self.at.1) * 0x1000 + 0x800;
+        let cx = i64::from(fixed.0);
+        let cy = i64::from(fixed.1);
         let ox = i64::from(station.at.0) * 0x1000 + 0x800
             + i64::from(station.offset.0);
         let oy = i64::from(station.at.1) * 0x1000 + 0x800
@@ -11886,7 +11894,7 @@ impl Hero {
             && matches!(tile, Some(Tile::Treasury) | Some(Tile::Heart))
             && tile_centre_turn_aligned(
                 &mut self.facing,
-                self.at,
+                torture_actor_fixed_point(self.at, &self.brain),
                 self.kind.turn_rate(),
             )
         {
@@ -11916,7 +11924,7 @@ impl Hero {
         if owned
             && tile_centre_turn_aligned(
                 &mut self.facing,
-                self.at,
+                torture_actor_fixed_point(self.at, &self.brain),
                 self.kind.turn_rate(),
             )
         {
@@ -12804,7 +12812,7 @@ impl Hero {
         if wind_job_active(self.action_id) {
             clear_hero_action(self);
         }
-        self.brain.torture_station_flag = true;
+        self.brain.set_flags_3e9_bit(12, true);
         Some(true)
     }
 
@@ -12825,9 +12833,10 @@ impl Hero {
         let Some(victim) = victim_fixed else {
             return Some(false);
         };
+        let fixed = torture_actor_fixed_point(self.at, &self.brain);
         let remaining = turn_toward_fixed_facing(
             &mut self.facing,
-            tile_centre_fixed(self.at),
+            fixed,
             victim,
             self.kind.turn_rate(),
         );
@@ -12864,9 +12873,10 @@ impl Hero {
         }
         let mut hit = false;
         if let Some(victim) = victim_fixed {
+            let fixed = torture_actor_fixed_point(self.at, &self.brain);
             let _ = turn_toward_fixed_facing(
                 &mut self.facing,
-                tile_centre_fixed(self.at),
+                fixed,
                 victim,
                 self.kind.turn_rate(),
             );
@@ -12928,7 +12938,8 @@ impl Hero {
         {
             return Some(false);
         }
-        if torture_station_distance(self.at, &station) >= 0x1000 {
+        let fixed = torture_actor_fixed_point(self.at, &self.brain);
+        if torture_station_distance(fixed, &station) >= 0x1000 {
             return Some(false);
         }
         self.prison_owner = u16::from(station.owner) + 1;
@@ -13012,7 +13023,11 @@ impl Hero {
             self.brain.torture_countdown -= 1;
             return Some(TortureThinkOutcome::Returned(true));
         }
-        let tile = grid.get(self.at.0, self.at.1);
+        let tile_at = fixed_tile(torture_actor_fixed_point(
+            self.at,
+            &self.brain,
+        ));
+        let tile = grid.get(tile_at.0, tile_at.1);
         let record = context.record;
         self.brain.torture_duration = self
             .brain
@@ -13046,7 +13061,8 @@ impl Hero {
         if context.actor_side != context.room_owner && self.brain.leaving {
             let action = torture_owner_change_action(
                 record,
-                context.owner_allied,
+                context.actor_side,
+                context.used_owner_actions,
                 map_rng,
             );
             return Some(TortureThinkOutcome::OwnerChanged(action));
@@ -13130,14 +13146,15 @@ impl Hero {
             return Some(false);
         }
         let target = AllyMessageTarget::Hero(self.id);
+        let fixed = torture_actor_fixed_point(self.at, &self.brain);
         let Some(station) =
-            select_torture_station(self.at, side, stations, allies, target)
+            select_torture_station(fixed, side, stations, allies, target)
         else {
             clear_torture_all_words(&mut self.brain);
             return Some(false);
         };
-        let cx = i64::from(self.at.0) * 0x1000 + 0x800;
-        let cy = i64::from(self.at.1) * 0x1000 + 0x800;
+        let cx = i64::from(fixed.0);
+        let cy = i64::from(fixed.1);
         let ox = i64::from(station.at.0) * 0x1000 + 0x800
             + i64::from(station.offset.0);
         let oy = i64::from(station.at.1) * 0x1000 + 0x800
@@ -13233,8 +13250,9 @@ impl Hero {
             return Some(false);
         }
         let target = AllyMessageTarget::Hero(self.id);
+        let fixed = torture_actor_fixed_point(self.at, &self.brain);
         let Some(station) =
-            select_torture_station(self.at, side, stations, allies, target)
+            select_torture_station(fixed, side, stations, allies, target)
         else {
             return Some(false);
         };
@@ -24217,8 +24235,10 @@ pub struct TortureStateContext {
     pub record: u8,
     /// Record flags for the health change `0x4a98b0`.
     pub record_flags: u32,
-    /// Whether the port's script alliances treat the sides as allied.
-    pub owner_allied: bool,
+    /// Relationship-matrix actions already used for the ordered
+    /// `(actor side, room owner)` pair. Bit n is action n's `0x4b8e80`
+    /// slot; `0x4b8e20` marks selected non-11 actions.
+    pub used_owner_actions: u16,
     /// Whether `[0x6321]` bit 0 enables timer updates.
     pub timers_enabled: bool,
     /// Variable 234 kill percentage (`[0x6dda75]`, shipped 0).
@@ -24235,7 +24255,7 @@ impl Default for TortureStateContext {
             actor_side: 0,
             record: 0,
             record_flags: 0,
-            owner_allied: false,
+            used_owner_actions: 0,
             timers_enabled: false,
             kill_percent: 0,
         }
@@ -24257,27 +24277,43 @@ pub enum TortureThinkOutcome {
 
 /// Choose the owner-change action `0x4e6f50` queues.
 ///
-/// Without a player relationship matrix, different owners add every
-/// group action (all zero in the model) plus action 10, and always add
-/// action 11; allied owners add only action 11. The map RNG advances once.
+/// The Good player skips the relationship checks and only adds 11.
+/// Otherwise the record's owner-change group selects two candidate
+/// actions, then 10, then always 11. Each candidate is added only while
+/// its ordered-pair relationship-matrix slot is still clear; 11 is not
+/// recorded as used. The map RNG advances once.
 fn torture_owner_change_action(
     record: u8,
-    owner_allied: bool,
+    actor_side: u8,
+    used_owner_actions: u16,
     map_rng: &mut u32,
 ) -> u8 {
-    let choices: &[u8] = if owner_allied {
-        &[11]
-    } else {
-        match creature_record_owner_change_group(record).unwrap_or(3) {
-            0 => &[3, 7, 10, 11],
-            1 => &[4, 9, 10, 11],
-            2 => &[5, 8, 10, 11],
-            _ => &[10, 11],
+    let mut choices = [0u8; 4];
+    let mut count = 0usize;
+    if actor_side != GOOD_PLAYER {
+        let group_choices: &[u8] =
+            match creature_record_owner_change_group(record).unwrap_or(3) {
+                0 => &[3, 7],
+                1 => &[4, 9],
+                2 => &[5, 8],
+                _ => &[],
+            };
+        for &action in group_choices {
+            if used_owner_actions & (1 << action) == 0 {
+                choices[count] = action;
+                count += 1;
+            }
         }
-    };
+        if used_owner_actions & (1 << 10) == 0 {
+            choices[count] = 10;
+            count += 1;
+        }
+    }
+    choices[count] = 11;
+    count += 1;
     *map_rng = map_rng_step(*map_rng);
     let draw = map_rng_draw(*map_rng);
-    choices[(draw % choices.len() as u32) as usize]
+    choices[(draw % count as u32) as usize]
 }
 
 /// Advance the map RNG and return the kill roll `% 100`.
@@ -24805,6 +24841,23 @@ pub struct World {
     /// handlers; this map holds the sub-tile position and waypoint cursor
     /// the world movement branches advance each tick. Transient, not saved.
     pub kind2_motion: BTreeMap<CombatTarget, motion::MotionRoute>,
+    /// Persistent class-0 actor tile chains, keyed by tile.
+    ///
+    /// The engine inserts each moving or spawning actor at the head of its
+    /// tile's thing chain and unlinks it when it leaves or dies. Keeping
+    /// this history lets tile scans follow head insertion order across
+    /// moves instead of reversing the global actor list. Transient, not
+    /// saved.
+    pub actor_tile_chains: BTreeMap<(i32, i32), Vec<CombatTarget>>,
+    /// Tile where each tracked actor was last inserted into a chain.
+    ///
+    /// Used to unlink an actor from its old tile when it moves, spawns or
+    /// dies. Transient, not saved.
+    actor_tiles: BTreeMap<CombatTarget, (i32, i32)>,
+    /// Relationship-matrix owner-change actions already used, keyed by
+    /// `(actor side, room owner)`. Bit n is action n's `0x4b8e20` slot.
+    /// Transient, not saved.
+    pub owner_change_relations: BTreeMap<(u8, u8), u16>,
     /// Per-thing dread accumulators, samples and last source.
     ///
     /// The original keeps `+0x517`/`+0x519` on every creature thing and rolls
@@ -25703,6 +25756,9 @@ impl World {
         let mut world = World {
             combat_links: BTreeMap::new(),
             kind2_motion: BTreeMap::new(),
+            actor_tile_chains: BTreeMap::new(),
+            actor_tiles: BTreeMap::new(),
+            owner_change_relations: BTreeMap::new(),
             dread: BTreeMap::new(),
             hero_flee_points: BTreeMap::new(),
             trap_dread_fields: Vec::new(),
@@ -27929,7 +27985,7 @@ impl World {
     /// Gold Pile scan collapse to the selected room tile.
     fn select_steal_gold_target(
         &mut self,
-        actor_at: (i32, i32),
+        actor_fixed: (i32, i32),
         side: u8,
         grid: &Grid,
         winnings: u16,
@@ -27959,7 +28015,7 @@ impl World {
                     continue;
                 }
                 let distance =
-                    steal_gold_anchor_distance(actor_at, anchor);
+                    steal_gold_anchor_distance(actor_fixed, anchor);
                 if best.map_or(true, |(known, _)| distance < known) {
                     best = Some((distance, index));
                 }
@@ -28112,8 +28168,9 @@ impl World {
             return None;
         }
         let winnings = creature.casino_big_winner_winnings;
+        let fixed = torture_actor_fixed_point(creature.at, &creature.brain);
         if let Some(target) =
-            self.select_steal_gold_target(creature.at, side, grid, winnings)
+            self.select_steal_gold_target(fixed, side, grid, winnings)
         {
             let _ = self.post_steal_gold_move_creature(
                 creature, side, target, grid, tick,
@@ -28134,8 +28191,9 @@ impl World {
             return None;
         }
         let winnings = hero.casino_big_winner_winnings;
+        let fixed = torture_actor_fixed_point(hero.at, &hero.brain);
         if let Some(target) =
-            self.select_steal_gold_target(hero.at, side, grid, winnings)
+            self.select_steal_gold_target(fixed, side, grid, winnings)
         {
             let _ = self.post_steal_gold_move_hero(
                 hero, side, target, grid, tick,
@@ -28442,7 +28500,11 @@ impl World {
             })
             .filter(|(anchor, _)| grid.get(anchor.0, anchor.1).is_some())
             .min_by_key(|(anchor, _)| {
-                steal_gold_anchor_distance(creature.at, *anchor)
+                let fixed = torture_actor_fixed_point(
+                    creature.at,
+                    &creature.brain,
+                );
+                steal_gold_anchor_distance(fixed, *anchor)
             })
             .map(|(anchor, _)| anchor);
         let Some(anchor) = casino else {
@@ -28477,7 +28539,11 @@ impl World {
             })
             .filter(|(anchor, _)| grid.get(anchor.0, anchor.1).is_some())
             .min_by_key(|(anchor, _)| {
-                steal_gold_anchor_distance(hero.at, *anchor)
+                let fixed = torture_actor_fixed_point(
+                    hero.at,
+                    &hero.brain,
+                );
+                steal_gold_anchor_distance(fixed, *anchor)
             })
             .map(|(anchor, _)| anchor);
         let Some(anchor) = casino else {
@@ -29257,7 +29323,11 @@ impl World {
                     && grid.get(room.anchor.0, room.anchor.1).is_some()
             })
             .min_by_key(|room| {
-                steal_gold_anchor_distance(creature.at, room.anchor)
+                let fixed = torture_actor_fixed_point(
+                    creature.at,
+                    &creature.brain,
+                );
+                steal_gold_anchor_distance(fixed, room.anchor)
             })
             .map(|room| {
                 (room.anchor, room.tiles.contains(&creature.at))
@@ -29333,7 +29403,11 @@ impl World {
                     && grid.get(room.anchor.0, room.anchor.1).is_some()
             })
             .min_by_key(|room| {
-                steal_gold_anchor_distance(hero.at, room.anchor)
+                let fixed = torture_actor_fixed_point(
+                    hero.at,
+                    &hero.brain,
+                );
+                steal_gold_anchor_distance(fixed, room.anchor)
             })
             .map(|room| {
                 (room.anchor, room.tiles.contains(&hero.at))
@@ -29535,9 +29609,11 @@ impl World {
             actor_side,
             record,
             record_flags,
-            owner_allied: self
-                .script_state
-                .allied(actor_side, room_owner),
+            used_owner_actions: self
+                .owner_change_relations
+                .get(&(actor_side, room_owner))
+                .copied()
+                .unwrap_or(0),
             timers_enabled: self.script_state.creature_moods(),
             kill_percent: self.torture_death_percent,
         }
@@ -36015,6 +36091,7 @@ impl World {
         keeper: u8,
         side: u8,
         start: (i32, i32),
+        fixed_at: (i32, i32),
         objects: &[RoomObject],
         allies: &[TortureAlly],
         occupants: &[TortureOccupant],
@@ -36065,7 +36142,7 @@ impl World {
             <= tiles.len() as u32;
         let station = if capacity_ok {
             select_torture_station(
-                start, side, &scoped, allies, self_target,
+                fixed_at, side, &scoped, allies, self_target,
             )
         } else {
             None
@@ -36096,11 +36173,13 @@ impl World {
         }
         let space = creature_record_room_space(creature.kind.kwd_index())
             .unwrap_or(1);
+        let fixed = torture_actor_fixed_point(creature.at, &creature.brain);
         let (aims, station) = self.torture_room_inputs(
             grid,
             keeper,
             side,
             creature.at,
+            fixed,
             objects,
             allies,
             occupants,
@@ -36148,11 +36227,13 @@ impl World {
             .copied()
             .unwrap_or_else(|| hero.kind.kwd_index());
         let space = creature_record_room_space(record).unwrap_or(1);
+        let fixed = torture_actor_fixed_point(hero.at, &hero.brain);
         let (aims, station) = self.torture_room_inputs(
             grid,
             keeper,
             side,
             hero.at,
+            fixed,
             objects,
             allies,
             occupants,
@@ -36333,6 +36414,98 @@ impl World {
         }
     }
 
+    /// Keep actor tile chains and fixed positions current before a pass.
+    ///
+    /// Moving or spawning actors enter the head of their destination
+    /// tile's chain; dead and departed actors unlink from the old tile.
+    /// A kind-2 route supplies the exact 12.12 position, while a tile-step
+    /// move snaps the stored fixed point to the new tile centre without
+    /// discarding an already exact position on the same tile.
+    fn sync_actor_tracks(&mut self) {
+        let mut live: Vec<(CombatTarget, (i32, i32))> = Vec::new();
+        for creature in &self.creatures {
+            if creature.hp > 0 {
+                live.push((
+                    CombatTarget::Creature(creature.id),
+                    creature.at,
+                ));
+            }
+        }
+        for hero in &self.heroes {
+            if hero.hp > 0 {
+                live.push((CombatTarget::Hero(hero.id), hero.at));
+            }
+        }
+        let alive: BTreeSet<CombatTarget> =
+            live.iter().map(|(target, _)| *target).collect();
+        let stale: Vec<CombatTarget> = self
+            .actor_tiles
+            .keys()
+            .copied()
+            .filter(|target| !alive.contains(target))
+            .collect();
+        for target in stale {
+            if let Some(old) = self.actor_tiles.remove(&target) {
+                unlink_actor_tile(
+                    &mut self.actor_tile_chains,
+                    old,
+                    target,
+                );
+            }
+        }
+        for (target, at) in live {
+            let old = self.actor_tiles.insert(target, at);
+            if old != Some(at) {
+                if let Some(old_at) = old {
+                    unlink_actor_tile(
+                        &mut self.actor_tile_chains,
+                        old_at,
+                        target,
+                    );
+                }
+                self.actor_tile_chains
+                    .entry(at)
+                    .or_default()
+                    .insert(0, target);
+            }
+            let route_fixed = self
+                .kind2_motion
+                .get(&target)
+                .map(|route| (route.position.x, route.position.y));
+            match target {
+                CombatTarget::Creature(id) => {
+                    if let Some(actor) =
+                        self.creatures.iter_mut().find(|actor| actor.id == id)
+                    {
+                        let kept = actor
+                            .brain
+                            .fixed_point
+                            .filter(|&(x, y)| (x >> 12, y >> 12) == at);
+                        let fixed = route_fixed
+                            .or(kept)
+                            .unwrap_or_else(|| tile_centre_fixed(at));
+                        actor.brain.fixed_point = Some(fixed);
+                    }
+                }
+                CombatTarget::Hero(id) => {
+                    if let Some(actor) =
+                        self.heroes.iter_mut().find(|actor| actor.id == id)
+                    {
+                        let kept = actor
+                            .brain
+                            .fixed_point
+                            .filter(|&(x, y)| (x >> 12, y >> 12) == at);
+                        let fixed = route_fixed
+                            .or(kept)
+                            .unwrap_or_else(|| tile_centre_fixed(at));
+                        actor.brain.fixed_point = Some(fixed);
+                    }
+                }
+                CombatTarget::Object(_) => {}
+            }
+        }
+    }
+
     /// Creatures fight nearby heroes, then see to their own needs. Imps only
     /// fight in self-defence; the rest eat, sleep and train between battles.
     #[cfg(test)]
@@ -36345,6 +36518,7 @@ impl World {
         &mut self,
         blocked: &BTreeSet<(i32, i32)>,
     ) {
+        self.sync_actor_tracks();
         let snapshot = self.trap_combat_snapshot();
         let torture_objects = self.torture_room_objects();
         let kind28_objects = self.room_objects();
@@ -36613,7 +36787,7 @@ impl World {
             torture_actor_snapshot(
                 &creatures,
                 &self.heroes,
-                &self.kind2_motion,
+                &self.actor_tile_chains,
             );
         let mut pending_ally_messages: Vec<(AllyMessageTarget, u16)> =
             Vec::new();
@@ -36698,12 +36872,16 @@ impl World {
                 let torture_record = creature.kind.kwd_index();
                 let torture_flags = creature_record_flags(torture_record)
                     .unwrap_or_else(|| creature.kind.scoring_flags());
+                let torture_at = fixed_tile(torture_actor_fixed_point(
+                    creature.at,
+                    &creature.brain,
+                ));
                 let mut torture_newly_entered = false;
                 if creature.brain.torture_enter_pending {
                     creature.brain.torture_enter_pending = false;
                     let context = self.torture_state_context(
                         side,
-                        creature.at,
+                        torture_at,
                         torture_record,
                         torture_flags,
                         &grid,
@@ -36731,7 +36909,7 @@ impl World {
                 {
                     let context = self.torture_state_context(
                         side,
-                        creature.at,
+                        torture_at,
                         torture_record,
                         torture_flags,
                         &grid,
@@ -36746,6 +36924,16 @@ impl World {
                     match outcome {
                         Some(TortureThinkOutcome::Returned(false)) => {
                             let _ = creature.post_message(1, tick);
+                        }
+                        Some(TortureThinkOutcome::OwnerChanged(action)) => {
+                            if action != 11 {
+                                let key = (side, context.room_owner);
+                                let mask = self
+                                    .owner_change_relations
+                                    .entry(key)
+                                    .or_default();
+                                *mask |= 1u16 << action;
+                            }
                         }
                         Some(TortureThinkOutcome::Converted {
                             from,
@@ -37537,8 +37725,12 @@ impl World {
                     Vec::new()
                 };
                 let station = if creature.brain.current == 0x7f {
-                    select_torture_station(
+                    let fixed = torture_actor_fixed_point(
                         creature.at,
+                        &creature.brain,
+                    );
+                    select_torture_station(
+                        fixed,
                         room_owner,
                         &room_stations,
                         &torture_allies,
@@ -40309,6 +40501,7 @@ impl World {
         &mut self,
         blocked: &BTreeSet<(i32, i32)>,
     ) {
+        self.sync_actor_tracks();
         let snapshot = self.trap_combat_snapshot();
         let torture_objects = self.torture_room_objects();
         let kind28_objects = self.room_objects();
@@ -40373,7 +40566,7 @@ impl World {
             torture_actor_snapshot(
                 &creatures,
                 &heroes,
-                &self.kind2_motion,
+                &self.actor_tile_chains,
             );
         let mut pending_ally_messages: Vec<(AllyMessageTarget, u16)> =
             Vec::new();
@@ -40562,7 +40755,10 @@ impl World {
                     let hero_record_flags = creature_record_flags(hero_record)
                         .unwrap_or_else(|| hero.kind.scoring_flags());
                     let hero_side = hero.effective_side();
-                    let hero_at = hero.at;
+                    let hero_at = fixed_tile(torture_actor_fixed_point(
+                        hero.at,
+                        &hero.brain,
+                    ));
                     let mut torture_newly_entered = false;
                     if hero.brain.torture_enter_pending {
                         hero.brain.torture_enter_pending = false;
@@ -40598,7 +40794,7 @@ impl World {
                     {
                         let context = self.torture_state_context(
                             hero.effective_side(),
-                            hero.at,
+                            hero_at,
                             hero_record,
                             hero_record_flags,
                             &grid,
@@ -40613,6 +40809,19 @@ impl World {
                         match outcome {
                             Some(TortureThinkOutcome::Returned(false)) => {
                                 let _ = hero.brain.post(1, self.tick);
+                            }
+                            Some(TortureThinkOutcome::OwnerChanged(
+                                action,
+                            )) => {
+                                if action != 11 {
+                                    let key =
+                                        (hero_side, context.room_owner);
+                                    let mask = self
+                                        .owner_change_relations
+                                        .entry(key)
+                                        .or_default();
+                                    *mask |= 1u16 << action;
+                                }
                             }
                             Some(TortureThinkOutcome::Converted {
                                 from,
@@ -41428,8 +41637,12 @@ impl World {
                         Vec::new()
                     };
                     let station = if hero.brain.current == 0x7f {
-                        select_torture_station(
+                        let fixed = torture_actor_fixed_point(
                             hero.at,
+                            &hero.brain,
+                        );
+                        select_torture_station(
+                            fixed,
                             room_owner,
                             &room_stations,
                             &torture_allies,
@@ -46418,6 +46631,9 @@ impl World {
         let mut world = World {
             combat_links: BTreeMap::new(),
             kind2_motion: BTreeMap::new(),
+            actor_tile_chains: BTreeMap::new(),
+            actor_tiles: BTreeMap::new(),
+            owner_change_relations: BTreeMap::new(),
             dread: BTreeMap::new(),
             hero_dig_field: None,
             hero_flee_points: BTreeMap::new(),
@@ -47997,62 +48213,91 @@ fn tile_centre_fixed(at: (i32, i32)) -> (i32, i32) {
     )
 }
 
-/// The actor's 12.12 position: a live kind-2 route position when present,
-/// otherwise the tile centre.
+/// Tile containing a 12.12 fixed point (`fixed >> 12`).
+fn fixed_tile(fixed: (i32, i32)) -> (i32, i32) {
+    (fixed.0 >> 12, fixed.1 >> 12)
+}
+
+/// The actor's 12.12 position from its persisted fixed point, falling
+/// back to the containing tile's centre before the first world sync.
 fn torture_actor_fixed_point(
     at: (i32, i32),
-    route: Option<&motion::MotionRoute>,
+    brain: &MessageBrain,
 ) -> (i32, i32) {
-    route
-        .map(|route| (route.position.x, route.position.y))
+    brain
+        .fixed_point
         .unwrap_or_else(|| tile_centre_fixed(at))
 }
 
+/// Remove one actor from a tile's thing chain, dropping empty tiles.
+fn unlink_actor_tile(
+    chains: &mut BTreeMap<(i32, i32), Vec<CombatTarget>>,
+    tile: (i32, i32),
+    target: CombatTarget,
+) {
+    let empty = if let Some(chain) = chains.get_mut(&tile) {
+        chain.retain(|entry| *entry != target);
+        chain.is_empty()
+    } else {
+        false
+    };
+    if empty {
+        chains.remove(&tile);
+    }
+}
+
 /// Build the `7c` owner-list target points and the class-0 tile chain
-/// entries for `7d`/`7e`.
+/// entries for `7d`/`7e` from persistent tile-chain history.
 fn torture_actor_snapshot(
     creatures: &[Creature],
     heroes: &[Hero],
-    routes: &BTreeMap<CombatTarget, motion::MotionRoute>,
+    chains: &BTreeMap<(i32, i32), Vec<CombatTarget>>,
 ) -> (
     BTreeMap<AllyMessageTarget, (i32, i32)>,
     Vec<TortureTileThing>,
 ) {
     let mut fixed = BTreeMap::new();
-    let mut chain = Vec::new();
+    let mut actors: BTreeMap<CombatTarget, TortureTileThing> =
+        BTreeMap::new();
     for creature in creatures.iter().filter(|c| c.hp > 0) {
-        let target = AllyMessageTarget::Creature(creature.id);
-        let fixed_at = torture_actor_fixed_point(
-            creature.at,
-            routes.get(&CombatTarget::Creature(creature.id)),
+        let target = CombatTarget::Creature(creature.id);
+        let fixed_at =
+            torture_actor_fixed_point(creature.at, &creature.brain);
+        fixed.insert(AllyMessageTarget::Creature(creature.id), fixed_at);
+        actors.insert(
+            target,
+            TortureTileThing {
+                class: 0,
+                at: creature.at,
+                fixed_at,
+                current: creature.brain.current,
+                active_kind: creature.brain.active_kind(),
+            },
         );
-        fixed.insert(target, fixed_at);
-        chain.push(TortureTileThing {
-            class: 0,
-            at: creature.at,
-            fixed_at,
-            current: creature.brain.current,
-            active_kind: creature.brain.active_kind(),
-        });
     }
     for hero in heroes.iter().filter(|h| h.hp > 0) {
-        let target = AllyMessageTarget::Hero(hero.id);
-        let fixed_at = torture_actor_fixed_point(
-            hero.at,
-            routes.get(&CombatTarget::Hero(hero.id)),
+        let target = CombatTarget::Hero(hero.id);
+        let fixed_at = torture_actor_fixed_point(hero.at, &hero.brain);
+        fixed.insert(AllyMessageTarget::Hero(hero.id), fixed_at);
+        actors.insert(
+            target,
+            TortureTileThing {
+                class: 0,
+                at: hero.at,
+                fixed_at,
+                current: hero.brain.current,
+                active_kind: hero.brain.active_kind(),
+            },
         );
-        fixed.insert(target, fixed_at);
-        chain.push(TortureTileThing {
-            class: 0,
-            at: hero.at,
-            fixed_at,
-            current: hero.brain.current,
-            active_kind: hero.brain.active_kind(),
-        });
     }
-    // Tile and room chains insert at the head, so newest entries come
-    // first. Actor spawn order in the snapshot is the reverse.
-    chain.reverse();
+    let mut chain = Vec::new();
+    for list in chains.values() {
+        for target in list {
+            if let Some(entry) = actors.get(target) {
+                chain.push(*entry);
+            }
+        }
+    }
     (fixed, chain)
 }
 
@@ -48127,17 +48372,15 @@ fn torture_room_aim_point(
 
 /// Shifted squared fixed-point distance used by `0x4e6d60` and `0x7f`.
 fn torture_station_distance(
-    at: (i32, i32),
+    actor_fixed: (i32, i32),
     station: &RoomObject,
 ) -> u64 {
-    let actor_x = i64::from(at.0) * 0x1000 + 0x800;
-    let actor_y = i64::from(at.1) * 0x1000 + 0x800;
     let ox = i64::from(station.at.0) * 0x1000 + 0x800
         + i64::from(station.offset.0);
     let oy = i64::from(station.at.1) * 0x1000 + 0x800
         + i64::from(station.offset.1);
-    let dx = (actor_x - ox).abs();
-    let dy = (actor_y - oy).abs();
+    let dx = (i64::from(actor_fixed.0) - ox).abs();
+    let dy = (i64::from(actor_fixed.1) - oy).abs();
     ((dx * dx) >> 12) as u64 + ((dy * dy) >> 12) as u64
 }
 
@@ -48150,12 +48393,13 @@ fn torture_station_distance(
 /// fixed-point distance wins, keeping the first station on a tie. Port
 /// room objects are row-major rather than the engine's object chain.
 fn select_torture_station(
-    at: (i32, i32),
+    actor_fixed: (i32, i32),
     side: u8,
     stations: &[RoomObject],
     allies: &[TortureAlly],
     self_target: AllyMessageTarget,
 ) -> Option<RoomObject> {
+    let at = (actor_fixed.0 >> 12, actor_fixed.1 >> 12);
     let mut best: Option<(RoomObject, u64)> = None;
     for station in stations.iter().copied() {
         if station.room != RoomKind::TortureChamber
@@ -48177,7 +48421,7 @@ fn select_torture_station(
         if station.at == at {
             return Some(station);
         }
-        let dist = torture_station_distance(at, &station);
+        let dist = torture_station_distance(actor_fixed, &station);
         if best.map_or(true, |(_, known)| dist < known) {
             best = Some((station, dist));
         }
@@ -53361,7 +53605,7 @@ mod tests {
         }];
         assert_eq!(
             select_torture_station(
-                (4, 4),
+                tile_centre_fixed((4, 4)),
                 3,
                 &[wheel, chair, far],
                 &busy,
@@ -53379,7 +53623,7 @@ mod tests {
         }];
         assert_eq!(
             select_torture_station(
-                (4, 5),
+                tile_centre_fixed((4, 5)),
                 3,
                 &[far, wheel, chair],
                 &own_busy,
@@ -53390,7 +53634,7 @@ mod tests {
         );
         assert_eq!(
             select_torture_station(
-                (4, 5),
+                tile_centre_fixed((4, 5)),
                 3,
                 &[chair, wheel],
                 &[],
@@ -53485,6 +53729,7 @@ mod tests {
             keeper,
             keeper,
             (17, 9),
+            tile_centre_fixed((17, 9)),
             &objects,
             &[],
             &[],
@@ -53509,6 +53754,7 @@ mod tests {
             keeper,
             keeper,
             (17, 9),
+            tile_centre_fixed((17, 9)),
             &objects,
             &[],
             &crowded,
@@ -53579,22 +53825,21 @@ mod tests {
     fn torture_actor_snapshot_tracks_fixed_points_and_chain_order() {
         let mut creature = Creature::new(1, CreatureKind::Goblin, (2, 2));
         creature.brain.current = 0x7c;
+        creature.brain.fixed_point = Some((0x2801, 0x2800));
         let mut hero = test_hero(2, (2, 2), 100);
         hero.brain.current = 0x7e;
-        let mut routes = BTreeMap::new();
-        let point = motion::SubTilePoint {
-            x: 0x2801,
-            y: 0x2800,
-            z: 0,
-        };
-        routes.insert(
-            CombatTarget::Creature(1),
-            motion::MotionRoute::new(point, Vec::new()),
+        let mut chains = BTreeMap::new();
+        chains.insert(
+            (2, 2),
+            vec![
+                CombatTarget::Hero(2),
+                CombatTarget::Creature(1),
+            ],
         );
         let (fixed, chain) = torture_actor_snapshot(
             &[creature],
             &[hero],
-            &routes,
+            &chains,
         );
         assert_eq!(
             fixed.get(&AllyMessageTarget::Creature(1)),
@@ -53608,6 +53853,101 @@ mod tests {
         assert_eq!(chain[0].current, 0x7e);
         assert_eq!(chain[1].current, 0x7c);
         assert_eq!(chain[1].fixed_at, (0x2801, 0x2800));
+    }
+
+    #[test]
+    fn actor_tile_chains_persist_head_insertion_across_moves() {
+        let mut world = open_world();
+        world.creatures.clear();
+        world.heroes.clear();
+        let mut first =
+            Creature::new(1, CreatureKind::Goblin, (20, 10));
+        first.brain.current = 0x85;
+        first.brain.fixed_point = Some((0x14801, 0xa800));
+        let mut second =
+            Creature::new(2, CreatureKind::Goblin, (20, 10));
+        second.brain.current = 0x85;
+        second.brain.fixed_point = Some((0x14802, 0xa800));
+        world.creatures.push(first);
+        world.creatures.push(second);
+        world.sync_actor_tracks();
+        assert_eq!(
+            world.actor_tile_chains.get(&(20, 10)),
+            Some(&vec![
+                CombatTarget::Creature(2),
+                CombatTarget::Creature(1),
+            ])
+        );
+        let mut hero = test_hero(7, (20, 10), 100);
+        hero.brain.current = 0x85;
+        world.heroes.push(hero);
+        world.creatures[0].at = (21, 10);
+        world.sync_actor_tracks();
+        assert_eq!(
+            world.actor_tile_chains.get(&(20, 10)),
+            Some(&vec![
+                CombatTarget::Hero(7),
+                CombatTarget::Creature(2),
+            ])
+        );
+        assert_eq!(
+            world.actor_tile_chains.get(&(21, 10)),
+            Some(&vec![CombatTarget::Creature(1)])
+        );
+        assert_eq!(
+            world.creatures[0].brain.fixed_point,
+            Some(tile_centre_fixed((21, 10)))
+        );
+        world.creatures[0].at = (20, 10);
+        world.sync_actor_tracks();
+        assert_eq!(
+            world.actor_tile_chains.get(&(20, 10)),
+            Some(&vec![
+                CombatTarget::Creature(1),
+                CombatTarget::Hero(7),
+                CombatTarget::Creature(2),
+            ])
+        );
+        // The moved-back actor enters at the head, so tile scans pick it.
+        let (_, chain) = torture_actor_snapshot(
+            &world.creatures,
+            &world.heroes,
+            &world.actor_tile_chains,
+        );
+        let victim = torture_tile_victim_at(&chain, (20, 10));
+        assert_eq!(victim, Some(tile_centre_fixed((20, 10))));
+        // A same-tile fixed point survives a sync; a live route wins.
+        world.creatures[1].brain.fixed_point = Some((0x14805, 0xa801));
+        world.sync_actor_tracks();
+        assert_eq!(
+            world.creatures[1].brain.fixed_point,
+            Some((0x14805, 0xa801))
+        );
+        let route = motion::MotionRoute::new(
+            motion::SubTilePoint {
+                x: 0x14806,
+                y: 0xa802,
+                z: 0,
+            },
+            Vec::new(),
+        );
+        world
+            .kind2_motion
+            .insert(CombatTarget::Creature(2), route);
+        world.sync_actor_tracks();
+        assert_eq!(
+            world.creatures[1].brain.fixed_point,
+            Some((0x14806, 0xa802))
+        );
+        world.creatures[0].hp = 0;
+        world.sync_actor_tracks();
+        assert_eq!(
+            world.actor_tile_chains.get(&(20, 10)),
+            Some(&vec![
+                CombatTarget::Hero(7),
+                CombatTarget::Creature(2),
+            ])
+        );
     }
 
     #[test]
@@ -54916,7 +55256,7 @@ mod tests {
         );
         assert_eq!(actor.brain.outer, 0x7f);
         assert_eq!(actor.brain.point, Some((3, 3)));
-        assert!(actor.brain.torture_station_flag);
+        assert_ne!(actor.brain.flags_3e9 & (1 << 12), 0);
         actor.brain.current = 0x7c;
         assert_eq!(
             actor.run_torture_room_handler_at(
@@ -74011,7 +74351,7 @@ mod tests {
             actor_side: 0,
             record: 7,
             record_flags: 0,
-            owner_allied: true,
+            used_owner_actions: 0,
             timers_enabled: true,
             kill_percent: 0,
         };
@@ -74080,7 +74420,7 @@ mod tests {
             actor_side: 0,
             record: 7,
             record_flags: 0,
-            owner_allied: true,
+            used_owner_actions: 0,
             timers_enabled: true,
             kill_percent: 0,
         };
@@ -74118,7 +74458,7 @@ mod tests {
         rival.brain.torture_duration = threshold as u16;
         let rival_context = TortureStateContext {
             actor_side: 2,
-            owner_allied: false,
+            used_owner_actions: 0,
             ..context
         };
         let out = rival.run_torture_state_think_at(
@@ -74173,6 +74513,107 @@ mod tests {
     }
 
     #[test]
+    fn torture_owner_change_action_respects_used_slots_and_good_skip() {
+        // Record 7 is owner-change group 2: candidates 5, 8, 10 and 11.
+        let mut rng = 1u32;
+        let group_two = (1 << 5) | (1 << 8) | (1 << 10);
+        for _ in 0..8 {
+            assert_eq!(
+                torture_owner_change_action(7, 2, group_two, &mut rng),
+                11
+            );
+        }
+        let only_eight = (1 << 5) | (1 << 10);
+        for _ in 0..8 {
+            let action =
+                torture_owner_change_action(7, 2, only_eight, &mut rng);
+            assert!(matches!(action, 8 | 11));
+        }
+        // The Good player skips the relationship checks and picks 11.
+        for _ in 0..8 {
+            assert_eq!(
+                torture_owner_change_action(7, GOOD_PLAYER, 0, &mut rng),
+                11
+            );
+        }
+    }
+
+    #[test]
+    fn torture_state_think_uses_the_fixed_point_tile() {
+        let mut grid = Grid::new(3, 3, vec![Tile::Floor; 9]).unwrap();
+        assert!(grid.set(2, 2, Tile::TortureChamber));
+        let mut c = Creature::new(44, CreatureKind::Goblin, (1, 1));
+        c.hp = 100;
+        c.brain.current = 0x7f;
+        c.brain.torture_entered = true;
+        c.brain.torture_countdown = 0;
+        c.brain.fixed_point = Some(tile_centre_fixed((2, 2)));
+        let threshold = creature_record_torture_threshold(7, 4).unwrap();
+        c.brain.torture_duration = threshold as u16;
+        let context = TortureStateContext {
+            tile: Some(Tile::TortureChamber),
+            room_owner: 0,
+            capacity: 3,
+            used: 1,
+            actor_side: 2,
+            record: 7,
+            record_flags: 0,
+            used_owner_actions: 0,
+            timers_enabled: true,
+            kill_percent: 0,
+        };
+        let mut rng = 1u32;
+        let curves = LevelCurves::default();
+        let out = c.run_torture_state_think_at(
+            &mut grid,
+            &mut rng,
+            &curves,
+            context,
+        );
+        assert_eq!(
+            out,
+            Some(TortureThinkOutcome::Converted { from: 2, to: 0 })
+        );
+    }
+
+    #[test]
+    fn torture_7c_station_bit_preserves_pending_job_on_leave() {
+        let mut actor = Creature::new(45, CreatureKind::Goblin, (2, 2));
+        actor.brain.current = 0x7c;
+        actor.brain.brain_word_6e = 9;
+        let aim = TortureRoomAim {
+            object: RoomObject {
+                owner: 0,
+                kind: 8,
+                at: (2, 2),
+                room: RoomKind::TortureChamber,
+                facing: 0,
+                offset: (0, 0),
+            },
+            indoor: true,
+            dir: Some(0),
+        };
+        let mut rng = 1u32;
+        assert_eq!(
+            actor.run_torture_room_handler_at(
+                Some(Tile::TortureChamber),
+                0,
+                0,
+                &[aim],
+                &[tile_centre_fixed((2, 2))],
+                Some((3, 3)),
+                &mut rng,
+                21,
+            ),
+            Some(true)
+        );
+        assert_ne!(actor.brain.flags_3e9 & (1 << 12), 0);
+        actor.leave_message_state(15);
+        assert_eq!(actor.brain.flags_3e9 & (1 << 12), 0);
+        assert_eq!(actor.brain.brain_word_6e, 9);
+    }
+
+    #[test]
     fn torture_leave_clears_voluntary_and_conditional_word() {
         let mut c = Creature::new(50, CreatureKind::Goblin, (2, 2));
         c.brain.current = 0x80;
@@ -74212,7 +74653,7 @@ mod tests {
             actor_side: 0,
             record: 7,
             record_flags: 0,
-            owner_allied: true,
+            used_owner_actions: 0,
             timers_enabled: true,
             kill_percent: 0,
         };
@@ -74254,7 +74695,7 @@ mod tests {
             actor_side: 1,
             record,
             record_flags: 0,
-            owner_allied: false,
+            used_owner_actions: 0,
             timers_enabled: true,
             kill_percent: 0,
         };

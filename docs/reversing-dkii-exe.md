@@ -6719,9 +6719,11 @@ retail binary carries no state-name strings):
   row 24 (shipped 105, 110, 115, 120, 130, 140, 150, 200, 300), and rolls
   variable 234 (`0x6dda75`, shipped 0) for the kill branch. The port runs
   enter/think/leave for creatures and heroes with the connected-room tile
-  count as capacity; the relationship matrix, reveal events and station
-  bit toggles stay stand-ins. Handlers `0x7f`..`0x82` are decoded
-  below.
+  count as capacity, uses the actor's fixed-point tile for the room test,
+  and records owner-change matrix slots per ordered side pair (`7c` sets
+  the same `+0x3e9` bit 12 that leave clears). Reveal/events and queued
+  owner-change actions remain stand-ins. Handlers `0x7f`..`0x82` are
+  decoded below.
 - **16 / 31**: combat-pit flag. 16's enter `0x475820` sets bit 15 (`0x8000`,
   `CombatPitFighter`) of `+0x3e5` after the room test; 31's enter `0x475720`
   clears it, and its think `0x4757b0` queues action triple (5,0,3) per
@@ -7276,7 +7278,7 @@ creature's side and the Combat Pit test ignoring ownership.
   `0x4da4f0(room, 2*byte
   [def+0x672])`, calls `0x4e6d60(room, creature, &object)` to find an
   occupied station, posts `0x7f` at its position with flag `0x68`,
-  sets bit 20 (`0x100000`) of `creature+0x3e9`, and returns 1, else 0.
+  sets bit 12 (`0x1000`) of `creature+0x3e9`, and returns 1, else 0.
 - `7d` (`0x455b60`): takes the point at `brain+0x119`/`+0x11d`, requires
   level vtable `+0x200` to accept it, gets its tile (`+0x1d4`) and
   walks that tile's thing chain. A class-0 thing (`thing+0x12 == 0`) in
@@ -7308,15 +7310,17 @@ creature's side and the Combat Pit test ignoring ownership.
   trig angle (`0x999` radius) or the outdoor `44cd80` quarter-tile
   stride, or falls back through the `4da4f0` capacity gate
   (`2*space + used <= capacity`) to the exact `4e6d60` selector and sets
-  `MessageBrain::torture_station_flag` (the `+0x3e9` bit 20). `7d` scans
+  bit 12 of `MessageBrain::flags_3e9` (the `+0x3e9` flag). `7d` scans
   class-0 tile things at `room_point` for message `0x85` or active kind
   `0xf`, turns toward the selected fixed target point, then posts
   `1`/`0x7e` and starts job `0x3f` argument 4 on acceptance. `7e` notices
   movement after think count 1, turns toward such a tile thing, keeps an
   active job while hit, and otherwise posts `1`/`0x7d`. Actor fixed
-  points follow `kind2_motion` routes or the tile centre when not
-  moving, and the class-0 chain order comes from reversing the actor
-  snapshot because the port has no persistent tile-chain link history.
+  points persist per brain across same-tile syncs and follow
+  `kind2_motion` routes while moving, falling back to the tile centre.
+  Persistent tile chains record spawn and movement head insertion and
+  unlink dead or departed actors, so `7d`/`7e` scan the current chain
+  history rather than a reversed actor snapshot.
 - `83` (`0x4566a0`): returns 1 while think count is below
   `[0x6dd618] >> 1`. Otherwise it scans its own tile chain for another
   class-1 creature owned by an ally (`0x4b5900`) in state kind `0xf`
@@ -7392,11 +7396,12 @@ The room object chain now follows the engine's head insertion
 equal-distance station ties use chain head order. `7b` models the
 neutral-player owner change, `7c` compares owner-list `0x7e` target
 fixed points with object cell centres, and `7d`/`7e` scan the class-0
-tile chain and turn toward fixed points. Residual Torture gaps: actor
-fixed points track only `kind2_motion`, falling back to tile centres;
-the class-0 tile chain is a reversed actor snapshot rather than
-persistent link history; and state-15 enter/think still stand in for
-reveal and relationship-matrix work.
+tile chain and turn toward fixed points. Actor fixed points persist
+across same-tile syncs, tile chains persist head insertion and removal,
+state-15 enter/think use the fixed-point tile, and the owner-change
+action matrix now records used slots per ordered side pair (`0x4b8e20` /
+`0x4b8e80`) with the Good-player skip. Residual Torture gaps: queued
+owner-change actions and level reveal/events still have stand-ins.
 
 **`95`, `97`..`9b`.** `97` is the Casino check above. `95` (`0x44f750`)
 cancels an active job on think count 1 and then tests
