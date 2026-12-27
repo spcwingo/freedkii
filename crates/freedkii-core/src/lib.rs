@@ -8145,23 +8145,24 @@ impl Creature {
 
     /// Run the decoded Torture Chamber handler `0x7c` (`0x455880`).
     ///
-    /// Requires an owner-owned Torture Chamber tile and a room object on
-    /// the actor's tile. It records each matching object's cell in
-    /// [`MessageBrain::room_point`]. A cell with a victim already in
-    /// message `0x7e` (`victim_cells`) is skipped; otherwise it posts
-    /// message 6 with outer `0x7d` at that cell and returns 1. When no
-    /// object post succeeds it posts `0x7f` at `station`, sets
-    /// [`MessageBrain::torture_station_flag`] (bit 20 of `+0x3e9`), and
-    /// returns 1; with no station it returns 0. The original's varied
-    /// `0x7d` aiming angles are approximated by the object cell.
+    /// Requires an owner-owned Torture Chamber tile. It walks the room's
+    /// objects in order and records each object's cell in
+    /// [`MessageBrain::room_point`]. An object cell with a victim already
+    /// in message `0x7e` (`victim_cells`) is skipped; otherwise it posts
+    /// message 6 with outer `0x7d` at the aimed point and returns 1. The
+    /// aim offsets the cell centre by the indoor map-LCG angle or the
+    /// outdoor `44cd80` stride. When no object post succeeds it posts
+    /// `0x7f` at `station`, sets [`MessageBrain::torture_station_flag`]
+    /// (bit 20 of `+0x3e9`), and returns 1; with no station it returns 0.
     pub fn run_torture_room_handler_at(
         &mut self,
         tile: Option<Tile>,
         tile_owner: u8,
         side: u8,
-        objects: &[RoomObject],
+        objects: &[TortureRoomAim],
         victim_cells: &[(i32, i32)],
         station: Option<(i32, i32)>,
+        map_rng: &mut u32,
         tick: u64,
     ) -> Option<bool> {
         if self.brain.current != 0x7c {
@@ -8170,17 +8171,18 @@ impl Creature {
         if tile != Some(Tile::TortureChamber) || tile_owner != side {
             return Some(false);
         }
-        if objects.is_empty() {
-            return Some(false);
-        }
-        for object in objects {
+        for aim in objects {
+            let object = aim.object;
             self.brain.room_point = object.at;
             if victim_cells.contains(&object.at) {
                 continue;
             }
+            let point = torture_room_aim_point(
+                object.at, aim.indoor, aim.dir, map_rng,
+            );
             let _ = self.post_message(6, tick);
             self.brain.outer = 0x7d;
-            self.brain.point = Some(object.at);
+            self.brain.point = Some((point.0 >> 12, point.1 >> 12));
             if wind_job_active(self.action_id) {
                 clear_work_action(self);
             }
@@ -12687,9 +12689,10 @@ impl Hero {
         tile: Option<Tile>,
         tile_owner: u8,
         side: u8,
-        objects: &[RoomObject],
+        objects: &[TortureRoomAim],
         victim_cells: &[(i32, i32)],
         station: Option<(i32, i32)>,
+        map_rng: &mut u32,
         tick: u64,
     ) -> Option<bool> {
         if self.brain.current != 0x7c {
@@ -12698,17 +12701,18 @@ impl Hero {
         if tile != Some(Tile::TortureChamber) || tile_owner != side {
             return Some(false);
         }
-        if objects.is_empty() {
-            return Some(false);
-        }
-        for object in objects {
+        for aim in objects {
+            let object = aim.object;
             self.brain.room_point = object.at;
             if victim_cells.contains(&object.at) {
                 continue;
             }
+            let point = torture_room_aim_point(
+                object.at, aim.indoor, aim.dir, map_rng,
+            );
             let _ = self.brain.post(6, tick);
             self.brain.outer = 0x7d;
-            self.brain.point = Some(object.at);
+            self.brain.point = Some((point.0 >> 12, point.1 >> 12));
             if wind_job_active(self.action_id) {
                 clear_hero_action(self);
             }
@@ -15944,6 +15948,18 @@ pub struct RoomObject {
     pub facing: u16,
     /// Offset from the tile centre in 12-bit tile units.
     pub offset: (i32, i32),
+}
+
+/// One `7c` room object with the aim facts `44cc60`/`44cd80` return
+/// for its cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TortureRoomAim {
+    /// The room object and its cell.
+    pub object: RoomObject,
+    /// Whether `0x44cc60(tile)` reports an indoor cell.
+    pub indoor: bool,
+    /// `0x44cd80` wall direction, or `None` (`0xff`) when it fails.
+    pub dir: Option<u8>,
 }
 
 /// Initial state of the level's map RNG (`game+0x15a0`).
@@ -35890,8 +35906,76 @@ impl World {
         }
     }
 
-    /// Run Torture handler `0x7c` for a creature, selecting the actor
-    /// tile's room objects, `0x7e` victims and a free station in the room.
+    /// Build the connected-room objects, aim facts and `0x4e6d60`
+    /// fallback for handler `0x7c`.
+    fn torture_room_inputs(
+        &self,
+        grid: &Grid,
+        keeper: u8,
+        side: u8,
+        start: (i32, i32),
+        objects: &[RoomObject],
+        allies: &[TortureAlly],
+        occupants: &[TortureOccupant],
+        space: u32,
+        self_target: AllyMessageTarget,
+    ) -> (Vec<TortureRoomAim>, Option<(i32, i32)>) {
+        let tiles = torture_room_tiles(grid, keeper, start)
+            .unwrap_or_default();
+        let set: BTreeSet<(i32, i32)> = tiles.iter().copied().collect();
+        let scoped: Vec<RoomObject> = objects
+            .iter()
+            .copied()
+            .filter(|object| {
+                object.room == RoomKind::TortureChamber
+                    && object.owner == side
+                    && set.contains(&object.at)
+            })
+            .collect();
+        let mut aims = Vec::with_capacity(scoped.len());
+        for object in scoped.iter().copied() {
+            let indoor = room_gate(
+                RoomKind::TortureChamber,
+                &set,
+                object.at,
+                &BTreeSet::new(),
+                0,
+            );
+            let mut align_x = -1i32;
+            let mut align_y = -1i32;
+            let dir = self.block2_dir(
+                &set, object.at, &mut align_x, &mut align_y,
+            );
+            aims.push(TortureRoomAim {
+                object,
+                indoor,
+                dir,
+            });
+        }
+        let used: u32 = occupants
+            .iter()
+            .filter(|occupant| {
+                occupant.side == side && set.contains(&occupant.at)
+            })
+            .map(|occupant| occupant.space)
+            .sum();
+        let capacity_ok = used
+            .saturating_add(space.saturating_mul(2))
+            <= tiles.len() as u32;
+        let station = if capacity_ok {
+            select_torture_station(
+                start, side, &scoped, allies, self_target,
+            )
+        } else {
+            None
+        }
+        .map(|object| object.at);
+        (aims, station)
+    }
+
+    /// Run Torture handler `0x7c` for a creature, selecting the connected
+    /// room objects, their aim facts, `0x7e` victims and the `0x4e6d60`
+    /// fallback station.
     fn run_torture_room_handler_creature(
         &mut self,
         creature: &mut Creature,
@@ -35902,40 +35986,38 @@ impl World {
         tile: Option<Tile>,
         objects: &[RoomObject],
         allies: &[TortureAlly],
+        occupants: &[TortureOccupant],
         tick: u64,
     ) -> Option<bool> {
         if creature.brain.current != 0x7c {
             return None;
         }
-        let actor_objects: Vec<RoomObject> = objects
-            .iter()
-            .copied()
-            .filter(|object| {
-                object.room == RoomKind::TortureChamber
-                    && object.owner == side
-                    && object.at == creature.at
-            })
-            .collect();
-        let victim_cells: Vec<(i32, i32)> = allies
-            .iter()
-            .filter(|ally| ally.current == 0x7e)
-            .map(|ally| ally.at)
-            .collect();
-        let station = torture_free_station(
+        let space = creature_record_room_space(creature.kind.kwd_index())
+            .unwrap_or(1);
+        let (aims, station) = self.torture_room_inputs(
             grid,
             keeper,
             side,
             creature.at,
             objects,
             allies,
+            occupants,
+            space,
+            AllyMessageTarget::Creature(creature.id),
         );
+        let victim_cells: Vec<(i32, i32)> = allies
+            .iter()
+            .filter(|ally| ally.side == side && ally.current == 0x7e)
+            .map(|ally| ally.at)
+            .collect();
         creature.run_torture_room_handler_at(
             tile,
             tile_owner,
             side,
-            &actor_objects,
+            &aims,
             &victim_cells,
             station,
+            &mut self.map_rng,
             tick,
         )
     }
@@ -35951,40 +36033,42 @@ impl World {
         tile: Option<Tile>,
         objects: &[RoomObject],
         allies: &[TortureAlly],
+        occupants: &[TortureOccupant],
         tick: u64,
     ) -> Option<bool> {
         if hero.brain.current != 0x7c {
             return None;
         }
-        let actor_objects: Vec<RoomObject> = objects
-            .iter()
+        let record = self
+            .hero_species
+            .get(&hero.id)
             .copied()
-            .filter(|object| {
-                object.room == RoomKind::TortureChamber
-                    && object.owner == side
-                    && object.at == hero.at
-            })
-            .collect();
-        let victim_cells: Vec<(i32, i32)> = allies
-            .iter()
-            .filter(|ally| ally.current == 0x7e)
-            .map(|ally| ally.at)
-            .collect();
-        let station = torture_free_station(
+            .unwrap_or_else(|| hero.kind.kwd_index());
+        let space = creature_record_room_space(record).unwrap_or(1);
+        let (aims, station) = self.torture_room_inputs(
             grid,
             keeper,
             side,
             hero.at,
             objects,
             allies,
+            occupants,
+            space,
+            AllyMessageTarget::Hero(hero.id),
         );
+        let victim_cells: Vec<(i32, i32)> = allies
+            .iter()
+            .filter(|ally| ally.side == side && ally.current == 0x7e)
+            .map(|ally| ally.at)
+            .collect();
         hero.run_torture_room_handler_at(
             tile,
             tile_owner,
             side,
-            &actor_objects,
+            &aims,
             &victim_cells,
             station,
+            &mut self.map_rng,
             tick,
         )
     }
@@ -37164,6 +37248,7 @@ impl World {
                         room_tile,
                         &torture_objects,
                         &torture_allies,
+                        &torture_occupants,
                         tick,
                     )
                 {
@@ -37322,23 +37407,20 @@ impl World {
                 }
                 let room_owner =
                     if tile_owner == 0 { keeper } else { tile_owner };
+                let room_stations = if matches!(
+                    creature.brain.current,
+                    0x7f | 0x80 | 0x85
+                ) {
+                    torture_connected_room_objects(
+                        &grid,
+                        keeper,
+                        creature.at,
+                        &torture_objects,
+                    )
+                } else {
+                    Vec::new()
+                };
                 let station = if creature.brain.current == 0x7f {
-                    let room_stations: Vec<RoomObject> =
-                        torture_room_tiles(
-                            &grid,
-                            keeper,
-                            creature.at,
-                        )
-                        .map(|tiles| {
-                            torture_objects
-                                .iter()
-                                .copied()
-                                .filter(|object| {
-                                    tiles.contains(&object.at)
-                                })
-                                .collect()
-                        })
-                        .unwrap_or_default();
                     select_torture_station(
                         creature.at,
                         room_owner,
@@ -37375,8 +37457,8 @@ impl World {
                 if let Some(false) = creature
                     .run_torture_station_handler_full_at(
                         room_tile,
-                        side,
-                        &torture_objects,
+                        room_owner,
+                        &room_stations,
                         &torture_allies,
                         creature.kind.scoring_flags(),
                         tick,
@@ -37392,8 +37474,8 @@ impl World {
                 }
                 if let Some(false) = creature.run_torture_job_handler_full_at(
                     room_tile,
-                    side,
-                    &torture_objects,
+                    room_owner,
+                    &room_stations,
                     &torture_allies,
                     creature.kind.scoring_flags(),
                     tick,
@@ -41168,6 +41250,7 @@ impl World {
                             room_tile,
                             &torture_objects,
                             &torture_allies,
+                            &torture_occupants,
                             self.tick,
                         )
                     {
@@ -41206,23 +41289,20 @@ impl World {
                         .unwrap_or_else(|| hero.kind.scoring_flags());
                     let room_owner =
                         if tile_owner == 0 { keeper } else { tile_owner };
+                    let room_stations = if matches!(
+                        hero.brain.current,
+                        0x7f | 0x80 | 0x85
+                    ) {
+                        torture_connected_room_objects(
+                            &grid,
+                            keeper,
+                            hero.at,
+                            &torture_objects,
+                        )
+                    } else {
+                        Vec::new()
+                    };
                     let station = if hero.brain.current == 0x7f {
-                        let room_stations: Vec<RoomObject> =
-                            torture_room_tiles(
-                                &grid,
-                                keeper,
-                                hero.at,
-                            )
-                            .map(|tiles| {
-                                torture_objects
-                                    .iter()
-                                    .copied()
-                                    .filter(|object| {
-                                        tiles.contains(&object.at)
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_default();
                         select_torture_station(
                             hero.at,
                             room_owner,
@@ -41256,8 +41336,8 @@ impl World {
                     if let Some(false) = hero
                         .run_torture_station_handler_full_at(
                             room_tile,
-                            side,
-                            &torture_objects,
+                            room_owner,
+                            &room_stations,
                             &torture_allies,
                             flags,
                             self.tick,
@@ -41275,8 +41355,8 @@ impl World {
                     }
                     if let Some(false) = hero.run_torture_job_handler_full_at(
                         room_tile,
-                        side,
-                        &torture_objects,
+                        room_owner,
+                        &room_stations,
                         &torture_allies,
                         flags,
                         self.tick,
@@ -47785,6 +47865,48 @@ fn same_ally_target(a: AllyMessageTarget, b: AllyMessageTarget) -> bool {
     }
 }
 
+/// The `0x6b61e8`/`0x6b59e8` 2048-step cosine and sine tables, scaled
+/// by `0x10000` and truncated toward zero.
+fn torture_trig_angle(angle: u16) -> (i32, i32) {
+    let rad = f64::from(angle & 0x7ff)
+        * std::f64::consts::TAU
+        / 2048.0;
+    (
+        (rad.cos() * 65536.0) as i32,
+        (rad.sin() * 65536.0) as i32,
+    )
+}
+
+/// Compute the fixed-point point `0x7c` posts with message `0x7d`.
+///
+/// The cell centre is offset on indoor cells by a map-LCG angle through
+/// the cosine/sine tables with radius `0x999`, or on outdoor cells by a
+/// quarter-tile stride along the `44cd80` direction (`0xff` uses index
+/// 1). The point is returned in 12.12 units.
+fn torture_room_aim_point(
+    at: (i32, i32),
+    indoor: bool,
+    dir: Option<u8>,
+    map_rng: &mut u32,
+) -> (i32, i32) {
+    let mut x = at.0 * 0x1000 + 0x800;
+    let mut y = at.1 * 0x1000 + 0x800;
+    if indoor {
+        *map_rng = map_rng_step(*map_rng);
+        let angle = (map_rng_draw(*map_rng) & 0x7ff) as u16;
+        let (cos, sin) = torture_trig_angle(angle);
+        x += (cos * 0x999) >> 16;
+        y += (sin * 0x999) >> 16;
+    } else {
+        let raw = i32::from(dir.unwrap_or(0xff));
+        let idx = ((raw + 2) & 3) as usize;
+        let (dx, dy) = TORTURE_WHEEL_STRIDE[idx];
+        x += (dx << 12) / 4;
+        y += (dy << 12) / 4;
+    }
+    (x, y)
+}
+
 /// Shifted squared fixed-point distance used by `0x4e6d60` and `0x7f`.
 fn torture_station_distance(
     at: (i32, i32),
@@ -47919,43 +48041,6 @@ fn prison_room_context(
     Some((center, center))
 }
 
-/// Pick a free Torture station for handler `7c`'s `0x4e6d60` fallback.
-///
-/// The port scans the actor's Torture Chamber tiles and chooses the
-/// row-major first kind 8 wheel or kind `0x3d` chair whose tile has no
-/// creature in message `0x85` or active kind `0xf`.
-fn torture_free_station(
-    grid: &Grid,
-    keeper: u8,
-    side: u8,
-    start: (i32, i32),
-    objects: &[RoomObject],
-    allies: &[TortureAlly],
-) -> Option<(i32, i32)> {
-    let tiles = torture_room_tiles(grid, keeper, start)?;
-    let mut stations: Vec<RoomObject> = objects
-        .iter()
-        .copied()
-        .filter(|object| {
-            object.room == RoomKind::TortureChamber
-                && object.owner == side
-                && tiles.contains(&object.at)
-                && matches!(object.kind, 8 | 0x3d)
-        })
-        .collect();
-    stations.sort_by_key(|object| object.at);
-    stations
-        .into_iter()
-        .find(|object| {
-            !allies.iter().any(|ally| {
-                ally.at == object.at
-                    && (ally.current == 0x85
-                        || ally.active_kind == Some(0x0f))
-            })
-        })
-        .map(|object| object.at)
-}
-
 /// Find a Torture victim at `point` in message `0x85` or state kind
 /// `0xf`, as `7d` and `7e` test on the tile's thing chain.
 fn torture_victim_at(
@@ -48033,6 +48118,23 @@ fn torture_room_tiles(
     }
     tiles.sort_unstable();
     Some(tiles)
+}
+
+/// Room objects of the connected Torture Chamber holding `at`.
+fn torture_connected_room_objects(
+    grid: &Grid,
+    keeper: u8,
+    at: (i32, i32),
+    objects: &[RoomObject],
+) -> Vec<RoomObject> {
+    let Some(tiles) = torture_room_tiles(grid, keeper, at) else {
+        return Vec::new();
+    };
+    objects
+        .iter()
+        .copied()
+        .filter(|object| tiles.contains(&object.at))
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -53081,6 +53183,152 @@ mod tests {
     }
 
     #[test]
+    fn torture_trig_tables_match_shipped_angles() {
+        assert_eq!(torture_trig_angle(0), (65536, 0));
+        assert_eq!(torture_trig_angle(1), (65535, 201));
+        assert_eq!(torture_trig_angle(2), (65534, 402));
+        assert_eq!(torture_trig_angle(3), (65533, 603));
+        assert_eq!(torture_trig_angle(887), (-59831, 26741));
+        assert_eq!(torture_trig_angle(1024), (-65536, 0));
+        assert_eq!(torture_trig_angle(1536), (0, -65536));
+        assert_eq!(torture_trig_angle(2047), (65535, -201));
+    }
+
+    #[test]
+    fn torture_room_7c_aims_indoor_and_outdoor() {
+        let mut map_rng = MAP_RNG_INITIAL;
+        assert_eq!(
+            torture_room_aim_point((2, 2), true, None, &mut map_rng),
+            (0x1f3c, 0x2bea)
+        );
+        assert_eq!(map_rng, map_rng_step(MAP_RNG_INITIAL));
+
+        let mut unchanged = 0x1234_5678;
+        assert_eq!(
+            torture_room_aim_point(
+                (2, 2), false, Some(0), &mut unchanged,
+            ),
+            (0x2800, 0x2c00)
+        );
+        assert_eq!(
+            torture_room_aim_point((2, 2), false, None, &mut unchanged),
+            (0x2c00, 0x2800)
+        );
+        assert_eq!(unchanged, 0x1234_5678);
+
+        let object = RoomObject {
+            kind: 8,
+            at: (2, 2),
+            owner: 3,
+            room: RoomKind::TortureChamber,
+            facing: 0,
+            offset: (0, 0),
+        };
+        let aim = TortureRoomAim {
+            object,
+            indoor: true,
+            dir: None,
+        };
+        let mut actor = Creature::new(1, CreatureKind::Goblin, (2, 2));
+        actor.brain.current = 0x7c;
+        let mut map_rng = MAP_RNG_INITIAL;
+        assert_eq!(
+            actor.run_torture_room_handler_at(
+                Some(Tile::TortureChamber),
+                3,
+                3,
+                &[aim],
+                &[],
+                None,
+                &mut map_rng,
+                10,
+            ),
+            Some(true)
+        );
+        assert_eq!(actor.brain.room_point, (2, 2));
+        assert_eq!(actor.brain.outer, 0x7d);
+        assert_eq!(actor.brain.point, Some((1, 2)));
+    }
+
+    #[test]
+    fn torture_room_7c_inputs_scope_aims_and_capacity() {
+        let mut world = open_world();
+        let keeper = world.keeper_id();
+        for y in 8..11 {
+            for x in 16..19 {
+                world.grid.set(x, y, Tile::TortureChamber);
+                world.grid.set_owner(x, y, keeper);
+            }
+        }
+        let objects = world.torture_room_objects();
+        let (aims, station) = world.torture_room_inputs(
+            &world.grid,
+            keeper,
+            keeper,
+            (17, 9),
+            &objects,
+            &[],
+            &[],
+            1,
+            AllyMessageTarget::Creature(1),
+        );
+        assert!(!aims.is_empty());
+        let center = aims
+            .iter()
+            .find(|aim| aim.object.at == (17, 9))
+            .expect("centre object");
+        assert!(center.indoor);
+        assert!(station.is_some());
+
+        let crowded = [TortureOccupant {
+            side: keeper,
+            at: (17, 9),
+            space: 8,
+        }];
+        let (_, station) = world.torture_room_inputs(
+            &world.grid,
+            keeper,
+            keeper,
+            (17, 9),
+            &objects,
+            &[],
+            &crowded,
+            1,
+            AllyMessageTarget::Creature(1),
+        );
+        assert_eq!(station, None);
+    }
+
+    #[test]
+    fn torture_connected_room_objects_exclude_other_rooms() {
+        let mut world = open_world();
+        let keeper = world.keeper_id();
+        for y in 8..11 {
+            for x in 16..19 {
+                world.grid.set(x, y, Tile::TortureChamber);
+                world.grid.set_owner(x, y, keeper);
+            }
+            for x in 23..26 {
+                world.grid.set(x, y, Tile::TortureChamber);
+                world.grid.set_owner(x, y, keeper);
+            }
+        }
+        let objects = world.torture_room_objects();
+        let scoped = torture_connected_room_objects(
+            &world.grid,
+            keeper,
+            (17, 9),
+            &objects,
+        );
+        assert!(!scoped.is_empty());
+        assert!(scoped.len() < objects.len());
+        assert!(scoped.iter().all(|object| {
+            (16..19).contains(&object.at.0)
+                && (8..11).contains(&object.at.1)
+        }));
+    }
+
+    #[test]
     fn torture_message_7f_skips_a_station_with_a_busy_occupant() {
         let mut world = open_world();
         world.creatures.clear();
@@ -54203,6 +54451,12 @@ mod tests {
             facing: 0,
             offset: (0, 0),
         };
+        let aim = TortureRoomAim {
+            object,
+            indoor: false,
+            dir: Some(0),
+        };
+        let mut map_rng = MAP_RNG_INITIAL;
         actor.brain.current = 0x7c;
         actor.at = (2, 2);
         assert_eq!(
@@ -54210,9 +54464,10 @@ mod tests {
                 Some(Tile::TortureChamber),
                 side,
                 side,
-                &[object],
+                &[aim],
                 &[],
                 Some((3, 3)),
+                &mut map_rng,
                 20,
             ),
             Some(true)
@@ -54228,9 +54483,10 @@ mod tests {
                 Some(Tile::TortureChamber),
                 side,
                 side,
-                &[object],
+                &[aim],
                 &[(2, 2)],
                 Some((3, 3)),
+                &mut map_rng,
                 21,
             ),
             Some(true)
@@ -54244,9 +54500,10 @@ mod tests {
                 Some(Tile::TortureChamber),
                 side,
                 side,
-                &[object],
+                &[aim],
                 &[(2, 2)],
                 None,
+                &mut map_rng,
                 22,
             ),
             Some(false)

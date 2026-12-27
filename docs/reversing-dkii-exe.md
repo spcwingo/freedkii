@@ -7298,12 +7298,15 @@ creature's side and the Combat Pit test ignoring ownership.
   first aligned pass sets the missing flags and the next posts `1` and
   `0x57`. `7b` returns 1 at think count at most 1, requires Prison and
   posts `0x72`; its neutral-player vtable call is documented but not
-  modelled. `7c` selects the actor tile's Torture Chamber objects,
-  records each object cell in `MessageBrain::room_point`, posts `0x7d`
-  for a cell with no `0x7e` victim, or posts `0x7f` at a free station
-  and sets `MessageBrain::torture_station_flag` (the `+0x3e9` bit 20);
-  aim angles collapse to the object cell and station choice is the
-  row-major first free wheel/chair in the room. `7d` turns toward a
+  modelled. `7c` walks the connected Torture Chamber's objects, records
+  each object cell in `MessageBrain::room_point`, posts `0x7d` aimed at
+  the cell centre offset by the indoor map-LCG trig angle (`0x999`
+  radius) or the outdoor `44cd80` quarter-tile stride, or falls back
+  through the `4da4f0` capacity gate (`2*space + used <= capacity`) to
+  the exact `4e6d60` selector and sets `MessageBrain::torture_station_flag`
+  (the `+0x3e9` bit 20). Victim matching still uses each `0x7e` ally's
+  cell rather than the owner-list `+0x366`/`+0x36a` target point. `7d`
+  turns toward a
   victim in message `0x85` or active kind `0xf` at `room_point`, then
   posts `1`/`0x7e` and starts job `0x3f` argument 4 on acceptance. `7e`
   notices movement after think count 1, turns toward such a victim,
@@ -7372,14 +7375,18 @@ creature's side and the Combat Pit test ignoring ownership.
 
 **Torture Chamber audit.** Every state-15 enter/think/leave body and
 message handler `7f`..`85` (including shared no-op `81` and kind-0 `84`)
-has a ported body. The next gap is `7c`: its `0x7d` aiming angles still
-collapse to the object cell, and its `0x7f` fallback uses
-`torture_free_station` (row-major first station without a `0x85` or kind
-`0xf` occupant) instead of the exact `0x4e6d60` selector and station
-position. Handlers `80` and `85` call the exact selector helper but still
-scope stations to every room object owned by the actor side rather than
-the tile's connected room; their tie order remains row-major. Those
-scoping and `7c` fallback/aim details are the next Torture work.
+has a ported body. `7c` now uses the 2048-entry cosine/sine tables for
+indoor aim, the `44cd80` quarter-tile stride outdoors, the `4da4f0`
+capacity gate, and the exact `4e6d60` fallback; `7c`, `80` and `85`
+scope stations to the tile's connected room.
+
+The next Torture gaps are ordering and chain details: port room objects
+are row-major rather than the engine's room object chain, so station
+ties on equal distance still use port order; `7c` victim matching uses
+the ally cell instead of the owner creature list's `+0x366`/`+0x36a`
+target point; `7b`'s neutral-player vtable call and `7d`/`7e`'s exact
+tile thing-chain scan remain unmodelled; and state-15 enter/think still
+stand in for reveal and relationship-matrix work.
 
 **`95`, `97`..`9b`.** `97` is the Casino check above. `95` (`0x44f750`)
 cancels an active job on think count 1 and then tests
@@ -9088,9 +9095,10 @@ calls.
     kind `0xc` and `0x4e6d60`, uses the coordinate helpers and starts job
     `0x24` or `0x25` for species 8/`0x3d`; the tile obstacle branch sets
     `creature+0x64 = 0x600`, `creature+0x66 = 0` and rotates the facing.
-    The port models the facing restore, action-slot `0x11` gate, free
-    station selection, coordinate point/tail (including the indoor
-    obstacle face and chair bit) and job start on creatures and heroes.
+    The port models the facing restore, action-slot `0x11` gate, exact
+    connected-room station selection, coordinate point/tail (including
+    the indoor obstacle face and chair bit) and job start on creatures
+    and heroes.
   - `81` (`0x6172d0`): shared no-op returning 0.
   - `82` (`0x4569d0`): clears `creature+0x64`/`+0x68`/`+0x66`, cancels
     the active job via `0x48ea30` when it is not `0x15`, returns 0.

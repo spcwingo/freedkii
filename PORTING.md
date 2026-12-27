@@ -1035,8 +1035,8 @@ on action slot `0x11`, selects a free station, reapplies the point and
 indoor obstacle/chair tail, records `PrisonOwner` and starts job
 `0x24`/`0x25`. Station order is row-major, the `[0x749804]` wheel-table
 flag defaults false, the `0x80`/`0x85` busy test matches message
-`0x80`/`0x85` occupants, and those two handlers still scan the actor
-side's whole room-object list instead of the tile's connected room.
+`0x80`/`0x85` occupants, and `80`/`85` now scope stations to the tile's
+connected room like `7c` and `7f`.
 Handlers `48`/`49` run from the creature pass and `95`..`9b` from both
 passes: `98` selects an owned Treasury or
 intact Heart using a per-room GoldTally reconciled from the pooled gold
@@ -4673,17 +4673,24 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest batch finishes kind-15 handler `7f` on creatures and heroes:
+The latest batch ports handler `7c`'s exact aiming and fallback: the
+2048-entry cosine/sine tables with the map-LCG indoor angle (`0x999`
+radius), outdoor `44cd80` quarter-tile stride, the `4da4f0` capacity
+gate, and the exact `4e6d60` connected-room selector. It also scopes
+`7c`, `80` and `85` stations and room owner to the tile's connected
+Torture Chamber. Focused tests cover the trig table samples, both aim
+paths, capacity gating, fallback scoping and disconnected rooms. The
+previous batch finished kind-15 handler `7f` on creatures and heroes:
 exact `0x4e6d60` busy/nearest station selection scoped to the connected
 room and tile owner, the shifted squared distance gate, wall-facing or
 station point, indoor/outdoor wheel and chair tails, job `0x24`
 start/skip, and the unset chair vtable `+0x20` health clear (`0x4a96a0`
-zeroes `creature+0x40`). Focused tests cover facing, both tails, selection
-order/busy skip, and creature/hero paths. A Torture audit confirms all
-state-15 enter/think/leave and `7f`..`85` bodies are ported; the next
-Torture gap is `7c` aim angles and station fallback, connected-room
-scoping for `80`/`85`, and the row-major station tie order. The previous
-batch replaced the Casino `4cd320`/`4cd4b0`
+zeroes `creature+0x40`). A Torture audit confirms all state-15
+enter/think/leave and `7f`..`85` bodies are ported; the next Torture
+gaps are row-major station tie order, `7c`'s `+0x366`/`+0x36a` victim
+target check, `7b`'s neutral-player vtable call, and exact tile
+thing-chain scans in `7d`/`7e`. The previous batch replaced the Casino
+`4cd320`/`4cd4b0`
 and `44ec60`/`44ee70` manager stand-ins with nearest auto-list slot
 selection, slot-priority tile resolution, the species-`0x57`
 deterministic jitter and tile-RNG approach points for handler `8e`, with
