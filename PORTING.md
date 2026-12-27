@@ -4644,9 +4644,12 @@ direct effect on play:
    handlers, although the world's `ThrownCreature` simulation already
    applies their velocity, wall flip, damage and grounding rules. Kinds
    6, 8, 9 and 10 now run their decoded rows (`4f`..`55`, `5b`..`5f`)
-   through `KindRecoveryContext`/`KindRecoveryEffects` on both actors.
-   The remaining room states 11..17 still remain open for their
-   unwired handler rows. Kind-27 `106`, kind-29 `f3`/`102`, kind-7
+   through `KindRecoveryContext`/`KindRecoveryEffects` on both actors,
+   and kinds 11, 12 and 13 run `61`..`62`, `64`..`6a` and `6c`..`70`
+   through `KindRoomJobContext`/`KindRoomJobEffects` on both actors.
+   Kind 14's `73`..`79` tail rows and kind 17's `8e`..`96` room-job rows
+   remain open, with `72` and `95`..`98` already backed elsewhere.
+   Kind-27 `106`, kind-29 `f3`/`102`, kind-7
    `f0`/`f1` and kind-24 `c9`..`cb` are now implemented.
 3. **Owner, party and manager side effects.** Kind-18 `b5` party loop
    runs the full per-member notification (PartyId modelled on
@@ -4662,8 +4665,13 @@ direct effect on play:
    compatibility, the shot layer, and full room-effect parity. These
    are larger subsystems rather than single handler bodies.
 
-The latest batch adds the recovery handlers for kinds 6, 8, 9 and 10
-(`4f`..`55` and `5b`..`5f`) on both actors through
+The latest batch adds the room-job handlers `61`..`62`, `64`..`6a` and
+`6c`..`70` (kinds 11, 12 and 13) on both actors through
+`KindRoomJobContext`/`KindRoomJobEffects`, wired in both world passes
+from the grid and owned room objects, with `MessageBrain` carrying the
+room-job countdown, word, thing id, cached point and training timer
+stamps. The previous batch added the recovery handlers for kinds 6, 8, 9
+and 10 (`4f`..`55` and `5b`..`5f`) on both actors through
 `KindRecoveryContext`/`KindRecoveryEffects`, wired in both world passes
 from the grid and owned room objects, with `MessageBrain` carrying the
 recovery scratch byte, countdown, angle, target id and cached point. The

@@ -8937,6 +8937,19 @@ casino (`0x8e`..`0x96`). Each handler is named below with its address.
     `brain+[slot*4+0x41a]`; posts `0x70`; plays sound `0xd3`.
   - `70` (`0x457570`): caches position at `brain+0xb5`/`+0xb9`, cancels the
     job with `0x48ea30` and posts `0x6c`.
+**Port status for kinds 11, 12 and 13.** `run_kind_room_job_handler_at`
+now runs `61`, `62`, `64`, `65`..`6a` and `6c`..`70` on both actors.
+`KindRoomJobContext` carries the room/tile gates, level and training
+limits, timer span, target, route branch, timeout, training slot, level
+array count, sound id, radius, permission and room object count;
+`KindRoomJobEffects` records owner messages, sounds, manager calls,
+permission ids, used things, scanned entries, training timer stamps and
+cleared flag bits. The world builds the context from the grid and owned
+room objects in both passes. `0x486cf0` is a no-op stand-in, the level
+vtable sound lookup for `6a` is represented by `sound_id`, the grid
+searches for `61`/`6c` use the same owned-room object set, and
+`0x48c5d0` permissions are a context gate with recorded requests.
+
 - Kind 14 (`0x72`..`0x79`; imprisoned, think `0x476480`, enter `0x476400`,
   leave `0x4765d0`):
   - `72` (`0x453fd0`): calls `0x486cf0`; requires room kind `0xb` via

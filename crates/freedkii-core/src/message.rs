@@ -17,8 +17,9 @@
 //! handler `b9`, the kind-20 payment handler `ba` (run at world level),
 //! kind-21 alarm reaction `d8`, the kind-2 delayed
 //! outer-message handler `58`, the recovery handlers `4f`..`55` and
-//! `5b`..`5f` (run through `run_kind_recovery_handler_at`), and the
-//! simple per-message
+//! `5b`..`5f` (run through `run_kind_recovery_handler_at`), the room-job
+//! handlers `61`..`62`, `64`..`6a` and `6c`..`70` (run through
+//! `run_kind_room_job_handler_at`), and the simple per-message
 //! bodies `47`, `4e`, `9c`, `c7`, `cc`, `cd`, `d0`,
 //! `d1`, `de`, `107`, `108`, `109`, `e0` and `fb` plus the shared no-op
 //! rows `37`, `3a`, `81`, `af`, `c6`, `da` and `fa`; both creatures and
@@ -672,6 +673,16 @@ pub struct MessageBrain {
     /// Recovery-kind cached point at `brain+0xf5`, in 12.12 units.
     /// Transient.
     pub recovery_point: Option<(i32, i32)>,
+    /// Room-job countdown at `brain+0xb1`, in absolute ticks.
+    pub room_job_timer: u64,
+    /// Room-job scratch word at `brain+0xab`.
+    pub room_job_word: u16,
+    /// Room-job target thing id at `brain+0xaf`/`+0xb1`.
+    pub room_job_thing: u32,
+    /// Room-job cached point at `brain+0xb0`/`+0xb5`.
+    pub room_job_point: Option<(i32, i32)>,
+    /// Training timer slots at `brain+0x41a + slot*4`.
+    pub training_stamp: [u64; 4],
 }
 
 impl Default for MessageBrain {
@@ -849,6 +860,11 @@ impl Default for MessageBrain {
             recovery_angle: 0,
             recovery_thing: 0,
             recovery_point: None,
+            room_job_timer: 0,
+            room_job_word: 0,
+            room_job_thing: 0,
+            room_job_point: None,
+            training_stamp: [0; 4],
         }
     }
 }
